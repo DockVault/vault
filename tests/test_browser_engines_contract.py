@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _WORKFLOWS = ROOT / ".github" / "workflows"
 _ENGINES = yaml.safe_load((_WORKFLOWS / "browser-engines.yml").read_text(encoding="utf-8"))
 TEST = "tests/test_ui_crypto_engines.py"
+PRESS = "tests/test_ui_press_words.py"
 
 
 def _commands(job: dict) -> list[list[str]]:
@@ -87,6 +88,21 @@ def test_the_three_engines_are_installed_and_each_is_asked():
     assert _command(job, TEST) == ["python", "-m", "pytest", TEST, "--noconftest", "--junitxml=browser-engines.xml"]
 
 
+def test_webkit_is_asked_about_every_test_of_a_press():
+    """It alone gives no click where the words under the pointer were written again, and no other lane runs it."""
+    job = _ENGINES["jobs"]["playwright"]
+    assert _command(job, PRESS) == ["python", "-m", "pytest", PRESS, "--noconftest", "--browser", "webkit",
+                                    "--junitxml=webkit-press.xml"]
+    tree = ast.parse((ROOT / PRESS).read_text(encoding="utf-8"))
+    tests = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")]
+    assert not [node.name for node in tests if node.decorator_list], "count what such a test makes"
+    assert _command(job, "webkit-press.xml") == [
+        "python", ".github/scripts/pytest_result_audit.py", "webkit-press.xml",
+        "--expected-total", str(len(tests)), "--max-skip-ratio", "0"]
+    (kept,) = [step["with"]["path"] for step in job["steps"] if "upload-artifact" in step.get("uses", "")]
+    assert kept.split() == ["browser-engines.xml", "webkit-press.xml"]
+
+
 def test_safari_is_asked_the_page_that_was_just_written():
     """What the program that asks makes of each answer is in tests/test_ask_safari.py."""
     job = _ENGINES["jobs"]["safari"]
@@ -117,7 +133,7 @@ def _report(path: Path, tests: int, skipped: int = 0, failures: int = 0) -> None
 ])
 def test_an_engine_that_was_not_asked_fails_the_job(tmp_path, report, status):
     """The job's own command, on a report of each kind."""
-    python, *command = _command(_ENGINES["jobs"]["playwright"], ".github/scripts/pytest_result_audit.py")
+    python, *command = _command(_ENGINES["jobs"]["playwright"], ".github/scripts/pytest_result_audit.py", "3")
     assert python == "python" and command[1] == "browser-engines.xml"
     if report is not None:
         _report(tmp_path / "browser-engines.xml", **report)

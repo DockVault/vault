@@ -5,6 +5,9 @@ name: Browser engines
 # nobody saw it, because the suite's browser tests run in Chromium alone. The page under test needs
 # no vault: it is an empty one that loads the web app's own key files.
 #
+# A press is asked of WebKit too: it gives no click where the words under the pointer were written again,
+# and the other two do. That page needs no vault either.
+#
 # Playwright's WebKit is not Safari (it runs on another system's cryptography), so Apple's Safari
 # is asked in a job of its own, on a Mac.
 #
@@ -86,12 +89,25 @@ jobs:
           python .github/scripts/pytest_result_audit.py browser-engines.xml
           --expected-total 3 --max-skip-ratio 0
 
+      - name: Ask WebKit whether a press counts
+        timeout-minutes: 3
+        run: >-
+          python -m pytest tests/test_ui_press_words.py --noconftest --browser webkit
+          --junitxml=webkit-press.xml
+
+      - name: Refuse a press that was not asked about
+        run: >-
+          python .github/scripts/pytest_result_audit.py webkit-press.xml
+          --expected-total 6 --max-skip-ratio 0
+
       - name: Keep the engines' report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-engines-report
-          path: browser-engines.xml
+          path: |
+            browser-engines.xml
+            webkit-press.xml
           if-no-files-found: warn
           retention-days: 14
 
