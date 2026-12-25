@@ -1474,6 +1474,7 @@ PERSONAL_SKIPS = {
     "tests/test_ui_email_change.py::test_direct_email_change_when_unrestricted": EMAIL_CHANGE_PINNED,
     "tests/test_ui_chat_layout.py::test_messages_go_under_a_line_below_the_group_call_buttons":
         CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_group_call_buttons_stay_free.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls_connections.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls_screen.py": CALLS_AND_ROOMS_PINNED,
