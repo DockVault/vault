@@ -187,7 +187,8 @@
       .catch(function () { notice("Network error. Please try again."); });
   }
 
-  if (document.readyState === "loading") {
+  // Not before: a page that lacks one of its files is loaded again then, with nothing asked (page-files.js).
+  if (document.readyState !== "complete") {
     document.addEventListener("DOMContentLoaded", start);
   } else {
     start();

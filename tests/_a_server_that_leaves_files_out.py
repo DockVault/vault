@@ -25,6 +25,7 @@ class LeavingOut:
         self.vault = (at.hostname, at.port or 80)
         self.ways: list = []                # (matches, how)
         self.asked: list = []               # every path asked for
+        self.other = None                   # (path, headers, data) -> (headers, data): answers something else
         self.over = threading.Event()       # ends what hangs
         outer = self
 
@@ -91,7 +92,7 @@ class LeavingOut:
             headers["Host"] = here
             if h.headers.get("Origin"):
                 headers["Origin"] = f"http://{here}"
-            if way:                                     # the file itself, not "you have it already"
+            if way or self.other:                       # the file itself, not "you have it already"
                 for name in ("If-None-Match", "If-Modified-Since", "Accept-Encoding"):
                     headers.pop(name, None)
             up.request(h.command, h.path, body=body, headers=headers)
@@ -100,6 +101,8 @@ class LeavingOut:
             kept = [(k, v) for k, v in got.getheaders() if k.lower() not in _PER_HOP]
         finally:
             up.close()
+        if self.other:
+            kept, data = self.other(path, kept, data)
         if way == "broken":
             data = data.replace(b"e", b"o", 1)
         if way in ("cut", "half"):

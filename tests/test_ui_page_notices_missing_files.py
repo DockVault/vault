@@ -10,6 +10,7 @@ import pytest
 from playwright.sync_api import expect
 
 from _a_server_that_leaves_files_out import LeavingOut
+from test_api_note_links import _mk_note, _mk_tag, links_enabled  # noqa: F401
 
 pytestmark = [pytest.mark.ui]
 
@@ -217,7 +218,84 @@ def test_a_slow_page_is_left_alone(vault, page):
     expect(note(page)).to_have_count(0)
 
 
-def test_it_stands_before_every_other_file_of_the_page(vault, page):
+@pytest.mark.parametrize("name", ["chat.js", "calls.css"])
+def test_a_page_from_before_an_update_is_fetched_anew(vault, page, name):
+    """The vault was updated while the page was on its way: the page names the old file, and the new one comes, which
+    the browser refuses. The second load asks for the page itself again, also where something on the way had said that
+    it may be kept."""
+    def before(path, headers, data):
+        if path != "/" or loads(vault) > 1:
+            return headers, data
+        old = re.sub(rb'(/%s\?v=[^"]*" integrity="sha384-)....' % re.escape(name.encode()), rb"\1AAAA", data)
+        assert old != data
+        kept = [(k, v) for k, v in headers if k.lower() not in ("cache-control", "pragma", "expires", "etag")]
+        return kept + [("Cache-Control", "max-age=600")], old
+    vault.other = before
     page.goto("/")
+    page.wait_for_function("() => performance.getEntriesByType('navigation')[0].type === 'reload'")
+    ready(page)
+    page.wait_for_timeout(600)
+    assert loads(vault) == 2
+    expect(note(page)).to_have_count(0)
+
+
+#: The pages for people without an account, each with what shows that it started for a link nobody made.
+PUBLIC = {"a file": ("/p/not-a-real-one", "public-link.js", "#notice"),
+          "a note": ("/l/not-a-real-one", "note-link.js", "#notice"),
+          "an upload": ("/u/not-a-real-one", "upload-link.js", "#notice"),
+          "the recording notice": ("/recording", "recording.js", "#levels-section")}
+
+
+@pytest.mark.parametrize("gone", ["its script", "its stylesheet", "its brand"])
+@pytest.mark.parametrize("which", list(PUBLIC))
+def test_a_public_page_heals_and_the_vault_was_asked_nothing_before(vault, page, which, gone):
+    """What follows the # is there after it, and the load that lacked a file asked nothing about the link."""
+    path, script, there = PUBLIC[which]
+    name = {"its script": script, "its stylesheet": "public-page.css", "its brand": "brand.js"}[gone]
+    vault.leave_out(lambda p: vault.asked.count(path) < 2 and p.endswith("/" + name), "cut")
+    page.add_init_script(ASKS)
+    page.goto(path + "#kept")
+    page.wait_for_function("() => performance.getEntriesByType('navigation')[0].type === 'reload'")
+    expect(page.locator(there)).to_be_visible()
+    page.wait_for_timeout(600)
+    assert vault.asked.count(path) == 2 and page.url.endswith(path + "#kept")
+    expect(note(page)).to_have_count(0)
+    asked = page.evaluate("() => JSON.parse(sessionStorage.getItem('asks'))")
+    if which != "the recording notice":                           # that one reads what everybody may read
+        assert [kind for kind, url in asked if "not-a-real-one" in url] == ["reload"], asked
+
+
+@pytest.mark.parametrize("which", list(PUBLIC))
+def test_a_public_page_whose_file_never_comes_says_so(vault, page, which):
+    path, _script, there = PUBLIC[which]
+    vault.leave_out(["public-page.css"], "cut")
+    page.goto(path)
+    expect(note(page)).to_contain_text(SENTENCE)
+    expect(page.locator(there)).to_be_visible()                   # and it works as far as it can
+    page.wait_for_timeout(1500)
+    assert vault.asked.count(path) == 2
+
+
+def test_a_note_that_opens_once_survives_a_load_that_lacked_a_file(vault, page, admin, links_enabled):  # noqa: F811
+    made = admin.post("/note-links", json={"note_id": _mk_note(admin, body="read me once"),
+                                           "tag_id": _mk_tag(admin)["id"], "max_uses": 1}).json()
+    path = f"/l/{made['token']}"
+
+    def views():
+        return next(k["view_count"] for k in admin.get("/note-links").json()["links"] if k["id"] == made["id"])
+
+    vault.leave_out(lambda p: vault.asked.count(path) < 2 and p.endswith("/brand.js"), "cut")
+    page.goto(path)
+    page.wait_for_function("() => performance.getEntriesByType('navigation')[0].type === 'reload'")
+    expect(page.locator("#reveal-btn")).to_be_visible()
+    assert views() == 0
+    page.locator("#reveal-btn").click()
+    expect(page.locator("#note-body")).to_have_text("read me once")
+    assert views() == 1
+
+
+@pytest.mark.parametrize("path", ["/"] + [path for path, _script, _there in PUBLIC.values()])
+def test_it_stands_before_every_other_file_of_the_page(vault, page, path):
+    page.goto(path)
     first = page.evaluate("() => document.querySelector('script[src], link[rel=stylesheet]').src")
     assert "/static/js/page-files.js" in first

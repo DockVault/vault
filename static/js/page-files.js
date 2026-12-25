@@ -8,8 +8,8 @@
  *
  * When everything was asked for and something is missing:
  *   - the whole page is loaded again, once, unless the person has typed something, the browser says it is offline, or
- *     the page was reached by Back or Forward. That happens before the app starts, so there is no call yet to be lost,
- *     and a one-time link in the address is not used up;
+ *     the page was reached by Back or Forward. That happens before the app, or the page of a public link,
+ *     starts: there is no call yet to be lost, and a one-time link in the address is not used up;
  *   - if a file is still missing after that, a sentence says so, with a button to load the page again.
  * A file that never answers is reported by nobody, and the page waits for it. After STILL ms in which no file came to
  * an end, that counts as missing too.

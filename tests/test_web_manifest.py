@@ -440,7 +440,9 @@ def test_the_real_pages_name_their_scripts_and_stylesheets_in_order_without_the_
                           "/static/upload-link.html", "/static/recording.html"}
     index = pages["/static/index.html"]
     assert index["scripts"][:4] == [
-        "/static/js/ui-boot.js", "/static/js/tab-store.js", "/static/js/auth-boot.js", "/static/js/brand.js"]
+        "/static/js/page-files.js", "/static/js/ui-boot.js", "/static/js/tab-store.js", "/static/js/auth-boot.js"]
+    # On every page the one that notices missing files stands first: it hears only of those after it.
+    assert {entry["scripts"][0] for entry in pages.values()} == {"/static/js/page-files.js"}
     assert index["inline_scripts"] == 0
     # The library that waits in a <template> is no script of the page as it loads: a checker that counts the page's
     # script elements finds one fewer. It is named apart, as the one script the page may add later.
