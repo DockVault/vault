@@ -70,7 +70,7 @@ SSO_JS = ROOT / "static" / "js" / "sso.js"
 _SHIPPED = ("_el", "_showReasonNote", "_showLoginError", "_signInOriginElsewhere", "_addressFixable", "_noteSignInOrigin",
             "_ssoReturnTo", "_signInHold", "_signInHoldEnd", "_ssoSignInCameBack", "_ssoProviderLabel",
             "_initSsoSignIn", "_ssoStartHandOut", "_takeSsoFinishing", "_ssoReloadedNote", "_ssoOnSignInScreen",
-            "_ssoSignInBackToASignedInPage", "_ssoResume", "_signInFetch")
+            "_ssoSignInBackToASignedInPage", "_ssoResume", "_signInFetch", "_untilThePageGoes")
 _STATE = ("_hashForSignIn", "_passwordStage", "_replacing", "_pageGoing")
 _CONSTANTS = ("SSO_BACK_SIGNED_OUT", "SSO_BACK_NOT_CHECKED", "_SSO_BACK_OF_A_SESSION", "SSO_FINISHING_KEY",
               "SSO_BUTTONS_IN_VIEW")
@@ -98,6 +98,7 @@ def _constant(js, name):
 PRELUDE = r"""
 const dom = require('./tests/js/mini_dom.js');
 const { document } = dom.install();
+window.addEventListener = () => {}; window.removeEventListener = () => {};
 const form = document.createElement('form'); form.id = 'login-form'; document.body.appendChild(form);
 const ssoBox = document.createElement('div'); ssoBox.id = 'sso-sign-in'; ssoBox.style.display = 'none'; form.appendChild(ssoBox);
 const originNote = document.createElement('p'); originNote.id = 'login-origin-note'; form.appendChild(originNote);
@@ -738,3 +739,30 @@ out({ after: held(), note: note(), finishing: store.dv_sso_finishing ? JSON.pars
 """, throws=True)
     assert got["after"]["kind"] == "back" and got["note"] == {"text": "", "shown": False}, got
     assert got["finishing"]["label"] == "Contoso", got
+
+
+@pytest.mark.parametrize("goes", [True, False], ids=["it goes", "it stays"])
+def test_a_request_stopped_before_the_page_says_it_goes_waits_to_see_whether_it_does(goes):
+    """Firefox stops the request first and says a moment later that the page goes: the note stays for the next page
+    all the same. A page that stays (Stop was pressed) says that the sign-in was not finished, and keeps no note.
+    Mutations, each caught: the wait taken out; the going no longer looked for after it."""
+    got = _held(_STARTED + r"""
+const wait = global.setTimeout;
+global.setTimeout = (run, ms) => wait(run, ms / 50);       // the five seconds, in a tenth of one
+const listeners = [];
+window.addEventListener = (kind, run) => { listeners.push([kind, run]); };
+window.removeEventListener = (kind, run) => { listeners.splice(listeners.findIndex((l) => l[1] === run), 1); };
+const refuse = global.fetch;
+global.fetch = (...a) => { listeners.forEach(([kind, run]) => { if (kind === 'beforeunload') run(); });
+    if (GOES) wait(() => { _pageGoing = true; }, 30); return refuse(...a); };
+root.setAttribute('data-sign-in-hold', 'back');
+await _ssoOnSignInScreen(arrive('#sso=code-1'));
+out({ after: held(), note: note(), finishing: !!store.dv_sso_finishing, listeners: listeners.length });
+""".replace("GOES", json.dumps(goes)), throws=True)
+    assert got["listeners"] == 0, got
+    if goes:
+        assert got["after"]["kind"] == "back" and got["finishing"] is True, got
+        assert got["note"] == {"text": "", "shown": False}, got
+    else:
+        assert got["after"]["kind"] is None and got["finishing"] is False, got
+        assert got["note"] == {"text": "This sign-in could not be finished. Start again.", "shown": True}, got

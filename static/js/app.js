@@ -3271,6 +3271,12 @@ let _pageGoing = false;
 window.addEventListener('pagehide', () => { _pageGoing = true; });
 window.addEventListener('pageshow', () => { _pageGoing = false; });
 
+// Firefox stops a page's requests a moment before it says that the page goes (the others: after). So what failed once
+// the page was asked to go waits here until it goes; one that stays after all (Stop was pressed) goes on after 5 s.
+async function _untilThePageGoes() {
+    for (let i = 0; i < 100 && !_pageGoing; i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
 function _takeSsoFinishing() {
     let noted = null;
     try {
@@ -3310,6 +3316,9 @@ async function _ssoOnSignInScreen(back) {
     _passkeyHoldsPage();
     let said = '';
     let wentOn = false;
+    let askedToGo = false;
+    const asked = () => { askedToGo = true; };
+    window.addEventListener('beforeunload', asked);
     try { sessionStorage.setItem(SSO_FINISHING_KEY, JSON.stringify({ at: Date.now(), label })); } catch (_) {}
     try {
         const resp = await _signInFetch(`${API_BASE}/auth/finish`, {
@@ -3332,11 +3341,13 @@ async function _ssoOnSignInScreen(back) {
         if (!authToken && !_replacing) _signInHoldEnd();
     } catch (_) {
         wentOn = false;
+        if (askedToGo) await _untilThePageGoes();
         if (_pageGoing) return;
         said = 'This sign-in could not be finished. Start again.';
         _signInHoldEnd();
         _showLoginError(said);
     } finally {
+        window.removeEventListener('beforeunload', asked);
         if (!_pageGoing) { try { sessionStorage.removeItem(SSO_FINISHING_KEY); } catch (_) {} }
         if (!wentOn) _passkeyLetsGo(said);
     }
