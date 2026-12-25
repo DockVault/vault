@@ -603,8 +603,9 @@ browser's files a copy may stay until the browser has been closed and started ag
 of the upload and the vault. No readable name or content is in it. A record goes when the upload is done or cancelled,
 at sign-out, and at the next opening of the page once it is 25 hours old.
 
-**What the browser keeps by itself.** A preview of a large file of an ordinary vault may be written to the browser's
-own files while it is looked at. A notice the browser shows may name a person or a chat, as far as the settings allow
+**What the browser keeps by itself.** On a phone, a preview of a file of an ordinary vault above 40 MB may be written to
+the browser's own files while it is looked at. **Changed in 0.42.0:** every other preview is held in memory only; before, a
+browser wrote large ones to its files on a computer too. A notice the browser shows may name a person or a chat, as far as the settings allow
 it, and stays in the device's list as described below.
 
 **New in 0.37.0:** when a person closes the welcome tour and the server has not answered that it kept the time
