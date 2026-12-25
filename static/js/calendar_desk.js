@@ -405,7 +405,7 @@
             const moved = new Map((base && base.event.moved) || []);
             const untouched = had && same(draft.when, had.when)
                 && (draft.state === had.state || draft.state === 'cancelled');
-            const when = untouched ? had.when : draft.when.map(spelt);
+            const when = draft.when.map(spelt);
             if (draft.state === 'vote' && !untouched) when.sort((a, b) => timesOf([a])[0][0] - timesOf([b])[0][0]);
             const times = untouched ? had.times : timesOf(when, new Set(moved.keys()));
             if (had && !untouched && !said.times && !agrees(had)) asks.push({ what: 'times' });
@@ -437,12 +437,28 @@
             if (!words || !words.times.some((time) => time[0] === start)) throw problem('unopened');
             if (!workable(words)) throw problem('strange');
             const [entered] = words.when;
-            const day = entered.allDay ? new Date(start * 1000).toISOString().slice(0, 10)
-                : T.local(start * 1000, entered.zone).day;
+            const day = dayOf(entered, start);
             const without = (entered.without || []).filter((one) => one !== day);
             return { ...words, when: [spelt({ ...entered, without: what === LEFT_OUT ? [...without, day] : without })],
                 times: words.times.map((time) => (time[0] === start ? [time[0], time[1], what] : time)) };
         }
+        const dayOf = (entered, start) => (entered.allDay ? new Date(start * 1000).toISOString().slice(0, 10)
+            : T.local(start * 1000, entered.zone).day);
+        // A series cut at its time `start`: { before, after }, the draft that leaves the old one with what comes before
+        // it (null when nothing does) and what a new one from there on is entered as.
+        function split(sheet, start) {
+            if (!sheet.words || !workable(sheet.words)) throw problem(sheet.words ? 'strange' : 'unopened');
+            const [entered] = sheet.words.when;
+            const at = dayOf(entered, start);
+            const { before, after } = T.cut(entered.rule, entered.day, at);
+            const without = entered.without || [];
+            return {
+                before: before && draftOf(sheet, { when: [
+                    { ...entered, rule: before, without: without.filter((day) => day < at) }] }),
+                after: { ...entered, ...after, without: without.filter((day) => day >= at) },
+            };
+        }
+
         // One time of a series does not take place, whether it had an event of its own or not; or it does again.
         const setTime = (sheet, start, what, said = {}) => put(sheet.event.id, sheet, JSON.stringify([start, what]),
             (base) => ({ ...asIs(base), words: withTime(base.words, start, what),
@@ -601,7 +617,7 @@
         };
 
         return Object.freeze({
-            read, readOne, open, save, draftOf, setTime, giveKeys, cancel, remove, answer, notes,
+            read, readOne, open, save, draftOf, split, setTime, giveKeys, cancel, remove, answer, notes,
             leave: tell('POST', 'leave'),
             comeBack: tell('POST', 'come-back'),
             keepMine: tell('PUT', 'mine'),                              // { shows_as, reminder_minutes }

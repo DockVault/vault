@@ -5,7 +5,12 @@ import json
 
 import pytest
 
-from _calendar_people import Failed, at, people, plain, r, w, world  # noqa: F401
+from _calendar_page import ROOT
+from _calendar_people import Failed, at, pair, people, plain, r, w, world  # noqa: F401
+from test_host_accounts import _insert
+
+from app.core import calendar_read
+from app.core import models as m
 
 pytestmark = pytest.mark.ui
 
@@ -88,6 +93,9 @@ LIES = {
     "times": lambda e: e["times"][0].__setitem__(1, e["times"][0][1] + 60),
     "seen": lambda e: e.update(people_visible=False),
     "series": lambda e: e.update(replaces=NINE),
+    "series, another": lambda e: e.update(series="11111111-1111-4111-8111-111111111111"),
+    "times, whole days": lambda e: e.update(all_day=True),
+    "times, an end of the vote": lambda e: e.update(vote_ends=NINE),
     "later": lambda e: e["people"].append({"id": "11111111-1111-4111-8111-111111111111", "name": "x", "answers": []}),
     "gone": lambda e: e["people"].pop(next(i for i, one in enumerate(e["people"]) if one["name"] == "cyd")),
 }
@@ -102,11 +110,117 @@ def test_what_the_vault_says_otherwise_than_the_event_is_said(people, what):  # 
             LIES[what](event)
         return answer
     people.change = lie
-    assert _doubts(people.read("bob", id_)) == [what]
+    assert _doubts(people.read("bob", id_)) == [what.partition(",")[0]]
     if what == "readers":
         assert _failed(people.do, "bob", "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes' }, b))",
                        id_).why == "readers", "no note is written where the two do not agree on who can open it"
         assert _failed(people.save, "ada", people.draft("ada", id_)).why == "readers"
+        assert _failed(people.do, "ada", "desk.readOne(a).then((s) => desk.giveKeys(s, [b], c))", id_,
+                       people.id["bob"]).why == "readers"
+
+
+def test_an_event_that_tells_the_server_only_its_months_has_no_times_there(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob", months=[202703, 202703]))
+    assert _doubts(people.read("bob", id_)) == []
+
+    def lie(change):
+        def told(answer):
+            for event in answer.get("events", []) if isinstance(answer, dict) else []:
+                event.update(change)
+            return answer
+        return told
+    for change in ({"months": [202703, 202704]}, {"times": [[NINE, NINE + 3600, 0]]}):
+        people.change = lie(change)
+        assert _doubts(people.read("bob", id_)) == ["times"], change
+
+
+def test_a_vote_the_vault_cancelled_is_cancelled_and_nothing_else(people):  # noqa: F811
+    when = [{**WEEKLY, "day": day} for day in ("2027-03-01", "2027-03-02")]
+    for one in when:
+        one.pop("rule")
+    id_ = people.save("ada", people.new("ada", "bob", state="vote", when=when, vote_ends=NINE - 86400))
+    people.w.ask(people.w.ada, "POST", f"/calendar/events/{id_}/cancel")
+    assert _doubts(people.read("bob", id_)) == ["cancelled"]
+
+
+def test_whoever_left_is_not_missed(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    people.run("bob", "desk.leave(a)", id_)
+    sheet = people.read("ada", id_)
+    assert [one["id"] for one in sheet["event"]["left"]] == [people.id["bob"]] and sheet["doubts"] == []
+
+
+def test_an_older_list_of_the_organisers_is_said(people):  # noqa: F811
+    bob = people.id["bob"]
+    id_ = people.run("ada", "desk.save(a, { keys: { [b]: null } })", people.new("ada", "bob"), bob)["id"]
+    first = json.loads(json.dumps(people.read("ada", id_)["event"]["list"]))
+    people.do("ada", "desk.readOne(a).then((s) => desk.giveKeys(s, [b], c))", id_, bob)
+    assert people.read("ada", id_)["doubts"] == []
+
+    def lie(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            event["list"] = first
+        return answer
+    people.change = lie
+    assert _doubts(people.read("ada", id_)) == ["older"]
+    # One from before the event was last saved does not belong to it, also where the event does not open.
+    people.change = None
+    people.save("ada", people.draft("ada", id_, title="Dinner"))
+
+    def worse(answer):
+        for event in lie(answer).get("events", []):
+            event["text"] = event["text"][:-8] + "AAAAAAAA"
+        return answer
+    for change in (lie, worse):
+        people.change = change
+        assert "list" in _doubts(people.read("ada", id_)), change
+
+
+def test_another_text_with_the_number_of_the_one_seen_is_said_and_asked_about(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.page.evaluate("([name, text]) => window.kept.ada.set(name, [1, text])",
+                         [f"event {people.id['ada']} {id_}", "0" * 96])
+    assert _doubts(people.read("ada", id_)) == ["older"]
+    [asked] = people.run("ada", "desk.save(a, {})", people.draft("ada", id_))["asks"]
+    assert (asked["what"], asked["why"]) == ("over", "older")
+    # Cancelling loses nothing that is worth a question.
+    assert people.run("ada", "desk.readOne(a).then((s) => desk.cancel(s, {}))", id_) == {"id": id_}
+
+
+def test_an_older_state_than_the_one_saved_here_is_said(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    first = {}
+
+    def keep(answer):
+        if isinstance(answer, dict) and answer.get("events"):
+            first.setdefault("answer", json.loads(json.dumps(answer)))
+        return answer
+    people.change = keep
+    draft = people.draft("ada", id_, title="Dinner")
+    people.change = None
+    people.save("ada", draft)                       # and not read again
+    people.change = lambda answer: first["answer"] if isinstance(answer, dict) and "events" in answer else answer
+    assert _doubts(people.read("ada", id_)) == ["older"]
+
+
+def test_a_copy_of_another_state_than_the_text_is_not_tried(people):  # noqa: F811
+    people.w.rule("server")
+    id_ = people.save("ada", people.new("ada", "eve", readers="server"))
+
+    def lie(answer):
+        for copy in answer.get("keys", []) if isinstance(answer, dict) else []:
+            copy["revision"] = 7
+        return answer
+    people.change = lie
+    assert people.read("eve", id_)["why"] == "vault"
+
+
+def test_what_the_page_itself_does_wrong_is_no_damaged_event(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    work = """window.CalendarDesk.make({ ...window.parts.bob, keys: { ...window.parts.bob.keys,
+        open: async () => { throw new TypeError('a fault of the page'); } } }).readOne(a)"""
+    failed = _failed(people.run, "bob", work, id_)
+    assert failed.why is None and failed.args[0]["message"] == "a fault of the page"
 
 
 def test_an_older_state_than_the_one_seen_is_said_and_not_remembered(people):  # noqa: F811
@@ -228,6 +342,15 @@ def test_a_save_without_an_answer_is_looked_for_before_it_is_sent_again(people, 
     assert len(writes) == 1
 
 
+def test_the_same_save_after_one_whose_answer_was_lost_is_not_a_second_one(people):  # noqa: F811
+    draft = people.new("ada", "bob")
+    said = people.yes(people.run("ada", "desk.save(a, {})", draft)["asks"])
+    people.lose = "both"
+    assert _failed(people.run, "ada", "desk.save(a, b)", draft, said).why == "unknown"
+    assert people.run("ada", "desk.save(a, b)", draft, said) == {"id": draft["id"]}
+    assert people.read("ada", draft["id"])["event"]["revision"] == 1
+
+
 def test_what_was_changed_after_a_save_without_an_answer_is_not_lost(people):  # noqa: F811
     draft = people.new("ada", "bob")
     said = people.yes(people.run("ada", "desk.save(a, {})", draft)["asks"])
@@ -262,6 +385,32 @@ def test_an_answer_carries_a_note_that_only_the_two_can_open(people):  # noqa: F
     assert (got[people.id["cyd"]]["text"], got[people.id["cyd"]]["why"]) == ("", None), "a note without words is a note"
     assert not any(one["differs"] for one in got.values())
     assert [one["person"] for one in people.run("cyd", notes, id_)] == [people.id["cyd"]]
+
+
+def test_an_answer_to_the_organiser_one_knows_asks_nothing(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    asked = []
+    people.do("bob", "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes', text: 'Late' }, b))", id_,
+              asked=asked)
+    assert asked == []
+
+
+def test_what_an_answer_cannot_say_is_refused_before_it_is_sent(people):  # noqa: F811
+    work = "desk.readOne(a).then((s) => desk.answer(s, b, c))"
+    id_ = people.save("ada", people.new("ada", "bob", "eve"))
+    # Eve has a key by now, on another device.
+    pem, _made, sha = pair()
+    _insert(people.w, "user_keypairs", user_id=people.w.eve, public_key=pem, fingerprint=sha[:64])
+    assert _failed(people.do, "eve", work, id_, {"answer": "yes"}).why == "locked"
+    # Bob has another key than the event was wrapped for, and cannot say who can open a note to it.
+    people.new_key("bob")
+    assert _failed(people.do, "bob", work, id_, {"answer": "yes"}).why == "unopened"
+    # The organiser has none any more: the answer goes, words with it do not.
+    id_ = people.save("ada", people.new("ada", "bob"))
+    with people.w.factory() as db:
+        db.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == people.w.ada).delete()
+        db.commit()
+    assert _failed(people.do, "bob", work, id_, {"answer": "yes", "text": "Late"}).why == "no_note"
 
 
 def test_an_answer_the_vault_changed_is_said(people):  # noqa: F811
@@ -299,6 +448,14 @@ def test_cancelling_is_told_by_the_vault_first_and_then_in_the_organisers_own_wo
     people.new_key("ada")
     got = people.do("ada", "desk.readOne(a).then((s) => desk.cancel(s, b))", id_)
     assert got["by"] == "vault" and _doubts(people.read("bob", id_)) == ["cancelled"]
+
+
+def test_cancelling_asks_about_no_key_and_gives_none_to_a_new_one(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    people.new_key("bob")
+    assert people.run("ada", "desk.readOne(a).then((s) => desk.cancel(s, {}))", id_) == {"id": id_}
+    assert people.read("cyd", id_)["words"]["state"] == "cancelled"
+    assert people.read("bob", id_)["why"] == "no_key"
 
 
 def _series(people):  # noqa: F811
@@ -389,3 +546,96 @@ def test_a_vote_keeps_its_end_and_turns_into_a_meeting(people):  # noqa: F811
     people.save("ada", people.draft("ada", id_, state="planned", when=[when[0]]))
     sheet = people.read("bob", id_)
     assert (sheet["words"]["state"], sheet["words"]["vote_ends"], len(sheet["words"]["times"])) == ("planned", None, 1)
+
+
+def test_a_key_that_changed_while_it_was_saved_is_asked_about(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    draft = people.draft("ada", id_, title="Dinner")
+    pem, _made, sha = pair()
+    waiting = [True]
+
+    def meanwhile(answer):
+        if isinstance(answer, dict) and answer.get("keys") and "public_key" in answer["keys"][0] and waiting:
+            waiting.pop()
+            with people.w.factory() as db:
+                db.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == people.w.bob).delete()
+                db.commit()
+            _insert(people.w, "user_keypairs", user_id=people.w.bob, public_key=pem, fingerprint=sha[:64])
+        return answer
+    people.change = meanwhile
+    [asked] = people.run("ada", "desk.save(a, {})", draft)["asks"]
+    assert not waiting and (asked["what"], asked["people"][0]["is"], asked["people"][0]["sha384"]) == (
+        "keys", "changed", sha)
+
+
+def test_a_key_is_asked_about_once_for_a_series_and_its_single_event(people):  # noqa: F811
+    id_ = _series(people)
+    people.new_key("bob")
+    draft = people.new("ada", "bob", "cyd", when=[{"day": "2027-03-09", "clock": "09:00", "minutes": 60,
+                                                   "zone": "Europe/Athens"}])
+    asks = people.run("ada", "desk.readOne(a).then((s) => desk.save({ ...b, series: { sheet: s, start: c } }, {}))",
+                      id_, draft, NINE + WEEK)["asks"]
+    assert _whats(asks) == ["keys"]
+    assert sorted(one["id"] for one in asks[0]["people"]) == sorted([people.id["bob"], people.id["cyd"]])
+
+
+def test_showing_the_invited_is_no_question_while_nobody_is(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada"))
+    assert people.run("ada", "desk.save(a, {})", people.draft("ada", id_, people_visible=False)) == {"id": id_}
+
+
+def test_an_event_read_while_the_key_was_locked_is_read_again_before_it_is_saved_over(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada"))
+    work = """(async () => {
+        const mine = window.has.ada;
+        window.has.ada = null;
+        const base = await desk.readOne(a);
+        window.has.ada = mine;
+        return desk.save({ ...b, id: a, base }, {});
+    })()"""
+    assert _failed(people.run, "ada", work, id_, people.new("ada")).why == "locked"
+
+
+def test_other_time_zone_rules_in_this_browser_are_asked_about(people):  # noqa: F811
+    id_ = _series(people)
+    # A desk whose clock rules are an hour off, as an old browser's are for a zone that changed them.
+    source = (ROOT / "static/js/calendar_desk.js").read_text(encoding="utf-8")
+    people.page.evaluate("""() => { window.trueTime = window.CalendarTime; window.trueDesk = window.CalendarDesk;
+        const late = (time) => (time.from ? { ...time, from: time.from + 3600000, to: time.to + 3600000 } : time);
+        window.CalendarTime = { ...trueTime, times: (event) => trueTime.times(event).map(late) }; }""")
+    people.page.add_script_tag(content=source)
+    people.page.evaluate("""() => { window.desks.ada = window.CalendarDesk.make(window.parts.ada);
+        window.CalendarTime = window.trueTime; window.CalendarDesk = window.trueDesk; }""")
+    # The words of an event keep its times; a change of when it is does not.
+    assert people.run("ada", "desk.save(a, {})", people.draft("ada", id_, title="Other")) == {"id": id_}
+    assert people.read("bob", id_)["words"]["times"][0][0] == NINE
+    draft = people.draft("ada", id_)
+    draft["when"] = [{**draft["when"][0], "clock": "10:00"}]
+    assert _whats(people.run("ada", "desk.save(a, {})", draft)["asks"]) == ["times"]
+
+
+def test_a_series_is_cut_at_one_of_its_times(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", when=[{**WEEKLY, "without": ["2027-03-01"]}]))
+    got = people.run("ada", "desk.readOne(a).then((s) => desk.split(s, b))", id_, NINE + WEEK)
+    assert got["before"]["when"][0]["rule"]["until"] == "2027-03-07" and got["before"]["id"] == id_
+    assert got["before"]["when"][0]["without"] == ["2027-03-01"]
+    assert (got["after"]["day"], got["after"]["rule"]["count"], got["after"]["without"]) == ("2027-03-08", 2, [])
+    assert people.run("ada", "desk.readOne(a).then((s) => desk.split(s, b))", id_, NINE)["before"] is None
+
+
+def test_a_note_from_another_key_than_the_event_was_given_to_is_said(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.do("bob", "desk.readOne(a).then((s) => desk.answer(s, { answer: 'no' }, b))", id_)
+    work = "desk.readOne(a).then((s) => desk.notes({ ...s, list: { ...s.list, [b]: c || s.list[b] } }))"
+    assert [people.run("ada", work, id_, people.id["bob"], key)[0]["differs"] for key in (None, "0" * 96)] == [
+        False, True]
+
+
+def test_the_notes_are_read_to_the_last_one(people, monkeypatch):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", "dan"))
+    for name in ("bob", "cyd", "dan"):
+        people.do(name, "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes' }, b))", id_)
+    monkeypatch.setattr(calendar_read, "NOTES_AT_ONCE", 1)
+    got = people.run("ada", "desk.readOne(a).then((s) => desk.notes(s))", id_)
+    assert sorted(one["person"] for one in got) == sorted(people.id[name] for name in ("bob", "cyd", "dan"))
+    assert len([one for one in people.answers if "/notes" in one[2]]) == 3

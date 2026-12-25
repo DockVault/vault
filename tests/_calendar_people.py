@@ -34,6 +34,7 @@ SCRIPTS = ("static/js/crypto_suites.js", "static/js/crypto_providers.js", "stati
 PAGE = """async ([people]) => {
     window.asked = [];
     window.desks = {};
+    window.parts = {};                      // what each desk is made of
     window.has = {};
     window.kept = {};
     const url = (raw) => btoa(String.fromCharCode(...raw)).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
@@ -72,8 +73,9 @@ PAGE = """async ([people]) => {
         const keys = CalendarKeys.make({ lib: window.lib, me: one.id, privateKey: () => window.has[name] || null,
             fingerprint: print });
         const kept = window.kept[name];
-        window.desks[name] = CalendarDesk.make({ api, keys, me: one.id,
-            remember: { get: (k) => kept.get(k), set: (k, v) => kept.set(k, v) } });
+        window.parts[name] = { api, keys, me: one.id,
+            remember: { get: (k) => kept.get(k), set: (k, v) => kept.set(k, v) } };
+        window.desks[name] = CalendarDesk.make(window.parts[name]);
     }
 }"""
 RUN = """async ([name, work, args]) => {
@@ -109,13 +111,17 @@ class Failed(Exception):
 class People:
     def __init__(self, world_, page):
         self.w, self.page, self.lose, self.change, self.answers = world_, page, None, None, []
+        self.files = None                       # answers what is no request of a desk: the page's own files
         self.id = {name: str(getattr(world_, name)) for name in (*NAMES, "eve")}
 
     def _answer(self, route):
         host, _, rest = route.request.url.removeprefix("https://").partition("/")
         name = host.partition(".")[0]
         if not host.endswith(".ask.test"):
-            route.fulfill(body="<!DOCTYPE html><html><body></body></html>", content_type="text/html")
+            if self.files:
+                self.files(route)
+            else:
+                route.fulfill(body="<!DOCTYPE html><html><body></body></html>", content_type="text/html")
             return
         raw = route.request.post_data
         write = route.request.method != "GET" and rest.startswith("calendar/events")
@@ -217,13 +223,18 @@ def w(plain):
 
 @pytest.fixture
 def people(r, page):  # noqa: F811
-    here = People(r, page)
+    return at_desks(People(r, page), "https://calendar.test/")
+
+
+def at_desks(here, address, files=None):
+    """Opens ``address`` and puts everybody's desk on it. ``files`` answers what that page asks for."""
+    page, r, here.files = here.page, here.w, files  # noqa: F811
     page.route("**/*", here._answer)
-    page.goto("https://calendar.test/")
+    page.goto(address)
     for script in SCRIPTS:
         page.add_script_tag(path=str(ROOT / script))
     page.evaluate(PAGE, [{name: {"id": here.id[name], **r.made.get(name, {})} for name in (*NAMES, "eve")}])
     return here
 
 
-__all__ = ["Failed", "People", "at", "people", "plain", "r", "w", "world"]
+__all__ = ["Failed", "People", "at", "at_desks", "people", "plain", "r", "w", "world"]
