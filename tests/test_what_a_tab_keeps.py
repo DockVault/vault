@@ -1,9 +1,10 @@
 """What a tab of the page keeps, when it is loaded again and when it was closed and is opened again.
 
 The tab's own store (sessionStorage: a vault's unlocked password, the place in the vault, the open chat) comes back with
-a tab the browser opens again, whoever is signed in by then. So it belongs to one sign-in: static/js/auth-boot.js, which
-runs before any other script reads it, is run here in Node with the store such a tab would have. And a password goes
-when its time is over. The same in a real browser: test_ui_what_a_tab_keeps.py.
+a tab the browser opens again, whoever is signed in by then, and every page of the vault opened in that tab has it. So
+it belongs to one sign-in: static/js/tab-store.js, which runs before any other script of each page, is run here in Node
+with the store such a tab would have. And a password goes when its time is over, also when the computer slept or its
+clock was set. The same in a real browser: test_ui_what_a_tab_keeps.py.
 """
 import base64
 import json
@@ -17,7 +18,8 @@ import pytest
 pytestmark = pytest.mark.unit
 
 STATIC = Path(__file__).resolve().parents[1] / "static"
-AUTH_BOOT = STATIC / "js" / "auth-boot.js"
+TAB_STORE = STATIC / "js" / "tab-store.js"
+LINK_PAGES = ("recording.html", "note-link.html", "public-link.html", "upload-link.html")
 
 
 def _marker(**claims):
@@ -26,35 +28,51 @@ def _marker(**claims):
 
 ANNA, BEN = _marker(sub="anna", sign_in_id="s-anna", sid="1"), _marker(sub="ben", sign_in_id="s-ben", sid="2")
 ANNA_RENEWED = _marker(sub="anna", sign_in_id="s-anna", sid="9")
-KEPT = {"dv_remembered": '{"v":{"password":"its password"}}', "dv_nav": '{"section":"vault"}',
+STANDS = '{"v":{"password":"its password","since":1000,"expiresAt":9000000000000}}'
+KEPT = {"dv_remembered": STANDS, "dv_nav": '{"section":"vault"}',
         "dockvault.chat.active": "c", "dockvault.chat.float": "{}", "dv_room": "{}", "dv_upload_choices": "{}",
         "something a later version keeps": "x"}
 FOR_THE_SIGN_IN = {"dv_signed_out_reason": "r", "dv_signed_out_told": "1", "dv_ended_as": "{}", "dv_sso_flow": "{}",
                    "dv_sso_finishing": "{}"}
 
+# A page as it loads: ``app`` for the vault's main page, which has the app. ``then``: what happens on it afterwards.
 _LOAD = r"""
 const fs = require('fs'), vm = require('vm');
-const { local, tab, after } = JSON.parse(process.argv[2]);
+const { local, tab, after, app, now, then } = JSON.parse(process.argv[2]);
 const store = (o) => ({ o, get length() { return Object.keys(o).length; }, key: (i) => Object.keys(o)[i],
     getItem: (k) => (k in o ? o[k] : null), setItem: (k, v) => { o[k] = String(v); },
     removeItem: (k) => { delete o[k]; } });
-const box = { sessionStorage: store(tab), location: { search: '', hash: '' },
-    atob: (s) => Buffer.from(s, 'base64').toString('latin1'), JSON, Date,
-    document: { addEventListener() {}, documentElement: { setAttribute() {}, hasAttribute: () => false } } };
+const clock = { now }, heard = {}, listen = (k, f) => { heard[k] = f; };
+let timer = null;
+const box = { sessionStorage: store(tab), location: { search: '', hash: '' }, clock, Date: { now: () => clock.now },
+    atob: (s) => Buffer.from(s, 'base64').toString('latin1'), JSON, addEventListener: listen,
+    setTimeout: (f, ms) => { timer = { f, ms }; return 1; }, clearTimeout: () => { timer = null; },
+    document: { addEventListener: listen, documentElement: { hasAttribute: (k) => k === 'data-no-app' && !app } } };
+box.window = box;
 if (local === null) Object.defineProperty(box, 'localStorage', { get() { throw new Error('blocked'); } });
 else box.localStorage = store(local);
 vm.createContext(box);
 vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), box);
 if (after !== undefined) box.DockVaultTab.keepFor(after);
-console.log(JSON.stringify(tab));
+const seen = [];
+for (const [what, more] of then || []) {
+    if (what === 'clock') clock.now += more;
+    else if (what === 'signed in') { local.authToken = more; heard.storage && heard.storage({ key: 'authToken' }); }
+    else if (what === 'signed out') { delete local.authToken; heard.storage && heard.storage({ key: null }); }
+    else if (what === 'timer') { const t = timer; timer = null; if (t) { seen.push(t.ms); t.f(); } }
+    else if (heard[what]) heard[what]({});
+    seen.push('dv_remembered' in tab);
+}
+console.log(JSON.stringify(then ? seen : tab));
 """
 
 
-def _load(local, tab, **more):
+def _load(local, tab, app=True, now=1_000_000, **more):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    done = subprocess.run([node, "-e", _LOAD, str(AUTH_BOOT), json.dumps({"local": local, "tab": tab, **more})],
-                          capture_output=True, text=True, encoding="utf-8", timeout=60)
+    asked = json.dumps({"local": local, "tab": tab, "app": app, "now": now, **more})
+    done = subprocess.run([node, "-e", _LOAD, str(TAB_STORE), asked], capture_output=True, text=True, encoding="utf-8",
+                          timeout=60)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
 
@@ -64,8 +82,10 @@ def test_a_reload_finds_what_the_tab_kept():
     assert first == {"dv_kept_by": "s-anna"}
     for marker in (ANNA, ANNA_RENEWED):                 # F5, also after the session was renewed
         assert _load({"authToken": marker}, {**KEPT, **first}) == {**KEPT, **first}
-    # A session that names no sign-in is not that one: nothing stays to be taken for its own.
-    assert "dv_kept_by" not in _load({"authToken": ANNA}, dict(first), after="eyJ.eyJ.x")
+    # A session that names no sign-in is not that one: nothing stays to be taken for its own. Its own id is never
+    # written there: with the browser's cookie it opens the session.
+    for nameless in ("eyJ.eyJ.x", _marker(sub="anna", sid="1")):
+        assert _load({"authToken": ANNA}, dict(first), after=nameless) == {}
 
 
 @pytest.mark.parametrize("who, stored, then", (
@@ -89,14 +109,53 @@ def test_the_session_itself_stays_where_the_browser_gives_only_the_tabs_store():
     assert _load({}, {**own, **KEPT, "dv_kept_by": "s-ben"}) == {**own, "dv_kept_by": "s-anna"}
 
 
-def test_the_store_is_looked_at_before_any_other_script_reads_it():
-    index = (STATIC / "index.html").read_text(encoding="utf-8")
-    scripts = re.findall(r'<script src="/static/js/([\w./-]+\.js)', index)
-    before = scripts[:scripts.index("auth-boot.js")]
-    for name in before:
-        assert "sessionStorage" not in (STATIC / "js" / name).read_text(encoding="utf-8"), name
-    boot = AUTH_BOOT.read_text(encoding="utf-8")
-    assert boot.index("DockVaultTab = ") < boot.index("room_invitation"), "an invitation's page returns early"
+def test_the_store_is_looked_at_first_on_every_page():
+    pages = sorted(p.name for p in STATIC.glob("*.html"))
+    assert pages == sorted((*LINK_PAGES, "index.html")), "a page more: it has the tab's store too"
+    for name in pages:
+        page = (STATIC / name).read_text(encoding="utf-8")
+        scripts = re.findall(r'<script src="/static/js/([\w./-]+\.js)[^>]*>', page)
+        for before in scripts[:scripts.index("tab-store.js")]:
+            assert "sessionStorage" not in (STATIC / "js" / before).read_text(encoding="utf-8"), (name, before)
+        tag = re.search(r'<script src="/static/js/tab-store\.js[^>]*>', page).group(0)
+        assert "defer" not in tag and "async" not in tag and page.index(tag) < page.index("</head>")
+        assert ("data-no-app" in page[:page.index("<head>")]) is (name != "index.html"), name
+
+
+@pytest.mark.parametrize("app", (True, False))
+def test_a_page_of_a_link_opened_by_the_person_themselves_costs_nothing(app):
+    kept = {**KEPT, "dv_kept_by": "s-anna"}
+    assert _load({"authToken": ANNA}, dict(kept), app=app) == kept
+    assert _load({"authToken": BEN}, dict(kept), app=app) == {"dv_kept_by": "s-ben"}
+
+
+def test_a_page_without_the_app_hears_of_a_sign_out_and_looks_at_the_clock():
+    """The main page's app does it there, so that a tab that goes on with a new sign-in of the same person keeps its
+    place."""
+    own = {**KEPT, "dv_kept_by": "s-anna"}
+
+    def then(*what, app=False, tab=own):
+        return _load({"authToken": ANNA}, dict(tab), app=app, then=what)
+    assert then(["signed in", ANNA_RENEWED], ["signed out", 0]) == [True, False]
+    assert then(["signed in", BEN]) == [False]
+    assert then(["signed out", 0], app=True) == [True]
+    soon = {**own, "dv_remembered": '{"v":{"password":"p","since":1000000,"expiresAt":1900000}}'}
+    for event in ("focus", "pageshow", "visibilitychange"):       # the computer slept past its time
+        assert then(["clock", 900_001], [event, 0], tab=soon) == [True, False], event
+    # By itself, a look a minute while there is one; and gone where the clock was set back before it was typed.
+    assert then(["timer", 0], ["clock", 900_001], ["timer", 0], ["timer", 0], tab=soon) == [
+        60000, True, True, 60000, False, False]
+    assert then(["clock", -30_000], ["focus", 0], ["clock", -31_000], ["focus", 0], tab=soon) == [
+        True, True, True, False]
+
+
+def test_an_overdue_password_goes_as_the_page_loads():
+    text = ('{"a":{"password":"p","since":1,"expiresAt":999999},"b":{"password":"q","since":1,"expiresAt":1000001},'
+            '"c":{"password":"r","since":2000000,"expiresAt":3000000},"d":null}')
+    got = _load({"authToken": ANNA}, {"dv_remembered": text, "dv_kept_by": "s-anna"})
+    assert list(json.loads(got["dv_remembered"])) == ["b"]
+    for broken in ("{", '"x"', "null"):
+        assert _load({"authToken": ANNA}, {"dv_remembered": broken, "dv_kept_by": "s-anna"}) == {"dv_kept_by": "s-anna"}
 
 
 # --------------------------------------------------------------------------- a vault's unlocked password
@@ -133,16 +192,18 @@ def _state(body):
 def test_a_password_goes_when_its_time_is_over_with_nobody_at_the_page():
     _state("""
 state.rememberVaultPassword('a', 'one', 5); state.rememberVaultPassword('b', 'two', 90);
-passes(5 * MIN - 1); assert.deepEqual(stored(), { a: 'one', b: 'two' });
+for (let i = 0; i < 4; i++) passes(MIN);
+passes(MIN - 1); assert.deepEqual(stored(), { a: 'one', b: 'two' });
 passes(1); assert.deepEqual(stored(), { b: 'two' }); assert.deepEqual(Object.keys(state.rememberedVaults), ['b']);
-passes(60 * MIN); assert.deepEqual(stored(), { b: 'two' });
-passes(25 * MIN); assert.ok(!('dv_remembered' in kept));
+for (let i = 0; i < 84; i++) passes(MIN);
+assert.deepEqual(stored(), { b: 'two' });
+passes(MIN); assert.ok(!('dv_remembered' in kept));
 state.rememberVaultPassword('c', 'three', 60 * 24 * 60);                     // sixty days: longer than a timer can wait
-assert.ok(timers.filter(Boolean).every((t) => t.ms > 0 && t.ms <= 3600000)); assert.deepEqual(stored(), { c: 'three' });
+assert.ok(timers.filter(Boolean).every((t) => t.ms > 0 && t.ms <= MIN)); assert.deepEqual(stored(), { c: 'three' });
 // Read again after a reload, with less than its time left.
 state.rememberVaultPassword('c', null); state.rememberVaultPassword('a', 'one', 5); passes(3 * MIN);
 timers = []; state = fresh(); state._loadRemembered(); assert.deepEqual(stored(), { a: 'one' });
-passes(2 * MIN); assert.ok(!('dv_remembered' in kept));
+passes(MIN); passes(MIN); assert.ok(!('dv_remembered' in kept));
 """)
 
 
@@ -167,4 +228,74 @@ state.rememberVaultPassword('c', 'three', 15); assert.ok(!('dv_remembered' in ke
 state.undecidedVaults = {}; state.neverRememberVaultPassword = false; state.rememberVaultPassword('c', 'three', 15);
 state.forceNoRememberVaultPassword = true; state.chooseNeverRemember(false);
 assert.deepEqual(state.rememberedVaults, {});
+""")
+
+
+def test_a_clock_that_jumped_does_not_make_it_longer():
+    """The computer slept, so its timers stood still, or its clock was set back."""
+    _state("""
+state.rememberVaultPassword('a', 'one', 15); timers = [];
+now += 40 * MIN; assert.deepEqual(stored(), { a: 'one' });
+state._dropOverdue(); assert.ok(!('dv_remembered' in kept)); assert.equal(state.getRememberedVaultPassword('a'), null);
+// Set back while the page is open: how long it was kept already, nobody knows. A minute is a clock put right.
+state.rememberVaultPassword('a', 'one', 60 * 24); passes(MIN); passes(180 * MIN); now -= MIN; state._dropOverdue();
+assert.deepEqual(stored(), { a: 'one' });
+now -= 60 * MIN; state._dropOverdue(); assert.ok(!('dv_remembered' in kept));
+// And before the page was loaded again: then it was typed later than now.
+state.rememberVaultPassword('a', 'one', 60 * 24); now -= 10 * MIN; timers = []; state = fresh(); state._loadRemembered();
+assert.deepEqual(state.rememberedVaults, {}); assert.ok(!('dv_remembered' in kept));
+""")
+    app = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
+    after = app[app.index("\nstate._loadRemembered();"):][:400]
+    for event in ("window.addEventListener('focus'", "window.addEventListener('pageshow'",
+                  "document.addEventListener('visibilitychange'"):
+        assert f"{event}, () => state._dropOverdue());" in after, event
+
+
+def test_what_waits_for_the_choice_has_its_time_too_and_hears_the_vaults_rule():
+    _state("""
+state.undecidedVaults = {}; state.rememberVaultPassword('a', 'one', 5);
+for (let i = 0; i < 5; i++) passes(MIN);
+assert.deepEqual(state.undecidedVaults, {});
+state.rememberVaultPassword('b', 'two', 5); timers = []; now += 6 * MIN;     // the late answer comes after its time
+const set = sessionStorage.setItem, written = []; sessionStorage.setItem = (k, v) => { written.push(v); set(k, v); };
+state.chooseNeverRemember(false); assert.deepEqual(state.rememberedVaults, {}); assert.deepEqual(written, []);
+state.rememberVaultPassword('c', 'three', 5); state.undecidedVaults = {}; state.rememberVaultPassword('d', 'four', 5);
+state.rememberForbidden();
+assert.deepEqual([state.rememberedVaults, state.undecidedVaults], [{}, {}]); assert.ok(!('dv_remembered' in kept));
+state.rememberVaultPassword('d', 'four', 5); state.chooseNeverRemember(false);
+assert.deepEqual(state.rememberedVaults, {});
+""")
+
+
+def _block(src, start, end):
+    return src[src.index(start):src.index(end, src.index(start))]
+
+
+def test_a_page_that_goes_on_with_a_new_sign_in_of_the_person_keeps_the_store_for_it():
+    """Else the next reload finds the store of another sign-in, and asks for everything again."""
+    watch = (STATIC / "js" / "session-watch.js").read_text(encoding="utf-8")
+    _state("""
+let authToken = 'old'; const did = [];
+globalThis.window = { DockVaultTab: 1 };
+const DockVaultTab = { keepFor: (m) => did.push(['kept for', m]) }, armFromToken = (m) => did.push(['armed', m]);
+__ADOPT__
+assert.equal(adopt('new'), true); assert.equal(authToken, 'new');
+assert.deepEqual(did, [['kept for', 'new'], ['armed', 'new']]);
+assert.equal(adopt(null), false); assert.equal(did.length, 2);
+""".replace("__ADOPT__", _block(watch, "    function adopt(token) {", "\n    }\n") + "\n    }\n"))
+
+
+def test_a_sign_out_takes_what_waited_for_the_choice_too():
+    """The page is replaced after a sign-out, but not while the vault cannot be reached: until then it is there."""
+    app = (STATIC / "js" / "app.js").read_text(encoding="utf-8")
+    its = _block(app, "    // Drop remembered vault passwords + restored-view", "    // Clear storage with helper")
+    _state("""
+const UPLOAD_CHOICES_KEY = 'dv_upload_choices', keptFor = [];
+globalThis.window = { DockVaultTab: 1 }; const DockVaultTab = { keepFor: (m) => keptFor.push(m) };
+state.rememberVaultPassword('a', 'one', 15); state.undecidedVaults = {}; state.rememberVaultPassword('b', 'two', 15);
+assert.deepEqual(Object.keys(state.undecidedVaults), ['b']); kept.dv_nav = '{}'; kept.dv_upload_choices = '{}';
+""" + its + """
+assert.deepEqual([state.rememberedVaults, state.undecidedVaults, kept, keptFor], [{}, null, {}, [null]]);
+assert.ok(timers.every((t) => !t));
 """)

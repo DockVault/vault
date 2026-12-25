@@ -6,6 +6,7 @@ that sign-in alone finds it. A moment in which the vault is too busy to say what
 remember a password". The page's own code, step by step: test_what_a_tab_keeps.py.
 """
 import json
+import re
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -92,6 +93,79 @@ def test_a_tab_opened_again_after_a_sign_out_holds_nothing(page: Page, locked, w
         again.evaluate("(id) => { openVault(id); }", locked[0]["id"])
         expect(again.locator(QUESTION)).to_be_visible(timeout=15000)
     again.close()
+
+
+@pytest.mark.parametrize("path", ["/recording", "/l/not-there", "/p/not-there", "/u/not-there"])
+def test_every_other_page_of_the_vault_sees_to_it_too(page: Page, locked, wrong, path):                    # noqa: F811
+    """They have the same store. Mutations: the script taken out of the page, its listener: both caught."""
+    _open(page, locked)
+    held = page.evaluate(STORE)
+    page.goto(path)
+    assert page.evaluate("() => document.documentElement.hasAttribute('data-no-app')"), "not the page meant"
+    assert page.evaluate(STORE) == held, "who looks at a link of their own loses nothing"
+    other = page.context.new_page()
+    other.goto("/")
+    expect(other.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    _sign_out(other)
+    page.wait_for_function("() => !sessionStorage.getItem('dv_remembered')", timeout=5000)
+    assert not (ITS_OWN | {"dv_kept_by"}) & set(page.evaluate(STORE))
+    # Closed before that, and brought back on such a page.
+    again = page.context.new_page()
+    again.add_init_script("for (const [k, v] of Object.entries(%s)) sessionStorage.setItem(k, v);" % json.dumps(held))
+    again.goto(path)
+    assert not (ITS_OWN | {"dv_kept_by"}) & set(again.evaluate(STORE))
+
+
+def test_a_sign_out_the_vault_did_not_hear_of_leaves_nothing_that_opens_the_session(page: Page, locked, wrong):   # noqa: F811,E501
+    """The cookie stays then, and opens the session only together with the session's id. The page says so and goes on
+    trying. Mutation: the id kept in the note for the page that comes next: caught."""
+    _open(page, locked)
+    ask = """async (id) => (await fetch('/users/me', { cache: 'no-store',
+        headers: { 'X-DV-Client': 'page', ...(id ? { 'X-DV-Session': id } : {}) } })).status"""
+    sid = page.evaluate("() => sessionIdOf(authToken)")
+    other = page.context.new_page()
+    other.goto("/recording")
+    assert [other.evaluate(ask, sid), other.evaluate(ask, None)] == [200, 401]
+    gone = re.compile(r"/(auth/sign-out|health)$")
+    page.context.route(gone, lambda route: route.abort())
+    page.evaluate("() => { logout(SIGN_OUT_ASKED); }")
+    line = page.locator("#login-owed")
+    expect(line).to_be_visible(timeout=15000)
+    expect(line).to_contain_text("could not be reached")
+    left = page.evaluate("() => JSON.stringify([{ ...sessionStorage }, { ...localStorage }, window.name])")
+    assert "dv_ended_as" in left and sid not in left and PASSWORD not in left
+    assert page.evaluate("() => [state.undecidedVaults, Object.keys(state.rememberedVaults)]") == [None, []]
+    assert other.evaluate(ask, sid) == 200, "the vault did not hear of it"
+    page.context.unroute(gone)
+    page.evaluate("() => { window.dispatchEvent(new Event('online')); }")
+    expect(line).to_be_hidden(timeout=15000)
+    for _ in range(50):
+        if other.evaluate(ask, sid) == 401:
+            break
+        other.wait_for_timeout(200)
+    assert other.evaluate(ask, sid) == 401
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, None])
+def test_never_is_obeyed_when_the_choices_do_not_come(page: Page, locked, wrong, status):                  # noqa: F811
+    """Whatever the reason: a password typed meanwhile waits in memory, and the page asks again. Mutation: only a busy
+    vault's answer taken so: caught."""
+    client = ApiClient()
+    client.login(locked[1][0]["_username"], locked[1][0]["_password"])
+    said = client.put("/users/me/preferences", json={"never_remember_vault_password": "on"})
+    assert said.status_code == 200, said.text
+    asked = _refuse(page, "/users/me/preferences", status=status)
+    _sign_in(page, locked[1][0])
+    page.evaluate("() => { window._written = 0; const set = Storage.prototype.setItem;"
+                  " Storage.prototype.setItem = function (k, v) {"
+                  "     if (k === 'dv_remembered') window._written += 1; return set.call(this, k, v); }; }")
+    page.evaluate("(id) => { openVault(id); }", locked[0]["id"])
+    page.fill(QUESTION, PASSWORD)
+    page.press(QUESTION, "Enter")
+    expect(page.get_by_text(locked[2]).first).to_be_visible(timeout=15000)
+    page.wait_for_function("() => state.undecidedVaults === null && state.neverRememberVaultPassword", timeout=30000)
+    assert len(asked) >= 2 and page.evaluate("() => window._written") == 0
+    assert "dv_remembered" not in page.evaluate(STORE)
 
 
 @pytest.mark.parametrize("choice", ["off", "on"])

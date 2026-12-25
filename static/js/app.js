@@ -118,12 +118,14 @@ function saysBusy(got) {
     return !!got && got.status === 503
         && (got.headers ? !!got.headers.get('Retry-After') : got.reason === 'busy');
 }
-function askAgainWhenTold(name, resp, ask) {
-    const busy = saysBusy(resp);
-    if (!resp || (resp.status !== 429 && !busy) || _openingTimers[name]) return 0;
+// ``always``: whatever the reason, no answer at all (null) included, as if the vault were busy.
+function askAgainWhenTold(name, resp, ask, always = false) {
+    const limited = !!resp && resp.status === 429;
+    const busy = always ? !limited : saysBusy(resp);
+    if ((!limited && !busy) || _openingTimers[name]) return 0;
     const tries = _openingTries[name] = (_openingTries[name] || 0) + 1;
     if (tries >= OPENING_TRIES) return 0;
-    const named = resp.headers ? Number(resp.headers.get('Retry-After')) : 0;
+    const named = resp && resp.headers ? Number(resp.headers.get('Retry-After')) : 0;
     let least = Math.min(Math.max(named || (busy ? BUSY_NAMES_S : 60), 1), 300);
     if (busy) least = Math.min(least * 2 ** (tries - 1), BUSY_WAITS_MOST_S);
     const wait = (least + Math.random() * (busy ? least : 20)) * 1000;
@@ -134,13 +136,13 @@ function askAgainWhenTold(name, resp, ask) {
 // The same for what a sign-in asks once about the account (its rights, the chats, the rooms), where the vault was busy:
 // any other refusal stands. The page does not wait for it: it goes on without what the answer brings, and shows that
 // when it comes. It is this session's question: after a sign-out it is not asked, and the next person's tries are
-// their own. Returns whether it is asked again.
-function askAgainForSession(name, got, ask) {
-    if (!authToken || !saysBusy(got)) return false;
+// their own. Returns whether it is asked again. ``always``: after any other refusal too, and after no answer.
+function askAgainForSession(name, got, ask, always = false) {
+    if (!authToken || !(always || saysBusy(got))) return false;
     const session = _sessionsEnded;
     const key = `${name} ${session}`;
     if (_openingTimers[key]) return true;
-    return askAgainWhenTold(key, got, () => { if (authToken && session === _sessionsEnded) ask(); }) > 0;
+    return askAgainWhenTold(key, got, () => { if (authToken && session === _sessionsEnded) ask(); }, always) > 0;
 }
 
 // What the page goes by (a policy, a list), as the server answered it: {known}. That it is refused to this person (403)
@@ -371,7 +373,7 @@ const state = {
     // window (when that is over the password goes, also with nobody at the page),
     // the per-user opt-out, and the admin org floor, and it is wiped on logout.
     // It belongs to one sign-in: a tab opened again under another one, or none,
-    // finds nothing (static/js/auth-boot.js).
+    // finds nothing (static/js/tab-store.js).
     rememberedVaults: {},
     // Per-user preference: when on, the browser never remembers a vault password (always re-ask),
     // regardless of the vault's unlock window. Loaded from server preferences on boot.
@@ -385,11 +387,18 @@ const state = {
         this.neverRememberVaultPassword = never;
         if (never || this.forceNoRememberVaultPassword) this.rememberedVaults = {};
         else Object.assign(this.rememberedVaults, meanwhile);
-        this._persistRemembered();
+        this._dropOverdue();                    // the answer may come after the time of one typed meanwhile
     },
     // Deployment-wide org floor (admin-set): when on, remembering is forbidden for everyone and the
     // per-user toggle is shown forced-on. Mirrors the server-side unlock_remember_minutes clamp.
     forceNoRememberVaultPassword: false,
+    // It is on: what the page holds goes, also what waits for the person's own choice.
+    rememberForbidden() {
+        this.forceNoRememberVaultPassword = true;
+        this.rememberedVaults = {};
+        if (this.undecidedVaults) this.undecidedVaults = {};
+        this._persistRemembered();
+    },
     rememberVaultPassword(vaultId, password, minutes) {
         if (!password) { this.forgetVaultPassword(vaultId); return; }
         // The deployment-wide org floor and the per-user opt-out both forbid remembering — a
@@ -397,11 +406,12 @@ const state = {
         if (this.forceNoRememberVaultPassword || this.neverRememberVaultPassword) { delete this.rememberedVaults[vaultId]; this._persistRemembered(); return; }
         const mins = (typeof minutes === 'number' && minutes >= 0) ? minutes : 15;
         if (mins === 0) { this.forgetVaultPassword(vaultId); return; } // 0 = always ask
-        const held = { password, expiresAt: Date.now() + mins * 60 * 1000 };
+        const held = { password, since: Date.now(), expiresAt: Date.now() + mins * 60 * 1000 };
         if (this.undecidedVaults) {
             const before = this.rememberedVaults[vaultId];
             if (before && before.password !== password) this.forgetVaultPassword(vaultId);      // it was changed
             this.undecidedVaults[vaultId] = held;
+            this._persistRemembered();
             return;
         }
         this.rememberedVaults[vaultId] = held;
@@ -409,7 +419,7 @@ const state = {
     },
     getRememberedVaultPassword(vaultId) {
         const r = this.rememberedVaults[vaultId];
-        if (r && Date.now() < r.expiresAt) return r.password;
+        if (r && !this._isOver(r, Date.now())) return r.password;
         if (r) { delete this.rememberedVaults[vaultId]; this._persistRemembered(); }
         return null;
     },
@@ -418,21 +428,30 @@ const state = {
         delete this.rememberedVaults[vaultId];
         this._persistRemembered();
     },
+    // Whether its time is over. A clock that was set back does not make it longer: it was typed before now, but for the
+    // minute by which a clock is put right. The same in static/js/tab-store.js.
+    _isOver(held, now) { return !(held.expiresAt > now) || held.since > now + 60000; },
     _persistRemembered() {
-        const ends = Object.values(this.rememberedVaults).map((r) => r.expiresAt);
+        const some = Object.keys(this.rememberedVaults).length > 0;
         try {
-            if (ends.length) sessionStorage.setItem('dv_remembered', JSON.stringify(this.rememberedVaults));
+            if (some) sessionStorage.setItem('dv_remembered', JSON.stringify(this.rememberedVaults));
             else sessionStorage.removeItem('dv_remembered');
         } catch (_) {}
         clearTimeout(this._rememberedTimer);
-        // At most an hour at once: a timer set for longer than about 24 days would run at once.
+        const ends = Object.values({ ...this.undecidedVaults, ...this.rememberedVaults }).map((r) => r.expiresAt);
+        // A minute at most: a timer stands still while the computer sleeps, and the clock may be set meanwhile.
         this._rememberedTimer = ends.length
-            ? setTimeout(() => this._dropOverdue(), Math.min(Math.max(Math.min(...ends) - Date.now(), 0), 3600000)) : null;
+            ? setTimeout(() => this._dropOverdue(), Math.min(Math.max(Math.min(...ends) - Date.now(), 0), 60000)) : null;
     },
     _rememberedTimer: null,
+    _lookedAt: 0,
+    // By that timer, and when the page is seen again (below).
     _dropOverdue() {
-        for (const id of Object.keys(this.rememberedVaults)) {
-            if (this.rememberedVaults[id].expiresAt <= Date.now()) delete this.rememberedVaults[id];
+        const now = Date.now();
+        const setBack = now < this._lookedAt - 60000;        // how long each was kept, nobody can say any more
+        this._lookedAt = now;
+        for (const held of [this.rememberedVaults, this.undecidedVaults || {}]) {
+            for (const id of Object.keys(held)) if (setBack || this._isOver(held[id], now)) delete held[id];
         }
         this._persistRemembered();
     },
@@ -440,10 +459,9 @@ const state = {
         try {
             const obj = JSON.parse(sessionStorage.getItem('dv_remembered') || 'null');
             if (!obj) return;
-            const now = Date.now();
             this.rememberedVaults = {};
-            for (const k in obj) { if (obj[k] && obj[k].expiresAt > now) this.rememberedVaults[k] = obj[k]; }
-            this._persistRemembered();  // re-write without the expired entries
+            for (const k in obj) if (obj[k]) this.rememberedVaults[k] = obj[k];
+            this._dropOverdue();
         } catch (_) {}
     },
 
@@ -472,6 +490,9 @@ const state = {
 };
 
 state._loadRemembered();
+window.addEventListener('focus', () => state._dropOverdue());
+window.addEventListener('pageshow', () => state._dropOverdue());
+document.addEventListener('visibilitychange', () => state._dropOverdue());
 
 // ============================================================================
 // PERMISSION SYSTEM
@@ -4792,6 +4813,7 @@ function _signOutOver(token, providerLogout) {
     if (over) over(typeof providerLogout === 'string' ? providerLogout : '');
 }
 
+    _sayStillOwed();
 // `alsoAfter`: requests of the session the call is sent after, as after a preference save (a call's end or leave,
 // sent as the page signs out), with the same limit.
 // `asked`: the person chose to sign out. Any other sign-out (the session ran out, or was refused) tells the server so
@@ -4901,6 +4923,12 @@ function _signOutAgain(token, afterMs) {
     if (!owed) return;
     owed.sending = false;
     const claims = _tokenClaims(token);
+// On the sign-in screen, while the vault could not be told of a sign-out.
+function _sayStillOwed() {
+    const line = document.getElementById('login-owed');
+    if (line) line.hidden = !Array.from(_signOutsOwed.values()).some((owed) => owed.unheard);
+}
+
     if (claims && typeof claims.exp === 'number' && Date.now() >= claims.exp * 1000) {
         _signOutsOwed.delete(token);         // run out: the token lets nothing in any more
         _signOutOver(token);
@@ -4914,6 +4942,8 @@ function _signOutAgain(token, afterMs) {
 // Retry-After as seconds or as a date, in milliseconds between one second and SIGN_OUT_RETRY_MOST_MS; null when it
 // says neither.
 function _retryAfterMs(value) {
+    owed.unheard = afterMs !== 0;            // one stopped by a sign-in goes again at once
+    _sayStillOwed();
     if (value == null || String(value).trim() === '') return null;
     let ms = /^\s*\d+\s*$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
     if (!Number.isFinite(ms)) return null;
@@ -31491,28 +31521,32 @@ async function enterAuthedSession() {
 // the saved skin differs from what booted we persist it locally and reload once.
 // Returns true when a reload was triggered — the caller MUST stop (don't touch the
 // DOM/screens) so no screen flashes before the page navigates away.
-// Where the vault is busy they are asked for again (``late``) and applied when they come, the skin with the next load
-// of the page: a page somebody works in is not loaded anew under them. Until then the page takes the careful side of
+// Where they do not come (a busy vault, its limit of tries, a fault, no answer at all) they are asked for again
+// (``late``) and applied when they come, the skin with the next load of the page: a page somebody works in is not
+// loaded anew under them. Until then the page takes the careful side of
 // what the person may have chosen: it stores no vault password anew (what the tab holds stays: not known is not
 // "never"), and hides the text of notes.
 async function applyServerPreferences(late = false) {
     if (!authToken) return false;
     const asked = _sessionsEnded;
-    let prefs = null;
+    let prefs = null, resp = null;
     try {
-        const resp = await fetch(`${API_BASE}/users/me/preferences`, {
-            headers: { ...authHeaders(authToken) }
-        });
-        if (asked !== _sessionsEnded) return false;     // the session ended meanwhile
+        resp = await fetch(`${API_BASE}/users/me/preferences`, { headers: { ...authHeaders(authToken) } });
         if (resp.ok) prefs = await resp.json();
-        else if (askAgainForSession('preferences', resp, () => applyServerPreferences(true)) && !late) {
+    } catch (_) { resp = null; /* no answer, or one that broke off */ }
+    if (asked !== _sessionsEnded) return false;         // the session ended meanwhile
+    const known = !!prefs && typeof prefs === 'object';
+    if (!known) {
+        if (!late) {
             state.neverRememberVaultPassword = false;
             state.undecidedVaults = {};
             state.notesHideText = true;
         }
-    } catch (_) { /* none came: what this browser keeps of them stays */ }
-    if (asked !== _sessionsEnded) return false;
-    const known = !!prefs && typeof prefs === 'object';
+        // A refusal of the session itself is no fault: asked again, it would be refused again.
+        if (!resp || (resp.status !== 401 && resp.status !== 403)) {
+            askAgainForSession('preferences', resp, () => applyServerPreferences(true), true);
+        }
+    }
     if (known) applyAccountChoices(prefs);
     if (!late) await loadSessionRules();
     if (asked !== _sessionsEnded || !known) return false;
@@ -31549,8 +31583,8 @@ async function loadSessionRules() {
 async function loadPasswordRule() {
     try {
         const pol = await apiRequest('/temp-passcode-policy', { silent: true });
-        state.forceNoRememberVaultPassword = !!(pol && pol.force_no_remember_vault_password === true);
-        if (state.forceNoRememberVaultPassword) { state.rememberedVaults = {}; state._persistRemembered(); }
+        state.forceNoRememberVaultPassword = false;
+        if (pol && pol.force_no_remember_vault_password === true) state.rememberForbidden();
     } catch (e) {     // best-effort; the server clamp is the authoritative enforcement
         askAgainForSession('password rule', e, loadPasswordRule);
     }

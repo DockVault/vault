@@ -439,7 +439,8 @@ def test_the_real_pages_name_their_scripts_and_stylesheets_in_order_without_the_
     assert set(pages) == {"/static/index.html", "/static/note-link.html", "/static/public-link.html",
                           "/static/upload-link.html", "/static/recording.html"}
     index = pages["/static/index.html"]
-    assert index["scripts"][:3] == ["/static/js/ui-boot.js", "/static/js/auth-boot.js", "/static/js/brand.js"]
+    assert index["scripts"][:4] == [
+        "/static/js/ui-boot.js", "/static/js/tab-store.js", "/static/js/auth-boot.js", "/static/js/brand.js"]
     assert index["inline_scripts"] == 0
     # The library that waits in a <template> is no script of the page as it loads: a checker that counts the page's
     # script elements finds one fewer. It is named apart, as the one script the page may add later.

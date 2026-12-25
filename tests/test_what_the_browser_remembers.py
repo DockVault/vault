@@ -21,6 +21,7 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "static"
 AUTH_BOOT = STATIC / "js" / "auth-boot.js"
+TAB_STORE = STATIC / "js" / "tab-store.js"
 
 SETTING = "a setting of the vault, which the page fills in from the server"
 ACCOUNT = "the address or name of an account, as an administrator types many of them"
@@ -167,12 +168,12 @@ const area = (own, form) => ({ own, form: form && { getAttribute: () => form },
     removeAttribute() { this.own = null; }, setAttribute(k, v) { this[k] = v; } });
 const areas = [area('off', 'off'), area('off', null), area('off', 'on')];
 const heard = {}, none = { length: 0, key: () => null, getItem: () => null, setItem() {}, removeItem() {} };
-const box = { sessionStorage: none, localStorage: none, navigator: { userAgent: process.argv[2] },
+const box = { sessionStorage: none, localStorage: none, navigator: { userAgent: process.argv[3] },
     location: { search: '', hash: '' },
     document: { addEventListener: (k, f) => { heard[k] = f; }, querySelectorAll: () => areas,
                 documentElement: { setAttribute() {}, hasAttribute: () => false } } };
 vm.createContext(box);
-vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), box);
+for (const file of [process.argv[1], process.argv[2]]) vm.runInContext(fs.readFileSync(file, 'utf8'), box);
 if (heard.DOMContentLoaded) heard.DOMContentLoaded();
 const made = area(null, null);
 box.DockVaultTab.notKept(made);
@@ -195,7 +196,7 @@ def test_only_chrome_on_android_leaves_it_to_the_form(agent, areas, made):
     own word: remembered is worse than no suggestions."""
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    done = subprocess.run([node, "-e", _LOAD, str(AUTH_BOOT), agent], capture_output=True, text=True, encoding="utf-8",
-                          timeout=60)
+    done = subprocess.run([node, "-e", _LOAD, str(TAB_STORE), str(AUTH_BOOT), agent], capture_output=True, text=True,
+                          encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout) == [areas, made]

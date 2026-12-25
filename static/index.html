@@ -57,11 +57,14 @@
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
     <link rel="stylesheet" href="/static/css/mobile.css?v=20261207a" integrity="sha384-IpQtoDqI0n8wCn7jEjp3iLgIj+M8bRk8dB7UxnbpcpbqDMIsPlvvccp5+KXiGwpm">
     <script src="/static/js/ui-boot.js?v=20260703a" integrity="sha384-ZN1x31dIEuvoLZ7WsGuRpGi4QuyOE4Hgre2n88OKdtvq5NaIqAXnYwTAsZyoZz3U"></script>
+    <!-- What this tab kept from before belongs to one sign-in: seen to before any other script reads it, here and on
+         every other page of the vault. See static/js/tab-store.js. -->
+    <script src="/static/js/tab-store.js?v=20261222a" integrity="sha384-WPOoEZm5T04T5nMr7Saof7v5B94Nam8pBE2Jjb6Xgdp6CPBOIdirQOuv12gdi8Jc"></script>
     <!-- Auth boot: picks the first-paint screen from whether a session token is
          cached, so an expired/logged-out load never flashes the app shell, and stops
          the browser sending any form itself before app.js has bound the handlers. It
          must stay in <head>, before the first form. See static/js/auth-boot.js. -->
-    <script src="/static/js/auth-boot.js?v=20261222a" integrity="sha384-fhvpFTP1ICgbDeamsQKkQGvbD7XF2LuUZ9v/NOJLfVQL2jcMYsMFgdtP9371KZTK"></script>
+    <script src="/static/js/auth-boot.js?v=20261222a" integrity="sha384-jhd6ELS3fEpxEn/M2M7FBhU5sjgAWgNosO+Mw7dLHGW70lG726LH4zFC6cXHI95R"></script>
     <!-- Branding boot: applies effective /branding (name, logo, favicon, theme colours)
          to the shell, pre-paint after the skin boot. See static/js/brand.js. -->
     <script src="/static/js/brand.js?v=20261126a" integrity="sha384-aTGNeKe66wOD70WJG7vorgR4wO890ETbi1sTH8ISmWjE9ur6Nq8yeSBJjxtp6Sig"></script>
@@ -184,6 +187,8 @@
                                 <button type="button" id="login-still-out" class="btn btn-secondary btn-sm">Sign out</button>
                             </div>
                         </div>
+                        <!-- Shown by app.js while the vault could not be told of a sign-out (_sayStillOwed). -->
+                        <p id="login-owed" class="alert alert-info text-left mb-md" role="status" hidden>The vault could not be reached to end your session there. This page goes on trying while it stays open.</p>
                         <div class="form-group">
                             <label for="username" id="username-label">Username</label>
                             <input type="text" id="username" name="username" class="form-control" required autocomplete="username">
@@ -4969,11 +4974,11 @@
     <script src="/static/js/key-window.js?v=20261224a" integrity="sha384-4hIFTxm3Cb9OvG/Cd0PBKeVCeZn3pmKpUREvFKREJ/QsrBNDxmjNN2qVFZvPgzv7"></script>
     <script src="/static/js/key-set-up.js?v=20261224a" integrity="sha384-N49mj4F3vhx0LuzJs6g3jHRsj40uD8cgIXTK8m3gaecluMIbW/0XaWOlxBEXdwpw"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-W1pqbM2UIheU9f14vpRpYeCnKXWGDLVHzzJvIwoDvFNIe6ZDQKCnKkMpcU9izoob"></script>
-    <script src="/static/js/app.js?v=20261223b" integrity="sha384-pXD2Jn6ldijdJZA1XM0jYXpemvNHRwxMoj/xS8Czh6ctauakzvFfXLFhYhuYvndt"></script>
+    <script src="/static/js/app.js?v=20261223b" integrity="sha384-zf2TM4ZLCRJDAkDj8wJMEnr40eMucMaU9HeNrZonSYUAxlQRGmDwEeM5qr+eoz+X"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-OvONAqEgNTBgavIuIlTTMjl96GxVgLO7wC6ycs7fO+RZx98DRhQn4DKKCh/O/uCO"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-DUqhn9nhWsPN89Lx2qa/D4BYJ0XVyPNmVgVtOJCayocbXwwEVo6Bsa/VR92daPPn"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-/CkfjoNalTsrXa+pvfxTd0+N/r5L8CDpzferVSHQZa7kHc08codIt4R2NpX+JV+6"></script>
-    <script src="/static/js/session-tabs.js?v=20261222a" integrity="sha384-Di/twMMV+vU5oRt6yM+aTXNV+QS3WOa24VbjtN+5z8dGOkFQOEsD31tdLhxKi/2+"></script>
+    <script src="/static/js/session-tabs.js?v=20261222a" integrity="sha384-EiAQrb4Vc71bdVLPs/YIJuWu5dyaKkW0nGJOs9olUNmDETMdmoX/K2vJqVwhG1rm"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
     <script src="/static/js/activity.js?v=20261222a" integrity="sha384-wGK7r80mYTmYQ1HV3LLbT3yrVgkhNFx5wac68owO+2mleo1DD8kQdh3jMjvfgt5a"></script>
     <script src="/static/js/audit-integrity.js?v=20261217a" integrity="sha384-8HWOiXMdxcpLe0OCBRvonGhTkhjmV0JrxFgwRcSg7lZiSSU86zQyZVEjClnYE/EK"></script>
@@ -4992,7 +4997,7 @@
     <script src="/static/js/account-menu.js?v=20261222a" integrity="sha384-ANxSOsLh0mt4AxxRVW7kp63u66IrVZlCvghoecDmTWe8ZYcG308T4OlnaED70itk"></script>
     <script src="/static/js/account-pages.js?v=20261221a" integrity="sha384-YPGJ/shwUt6eagF3x8INJZjYM1JCk+7E46nhGCgrV3kWJY1f/RmFdy3F5iUSvmcF"></script>
     <!-- "Your account", its tabs and forms. -->
-    <script src="/static/js/account-window.js?v=20261222a" integrity="sha384-HH3IC3BZjHTNccY+PnOawQp/Jq55FWTd2LFWjB4DLq1O0ZFytEh9z9gtJNMU+9i3"></script>
+    <script src="/static/js/account-window.js?v=20261222a" integrity="sha384-RGLbHoCtWwwP0pjap1J/FlZB/FsY6FUlojILMHadRAqEpap3smTJqqLyIxEm6WXS"></script>
     <script src="/static/js/compliance.js?v=20261223a" integrity="sha384-j+23Gn/miVhPvlHgSrltbazddE2CsHwKofePwNbmpkl6iIHvO4AGwQg0+mu1rwnw"></script>
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-bg1gVx4sxXqGO9FmXWiXbCWSW1rGdLeWtfsJghbWzG2RtDj0pWl56lapj6kcBnB8"></script>
     <script src="/static/js/main-vault.js?v=20261221a" integrity="sha384-xnb/JPxVvq7iMSMUuqN0AIVW+vDf5RQgd6LG8RiCtwbWgg5oTTp3+jh8jDk4+zZR"></script>

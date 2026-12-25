@@ -19,7 +19,7 @@ const store = () => { const m = new Map(); return { getItem: (k) => m.has(k) ? m
 const forms = {}, heard = {}, posted = [], channels = [];
 const later = (s) => Math.floor(Date.now() / 1000) + s;
 const mark = (who, sign, more) => 'session.' + Buffer.from(JSON.stringify(Object.assign({ sub: who, username: who,
-    exp: later(600), sid: 's-' + sign, sign_in_id: sign }, more))).toString('base64url') + '.s-' + sign;
+    exp: later(600), iat: later(-60), sid: 's-' + sign, sign_in_id: sign }, more))).toString('base64url') + '.s-' + sign;
 Object.assign(globalThis, {
     window: globalThis, localStorage: store(), sessionStorage: store(), authToken: null, _signingIn: false,
     _signInsSending: 0, _endedUnsent: false, _endedUnsaved: false, said: [],
@@ -74,6 +74,7 @@ STORED = "storage.setItem('authToken', %s); heard.storage({ key: 'authToken' });
     pytest.param("SessionTabs.sessionEnded(mark('ana', 'one', { is_temporary: true }));", "mark('ana', 'two')", 0,
                  id="after a temporary credential"),
     pytest.param(ENDED, "mark('ana', 'one')", 0, id="the session this tab left"),
+    pytest.param(ENDED, "mark('ana', 'one', { iat: later(-1), sid: 's-renewed' })", 1, id="its renewal in another tab"),
     pytest.param(ENDED, "mark('ana', 'two', { exp: later(-5) })", 0, id="one that has run out"),
     pytest.param("SessionTabs.atLoad(true, false);", "mark('ana', 'two')", 0, id="whose session ended is not known"),
     pytest.param("", "mark('ana', 'two')", 0, id="a page that is not the sign-in screen"),
@@ -152,6 +153,8 @@ def test_the_place_is_kept_as_ids_and_given_back_to_the_same_person_alone():
         out({ kept, opens, nav, hash: location.hash, left: sessionStorage.keys() });"""
     same = _run(ended % "mark('ana', 'two')")
     assert "Contracts" not in same["kept"] and "someone" not in same["kept"]
+    # Nor the session's own id, which opens the session together with a cookie that outlived the sign-out.
+    assert "s-one" not in same["kept"] and json.loads(same["kept"])["name"].startswith("one ")
     assert same["opens"] is True and same["hash"] == "#activity" and same["left"] == []
     assert same["nav"] == {"section": "vault", "vaultId": "v1", "path": [{"id": "f1"}]}
     # A page that opens with a session (one a sign-in elsewhere stored just before) gives nobody else the place.

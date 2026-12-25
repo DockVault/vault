@@ -31,6 +31,8 @@
  * is marked data-sign-in-queued, and the note under the button says the page is
  * still loading. app.js sends a held sign-in once, when it is ready, with what the
  * fields hold then. Until then the button itself says the page is loading.
+ *
+ * What the tab kept is seen to before this: static/js/tab-store.js.
  */
 (function () {
     'use strict';
@@ -51,79 +53,6 @@
             }
         } catch (err) { /* the browser's own sending is stopped above whatever happens here */ }
     }, true);
-})();
-
-// What this tab keeps for a reload (its sessionStorage: the unlocked password of an ordinary vault, the place in the
-// vault, the chat and the room that were open) belongs to one sign-in. A browser gives it back with a closed tab that
-// is opened again, also after the sign-out and when somebody else has signed in meanwhile. So the sign-in it was kept
-// in is written beside it, and a page that loads with another sign-in, or none, empties it here, before any other
-// script reads it. Everything goes but what STAYS names; a key somebody adds later goes too.
-var DockVaultTab = (function () {
-    'use strict';
-    var OWNER = 'dv_kept_by';
-    var STAYS = [
-        // the session itself, where the browser gives the page no local storage
-        'authToken', 'authTokenAt', 'authRenewalRefused', 'currentUser', 'userPermissions', 'isScopedTemp',
-        // why the sign-in screen is shown, where the tab was (ids), and a sign-in under way at a provider
-        'dv_signed_out_reason', 'dv_signed_out_told', 'dv_ended_as', 'dv_sso_flow', 'dv_sso_finishing'];
-
-    // The sign-in a session's marker is of. It stays the same when the session is renewed.
-    function signInOf(marker) {
-        try {
-            var claims = JSON.parse(atob(String(marker).split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-            return String(claims.sign_in_id || claims.sid || '');
-        } catch (e) { return ''; }
-    }
-
-    // From now on what the tab keeps is of the sign-in of `marker`: a sign-in on this page, or a later one of the same
-    // person that the page goes on with.
-    function keepFor(marker) {
-        try {
-            var whose = signInOf(marker);
-            if (whose) sessionStorage.setItem(OWNER, whose);
-            else sessionStorage.removeItem(OWNER);
-        } catch (e) { /* storage blocked: nothing is kept */ }
-    }
-
-    var stored = null;
-    try { stored = localStorage.getItem('authToken'); } catch (e) { /* blocked */ }
-    try {
-        stored = stored || sessionStorage.getItem('authToken');
-        var whose = signInOf(stored);
-        if (!whose || sessionStorage.getItem(OWNER) !== whose) {
-            var keys = [];
-            for (var i = 0; i < sessionStorage.length; i++) keys.push(sessionStorage.key(i));
-            keys.forEach(function (key) { if (STAYS.indexOf(key) < 0) sessionStorage.removeItem(key); });
-        }
-        keepFor(stored);
-    } catch (e) { /* blocked: nothing is kept */ }
-    return { keepFor: keepFor };
-})();
-
-// A browser remembers what is typed into a page with its tab, on the disk: after a sign-out too, and Chromium puts it
-// back by the order of the fields, so half a private note can come back as the message of a public link. A field that
-// says autocomplete="off", or one of a form that does, is not remembered. Firefox obeys the field alone. Chrome on
-// Android takes the keyboard's suggestions away from a field that says it itself, so there a text has only its form
-// say it. Which field is remembered and which is not: tests/test_what_the_browser_remembers.py.
-DockVaultTab.notKept = (function () {
-    'use strict';
-    var agent = String((typeof navigator !== 'undefined' && navigator.userAgent) || '');
-    var formAlone = /Android/.test(agent) && !/Firefox\//.test(agent);
-
-    // A text area a script makes, outside any form.
-    function notKept(field) {
-        field.setAttribute('form', 'not-kept');
-        if (!formAlone) field.setAttribute('autocomplete', 'off');
-    }
-    if (formAlone) {
-        document.addEventListener('DOMContentLoaded', function () {
-            document.querySelectorAll('textarea[autocomplete="off"]').forEach(function (field) {
-                var form = field.form;
-                if (form && form.getAttribute('autocomplete') === 'off') field.removeAttribute('autocomplete');
-            });
-        });
-    }
-    return notKept;
 })();
 
 (function () {
@@ -177,4 +106,30 @@ DockVaultTab.notKept = (function () {
         }
         if (hold) document.documentElement.setAttribute('data-sign-in-hold', hold);
     } catch (e) { /* storage blocked or a flow that is not ours: the sign-in screen as it is */ }
+})();
+
+// A browser remembers what is typed into a page with its tab, on the disk: after a sign-out too, and Chromium puts it
+// back by the order of the fields, so half a private note can come back as the message of a public link. A field that
+// says autocomplete="off", or one of a form that does, is not remembered. Firefox obeys the field alone. Chrome on
+// Android takes the keyboard's suggestions away from a field that says it itself, so there a text has only its form
+// say it. Which field is remembered and which is not: tests/test_what_the_browser_remembers.py.
+(function () {
+    'use strict';
+    var agent = String((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+    var formAlone = /Android/.test(agent) && !/Firefox\//.test(agent);
+
+    // A text area a script makes, outside any form.
+    function notKept(field) {
+        field.setAttribute('form', 'not-kept');
+        if (!formAlone) field.setAttribute('autocomplete', 'off');
+    }
+    if (formAlone) {
+        document.addEventListener('DOMContentLoaded', function () {
+            document.querySelectorAll('textarea[autocomplete="off"]').forEach(function (field) {
+                var form = field.form;
+                if (form && form.getAttribute('autocomplete') === 'off') field.removeAttribute('autocomplete');
+            });
+        });
+    }
+    if (typeof DockVaultTab !== 'undefined') DockVaultTab.notKept = notKept;      // static/js/tab-store.js
 })();

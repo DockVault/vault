@@ -43,7 +43,8 @@ def wrong(page: Page):
 
 
 def _refuse(page: Page, path, times=1, status=503, tell="1", body=None):
-    """The first ``times`` questions for ``path`` are refused; the list it answers grows with every question."""
+    """The first ``times`` questions for ``path`` are refused; the list it answers grows with every question. ``status``
+    None: they get no answer."""
     asked = []
 
     def answer(route):
@@ -52,7 +53,9 @@ def _refuse(page: Page, path, times=1, status=503, tell="1", body=None):
         asked.append(time.monotonic())
         if len(asked) > times:
             return route.fallback()
-        headers = {"Content-Type": "application/json", **({"Retry-After": tell} if status == 503 else {})}
+        if status is None:
+            return route.abort()
+        headers = {"Content-Type": "application/json", **({"Retry-After": tell} if status in (429, 503) else {})}
         said = body or ({"detail": SENTENCE, "reason": "busy"} if status == 503 else {"detail": "Not for you."})
         return route.fulfill(status=status, headers=headers, body=json.dumps(said))
     page.route(lambda url: re.fullmatch(path, urlparse(url).path) is not None, answer)

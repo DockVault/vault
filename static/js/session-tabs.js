@@ -22,8 +22,9 @@
 // refusal may reach it first, while the other tab's sign-in is still on its way: that tab says when it sends one
 // (sending), and a refused tab waits for it (underWay) before it signs out.
 //
-// What is kept in this tab's sessionStorage after a session has ended (ENDED_KEY): the account's id, the session's,
-// and where the tab was, as ids only: no name of a vault, a folder or a person. It opens nothing and is read once.
+// What is kept in this tab's sessionStorage after a session has ended (ENDED_KEY): the account's id, which session it
+// was (nameOf), and where the tab was, as ids only: no name of a vault, a folder or a person. It opens nothing and is
+// read once.
 (function () {
     'use strict';
 
@@ -33,7 +34,7 @@
     const UNDER_WAY_MS = 15000;               // a sign-in said to be on its way is waited for this long at most
     const STORING_MS = 1000;                  // and this long once it is answered, for its tab to store the marker
 
-    // Of the session that ended in this tab: { who, sid, place, unsent, unsaved, passed }. `passed` is the sign-in
+    // Of the session that ended in this tab: { who, name, place, unsent, unsaved, passed }. `passed` is the sign-in
     // that was stored when the person pressed Sign out here: not one to open by itself.
     let ended = null;
     let onSignInScreen = false;               // this page is, or was left by its session on, the sign-in screen
@@ -44,7 +45,11 @@
     const samePerson = (a, b) => !!a && !!b && !!a.sub && a.sub === b.sub && a.username === b.username
         && !a.is_temporary && !b.is_temporary;
 
-    const signInOf = (claims) => claims.sign_in_id || claims.sid || null;
+    const signInOf = (claims) => claims.sign_in_id || null;
+
+    // Which session it is: the sign-in it is of and the second it began, which a renewal changes. Never the session's
+    // own id: with the browser's cookie, which outlives a sign-out the vault did not hear of, that opens the session.
+    const nameOf = (claims) => `${claims.sign_in_id || ''} ${claims.iat || ''}`;
 
     // Whether the session of `stored` is running and of the same person as that of `marker`.
     const samePersonRunning = (marker, stored) => {
@@ -79,9 +84,9 @@
         onSignInScreen = true;
         const claims = claimsOf(marker);
         if (!claims) return;
-        ended = { who: claims.is_temporary ? null : (claims.sub || null), sid: claims.sid || null, place: place() };
+        ended = { who: claims.is_temporary ? null : (claims.sub || null), name: nameOf(claims), place: place() };
         const stored = asked ? claimsOf(readMarker()) : null;
-        if (stored && stored.sid !== ended.sid) ended.passed = signInOf(stored);
+        if (stored && nameOf(stored) !== ended.name) ended.passed = signInOf(stored);
     }
 
     // For the page that replaces this one (_writeSignedOutKeys: a refusal may clear the tab's storage in between).
@@ -103,7 +108,7 @@
         const claims = claimsOf(marker);
         if (!running(claims) || claims.is_temporary || !claims.sub) return false;
         if (!ended) return !unknown;
-        return !!ended.who && ended.who === claims.sub && ended.sid !== claims.sid
+        return !!ended.who && ended.who === claims.sub && ended.name !== nameOf(claims)
             && !(ended.passed && ended.passed === signInOf(claims));
     }
 
@@ -147,7 +152,7 @@
     function open(stored) {
         const to = ended ? ended.place : place();
         if (_hashForSignIn) to.hash = _hashForSignIn;
-        ended = { who: claimsOf(stored).sub, sid: null, place: to, unsent: !!(ended && ended.unsent),
+        ended = { who: claimsOf(stored).sub, name: null, place: to, unsent: !!(ended && ended.unsent),
             unsaved: !!(ended && ended.unsaved) };
         write();
         _signingIn = true;                    // a replacement put off by the sign-out does not come between
@@ -167,7 +172,7 @@
     function heldStill() {
         const stored = readMarker();
         const claims = claimsOf(stored);
-        return still && !authToken && ended && running(claims) && claims.sid === ended.sid ? stored : null;
+        return still && !authToken && ended && running(claims) && nameOf(claims) === ended.name ? stored : null;
     }
 
     function over() {

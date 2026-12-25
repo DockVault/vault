@@ -742,6 +742,7 @@
             const forced = !!(p && p.force_no_remember_vault_password === true);
             state.forceNoRememberVaultPassword = forced;
             if (!forced) return;
+            state.rememberForbidden();
             never.checked = true;
             never.disabled = true;
             forcedNote.style.display = '';
