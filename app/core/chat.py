@@ -926,10 +926,12 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread=N
         if live:
             heir = str(min(live, key=lambda r: (r[0].joined_at or datetime.min, str(r[0].user_id)))[0].user_id)
     people = []
+    mine = str(me.id)
     for m, username, active in members:
-        role = "owner" if str(m.user_id) == heir else ("member" if heir and m.place == "owner" else m.place)
-        entry = {"id": str(m.user_id), "username": username, "role": role, "active": bool(active)}
-        if receipts and (entry["id"] == str(me.id) or entry["id"] in shown):
+        uid = str(m.user_id)
+        role = "owner" if uid == heir else ("member" if heir and m.place == "owner" else m.place)
+        entry = {"id": uid, "username": username, "role": role, "active": bool(active)}
+        if receipts and (uid == mine or uid in shown):
             entry["last_read_seq"] = int(m.last_read_seq or 0)
         people.append(entry)
     if photos is None:
@@ -940,7 +942,7 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread=N
                 entry["photo"] = photos[entry["id"]]
     title = unseal(conv.id, conv.enc_title, "title") if conv.kind == GROUP else None
     if conv.kind == DIRECT:
-        other = next((p for p in people if p["id"] != str(me.id)), None)
+        other = next((p for p in people if p["id"] != mine), None)
         title = other["username"] if other else "Conversation"
     role = "owner" if str(member.user_id) == heir else member.place
     asked = {}
@@ -958,12 +960,14 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread=N
 
 
 def _people_in(db, which) -> list:
-    """(a membership, the person's name, whether they are active) of each membership that is ``which``. Rows of columns,
-    which take a fraction of what the objects would."""
+    """(a membership, the person's name, whether they are active) of each membership that is ``which``. Rows of the
+    columns a page is shown and no more, which take a fraction of what the objects would: every member of every chat is
+    a row of the chat list, thousands of them."""
     from sqlalchemy import select
     from app.core.models import ChatMember, User
     return [(row, row.username, row.is_active) for row in db.execute(
-        select(ChatMember.__table__, User.username, User.is_active)
+        select(ChatMember.conversation_id, ChatMember.user_id, ChatMember.place, ChatMember.joined_at,
+               ChatMember.last_read_seq, User.username, User.is_active)
         .join(User, User.id == ChatMember.user_id).where(which))]
 
 

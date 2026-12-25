@@ -16,8 +16,10 @@
 
 The routes and the file copies are exercised on the running app by tests/test_api_chat.py.
 """
+import json
 import uuid
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -398,6 +400,37 @@ def test_what_is_new_is_counted_from_the_messages_whatever_the_conversation_says
         db.commit()
         assert chat.unread_total(db, _me(db, w.bob)) == 1
     assert _list(w, w.bob)[0]["unread"] == 1
+
+
+def test_the_list_reads_of_each_member_what_it_shows_and_writes_its_answer_once(room):
+    """Every member of every chat is a row of this list, thousands of them for one person: no more is read of one than
+    the page is shown, and the route gives the answer as it is sent, made in its worker thread. (mutations: the
+    memberships read whole; the answer left to FastAPI, which goes through it again, on the event loop)"""
+    from sqlalchemy import event
+    from starlette.responses import Response
+    from app.api import chat_router as routes
+    w = room
+    gid = _group(w, w.ada, "Team", [w.bob, w.cy])
+    _say(w, w.bob, gid, "hello")
+    sent = []
+
+    def seen(_conn, _cursor, statement, *_a):
+        sent.append(statement)
+    event.listen(w.engine, "before_cursor_execute", seen)
+    try:
+        with _db(w) as db:
+            answer = routes.list_conversations(current_user=_me(db, w.ada), db=db,
+                                               request=SimpleNamespace(headers={}))
+    finally:
+        event.remove(w.engine, "before_cursor_execute", seen)
+    of_members = [s for s in sent if "FROM chat_members JOIN users" in s and "users.username" in s]
+    assert len(of_members) == 1 and "last_read_seq" in of_members[0]
+    assert not [c for c in ("muted", "cleared_seq", "joined_seq", "cleared_at") if c in of_members[0]], of_members
+    assert isinstance(answer, Response)
+    said = json.loads(answer.body)
+    assert said == {"conversations": _list(w, w.ada), "invitations": []}
+    assert {p["username"]: p["role"] for p in said["conversations"][0]["members"]} == {
+        "ada": "owner", "bob": "member", "cy": "member"}
 
 
 def test_a_retry_with_the_same_client_id_is_written_once(room):
