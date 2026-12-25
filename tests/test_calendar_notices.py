@@ -155,6 +155,16 @@ def test_one_time_of_a_series_with_an_event_of_its_own(told):
         [("cancelled", series, {"bob"}), ("cancelled", same.id, {"bob", "cyd"})], key=str)
 
 
+def test_what_is_saved_with_a_time_of_a_series_is_told_with_it(told):
+    series = _create(told, told.ada, told.bob, times=WEEKLY).id
+    # The same time, and it is a vote now: another time, for those who are in the series already.
+    vote = _move(told, told.ada, series, 1, told.bob, in_series=[told.bob], state="vote")
+    assert _news(told, vote) == [("changed", vote.id, {"bob"})]
+    # Somebody new in the series, by the same request.
+    both = _move(told, told.ada, series, 2, told.bob, in_series=[told.bob, told.dan])
+    assert _news(told, both) == [("invited", series, {"dan"})]
+
+
 # --------------------------------------------------------------------------- the bell
 
 def test_the_bell_names_who_organises_it_and_has_one_line_for_each_event_and_kind(told):
@@ -261,6 +271,14 @@ def test_names_stay_out_where_the_person_wants_it_and_where_the_sign_in_has_ende
     assert [(n["title"], n["url"]) for n in _to(told, hides)] == [("Team Vault", "/#calendar")]
     assert [(n["title"], n["url"]) for n in _to(told, ended)] == [("Team Vault", "/")]
     assert "ada" not in json.dumps(told.sent, default=str) and done.news
+
+
+def test_a_sign_in_that_ends_on_the_way_out_takes_the_name_with_it(told):
+    _phone(told, told.bob, lives=True)
+    _send(told, _create(told, told.ada, told.bob))
+    with told.factory() as db:
+        send, = pn._plan_event(db, told.jobs[0], DAY).sends
+    assert [json.loads(body)["title"] for body in (send.body, send.ended_body)] == ["ada", "Team Vault"]
 
 
 def test_a_device_that_only_reminders_still_reach_gets_nothing_else(told):
@@ -397,6 +415,10 @@ def test_a_vote_opened_shortly_before_its_end_is_told_an_hour_before(told):
     # Opened less than an hour before: the invitation says enough.
     _vote(told, told.cyd, opened=ENDS - timedelta(minutes=50))
     assert _voters(told, ENDS - timedelta(minutes=49)) == (0, {"bob"})
+    # So does the word of a change made then, to who was invited long before.
+    changed = _vote(told, told.dan)
+    _saved(told, changed, ENDS - timedelta(minutes=50), people=False)
+    assert _voters(told, ENDS - timedelta(minutes=49)) == (0, {"bob"})
 
 
 @pytest.mark.parametrize("what", ["no end", "over", "decided", "no calendar", "late", "invited since", "not saving"])
@@ -426,5 +448,5 @@ def test_the_minutes_look_asks_for_votes_too(told, monkeypatch):
     monkeypatch.setattr(rem, "sweep_once", lambda now, since: looked.append(("events", since)))
     monkeypatch.setattr(rem, "votes", lambda now, since: looked.append(("votes", since)))
     monkeypatch.setattr(rem, "_looked", DAY)
-    rem._look()
+    rem._one_round()
     assert looked == [("events", DAY), ("votes", DAY)] and rem._looked != DAY

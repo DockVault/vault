@@ -25,6 +25,7 @@ METHODS = {"log_action": 0, "log_custom_action": 0, "build_row": 0, "log_error":
 
 # Wrappers that pass their own `action` parameter to the logger: the check moves to their callers.
 PASS_THROUGH = {
+    ("app/api/calendar_router.py", "_record"),
     ("app/api/api_server.py", "_audit_access_change"),
     ("app/api/api_server.py", "_audit_device"),
     ("app/api/api_server.py", "_audit_note_link_tag"),

@@ -89,7 +89,7 @@ def test_an_event_over_several_days_keeps_its_length_and_ends_after_it_begins(fo
 
 
 def test_ending_early_is_offered_for_hours_and_not_for_whole_days(form):
-    page = form({"when": [{"day": "2027-03-01", "clock": "09:00"}]}, habits={"minutes": 60, "pause": 5})
+    page = form({"when": [{"day": "2027-03-01", "clock": "09:00"}]}, habits={"pause": 5, "minutes": 60})
     assert form.draft()["when"][0]["minutes"] == 55, "as long as they like it, less the end"
     early = page.get_by_label("End 5 minutes early")
     assert early.is_visible() and early.is_checked()

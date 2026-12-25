@@ -180,8 +180,8 @@ COUNTED = {
 # actions too; an administrator's handing a room over (or, before it, taking one over) is of the Administration kind,
 # kept with its rows, and counted above. A temporary administrator, whose changes this counts, is refused every one of
 # them (run_admins.NO_CHAT, NO_ROOMS).
-NOT_COUNTED_KINDS = ("accounts", "chat", "devices", "files", "notes", "public_links", "shares", "sign_in",
-                     "temp_credentials", "upload_links", "vaults", "zero_knowledge")
+NOT_COUNTED_KINDS = ("accounts", "calendar", "chat", "devices", "files", "notes", "public_links", "shares",
+                     "sign_in", "temp_credentials", "upload_links", "vaults", "zero_knowledge")
 
 
 def test_every_action_of_the_counted_kinds_is_counted_or_named_as_no_change():

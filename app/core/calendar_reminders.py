@@ -290,7 +290,7 @@ _executor: Optional[ThreadPoolExecutor] = None
 _looked: Optional[datetime] = None
 
 
-def _look() -> None:
+def _one_round() -> None:
     global _looked
     now = datetime.utcnow()
     sweep_once(now, _looked)
@@ -301,7 +301,7 @@ def _look() -> None:
 def _minute() -> None:
     from app.core import one_at_a_time
     if on():
-        one_at_a_time.run_alone(one_at_a_time.CALENDAR_REMINDERS, _look)
+        one_at_a_time.run_alone(one_at_a_time.CALENDAR_REMINDERS, _one_round)
 
 
 async def run_forever() -> None:
