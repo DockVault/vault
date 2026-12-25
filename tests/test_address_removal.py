@@ -5,13 +5,16 @@ throwaway SQLite database with a chain of its own (tests/_removal_env.py).
   nothing to take out and says nothing of it.
 - What is no record goes with the first pass: beside sessions, uploads and sign-ins under way, counts and locks under
   an address in the database and in the cache, the words of notices, a saved search, a detection marked expected, a
-  provider's token that names one, in the database or waiting in the cache. The cache's copy on the disk is written again and its slow commands are forgotten.
+  provider's token that names one, in the database or waiting in the cache. Only the vault's own keys are touched there.
+- The cache's copy on the disk is over only once its server shows one begun after the deletion that ended well; what a
+  server does not answer is said once, in the log and in Settings.
 - Alerts and failed sign-ins kept in full go in the held job, but for those a rule keeps, which are named.
 - The audit log's go through a removal the server asks for, and the chain still verifies: no waiting time, of
   addresses alone, only while .env keeps none, and nobody cancels it on a page.
 - With the switch off nothing of all this runs.
 
-What PostgreSQL keeps of the values apart from the rows is in tests/test_address_removal_pg.py.
+What PostgreSQL keeps of the values apart from the rows is in tests/test_address_removal_pg.py, and the cache's copy on
+the disk of a real Redis in tests/test_address_removal_redis.py.
 """
 import base64
 import json
@@ -19,7 +22,7 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from redis.exceptions import ResponseError
+from redis.exceptions import NoPermissionError, ResponseError
 
 from _audit_chain_env import T0, failures
 from _erase_env import add_tables
@@ -44,32 +47,64 @@ PLACE = "place-" + "0a" * 16
 
 
 class Cache:
-    """The few calls of the cache the job makes."""
+    """The few calls of the cache the job makes. A copy it is told to write (``copy``: the keys and commands in it) is
+    done after ``takes`` looks at INFO, with what the keys were when it was begun, or as ``ends`` says: "err", or
+    "stopped", which leaves no trace in the server's account."""
 
     def __init__(self, texts=(), hashes=None):
         self.texts, self.hashes, self.values = set(texts), dict(hashes or {}), {}
         self.config = {"save": "3600 1 300 100", "appendonly": "no"}
         self.asked, self.refuses = [], {}
         self.slow = ["SCAN 0 COUNT 500", f"DEL rate_limit:login_ip:{V4}"]
+        self.copy, self.under, self.takes, self.ends = {}, None, 1, "ok"
+        self.server = {"run_id": "a", "rdb_bgsave_in_progress": 0, "rdb_last_bgsave_status": "ok",
+                       "rdb_last_save_time": 1000, "aof_rewrite_in_progress": 0, "aof_rewrite_scheduled": 0,
+                       "aof_last_bgrewrite_status": "ok"}
 
     def _ask(self, name):
         self.asked.append(name)
         if name in self.refuses:
-            raise ResponseError(self.refuses[name])
+            raise self.refuses[name] if isinstance(self.refuses[name], Exception) else ResponseError(self.refuses[name])
 
     def config_get(self, name):
         self._ask("config")
         return {name: self.config[name]} if name in self.config else {}
 
-    def get(self, raw):
-        value = self.values.get(raw.decode())
-        return value.encode() if value is not None else None
+    BUSY = {"save": "rdb_bgsave_in_progress", "rewrite": "aof_rewrite_in_progress"}
+
+    def writes(self, kind):
+        assert self.under is None, "two copies at once"
+        self.under = [kind, self.takes, sorted(self.texts)]
+        self.server[self.BUSY[kind]] = 1
 
     def bgsave(self, schedule=True):
         self._ask("save")
+        self.writes("save")
 
     def bgrewriteaof(self):
         self._ask("rewrite")
+        self.writes("rewrite")
+
+    def info(self):
+        self._ask("info")
+        self.server["now"] = self.server.get("now", 1000) + 1
+        if self.under:
+            self.under[1] -= 1
+            if self.under[1] < 0:
+                kind, _, what = self.under
+                self.under = None
+                self.server[self.BUSY[kind]] = 0
+                if self.ends != "stopped":
+                    self.server[{"save": "rdb_last_bgsave_status", "rewrite": "aof_last_bgrewrite_status"}[kind]] = self.ends
+                if self.ends == "ok":
+                    self.copy[kind] = what
+                    if kind == "save":
+                        self.server["rdb_last_save_time"] = self.server["now"]
+        return dict(self.server)
+
+    def get(self, raw):
+        value = self.values.get(raw.decode())
+        return value.encode() if value is not None else None
 
     def slowlog_get(self, num=None):
         self._ask("slow")
@@ -80,7 +115,7 @@ class Cache:
         self.slow = []
 
     def scan_iter(self, count=None, _type=None, match=None):
-        names = list(self.hashes) if _type == "HASH" else [*self.texts, *self.hashes]
+        names = {"HASH": list(self.hashes), "STRING": list(self.texts)}.get(_type, [*self.texts, *self.hashes])
         return iter([n.encode() for n in names])
 
     def delete(self, raw):
@@ -104,6 +139,7 @@ def cache(monkeypatch):
     from app.core import database
     store = Cache()
     monkeypatch.setattr(database, "redis_client", store)
+    monkeypatch.setattr(gone, "_COPY_PAUSE_SECONDS", 0)
     return store
 
 
@@ -279,46 +315,172 @@ def test_a_token_waiting_in_the_cache_for_the_second_step_goes_too(env, cache):
     assert cache.texts == {"sso:logout-hint:2"}
 
 
-@pytest.mark.parametrize("config,asked", [
+def _stored_is_over(env):
+    with env.session() as db:
+        return bool(gone.recorded(db).get("stored"))
+
+
+def _waits(env):
+    """What the vault says it waits for with the cache's step, as Settings shows it."""
+    _pass(env, gone.run_recorded)
+    return status(env)["waits"]
+
+
+def _switched_on(env, cache):
+    cache.texts.add(f"rate_limit:login_ip:{V4}")
+    cache.copy = {"save": ["an older copy"], "rewrite": ["an older copy"]}
+    switch(env, True)
+    start(env)
+
+
+@pytest.mark.parametrize("config,kept", [
     ({"save": "3600 1", "appendonly": "no"}, ["save"]), ({"save": "", "appendonly": "yes"}, ["rewrite"]),
     ({"save": "3600 1", "appendonly": "yes"}, ["rewrite", "save"]), ({"save": "", "appendonly": "no"}, []),
 ])
-def test_the_caches_copy_on_the_disk_is_written_again_where_it_keeps_one(env, cache, config, asked):
+def test_the_caches_copy_on_the_disk_is_written_again_where_it_keeps_one(env, cache, config, kept):
     """Else it holds the keys that were deleted until enough of them changed for the cache to save by itself. A cache
     that keeps nothing on the disk is not made to."""
-    cache.texts.add(f"rate_limit:login_ip:{V4}")
+    _switched_on(env, cache)
     cache.config = config
-    switch(env, True)
-    start(env)
     _pass(env, gone.run_stored)
-    assert cache.asked == ["config", "config", *asked, "slow", "slow gone"] and cache.texts == set()
-    with env.session() as db:
-        assert gone.recorded(db)["stored"] is True
+    assert [a for a in cache.asked if a in ("save", "rewrite")] == kept and cache.texts == set()
+    assert [k for k, what in cache.copy.items() if what == []] == sorted(kept, reverse=True)
+    assert _stored_is_over(env) and status(env)["beyond"] is None and env.said == []
 
 
-def test_a_copy_being_written_as_the_keys_went_is_not_taken_for_a_new_one(env, cache):
-    cache.refuses = {"save": "Background save already in progress"}
-    switch(env, True)
-    start(env)
+def test_a_copy_that_takes_long_is_waited_for(env, cache, monkeypatch):
+    monkeypatch.setattr(gone, "_COPY_SECONDS", 0)
+    _switched_on(env, cache)
+    cache.takes = 3
     _pass(env, gone.run_stored)
-    with env.session() as db:
-        assert not gone.recorded(db).get("stored")
-    assert "the next pass tries again" in env.said[0]
-    cache.refuses = {}
+    assert not _stored_is_over(env) and gone.CACHE_WRITES in _waits(env)
     _pass(env, gone.run_stored)
-    with env.session() as db:
-        assert gone.recorded(db)["stored"] is True
+    assert not _stored_is_over(env) and cache.asked.count("save") == 1, "the one under way is looked at, not begun anew"
+    while not _stored_is_over(env):
+        _pass(env, gone.run_stored)
+    assert cache.asked.count("save") == 1 and cache.copy["save"] == []
 
 
-def test_a_cache_run_elsewhere_that_answers_none_of_this_holds_nothing_up(env, cache):
-    cache.refuses = {k: "unknown command, or not permitted" for k in ("config", "save", "rewrite", "slow")}
-    cache.texts.add(f"rate_limit:login_ip:{V4}")
-    switch(env, True)
-    start(env)
+@pytest.mark.parametrize("kind,config", [("save", {"save": "3600 1", "appendonly": "no"}),
+                                         ("rewrite", {"save": "", "appendonly": "yes"})])
+def test_a_copy_that_could_not_be_written_is_not_taken_for_one(env, cache, kind, config):
+    """The folder is full, or not the server's to write to: the old copy is still there, with the addresses in it."""
+    _switched_on(env, cache)
+    cache.config, cache.ends = config, "err"
+    for _ in range(2):
+        _pass(env, gone.run_stored)
+        assert not _stored_is_over(env) and gone.CACHE_FAILED in _waits(env) and cache.copy[kind] == ["an older copy"]
+    assert len(env.said) == 2 and gone.CACHE_FAILED in env.said[0]
+    cache.ends = "ok"
     _pass(env, gone.run_stored)
-    assert cache.texts == set() and env.said == []
-    with env.session() as db:
-        assert gone.recorded(db)["stored"] is True
+    assert _stored_is_over(env) and cache.copy[kind] == [] and gone.CACHE_FAILED not in _waits(env)
+
+
+def test_the_server_that_cannot_begin_a_copy_has_not_written_one(env, cache):
+    _switched_on(env, cache)
+    cache.refuses = {"save": "Can't save in background: fork: Cannot allocate memory"}
+    _pass(env, gone.run_stored)
+    assert not _stored_is_over(env) and gone.CACHE_FAILED in _waits(env)
+
+
+def test_a_copy_begun_before_the_keys_went_is_not_taken_for_a_new_one(env, cache):
+    _switched_on(env, cache)
+    cache.writes("save")
+    _pass(env, gone.run_stored)
+    assert _stored_is_over(env) and cache.asked.count("save") == 1 and cache.copy["save"] == []
+
+
+def test_a_copy_begun_before_a_later_deletion_is_not_enough(env, cache, monkeypatch):
+    """A process of the release before that still ran wrote one more key while the copy was being written."""
+    monkeypatch.setattr(gone, "_COPY_SECONDS", 0)
+    _switched_on(env, cache)
+    _pass(env, gone.run_stored)
+    late = f"rate_limit:login_ip:{V6}"
+    cache.texts.add(late)
+    cache.under[2].append(late)
+    monkeypatch.setattr(gone, "_COPY_SECONDS", 10)
+    _pass(env, gone.run_stored)
+    assert _stored_is_over(env) and cache.asked.count("save") == 2 and cache.copy["save"] == []
+
+
+@pytest.mark.parametrize("what", ["stopped", "started again"])
+def test_a_copy_that_was_broken_off_is_begun_again(env, cache, monkeypatch, what):
+    """The server says "ok" of its last save, which is the one before the deletion."""
+    monkeypatch.setattr(gone, "_COPY_SECONDS", 0)
+    _switched_on(env, cache)
+    _pass(env, gone.run_stored)
+    if what == "stopped":
+        cache.ends = "stopped"
+        while cache.under:
+            cache.info()
+    else:
+        cache.under = None
+        cache.server |= {"run_id": "b", "rdb_bgsave_in_progress": 0, "rdb_last_save_time": 2000}
+    assert not _stored_is_over(env) and cache.copy["save"] == ["an older copy"]
+    cache.ends = "ok"
+    monkeypatch.setattr(gone, "_COPY_SECONDS", 10)
+    _pass(env, gone.run_stored)
+    assert _stored_is_over(env) and cache.asked.count("save") == 2 and cache.copy["save"] == []
+
+
+@pytest.mark.parametrize("refuses", [
+    dict.fromkeys(("config", "save", "rewrite", "info", "slow"), NoPermissionError("this user has no permissions to run it")),
+    {"config": "unknown command 'CONFIG'"}, {"info": "unknown command 'INFO'"},
+    {"save": "BGSAVE is not allowed"}, {"slow": "unknown command 'SLOWLOG'"}])
+def test_a_server_that_does_not_answer_holds_nothing_up_and_its_keeper_is_told_once(env, cache, refuses):
+    _switched_on(env, cache)
+    cache.refuses = refuses
+    _pass(env, gone.run_stored)
+    assert cache.texts == set() and _stored_is_over(env)
+    _pass(env, gone.run_stored)
+    assert env.said == [f"Warning: KEEP_NO_ADDRESSES: {gone.CACHE_UNSEEN}"]
+    assert status(env)["beyond"] == gone.CACHE_UNSEEN + "."
+
+
+def test_it_is_said_once_also_where_something_else_takes_more_passes(env, cache):
+    _switched_on(env, cache)
+    cache.refuses, cache.ends = {"slow": "unknown command 'SLOWLOG'"}, "err"
+    for _ in range(3):
+        _pass(env, gone.run_stored)
+        assert not _stored_is_over(env)
+    assert [gone.CACHE_UNSEEN in said for said in env.said].count(True) == 1 and len(env.said) == 4
+
+
+@pytest.mark.parametrize("lacks", ["save", "appendonly", "rdb_last_bgsave_status", "run_id"])
+def test_a_server_that_leaves_a_thing_out_of_its_answer_has_not_answered(env, cache, lacks):
+    _switched_on(env, cache)
+    cache.config.pop(lacks, None)
+    cache.server.pop(lacks, None)
+    _pass(env, gone.run_stored)
+    assert _stored_is_over(env) and status(env)["beyond"]
+
+
+def test_what_is_under_way_as_the_switch_is_turned_on_ends_before_the_copy_is_written(env, cache):
+    """A sign-in begun a minute before has the address in its value. It ends by itself; written then, the copy on the
+    disk would hold it for as long as nothing much changes in the cache."""
+    _switched_on(env, cache)
+    cache.texts |= {"sso:state:1", "shop:visit"}
+    cache.values = {"sso:state:1": json.dumps({"client_ip": V4}), "shop:visit": V4}
+    _pass(env, gone.run_stored)
+    assert not _stored_is_over(env) and gone.CACHE_UNDER_WAY in _waits(env) and "save" not in cache.asked
+    cache.texts.discard("sso:state:1")
+    _pass(env, gone.run_stored)
+    assert _stored_is_over(env) and cache.copy["save"] == ["shop:visit"]
+
+
+def test_nothing_that_names_an_address_is_under_way_for_longer_than_that(env, cache):
+    from app.api import api_server
+    from app.core import sign_in_codes, sso_state
+    from app.services import sign_in
+    assert gone._UNDER_WAY_SECONDS >= max(sso_state.STATE_TTL_SECONDS, sso_state.HANDOVER_TTL_SECONDS,
+                                          sign_in_codes.CODE_TTL_SECONDS, sign_in.PRE_AUTH_TTL_MINUTES * 60,
+                                          api_server._PUBLINK_GRANT_TTL)
+    _switched_on(env, cache)
+    cache.texts.add("operation:1")
+    cache.values = {"operation:1": json.dumps({"filename": f"trace of {V4}.txt"})}     # a person's own words
+    env.clock.at += timedelta(seconds=gone._UNDER_WAY_SECONDS)
+    _pass(env, gone.run_stored)
+    assert _stored_is_over(env)
 
 
 def test_what_other_programs_keep_in_the_same_cache_stays(env, cache):
@@ -340,8 +502,7 @@ def test_a_cache_that_cannot_be_read_is_asked_again(env, cache, monkeypatch):
     start(env)
     monkeypatch.setattr(cache, "scan_iter", lambda **k: (_ for _ in ()).throw(ConnectionError("down")))
     _pass(env, gone.run_stored)
-    with env.session() as db:
-        assert not gone.recorded(db).get("stored")
+    assert not _stored_is_over(env) and gone.CACHE_AWAY in _waits(env)
     assert len(env.said) == 1 and "the next pass tries again" in env.said[0]
 
 

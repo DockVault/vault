@@ -1620,7 +1620,9 @@ part of one. What that changes:
 - **`sso_sessions.id_token_enc`** and the sign-ins under way in the cache hold no ID token that names an address, which a
   provider can be set up to put there: an encrypted mark takes its place, and a sign-out at the provider goes without it.
 - **PostgreSQL's statistics** (`pg_statistic`) hold samples of the values of a column. The removal of what was stored
-  before ends with those of its tables made again, and the cache writes its copy on the disk again.
+  before ends with those of its tables made again.
+- **The cache's copy on the disk**, where it keeps one, is written again after its keys were cleaned: until the cache
+  reports that such a copy ended well, the removal is not over.
 - **Notices and emails** leave out the address they named. A saved Activity search keeps none, and a detection cannot be
   marked expected by one.
 - **What stays**: the browser's description, at its own recording level; the networks an administrator listed for the

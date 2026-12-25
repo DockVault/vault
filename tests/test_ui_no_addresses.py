@@ -32,7 +32,11 @@ def _answer_with(page: Page, path, **more):
     ({"since": "2026-12-20T08:00:00Z", "cleared_at": None, "waits": ["the audit log"], "fresh": False},
      "Still to do: the audit log."),
     ({"since": "2026-12-20T08:00:00Z", "cleared_at": "2026-12-20T10:00:00Z", "waits": [], "fresh": False},
-     "The addresses it stored before are gone since")], ids=["a new vault", "under way", "gone"])
+     "The addresses it stored before are gone since"),
+    ({"since": "2026-12-20T08:00:00Z", "cleared_at": "2026-12-20T10:00:00Z", "waits": [], "fresh": False,
+      "beyond": "The cache server (Redis) does not let this vault see it."},
+     "The cache server (Redis) does not let this vault see it.")],
+    ids=["a new vault", "under way", "gone", "gone but for the cache's own copy"])
 def test_settings_say_that_it_is_on_with_the_advanced_settings_shown_or_not(
         page: Page, activity_admin, state, says):  # noqa: F811
     _answer_with(page, "**/settings/recording", addresses={"kept": False, **state})

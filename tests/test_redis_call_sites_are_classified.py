@@ -130,8 +130,10 @@ _REGISTRY = {
     },
     "core/address_removal.py": {                 # a vault told to keep no addresses: the sweep of the counts kept
         "_cache": ("E", 6),                      # under one, by the pruner's own thread, never on the loop; one that
-        "_cache_copies": ("E", 4),               # fails is told and tried again by the next pass. And the cache's own
-    },                                           # copy on the disk, asked for from the same thread
+        "_under_way": ("E", 2),                  # fails is told and tried again by the next pass. And the server's own
+        "_cache_copies": ("E", 4),               # copy on the disk and its list of slow commands, asked for from the
+        "_slow_commands": ("E", 2),              # same thread
+    },
     "core/internal_tls.py": {                    # the proof that the vault reaches the cache over TLS: a command
         "probe": ("E", 1),                       # of its own (python -m app.core.internal_tls probe), one ping
     },                                           # in that process, never on the server's loop

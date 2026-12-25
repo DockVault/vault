@@ -151,7 +151,7 @@ def jobs(full, monkeypatch):
     from app.core.config import settings
     sessions = sessionmaker(full)
     monkeypatch.setattr(settings, "keep_no_addresses", True)
-    monkeypatch.setattr(gone, "_cache_cleared", lambda: True)
+    monkeypatch.setattr(gone, "_cache_cleared", lambda p: None)
     monkeypatch.setattr(gone, "_audit_log", lambda p: None)
     said = []
     monkeypatch.setattr(retention, "_say", said.append)

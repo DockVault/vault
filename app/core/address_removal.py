@@ -10,8 +10,8 @@ What was stored goes with the pruner's passes (app/core/retention.py, every 15 m
 
 - run_stored (``stored_addresses``): what is no record: the address beside a session, a sign-in under way and an
   anonymous upload; an identity provider's token that names one, kept with a session for signing out there too; counts
-  and locks kept under an address, in the database and in the cache (whose copy on the disk is written again); the
-  words of a notice; a saved search's address; a detection marked expected by its address (the entry goes: it could
+  and locks kept under an address, in the database and in the cache; the cache's copy on its disk, over only once the
+  cache's own account shows one that was begun after that and ended well (``_cache_copies``); the words of a notice; a saved search's address; a detection marked expected by its address (the entry goes: it could
   match nothing again).
 - run_recorded (``recorded_addresses``): the security alerts and the failed sign-ins kept in full, and the audit log.
   The hold switch stops it, and a row that a legal hold or a compliance case keeps stays as it is until it is let go.
@@ -49,6 +49,15 @@ HELD = "the hold switch is on"
 AUDIT_WAITS = "the audit log's addresses are being taken out"
 STORED_WAITS = "sessions, counts and notices are being gone through"
 STATISTICS_WAIT = "the database's statistics on the values that were taken out are being made again"
+CACHE_AWAY = "the cache cannot be reached"
+CACHE_UNDER_WAY = "a sign-in or a download begun before is still in the cache, for ten minutes at most"
+CACHE_WRITES = "the cache is writing its copy on the disk again"
+CACHE_FAILED = "the cache could not write its copy on the disk again, and its own log says why"
+# Said once in the log, and in Settings from then on: the vault cannot see to this.
+CACHE_UNSEEN = ("The cache server (Redis) does not let this vault see or renew what it keeps beside its keys: a copy on "
+                "its disk, and a list of slow commands. Those from before may still name addresses. Whoever runs that "
+                "server can have the copy written again (BGSAVE, and BGREWRITEAOF where appendonly is on) "
+                "and empty the list (SLOWLOG RESET)")
 
 
 def _utcnow() -> datetime:
@@ -109,7 +118,8 @@ def _note(db, **changes) -> None:
 
 def status(db) -> dict:
     """{"kept": bool} for the Settings page; and in a vault that keeps none: ``since``, ``fresh`` (it never kept any),
-    ``cleared_at`` (None until what was stored before is gone) and ``waits`` (what it still waits for, in words)."""
+    ``cleared_at`` (None until what was stored before is gone), ``waits`` (what it still waits for, in words) and
+    ``beyond`` (what is left to whoever runs the cache, in words, or None)."""
     if addresses.keeps_addresses():
         return {"kept": True}
     value = recorded(db) or {}
@@ -120,7 +130,8 @@ def status(db) -> dict:
             waits = [HELD] + [w for w in waits if w != HELD]
     return {"kept": False, "since": value.get("since"), "fresh": bool(value.get("fresh")),
             "cleared_at": value.get("cleared_at"),
-            "waits": [] if value.get("cleared_at") else waits}
+            "waits": [] if value.get("cleared_at") else waits,
+            "beyond": CACHE_UNSEEN + "." if (value.get("cache") or {}).get("unseen") else None}
 
 
 def start_line(state: dict) -> Optional[str]:
@@ -274,53 +285,134 @@ def _cache(redis) -> int:
     return gone
 
 
-def _cache_copies(redis) -> None:
-    """What else the cache holds of the keys _cache deleted: its copy on the disk, written again now where it keeps one
-    (it would be only once enough has changed), and the commands it noted as slow, where one of them names an address
-    (the list is the whole server's: its other programs lose theirs with it). A cache run elsewhere may refuse to be
-    asked: its keeper sees to its copies. Raises while an older copy is still being written: the next pass asks
-    again."""
+# A sign-in or a download begun before the switch has the address in its value, not in its name, and ends within this.
+_UNDER_WAY_SECONDS = 600
+
+
+def _under_way(redis) -> bool:
+    """Whether a value among the vault's own keys names an address. None that was begun since the switch does."""
+    for raw in redis.scan_iter(count=500, _type="STRING"):
+        if ours(_text(raw)) and holds_address(_text(redis.get(raw) or "")):
+            return True
+    return False
+
+
+class _Unseen(Exception):
+    """The cache's server does not answer this: a server of the operator's own whose account for the vault may not ask,
+    or a hosted one without the command."""
+
+
+_REFUSED = ("unknown command", "not allowed", "not permitted", "not supported", "no permissions", "disabled")
+
+
+def _ask(question):
+    from redis.exceptions import NoPermissionError, ResponseError
+    try:
+        return question()
+    except ResponseError as exc:
+        if isinstance(exc, NoPermissionError) or any(words in str(exc).lower() for words in _REFUSED):
+            raise _Unseen from exc
+        raise
+
+
+# How long one pass waits for the cache to write a copy, and how long between two looks: a large one goes on by itself.
+_COPY_SECONDS, _COPY_PAUSE_SECONDS = 10, 0.5
+# What INFO says of each copy: whether its last writing ended well, and when the last good one ended (it does not say
+# that of the appendonly file's).
+_COPIES = {"rewrite": ("aof_last_bgrewrite_status", None), "save": ("rdb_last_bgsave_status", "rdb_last_save_time")}
+
+
+def _cache_copies(redis, begun: dict) -> Optional[str]:
+    """Have the cache write its copy on the disk again, where it keeps one: until then it holds the keys _cache deleted.
+    None once INFO shows of each copy one that was begun after the deletion, by this function, and ended well; else what
+    it waits for, in words. ``begun`` says which were begun, in which run of the server, and is changed here: a copy
+    that takes long is looked at again by the next pass."""
     from redis.exceptions import ResponseError
     asked = {}
-    try:
-        for name in ("save", "appendonly"):
-            asked.update({_text(k): _text(v) for k, v in (redis.config_get(name) or {}).items()})
-    except ResponseError:
-        pass
-    for wanted, write in ((asked.get("appendonly") == "yes", redis.bgrewriteaof),
-                          (bool(asked.get("save")), lambda: redis.bgsave(schedule=True))):
-        if not wanted:
-            continue
-        try:
-            write()
-        except ResponseError as exc:
-            if "in progress" in str(exc).lower():
-                raise
-    try:
-        if any(holds_address(_text(entry.get("command"))) for entry in redis.slowlog_get(_SLOW_COMMANDS)):
-            redis.slowlog_reset()
-    except ResponseError:
-        pass
+    for name in ("save", "appendonly"):
+        asked.update({_text(k): _text(v) for k, v in (_ask(lambda: redis.config_get(name)) or {}).items()})
+    if not {"save", "appendonly"} <= set(asked):
+        raise _Unseen
+    wanted = {"rewrite": asked["appendonly"] == "yes", "save": bool(asked["save"])}
+    ends = time.monotonic() + _COPY_SECONDS
+    for kind in [k for k, on in wanted.items() if on]:
+        how, when = _COPIES[kind]
+        while True:
+            now = _ask(lambda: redis.info())
+            if not {"run_id", how, "rdb_bgsave_in_progress", "aof_rewrite_in_progress"} <= set(now):
+                raise _Unseen
+            if begun.get("run") != now["run_id"]:         # started again: what was begun in the run before broke off
+                begun.clear()
+                begun["run"] = now["run_id"]
+            if not any(int(now.get(k) or 0) for k in ("rdb_bgsave_in_progress", "aof_rewrite_in_progress",
+                                                      "aof_rewrite_scheduled")):
+                if kind in begun and now[how] != "ok":
+                    del begun[kind]
+                    return CACHE_FAILED
+                if kind in begun and (when is None or now.get(when) != begun[kind]):
+                    break
+                # Not begun yet; or no good one ended since: one that was stopped, or that took less than the second
+                # in which the one before it ended.
+                begun[kind] = now.get(when)
+                try:
+                    _ask(lambda: redis.bgrewriteaof() if kind == "rewrite" else redis.bgsave(schedule=False))
+                except ResponseError as exc:
+                    del begun[kind]
+                    if not any(words in str(exc).lower() for words in ("in progress", "right now")):
+                        return CACHE_FAILED
+            if time.monotonic() >= ends:
+                return CACHE_WRITES
+            time.sleep(_COPY_PAUSE_SECONDS)
+    return None
 
 
 _SLOW_COMMANDS = 100_000                           # all of them: a server keeps 128 unless it is told otherwise
+
+
+def _slow_commands(redis) -> None:
+    """Empty the server's list of slow commands where one of them names an address. The list is the whole server's: its
+    other programs lose theirs with it."""
+    if any(holds_address(_text(entry.get("command"))) for entry in _ask(lambda: redis.slowlog_get(_SLOW_COMMANDS))):
+        _ask(lambda: redis.slowlog_reset())
 
 
 def _text(value) -> str:
     return value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
 
 
-def _cache_cleared() -> bool:
+def _cache_cleared(p) -> Optional[str]:
+    """Take the addresses out of the cache: its keys, its copy on the disk and its list of slow commands. None when that
+    is over, else what it waits for, in words. Where the server does not answer, that is not waited for: it is said
+    once (CACHE_UNSEEN), here and in ``status``."""
     from app.core import retention
+    with p.transaction() as db:
+        value = recorded(db) or {}
+    before = value.get("cache") or {}
+    begun, unseen, waits = dict(before.get("begun") or {}), False, None
     try:
         from app.core.database import redis_client
-        _cache(redis_client)
-        _cache_copies(redis_client)
-        return True
+        if _cache(redis_client):
+            begun = {}
+        since = datetime.fromisoformat(str(value["since"]).rstrip("Z"))
+        if (p.now - since).total_seconds() < _UNDER_WAY_SECONDS and _under_way(redis_client):
+            waits = CACHE_UNDER_WAY
+        else:
+            for step in (lambda: _cache_copies(redis_client, begun), lambda: _slow_commands(redis_client)):
+                try:
+                    waits = step() or waits
+                except _Unseen:
+                    unseen = True
+        if waits == CACHE_FAILED:
+            retention._say(f"Warning: {CACHE_FAILED}; the next pass tries again")
     except Exception as exc:  # noqa: BLE001 -- asked again by the next pass
         retention._say(f"Warning: the cache's counts under an address could not be cleared ({type(exc).__name__}); "
                        "the next pass tries again")
-        return False
+        waits = CACHE_AWAY
+    if unseen and not before.get("unseen"):
+        retention._say(f"Warning: KEEP_NO_ADDRESSES: {CACHE_UNSEEN}")
+    with p.transaction() as db:
+        _note(db, cache={k: v for k, v in (("waits", waits), ("begun", begun), ("unseen", unseen)) if v})
+    return waits
 
 
 # The columns the two jobs empty that PostgreSQL samples (it does so with JSONB, audit_logs.recorded, and not with
@@ -464,9 +556,9 @@ def run_stored(p):
     result.deleted += _dropped(p, m.RateLimitRecord, "identifier")
     result.cleared += _notices(p)
     result.cleared += _searches_and_expected(p)
-    cache_cleared = _cache_cleared()
+    cache_waits = _cache_cleared(p)
     result.cleared += _provider_tokens(p)         # after the cache, from where one may have come a moment before
-    if cache_cleared:
+    if not cache_waits:
         with p.transaction() as db:
             over = not _left(db, _STORED)
         if over and _statistics(p, _SAMPLED_STORED):
@@ -516,7 +608,8 @@ def run_recorded(p):
         SecurityRecord, p.now, SecurityRecord.address.isnot(None)), _empty("address"))
     audit = _audit_log(p)
     with p.transaction() as db:
-        waits = [] if (recorded(db) or {}).get("stored") else [STORED_WAITS]
+        value = recorded(db) or {}
+        waits = [] if value.get("stored") else [(value.get("cache") or {}).get("waits") or STORED_WAITS]
         waits += _left(db) + _alerts_left(db) + ([audit] if audit else [])
     if not waits and not _statistics(p, _SAMPLED_RECORDED):
         waits = [STATISTICS_WAIT]

@@ -134,6 +134,8 @@
                 (state.since ? ` since ${when(state.since)}` : '') +
                 (state.waits && state.waits.length ? `. Still to do: ${state.waits.join('; ')}.` : ', within a day.')));
         }
+        // What the vault cannot see to, for whoever runs the cache's server.
+        if (state.beyond) said.appendChild(el('p', null, state.beyond));
     }
 
     function renderNote() {

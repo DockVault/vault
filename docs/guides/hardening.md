@@ -470,9 +470,10 @@ start's log and Settings say "this vault keeps no addresses" where it does.
 
 **What was stored before** goes too when a vault that kept addresses is told to keep none. Sessions, counts, locks,
 notices, saved searches, security alerts and the log-access file are cleaned in the first passes of the timer that
-deletes old records (`LOG_PRUNE_INTERVAL_MINUTES`); the cache writes its copy on the disk again, and an identity
-provider's token kept for signing out there too goes where it names an address (the provider may then ask the person
-whether to sign out). In a cache that serves other programs too, only the vault's own keys are touched. The cache's list
+deletes old records (`LOG_PRUNE_INTERVAL_MINUTES`), and an identity provider's token kept for signing out there too goes
+where it names an address (the provider may then ask the person whether to sign out). The cache then writes its copy on
+the disk again, and the vault says that the addresses are gone only once the cache reports that a copy begun after that
+ended well. In a cache that serves other programs too, only the vault's own keys are touched. The cache's list
 of slow commands is another matter: it is the whole server's, and it is emptied, once, where a command in it names an
 address. The database's statistics, which hold samples of the values of a column, are made again. The
 activity log's addresses are taken out through its integrity
@@ -497,6 +498,10 @@ one. The removal waits:
   page says that it is done and while nobody works, run `VACUUM FULL` on the whole database (no table named, so that
   the server's own tables, which held the old statistics, are written anew as well), or move to a new volume with a
   backup and a restore made after the page says so;
+- **a cache of your own** (`REDIS_HOST`) whose account for the vault may not ask for its copy on the disk, or a hosted
+  one without these commands. The vault then says once in its log, and in Settings, that it cannot see to it: have the
+  copy written again there (`BGSAVE`, and `BGREWRITEAOF` where `appendonly` is on) and empty its list of slow
+  commands (`SLOWLOG RESET`). Its replicas and its own backups are yours too;
 - **the output Docker kept.** `python dockvault.py restart` and `update` make the containers anew where a setting
   changed, and the old log goes with the old container. A log sent on to journald, syslog or a collector stays there;
 - **a reverse proxy, a tunnel or a load balancer** in front of the vault, which writes its own log, and names an address

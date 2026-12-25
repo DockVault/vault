@@ -10,6 +10,7 @@ pytestmark = pytest.mark.unit
 # The commands whose key the reader cannot follow back to a piece of text, and where it comes from.
 EXPLAINED = {
     ("core/address_removal.py", "_cache"): "a key the cache named, which ours() is asked about first",
+    ("core/address_removal.py", "_under_way"): "the same",
     ("core/push_notices.py", "_give_back"): "a key _first_in() took a moment before",
     ("core/upload_marker.py", "list_folder"): "a marker place() or claim() put into the folder's own list",
 }
