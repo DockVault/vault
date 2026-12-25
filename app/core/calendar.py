@@ -634,9 +634,8 @@ def _save_again(db, user, event, book, seen: Seen, save: Save, *, scope: str) ->
 def _drop_note_copies(db, event_id) -> None:
     """The server's copies of the notes to an event that the vault may not open any more."""
     from sqlalchemy import select
-    from app.core.models import CalendarAnswer, ItemKeyCopy
-    db.query(ItemKeyCopy).filter(ItemKeyCopy.kind == cs.ANSWER, ItemKeyCopy.item_id.in_(
-        select(CalendarAnswer.id).where(CalendarAnswer.event_id == event_id))).delete(synchronize_session=False)
+    from app.core.models import CalendarAnswer
+    readers.drop_copies(db, cs.ANSWER, select(CalendarAnswer.id).where(CalendarAnswer.event_id == event_id))
 
 
 def _check_moved(db, series, save: Save) -> None:

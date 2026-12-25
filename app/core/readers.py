@@ -224,6 +224,14 @@ def settle(db, item: Item, readers: str, key: Optional[bytes], *, opens: Callabl
                                                     number=item.number, holder=SERVER)))
 
 
+def drop_copies(db, kind: str, item_ids) -> None:
+    """The copies of the items ``item_ids`` (a list, or a select of them) that nothing but its people may open any
+    more, in the caller's transaction."""
+    from app.core.models import ItemKeyCopy
+    db.query(ItemKeyCopy).filter(ItemKeyCopy.kind == _known(kind), ItemKeyCopy.item_id.in_(item_ids)).delete(
+        synchronize_session=False)
+
+
 class NoKey(NamedTuple):
     """Why there is no key: ``missing`` (the server holds no copy) or ``cannot_open`` (it holds one that does not
     open)."""

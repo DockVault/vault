@@ -152,7 +152,7 @@ def test_whole_days_are_days_also_where_the_server_is_told_only_the_months(told)
         assert look(wrong) == look((first - 86400, first, 0), wrong) == "times", wrong
 
 
-@pytest.mark.parametrize("times", [None, [], [5], [["a", "b", 0]], [[0, 86400]], [[True, 86400, 0]], {"a": 1}])
+@pytest.mark.parametrize("times", [None, 5, [], [5], [["a", "b", 0]], [[0, 86400]], [[True, 86400, 0]], {"a": 1}])
 def test_whole_days_in_another_shape_are_no_crash(times):
     words = {**WORDS, "all_day": True, "months": [202703, 202703], "times": times}
     assert _refused(_block(words), {**BESIDE, "all_day": True, "months": (202703, 202703), "times": []}) == "times"

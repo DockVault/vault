@@ -35,7 +35,7 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
 # Who may ask for a key from the server's copies, file and function: none does yet.
-CALLERS = {("app/core/calendar.py", "keys_from_the_vault")}
+CALLERS = {("app/core/calendar_read.py", "keys_from_the_vault")}
 KEY, OTHER_KEY = bytes(range(32)), bytes(range(1, 33))
 TEXT, NEW_TEXT = b"sealed once", b"sealed twice"
 
