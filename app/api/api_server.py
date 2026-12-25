@@ -15793,8 +15793,14 @@ def _passkey_last_factor_refusal(db, user, row) -> Optional[str]:
         return None
     # What is left is at most a key that is never asked for after the password: it meets no demand for a factor.
     if _second_factor_effective(db, user)["required"]:
-        return ("A second factor is required for your account, and this is its last one. Add another passkey or "
-                "set up an authenticator app first.")
+        said = "A second factor is required for your account, and this is its last one. "
+        if others > 0 and sign_in.has_a_password_it_can_type(user):
+            # Another passkey is there, so "add another one" would send its owner the long way round: the one they
+            # have becomes a second factor with one press (_passkey_asked_refusal: this key is what it asks for).
+            return (said + 'First turn on "Also ask for a passkey after my password" beside '
+                    + ("your other passkey" if others == 1 else "another of your passkeys")
+                    + ", or set up an authenticator app.")
+        return said + "Add another passkey or set up an authenticator app first."
     if getattr(user, "sso_only", False) and others <= 0:
         return ("Your account signs in only through single sign-on and needs a passkey or an authenticator app for "
                 "the actions that ask for a second proof. Add another one first.")

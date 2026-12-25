@@ -431,7 +431,27 @@ def test_what_may_be_removed(monkeypatch):
     assert h.S._passkey_last_factor_refusal(h.db, h.user, offered) is None      # it met no demand
     h.rows().append(real)
     said = h.S._passkey_last_factor_refusal(h.db, h.user, real)
-    assert "second factor is required" in said                                  # what would be left meets none
+    # What would be left meets none, and the way out that is said works: the other passkey is made a second factor.
+    assert said == ("A second factor is required for your account, and this is its last one. First turn on \"Also ask "
+                    "for a passkey after my password\" beside your other passkey, or set up an authenticator app.")
+    page = (Path(__file__).resolve().parents[1] / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "'Also ask for a passkey after my password'));" in page              # as the switch is called
+    assert h.S._passkey_asked_refusal(h.db, h.user, offered, True) is None
+    assert h.S._passkey_asked_refusal(h.db, h.user, real, False) == said        # and at the switch of this one
+    second = _row(h.user)
+    h.rows().append(second)
+    assert "beside another of your passkeys, or" in h.S._passkey_last_factor_refusal(h.db, h.user, real)
+    offered.asked_after_password = None
+    assert h.S._passkey_last_factor_refusal(h.db, h.user, real) is None
+    # With none beside it, or for an account whose password nobody types, for which nothing is asked for after it.
+    offered.asked_after_password = False
+    h.user.sso_only = True
+    add = "Add another passkey or set up an authenticator app first."
+    assert h.S._passkey_last_factor_refusal(h.db, h.user, real).endswith(add)
+    h.user.sso_only = False
+    h.rows()[:] = [real]
+    assert h.S._passkey_last_factor_refusal(h.db, h.user, real).endswith(add)
+    h.rows()[:] = [offered, real]
     _policy(monkeypatch, h.S)
     assert h.S._passkey_last_factor_refusal(h.db, h.user, real) is None
 
