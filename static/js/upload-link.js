@@ -145,13 +145,19 @@
     });
   }
 
-  function putChunk(sessionId, index, blob) {
-    return fetch("/receivers/" + encodeURIComponent(token) + "/upload-session/"
-                 + encodeURIComponent(sessionId) + "/chunks/" + index, {
-      method: "PUT",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: blob
-    });
+  // Answered busy (503 with Retry-After), a part is sent again after that wait, a few times.
+  async function putChunk(sessionId, index, blob) {
+    for (var again = 0; ; again++) {
+      var resp = await fetch("/receivers/" + encodeURIComponent(token) + "/upload-session/"
+                             + encodeURIComponent(sessionId) + "/chunks/" + index, {
+        method: "PUT",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: blob
+      });
+      var wait = resp.status === 503 ? Number(resp.headers.get("Retry-After")) : 0;
+      if (!(wait > 0 && wait <= 15) || again >= 4) { return resp; }
+      await new Promise(function (go) { setTimeout(go, wait * 1000 * (1 + Math.random() / 2)); });
+    }
   }
 
   // Whether the browser cannot read this part of the file any more. A request says it in the same way as a lost

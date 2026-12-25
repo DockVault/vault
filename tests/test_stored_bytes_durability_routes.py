@@ -69,7 +69,8 @@ def test_a_chunk_name_is_synced_after_the_rename_and_before_it_is_counted(handle
     assert len(sealed) == 1, "the chunk is no longer staged by the sealer that syncs it"
     rename = _one(node, "replace", "os")
     digest = _one(node, "write_text", None)
-    synced = _one(node, "sync_directory", "durable_write", "sdir")
+    synced = _one(node, "run_to_end", "off_loop", "durable_write.sync_directory")     # called there, in a thread
+    assert ast.unparse(synced.args[1]) == "sdir"
     commits = [c for c in _calls(node, "commit", "db") if c.lineno > rename.lineno]
     assert commits, "nothing commits the count after the rename"
     assert sealed[0].lineno < rename.lineno < digest.lineno < synced.lineno < commits[0].lineno, (

@@ -81,4 +81,7 @@ def test_the_vault_deleted_while_an_upload_into_it_completes_is_said_so(admin, r
     assert (answers["got"].status_code, answers["got"].json()["detail"]) == (409, SAID), answers["got"].text
     assert deleted is None or deleted.status_code == 200, deleted.text
     assert _psql(f"SELECT count(*) FROM chunked_upload_sessions WHERE id = '{session}'") == "0"
-    assert _on_disk(vault, session) == 0
+    ends = time.monotonic() + 30                    # no answer waits for the removal of an upload's pieces
+    while (left := _on_disk(vault, session)) and time.monotonic() < ends:
+        time.sleep(0.2)
+    assert left == 0

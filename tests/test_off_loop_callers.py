@@ -19,8 +19,8 @@ only a link whose vault goes to it, off the loop; each route awaits it.
 
 An upload link's finish locks the link's vault's row and then the link's to count the upload and decide its file's
 deadline: in its turn inside finalize (_count_the_upload), off the loop; what is left after its file's commit (the
-reservation given back, the session deleted: _after_the_commit) is handed off the loop too, and so is what a finish
-that fails does before it answers (the reservation given back: _receiver_refund_upload, which writes the link's row;
+reservation given back, the session deleted, the record, the owner's notice) is part of the same step (_store), and
+handed off the loop too is what a finish that fails does before it answers (the reservation given back: _receiver_refund_upload, which writes the link's row;
 the session marked failed: fail_chunk_session). A finish into a vault waits for the vault's row while another finish
 into it holds it, from its turn to its commit, and one into a link for the link's row from the other's count.
 So does the end of an upload a terminal began and did not finish (_receiver_drop_upload).
@@ -42,14 +42,13 @@ PLAIN, ON_SESSION, REMOVAL = "run_to_end", "run_to_end_on_session", "run_removal
 STEPS = [
     (API, "upload_brand_asset", "_write_image", PLAIN),
     (API, "_receiver_finish", "_assemble", ON_SESSION),
-    (API, "_receiver_finish", "_record", ON_SESSION),
+    (API, "_receiver_finish", "_store", ON_SESSION),
     (API, "_receiver_finish", "vault_service.remove_unrecorded", ON_SESSION),
-    (API, "_receiver_finish", "_after_the_commit", ON_SESSION),
     (API, "_receiver_finish", "_receiver_refund_upload", ON_SESSION),
     (API, "_receiver_finish", "fail_chunk_session", ON_SESSION),
     (API, "_receiver_drop_upload", "_end", ON_SESSION),
     (API, "_complete_chunked_upload", "_assemble", ON_SESSION),
-    (API, "_complete_chunked_upload", "_record", ON_SESSION),
+    (API, "_complete_chunked_upload", "_store", ON_SESSION),
     (API, "_complete_chunked_upload", "vault_service.remove_unrecorded", ON_SESSION),
     (API, "_complete_chunked_upload", "fail_chunk_session", ON_SESSION),
     (API, "cancel_chunked_upload", "_upload_row", ON_SESSION),
@@ -63,6 +62,12 @@ STEPS = [
     (API, "copy_folder_endpoint", "_copy_folder_and_record", ON_SESSION),
     (API, "move_receiver_files_to_main_vault", "_move_and_record", ON_SESSION),
     (API, "_with_emptied_link_vault", "emptied_link_vaults.remove_if_emptied", ON_SESSION),
+    (API, "_receiver_finish", "_received_chunk_indices", PLAIN),
+    (API, "_complete_chunked_upload", "_received_chunk_indices", PLAIN),
+    (API, "inspect_upload_sessions", "_dir_size_bytes", PLAIN),
+    (API, "upload_chunk", "durable_write.sync_directory", PLAIN),
+    (API, "_receiver_store_piece", "durable_write.sync_directory", PLAIN),
+    (API, "_sweep_orphaned_upload_chunks", "_size_and_remove", REMOVAL),
     (CHUNKS, "seal_stream_to_file", "durable_write.sync_file", PLAIN),
     (API, "delete_vault", "removal", REMOVAL),
     (API, "delete_user", "removal", REMOVAL),
@@ -191,7 +196,7 @@ def test_an_upload_links_finish_that_fails_gives_its_reservation_back_off_the_lo
     stay for the finish asked again, or the sweep."""
     node = _async_function((ROOT / API).read_text(encoding="utf-8"), "_receiver_finish")
     (finish,) = [t for t in ast.walk(node) if isinstance(t, ast.Try) and t.handlers
-                 and any(handed(statement, "_record", ON_SESSION) for statement in t.body)]
+                 and any(handed(statement, "_store", ON_SESSION) for statement in t.body)]
     handlers = {ast.unparse(h.type): h for h in finish.handlers}
     assert list(handlers) == ["HTTPException", "(DuplicateNameError, DestinationGoneError)", "Exception",
                               "BaseException"], list(handlers)

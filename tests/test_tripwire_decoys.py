@@ -447,6 +447,9 @@ class _NoSessions:
     def all(self):
         return []
 
+    def rollback(self):
+        """What was read ends."""
+
     def commit(self):
         raise AssertionError("nothing to commit")
 
@@ -474,7 +477,7 @@ def test_the_cleanup_of_upload_pieces_never_sees_the_file(tmp_path, monkeypatch)
 
     seen = run_coroutine(api_server.inspect_upload_sessions(current_user=None, db=_NoSessions()))
     assert (seen["chunk_dirs"], seen["orphan_dirs"], seen["bytes_on_disk"]) == (1, 1, 1234), seen
-    swept = api_server._sweep_orphaned_upload_chunks(_NoSessions())
+    swept = run_coroutine(api_server._sweep_orphaned_upload_chunks(_NoSessions()))
     assert (swept["scanned_dirs"], swept["dirs_removed"], swept["bytes_reclaimed"]) == (1, 1, 1234), swept
     assert not piece.exists() and (tmp_path / "_uploads").is_dir()
     assert touched and all(p.parent == tmp_path / "_uploads" for p in touched), touched

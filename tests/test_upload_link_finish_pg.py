@@ -46,6 +46,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from _pieces_removed import to_the_end  # noqa: E402
 from test_deleting_an_account_in_a_case_pg import _person, pg_url  # noqa: E402,F401
 from app.api import api_server as api  # noqa: E402
 from app.core import emptied_link_vaults  # noqa: E402
@@ -146,7 +147,7 @@ def _finish(world, link, sid, db=None):
     db = _session(world) if own else db
     request = SimpleNamespace(headers={}, client=None, state=SimpleNamespace())
     try:
-        return "ok", run_coroutine(api.receiver_complete_upload(link.token, sid, request, db=db))
+        return "ok", run_coroutine(to_the_end(api.receiver_complete_upload(link.token, sid, request, db=db)))
     except api.HTTPException as refused:
         return refused.status_code, refused.detail
     finally:
@@ -181,7 +182,7 @@ def _sweep(world, link, sid):
                   {"t": datetime.utcnow() - timedelta(hours=1), "i": sid})
     db = _session(world)
     try:
-        api._sweep_orphaned_upload_chunks(db, vault_id=link.vault)
+        run_coroutine(api._sweep_orphaned_upload_chunks(db, vault_id=link.vault))
     finally:
         db.close()
 
@@ -358,7 +359,7 @@ def test_the_sweep_skips_the_sessions_of_a_link_whose_vault_went_while_it_ran(wo
     went = _emptied_during_the_sweep(world, monkeypatch, link, {a, b})
     db = _session(world)
     try:
-        swept = api._sweep_orphaned_upload_chunks(db, vault_id=link.vault)
+        swept = run_coroutine(api._sweep_orphaned_upload_chunks(db, vault_id=link.vault))
     finally:
         db.close()
     assert went == [True] and _gone(world, link), went
@@ -376,7 +377,7 @@ def test_a_sweep_whose_run_meets_a_row_gone_still_prunes_the_rest(world, monkeyp
     went = _emptied_during_the_sweep(world, monkeypatch, emptied, {k, e})
     db = _session(world)
     try:
-        api._sweep_orphaned_upload_chunks(db)
+        run_coroutine(api._sweep_orphaned_upload_chunks(db))
     finally:
         db.close()
     assert went == [True] and _gone(world, emptied), went
@@ -414,13 +415,13 @@ def test_a_finish_cancelled_keeps_no_file_without_its_row(world, monkeypatch, wh
             db.close()
     with monkeypatch.context() as hold:
         hold.setattr(vs.VaultService, method, held)
-        assert run_coroutine(cancelled()) == "cancelled"
+        assert run_coroutine(to_the_end(cancelled())) == "cancelled"
     after = _state(world, link)
     # No file without its row, and no row without its file.
     assert after.blobs == after.paths, (after.blobs, after.paths)
-    # The session, its binding and its reservation stay; the session ended with the file's row, where it was written.
+    # The session, its binding and its reservation stay; with the file's row they went, as in any finish.
     ended = where == "while its row is written"
-    assert (after.sessions, after.bound, after.reserved) == ({a: "completed" if ended else "active"}, {a}, 1000)
+    assert (after.sessions, after.bound, after.reserved) == (({}, set(), 0) if ended else ({a: "active"}, {a}, 1000))
     if not ended:
         assert (after.sizes, after.count, after.total) == ([], 0, 0)
         # Asked again, the finish stores the file, once.
@@ -431,10 +432,9 @@ def test_a_finish_cancelled_keeps_no_file_without_its_row(world, monkeypatch, wh
         assert (after.sizes, after.count, after.total) == ([1000], 1, 1000)
         # Asked again, the finish stores nothing more.
         assert _finish(world, link, a)[0] in (404, 409)
-        assert (_state(world, link).sizes, _state(world, link).count) == ([1000], 1)
-        _sweep(world, link, a)
         done = _state(world, link)
-        assert (done.sizes, done.reserved, done.bound) == ([1000], 0, set())
+        assert (done.sizes, done.count, done.reserved, done.bound) == ([1000], 1, 0, set())
+        assert not _staging(world, a).exists()
     assert done.blobs == done.paths, (done.blobs, done.paths)
 
 

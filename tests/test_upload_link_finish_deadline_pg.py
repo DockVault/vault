@@ -42,6 +42,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from _pieces_removed import to_the_end  # noqa: E402
 from test_deleting_an_account_in_a_case_pg import _person, pg_url  # noqa: E402,F401
 from test_upload_link_end_and_finish_pg import KEEP, REQUEST, _Gate, _what_each_left, kept  # noqa: E402,F401
 from test_upload_link_finish_pg import (  # noqa: E402,F401
@@ -197,7 +198,7 @@ def test_a_finish_waiting_for_another_finish_into_its_link_never_holds_the_event
                                                       window), daemon=True)
     releaser.start()
     try:
-        first_outcome, second_outcome = run_coroutine(both(), timeout=120)
+        first_outcome, second_outcome = run_coroutine(to_the_end(both()), timeout=120)
     finally:
         in_turn.go.set()
         committed.go.set()
@@ -262,7 +263,7 @@ def test_a_finish_that_fails_as_another_holds_its_link_never_holds_the_event_loo
     releaser = threading.Thread(target=_let_go, args=(w, in_turn, None, second_done, window), daemon=True)
     releaser.start()
     try:
-        first_outcome, second_outcome = run_coroutine(both(), timeout=120)
+        first_outcome, second_outcome = run_coroutine(to_the_end(both()), timeout=120)
     finally:
         in_turn.go.set()
         releaser.join(60)

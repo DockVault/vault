@@ -209,7 +209,7 @@ def test_a_links_finish_gives_the_file_its_deadline_in_the_transaction_that_writ
     written = body.index("db.flush()", deadline)
     keep = body.index("keep = receiver_policy.keep_days_after_close(_global_settings_blob(db))")
     finalize = body.index("under_lock=_count_the_upload")
-    stored = body.index("file = await off_loop.run_to_end_on_session(db, _record")
+    stored = body.index("stored = _record(final_checksum, final_size)")
     assert lock < count < deadline < written < keep < finalize < stored
     turn = next(n for n in ast.walk(fn) if isinstance(n, ast.FunctionDef) and n.name == "_count_the_upload")
     called = [ast.unparse(c.func) for c in ast.walk(fn) if isinstance(c, ast.Call)

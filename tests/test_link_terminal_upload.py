@@ -23,6 +23,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _link_terminal import Redis, Request, Untouched, basic, line  # noqa: E402
+from _pieces_removed import to_the_end  # noqa: E402
 from test_account_entitlements import _make, _settings, links, SWITCHES  # noqa: E402,F401
 from test_account_limits_enforcement import people  # noqa: E402,F401
 from test_host_accounts import world  # noqa: E402,F401
@@ -288,7 +289,7 @@ def upload(links, monkeypatch, tmp_path):  # noqa: F811
         call.request = Request(sent, headers, **kw)
         with w.factory() as db:
             call.db = db
-            return run_coroutine(api.upload_from_a_terminal(token, call.request, db))
+            return run_coroutine(to_the_end(api.upload_from_a_terminal(token, call.request, db)))
 
     def left():
         """What an upload left: (reserved bytes, sessions, bindings, staged folders)."""
@@ -561,7 +562,7 @@ def _drop(upload, begun, times=1):
         with upload.w.factory() as db:
             for _ in range(times):
                 await api._receiver_drop_upload(db, begun.receiver, begun.sid, 5000, begun.dir)
-    run_coroutine(go())
+    run_coroutine(to_the_end(go()))
 
 
 def test_the_reservation_is_given_back_once(upload, begun):

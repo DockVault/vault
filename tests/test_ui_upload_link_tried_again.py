@@ -19,7 +19,8 @@ RECEIPT = {"id": "0b7c2f4e", "name": "big.bin", "size": 20 * 1024 * 1024, "refer
 
 class _Link:
     """The routes of a link with room for one such file: ``opened`` sessions, ``parts`` taken and what a session's
-    part or end answers (``says``, by "chunk 1" or "complete": a list, taken in order; "lost" cuts the line)."""
+    part or end answers (``says``, by "chunk 1" or "complete": a list, taken in order; "lost" cuts the line, "busy"
+    is a server that asks for the same again in a second)."""
 
     def __init__(self, page: Page, **says):
         self.opened, self.asked, self.says, self.held = 0, [], says, False
@@ -38,6 +39,8 @@ class _Link:
         answer = (self.says.get(what) or [200]).pop(0)
         if answer == "lost":
             return route.abort("connectionreset")
+        if answer == "busy":
+            return route.fulfill(status=503, headers={"Retry-After": "1"}, json={"detail": "Busy. Try again shortly."})
         if answer == 404:
             self.held = False
         body = answer[1] if isinstance(answer, tuple) else (RECEIPT if what == "complete" else {})
@@ -70,6 +73,14 @@ def test_a_try_whose_line_was_lost_goes_on_where_it_stopped(page: Page, tmp_path
     assert link.opened == 1
     assert link.asked == [("s1", "chunk_0"), ("s1", "chunk_1"), ("s1", "chunk_1"), ("s1", "chunk_2"),
                           ("s1", "complete")]
+
+
+def test_a_part_a_busy_server_did_not_take_is_sent_again_without_a_press(page: Page, tmp_path):
+    """As the web app does. Mutation: the answer taken as the last word: the upload stops there."""
+    link = _begin(page, tmp_path, chunk_1=["busy", "busy", 200])
+    expect(page.locator("#receipt")).to_be_visible(timeout=20000)
+    assert link.opened == 1 and [what for _s, what in link.asked] == (
+        ["chunk_0"] + ["chunk_1"] * 3 + ["chunk_2", "complete"])
 
 
 def test_a_busy_server_at_the_end_is_asked_again_for_the_end_alone(page: Page, tmp_path):

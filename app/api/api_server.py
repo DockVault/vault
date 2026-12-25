@@ -129,6 +129,7 @@ from app.core.upload_chunk_crypto import (
 from app.core.upload_attempt_header import HeadPeek, header_token_mismatch
 from app.core import durable_write
 from app.core import off_loop
+from app.core import upload_pieces
 from app.core import vault_access
 from app.core import after_commit as _after_commit_work
 from app.services.download_stream import (
@@ -3294,6 +3295,20 @@ _HEALTH_REDIS_PROBE_TIMEOUT = 1.0  # seconds; the off-loop health ping's own sho
 _HEALTH_HEARTBEAT_TIMEOUT = 1.0    # seconds; how long /health waits for its reading of the detection heartbeats
 
 
+_storage_look = None
+
+
+async def _storage_looked_at(look):
+    """What ``look`` finds of the storage, in a thread: it writes, and a busy disk takes its time. One at a time, shared
+    by all who ask meanwhile: anybody may ask, as often as they like, and a disk that hangs would else take a thread
+    for each of them, the threads the database and Redis are asked in too."""
+    global _storage_look
+    loop = asyncio.get_running_loop()
+    if _storage_look is None or _storage_look.done() or _storage_look.get_loop() is not loop:
+        _storage_look = loop.run_in_executor(None, look)
+    return await asyncio.shield(_storage_look)
+
+
 @app.get("/health")
 async def health_check():
     """Health check endpoint.
@@ -3331,7 +3346,7 @@ async def health_check():
         except Exception:  # noqa: BLE001 — health is fail-quiet: any probe error reads as disconnected
             redis_ok = False
     sftp = check_sftp_status()
-    storage = check_storage_status()
+    storage = await _storage_looked_at(check_storage_status)
     schema = check_schema_state()
 
     # Whether the server processes this one answers for still run their detection: each writes a
@@ -23260,7 +23275,8 @@ async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream
     _total = session.total_chunks
     _total_size = session.total_size
     _bytes_before = session.bytes_received or 0
-    _vault_id = str(vault.id)
+    _had = session.chunks_received or 0
+    _vault_id, _receiver_id = str(vault.id), _receiver.id
     sdir = _upload_session_dir(vault_service, str(_sid))
     durable_write.make_directories(sdir)
     chunk_path = sdir / f"chunk_{chunk_index:06d}"
@@ -23308,41 +23324,54 @@ async def _receiver_store_piece(token: str, session_id, chunk_index: int, stream
         # reclaims the abandoned session (idle-age based), so the bytes are accounted for, not leaked.
         # The refusal is the surface's uniform 404: an anonymous caller is told nothing it was not told
         # before, and a revoked receiver looks exactly like one that never existed.
-        revalidated = _receiver_resolve_session(db, token, session_id)
-        if revalidated is None or str(revalidated[1].id) != str(_sid) or str(revalidated[2].id) != _vault_id:
-            raise HTTPException(status_code=404, detail="This upload is not available.")
+        #
+        # The upload's turn, and the count before a connection or the row's lock is taken: see upload_chunk.
+        async with upload_pieces.readings.turn(_sid):
+            _others, _others_bytes = await upload_pieces.readings.run(
+                _receiver_id, _had, _stored_beside, sdir, chunk_path, link=True)
+            revalidated = _receiver_resolve_session(db, token, session_id)
+            if revalidated is None or str(revalidated[1].id) != str(_sid) or str(revalidated[2].id) != _vault_id:
+                raise HTTPException(status_code=404, detail="This upload is not available.")
 
-        # Publish under the per-session row lock (same reasoning as the authenticated chunk write): the
-        # rename + digest must be atomic against a concurrent re-send, and the counters are recomputed from
-        # the authoritative on-disk chunk set. The locked row is read again for its state: it was
-        # resolved above without a lock, and the lock is what makes "still active" hold through the
-        # publish.
-        locked = db.query(ChunkedUploadSession).filter(
-            ChunkedUploadSession.id == _sid).with_for_update().first()
-        if locked is None or locked.status != 'active':
-            raise HTTPException(status_code=404, detail="This upload is not available.")
-        hash_path = _chunk_hash_path(sdir, chunk_index)
-        try:
-            hash_path.unlink()
-        except OSError:
-            pass
-        os.replace(tmp_path, chunk_path)
-        try:
-            hash_path.write_text(chunk_digest, encoding='ascii')
-        except Exception:
-            pass
-        # The chunk was synced before the rename; its name goes to the disk before the row counts
-        # it and the answer says it was received (see upload_chunk).
-        durable_write.sync_directory(sdir)
+            # Publish under the per-session row lock (same reasoning as the authenticated chunk write): the
+            # rename + digest must be atomic against a concurrent re-send, and the counters are recomputed from
+            # the authoritative on-disk chunk set. The locked row is read again for its state: it was
+            # resolved above without a lock, and the lock is what makes "still active" hold through the
+            # publish.
+            def still_open():
+                locked = db.query(ChunkedUploadSession).filter(
+                    ChunkedUploadSession.id == _sid).with_for_update().first()
+                if locked is None or locked.status != 'active':
+                    raise HTTPException(status_code=404, detail="This upload is not available.")
+                return locked
 
-        _present = sorted(sdir.glob("chunk_*"))
-        _bytes = sum(sealed_plaintext_size(_p) for _p in _present)
-        received = len(_present)
-        if locked is not None:
+            still_open()
+            if _others_bytes + _written > _total_size:
+                raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
+            hash_path = _chunk_hash_path(sdir, chunk_index)
+            try:
+                hash_path.unlink()
+            except OSError:
+                pass
+            os.replace(tmp_path, chunk_path)
+            try:
+                hash_path.write_text(chunk_digest, encoding='ascii')
+            except Exception:
+                pass
+            # The chunk was synced before the rename; its name goes to the disk before the row counts
+            # it and the answer says it was received, in a thread with the row let go (see upload_chunk).
+            db.rollback()
+            try:
+                await off_loop.run_to_end(durable_write.sync_directory, sdir)
+            except OSError:
+                still_open()                    # ended meanwhile, its folder gone: refused as such
+                raise
+            locked = still_open()
+            received, _bytes = _others + 1, _others_bytes + _written
             locked.bytes_received = _bytes
             locked.chunks_received = received
             locked.last_chunk_at = datetime.utcnow()
-        db.commit()
+            db.commit()
         return {'received': received, 'total': _total, 'bytes_received': _bytes,
                 'percent': round(received * 100 / _total, 1) if _total else 0,
                 'complete': received >= _total}
@@ -23407,9 +23436,9 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
         receiver, session, vault, owner = resolved
         # Kept apart from their rows, which a deletion of the vault takes away while the file is written: what a
         # failure gives back and removes below must not need them.
-        receiver_id, vault_id = receiver.id, vault.id
+        receiver_id, vault_id, pieces = receiver.id, vault.id, session.total_chunks
         sdir = _upload_session_dir(vault_service, str(session.id))
-        present = _received_chunk_indices(sdir)
+        present = await off_loop.run_to_end(_received_chunk_indices, sdir)
         missing = [i for i in range(session.total_chunks) if i not in present]
         if missing:
             raise HTTPException(status_code=409, detail={
@@ -23512,14 +23541,46 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
             receipt.update(id=str(stored.id), size=stored.size_bytes)
             return stored
 
+        client_ip = get_client_ip(request)
+
+        def _store(final_checksum, final_size):
+            """The file's row, and with it all that follows from it: what the upload held is given back, the record is
+            written and the owner told. One step, which runs to its end: a sender who leaves, at whatever moment, never
+            leaves a file nobody was told of."""
+            stored = _record(final_checksum, final_size)
+            # The bytes are now stored on the vault, counted on the link and given their deadline (with the file's
+            # row), so reconcile (refund) the reservation, once, with its binding (_receiver_refund_upload); the cap
+            # invariant stored + reserved <= max_total_bytes is preserved. Then delete the session. Off the event loop,
+            # under this finish's slot still: the refund writes the link's row, which another finish into the link
+            # holds from its count to its commit, and a wait for it never holds the loop. A failure here keeps the file
+            # as it was stored; the session left expires, and the sweep gives back what its binding still holds and
+            # removes it.
+            try:
+                _receiver_refund_upload(db, receiver.id, session_id, declared)
+                db.delete(session)
+                db.commit()
+            except Exception:
+                with contextlib.suppress(Exception):
+                    db.rollback()
+            try:
+                audit_logger.log_action(
+                    action='receiver_upload_complete', status='success', user=None,
+                    resource_type='file', resource_id=str(stored.id),
+                    details={'vault_id': str(vault.id), 'receiver_id': str(receiver.id),
+                             'file_name': stored.original_name, **({'via': via} if via else {})},
+                    ip_address=client_ip)
+            except Exception:
+                pass
+            _tell_receiver_owner(db, request, receiver, owner, vault, stored)
+
         # A finish that fails gives its reservation back with its binding (_receiver_refund_upload), and on any other
         # error marks its session failed (fail_chunk_session): off the event loop, under this finish's slot still, as
-        # after a commit (_after_the_commit), and the error is answered once they have ended. The refund writes the
+        # after a commit (_store), and the error is answered once they have ended. The refund writes the
         # link's row, which another finish into the link holds from its count to its commit, and a wait for it never
         # holds the loop.
         try:
             final_checksum, final_size = await off_loop.run_to_end_on_session(db, _assemble)
-            file = await off_loop.run_to_end_on_session(db, _record, final_checksum, final_size)
+            await off_loop.run_to_end_on_session(db, _store, final_checksum, final_size)
         except HTTPException:
             await _remove_orphan_blob()
             await off_loop.run_to_end_on_session(db, _receiver_refund_upload, db, receiver_id, session_id,
@@ -23528,7 +23589,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
                 db.delete(session); db.commit()
             except Exception:
                 db.rollback()
-            shutil.rmtree(sdir, ignore_errors=True)
+            upload_pieces.readings.leave(receiver_id, pieces, sdir, link=True)
             raise
         except (DuplicateNameError, DestinationGoneError) as e:
             await _remove_orphan_blob()
@@ -23538,7 +23599,7 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
                 db.delete(session); db.commit()
             except Exception:
                 db.rollback()
-            shutil.rmtree(sdir, ignore_errors=True)
+            upload_pieces.readings.leave(receiver_id, pieces, sdir, link=True)
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
         except Exception as e:
             await _remove_orphan_blob()
@@ -23555,39 +23616,15 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
             # Cancelled (the server stopping) while the file was written or its row was: the work ran to its end
             # (app/core/off_loop.py) and the cancellation came after it. A file whose row was not written would stay
             # on the disk with nothing pointing at it, and no sweep looks for one: it is removed. The session, its
-            # binding and its reservation stay, for the finish asked again or for the sweep.
-            if not recorded:
+            # binding and its reservation stay, for the finish asked again or for the sweep. With its row the file is
+            # stored and everything about it done (_store); only the staged pieces are left to remove.
+            if recorded:
+                upload_pieces.readings.leave(receiver_id, pieces, sdir, link=True)
+            else:
                 await _remove_orphan_blob()
             raise
 
-        # Success: the bytes are now stored on the vault, counted on the link and given their deadline (with the
-        # file's row), so reconcile (refund) the reservation, once, with its binding (_receiver_refund_upload); the
-        # cap invariant stored + reserved <= max_total_bytes is preserved. Then delete the session and clear the
-        # staged chunks. Off the event loop, under this finish's slot still (off_loop.run_to_end_on_session): the
-        # refund writes the link's row, which another finish into the link holds from its count to its commit, and a
-        # wait for it never holds the loop. A failure here keeps the file as it was stored; the session left
-        # expires, and the sweep gives back what its binding still holds and removes it.
-        def _after_the_commit():
-            _receiver_refund_upload(db, receiver.id, session_id, declared)
-            db.delete(session)
-            db.commit()
-
-        try:
-            await off_loop.run_to_end_on_session(db, _after_the_commit)
-        except Exception:
-            pass                                         # rolled back in its thread
-        shutil.rmtree(sdir, ignore_errors=True)
-
-        try:
-            audit_logger.log_action(
-                action='receiver_upload_complete', status='success', user=None,
-                resource_type='file', resource_id=str(file.id),
-                details={'vault_id': str(vault.id), 'receiver_id': str(receiver.id),
-                         'file_name': file.original_name, **({'via': via} if via else {})},
-                ip_address=get_client_ip(request))
-        except Exception:
-            pass
-        _tell_receiver_owner(db, request, receiver, owner, vault, file)
+        upload_pieces.readings.leave(receiver_id, pieces, sdir, link=True)
         # The uploader's receipt: the name they sent, the size, when, and a reference the owner can find
         # the file by (the start of its id, as File info shows it). Not the stored name: whether the
         # file was renamed would tell an anonymous uploader which names the drop vault already holds.
@@ -23696,7 +23733,7 @@ async def _receiver_drop_upload(db, receiver_id, session_id, size, sdir) -> None
     except Exception:
         pass
     finally:
-        shutil.rmtree(sdir, ignore_errors=True)
+        upload_pieces.readings.leave(receiver_id, -(-size // link_terminal.PIECE), sdir, link=True)
 
 
 @app.get("/u/{token}")
@@ -30364,7 +30401,7 @@ def _dir_size_bytes(path: Path) -> int:
     uploading session's transient temp file doesn't inflate the reported totals."""
     total = 0
     try:
-        for child in path.iterdir():
+        for child in upload_pieces.unhurried(path.iterdir()):
             try:
                 if child.is_file() and not child.name.startswith('.'):
                     total += child.stat().st_size
@@ -30373,6 +30410,13 @@ def _dir_size_bytes(path: Path) -> int:
     except OSError:
         return total
     return total
+
+
+def _size_and_remove(folder: Path) -> int:
+    """Remove an upload's folder: the size its settled pieces had. In a thread."""
+    size = _dir_size_bytes(folder)
+    upload_pieces.remove_now(folder)
+    return size
 
 
 def _finished_upload_kept() -> timedelta:
@@ -30413,8 +30457,8 @@ def _end_upload_row(db, session_id):
     row.name_bi_candidates = sqlalchemy.null()
 
 
-def _sweep_orphaned_upload_chunks(db: Session, idle_minutes: Optional[int] = None,
-                                  vault_id: Optional[uuid.UUID] = None) -> dict:
+async def _sweep_orphaned_upload_chunks(db: Session, idle_minutes: Optional[int] = None,
+                                        vault_id: Optional[uuid.UUID] = None) -> dict:
     """Reclaim disk + DB rows for chunked-upload sessions that no live upload still needs.
 
     A session's chunks buffer under _uploads/<sid>/ until /complete (or /cancel) removes
@@ -30435,6 +30479,10 @@ def _sweep_orphaned_upload_chunks(db: Session, idle_minutes: Optional[int] = Non
     session rows are touched and only their dirs are removed; rowless orphan dirs, which
     can't be attributed to a vault, are left for a deployment-wide sweep). Omit it for a
     deployment-wide sweep (the periodic cleaner's mode).
+
+    The rows are judged and deleted in one go on the event loop. Then each folder is removed off it, one after another
+    and with rests (app/core/upload_pieces.py). An upload opened meanwhile is not in what was read of the rows, but its
+    folder is younger than ``grace_cutoff``.
     """
     now = datetime.utcnow()
     q = db.query(ChunkedUploadSession)
@@ -30484,6 +30532,8 @@ def _sweep_orphaned_upload_chunks(db: Session, idle_minutes: Optional[int] = Non
             ChunkedUploadSession.id == sid, ChunkedUploadSession.status == was).delete(synchronize_session=False)
     if remove_rows:
         db.commit()
+    else:
+        db.rollback()               # no connection while the folders are removed
 
     scanned_dirs = 0
     dirs_removed = 0
@@ -30516,8 +30566,7 @@ def _sweep_orphaned_upload_chunks(db: Session, idle_minutes: Optional[int] = Non
                 # rowless/foreign dirs for a deployment-wide sweep.
                 if name not in remove_sids:
                     continue
-            bytes_reclaimed += _dir_size_bytes(child)
-            shutil.rmtree(child, ignore_errors=True)
+            bytes_reclaimed += await off_loop.run_removal_to_end(_size_and_remove, child)
             dirs_removed += 1
 
     return {
@@ -30612,7 +30661,7 @@ def _chunk_hashes(session_dir) -> dict:
     if not session_dir.exists():
         return {}
     out = {}
-    for p in session_dir.glob("hash_*"):
+    for p in upload_pieces.unhurried(session_dir.glob("hash_*")):
         try:
             out[int(p.name.split("_", 1)[1])] = p.read_text(encoding="ascii").strip()
         except (ValueError, IndexError, OSError):
@@ -30625,12 +30674,34 @@ def _received_chunk_indices(session_dir) -> set:
     if not session_dir.exists():
         return set()
     indices = set()
-    for p in session_dir.glob("chunk_*"):
+    for p in upload_pieces.unhurried(session_dir.glob("chunk_*")):
         try:
             indices.add(int(p.name.split("_", 1)[1]))
         except (ValueError, IndexError):
             continue
     return indices
+
+
+def _stored_beside(session_dir, chunk_path):
+    """The pieces stored in an upload's folder beside ``chunk_path``: (how many, their PLAINTEXT bytes). Sealed pieces
+    report their size from the header; legacy plaintext pieces report their on-disk size, so the sum stays comparable
+    to the plaintext ``total_size``. In a thread: it opens every piece (app/core/upload_pieces.py)."""
+    count = size = 0
+    for piece in upload_pieces.unhurried(session_dir.glob("chunk_*")):
+        if piece.name != chunk_path.name:
+            count += 1
+            size += sealed_plaintext_size(piece)
+    return count, size
+
+
+def _stored_and_hashes(session_dir):
+    """What a client that goes on with its upload is told: the indices stored, in order, and the digest of each. In a
+    thread, as above."""
+    return sorted(_received_chunk_indices(session_dir)), _chunk_hashes(session_dir)
+
+
+def _percent(received: int, total) -> float:
+    return round(received * 100 / total, 1) if total else 0
 
 
 def _session_payload(session: ChunkedUploadSession, received: int) -> dict:
@@ -30647,7 +30718,7 @@ def _session_payload(session: ChunkedUploadSession, received: int) -> dict:
         # as well as the chunk count, and may reach that point without having sent a chunk itself.
         'bytes_received': session.bytes_received or 0,
         'folder_id': str(session.folder_id) if session.folder_id else None,
-        'percent': round(received * 100 / total, 1) if total else 0,
+        'percent': _percent(received, total),
         # Which principal opened it. The owner may cancel any session on their account, and
         # cancelling a zero-knowledge upload destroys the only copy of those bytes -- so a
         # list they cannot tell apart is a list they cannot safely act on.
@@ -31198,15 +31269,14 @@ async def init_chunked_upload(
         session.temp_file_path = str(sdir)
         db.commit()
 
-    received = sorted(_received_chunk_indices(sdir))
-    return {
+    answer = {
         'session_id': str(session.id),
         'chunk_size': body.chunk_size,
         'total_chunks': session.total_chunks,
-        'received_chunks': received,
+        'received_chunks': [],
         # What the server holds for each of those indices, so the client can tell whether its
         # local copy still matches before skipping them.
-        'chunk_checksums': _chunk_hashes(sdir),
+        'chunk_checksums': {},
         'expires_at': session.expires_at.isoformat() if session.expires_at else None,
         # When this session was opened, in the same form the session list gives it. A client that
         # has to tell which of two uploads of one name is the earlier needs one clock for both, and
@@ -31214,6 +31284,11 @@ async def init_chunked_upload(
         # moment, not now.
         'created_at': session.created_at.isoformat() if session.created_at else None,
     }
+    whose, pieces = current_user.id, session.chunks_received
+    db.rollback()                   # no connection while the pieces are read
+    answer['received_chunks'], answer['chunk_checksums'] = await upload_pieces.readings.run(
+        whose, pieces, _stored_and_hashes, sdir)
+    return answer
 
 
 @app.put("/vaults/{vault_id}/uploads/{session_id}/chunks/{chunk_index}", openapi_extra=_CHUNK_BODY)
@@ -31263,6 +31338,7 @@ async def upload_chunk(
     _total = session.total_chunks
     _total_size = session.total_size
     _bytes_before = session.bytes_received or 0
+    _had = session.chunks_received or 0
     _user_id = current_user.id
     _blob_id = session.blob_id
     _folder_id = session.folder_id
@@ -31387,6 +31463,11 @@ async def upload_chunk(
         # same-index race; an absolute assignment clobbers a concurrent different-index write).
         # Mirrors the disk-authoritative /complete and the ZK-path locking.
         #
+        # THE UPLOAD'S TURN covers the count, the rename and the entry (app/core/upload_pieces.py): no other piece of
+        # this upload is published between the count and the entry, so two that arrive together never pass on one
+        # count. The other pieces are counted first, off the event loop, before a connection or the row's lock is
+        # taken: nobody waits for that row while they are counted.
+        #
         # ---- The post-stream transaction: short by construction. ----
         # The world may have moved while the body streamed, so EVERY guard this request passed is
         # asked again -- principal, endpoint permission, vault capability, vault access and scope,
@@ -31396,56 +31477,66 @@ async def upload_chunk(
         # the sealed bytes are still a `.part` file, removed by the `finally`; what this session had
         # already published stays in its staging dir until _sweep_orphaned_upload_chunks reclaims the
         # abandoned session, so the bytes are accounted for.
-        await _reauthorize_after_body(db, request, vault_id, _folder_id, _vault_password_hash,
-                                      "FILE_UPLOAD", "file.upload")
-        locked = db.query(ChunkedUploadSession).filter(
-            ChunkedUploadSession.id == _sid
-        ).with_for_update().first()
-        if (locked is None or str(locked.user_id) != str(_user_id) or str(locked.vault_id) != str(vault_id)
-                or locked.status != 'active'):
-            if locked is None or str(locked.user_id) != str(_user_id) or str(locked.vault_id) != str(vault_id):
-                raise HTTPException(status_code=404, detail="Upload session not found")
-            raise HTTPException(status_code=409, detail=f"Upload session is {locked.status}")
+        async with upload_pieces.readings.turn(_sid):
+            _others, _others_bytes = await upload_pieces.readings.run(
+                _user_id, _had, _stored_beside, sdir, chunk_path)
+            await _reauthorize_after_body(db, request, vault_id, _folder_id, _vault_password_hash,
+                                          "FILE_UPLOAD", "file.upload")
 
-        hash_path = _chunk_hash_path(sdir, chunk_index)
-        # A previous attempt's digest goes first. The lock keeps another request out, but a crash still
-        # lands somewhere, and this order leaves a resuming client with no digest, so it re-sends. The
-        # other order leaves the new bytes under the old digest.
-        try:
-            hash_path.unlink()
-        except OSError:
-            pass
-        # Renamed only once it is whole, so a dropped connection cannot leave a truncated chunk
-        # under the name the assembler reads.
-        os.replace(tmp_path, chunk_path)
-        # From what was actually written rather than from anything the client asserted, accumulated
-        # while the body streamed past. Best effort: a missing digest makes a resuming client re-send
-        # that chunk, which is slower and never wrong.
-        try:
-            hash_path.write_text(chunk_digest, encoding='ascii')
-        except Exception:  # noqa: BLE001 -- a missing digest costs a re-send, never the upload
-            pass
-        # The chunk's bytes were synced before the rename (seal_stream_to_file); its name goes to the
-        # disk now, before the session row counts it and the answer says it was received. The
-        # database keeps that count over a power cut. A name the disk lost would leave the count
-        # ahead of the chunks on the disk, and the session would then refuse the chunk sent again as
-        # larger than what is left of the file. The digest is not synced: one lost or emptied makes
-        # a resuming client send that chunk again, which is slower and never wrong. A failure here
-        # answers 500 with nothing counted, and the client sends the chunk again.
-        durable_write.sync_directory(sdir)
+            def still_open():
+                """The upload's row, locked, or a refusal: whoever ends the upload locks it too."""
+                locked = db.query(ChunkedUploadSession).filter(
+                    ChunkedUploadSession.id == _sid).with_for_update().first()
+                if locked is None or str(locked.user_id) != str(_user_id) or str(locked.vault_id) != str(vault_id):
+                    raise HTTPException(status_code=404, detail="Upload session not found")
+                if locked.status != 'active':
+                    raise HTTPException(status_code=409, detail=f"Upload session is {locked.status}")
+                return locked
 
-        _present = sorted(sdir.glob("chunk_*"))
-        _bytes = 0
-        for _p in _present:
-            # PLAINTEXT bytes (sealed chunks report it from their header; legacy plaintext chunks report
-            # their on-disk size), so `bytes_received` stays comparable to the plaintext `total_size`.
-            _bytes += sealed_plaintext_size(_p)
-        received = len(_present)
-        if locked is not None:
+            still_open()
+            # Asked again in the upload's turn, of what is stored now.
+            if _others_bytes + _written > _total_size:
+                raise HTTPException(status_code=413, detail="Chunk data exceeds the declared upload size")
+            hash_path = _chunk_hash_path(sdir, chunk_index)
+            # A previous attempt's digest goes first. The lock keeps another request out, but a crash still
+            # lands somewhere, and this order leaves a resuming client with no digest, so it re-sends. The
+            # other order leaves the new bytes under the old digest.
+            try:
+                hash_path.unlink()
+            except OSError:
+                pass
+            # Renamed only once it is whole, so a dropped connection cannot leave a truncated chunk
+            # under the name the assembler reads.
+            os.replace(tmp_path, chunk_path)
+            # From what was actually written rather than from anything the client asserted, accumulated
+            # while the body streamed past. Best effort: a missing digest makes a resuming client re-send
+            # that chunk, which is slower and never wrong.
+            try:
+                hash_path.write_text(chunk_digest, encoding='ascii')
+            except Exception:  # noqa: BLE001 -- a missing digest costs a re-send, never the upload
+                pass
+            # The chunk's bytes were synced before the rename (seal_stream_to_file); its name goes to the
+            # disk now, before the session row counts it and the answer says it was received. The
+            # database keeps that count over a power cut. A name the disk lost would leave the count
+            # ahead of the chunks on the disk, and the session would then refuse the chunk sent again as
+            # larger than what is left of the file. The digest is not synced: one lost or emptied makes
+            # a resuming client send that chunk again, which is slower and never wrong. A failure here
+            # answers 500 with nothing counted, and the client sends the chunk again.
+            #
+            # In a thread, with the row let go: a busy disk keeps nobody waiting. The turn is still this piece's, and
+            # the row is asked again whether the upload is still open.
+            db.rollback()
+            try:
+                await off_loop.run_to_end(durable_write.sync_directory, sdir)
+            except OSError:
+                still_open()                    # ended meanwhile, its folder gone: refused as such
+                raise
+            locked = still_open()
+            received, _bytes = _others + 1, _others_bytes + _written
             locked.bytes_received = _bytes
             locked.chunks_received = received
             locked.last_chunk_at = datetime.utcnow()
-        db.commit()
+            db.commit()
 
         return {
             'received': received,
@@ -31585,7 +31676,8 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         its_name[1] = None if _is_zk_vault(vault) else session.filename
 
     sdir = _upload_session_dir(vault_service, str(session.id))
-    present = _received_chunk_indices(sdir)
+    present = await off_loop.run_to_end(_received_chunk_indices, sdir)
+    _pieces, _uploader = session.total_chunks, current_user.id
     missing = [i for i in range(session.total_chunks) if i not in present]
     if missing:
         its_name.clear()        # still uploading: it sends these next, and keeps its name
@@ -31832,6 +31924,44 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         recorded.append(stored)
         return stored
 
+    client_ip = get_client_ip(request)
+
+    @said_when_its_vault_went(db, vault_id)
+    def _told(file):
+        answer = {'id': str(file.id), 'name': file.original_name, 'size': file.size_bytes, 'mime_type': file.mime_type}
+        who, person_id = current_user.username, current_user.id
+        audit_logger.log_action(
+            action='file_upload',
+            status='success',
+            user=current_user,
+            resource_type='file',
+            resource_id=answer['id'],
+            details={'vault_id': str(vault_id), 'file_name': answer['name'], 'chunked': True,
+                     **made_way(file.replaced)},
+            ip_address=client_ip,
+        )
+        try:
+            fields = _vault_activity_fields(vault, current_user)
+        except Exception:  # noqa: BLE001 -- for the live activity alone, as below
+            fields = {}
+        _count_replaced(db, person_id, vault_id, file.replaced, may_replace)
+        return answer, who, fields
+
+    def _store(final_checksum, final_size):
+        """The file's row, and with it all that follows from it: its name given back, the record written and what was
+        replaced counted. One step, in a thread, which runs to its end: a client who leaves, at whatever moment, never
+        leaves a file without its record or a name taken. What _told returned, or the error it met: the file is stored
+        all the same, so that is not the finish's failure."""
+        stored = _record(final_checksum, final_size)
+        # Landed: the file list holds the name from here, not the lock.
+        _release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)
+        try:
+            return _told(stored), None
+        except Exception as failed:  # noqa: BLE001 -- raised by the finish, once its chunks are on their way
+            with contextlib.suppress(Exception):
+                db.rollback()
+            return None, failed
+
     def _finished_meanwhile():
         # The finish failed: because another finish of this upload ended it first (its staged chunks are gone then)?
         # That one's file is the answer. Or because it was cancelled: said as that, and left as it is.
@@ -31845,7 +31975,7 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
 
     try:
         final_checksum, final_size = await off_loop.run_to_end_on_session(db, _assemble)
-        file = await off_loop.run_to_end_on_session(db, _record, final_checksum, final_size)
+        told, untold = await off_loop.run_to_end_on_session(db, _store, final_checksum, final_size)
     except HTTPException:
         await _remove_orphan_blob()
         done = _finished_meanwhile()
@@ -31875,8 +32005,8 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             db.commit()
         except Exception:
             db.rollback()
-        shutil.rmtree(sdir, ignore_errors=True)
         _release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)
+        upload_pieces.readings.leave(_uploader, _pieces, sdir)
         raise RefusedWithMore(status.HTTP_409_CONFLICT, detail=str(e), more=_what_is_gone(e))
     except ValueError as e:
         await _remove_orphan_blob()
@@ -31889,8 +32019,8 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="File id already in use")
         # Genuine finalize failure: fail the session and clear its plaintext name/MIME + staged
         # chunks now, rather than leaving the plaintext name + chunks on disk until the TTL sweep.
-        await off_loop.run_to_end_on_session(db, fail_chunk_session, db, session, sdir, e)
         _release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)
+        await off_loop.run_to_end_on_session(db, fail_chunk_session, db, session, sdir, e)
         raise HTTPException(status_code=500, detail="Failed to finalize upload.") from e
     except PermissionDeniedError as e:
         # A permission denial is a 403, not a 500 — and it isn't a corrupt upload, so leave the
@@ -31911,8 +32041,8 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
             raise _busy_try_again() from e
         # Genuine finalize failure: fail the session and clear its plaintext name/MIME + staged
         # chunks now, rather than leaving the plaintext name + chunks on disk until the TTL sweep.
-        await off_loop.run_to_end_on_session(db, fail_chunk_session, db, session, sdir, e)
         _release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)
+        await off_loop.run_to_end_on_session(db, fail_chunk_session, db, session, sdir, e)
         # The parts are gone and the upload has ended: a finish asked again could only be refused, and the web app
         # asks again by itself when told the vault is busy. Logged by the 500 handler: an id, the class and the place,
         # never the message.
@@ -31921,43 +32051,20 @@ async def _complete_chunked_upload(vault_id, session_id, request, current_user, 
         # Cancelled (the server stopping) while the file was written or its row was: the work ran to its end
         # (app/core/off_loop.py) and the cancellation came after it, past every handler above. A file whose row was
         # not written would stay on the disk with nothing pointing at it, and no sweep looks for one: it is removed.
-        # The session and its staged chunks stay, for the finish asked again or for the sweep.
-        if not recorded:
+        # The session and its staged chunks stay, for the finish asked again or for the sweep. With its row the file is
+        # stored and everything about it done (_store); only the staged chunks are left to remove.
+        if recorded:
+            upload_pieces.readings.leave(_uploader, _pieces, sdir)
+        else:
             await _remove_orphan_blob()
         raise
 
     # Success: the upload session's row ended with the file's (_record): completed, its names cleared, kept a
-    # short while for a finish asked again (_sweep_orphaned_upload_chunks). The chunk files are removed below.
-    shutil.rmtree(sdir, ignore_errors=True)
-    # Landed: the file list holds the name from here, not the lock.
-    _release_web_upload_name(vault_id, _lock_folders, _lock_name, _lock_session)
-
-    # In a thread, where it waits for a database connection: the file is stored, and the event loop, with none free,
-    # would answer busy for an upload that is done.
-    client_ip = get_client_ip(request)
-
-    @said_when_its_vault_went(db, vault_id)
-    def _told():
-        answer = {'id': str(file.id), 'name': file.original_name, 'size': file.size_bytes, 'mime_type': file.mime_type}
-        who, person_id = current_user.username, current_user.id
-        audit_logger.log_action(
-            action='file_upload',
-            status='success',
-            user=current_user,
-            resource_type='file',
-            resource_id=answer['id'],
-            details={'vault_id': str(vault_id), 'file_name': answer['name'], 'chunked': True,
-                     **made_way(file.replaced)},
-            ip_address=client_ip,
-        )
-        try:
-            fields = _vault_activity_fields(vault, current_user)
-        except Exception:  # noqa: BLE001 -- for the live activity alone, as below
-            fields = {}
-        _count_replaced(db, person_id, vault_id, file.replaced, may_replace)
-        return answer, who, fields
-
-    answer, uploader, activity_fields = await off_loop.run_to_end_on_session(db, _told)
+    # short while for a finish asked again (_sweep_orphaned_upload_chunks). Its chunk files go now, last of all.
+    upload_pieces.readings.leave(_uploader, _pieces, sdir)
+    if untold is not None:
+        raise untold
+    answer, uploader, activity_fields = told
     # For ZK files original_name is NULL by design (the name is client-encrypted). Use a
     # neutral label for the admin-facing audit/broadcast so nothing leaks and we don't
     # render "None". For Standard files original_name holds the (server-decrypted) name.
@@ -32018,9 +32125,13 @@ async def list_resumable_uploads(
                 require_folder_scope(db, current_user, vault_id, s.folder_id)
         except PermissionDeniedError:
             continue
-        received = len(_received_chunk_indices(_upload_session_dir(vault_service, str(s.id))))
-        out.append(_session_payload(s, received))
-    return out
+        out.append((_session_payload(s, 0), _upload_session_dir(vault_service, str(s.id)), s.chunks_received))
+    whose = current_user.id
+    db.rollback()                   # no connection while the pieces are read
+    for payload, sdir, pieces in out:
+        received = len(await upload_pieces.readings.run(whose, pieces, _received_chunk_indices, sdir))
+        payload.update(chunks_received=received, percent=_percent(received, payload['total_chunks']))
+    return [payload for payload, _, _ in out]
 
 
 @app.get("/vaults/{vault_id}/uploads/{session_id}")
@@ -32051,13 +32162,14 @@ async def get_upload_session(
     # (the payload carries the filename + folder id — do not reveal it out of scope).
     require_folder_scope(db, current_user, vault_id, session.folder_id)
 
-    received = sorted(_received_chunk_indices(_upload_session_dir(vault_service, str(session.id))))
-    payload = _session_payload(session, len(received))
+    payload = _session_payload(session, 0)
     payload['status'] = session.status
-    payload['received_chunks'] = received
-    # The client checks its own copy of each received index against these before skipping it.
-    payload['chunk_checksums'] = _chunk_hashes(
-        _upload_session_dir(vault_service, str(session.id)))
+    sdir, whose, pieces = _upload_session_dir(vault_service, str(session.id)), current_user.id, session.chunks_received
+    db.rollback()                   # no connection while the pieces are read
+    # The client checks its own copy of each received index against the digests before skipping it.
+    received, checksums = await upload_pieces.readings.run(whose, pieces, _stored_and_hashes, sdir)
+    payload.update(chunks_received=len(received), percent=_percent(len(received), payload['total_chunks']),
+                   received_chunks=received, chunk_checksums=checksums)
     return payload
 
 
@@ -32088,6 +32200,7 @@ async def cancel_chunked_upload(
     # A scoped credential may only cancel a session whose target folder is in scope.
     require_folder_scope(db, current_user, vault_id, session.folder_id)
 
+    whose, pieces = current_user.id, session.chunks_received
     # Its row as it is now, locked: a finish that stores the file ends the upload under the same lock, so the upload is
     # cancelled or finished, never both. A finished one is told as that, with its file, which stays. Read off the event
     # loop: a finish holds the row until its file's is committed.
@@ -32126,9 +32239,8 @@ async def cancel_chunked_upload(
             )
         except Exception:  # noqa: BLE001 -- never fail the cancellation over its own record
             pass
-    else:
-        db.rollback()
-    shutil.rmtree(_upload_session_dir(vault_service, str(session_id)), ignore_errors=True)
+    db.rollback()
+    upload_pieces.readings.leave(whose, pieces, _upload_session_dir(vault_service, str(session_id)))
     return {'message': 'Upload cancelled', 'session_id': str(session_id)}
 
 
@@ -32163,6 +32275,7 @@ async def inspect_upload_sessions(
             active_sids.add(str(s.id))
         else:
             terminal_or_expired += 1
+    db.rollback()                   # no connection while the folders are read
 
     root = _uploads_root()
     chunk_dirs = 0
@@ -32173,7 +32286,7 @@ async def inspect_upload_sessions(
             if not child.is_dir():
                 continue
             chunk_dirs += 1
-            bytes_on_disk += _dir_size_bytes(child)
+            bytes_on_disk += await off_loop.run_to_end(_dir_size_bytes, child)
             if child.name not in active_sids:
                 orphan_dirs += 1
 
@@ -32210,7 +32323,7 @@ async def cleanup_upload_sessions(
     from app.core import run_admins
     run_admins.refuse_ending_uploads(current_user, idle_minutes)
 
-    result = _sweep_orphaned_upload_chunks(db, idle_minutes=idle_minutes, vault_id=vault_id)
+    result = await _sweep_orphaned_upload_chunks(db, idle_minutes=idle_minutes, vault_id=vault_id)
 
     try:
         AuditLogger(db).log_action(
@@ -35628,7 +35741,7 @@ async def cleanup_expired_sessions():
                 # never destroyed. No idle threshold here — the periodic pass is the safe,
                 # automatic backstop; the operator endpoint handles force-reclaim.
                 try:
-                    swept = _sweep_orphaned_upload_chunks(db)
+                    swept = await _sweep_orphaned_upload_chunks(db)
                     if swept['rows_pruned'] or swept['dirs_removed']:
                         print(
                             f"🧹 Reclaimed {swept['rows_pruned']} chunked-upload row(s) and "

@@ -101,10 +101,12 @@ def _clean_up(monkeypatch):
         if len(waits) == 2:
             raise asyncio.CancelledError()  # the second wait: one pass has run
 
+    async def swept(db):
+        return {"rows_pruned": 0, "dirs_removed": 0, "bytes_reclaimed": 0}
+
     with monkeypatch.context() as patched:
         patched.setattr(asyncio, "sleep", one_pass)
-        patched.setattr(S, "_sweep_orphaned_upload_chunks",
-                        lambda db: {"rows_pruned": 0, "dirs_removed": 0, "bytes_reclaimed": 0})
+        patched.setattr(S, "_sweep_orphaned_upload_chunks", swept)
         with contextlib.suppress(asyncio.CancelledError):
             run_coroutine(S.cleanup_expired_sessions())
     assert len(waits) == 2

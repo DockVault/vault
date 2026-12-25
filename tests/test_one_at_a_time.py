@@ -236,8 +236,10 @@ def test_the_session_cleanup_skips_its_pass_while_another_process_runs_one(monke
         monkeypatch.setattr(asyncio, "sleep", one_pass_then_stop)
         monkeypatch.setattr(auth_service, "release_expired_locks", release)
         monkeypatch.setattr(database, "SessionLocal", factory)
-        monkeypatch.setattr(api_server, "_sweep_orphaned_upload_chunks", lambda db: {
-            "rows_pruned": 0, "dirs_removed": 0, "bytes_reclaimed": 0})
+
+        async def swept(db):
+            return {"rows_pruned": 0, "dirs_removed": 0, "bytes_reclaimed": 0}
+        monkeypatch.setattr(api_server, "_sweep_orphaned_upload_chunks", swept)
         monkeypatch.setattr(one_at_a_time, "_engine", lambda given: engine)
         other = one_at_a_time._local(one_at_a_time.SESSION_CLEANUP)
         other.acquire()                # another runner holds the turn

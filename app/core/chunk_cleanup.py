@@ -9,7 +9,7 @@ This clears them at the moment of failure instead.
 Kept out of the API module so it can be exercised directly against a database without importing
 the whole application (which runs credential validation at import time).
 """
-import shutil
+from app.core.upload_pieces import remove_now
 
 
 def fail_chunk_session(db, session, sdir, error):
@@ -37,4 +37,4 @@ def fail_chunk_session(db, session, sdir, error):
         db.commit()
     except Exception:  # noqa: BLE001 — best-effort; the on-disk chunks are cleared regardless
         db.rollback()
-    shutil.rmtree(sdir, ignore_errors=True)
+    remove_now(sdir)

@@ -46,13 +46,9 @@ CLASSIFIED = {
     # static-gzip/, the copies of the web app's own files: made afresh as the image is built, never by the vault.
     ("app/core/page_files.py", "pack"): (["shutil.rmtree"], NOT_CONTENT),
     ("app/api/api_server.py", "_receiver_store_piece"): (["hash_path.unlink", "tmp_path.unlink"], STAGING),
-    ("app/api/api_server.py", "_receiver_finish"): (["shutil.rmtree"] * 3, STAGING),
-    ("app/api/api_server.py", "_receiver_drop_upload"): (["shutil.rmtree"], STAGING),
-    ("app/api/api_server.py", "_sweep_orphaned_upload_chunks"): (["shutil.rmtree"], STAGING),
     ("app/api/api_server.py", "upload_chunk"): (["hash_path.unlink", "tmp_path.unlink"], STAGING),
-    ("app/api/api_server.py", "_complete_chunked_upload"): (["shutil.rmtree"] * 2, STAGING),
-    ("app/api/api_server.py", "cancel_chunked_upload"): (["shutil.rmtree"], STAGING),
-    ("app/core/chunk_cleanup.py", "fail_chunk_session"): (["shutil.rmtree"], STAGING),
+    # The folder of an upload that has ended: its finish, a cancel, a finish that failed, the clean-up.
+    ("app/core/upload_pieces.py", "remove_now"): (["os.unlink", "shutil.rmtree"], STAGING),
     ("app/services/streaming_upload.py", "receive_bounded"): (["dest_path.unlink"], STAGING),
     ("app/services/streaming_upload.py", "StreamingUploadContext.__exit__"): (["self.storage_path.unlink"], STAGING),
     ("app/core/upload_chunk_crypto.py", "seal_stream_to_file"): (["dest_path.unlink"], STAGING),

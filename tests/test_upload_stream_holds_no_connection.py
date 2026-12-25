@@ -180,8 +180,8 @@ def _receiver_world(monkeypatch, tmp_path, pool, *, revalidate_ok=True, locked_s
 
     def provider(model, session):
         if model is S.ChunkedUploadSession:
-            return _Row(session, id=sid, status=locked_status, vault_id=vid, total_chunks=3, total_size=48,
-                        bytes_received=0, filename="streamed.bin")
+            return _Row(session, id=sid, status=locked_status, vault_id=vid, total_chunks=3, total_size=64,
+                        bytes_received=0, chunks_received=0, filename="streamed.bin")
         return None
 
     db = _StandInSession(pool, provider)
@@ -193,7 +193,7 @@ def _receiver_world(monkeypatch, tmp_path, pool, *, revalidate_ok=True, locked_s
         if state["resolutions"] > 1 and not revalidate_ok:
             return None
         vault = _Row(db_, id=vid)
-        return object(), row, vault, object()
+        return SimpleNamespace(id=1), row, vault, object()
 
     monkeypatch.setattr(S, "_receiver_resolve_session", resolve)
     monkeypatch.setattr(S, "PermissionService", lambda db_: object())
@@ -216,8 +216,8 @@ def test_the_receiver_chunk_write_holds_no_connection_while_the_body_streams(mon
     # Published: the chunk is in place, the counters recomputed, and the last transaction ended.
     assert out["received"] == 1 and out["total"] == 3 and (tmp_path / "sess" / "chunk_000001").exists()
     assert pool.checked_out == 0
-    # Two transactions: the one before the body, and the short one after it.
-    assert pool.transactions == 2 and state["resolutions"] == 2
+    # Three transactions: the one before the body, and two short ones after it, with the disk's work between them.
+    assert pool.transactions == 3 and state["resolutions"] == 2
 
 
 def test_the_receiver_chunk_is_refused_and_not_published_when_the_binding_is_gone_after_the_stream(monkeypatch, tmp_path):
@@ -262,8 +262,8 @@ def _auth_world(monkeypatch, tmp_path, pool, *, principal_ok=True, locked_status
             first = calls["loads"] == 1
             return _Row(session, id=sid, status=("active" if first else locked_status), vault_id=vid,
                         user_id=(uid if first or not other_user else uuid.uuid4()), folder_id=None,
-                        total_chunks=3, total_size=48, bytes_received=0, blob_id=None, expires_at=None,
-                        filename="streamed.bin")
+                        total_chunks=3, total_size=64, bytes_received=0, chunks_received=0, blob_id=None,
+                        expires_at=None, filename="streamed.bin")
         return None
 
     db = _StandInSession(pool, provider)
@@ -344,7 +344,7 @@ def test_the_authenticated_chunk_write_holds_no_connection_while_the_body_stream
     out = run_coroutine(_raw(S.upload_chunk)(vid, sid, 1, req, current_user=user, db=db, x_vault_password=None))
     assert pool.seen_during_stream == [0, 0, 0, 0], pool.seen_during_stream
     assert out["received"] == 1 and (tmp_path / "sess" / "chunk_000001").exists()
-    assert pool.checked_out == 0 and pool.transactions == 2
+    assert pool.checked_out == 0 and pool.transactions == 3
     # The principal was judged twice: once to admit the request, once after the body.
     assert calls["judged"] == 2
 

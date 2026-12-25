@@ -76,6 +76,14 @@ def _staged(session):
     return found.stdout.split()
 
 
+def _all_removed(session, seconds=20):
+    """Whether the session's files go within that time: no answer waits for it."""
+    ends = time.monotonic() + seconds
+    while (left := _staged(session)) and time.monotonic() < ends:
+        time.sleep(0.1)
+    return not left
+
+
 # --------------------------------------------------------------------------- what arrives
 
 def test_a_file_arrives_whole_under_its_name(receive, tmp_path):
@@ -224,7 +232,7 @@ def test_a_sender_that_breaks_off_leaves_nothing(receive, tmp_path):
     gone, session = _slow(link, tmp_path, lambda: None, extra="timeout --preserve-status -s KILL 3")
     assert gone.code == 137
     link.wait_for((0, 0, 0))
-    assert _staged(session) == [] and link.files() == {}
+    assert _all_removed(session) and link.files() == {}
 
 
 @pytest.mark.parametrize("ending", ["revoked", "switched off"])
@@ -239,7 +247,7 @@ def test_a_link_that_ends_while_the_file_arrives_stores_nothing(admin, receive, 
         said, session = _slow(link, tmp_path, end)
     finally:
         admin.put("/settings", json={"link_terminal_enabled": True})
-    assert said.out == GONE + "\n" and link.open() == (0, 0, 0) and _staged(session) == []
+    assert said.out == GONE + "\n" and link.open() == (0, 0, 0) and _all_removed(session)
     assert _psql(f"SELECT count(*) FROM files WHERE vault_id = '{link.vault}'").stdout.strip() == "0"
 
 

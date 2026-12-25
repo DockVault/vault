@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
 from _memory_db import MemoryDB
+from _pieces_removed import to_the_end
 from app.core.models import Vault
 
 set_bare_api_env()          # app.api.api_server needs it when this module runs alone
@@ -237,8 +238,8 @@ def test_an_upload_whose_folder_went_meanwhile_ends_and_leaves_the_top_of_the_va
     request = SimpleNamespace(headers={"authorization": "Bearer t"}, client=SimpleNamespace(host="192.0.2.8"),
                               url=SimpleNamespace(path="/"), method="POST", json=nothing)
     with w.factory() as db, pytest.raises(api.RefusedWithMore) as refused:
-        run_coroutine(api._complete_chunked_upload(people.vault, session, request, db.get(m.User, people.owen), db,
-                                                   None, nothing, []))
+        run_coroutine(to_the_end(api._complete_chunked_upload(
+            people.vault, session, request, db.get(m.User, people.owen), db, None, nothing, [])))
     said = refused.value
     assert (said.status_code, said.detail, said.more) == (409, _GONE["folder"], {"reason": "folder_gone"})
     assert [f["id"] for f in _rows(w, "files")] == [top], "the file at the top, and no other"

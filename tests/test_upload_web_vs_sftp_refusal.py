@@ -867,13 +867,15 @@ const open = async (created_at) => { reply = { session_id: 'S', received_chunks:
 
 def test_the_server_says_when_a_session_was_opened_in_the_answer_that_opens_it():
     # The client half is above; this is the server half, read from the syntax tree (the live answer
-    # is the integration lane's): the dict `init_chunked_upload` returns carries 'created_at', taken
+    # is the integration lane's): the dict `init_chunked_upload` makes and returns carries 'created_at', taken
     # from the SESSION ROW -- so a continued session answers with its original moment, not now.
     import ast
     tree = ast.parse((ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8"))
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "init_chunked_upload")
-    returned = [n.value for n in ast.walk(fn) if isinstance(n, ast.Return) and isinstance(n.value, ast.Dict)]
-    assert returned, "init_chunked_upload no longer returns a dict literal"
+    names = {n.value.id for n in ast.walk(fn) if isinstance(n, ast.Return) and isinstance(n.value, ast.Name)}
+    returned = [n.value for n in ast.walk(fn) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Dict)
+                and any(isinstance(t, ast.Name) and t.id in names for t in n.targets)]
+    assert returned, "init_chunked_upload no longer returns a dict literal it made"
     final = returned[-1]
     keys = {k.value: v for k, v in zip(final.keys, final.values) if isinstance(k, ast.Constant)}
     assert "session_id" in keys and "created_at" in keys

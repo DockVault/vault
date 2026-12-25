@@ -335,12 +335,14 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     brand.js, ask, for the vault's name and colours), ten times at most. The page of a link (public-link.js,
     redeemWhenFree) asks again too, five times at most and after no wait over 30 seconds, and the page of a note's link
     (note-link.js) does three times at most: a busy answer there has spent no use of the link, and whoever opened it has
-    no account and no other page to go to. The chat (chat.js) asks again
-    how a conversation or the list stands, and says again what was read, after a wait that doubles each time, five times
-    at most: a busy vault would else leave the page behind what was said. No other 503 leads to a wait, and nothing else
-    after one sends a request again, nor goes round a loop that does, unless the person asks for it. (What a function
-    does with an error that one inside it has judged is not read here: for the set-up of an account's key, which looks
-    at what is stored after any failure, test_zk_hybrid_page_js.py counts what is sent.)"""
+    no account and no other page to go to. The page of an upload link sends a part of a file again (upload-link.js,
+    putChunk), four times at most and after no wait over 15 seconds, as _fetchWhenFree does for the signed-in: a part
+    answered busy was not stored. The chat (chat.js) asks again how a conversation or the list stands, and says again
+    what was read, after a wait that doubles each time, five times at most: a busy vault would else leave the page
+    behind what was said. No other 503 leads to a wait, and nothing else after one sends a request again, nor goes
+    round a loop that does, unless the person asks for it. (What a function does with an error that one inside it has
+    judged is not read here: for the set-up of an account's key, which looks at what is stored after any failure,
+    test_zk_hybrid_page_js.py counts what is sent.)"""
     seen, resends = [], set()
     for path in sorted((ROOT / "static" / "js").glob("*.js")):
         code = strip_comments(path.read_text(encoding="utf-8"))
@@ -350,7 +352,7 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
             seen.append((path.name, name, m.group(1)))
             if "setTimeout(" in body or "setInterval(" in body or "_signOutAgain(" in body:
                 resends.add((path.name, name))
-            if m.group(1) == "503" and name not in ("_fetchWhenFree", "redeemWhenFree") \
+            if m.group(1) == "503" and name not in ("_fetchWhenFree", "redeemWhenFree", "putChunk") \
                     and (path.name, name) != ("brand.js", "ask"):
                 assert "setTimeout(" not in body and "setInterval(" not in body, (path.name, name)
                 after = body[body.index(m.group(0)):]
@@ -360,7 +362,8 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
                     assert "showConfirm(" in after[:min(sends)], (path.name, name, after[:400])
     assert resends == {("app.js", "_pasteOne"), ("app.js", "_sendSignOut"), ("app.js", "_fetchWhenFree"),
                        ("app.js", "_whenSignInsAreTaken"), ("brand.js", "ask"),
-                       ("public-link.js", "redeemWhenFree"), ("note-link.js", "redeemWhenFree")}, resends
+                       ("public-link.js", "redeemWhenFree"), ("note-link.js", "redeemWhenFree"),
+                       ("upload-link.js", "putChunk")}, resends
     assert [s for s in seen if s[1] == "_whenSignInsAreTaken"] == [("app.js", "_whenSignInsAreTaken", "429")]
     # Who asks through it: the two previews, the reads of apiRequest, and the uploads' one way out (_send).
     users = [path.name for path in sorted((ROOT / "static" / "js").glob("*.js"))

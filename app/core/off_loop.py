@@ -60,7 +60,7 @@ vault's, which the route that deletes the vault waits for. Such a removal goes t
 can take long; in the pool above, a few deletions of large vaults at once would take the threads that the short
 work there needs. The lane has REMOVAL_WORKERS threads, so a few removals run at once and more wait their turn
 there, off the loop. What it runs uses no database: the legal holds are asked first, on the loop
-(VaultService.vault_dir_removal).
+(VaultService.vault_dir_removal). The clean-up of unfinished uploads hands it their folders, one at a time.
 
 ``run_overwriting_to_end`` is the same for the bytes of a deleted file, which are overwritten before they are removed
 (VaultService.deletion_of_file, which asks the legal holds first). Its lane has one thread: overwriting is as fast as

@@ -9,13 +9,16 @@ profile is where they diverge: ``vault-api`` runs an api-only command while SFTP
 container, yet ``RUN_SFTP`` still arrives from the shared ``.env``. Reading the first and acting
 on the second made every split deployment report itself permanently degraded.
 """
+import asyncio
 import importlib.util
 import socket
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
+from _async_run import run_coroutine
 from app.core.health import (
     SFTP_IN_CONTAINER_ENV,
     check_sftp_status,
@@ -129,6 +132,46 @@ def test_storage_probe_writes_and_cleans_up(monkeypatch, tmp_path):
     monkeypatch.setattr("app.core.health.settings.file_storage_path", str(tmp_path), raising=False)
     assert check_storage_status() == "writable"
     assert list(tmp_path.iterdir()) == [], "the probe file must not be left behind"
+
+
+def test_health_writes_its_probe_off_the_event_loop(monkeypatch):
+    """The container asks every 30 seconds, and a busy disk takes its time to write even an empty file."""
+    from app.api import api_server
+    from app.core import tripwire_heartbeat
+    monkeypatch.setattr(api_server, "check_db_connection", lambda: True)
+    monkeypatch.setattr(api_server, "redis_circuit_open", lambda: True)
+    monkeypatch.setattr(tripwire_heartbeat, "unreadable", lambda: None)
+    where = []
+    monkeypatch.setattr("app.core.health.check_storage_status",
+                        lambda: where.append(threading.current_thread()) or "writable")
+
+    async def asked():
+        return (await api_server.health_check()), threading.current_thread()
+    body, loop_thread = run_coroutine(asked())
+    assert body["storage"] == "writable" and len(where) == 1 and where[0] is not loop_thread
+
+
+def test_all_who_ask_at_once_share_one_look_at_the_storage(monkeypatch):
+    """Anybody may ask, as often as they like: a disk that hangs takes one thread, not one for each who asks. Who comes
+    after the look has ended has a new one, and one who leaves takes it from nobody."""
+    from app.api import api_server
+    looks, go = [], threading.Event()
+
+    def look():
+        looks.append(1)
+        assert go.wait(30), "never let go"
+        return f"look {len(looks)}"
+
+    async def many():
+        asked = [asyncio.create_task(api_server._storage_looked_at(look)) for _ in range(50)]
+        await asyncio.sleep(0.05)
+        asked[0].cancel()
+        await asyncio.sleep(0)
+        begun = len(looks)
+        go.set()
+        said = await asyncio.gather(*asked, return_exceptions=True)
+        return begun, set(said[1:]), type(said[0]), await api_server._storage_looked_at(look)
+    assert run_coroutine(many()) == (1, {"look 1"}, asyncio.CancelledError, "look 2")
 
 
 def test_storage_probe_reports_an_unwritable_root(monkeypatch, tmp_path):

@@ -37,6 +37,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from test_deleting_an_account_in_a_case_pg import _person, pg_url  # noqa: E402,F401
+from _pieces_removed import to_the_end  # noqa: E402
 from test_upload_link_finish_pg import _session, _staging, world  # noqa: E402,F401
 from app.api import api_server as api  # noqa: E402
 from app.core import models as m  # noqa: E402
@@ -110,7 +111,7 @@ def _finishing(w, sid, db, finish=api._complete_chunked_upload, user=None):
 def _finish(w, sid, **how):
     db = _session(w)
     try:
-        return run_coroutine(_finishing(w, sid, db, **how))
+        return run_coroutine(to_the_end(_finishing(w, sid, db, **how)))
     finally:
         db.close()
 
@@ -153,7 +154,7 @@ def test_the_row_of_a_finished_upload_stays_as_long_as_an_upload_can_be_resumed(
     def swept():
         db = _session(w)
         try:
-            api._sweep_orphaned_upload_chunks(db, vault_id=w.vault)
+            run_coroutine(api._sweep_orphaned_upload_chunks(db, vault_id=w.vault))
         finally:
             db.close()
         return _state(w)
@@ -336,7 +337,7 @@ def test_a_sweep_that_read_an_upload_before_it_was_finished_keeps_its_row(signed
             return self._db.query(what)
     db = _session(w)
     try:
-        api._sweep_orphaned_upload_chunks(Late(db), idle_minutes=0, vault_id=w.vault)
+        run_coroutine(api._sweep_orphaned_upload_chunks(Late(db), idle_minutes=0, vault_id=w.vault))
     finally:
         db.close()
     assert first and _state(w).sessions == {sid: "completed"}
@@ -351,8 +352,8 @@ def _cancel(w, sid):
     route = inspect.unwrap(api.cancel_chunked_upload)
     db = _session(w)
     try:
-        return run_coroutine(route(w.vault, sid, REQUEST, current_user=db.get(m.User, w.owner), db=db,
-                                   x_vault_password=None))
+        return run_coroutine(to_the_end(route(w.vault, sid, REQUEST, current_user=db.get(m.User, w.owner), db=db,
+                                               x_vault_password=None)))
     finally:
         db.close()
 
@@ -420,11 +421,11 @@ def test_a_finish_cancelled_keeps_no_file_without_its_row(signed_in, monkeypatch
             db.close()
     with monkeypatch.context() as hold:
         hold.setattr(vs.VaultService, method, held)
-        assert run_coroutine(cancelled()) == "cancelled"
+        assert run_coroutine(to_the_end(cancelled())) == "cancelled"
     after = _state(w)
     # No file without its row, and no row without its file.
     assert after.blobs == after.paths, (after.blobs, after.paths)
-    assert _staging(w, sid).exists()
+    assert _staging(w, sid).exists() == (where == "while its file is written")
     if where == "while its file is written":
         assert (after.sizes, after.sessions) == ([], {sid: "active"}), after
         # Asked again, the finish stores the file, once.
@@ -438,7 +439,7 @@ def test_a_finish_cancelled_keeps_no_file_without_its_row(signed_in, monkeypatch
         assert _state(w).sizes == [1000]
         db = _session(w)
         try:
-            api._sweep_orphaned_upload_chunks(db, vault_id=w.vault)
+            run_coroutine(api._sweep_orphaned_upload_chunks(db, vault_id=w.vault))
         finally:
             db.close()
         done = _state(w)

@@ -1077,8 +1077,11 @@ def test_a_temporary_administrator_ends_only_uploads_that_stood_still_for_an_hou
     way stays open to it, and an administrator with an account of its own may give any time."""
     from app.core import run_admins
     swept = []
-    monkeypatch.setattr(api, "_sweep_orphaned_upload_chunks",
-                        lambda db, idle_minutes=None, vault_id=None: swept.append(idle_minutes) or {"removed": 0})
+
+    async def sweep(db, idle_minutes=None, vault_id=None):
+        swept.append(idle_minutes)
+        return {"removed": 0}
+    monkeypatch.setattr(api, "_sweep_orphaned_upload_chunks", sweep)
     path = "/api/maintenance/upload-sessions/cleanup"
     for minutes in (0, 1, 59):
         assert _call(team.w, team.temporary, "POST", f"{path}?idle_minutes={minutes}") == (
