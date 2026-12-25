@@ -216,9 +216,8 @@ def _settings(page):
 
 
 def test_the_settings_change_take_out_and_add_kinds(people):  # noqa: F811
-    people.save("ada", people.new("ada"))
+    id_ = people.save("ada", people.new("ada"))
     page = Page(people, "ada").open()
-    id_ = people.page.evaluate("() => document.querySelector('.cal-ev').dataset.key.split(' ')[1]")
     people.run("ada", ADD, [WORK, HOME])
     people.run("ada", GIVE, id_, "a")
     page.again()

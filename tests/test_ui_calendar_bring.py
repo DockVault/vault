@@ -250,17 +250,19 @@ def test_one_that_is_refused_is_named_and_the_rest_comes_in(people, monkeypatch)
     assert _kept(people) == 11
 
 
-def test_it_can_be_stopped_and_gone_on_with(people):  # noqa: F811
+@pytest.mark.parametrize("stop", [".cal-stop", ".modal-close"])
+def test_it_can_be_stopped_and_gone_on_with(people, stop):  # noqa: F811
+    """With the X of the window too: it stays, to say what came in."""
     page = Page(people, "ada").open()
     _look(page, _many(50))
     # Pressed as soon as the first ones are in.
-    people.page.evaluate("""() => new MutationObserver(() => {
+    people.page.evaluate("""(stop) => new MutationObserver(() => {
         const says = document.querySelector('.cal-window [role=status]');
-        if (says && says.textContent.startsWith('20 of 50')) {
-            const stop = document.querySelector('.cal-stop');
-            if (stop && !stop.disabled) stop.click();
+        if (says && says.textContent.startsWith('20 of 50') && !window.pressed) {
+            window.pressed = true;
+            document.querySelector(`.cal-window ${stop}`).click();
         }
-    }).observe(document.body, { subtree: true, childList: true, characterData: true })""")
+    }).observe(document.body, { subtree: true, childList: true, characterData: true })""", stop)
     _bring(page, "Bring in 50 events")
     page.titled("Stopped")
     kept = _kept(people)
