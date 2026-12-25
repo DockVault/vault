@@ -136,6 +136,12 @@ def _tell_invited(user, conversation_id, invited) -> None:
                       dedup_prefix=f"{group_invites.NOTICE}:{conversation_id}", once=True)
 
 
+def _tell_waiting(conversation_id, ids, **known) -> None:
+    """The pages of people invited to a group read their list again: the invitation went, or the group has another
+    name. It names nobody, as the answer to an invitation does not."""
+    chat.nudge(ids, conversation_id, "members", **known)
+
+
 def _forget_invitation(user_id, conversation_id) -> None:
     """An invitation answered or withdrawn leaves no notice in the bell."""
     from app.api.api_server import _forget_notice
@@ -337,12 +343,13 @@ def start_conversation(body: NewConversation, request: Request, current_user: Us
 @router.get("/chat/conversations/{conversation_id}")
 def get_conversation(conversation_id: uuid.UUID, current_user: User = Depends(get_current_user),
                      db: Session = Depends(get_db)):
+    """One conversation, as the list has it (chat.as_listed): what a page asks for when it is told of a change."""
     _ready_in(current_user)
     try:
         conv, member = chat.membership(db, conversation_id, current_user.id)
     except chat.ChatError as exc:
         _raise(exc)
-    return {"conversation": chat.conversation_dict(db, current_user, conv, member)}
+    return {"conversation": chat.as_listed(db, current_user, conv, member)}
 
 
 @router.patch("/chat/conversations/{conversation_id}")
@@ -355,6 +362,8 @@ def change_conversation(conversation_id: uuid.UUID, body: ConversationChange, re
         if "title" in body.model_fields_set and body.title is not None:
             conv = chat.rename(db, current_user, conversation_id, body.title)
             chat.nudge(_members(db, conv.id), conv.id, "message", seq=conv.last_seq, actor=current_user.id, db=db)
+            from app.core import group_invites
+            _tell_waiting(conv.id, group_invites.waiting(db, conv.id), db=db)
         if body.muted is not None:
             chat.set_muted(db, current_user, conversation_id, body.muted)
             # The caller's other sessions: a muted conversation is in none of their numbers.
@@ -444,12 +453,14 @@ def remove_person(conversation_id: uuid.UUID, user_id: uuid.UUID, request: Reque
         _audit(db, request, current_user, "chat_invitation_withdrawn", resource_id=conversation_id,
                details=_named_by_an_administrator(current_user, [user_id]))
         _forget_invitation(user_id, conversation_id)
+        _tell_waiting(conversation_id, [user_id], db=db)
         return {"status": "withdrawn"}
     _audit(db, request, current_user, "chat_person_removed", resource_id=conversation_id,
            details={"target_user_id": str(user_id)})
     for invited in uninvited:
         _forget_invitation(invited, conversation_id)
     chat.nudge(before, conversation_id, "members", actor=current_user.id, db=db)
+    _tell_waiting(conversation_id, uninvited, db=db)
     group_calls_member_gone(db, user_id, conversations=[conversation_id], request=request)
     return {"status": "removed"}
 
@@ -471,6 +482,7 @@ def leave_conversation(conversation_id: uuid.UUID, request: Request, current_use
     for invited in uninvited:
         _forget_invitation(invited, conversation_id)
     chat.nudge(before, conversation_id, "members", actor=current_user.id, second_factor=guarded)
+    _tell_waiting(conversation_id, uninvited, second_factor=guarded)
     group_calls_member_gone(db, current_user.id, conversations=[conversation_id], request=request)
     return {"status": "left"}
 

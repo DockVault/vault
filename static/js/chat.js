@@ -26,6 +26,17 @@
     const TYPING_SHOWN_MS = 6000;
     const TYPING_SEND_EVERY_MS = 3500;
     const LIST_REFRESH_MS = 400;
+    const ALL = 'all';                   // what changed in a conversation (changed): not said which message
+    const NEW = 'new';                   // or something new was said in it
+    const PEOPLE = 'people';             // or who is in it, or what they are in it
+    // Everybody in a chat is told of a change at the same moment. Whoever does not have it in front of them asks after
+    // a random wait, longer the more people there are, so that the questions do not come all at once either.
+    const SPREAD_EACH_MS = 15;
+    const SPREAD_MOST_MS = 3000;
+    // A question the vault did not answer (too busy) is asked again: after 2 to 4 seconds, then twice that, and so on.
+    // After the last of them the next change asks, or the connection as it comes back.
+    const AGAIN_MS = 2000;
+    const AGAIN_TIMES = 5;
 
     const S = {
         ready: false,
@@ -40,10 +51,13 @@
         threads: new Map(),      // conversation id -> {messages: [], hasOlder, loaded, loading, told}
         asks: 0,                 // the number of the last question whose answer says how a message or a chat stands
         told: new Map(),         // conversation id -> the question it stands as told by (putConversation)
+        heard: new Map(),        // conversation id -> the numbers of its new messages no answer has counted yet
+        asking: new Map(),       // conversation id -> its next question (askSoon)
         typing: new Map(),       // conversation id -> Map(user id -> timer)
         activeId: null,          // the conversation open on the page
         views: new Set(),
         listTimer: null,
+        listFailed: 0,           // how often in a row the list was not answered (loadConversations)
         listAsked: 0,        // how often the list was asked for, and the ask whose answer it shows
         listShown: 0,
         listState: null,     // until the first answer: 'asked', or 'lost' when it did not come
@@ -256,16 +270,16 @@
     }
 
     // What a change asks for of a conversation this page holds. While its first answer is still on its way, that comes
-    // after it, and nothing else waits for it: the number beside the conversation goes on (onNudge, refreshListSoon).
+    // after it, and nothing else waits for it (onNudge). False when it could not be read.
     async function follow(id, read) {
-        if (!holds(id)) return;
+        if (!holds(id)) return true;
         const t = S.threads.get(id);
         const { loaded } = t;
-        const done = read(t).catch(() => {});
-        if (loaded) await done;
+        const done = read(t).then((ok) => ok !== false, () => false);
+        return loaded ? done : true;
     }
 
-    // One message, asked for again.
+    // One message, asked for again. False when there was no answer.
     async function readMessage(id, messageId) {
         S.asks += 1;
         const asked = S.asks;
@@ -273,32 +287,26 @@
             const out = await api(`/chat/messages/${encodeURIComponent(messageId)}`);
             mergeMessages(id, [out.message], 'merge', asked);
         } catch (e) {
-            if (e && e.status === 404) {
-                takeAway(id, messageId);
-                emit('messages', id);
-            }
+            if (!e || e.status !== 404) return false;
+            takeAway(id, messageId);
+            emit('messages', id);
         }
+        return true;
     }
 
     // The server's answer: numbers follow it, up and down, and what grew where nobody is looking is told once. The
     // first answer after a sign-in is where counting starts, and tells nothing.
-    function setConversations(list) {
+    function setConversations(list, asked) {
         const before = S.answered ? new Map(S.conversations.map((c) => [c.id, c])) : null;
         S.answered = true;
         S.listState = null;
-        S.conversations = list || [];
-        S.conversations.forEach((c) => {
-            const was = before && before.get(c.id);
-            // Up to which message it is read: to its end when nothing in it is new.
-            c.read_to = Math.max((c.unread ? c.last_read_seq : c.last_seq) || 0, (was && was.last_read_seq) || 0);
-            // The conversation in view shows nothing new, nor one read here since this answer was asked for.
-            if (readIn(c.id)) { c.unread = 0; c.missed_calls = 0; }
-            else if (was && (was.last_read_seq || 0) > (c.last_read_seq || 0)) {
-                c.unread = was.unread;
-                c.missed_calls = was.missed_calls;
-                c.last_read_seq = was.last_read_seq;
-            }
-        });
+        // What a later question has answered already stays as it is known, there or gone.
+        const later = S.conversations.filter((c) => c.listed && asked && (S.told.get(c.id) || 0) > asked);
+        S.conversations = (list || []).map((c) => {
+            if (!newest(S.told, c.id, asked)) return S.byId.get(c.id);
+            return asItStands(c, before && before.get(c.id));
+        }).filter(Boolean);
+        S.conversations.unshift(...later.filter((c) => !S.conversations.includes(c)));
         // A chat with one person that was deleted for oneself and opened again is in no list until something is said in
         // it: it stays known here while it is used, or what is written and chosen in it would have nowhere to go.
         const known = S.byId;
@@ -310,7 +318,43 @@
         updateBadge();
         emit('list');
         if (window.Push && typeof window.Push.listed === 'function') window.Push.listed(S.conversations);
-        if (before) tellNew(before);
+        if (!before) return;
+        const { away } = S;
+        S.away = false;
+        before.forEach((c, id) => { if (!S.byId.has(id) && window.Live) window.Live.seen(`chat:${id}`); });
+        tellNew(S.conversations, before, away);
+    }
+
+    // The server's answer for one conversation of the list, ``c``, as this page has to show it. ``was``: as it did.
+    function asItStands(c, was) {
+        // Up to which message it is read: to its end when nothing in it is new.
+        c.read_to = Math.max((c.unread ? c.last_read_seq : c.last_seq) || 0, (was && was.last_read_seq) || 0);
+        neverBack(c, was);
+        const later = (S.heard.get(c.id) || []).filter((seq) => seq > lastCounted(c));
+        // The conversation in view shows nothing new, nor one read here since this answer was asked for.
+        if (readIn(c.id)) { c.unread = 0; c.missed_calls = 0; later.length = 0; }
+        else if (was && (was.last_read_seq || 0) > (c.last_read_seq || 0)) {
+            c.unread = was.unread;
+            c.missed_calls = was.missed_calls;
+            c.last_read_seq = was.last_read_seq;
+        } else c.unread = (c.unread || 0) + later.length;           // heard of since the question was answered
+        if (later.length) S.heard.set(c.id, later);
+        else S.heard.delete(c.id);
+        return c;
+    }
+
+    // The last message an answer knows of: what is newer is not in its count.
+    function lastCounted(c) {
+        return Math.max(c.last_seq || 0, (c.last_message && c.last_message.seq) || 0);
+    }
+
+    // How far the others have read only grows: an answer may have been written before a read this page was told of.
+    function neverBack(c, was) {
+        if (!was) return;
+        const read = new Map((was.members || []).map((p) => [p.id, p.last_read_seq || 0]));
+        (c.members || []).forEach((p) => {
+            if (p.last_read_seq !== undefined) p.last_read_seq = Math.max(p.last_read_seq || 0, read.get(p.id) || 0);
+        });
     }
 
     // Open, about to be opened, or with a message begun in it.
@@ -318,15 +362,14 @@
         return S.activeId === id || S.wanted === id || S.drafts.has(id) || [...S.views].some((v) => v.id === id);
     }
 
-    function tellNew(before) {
-        const away = S.away;
-        S.away = false;
+    // What grew in ``list`` since ``before`` (conversation id -> as it was), told once. ``by``: whose message it is,
+    // where the list's last line does not say so yet.
+    function tellNew(list, before, away, by) {
         if (!window.Live) return;
-        before.forEach((c, id) => { if (!S.byId.has(id)) window.Live.seen(`chat:${id}`); });      // no longer in it
         let grown = 0;
         let calls = 0;
         const which = [];
-        S.conversations.forEach((c) => {
+        list.forEach((c) => {
             if (c.muted) { window.Live.seen(`chat:${c.id}`); return; }
             if (c.unread && visibleIn(c.id)) return;                 // being opened: it is there in a moment
             if (!c.unread) { window.Live.seen(`chat:${c.id}`, c.read_to); return; }      // here or elsewhere
@@ -341,7 +384,8 @@
         if (!grown) return;
         if (away) { window.Live.away('chats', grown, calls, () => navigateToSection('chats')); return; }
         which.forEach((c) => {
-            const who = (c.kind === 'group' && c.last_message && c.last_message.sender_name) || c.title || 'someone';
+            const who = by || (c.kind === 'group' && c.last_message && c.last_message.sender_name) || c.title
+                || 'someone';
             let text = window.Live.oneNew(c.unread, c.missed_calls || 0);
             if (c.kind === 'group') text += ` in ${c.title}`;
             // The line of a group's call is nobody's (its sender is not named).
@@ -352,8 +396,156 @@
         window.Live.chime({ noticed: true });
     }
 
-    // A conversation as one route answers it. Only the list's answer carries the last message and the unread count
-    // (the others send null and 0), so those are kept from the list until it is read again.
+    // A new message in a conversation this page lists, told by the event itself: the number, the line and the sound do
+    // not wait for the answer, which then says how many there really are (asItStands). Only a message somebody wrote
+    // carries its id; a line about the group or a call is left to the answer.
+    function arrived(id, ev, mine) {
+        const c = S.conversations.find((x) => x.id === id);
+        const seq = Number(ev.seq) || 0;
+        if (!c || mine || !ev.message_id || !seq || readIn(id)) return;
+        const heard = S.heard.get(id) || [];
+        if (seq <= lastCounted(c) || seq <= (c.last_read_seq || 0) || heard.includes(seq)) return;
+        S.heard.set(id, heard.concat(seq));
+        const was = Object.assign({}, c);
+        c.unread = (c.unread || 0) + 1;
+        const by = (c.members || []).find((p) => p.id === String(ev.actor_id));
+        updateBadge();
+        renderList();
+        tellNew([c], new Map([[id, was]]), false, c.kind === 'group' && by ? by.username : '');
+    }
+
+    // Somebody else read up to ``seq``: the event says all there is to know.
+    function readByOther(id, ev) {
+        const c = conv(id);
+        const who = c && (c.members || []).find((p) => p.id === String(ev.actor_id));
+        const seq = Number(ev.seq) || 0;
+        if (!who || seq <= (who.last_read_seq || 0)) return;
+        who.last_read_seq = seq;
+        S.views.forEach((v) => { if (v.id === id) v.changed('conversation', id); });
+    }
+
+    // This person read up to ``seq`` on another device: to the end of what this page knows of, nothing is to be asked.
+    function readElsewhere(id, seq) {
+        const c = conv(id);
+        if (!seq || seq < Math.max(lastCounted(c), ...(S.heard.get(id) || []))) return false;
+        Object.assign(c, { last_read_seq: seq, read_to: seq, unread: 0, missed_calls: 0 });
+        S.heard.delete(id);
+        updateBadge();
+        emit('conversation', id);
+        if (window.Push && typeof window.Push.listed === 'function') window.Push.listed([c]);
+        if (window.Live) window.Live.seen(`chat:${id}`, seq);
+        return true;
+    }
+
+    // ------------------------------------------------------------------ one question for one conversation
+
+    // Asks how a conversation stands, after ``wait`` ms. Whatever happens in it until then is one question; what
+    // happens while that is on its way is one more after it. ``what``: a message in it that changed, ALL or NEW, for a
+    // page that holds its messages, or PEOPLE; without it only its numbers and last line are asked for.
+    function askSoon(id, wait, what) {
+        let q = S.asking.get(id);
+        if (!q) {
+            q = { timer: null, on: false, again: false, changed: new Set(), at: 0, failed: 0 };
+            S.asking.set(id, q);
+        }
+        if (what) q.changed.add(what);
+        q.at = S.asks;
+        if (q.on) { q.again = true; return; }
+        if (q.timer && wait && !q.failed) return;
+        clearTimeout(q.timer);
+        if (wait) q.timer = setTimeout(() => askNow(id), wait);
+        else askNow(id);
+    }
+
+    function spread(id) {
+        const people = ((conv(id) || {}).members || []).length;
+        return people > 2 ? Math.random() * Math.min(SPREAD_MOST_MS, people * SPREAD_EACH_MS) : 0;
+    }
+
+    async function askNow(id) {
+        const q = S.asking.get(id);
+        if (!q || q.on) return;
+        clearTimeout(q.timer);
+        q.timer = null;
+        q.on = true;
+        q.again = false;
+        const what = Array.from(q.changed);
+        q.changed.clear();
+        const left = await askFor(id, what);
+        q.on = false;
+        if (S.asking.get(id) !== q) return;                    // signed out, or gone, meanwhile
+        q.failed = left ? q.failed + 1 : 0;
+        if (left && q.failed <= AGAIN_TIMES) {
+            left.forEach((w) => q.changed.add(w));
+            q.timer = setTimeout(() => askNow(id), later(q.failed));
+        } else if (q.again) askSoon(id, spread(id));
+        else S.asking.delete(id);
+    }
+
+    // How long to wait before the question that was not answered for the ``n``th time is asked again.
+    function later(n) {
+        return (1 + Math.random()) * AGAIN_MS * 2 ** (n - 1);
+    }
+
+    // A page that holds the conversation's messages reads what changed in them, and what is newer comes with how the
+    // conversation stands. While they are on their way for the first time that comes after them, and the numbers do not
+    // wait for it. What could not be read, or null when all was.
+    async function askFor(id, what) {
+        const known = conv(id);
+        const { loaded } = S.threads.get(id) || {};
+        const read = what.map((w) => (w === PEOPLE ? NEW : w)).filter((w) => w !== NEW || !what.includes(ALL));
+        const left = [];
+        await Promise.all([...new Set(read)].map(async (w) => { if (!await readChanged(id, w)) left.push(w); }));
+        if (!loaded || !(read.includes(ALL) || read.includes(NEW))) {
+            const asked = ++S.asks;
+            try {
+                const out = await api(`/chat/conversations/${encodeURIComponent(id)}`);
+                putConversation(out.conversation, asked);
+            } catch (e) {
+                if (!e || e.status !== 404) return left.concat(what.includes(PEOPLE) ? PEOPLE : []);
+                forget(id);                                    // not in it any more
+            }
+        }
+        if (what.includes(PEOPLE) && known && !conv(id)) {
+            if (!known.room_id && !known.muted) tellGroup(known, 'You are no longer in');
+            return null;
+        }
+        if (!left.length) return null;
+        return left.concat(what.includes(PEOPLE) ? PEOPLE : []);
+    }
+
+    function readChanged(id, what) {
+        return follow(id, async (t) => {
+            if (what === ALL) return loadThread(id, { changed: true });
+            if (what === NEW) return loadThread(id, { after: lastSeq(id) });
+            // Not alone in a conversation whose messages are not there yet.
+            if (!t.loaded) await t.loading.catch(() => {});
+            return t.loaded ? readMessage(id, what) : null;
+        });
+    }
+
+    // In front of the person again: what was to be asked later is asked now.
+    function askWaiting(id) {
+        const q = S.asking.get(String(id));
+        if (q && q.timer) askNow(String(id));
+    }
+
+    // Answered by another question that was asked since: the waiting one is not needed. ``read``: that one brought the
+    // newest messages too (the conversation was opened).
+    function answered(id, asked, read) {
+        const q = S.asking.get(String(id));
+        if (!q || !q.timer || asked <= q.at || [...q.changed].some((w) => !read || w !== NEW)) return;
+        clearTimeout(q.timer);
+        S.asking.delete(String(id));
+    }
+
+    // In a window of a page that is on the screen: what is said there shows at once.
+    function shownIn(id) {
+        return !document.hidden && [...S.views].some((v) => v.id === id);
+    }
+
+    // A conversation as one route answers it. An answer with ``listed`` is the list's own for it; the others send no
+    // last message and a count of 0, so those are kept until one says them.
     // Whether the answer to question ``asked`` says how ``id`` stands: not one that is older than what is known of it.
     // Answers do not come in the order they were asked for, and the page is told of a change only once. ``asked`` is
     // taken as the question goes out; without it the answer counts, and leaves what is known as it was.
@@ -366,6 +558,7 @@
 
     function putConversation(c, asked) {
         if (!c || !newest(S.told, c.id, asked)) return;
+        if (asked) answered(c.id, asked);
         // A secure room's channel is on the Rooms page only, and known here once it was opened there.
         if (c.room_id && !S.channels.has(String(c.id))) return;
         if (S.channels.has(String(c.id))) {
@@ -378,6 +571,15 @@
             return;
         }
         const at = S.conversations.findIndex((x) => x.id === c.id);
+        if (c.listed) { putListed(c, S.conversations[at]); return; }
+        // Deleted for oneself with nothing new in it: asking about it does not put it into the list again.
+        if (c.listed === false && at < 0) {
+            if (!inUse(c.id)) return;
+            S.byId.set(c.id, c);
+            emit('conversation', c.id);
+            return;
+        }
+        neverBack(c, S.conversations[at]);
         if (at >= 0) {
             const was = S.conversations[at];
             S.conversations[at] = Object.assign({}, was, c, {
@@ -388,6 +590,18 @@
         } else S.conversations.unshift(c);
         S.byId.set(c.id, S.conversations[at >= 0 ? at : 0]);
         emit('conversation', c.id);
+    }
+
+    // The list's own answer for one conversation: its numbers, its last line and its place among the others.
+    function putListed(c, was) {
+        const now = asItStands(c, was);
+        const at = (x) => Date.parse(x.last_message_at || x.created_at) || 0;
+        S.conversations = S.conversations.filter((x) => x.id !== c.id).concat(now).sort((a, b) => at(b) - at(a));
+        S.byId.set(c.id, now);
+        updateBadge();
+        emit('conversation', c.id);
+        if (window.Push && typeof window.Push.listed === 'function') window.Push.listed([now]);
+        if (S.answered) tellNew([now], new Map([[c.id, was || {}]]));
     }
 
     function mergeMessages(id, all, where, asked) {
@@ -435,18 +649,27 @@
 
     async function loadConversations() {
         const asked = ++S.listAsked;
+        const question = ++S.asks;
         if (!S.answered && S.listState !== 'lost') S.listState = 'asked';      // a lost one says so until it is there
         try {
             const out = await api('/chat/conversations');
             if (asked < S.listShown) return;             // a later answer came first
             S.listShown = asked;
+            S.listFailed = 0;
             S.invitations = out.invitations || [];
-            setConversations(out.conversations || []);
+            setConversations(out.conversations || [], question);
         } catch (e) {
             if (e && e.status === 403) { S.listState = null; renderList(); return; }
             console.warn('Chats could not be read:', errorKind(e));
             // An empty list would say that there are none. A later ask still under way has its own answer to come.
-            if (S.answered || asked !== S.listAsked) return;
+            if (asked !== S.listAsked) return;
+            if (S.answered) {
+                S.listFailed += 1;
+                if (S.listFailed > AGAIN_TIMES || S.roomsOnly) return;
+                clearTimeout(S.listTimer);
+                S.listTimer = setTimeout(loadConversations, later(S.listFailed));
+                return;
+            }
             S.listState = 'lost';
             renderList();
         }
@@ -494,6 +717,7 @@
             try {
                 const out = await api(path);
                 if (out.conversation) putConversation(out.conversation, asked);
+                if (!o.before) answered(id, asked, true);
                 if (o.anew) {
                     // Someone who reads further up keeps what they read, and what is newer follows it without a gap.
                     if (atEnd(id)) dropOlder(t, out.messages || [], known);
@@ -551,6 +775,10 @@
 
     function forget(id) {
         const key = String(id);
+        S.told.set(key, ++S.asks);              // an answer asked for before this does not bring it back
+        clearTimeout((S.asking.get(key) || {}).timer);
+        S.asking.delete(key);
+        S.heard.delete(key);
         S.drafts.delete(key);
         S.threads.delete(key);
         S.channels.delete(key);
@@ -678,6 +906,7 @@
         const seq = lastSeq(id);
         if (window.Live) window.Live.seen(`chat:${id}`, seq, true);
         if (S.channels.has(String(id)) && window.Rooms && window.Rooms.channelRead) window.Rooms.channelRead(id);
+        S.heard.delete(String(id));
         if (!seq || seq <= (c.last_read_seq || 0)) {
             if (c.unread) { c.unread = 0; c.missed_calls = 0; updateBadge(); renderList(); }
             return;
@@ -716,31 +945,28 @@
         }
         if (kind === 'message') {
             clearTyping(id, String(ev.actor_id));
-            await follow(id, () => loadThread(id, { after: lastSeq(id) }));
-            if (inRoom) return;
-            refreshListSoon();
+            if (!inRoom) arrived(id, ev, mine);
+            changed(id, inRoom, NEW);
             return;
         }
         if (kind === 'update') {
-            await follow(id, async (t) => {
-                if (!ev.message_id) return loadThread(id, { changed: true });
-                // Not alone in a conversation whose messages are not there yet.
-                if (!t.loaded) await t.loading.catch(() => {});
-                return t.loaded ? readMessage(id, ev.message_id) : null;
-            });
-            if (!inRoom) refreshListSoon();
+            changed(id, inRoom, ev.message_id ? String(ev.message_id) : ALL);
             return;
         }
         if (kind === 'read') {
-            if (mine) { if (!inRoom) refreshListSoon(); return; }
-            const asked = ++S.asks;
-            try {
-                const out = await api(`/chat/conversations/${encodeURIComponent(id)}`);
-                putConversation(out.conversation, asked);
-            } catch (_) { /* next change */ }
+            if (!mine) { readByOther(id, ev); return; }
+            // Read here: known already. On another of the person's devices, or muted there (no number): asked.
+            if (inRoom || (ev.seq && ((conv(id) || {}).last_read_seq || 0) >= Number(ev.seq))) return;
+            if (!conv(id)) refreshListSoon();
+            else if (!readElsewhere(id, Number(ev.seq) || 0)) askSoon(id, 0);
             return;
         }
         if (kind === 'members') {
+            // Somebody else came, went or was made something else: one question, as for what is said. What this person
+            // did, and a conversation this page does not know, are a matter of the list.
+            if (conv(id) && !mine) { askSoon(id, shownIn(id) ? 0 : spread(id), PEOPLE); return; }
+            // An invitation of theirs that changed or went (nobody is named): the group is not theirs to ask about.
+            if (!conv(id) && !ev.actor_id) { refreshListSoon(); return; }
             const known = conv(id);
             const asked = ++S.asks;
             try {
@@ -748,14 +974,29 @@
                 putConversation(out.conversation, asked);
                 if (!known && !mine) tellGroup(out.conversation, 'You were added to');
                 await follow(id, () => loadThread(id, { after: lastSeq(id) }));
-            } catch (e) {
-                if (e && e.status === 404) {
-                    forget(id);
-                    if (known && !mine && !inRoom && !known.muted) tellGroup(known, 'You are no longer in');
-                }
-            }
+            } catch (e) { if (e && e.status === 404) forget(id); }
             if (!inRoom) refreshListSoon();
         }
+    }
+
+    // Something was said or changed in a conversation (``what``: as askSoon). On the screen it is read at once, else
+    // after a wait. One this page does not know is in the list the server answers.
+    function changed(id, inRoom, what) {
+        if (!conv(id)) { if (!inRoom) refreshListSoon(); return; }
+        const wait = shownIn(id) ? 0 : spread(id);
+        if (wait || !holds(id)) {
+            if (!inRoom || holds(id)) askSoon(id, wait, what);
+            return;
+        }
+        const { loaded } = S.threads.get(id);
+        readChanged(id, what).then((ok) => { if (!ok && conv(id)) askSoon(id, later(1), what); });
+        // Its numbers and last line come with its messages, but not with one message, nor before the first answer.
+        if (!inRoom && (!loaded || (what !== NEW && what !== ALL))) askSoon(id, Math.max(LIST_REFRESH_MS, spread(id)));
+    }
+
+    // The person wrote or deleted something here. The event of it asks (changed); this is for one that does not come.
+    function didHere(id) {
+        if (!S.channels.has(String(id)) && conv(id)) askSoon(String(id), LIST_REFRESH_MS);
     }
 
     // Someone put this person into a group or took them out of it: one line, without a sound.
@@ -845,7 +1086,7 @@
             mergeMessages(id, [out.message], 'merge', asked);
             const c = conv(id);
             if (c) { c.last_read_seq = Math.max(c.last_read_seq || 0, out.message.seq); }
-            refreshListSoon();
+            didHere(id);
             return true;
         } catch (err) {
             local._body = body;
@@ -871,7 +1112,7 @@
                 method: 'POST', body: JSON.stringify(local._body),
             });
             mergeMessages(id, [out.message], 'merge', asked);
-            refreshListSoon();
+            didHere(id);
         } catch (err) {
             await notSent(id, local, err);
             emit('messages', id);
@@ -1003,7 +1244,7 @@
             if (scope === 'me') takeAway(id, message.id);
             else emptied(id, message);
             emit('messages', id);
-            refreshListSoon();
+            didHere(id);
         } catch (err) {
             showToast(err.message || 'The message was not deleted', 'error');
         }
@@ -4278,6 +4519,9 @@
         S.checking = new Set();
         S.threads = new Map();
         S.told = new Map();
+        S.heard = new Map();
+        S.asking.forEach((q) => clearTimeout(q.timer));
+        S.asking = new Map();
         S.typing.forEach((m) => m.forEach((t) => clearTimeout(t)));
         S.typing = new Map();
         S.activeId = null;
@@ -4343,7 +4587,11 @@
     function cameBack() {
         if (!S.ready) return;
         const shown = [S.channelView && S.channelView.id, S.floatView && S.floatView.id, S.activeId];
-        new Set(shown).forEach((id) => { if (id && visibleIn(id)) markRead(id); });
+        new Set(shown).forEach((id) => {
+            if (!id || !visibleIn(id)) return;
+            askWaiting(id);
+            markRead(id);
+        });
     }
     document.addEventListener('visibilitychange', cameBack);
     window.addEventListener('focus', cameBack);
@@ -4405,7 +4653,7 @@
 
     window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel,
         visibleIn, readIn, unsent, lost, _state: S,
-        _acts: { send, editMessage, deleteMessage, emptied, loadThread } };
+        _acts: { send, editMessage, deleteMessage, emptied, loadThread, askSoon } };
 
     // ------------------------------------------------------------------ for the search box (static/js/search.js)
 

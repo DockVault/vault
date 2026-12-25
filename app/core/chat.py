@@ -959,14 +959,28 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread=N
             "channel": conv.channel, "internal_only": bool(conv.internal_only)}
 
 
-def list_for(db, me, *, room_id=None) -> list:
+def as_listed(db, me, conv, member) -> dict:
+    """One conversation as ``me``'s list has it, its last message and unread count included, and ``listed`` true; so a
+    page that is told of a change asks for that one and not for the list. One that is in no list of ``me``'s now
+    (cleared, with nothing new in it) is answered without them, ``listed`` false. A secure room's channel is as
+    conversation_dict answers it: its numbers are the room's to tell."""
+    if conv.room_id is not None:
+        return conversation_dict(db, me, conv, member)
+    found = list_for(db, me, only=conv.id)
+    if found:
+        return {**found[0], "listed": True}
+    return {**conversation_dict(db, me, conv, member), "listed": False}
+
+
+def list_for(db, me, *, room_id=None, only=None) -> list:
     """``me``'s conversations, newest first, each with its members, last visible message and unread count. A
     conversation ``me`` cleared leaves the list until something new is said in it. The Chats page's chats, or with
-    ``room_id`` that room's channels ``me`` is in (the caller has checked that ``me`` is in the room)."""
+    ``room_id`` that room's channels ``me`` is in (the caller has checked that ``me`` is in the room). With ``only``,
+    a conversation's id, that one alone, when it is in the list."""
     from sqlalchemy import and_, func, select
     from app.core import chat_presence, group_invites
     from app.core.models import ChatMember, ChatMessage, ChatMessageHide, User
-    rows = _listed(db, me, room_id=room_id)
+    rows = _listed(db, me, room_id=room_id, only=only)
     if not rows:
         return []
     ids = [c.id for c, _ in rows]
@@ -1097,14 +1111,15 @@ def _in_a_list(me) -> tuple:
             or_(ChatMember.cleared_at.is_(None), ChatConversation.last_seq > ChatMember.cleared_seq))
 
 
-def _listed(db, me, *, room_id=None) -> list:
-    """The (conversation, ``me``'s membership) rows list_for lists, newest first, at most 500."""
+def _listed(db, me, *, room_id=None, only=None) -> list:
+    """The (conversation, ``me``'s membership) rows list_for lists, newest first, at most 500; with ``only`` that
+    conversation's alone, if it is one of them."""
     from sqlalchemy import func
     from app.core.models import ChatConversation, ChatMember
     return (db.query(ChatConversation, ChatMember)
             .join(ChatMember, ChatMember.conversation_id == ChatConversation.id)
             .filter(ChatConversation.room_id.is_(None) if room_id is None else ChatConversation.room_id == room_id)
-            .filter(*_in_a_list(me))
+            .filter(*_in_a_list(me), *([] if only is None else [ChatConversation.id == only]))
             .order_by(func.coalesce(ChatConversation.last_message_at, ChatConversation.created_at).desc())
             .limit(500).all())
 
@@ -1194,7 +1209,7 @@ def page(db, me, conversation_id, *, before=None, after=None, limit=None) -> dic
         older = len(rows) > limit
         rows = list(reversed(rows[:limit]))
         more = False
-    return {"conversation": conversation_dict(db, me, conv, member), "messages": messages_out(db, me, rows),
+    return {"conversation": as_listed(db, me, conv, member), "messages": messages_out(db, me, rows),
             "has_older": bool(older), "has_newer": bool(more)}
 
 

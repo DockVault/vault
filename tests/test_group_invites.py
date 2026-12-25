@@ -438,6 +438,25 @@ def test_the_notice_ends_with_the_invitation_when_its_sender_goes(asked, how):
         else:
             routes.remove_person(uuid.UUID(cid), w.ada, None, current_user=_me(db, w.cy), db=db)
     assert _invites(w) == set() and w.forgotten == [(str(w.bob), f"{G.NOTICE}:{cid}:{w.bob}")]
+    assert w.nudges[-1] == ("members", ["bob"]), "and their list of chats is read again"
+
+
+def test_an_invited_persons_list_is_read_again_when_their_invitation_changes(asked):
+    """A page asks for its list when it is told of something in it, not with each message in some other chat. Nothing
+    else of the group reaches them. Mutation: nobody told (_tell_waiting): caught."""
+    w = asked
+    cid = _start(w, w.ada, "Trip", w.bob, w.cy)["conversation"]["id"]
+    w.nudges.clear()
+    with _db(w) as db:
+        routes.change_conversation(uuid.UUID(cid), routes.ConversationChange(title="Journey"), None,
+                                   current_user=_me(db, w.ada), db=db)
+        routes.change_conversation(uuid.UUID(cid), routes.ConversationChange(muted=True), None,
+                                   current_user=_me(db, w.ada), db=db)
+    assert [n for n in w.nudges if "bob" in n[1]] == [("members", ["bob"])]
+    assert _listing(w, w.bob)["invitations"][0]["title"] == "Journey"
+    with _db(w) as db:
+        routes.remove_person(uuid.UUID(cid), w.bob, None, current_user=_me(db, w.ada), db=db)
+    assert w.nudges[-1] == ("members", ["bob"]) and _listing(w, w.bob)["invitations"] == []
 
 
 def test_somebody_an_earlier_release_added_has_no_invitation_any_more(asked):
