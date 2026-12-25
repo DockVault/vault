@@ -56,6 +56,10 @@ SYNCED = {
     ("app/services/streaming_upload.py", "StreamingUploadContext.__enter__"): (
         ["open"], "StreamingUploadContext.__exit__", {"sync_file"}),
     ("app/core/part_files.py", "into_place"): (["os.replace"], "into_place", {"sync_directory"}),
+    # The same for a vault on another file system: a copy beside its place, synced, then renamed; into_place syncs the
+    # name. And the empty mark that says where such copies are.
+    ("app/core/part_files.py", "_across"): (["open", "os.replace"], "_across", {"sync_file"}),
+    ("app/core/part_files.py", "_set_mark"): (["os.open"], "_set_mark", {"sync_directory"}),
     # Overwrites of a stored blob before its unlink: the overwrite is on the disk before the name goes.
     ("app/services/encrypted_file_storage.py", "overwrite"): (["open"], "overwrite", {"sync_file"}),
     # The SFTP host key: its directory made, the key written to a temporary file and synced, linked into place

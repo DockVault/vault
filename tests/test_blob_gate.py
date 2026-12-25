@@ -52,7 +52,9 @@ CLASSIFIED = {
     ("app/services/streaming_upload.py", "receive_bounded"): (["dest_path.unlink"], STAGING),
     ("app/services/streaming_upload.py", "StreamingUploadContext.__exit__"): (["path.unlink"], STAGING),
     # A file nobody finished writing: it never got the name a row could have.
-    ("app/core/part_files.py", "sweep"): (["os.unlink"], STAGING),
+    ("app/core/part_files.py", "_sweep_folder"): (["os.unlink"], STAGING),
+    ("app/core/part_files.py", "sweep"): (["os.unlink"], NOT_CONTENT),           # an empty mark
+    ("app/core/part_files.py", "_across"): (["os.unlink", "os.unlink"], STAGING),
     ("app/core/upload_chunk_crypto.py", "seal_stream_to_file"): (["dest_path.unlink"], STAGING),
     ("app/sftp/sftp_server.py", "VaultSFTPHandle.close"): (["os.remove"], STAGING),
     ("app/sftp/sftp_server.py", "_sweep_sftp_tmp"): (["f.unlink"], STAGING),

@@ -346,7 +346,9 @@ id and category, and security alerts) are not stored.
 vault's files are encrypted in the browser, and the server has no key). While an upload is in
 progress, its pieces are staged on the same volume (resumable uploads) or in memory (SFTP). **New in 0.42.0:** a file is
 written in the folder `.writing` of the same volume, encrypted as it will be stored, and moved to its place once it is
-whole; what a stop of the server cut off there is removed 24 hours after it was last written to. A file
+whole; what a stop of the server cut off there is removed 24 hours after it was last written to. For a vault whose
+folder is on another disk it is written beside the vault's other files, and an empty file in `.writing`, named by the
+vault's id (and the folder's), says so. A file
 stays until someone deletes it, or until its expiry when the vault or upload link has one and
 `ENFORCE_FILE_EXPIRY` is on (the default). Files uploaded by people without an account through an
 upload link are kept for the link's retention.

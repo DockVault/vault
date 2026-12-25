@@ -208,6 +208,114 @@ def test_a_write_long_after_the_start_keeps_it(writer, swept):
     assert writer.final.read_bytes() == b"ab"
 
 
+# --------------------------------------------------------------------------- a vault on another disk
+
+def _write(root, final, data=b"a" * 1000):
+    ctx = StreamingUploadContext(uuid.uuid4(), final, IdentityChunkCodec(),
+                                 part_path=part_files.path_for(root, final), full=vs._refuse_when_full)
+    with ctx:
+        ctx.write_chunk(data)
+    return ctx.part_path
+
+
+@pytest.fixture(params=["files", "folder"])
+def elsewhere(request, tmp_path, monkeypatch):
+    """A vault whose folder is on another file system: nothing can be renamed into it from the rest of the storage.
+    ``seen``: whether the system says so when it is asked (a mount) or only when it is tried (some pools of disks)."""
+    vault = str(uuid.uuid4())
+    parts = (vault, "files") if request.param == "files" else (vault, "folders", str(uuid.uuid4()))
+    folder = tmp_path.joinpath(*parts)
+    folder.mkdir(parents=True)
+    seen, rename, stat_of, tried = [False], os.replace, os.stat, []
+
+    def replace(source, target):
+        if (Path(source).parent == folder) != (Path(target).parent == folder):
+            tried.append(1)
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return rename(source, target)
+
+    def stat(path, *args, **kwargs):
+        found = stat_of(path, *args, **kwargs)
+        if not seen[0] or path != folder:
+            return found
+        fields = {name: getattr(found, name) for name in dir(found) if name.startswith("st_")}
+        return SimpleNamespace(**{**fields, "st_dev": -1})
+    monkeypatch.setattr(part_files.os, "replace", replace)
+    monkeypatch.setattr(part_files.os, "stat", stat)
+    return SimpleNamespace(folder=folder, root=tmp_path, seen=seen, tried=tried,
+                           mark=tmp_path / ".writing" / ("+".join(parts) + ".apart"))
+
+
+def test_a_vault_on_another_disk_is_written_beside_its_files(elsewhere):
+    """The finish of every upload into it failed, and what had been sent was thrown away."""
+    elsewhere.seen[0] = True
+    final = elsewhere.folder / str(uuid.uuid4())
+    assert _write(elsewhere.root, final) == part_files.beside(final) and not elsewhere.tried
+    assert _files(elsewhere.root) == {final, elsewhere.mark} and final.read_bytes() == b"a" * 1000
+
+
+def test_where_only_the_rename_says_so_the_file_is_copied_once(elsewhere):
+    first, second = (elsewhere.folder / str(uuid.uuid4()) for _ in range(2))
+    assert _write(elsewhere.root, first).parent.name == ".writing"
+    assert _files(elsewhere.root) == {first, elsewhere.mark} and first.read_bytes() == b"a" * 1000
+    assert _write(elsewhere.root, second) == part_files.beside(second) and len(elsewhere.tried) == 1
+    assert _files(elsewhere.root) == {first, second, elsewhere.mark}
+
+
+@pytest.mark.parametrize("step", ["the free space it keeps", "the disk", "the last sync"])
+def test_a_copy_that_fails_leaves_nothing(elsewhere, monkeypatch, step):
+    final, sync = elsewhere.folder / str(uuid.uuid4()), durable_write.sync_file
+
+    def near(handle):
+        return Path(handle.name).parent == elsewhere.folder
+    if step == "the free space it keeps":
+        monkeypatch.setattr(free_space, "short_of", lambda size, path: free_space.Room(1, 2, 3))
+    else:
+        code = errno.ENOSPC if step == "the disk" else errno.EIO
+        monkeypatch.setattr(durable_write, "sync_file", lambda handle: _raise(code) if near(handle) else sync(handle))
+    with pytest.raises(OSError if step == "the last sync" else vs.StorageLimitExceeded):
+        _write(elsewhere.root, final)
+    assert _files(elsewhere.root) == {elsewhere.mark}
+
+
+def _raise(code):
+    raise OSError(code, "x")
+
+
+def test_the_mark_is_on_the_disk_before_anything_is_written_there(elsewhere, monkeypatch):
+    """A stop in the middle leaves a .part the pruner finds by it."""
+    elsewhere.seen[0], synced = True, []
+    monkeypatch.setattr(durable_write, "sync_directory", lambda path: synced.append((path, elsewhere.mark.exists())))
+    part_files.path_for(elsewhere.root, elsewhere.folder / str(uuid.uuid4()))
+    assert synced[-1] == (elsewhere.mark.parent, True)
+
+
+def test_the_pruner_looks_there_too_and_in_no_other_folder(elsewhere, swept):
+    elsewhere.seen[0] = True
+    whole = elsewhere.folder / str(uuid.uuid4())
+    _write(elsewhere.root, whole)
+    os.utime(whole, (1, 1))
+    where = str(elsewhere.folder.relative_to(elsewhere.root))
+    old = _left(elsewhere.root, f"{uuid.uuid4()}.part", hours=25, folder=where, size=70)
+    stay = [whole, _left(elsewhere.root, f"{uuid.uuid4()}.part", hours=23, folder=where),
+            _left(elsewhere.root, f"{uuid.uuid4()}.part", hours=99, folder=f"{uuid.uuid4()}/files")]
+    done, _ = swept()
+    assert (done.files_removed, done.bytes_reclaimed) == (1, 70)
+    assert not old.exists() and all(path.exists() for path in stay) and elsewhere.mark.exists()
+
+
+def test_the_mark_of_a_deleted_folder_goes_and_a_strange_name_leads_nowhere(tmp_path, swept):
+    vault = str(uuid.uuid4())
+    gone = _left(tmp_path, f"{vault}+files.apart", hours=0)
+    kept = [_left(tmp_path, f"{uuid.uuid4()}.part", hours=99, folder=folder)
+            for folder in ("_uploads/x", f"{vault}/other")]
+    names = ["..+files.apart", "_uploads+x.apart", f"{vault}+other.apart", f"{vault}+folders+...apart", ".apart",
+             f"{vault}+folders+{vault}+files.apart"]
+    strange = [_left(tmp_path, name, hours=0) for name in names]
+    assert swept()[0].files_removed == 0
+    assert not gone.exists() and all(path.exists() for path in kept + strange)
+
+
 def test_a_storage_nothing_was_written_to_and_a_pass_out_of_time(tmp_path, swept):
     assert swept()[0].files_removed == 0
     for _ in range(3):
