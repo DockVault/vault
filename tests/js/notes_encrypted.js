@@ -13,6 +13,8 @@ global.localStorage = {
     getItem: key => (store.has(key) ? store.get(key) : null),
     setItem: (key, value) => { if (global.full) throw new Error('full'); store.set(key, value); },
     removeItem: key => store.delete(key),
+    key: i => [...store.keys()][i],
+    get length() { return store.size; },
 };
 const Library = require('../../static/js/ecc_crypto.js');
 const lib = new Library();
@@ -174,18 +176,26 @@ const said = async (run) => {
 
     // At most so many are remembered, the last used stay, and a store that takes nothing stops nothing.
     store.set('dv-note-revisions:' + ME,
-        JSON.stringify(Array.from({ length: 2000 }, (_, i) => [idOf(1000 + i), 1, ''])));
+        JSON.stringify(Array.from({ length: 5000 }, (_, i) => [idOf(1000 + i), 1, ''])));
     await save(1000, 2, 't', '');
-    await save(5000, 1, 't', '');
+    await save(9000, 1, 't', '');
     const rows = seen();
     out.bounded = { count: rows.length, gone: !rows.some(r => r[0] === idOf(1001)),
-        used: rows.find(r => r[0] === idOf(1000))[1], last: rows[rows.length - 1][0] === idOf(5000) };
+        used: rows.find(r => r[0] === idOf(1000))[1], last: rows[rows.length - 1][0] === idOf(9000) };
     store.set('dv-note-revisions:' + ME, '{"not": "a list"}');
     global.full = true;
-    out.fullStore = N.view(await save(5001, 1, 'kept all the same', '')).title;
+    out.fullStore = N.view(await save(9001, 1, 'kept all the same', '')).title;
     global.full = false;
-    await save(5002, 1, 't', '');
+    await save(9002, 1, 't', '');
     out.badStore = seen().map(r => r.slice(0, 2));
+
+    // The first of a list are remembered longest, whatever order they were opened in.
+    const last = seen().length;
+    const some3 = [];
+    for (let i = 81; i <= 83; i++) some3.push(await noteOf(i, 1, 't', 'x'.repeat(i === 82 ? 200000 : 1)));
+    await N.open(some3, pair.privateKey);
+    out.listOrder = seen().slice(last).map(r => r[0]).join() === [idOf(83), idOf(82), idOf(81)].join();
+    some3.forEach(n => N.deleted(n.id, ME));
 
     // Signed out: no key, no text; the numbers stay. Another person on this computer has a list of their own.
     const plain = { id: idOf(70), encrypted: false, revision: 1, title: 'a', body: 'b' };
@@ -201,6 +211,18 @@ const said = async (run) => {
     out.yes.push((await N.agreed([plain])).length, N.view(plain).older);
     N.accept(plain);
     out.yes.push((await N.agreed([plain])).length, N.view(plain).older);
+    // Nobody signed in, whoever it was, and the browser was closed in between: that they said yes stays.
+    const kept = store.get('dv-note-yes:' + ME);
+    await N.sayYes([plain]);
+    await N.putOff([plain]);
+    store.set('dv-note-yes:' + OTHER, '{"old":[["x","ff"]],"later":"ff"}');
+    store.set('dv-note-yes:broken', 'no list');
+    store.set('something-else', 'ff');
+    N.nobodyHere();
+    out.nobody = [ME, OTHER, 'broken'].map(who => store.get('dv-note-yes:' + who));
+    out.nobodyElse = [store.get('something-else'), seen().length > 0];
+    ['dv-note-yes:' + OTHER, 'dv-note-yes:broken', 'something-else'].forEach(k => store.delete(k));
+    store.set('dv-note-yes:' + ME, kept);
     N.signedOut();
     out.yesAfter = [store.get('dv-note-yes:' + ME), N.saidYes()];
     out.signedOut = { can: N.canSeal(), account: N.account(), numbers: seen().length };

@@ -29,6 +29,15 @@ def is_done(db, *, user_id, vault_id=None) -> bool:
     return not _wants(db, user_id) or _readable(db, user_id).first() is None
 
 
+def are_words_of(note, sha256: str) -> bool:
+    """Whether ``sha256`` is of the title and the text ``note`` has now: of their JSON array, as the browser writes it
+    (wordsOf() in static/js/notes-encrypted.js)."""
+    import hashlib
+    import json
+    words = json.dumps([note.title or "", note.body or ""], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(words.encode("utf-8", "surrogatepass")).hexdigest() == sha256
+
+
 def keeps_old(db, note) -> bool:
     """Whether the encrypted version beside ``note``'s readable text is whole and of the text's own revision, so that
     the text can be given up for it. The note is held by the caller."""

@@ -2115,6 +2115,7 @@ function showScreen(screenId) {
         try { window.dispatchEvent(new CustomEvent('dockvault:signed-in')); } catch (_) {}
         SideMenu.pageShown();
     }
+    if (screenId === 'login-screen' && typeof EncryptedNotes !== 'undefined') EncryptedNotes.nobodyHere();
     // A sign-in through a provider that was under way on the sign-in screen is over once another screen shows.
     if (screenId !== 'login-screen') _signInHoldEnd();
     document.querySelectorAll('.screen').forEach(screen => {
@@ -30784,13 +30785,21 @@ function _notesState() {
 }
 
 // The rows of a list of notes or of their links, or an error: an id written another way is never an honest server's
-// (static/js/notes-encrypted.js, orderly()).
-function _inOrder(path, rows) {
-    if (/^\/note/.test(path) && typeof EncryptedNotes !== 'undefined' && !EncryptedNotes.orderly(rows)) {
+// (static/js/notes-encrypted.js, orderly()). `before`: what _knownNotes(path) said before they were asked for.
+function _inOrder(path, rows, before) {
+    if (!before) return rows;
+    if (!EncryptedNotes.orderly(rows)) {
         const pageSays = 'The server sent ids of notes that are not in order. Nothing of them was used.';
         throw Object.assign(new Error(pageSays), { pageSays });
     }
-    return rows;
+    // The whole list of one's own: no hash stays of a note that is encrypted by now, or gone.
+    if (path === '/notes') EncryptedNotes.stillOld(new Set(rows.filter((n) => !n.encrypted).map((n) => n.id)));
+    return EncryptedNotes.came(rows, before);
+}
+
+// Which notes this browser knows as encrypted; null where `path` is not of notes.
+function _knownNotes(path) {
+    return /^\/note/.test(path) && typeof EncryptedNotes !== 'undefined' ? EncryptedNotes.known() : null;
 }
 
 // A list that the server sends in parts when it is long (app/core/long_lists.py), whole: its rows, at most two tries.
@@ -30801,8 +30810,9 @@ const WHOLE_LIST_AGAIN_MS = 2000;
 async function wholeList(path, name, options = {}) {
     for (let again = false; ; again = true) {
         try {
+            const before = _knownNotes(path);
             const got = await apiRequest(path, { ...options, whenFree: true });
-            if (got && Array.isArray(got[name])) return _inOrder(path, got[name]);
+            if (got && Array.isArray(got[name])) return _inOrder(path, got[name], before);
             throw listNotWhole();
         } catch (e) {
             if (again || !(e && e.unanswered) || isGivenUp(e)) throw e;
@@ -31554,7 +31564,9 @@ async function _noteSaved(edited, saved, said) {
 
 // A note as the server has it now; null when it was deleted.
 async function _noteFromServer(id) {
-    try { return _inOrder('/notes', [await apiRequest('/notes/' + id, { silent: true })])[0]; }
+    const path = '/notes/' + id;
+    const before = _knownNotes(path);
+    try { return _inOrder(path, [await apiRequest(path, { silent: true })], before)[0]; }
     catch (e) { if (e && e.status === 404) return null; throw e; }
 }
 

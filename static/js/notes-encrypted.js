@@ -24,7 +24,7 @@
 
 const EncryptedNotes = (() => {
     const SEEN_KEY = 'dv-note-revisions:';
-    const SEEN_MOST = 2000;
+    const SEEN_MOST = 5000;         // notes; those last used least recently go first
     const YES_KEY = 'dv-note-yes:';
     const MARK_DIGITS = 32;         // what is remembered of a hash: 16 bytes
     const AT_ONCE = 8;
@@ -93,6 +93,18 @@ const EncryptedNotes = (() => {
     // A note that the server sends readable, and that this browser opened encrypted or saved so.
     const wasEncrypted = (note) => !note.encrypted && seenNow().has(note.id);
 
+    // What this browser knows as encrypted, to be asked for before a request; came() is then given it with the rows of
+    // the answer. A readable row that this browser did not know as encrypted when it was asked for was sent rightly:
+    // the note became encrypted since, here or in another tab.
+    const known = () => new Set(readSeen(me()).keys());
+    const sentBefore = new WeakSet();
+    function came(rows, before) {
+        rows.forEach((row) => { if (!row.encrypted && !before.has(row.id)) sentBefore.add(row); });
+        return rows;
+    }
+    // The server took the encryption off, or lost it: the person is told.
+    const lostIt = (note) => wasEncrypted(note) && !sentBefore.has(note);
+
     // ---- the person's yes --------------------------------------------------------------------------------------
 
     let yesHere = null;             // {who, yes}, where the browser keeps nothing: it holds for this page
@@ -119,6 +131,22 @@ const EncryptedNotes = (() => {
         } catch (_) {
             yesHere = { who, yes };
         }
+    }
+
+    // Those of `notes` that the person said yes to and that are still readable.
+    function toDo(notes) {
+        const yes = readYes();
+        return yes ? notes.filter((n) => !n.encrypted && yes.old.has(n.id) && !wasEncrypted(n)) : [];
+    }
+
+    // Nobody is signed in on this page: no hash of anybody's words stays, also of a session that ended while no page
+    // was open. That they said yes does.
+    function nobodyHere() {
+        try {
+            Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i))
+                .filter((key) => key && key.startsWith(YES_KEY))
+                .forEach((key) => localStorage.setItem(key, JSON.stringify({ old: [], later: '' })));
+        } catch (_) { /* this browser keeps nothing */ }
     }
 
     const hashOfWords = (text) => digest('SHA-256', new TextEncoder().encode(text));
@@ -215,7 +243,7 @@ const EncryptedNotes = (() => {
     // without, '' where all is well.
     function view(note) {
         if (!note) return { sealedState: '', older: '' };
-        if (!note.encrypted) return { ...note, sealedState: '', older: wasEncrypted(note) ? 'readable' : '' };
+        if (!note.encrypted) return { ...note, sealedState: '', older: lostIt(note) ? 'readable' : '' };
         const one = heldFor(note);
         const nothing = { ...note, title: '', body: '', older: '' };
         if (!one) return { ...nothing, sealedState: 'closed' };
@@ -316,7 +344,8 @@ const EncryptedNotes = (() => {
         };
         async function worker() {
             while (next < todo.length && turn === mine && !trouble) {
-                const note = todo[next++];
+                const place = next++;
+                const note = todo[place];
                 const { id, revision } = note;
                 const wrap = wrapOf(note);
                 let one;
@@ -331,14 +360,14 @@ const EncryptedNotes = (() => {
                 }
                 if (turn !== mine) return;
                 opened.set(id, one);
-                if (!one.failed) saw.push([id, revision, one.hash]);
+                if (!one.failed) saw[place] = [id, revision, one.hash];
                 fresh.push(id);
                 if (Date.now() - told > 50) tell();
             }
         }
         await Promise.all(Array.from({ length: Math.min(AT_ONCE, todo.length) }, worker));
         if (turn !== mine) return;
-        sawAll(saw);
+        sawAll(saw.filter(Boolean).reverse());          // the first of the list are the last to be forgotten
         tell();
         if (trouble) throw trouble;
     }
@@ -408,8 +437,8 @@ const EncryptedNotes = (() => {
     return Object.freeze({
         orderly,
         holdKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted, accept,
-        hashOf, bytesOf, base64Of, wholeCharacters, nameOf, account: () => account, wasEncrypted,
-        sayYes, sayNo, saidYes, agreed, stillOld, putOff, wasPutOff,
+        hashOf, bytesOf, base64Of, wholeCharacters, nameOf, account: () => account, wasEncrypted, known, came, lostIt,
+        wordsOf, toDo, nobodyHere, sayYes, sayNo, saidYes, agreed, stillOld, putOff, wasPutOff,
     });
 })();
 

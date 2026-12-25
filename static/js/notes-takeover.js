@@ -65,6 +65,7 @@ const NotesTakeOver = (() => {
         let moved = false;
         let read = null;
         const made = await EncryptedNotes.seal(words, id, revision, zkState.privateKey, savedAt);
+        const wordsHash = await EncryptedNotes.wordsOf(note);
         // The runner tells no more of a step than whether it held: what the server said is kept here.
         const said = (answer) => {
             if (went(ctx, answer)) return;
@@ -74,7 +75,8 @@ const NotesTakeOver = (() => {
         try {
             await ctx.item({
                 write: async () => {
-                    said(await ctx.call('PUT', `/notes/${note.id}/beside`, { revision, sealed: made.sealed }));
+                    said(await ctx.call('PUT', `/notes/${note.id}/beside`,
+                        { revision, words_sha256: wordsHash, sealed: made.sealed }));
                 },
                 readBack: async () => {
                     const answer = await ctx.call('GET', `/notes/${note.id}/beside`);
@@ -97,7 +99,9 @@ const NotesTakeOver = (() => {
             if (moved) return false;
             throw error;
         }
+        // The page's own row in the same step: it would otherwise look like one the server took the encryption off.
         EncryptedNotes.saved(id, revision, read, words);
+        NotesPage.tookOne(id, revision, read.sealed);
         return true;
     }
 
@@ -109,13 +113,15 @@ const NotesTakeOver = (() => {
         out = new Map();
         let left = 0;               // of the last round: changed meanwhile
         let others = [];            // and those nobody said yes to
+        let readableIds = [];
         try {
             for (let round = 0; round < ROUNDS; round++) {
                 const readable = rowsOf(ctx, await ctx.call('GET', '/notes')).filter((n) => !n.encrypted);
                 const todo = (await EncryptedNotes.agreed(readable)).filter((n) => !failed.has(n.id));
                 others = readable.filter((n) => !todo.includes(n));
                 left = 0;
-                EncryptedNotes.stillOld(new Set(readable.map((n) => n.id)));
+                readableIds = readable.map((n) => n.id);
+                EncryptedNotes.stillOld(new Set(readableIds));
                 if (!todo.length) break;
                 const total = before + done + todo.length + failed.size;
                 for (const note of todo) {
@@ -130,12 +136,15 @@ const NotesTakeOver = (() => {
                     }
                 }
             }
+            // Those with other words than at the yes are asked for: it is over for them.
+            const notTheirs = new Set(others.filter((n) => !failed.has(n.id)).map((n) => n.id));
+            EncryptedNotes.stillOld(new Set(readableIds.filter((id) => !notTheirs.has(id))));
         } catch (error) {
             if (!(error instanceof Ended)) throw error;
             left = 0;
             others = [];
         } finally {
-            if (done || failed.size) NotesPage.tookOver();
+            NotesPage.tookOver();
         }
         if (broken) throw broken;
         if (left) ctx.fail('notes.changing');       // the next unlock goes on

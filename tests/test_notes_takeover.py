@@ -156,6 +156,7 @@ def test_every_note_is_encrypted_with_the_words_and_the_times_it_had(w, ann, tmp
     said, requests = page(w, ann, tmp_path)
     assert all_there(w, ann) == 4 and unit(w) == ("done", 4, 0, None)
     assert said["tasks"] == [[["done", None, 4, 4]]] and said["tookOver"] == 1
+    assert sorted(said["tookOne"]) == sorted([note, 1, True] for note in w.notes), "the page's own rows, at once"
     when = int(LONG_AGO.replace(tzinfo=timezone.utc).timestamp() * 1000)
     assert sorted(said["shown"]) == sorted([title, body, "", when] for title, body in NOTES.items())
     assert {row(w, note)["updated"] for note in w.notes} == {LONG_AGO}

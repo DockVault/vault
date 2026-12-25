@@ -16,6 +16,9 @@ HARNESS = Path(__file__).parent / "js" / "notes_encrypted_page.js"
 FOR_NOTES = "Enter your encryption passphrase to open your encrypted notes."
 FOR_SAVING = "Enter your encryption passphrase to save this note encrypted."
 FOR_ALL = "Enter your encryption passphrase to encrypt your notes."
+NOT_THESE = ("The server can still read copies you sent to somebody, public links you made before, and backups made "
+             "before.")
+LEFT_OUT = " 1 note could not be encrypted, so the server can still read it: \u201cnote 2\u201d."
 QUESTION = "Encrypt your notes?"
 
 
@@ -200,9 +203,9 @@ def test_yes_starts_with_the_notes_there_are(did):
         "choice": "on", "passphrases": [FOR_ALL], "asked": [QUESTION],
         "said": [["success", "Your notes will be encrypted"], ["tasks", "unlock"]],
         "words": "Your browser encrypts them before they are saved. The server then cannot read them. The note you "
-                 "have is encrypted too: plain Something here you did not write? Look at it before you go on. Backups "
-                 "made before still hold what is in it. If you lose your passphrase and your recovery key, your notes "
-                 "are lost.",
+                 "have is encrypted too: plain Something here you did not write? Look at it before you go on. Once "
+                 f"encrypted, a note counts as written by you. {NOT_THESE} If you lose your passphrase and your "
+                 "recovery key, your notes are lost.",
         "agreed": ["11111111-0000-4000-8000-000000000000"]}
 
 
@@ -214,7 +217,7 @@ def test_a_note_found_later_waits_for_a_yes_of_its_own(did):
     assert got["closed"]["asked"] == ["Encrypt 1 more note?"] and got["closed"]["agreed"] == 1
     assert got["closed"]["words"] == (
         "This note is not encrypted, so the server can read it: found Something here you did not write? Look at it "
-        "before you go on. Once encrypted, a note counts as written by you.")
+        f"before you go on. Once encrypted, a note counts as written by you. {NOT_THESE}")
     assert got["later"] == {"asked": 3, "agreed": 1}
     assert got["yes"] == {"asked": 4, "agreed": 2, "tasks": 2}
     assert got["signedOut"] == [], "a yes, and no hash of a readable note"
@@ -223,7 +226,9 @@ def test_a_note_found_later_waits_for_a_yes_of_its_own(did):
 def test_the_key_page_encrypts_the_rest_by_name(did):
     got = did["the_key_page_encrypts_the_rest_by_name"]
     assert got["before"] == "New notes are encrypted in your browser. 1 note is encrypted. 7 notes are not."
-    assert "note 1|note 2|note 3|note 4|note 5|and 2 more" in got["words"]
+    first, every = ["note 1", "note 2", "note 3", "note 4", "note 5"], [f"note {i}" for i in range(1, 8)]
+    assert got["words"].count("|".join(first)) == 1 and "note 6" not in got["words"]
+    assert got["all"] == {"label": "Show all 7 titles", "titles": every}
     assert got["agreed"] == 7 and got["tasks"] == [["tasks", "unlock"]]
 
 
@@ -238,19 +243,55 @@ def test_an_encrypted_note_that_comes_back_readable_is_told_and_left(did):
     told = "The server sent this note unencrypted. It was encrypted before."
     assert got["shown"] == {
         "card": f"open: the account is|XX99{told}", "hidden": False, "asked": [], "older": "readable",
-        "box": "1 note was encrypted before, and the server sent it unencrypted. If you made them readable on another "
-               "device, that is right. If not, do not trust what is in them.I made them readable",
+        "box": "1 note was encrypted before, and the server sent it unencrypted. That is right if you made it "
+               "readable on another device, or if the server was put back to an older backup. If neither is so, do "
+               "not trust what is in it.I looked at it, encrypt it again Leave it readable",
         "edit": f"{told} If you change and save it, you go on from what the server sent."}
     assert got["again"] == "readable" and got["tasks"] == 0
-    assert got["said"] == [["warning", "What is left was encrypted before. Look at it on the Notes page."]]
+    assert got["said"] == [["warning", "What is left was encrypted before. On the Notes page you can look at it "
+                                        "and encrypt it again."]]
     assert got["after"] == ["open: the account is|XX99"] and got["hidden"] is True
+
+
+def test_notes_of_a_restored_backup_are_encrypted_again_once_looked_at(did):
+    """Mutations: a yes kept though the key stayed locked, the memory of the notes left as it was, the choice not made
+    again, the button shown where the server offers it no more: each caught."""
+    got = did["notes_that_came_back_readable_are_encrypted_again"]
+    assert got["both"].startswith("2 notes were encrypted before, and the server sent them unencrypted. ")
+    assert got["refused"] == {"yes": [], "hidden": False, "choice": "later"}
+    assert got["yes"] == {"agreed": True, "hidden": True, "choice": "on", "asked": [], "tasks": [["tasks", "unlock"]]}
+    assert got["labels"] == ["Leave it readable"]
+
+
+def test_a_list_from_before_a_note_was_encrypted_is_no_alarm(did):
+    """The other way round it would be told of a server that did nothing, each time a list is slow. Mutations: the time
+    of the request not looked at, a row of no known time taken for an old one, the page's own row left as it was: each
+    caught."""
+    got = did["a_list_asked_for_before_a_note_was_encrypted_is_no_alarm"]
+    quiet = [True, ["", ""]]
+    assert got["own"] == {"same": True, "told": quiet, "cards": ["open: one|x", "open: two|y"], "open": True,
+                          "state": "1 note is still to be encrypted. This goes on by itself while the page is open."}
+    assert got["lateOne"] == {"told": quiet, "yes": [True]}, "and it is not encrypted a second time"
+    assert got["after"] == [False, ["readable", ""]] and got["unknown"] == "readable"
+    assert got["other"] == [False, False]
+
+
+def test_the_page_says_how_many_are_left(did):
+    """Mutations: what could not be encrypted counted, the line kept after encryption was turned off: each caught."""
+    by_itself = "still to be encrypted. This goes on by itself while the page is open."
+    assert did["how_many_are_still_to_be_encrypted_is_said"] == {
+        "none": "", "open": f"3 notes are {by_itself}", "lock": False, "one": f"2 notes are {by_itself}",
+        "without": f"1 note is {by_itself}" + LEFT_OUT,
+        "stopped": "1 note is encrypted. Unlock it to read and search it.",
+        "locked": "1 note is encrypted. Unlock it to read and search it. 2 notes are still to be encrypted. Unlock to "
+                  "go on."}
 
 
 def test_a_person_can_look_at_the_notes_before_they_say_yes(did):
     """Both questions name the notes. Who looks first has said nothing yet. Mutations: taken for a yes or for "Not now",
     not asked again, asked over the list they were brought to: each caught."""
     got = did["a_person_can_look_at_the_notes_before_they_say_yes"]
-    assert "The 7 notes you have are encrypted too: note 1|note 2|note 3|note 4|note 5|and 2 more Something" \
+    assert "The 7 notes you have are encrypted too: note 1|note 2|note 3|note 4|note 5 Show all 7 titles Something" \
         in got["words"]
     assert got["first"] == {"said": [], "choice": None, "yes": None, "asked": 1} and got["again"] == 2
     there = [["closed"], ["to", "notes"]]

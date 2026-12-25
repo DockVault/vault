@@ -11,7 +11,8 @@
 //                              unlocked once more after the run. The person said yes in this browser when the notes
 //                              were those of `yes`, or, where it is null, as the server lists them first; false: never
 //                              here. `known`: ids this browser has seen encrypted. The last line is
-//                              {ok, tasks, shown, tookOver, console, left}: `left`, what of the yes is still open.
+//                              {ok, tasks, shown, tookOver, tookOne, console, left}: `left`, what of the yes is still
+//                              open; `tookOne`, what the page was told of each note.
 
 const fs = require('fs');
 const { webcrypto } = require('crypto');
@@ -32,8 +33,10 @@ const zk = global.zkState = { privateKey: null };
 global.currentUser = { id: account };
 if (known) kept.set('dv-note-revisions:' + account, JSON.stringify(known.map((id) => [id, 7, 'f'.repeat(32)])));
 let tookOver = 0;
+const tookOne = [];
 global.eccLib = () => lib;
-global.NotesPage = { tookOver: () => { tookOver += 1; } };
+global.NotesPage = { tookOver: () => { tookOver += 1; },
+    tookOne: (id, revision, sealed) => tookOne.push([id, revision, !!(sealed && sealed.key && sealed.text)]) };
 const N = global.EncryptedNotes = require('../../static/js/notes-encrypted.js');
 global.NotesTakeOver = require('../../static/js/notes-takeover.js');
 const ClientTasks = require('../../static/js/client_tasks.js');
@@ -77,7 +80,7 @@ async function unlock() {
         const answered = await request('GET', '/notes');
         const shown = answered.data.notes.map(N.view).map((n) => [n.title, n.body, n.sealedState, n.savedAt || null]);
         const left = (JSON.parse(kept.get('dv-note-yes:' + account) || 'null') || { old: [] }).old.map(([id]) => id);
-        answer = { ok: true, tasks, shown, tookOver, console: written, left,
+        answer = { ok: true, tasks, shown, tookOver, tookOne, console: written, left,
             leftOut: [...NotesTakeOver.leftOut()] };
     } catch (error) {
         answer = { ok: false, error: String((error && error.stack) || error), console: written };

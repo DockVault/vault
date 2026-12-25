@@ -105,6 +105,13 @@ Object.assign(global, {
     Dialogs: { build: ({ title, actions, body }) => {
         t.asked.push(title);
         t.words = body.map(e => (e.children.length ? e.children : [e]).map(c => c.textContent).join('|')).join(' ');
+        const more = body.find(e => e.tagName === 'BUTTON' && e.textContent.startsWith('Show all'));
+        if (more) {                     // pressed as a person would, who then answers
+            const listed = body.find(e => e.tagName === 'UL');
+            t.all = { label: more.textContent };
+            more.click();
+            t.all.titles = listed.children.map(c => c.textContent);
+        }
         const one = actions.find(a => a.label === t.answers[title]);
         let close;
         const result = new Promise(done => { close = done; });
@@ -650,7 +657,7 @@ const SCENARIOS = {
         await rest();
         await rest();
         box.remove();
-        return { before, words: t.words, agreed: agreed().length, tasks: t.said };
+        return { before, words: t.words, all: t.all, agreed: agreed().length, tasks: t.said };
     },
 
     // A yes on the key page, for the notes there are at that moment; and another device that said it.
@@ -685,8 +692,106 @@ const SCENARIOS = {
         await rest();
         page.remove();
         const tasks = t.said.filter(([kind]) => kind === 'tasks').length;
-        button(box, 'I made them readable').click();
+        button(box, 'Leave it readable').click();
         return { shown, again, tasks, said: t.said, after: cards(), hidden: box.hidden };
+    },
+
+    // An older backup was put back: their notes are readable again, and the choice is gone too.
+    async notes_that_came_back_readable_are_encrypted_again() {
+        const ids = [await elsewhere('one', 'x', undefined, 2), await elsewhere('two', 'y', undefined, 2)];
+        await loadNotes();
+        const box = by('notes-readable-again');
+        server.policy.choice = 'later';
+        ids.forEach((id, i) => note('old ' + i, '', id, 1));
+        await loadNotes();
+        const both = box.textContent;
+        t.refuse = true;
+        lock();
+        t.asked = [];
+        const again = () => button(box, 'I looked at them, encrypt these 2 again');
+        again().click();                                        // the passphrase is not given: nothing is said yes to
+        await rest();
+        const refused = { yes: agreed(), hidden: box.hidden, choice: server.policy.choice };
+        t.refuse = false;
+        again().click();
+        await rest();
+        await rest();
+        const yes = { agreed: agreed().sort().join() === ids.slice().sort().join(), hidden: box.hidden,
+            choice: server.policy.choice, asked: t.asked, tasks: t.said.filter(([kind]) => kind === 'tasks') };
+        // Where the server offers it no more, there is nothing to press but to leave them.
+        note('older', '', await elsewhere('three', '', undefined, 2), 1);
+        const third = [...server.notes.keys()][2];
+        server.notes.get(third).sealed = undefined;
+        await elsewhere('three', '', third, 2);
+        await loadNotes();
+        note('older', '', third, 1);
+        server.policy.offered = false;
+        await loadNotes();
+        return { both, refused, yes, labels: box.querySelectorAll('button').map(b => b.textContent) };
+    },
+
+    // The list was asked for before a note was encrypted, here or in another tab, and arrives after.
+    async a_list_asked_for_before_a_note_was_encrypted_is_no_alarm() {
+        note('one', 'x');
+        note('two', 'y', randomUUID());
+        const two = [...server.notes.keys()][1];
+        t.answers['Encrypt 2 more notes?'] = 'Encrypt 2 notes';
+        await loadNotes();
+        await zkEnsureUnlocked('x');
+        await rest();
+        const rowsBefore = state.notes;
+        const known = N.known();
+        const late = JSON.parse(JSON.stringify([...server.notes.values()].map(n => server.shown(n))));
+        const sealed = await N.seal({ title: 'one', body: 'x' }, ME, 1, zk.privateKey);
+        N.saved(ME, 1, sealed, { title: 'one', body: 'x' });
+        const told = () => [by('notes-readable-again').hidden, state.notes.map(n => N.view(n).older)];
+        P.tookOne(ME, 1, sealed.sealed);
+        await rest();
+        const own = { same: state.notes === rowsBefore, told: told(), cards: cards(),
+            state: by('notes-state').textContent, open: !!state.notes[0].encrypted && !state.notes[0].title };
+        state.notes = N.came(late, known);
+        renderNotes();
+        const lateOne = { told: told(), yes: (await N.agreed(state.notes)).map(n => n.id === two) };
+        // Asked for after that, the same rows are what they look like.
+        state.notes = N.came(JSON.parse(JSON.stringify(late)), N.known());
+        renderNotes();
+        const after = told();
+        // A row nobody can tell the time of counts as the later kind.
+        const unknown = N.view(JSON.parse(JSON.stringify(late))[0]).older;
+        // A row of another number than was encrypted stays as it is.
+        const other = JSON.parse(JSON.stringify(late));
+        state.notes = N.came(other, known);
+        P.tookOne(ME, 9, sealed.sealed);
+        P.tookOne(randomUUID(), 1, sealed.sealed);
+        return { own, lateOne, after, unknown, other: other.map(n => n.encrypted) };
+    },
+
+    async how_many_are_still_to_be_encrypted_is_said() {
+        for (let i = 1; i <= 3; i++) note('note ' + i, '', randomUUID());
+        const ids = [...server.notes.keys()];
+        t.answers['Encrypt 3 more notes?'] = 'Encrypt 3 notes';
+        const line = () => by('notes-state').textContent;
+        await loadNotes();
+        const none = line();
+        await zkEnsureUnlocked('x');
+        await rest();
+        await rest();
+        const said = { none, open: line(), lock: by('notes-lock-btn').hidden };
+        const made = await N.seal({ title: 'note 1', body: '' }, ids[0], 1, zk.privateKey);
+        N.saved(ids[0], 1, made, { title: 'note 1', body: '' });
+        P.tookOne(ids[0], 1, made.sealed);
+        server.notes.get(ids[0]).sealed = made.sealed;
+        said.one = line();
+        global.NotesTakeOver = { leftOut: () => new Map([[ids[1], 'refused']]) };
+        P.tookOver();
+        said.without = line();
+        delete global.NotesTakeOver;
+        lock();
+        said.locked = line();
+        server.policy.choice = 'later';
+        await loadNotes();
+        said.stopped = line();
+        return said;
     },
 
     async a_person_can_look_at_the_notes_before_they_say_yes() {

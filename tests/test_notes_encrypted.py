@@ -3,6 +3,8 @@ a note can be in, each change of it and each refusal, by reason. What two reques
 tests/test_notes_encrypted_pg.py, what the database keeps in tests/test_note_sealed_states.py, and what the server takes
 for an encrypted note in tests/test_note_encryption_shape.py."""
 import base64
+import hashlib
+import json
 import uuid
 from datetime import datetime
 
@@ -56,7 +58,12 @@ def has_key(w, who, public_key):
 
 
 def ask(w, who, method, path, **body):
-    """(status, answer) of one request as ``who``."""
+    """(status, answer) of one request as ``who``. A version put beside a note is of the words the note has now, where
+    ``body`` names no others."""
+    if (method, path[-7:]) == ("PUT", "/beside") and "words_sha256" not in body:
+        with w.factory() as db:
+            note = db.get(m.Note, uuid.UUID(path.split("/")[2]))
+            body["words_sha256"] = words(note.title, note.body)
     def db_dep():
         with w.factory() as s:
             yield s
@@ -73,6 +80,12 @@ def ask(w, who, method, path, **body):
         for one in given:
             api.app.dependency_overrides.pop(one)
     return status, answer
+
+
+def words(title, body):
+    """What a browser says of the words it encrypted."""
+    text = json.dumps([title or "", body or ""], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def reason(got, status=409):
@@ -382,6 +395,19 @@ def test_what_waits_beside_goes_with_a_change_of_the_text_and_stays_with_none(w,
                 ask(w, ann, "PUT", f"/notes/{one}/beside", revision=1, sealed=sealed)):
         assert reason(got) == "note_changed" and got[1]["revision"] == 2
     assert row(w, one)["body"] == "two" and row(w, one)["key"] is None and row(w, one)["whose"] is None
+
+
+def test_a_version_of_other_words_under_the_same_number_is_not_kept(w, ann):
+    """A restored backup can bring one number with two texts, and the browser may have read the other one. Mutation: the
+    number asked for alone: caught."""
+    one = readable(w, ann, "plan", "two")
+    for other in (words("plan", "one"), words("plantwo", ""), words("", "two"), "0" * 64):
+        got = ask(w, ann, "PUT", f"/notes/{one}/beside", revision=1, words_sha256=other, sealed=sn.sealed())
+        assert reason(got) == "note_changed" and got[1]["revision"] == 1
+    assert reason(ask(w, ann, "GET", f"/notes/{one}/beside"), 404) == "nothing_beside"
+    for wrong in (None, "", words("plan", "two").upper(), words("plan", "two") + "\n"):
+        assert ask(w, ann, "PUT", f"/notes/{one}/beside", revision=1, words_sha256=wrong, sealed=sn.sealed())[0] == 422
+    beside(w, ann, one)
 
 
 def test_a_version_of_an_older_text_never_becomes_the_note(w, ann):

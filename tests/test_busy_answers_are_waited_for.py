@@ -145,14 +145,20 @@ globalThis.setTimeout = ((real) => (fn, ms) => { paused.push(ms); return real(fn
 const _noteShown = (n) => n;
 const _linkShown = (l) => l;
 let orderly = true;
-const EncryptedNotes = { orderly: () => orderly };
+const notesLog = [];
+const EncryptedNotes = { orderly: () => orderly, known: () => { notesLog.push('known'); return new Set(['a']); },
+    stillOld: (ids) => notesLog.push(['readable', ...ids]),
+    came: (rows, before) => { notesLog.push(['came', rows.length, [...before].join()]); return rows; } };
 const _noteCard = (n) => ({ text: n.title }), _noteLinkCard = _noteCard;
-let links = null, whole = true, tries = 0, shownError = null;
+let two = 1, links = null, whole = true, tries = 0, shownError = null;
 const showError = (text) => { shownError = text; };
-const apiRequest = async (path, options) => { asked.push([path, !!(options && options.whenFree)]);
+const apiRequest = async (path, options) => {
+    if (path !== '/zk-enabled') notesLog.push(path);
+    asked.push([path, !!(options && options.whenFree)]);
     if (path === '/notes' && !whole) { tries++; if (whole === null) return null;
         throw Object.assign(new SyntaxError('Unterminated'), { unanswered: true }); }
-    if (path !== '/note-links') return { notes: [{ title: path }] };
+    const all = [{ id: 'a', title: path }, { id: 'b', encrypted: true }];
+    if (path !== '/note-links') return { notes: all.slice(0, two) };
     if (!links) throw new Error('busy');
     return { links }; };
 %s
@@ -169,14 +175,18 @@ state.noteLinks = undefined; await loadNotes(); out.first = boxes['notes-list'].
 whole = true; state.noteLinks = undefined; orderly = false; await loadNotes();
 out.disorderly = boxes['notes-list'].shown;
 state.noteLinks = []; await loadNotes(); out.disorderlyAgain = shownError;
+orderly = true; two = 2; out.log = {};
+for (const path of ['/notes', '/notes/received', '/other']) {
+    notesLog.length = 0; await wholeList(path, 'notes'); out.log[path] = notesLog.slice();
+}
 process.stdout.write(JSON.stringify(out)); })();
 """
 
 
 def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_shown_as_none():
     done = subprocess.run([shutil.which("node"), "-"], capture_output=True, text=True, encoding="utf-8", timeout=60,
-                          input=NOTES_PAGE % (LIST_QUESTIONS + _function("_inOrder") + _function("wholeList") + _function("loadNotes")
-                                                       + _function("renderNotes")))
+                          input=NOTES_PAGE % (LIST_QUESTIONS + "".join(map(_function, (
+                              "_inOrder", "_knownNotes", "wholeList", "loadNotes", "renderNotes")))))
     assert done.returncode == 0, done.stdout + done.stderr
     out = json.loads(done.stdout)
     assert out["asked"] == [["/notes", True], ["/notes/received", True], ["/note-links", True],
@@ -193,6 +203,10 @@ def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_
     assert out["paused"] and min(out["paused"]) >= 2000, "the second question after a cut list waits a moment"
     assert "ids of notes that are not in order" in out["disorderly"][0]
     assert "ids of notes that are not in order" in out["disorderlyAgain"] and "before" in out["disorderlyAgain"]
+    # What was known is asked before the request; what is readable is said of the whole list of one's own alone.
+    came = ["came", 2, "a"]
+    assert out["log"] == {"/notes": ["known", "/notes", ["readable", "a"], came],
+                          "/notes/received": ["known", "/notes/received", came], "/other": ["/other"]}
 
 
 # ---- The other lists that take turns -----------------------------------------------------------------------------

@@ -385,8 +385,17 @@ person says that this is right (a restored backup), the page remembers the lower
 page sealed the note for, never the one an answer names.
 
 A note the page remembers and that comes **without encryption** is shown as such: the server can have written it. It
-stays marked until the person says that they made it readable, and is asked about before it is edited. A page that made
-the note readable itself forgets the number, as it does with a deleted note.
+stays marked until the person says that this is right (they made it readable on another device, or the server was put
+back to an older backup), and is asked about before it is edited. They can also have it encrypted again, as it is now,
+once they looked at it. A page that made the note readable itself forgets the number, as it does with a deleted note.
+
+An answer says what was so when the server wrote it. A page MUST NOT raise that alarm for a readable note in an answer
+to a request it sent **before** the browser knew the note as encrypted: a slow list would otherwise accuse a server that
+did nothing, each time notes are taken over. Everything that decides whether a note may be encrypted or made readable
+goes by the memory alone.
+
+The page remembers the last 5,000 notes it saw, and of a list longer than that its beginning. What is forgotten is as
+if this browser saw it for the first time.
 
 A browser that sees a note for the first time has nothing to compare it with. This protects a person on the devices
 they use, not on a new one.
@@ -396,7 +405,16 @@ they use, not on a new one.
 The page encrypts it with the note's own time as *saved at*, and with a limit of 1,000,000 characters, whatever the
 server's setting now says: characters are Unicode code points, as the server counts them. The words are cleaned as the
 server cleans them on saving. **The plain text goes only after the page has read back what it sealed, and after the
-server has said which bytes it stored and they are those.**
+server has said which bytes it stored and they are those.** With the encrypted text the page names the words it was
+made of, by the SHA-256 of the JSON array of title and text, and the server keeps it only if the note has those words
+under that number: a restored backup can bring one number with two texts.
+
+"Goes" means out of the note. Until the database reuses the space, and in its write-ahead log and in every backup made
+before, the old text is still there. Encrypting a note protects it from whoever reads the database later, not from
+somebody who has an earlier copy.
+
+The work takes its turn: it uses at most about 60 percent of the requests the account may make in a minute, waits when
+the server says that it is busy, and goes on after a reload or a lock.
 
 An encrypted note counts as written by its owner (section 4.1). Whatever a page takes over on its own gets that
 standing, so what it may take is bound to a person's yes:
@@ -404,14 +422,16 @@ standing, so what it may take is bound to a person's yes:
 - **A note that this browser remembers as encrypted is never taken over**, whatever the server now says of it. It is
   shown as section 8.2 says.
 - **Only what was there at the yes is taken over**, with the very words it had then. The question says how many notes
-  that is, names the first of them, and lets the person look at them before they answer. A readable note found later,
+  that is, names the first of them and on request all, says which copies stay readable (those sent to somebody, links
+  made before, backups), and lets the person look at the notes before they answer. A readable note found later,
   or one whose words have changed, waits for a yes of its own, asked in the same way.
 
 The page keeps the yes in the browser: the id of each readable note there was, and the SHA-256 of its title and text.
 It is **not** kept on the server, not even sealed: a server that holds the list can leave it out or send an older one,
 and the page could not tell that from a person who was never asked. The price is that another device asks once more.
-Where the browser keeps nothing, the yes holds for the open page. The hash of a note goes when the note is encrypted or
-gone, and all of them at sign-out, since a short text can be guessed from its hash.
+Where the browser keeps nothing, the yes holds for the open page. The hash of a note goes when a list shows the note
+encrypted or gone, and all of them at sign-out and whenever the sign-in screen is shown, since a short text can be
+guessed from its hash and a session can end while no page is open.
 
 What this does not do: a note that the server put among the readable ones **before** the yes is taken over with them.
 Until then every word in them was the server's to change, and no page can tell afterwards. The person may: that is why

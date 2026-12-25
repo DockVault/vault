@@ -7,7 +7,9 @@ import uuid
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import sessionmaker
 
+from test_notes_encrypted import words
 from test_two_at_once_pg import _at_once, engine, person, sessions  # noqa: F401
 
 import _sealed_notes as sn
@@ -73,10 +75,16 @@ def _confirm(note, who, raw, revision=1):
     return ask
 
 
+def _words_of(db, note):
+    with sessionmaker(db.get_bind())() as other:            # the request's own session has read nothing yet
+        one = other.get(m.Note, note)
+        return words(one.title, one.body)
+
+
 def _keep(note, who, sealed):
     async def ask(db):
-        out = await api.keep_note_beside(note, api.NoteBeside(revision=1, sealed=sealed),
-                                         current_user=db.get(m.User, who), db=db)
+        body = api.NoteBeside(revision=1, words_sha256=_words_of(db, note), sealed=sealed)
+        out = await api.keep_note_beside(note, body, current_user=db.get(m.User, who), db=db)
         return "kept", out["revision"]
     return ask
 

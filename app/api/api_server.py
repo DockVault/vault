@@ -26442,6 +26442,7 @@ class NoteUpdate(_NoteBody):
 
 class NoteBeside(_NoteBody):
     revision: int = Field(strict=True, ge=1, le=_INT4_MAX)
+    words_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")        # of the readable words that were encrypted
     sealed: NoteSealed
 
 
@@ -26866,12 +26867,14 @@ async def keep_note_beside(
     db: Session = Depends(get_db),
 ):
     """Keep the encrypted version of a readable note's current revision beside its text, which stays the note until
-    the browser read this back and confirmed it. Another one replaces it, and a change of the text drops it. Answers
-    ``{"revision", "sha256"}``, the second of the encrypted text as it was stored. Refused as an encrypted new note is,
-    and 409 ``note_changed``, ``note_already_encrypted`` or ``note_unreadable``: a text the server's own key does not
-    open is handed out as it is stored, and encrypting that would take the place of what another key may open. How long
-    it may be is not what the setting says now: a note written under a higher limit can be encrypted too."""
-    from app.core import note_encryption
+    the browser read this back and confirmed it. ``words_sha256`` names the words it was made of, as
+    app/core/note_takeover.py hashes them: after a restored backup two texts can have one number. Another version
+    replaces it, and a change of the text drops it. Answers ``{"revision", "sha256"}``, the second of the encrypted
+    text as it was stored. Refused as an encrypted new note is, and 409 ``note_changed``, ``note_already_encrypted`` or
+    ``note_unreadable``: a text the server's own key does not open is handed out as it is stored, and encrypting that
+    would take the place of what another key may open. How long it may be is not what the setting says now: a note
+    written under a higher limit can be encrypted too."""
+    from app.core import note_encryption, note_takeover
     from app.core.security import is_note_sealed
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
@@ -26879,7 +26882,7 @@ async def keep_note_beside(
     n = _get_owned_note(db, current_user, note_id, to_change=True)
     if n.sealed_at is not None:
         raise _note_refused("note_already_encrypted", "This note is encrypted already.", revision=n.revision)
-    if n.revision != body.revision:
+    if n.revision != body.revision or not note_takeover.are_words_of(n, body.words_sha256):
         raise _note_changed(n)
     if is_note_sealed(n.title) or is_note_sealed(n.body):
         raise _note_refused("note_unreadable", "The server cannot open this note itself. It was left as it is.",

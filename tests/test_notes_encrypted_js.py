@@ -106,9 +106,10 @@ def test_a_text_is_kept_as_a_readable_note_would_keep_it(seen):
 
 
 def test_the_numbers_are_bounded_and_a_store_that_fails_stops_nothing(seen):
-    assert seen["bounded"] == {"count": 2000, "gone": True, "used": 2, "last": True}
+    assert seen["bounded"] == {"count": 5000, "gone": True, "used": 2, "last": True}
     assert seen["fullStore"] == "kept all the same"
-    assert seen["badStore"] == [[_id(5002), 1]]
+    assert seen["badStore"] == [[_id(9002), 1]]
+    assert seen["listOrder"] is True, "of a list, the notes at its end are forgotten first"
 
 
 def test_a_yes_is_for_the_notes_there_were_with_their_words(seen):
@@ -116,6 +117,28 @@ def test_a_yes_is_for_the_notes_there_were_with_their_words(seen):
     as encrypted until the person says that this is right. Signed out, the yes stays without a hash."""
     assert seen["yes"] == [False, 0, True, False, 1, 1, 0, "readable", 1, ""]
     assert seen["yesAfter"] == ['{"old":[],"later":""}', False]
+
+
+def test_no_hash_of_anybodys_words_stays_where_nobody_is_signed_in(seen):
+    """Also of a session that ended while no page was open: the sign-in screen clears them. Mutations: only the last
+    person's, one that cannot be read ending it, the screen not doing it: each caught."""
+    assert seen["nobody"] == ['{"old":[],"later":""}'] * 3 and seen["nobodyElse"] == ["ff", True]
+    js = (HARNESS.parents[2] / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    start = js.index("function showScreen(")
+    page = """
+const did = [], _pageEnded = false, window = { dispatchEvent() {} };
+let _appShown, _signingIn;
+class CustomEvent {}
+const _signInHoldEnd = () => {}, EncryptedNotes = { nobodyHere: () => did.push('cleared') };
+const document = { querySelectorAll: () => [], getElementById: (id) => ({ classList: { add: () => did.push(id) } }) };
+%s
+showScreen('dashboard-screen'); showScreen('login-screen');
+process.stdout.write(JSON.stringify(did));
+"""
+    done = subprocess.run([shutil.which("node"), "-"], input=page % js[start:js.index("\n}\n", start) + 3],
+                          capture_output=True, text=True, timeout=60, encoding="utf-8")
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == ["dashboard-screen", "cleared", "login-screen"]
 
 
 def test_signing_out_leaves_numbers_and_nothing_else(seen):

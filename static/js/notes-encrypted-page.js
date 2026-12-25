@@ -22,6 +22,10 @@ const NotesPage = (() => {
     const FOR_ALL = 'Enter your encryption passphrase to encrypt your notes.';
     const FOR_LINK = 'Enter your encryption passphrase to share this note encrypted.';
     const FOR_SAVING = 'Enter your encryption passphrase to save this note encrypted.';
+    const FIRST = 5;                // titles that a question shows at once
+    const COUNTS = 'Once encrypted, a note counts as written by you.';
+    const NOT_THESE = 'The server can still read copies you sent to somebody, public links you made before, and '
+        + 'backups made before.';
     const NOTHING = Object.freeze({ offered: false, choice: null, max_chars: 0, readable: 0, encrypted: 0 });
 
     let policy = NOTHING;
@@ -164,7 +168,7 @@ const NotesPage = (() => {
     function drawLock() {
         const button = byId('notes-lock-btn');
         if (!button) return;
-        button.hidden = ![].concat(rows(), links()).some((n) => n.encrypted);
+        button.hidden = ![].concat(rows(), links()).some((n) => n.encrypted) && !toDo().length;
         const open = unlocked();
         button.replaceChildren(_svgIcon(open ? 'unlock' : 'lock', 'icon-sm'), open ? ' Lock' : ' Unlock');
         button.title = open ? 'Lock your encrypted notes and vaults' : 'Open your encrypted notes';
@@ -198,21 +202,52 @@ const NotesPage = (() => {
     function sayReadableAgain() {
         const box = byId('notes-readable-again');
         if (!box) return;
-        const many = rows().filter(EncryptedNotes.wasEncrypted).length;
+        const these = () => rows().filter(EncryptedNotes.lostIt);
+        const many = these().length;
+        const drawnFor = many ? `${many} ${policy.offered}` : '';
         box.hidden = !many;
-        if (box.dataset.many === String(many)) return;
-        box.dataset.many = String(many);
+        if (box.dataset.many === drawnFor) return;
+        box.dataset.many = drawnFor;
         if (!many) { box.replaceChildren(); return; }
-        const right = _el('button', 'btn btn-secondary btn-sm', 'I made them readable');
-        right.type = 'button';
-        right.addEventListener('click', () => {
-            rows().filter(EncryptedNotes.wasEncrypted).forEach(EncryptedNotes.accept);
+        const press = (label, run) => {
+            const button = _el('button', 'btn btn-secondary btn-sm', label);
+            button.type = 'button';
+            button.addEventListener('click', run);
+            return button;
+        };
+        const it = count(many, 'it', 'them');
+        box.replaceChildren(paragraph(`${count(many, '1 note was', `${many} notes were`)} encrypted before, and the `
+            + `server sent ${it} unencrypted. That is right if you made ${it} readable on another device, or if the `
+            + `server was put back to an older backup. If neither is so, do not trust what is in ${it}.`),
+        ...(policy.offered ? [press(count(many, 'I looked at it, encrypt it again',
+            `I looked at them, encrypt these ${many} again`), () => encryptAgain(these())), ' '] : []),
+        press(`Leave ${it} readable`, () => {
+            these().forEach(EncryptedNotes.accept);
             renderNotes();
-        });
-        box.replaceChildren(paragraph(count(many, '1 note was encrypted before, and the server sent it unencrypted.',
-            `${many} notes were encrypted before, and the server sent them unencrypted.`)
-            + ' If you made them readable on another device, that is right. If not, do not trust what is in them.'),
-        right);
+        }));
+    }
+
+    // The person looked at these notes, which the server sent without their encryption: a yes for them as they are now.
+    async function encryptAgain(notes) {
+        if (!await mayWrite(FOR_ALL)) return;
+        notes.forEach(EncryptedNotes.accept);
+        await EncryptedNotes.sayYes(notes);
+        try {
+            await startAgain();
+        } catch (error) {
+            told(error, 'The server could not be reached. Try again.');
+        }
+        renderNotes();
+    }
+
+    // What the person said yes to and is still readable, without what could not be encrypted.
+    const toDo = () => EncryptedNotes.toDo(state.notes || []).filter((n) => !leftOut().has(n.id));
+    const leftOut = () => (typeof NotesTakeOver === 'undefined' ? new Map() : NotesTakeOver.leftOut());
+
+    function sayToDo() {
+        const many = sealsNew() ? toDo().length : 0;
+        return !many ? '' : `${count(many, '1 note is', `${many} notes are`)} still to be encrypted. ${unlocked()
+            ? 'This goes on by itself while the page is open.' : 'Unlock to go on.'}`;
     }
 
     function sayState() {
@@ -225,15 +260,14 @@ const NotesPage = (() => {
             : unlocked() ? 'Some notes could not be opened in this browser.'
                 : closed === 1 ? '1 note is encrypted. Unlock it to read and search it.'
                     : `${closed} notes are encrypted. Unlock them to read and search them.`;
-        const all = [text, sayLeftOut()].filter(Boolean).join(' ');
+        const all = [text, sayToDo(), sayLeftOut()].filter(Boolean).join(' ');
         if (said.textContent !== all) said.textContent = all;
         said.hidden = !all;
     }
 
     // The notes that could not be encrypted when the others were (static/js/notes-takeover.js), and which.
     function sayLeftOut() {
-        if (typeof NotesTakeOver === 'undefined') return '';
-        const why = NotesTakeOver.leftOut();
+        const why = leftOut();
         const still = rows().filter((n) => !n.encrypted && why.has(n.id));
         const closed = still.filter((n) => why.get(n.id) === 'unreadable').length;
         const names = still.filter((n) => why.get(n.id) !== 'unreadable')
@@ -593,14 +627,24 @@ const NotesPage = (() => {
     // A question about these readable notes, which it names: only the person can tell one that is not theirs. The
     // answer is an action's value, 'look' where they want to see the notes first, or null.
     function asked(notes, { before, after, ...rest }) {
-        const names = notes.slice(0, 5).map((n) => n.title || 'Untitled note');
-        if (notes.length > names.length) names.push(`and ${notes.length - names.length} more`);
+        const names = notes.map((n) => _el('li', null, n.title || 'Untitled note'));
         const list = _el('ul', 'notes-encrypt-names');
-        list.append(...names.map((name) => _el('li', null, name)));
+        list.append(...names.slice(0, FIRST));
+        // All of them can be read here: the order is the server's, and so is what stands behind the first few.
+        const all = _el('button', 'btn btn-ghost btn-sm notes-encrypt-look', `Show all ${names.length} titles`);
+        all.type = 'button';
+        all.addEventListener('click', () => {
+            list.replaceChildren(...names);
+            all.remove();
+            list.tabIndex = 0;
+            list.focus();
+        });
         const link = _el('button', 'btn btn-ghost btn-sm notes-encrypt-look',
             'Something here you did not write? Look at it before you go on.');
         link.type = 'button';
-        const dialog = Dialogs.build({ ...rest, body: [...before, ...(notes.length ? [list, link] : []), ...after] });
+        const dialog = Dialogs.build({ ...rest, body: [...before, ...(notes.length
+            ? [list, ...(names.length > FIRST ? [all] : []), link, paragraph(COUNTS), paragraph(NOT_THESE)] : []),
+        ...after] });
         link.addEventListener('click', () => dialog.close('look'));
         return dialog.result;
     }
@@ -619,8 +663,7 @@ const NotesPage = (() => {
             before: [paragraph('Your browser encrypts them before they are saved. The server then cannot read them.'),
                 ...(many ? [paragraph(`${count(many, 'The note you have is', `The ${many} notes you have are`)} `
                     + 'encrypted too:')] : [])],
-            after: [...(many ? [paragraph(`Backups made before still hold what is in ${count(many, 'it', 'them')}.`)]
-                : []), paragraph('If you lose your passphrase and your recovery key, your notes are lost.')],
+            after: [paragraph('If you lose your passphrase and your recovery key, your notes are lost.')],
             actions: [{ label: 'Not now', value: 'later' }, { label: 'Save a recovery key first', value: 'recovery' },
                 { label: 'Encrypt my notes', value: 'on', primary: true }],
         });
@@ -646,7 +689,13 @@ const NotesPage = (() => {
         await EncryptedNotes.sayYes(old);
         showSuccess('Your notes will be encrypted');
         askedForOld = true;             // the answer itself started it
-        if (await mayWrite(FOR_ALL)) clientTasksAt('unlock');      // those there are, in the background
+        if (await mayWrite(FOR_ALL)) encryptThem();
+    }
+
+    // Those the person said yes to, in the background; the page says how many there are.
+    function encryptThem() {
+        drawn();
+        clientTasksAt('unlock');
     }
 
     // The person came to Notes and the lists are there.
@@ -679,7 +728,7 @@ const NotesPage = (() => {
     // The choice said again starts the task for the readable notes there are.
     async function startAgain() {
         await choose('on');
-        clientTasksAt('unlock');
+        encryptThem();
     }
 
     // Those that were there at the person's yes, left when they locked or closed the page, go on at once. Any other,
@@ -692,7 +741,8 @@ const NotesPage = (() => {
         if (agreed.length) await startAgain();
         if (!others.length) {
             if (anyway && !agreed.length) {
-                showWarning('What is left was encrypted before. Look at it on the Notes page.');
+                showWarning('What is left was encrypted before. On the Notes page you can look at it and encrypt it '
+                    + 'again.');
             }
             return true;
         }
@@ -716,15 +766,26 @@ const NotesPage = (() => {
             title: count(many, 'Encrypt 1 more note?', `Encrypt ${many} more notes?`),
             before: [paragraph(count(many, 'This note is not encrypted, so the server can read it:',
                 'These notes are not encrypted, so the server can read them:'))],
-            after: [paragraph('Once encrypted, a note counts as written by you.')],
+            after: [],
             actions: [{ label: 'Not now', value: 'later' },
                 { label: count(many, 'Encrypt it', `Encrypt ${many} notes`), value: 'on', primary: true }],
         });
     }
 
-    // Notes were encrypted in the background: the lists show it.
+    // Note `id` was just encrypted in the background, and `sealed` is what the server has: the page's own row says so
+    // from this moment on.
+    function tookOne(id, revision, sealed) {
+        const row = (state.notes || []).find((n) => n.id === id && n.revision === revision && !n.encrypted);
+        if (!row) return;
+        Object.assign(row, { encrypted: true, sealed, title: '', body: '' });
+        fillIn([id]);
+        sayState();
+        drawLock();
+    }
+
+    // That work ended, whatever came of it.
     function tookOver() {
-        if (state.notes && onPage()) loadNotes().catch(() => { /* drawn at the next visit */ });
+        if (state.notes) sayState();
     }
 
     // ---- the encryption key's page ----------------------------------------------------------------------------
@@ -816,7 +877,7 @@ const NotesPage = (() => {
         policyIs, sealsNew, keyIs, keyOpened, keyLocked, signedOut, drawn, came, readable, wordsFor, wordsForOlder,
         wordsBeforeEdit, readableLink, wordsForLink, sealsLink, whoReadsLink, sealLink, whatHolds, heardWhy,
         sayWhoReads, mayWrite, kept,
-        send, drawChoice, accept, tookOver,
+        send, drawChoice, accept, tookOne, tookOver,
     });
 })();
 
