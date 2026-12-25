@@ -7,6 +7,7 @@ allows. A session now says with which passkey it was made. The ones a passkey ma
 sign-in it was shown, and so do the ones that do not say, written by an earlier release. The session she removes it in
 stays.
 """
+import types
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -204,6 +205,30 @@ def test_each_sign_in_says_with_which_passkey_it_was_made(db, monkeypatch):
     token = auth_service.AuthService(db).create_sftp_key_session(anna, "203.0.113.7")
     assert db.query(ActiveSession).filter(
         ActiveSession.session_token == hash_session_token(token)).one().passkey_id == passkey_sessions.NO_PASSKEY
+
+
+def test_a_passkey_after_the_password_is_written_down_with_the_sign_in(db, monkeypatch):
+    """The second step met by a passkey, by its own route. Mutation: the route does not say which passkey it was."""
+    from app.core import rate_limiter
+    anna = _account(db)
+    key = _key(db, anna)
+    limiter = types.SimpleNamespace(check_rate_limit=lambda **k: (True, 0, 0))
+    monkeypatch.setattr(rate_limiter, "rate_limiter", limiter)
+    monkeypatch.setattr(api, "get_client_ip", lambda request: "203.0.113.7")
+    monkeypatch.setattr(api, "_passkeys_enabled", lambda db: True)
+    monkeypatch.setattr(api, "_sf_login_methods", lambda db, user: ["passkey"])
+    monkeypatch.setattr(api, "_passkey_policy", lambda db: None)
+    monkeypatch.setattr(api, "_passkey_assert", lambda *a, **k: (key, types.SimpleNamespace(uv=True)))
+    monkeypatch.setattr(sign_in, "too_many_attempts", lambda db, pending: None)
+    for what in ("provider_of", "provider_mfa_of", "ended_of"):
+        monkeypatch.setattr(sign_in, what, lambda pending: None)
+    results = []
+    monkeypatch.setattr(sign_in, "finish", lambda db, result: (
+        results.append(result), sign_in.PendingStep(sign_in.STAGE_PASSWORD, {}))[1])
+    pending = types.SimpleNamespace(_methods_so_far=("pwd",))
+    body = types.SimpleNamespace(challenge_id="c", credential={})
+    run_coroutine(api.passkey_second_factor_verify(body, None, (anna, pending), db))
+    assert [(r.methods, r.passkey_id) for r in results] == [(["pwd", "hwk"], str(key.id))]
 
 
 @pytest.mark.parametrize("how", ["removed", "retired", "another account's", "no id"])
