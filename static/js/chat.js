@@ -916,9 +916,22 @@
         c.missed_calls = 0;
         updateBadge();
         renderList();
+        sayRead(String(id), seq, 0);
+    }
+
+    // One the vault did not take because it was too busy, or that did not get there, is said again, unless more was
+    // read by then: else what was read here would be new again on the person's other devices, and here after a reload.
+    async function sayRead(id, seq, failed) {
         try {
             await api(`/chat/conversations/${encodeURIComponent(id)}/read`, { method: 'POST', body: JSON.stringify({ seq }) });
-        } catch (_) { /* the next read marks it */ }
+        } catch (e) {
+            if (failed >= AGAIN_TIMES || (e && e.status && e.status < 500 && e.status !== 429)) return;
+            const { me } = S;
+            setTimeout(() => {
+                const c = conv(id);
+                if (c && S.me === me && c.last_read_seq === seq) sayRead(id, seq, failed + 1);
+            }, later(failed + 1));
+        }
     }
 
     // ------------------------------------------------------------------ live updates
@@ -4653,7 +4666,7 @@
 
     window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel,
         visibleIn, readIn, unsent, lost, _state: S,
-        _acts: { send, editMessage, deleteMessage, emptied, loadThread, askSoon } };
+        _acts: { send, editMessage, deleteMessage, emptied, loadThread, askSoon, markRead } };
 
     // ------------------------------------------------------------------ for the search box (static/js/search.js)
 

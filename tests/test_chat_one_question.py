@@ -257,6 +257,53 @@ out({ back, after: [number(C1), rang] });
     assert out["after"] == [1, 1]
 
 
+READS = """
+let refuse = 0;
+const sent = [];
+const before = ctx.apiRequest;
+ctx.apiRequest = async (path, o) => {
+    if (!path.endsWith('/read')) return before(path, o);
+    sent.push(JSON.parse(o.body).seq);
+    if (refuse-- > 0) throw Object.assign(new Error('no'), { status: %s });
+    return {};
+};
+const has = (seq) => { S.threads.set(C1, { messages: [{ id: 'm' + seq, seq }], loaded: true, emptied: new Set() }); };
+await list(group(C1, 9, 7, 6, 1));
+has(7);
+"""
+
+
+@pytest.mark.parametrize("status, times", [("503", 3), ("undefined", 3), ("404", 1)])
+def test_a_read_the_vault_was_too_busy_for_is_said_again(status, times):
+    """Else what was read here is new again on the person's other devices. A refusal is not said again. Mutations: said
+    once, or a refusal said again too (sayRead): caught, each."""
+    out = _run(READS % status + """
+refuse = 2;
+Chat._acts.markRead(C1);
+await rest(); await rest();
+out(sent);
+""")
+    assert out == [7] * times
+
+
+def test_a_read_is_not_said_again_after_a_later_one_nor_for_ever():
+    """Mutations: whatever was read since, or no end to it (sayRead): caught, each."""
+    out = _run(READS % "503" + """
+refuse = 1;
+Chat._acts.markRead(C1);
+has(8);
+Chat._acts.markRead(C1);
+await rest(); await rest();
+const later = sent.splice(0);
+refuse = 99;
+has(9);
+Chat._acts.markRead(C1);
+await new Promise((r) => setTimeout(r, 200));
+out([later, sent]);
+""")
+    assert out == [[7, 8], [9] * 6]
+
+
 def test_the_chat_moves_to_the_top_with_its_answer():
     """Mutation: the list left in its order (putListed): caught."""
     out = _run("""
