@@ -86,7 +86,8 @@ _spec(REACH, "enum", REACH_DIRECTORY, "Who may message whom",
       "them find, each person's own choice of who may find them respected. Contacts: only accepted contacts. "
       "Everyone: every active account, whatever people chose (for the chat only; each person's privacy page says "
       "so, and files still go only to people who let others share with them). The people search's department "
-      "scope applies to every mode.", choices=REACH_CHOICES)
+      "scope applies to every mode. People can be invited to an event in the calendar by whoever may message them.",
+      choices=REACH_CHOICES)
 _spec(ATTACHMENTS, "bool", True, "Files in messages",
       "Whether people may send files with a message. In a person chat each recipient gets a copy in their main "
       "vault's Shared folder, refused while sharing is turned off. In a room's channel a file stays in the room's "

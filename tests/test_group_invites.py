@@ -292,6 +292,7 @@ def test_the_choice_is_one_of_the_persons_own_on_the_privacy_page(told, monkeypa
     assert (got["group_addable_by"], got["default"]["group_addable_by"], got["in_force"]["group_addable_by"]) == (
         "contacts", "anyone", "contacts")
     assert got["choices"]["group_addable_by"] == ["anyone", "contacts", "nobody"] and got["group_chats"] is True
+    assert got["calendar"] is True          # its invitations do not ask this choice, and the page says so
     assert got["findable_by"] is None, "the others stay as they were"
     assert w.audited == [("privacy_changed", {"changes": {"group_addable_by": {"old": None, "new": "contacts"}}})]
     with pytest.raises(Exception) as refused:

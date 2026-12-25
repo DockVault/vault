@@ -498,15 +498,20 @@ await P.openPrivacy();
 const first = drawn();
 await choose('contacts');
 const saved = drawn();
+answers['GET /account/privacy'] = groups({ calendar: true });
+await P.openPrivacy();
+const withCalendar = drawn();
 answers['GET /account/privacy'] = groups({ group_chats: false });
 await P.openPrivacy();
-out({ first, saved, sent, none: page() });
+out({ first, saved, sent, withCalendar, none: page() });
 """)
     words = ["Anyone who can message me", "Only my contacts", "Nobody: always ask me first (default here)"]
     assert got["first"]["legends"] == ["Who can find you", "Who can share with you", "Who can add you to a group chat"]
     assert got["first"]["radios"] == [["anyone", True, words[0]], ["contacts", False, words[1]],
                                       ["nobody", False, words[2]]]
     assert "you see the group's name and who asks, and join only if you accept" in got["first"]["text"]
+    said = "Whoever may message you can invite you to an event in the calendar"
+    assert said in got["withCalendar"]["text"] and said not in got["first"]["text"]
     assert got["sent"] == [{"group_addable_by": "contacts"}]
     assert [r[1] for r in got["saved"]["radios"]] == [False, True, False] and got["saved"]["status"] == "Saved."
     assert got["none"]["radios"] == [] and "Who can add you to a group chat" not in got["none"]["legends"]

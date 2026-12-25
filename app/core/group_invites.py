@@ -5,7 +5,8 @@ Each person says who may put them into a group without asking (``users.group_add
 them and adds them to a group invites them instead: they are not in it, and nobody writes to them there, until they
 accept. The choice holds for everyone who adds people, administrators among them. Where a person chose nothing it is
 ``anyone``, as groups always worked, and under the personal profile (app/core/deployment_profile.py) ``nobody``: its
-people may be strangers to each other but for the one contact who makes the group.
+people may be strangers to each other but for the one contact who makes the group. It is about groups alone: an
+invitation to an event of the calendar does not ask it (app/core/calendar.py, in_reach).
 
 What each side is told:
   * the person invited sees who invited them and the group's name; not who is in it, how many they are, or anything

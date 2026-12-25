@@ -316,6 +316,7 @@
             contactsOnly: privacy.share_with_contacts_only === true,
             // Whether there are group chats, and who may add them to one by their own choice (null: never chosen).
             groupChats: privacy.group_chats === true,
+            calendar: privacy.calendar === true,
             groups: groupsChosen(privacy),
             defaults: privacy.default || {},
             // Who finds and messages them in the chat whatever they choose here (the chat's own setting), or null.
@@ -479,6 +480,11 @@
             groupSet.appendChild(el('p', 'text-secondary text-sm',
                 'Everyone in a group sees who is in it. Whoever may message you but may not add you sends you an '
                 + 'invitation instead: you see the group\'s name and who asks, and join only if you accept.'));
+            if (view.calendar) {
+                groupSet.appendChild(el('p', 'text-secondary text-sm',
+                    'This is about chats only. Whoever may message you can invite you to an event in the calendar, '
+                    + 'and you say there whether you come.'));
+            }
             const dflt = privacy.default ? privacy.default.group_addable_by : null;
             GROUP_CHOICES.forEach(([value, words]) => {
                 const c = choice('radio', 'privacy-groups', 'privacy-groups-' + value,
