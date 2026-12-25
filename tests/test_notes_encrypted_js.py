@@ -116,6 +116,7 @@ def test_a_yes_is_for_the_notes_there_were_with_their_words(seen):
     """Not for the same letters shared out another way between title and text, not for another note, not for one known
     as encrypted until the person says that this is right. Signed out, the yes stays without a hash."""
     assert seen["yes"] == [False, 0, True, False, 1, 1, 0, "readable", 1, ""]
+    assert seen["yesHere"] == [False, 0], "where the browser keeps nothing, it is over with the sign-out"
     assert seen["yesAfter"] == ['{"old":[],"later":""}', False]
 
 

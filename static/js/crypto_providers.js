@@ -423,8 +423,13 @@ const CryptoProviders = (() => {
                 return subtle().importKey('spki', bytes, ecdh(suite), true, []);
             },
             publicToSpki: (suite, key) => subtle().exportKey('spki', key),
-            privateFromPkcs8: (suite, der, extractable, usages) =>
-                subtle().importKey('pkcs8', der, ecdh(suite), extractable, usages),
+            // An engine may hand over a key of another curve than it was asked for, and not say so.
+            async privateFromPkcs8(suite, der, extractable, usages) {
+                const key = await subtle().importKey('pkcs8', der, ecdh(suite), extractable, usages);
+                const { namedCurve } = curveOf(suite);
+                if (key.algorithm.namedCurve !== namedCurve) throw new TypeError(`not a ${namedCurve} private key`);
+                return key;
+            },
             privateToPkcs8: (suite, key) => subtle().exportKey('pkcs8', key),
             // The point of the scalar, whatever point the platform keeps beside it: the private key must be
             // extractable.

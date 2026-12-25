@@ -380,6 +380,13 @@ async function left() {
         spy('_readNoteBlock', () => {});
         spy('_arrayBufferToBase64', (got, [bytes]) => { if (bytes.byteLength === 48) keep('the key spelled', bytes); });
         spy('_base64ToArrayBuffer', (got) => { if (got.byteLength === 48) keep('the key of an address', got); });
+        // The 32 bytes of a link's key are copied out of the 48 of its address.
+        const { slice } = Uint8Array.prototype;
+        Uint8Array.prototype.slice = function (...args) {
+            const got = slice.apply(this, args);
+            if (this.length === 48 && args[0] === 0 && args[1] === 32) keep('the key out of an address', got);
+            return got;
+        };
         const read = lib.decryptFileV2;
         lib.decryptFileV2 = async function (...args) {
             const got = await read.apply(this, args);
@@ -389,6 +396,7 @@ async function left() {
         let ended = 'well';
         await run().catch((error) => { ended = `${error.code} @ ${error.operation}`; });
         delete subtle.importKey;
+        Uint8Array.prototype.slice = slice;
         for (const method of ['_crypto', '_randomBytes', '_noteBlock', '_readNoteBlock', '_arrayBufferToBase64',
             '_base64ToArrayBuffer', 'decryptFileV2']) delete lib[method];
         out[name] = { ended, looked: [...new Set(held.map(([what]) => what))].sort(),
@@ -411,6 +419,9 @@ async function left() {
     await watch('a hybrid note opened', () => call('note', hybrid));
     await watch('a link sealed', () => seal(link));
     await watch('a link opened', () => call('link', link));
+    const address = link.inputs.address_key;
+    await watch('a link whose address names another text', () => call('link', link,
+        { address_key: address.slice(0, -1) + (address.endsWith('A') ? 'B' : 'A') }));
     await watch('the key of a link', () => call('link-key', link));
     return out;
 }
@@ -487,6 +498,34 @@ async function lenient() {
     return { answer, asked };
 }
 
+/** What an engine, or a browser that cannot do all of it, makes of a private key; and what a hybrid key gives. */
+async function privateKeys() {
+    const out = {};
+    const { subtle } = webcrypto;
+    const small = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const pem = pemOf(new Uint8Array(await subtle.exportKey('pkcs8', small.privateKey)));
+    // As Firefox does: a P-256 key where a P-384 key was asked for.
+    const { importKey } = subtle;
+    subtle.importKey = (format, bytes, algorithm, extractable, usages) => importKey.call(subtle, format, bytes,
+        format === 'pkcs8' ? { ...algorithm, namedCurve: 'P-256' } : algorithm, extractable, usages);
+    out.otherCurve = [await refusalOf(() => lib.importPrivateKeyPEM(pem, false)),
+        await refusalOf(() => lib.importPrivateKeyPEM(pem, true))];
+    delete subtle.importKey;
+    // A browser that cannot work out the public half still has the key, for the vaults.
+    lib.derivePublicKeyPEMFromPrivatePEM = async () => { throw new Error('not here'); };
+    const key = await lib.importPrivateKeyPEM(pemOf(hex(VECTORS.keys.find(k => k.name === OWNER).pkcs8)), false);
+    delete lib.derivePublicKeyPEMFromPrivatePEM;
+    out.withoutHalf = [key.type, key.algorithm.namedCurve, lib.ownPublicKey(key)];
+    const { privateKey } = await keyOf(HYBRID);
+    const provider = lib._crypto().hybridKem('key.hybrid');
+    const label = 'dockvault-zk-self-psk-v4';
+    out.labels = [(await provider.pskOf(privateKey, label)).length];
+    for (const other of [`${label} `, label.slice(1), '', undefined]) {
+        out.labels.push(await provider.pskOf(privateKey, other).then(() => 'given', () => 'refused'));
+    }
+    return out;
+}
+
 /** A writer that made something else than it was given: the machine's mistake or this code's. */
 async function readBack() {
     const note = VECTORS.cases.find(c => c.part === 'note' && !c.reader_only);
@@ -518,7 +557,8 @@ async function readBack() {
 
 (async () => ({ opened: await opened(), refused: await refused(), writer: await writer(), waited: await waited(),
     sealed: await sealed(), fresh: await fresh(), left: await left(), spelled: spelled(), given: await given(),
-    readBack: await readBack(), whose: await whose(), cannot: await cannot(), lenient: await lenient() }))()
+    readBack: await readBack(), whose: await whose(), cannot: await cannot(), lenient: await lenient(),
+    privateKeys: await privateKeys() }))()
     .then(out => process.stdout.write(JSON.stringify(out)), (error) => {
         process.stderr.write(String(error && error.stack));
         process.exit(1);

@@ -203,6 +203,9 @@ const said = async (run) => {
     global.full = true;                             // a browser that keeps nothing: for this page alone
     await N.sayYes([plain]);
     out.yes.push(N.saidYes(), store.has('dv-note-yes:' + ME), (await N.agreed([plain])).length);
+    N.signedOut();                                  // and gone with the person
+    await N.holdKey(pem, ME);
+    out.yesHere = [N.saidYes(), (await N.agreed([plain])).length];
     global.full = false;
     await N.sayYes([plain]);
     out.yes.push((await N.agreed([plain, { ...plain, title: 'ab', body: '' }, { ...plain, id: idOf(71) }])).length);

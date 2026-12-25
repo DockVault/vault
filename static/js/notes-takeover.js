@@ -114,6 +114,7 @@ const NotesTakeOver = (() => {
         let left = 0;               // of the last round: changed meanwhile
         let others = [];            // and those nobody said yes to
         let readableIds = [];
+        let noKey = false;          // reset on another device: the notes wait for the next one
         try {
             for (let round = 0; round < ROUNDS; round++) {
                 const readable = rowsOf(ctx, await ctx.call('GET', '/notes')).filter((n) => !n.encrypted);
@@ -143,12 +144,13 @@ const NotesTakeOver = (() => {
             if (!(error instanceof Ended)) throw error;
             left = 0;
             others = [];
+            noKey = error.message === 'no_encryption_key';
         } finally {
             NotesPage.tookOver();
         }
         if (broken) throw broken;
         if (left) ctx.fail('notes.changing');       // the next unlock goes on
-        if (others.length) await ctx.leave();
+        if (others.length || noKey) await ctx.leave();
     }
 
     return Object.freeze({ run, leftOut: () => out });

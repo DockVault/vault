@@ -97,7 +97,8 @@ Object.assign(global, {
     isCodedCryptoError: e => !!(e && e.isCryptoError), safeMessageForCode: code => code,
     _svgIcon: name => _el('i', null, name),
     showError: text => t.said.push(['error', text]), showSuccess: text => t.said.push(['success', text]),
-    showWarning: text => t.said.push(['warning', text]), clientTasksAt: at => t.said.push(['tasks', at]),
+    showWarning: text => t.said.push(['warning', text]),
+    clientTasksAt: at => { t.said.push(['tasks', at]); t.yesAtStart = (agreed() || []).length; },
     closeModal: () => t.said.push(['closed']),
     navigateToSection: (name) => t.said.push(['to', name]),
     openEncryptionKeyModal: () => t.said.push(['key page']),
@@ -604,6 +605,45 @@ const SCENARIOS = {
         await loadNotes();
         return { choice: server.policy.choice, passphrases: t.passphrases, said: t.said, asked: t.asked,
             words: t.words, agreed: agreed() };
+    },
+
+    // The server puts a note among them between the question and the answer. In both questions.
+    async a_yes_is_for_the_list_that_was_shown() {
+        server.policy.choice = null;
+        const late = [randomUUID(), randomUUID()];
+        note('mine', '');
+        t.answers['Encrypt your notes?'] = 'Encrypt my notes';
+        t.before = (method, route) => { if (route === '/notes/encryption-choice') note('late', '', late[0]); };
+        await loadNotes();
+        await rest();
+        const first = { words: t.words, yes: agreed(), atStart: t.yesAtStart };
+        t.answers['Encrypt 1 more note?'] = 'Encrypt it';
+        t.before = (method, route) => { if (route === '/notes/encryption-choice') note('later', '', late[1]); };
+        const box = await keyPage();
+        button(box, 'Encrypt the other 2 notes').click();
+        await rest();
+        await rest();
+        box.remove();
+        return { first, second: { yes: agreed().map(id => [ME, ...late].indexOf(id)).sort(), atStart: t.yesAtStart } };
+    },
+
+    // A readable note turns up while the key is locked, and then while another dialog is open.
+    async a_question_that_cannot_be_asked_now_is_asked_later() {
+        note('found', '');
+        t.refuse = true;
+        t.answers['Encrypt 1 more note?'] = 'Not now';
+        let lists = 0;
+        t.before = (method, route) => { if (route === '/notes') lists += 1; };
+        await loadNotes();
+        const locked = { asked: t.asked.length, lists };
+        t.refuse = false;
+        by('note-link-snapshot-modal').classList.add('active');
+        await zkEnsureUnlocked('x');
+        await rest();
+        const under = t.asked.length;
+        by('note-link-snapshot-modal').classList.remove('active');
+        await loadNotes();
+        return { locked, under, after: t.asked };
     },
 
     // The yes covered one note. Another turns up as readable, with a word on the server's side of it.

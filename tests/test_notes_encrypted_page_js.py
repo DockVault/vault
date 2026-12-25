@@ -209,6 +209,22 @@ def test_yes_starts_with_the_notes_there_are(did):
         "agreed": ["11111111-0000-4000-8000-000000000000"]}
 
 
+def test_a_yes_is_for_the_list_that_was_shown(did):
+    """A note the server adds while the question stands would come out as written by the person. Mutations: the list
+    asked for again after the answer, the yes noted only after the start: each caught."""
+    got = did["a_yes_is_for_the_list_that_was_shown"]
+    assert "The note you have is encrypted too: mine" in got["first"].pop("words")
+    assert got["first"] == {"yes": ["11111111-0000-4000-8000-000000000000"], "atStart": 1}
+    assert got["second"] == {"yes": [0, 1], "atStart": 2}
+
+
+def test_a_question_that_cannot_be_asked_now_is_asked_later(did):
+    """Mutations: the lists looked at while the key is locked, asked over another dialog, not asked again in this tab:
+    each caught."""
+    assert did["a_question_that_cannot_be_asked_now_is_asked_later"] == {
+        "locked": {"asked": 0, "lists": 1}, "under": 0, "after": ["Encrypt 1 more note?"]}
+
+
 def test_a_note_found_later_waits_for_a_yes_of_its_own(did):
     """What was there at the yes goes on without a word. Mutations: all of them started, what was put off asked again
     in each visit, put off for ever though its words changed: each caught."""

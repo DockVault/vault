@@ -404,6 +404,36 @@ def test_turned_off_or_thought_better_of_midway_it_ends_and_leaves_the_rest(w, a
     assert all_there(w, ann) == 5 and unit(w)[0] == "done"
 
 
+def test_without_an_encryption_key_the_notes_wait_and_it_is_no_failure(w, ann, tmp_path):   # noqa: F811
+    """It was reset on another device meanwhile. Mutations: counted as a failure, told as done: each caught."""
+    def reset(method, path):
+        if method == "PUT" and "/beside" in path:
+            with w.factory() as db:
+                db.query(m.UserKeyPair).filter_by(user_id=ann).delete()
+                db.commit()
+    said, requests = page(w, ann, tmp_path, before=reset)
+    assert all_there(w, ann) == 0 and len([1 for method, _, _ in requests if method == "PUT"]) == 1
+    assert said["tasks"][0][0][:2] == ["left", None] and said["leftOut"] == []
+    assert unit(w) == ("waiting", 0, 0, None)
+
+
+@pytest.mark.parametrize("step", ["GET", "POST"])
+def test_a_version_that_was_dropped_meanwhile_is_made_again(w, ann, tmp_path, step):          # noqa: F811
+    """Mutation: "nothing beside" ends the run: caught."""
+    gone = (409 if step == "POST" else 404, {"reason": "nothing_beside"})
+    said, _ = page(w, ann, tmp_path, before=once(step, gone))
+    assert all_there(w, ann) == 4 and unit(w) == ("done", 4, 0, None) and said["leftOut"] == []
+
+
+def test_a_note_with_no_time_that_can_be_read_is_sealed_with_the_time_of_now(w, ann, tmp_path):  # noqa: F811
+    """Mutation: no number as its time, which the format refuses: caught."""
+    def before(method, path):
+        if path == "/notes":
+            return 200, {"notes": [{**note, "updated_at": None} for note in listed(w, ann)]}
+    page(w, ann, tmp_path, before=before)
+    assert all_there(w, ann) == 4
+
+
 def test_without_a_yes_in_this_browser_nothing_is_encrypted(w, ann, tmp_path):                # noqa: F811
     """The server says that the person chose it, and lists the task: their page waits for them, and it is no failure."""
     said, requests = page(w, ann, tmp_path, yes=False)

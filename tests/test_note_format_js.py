@@ -202,7 +202,8 @@ def test_no_key_and_no_text_stays_in_memory(seen):
     ended = {name: one["ended"].split(" @ ")[0] for name, one in left.items() if one["ended"] != "well"}
     assert ended == {"a note whose wrap does not open": "WRAP_FAILED",
                      "a note whose text does not open": "CONTENT_AUTH_FAILED",
-                     "a note whose block is none": "CONTENT_INVALID"}
+                     "a note whose block is none": "CONTENT_INVALID",
+                     "a link whose address names another text": "CONTENT_AUTH_FAILED"}
     looked = {name: set(one["looked"]) for name, one in left.items()}
     wrap = {"kem.decapsulate", "kdf.deriveKey"}
     opened = wrap | {"aead.open", "aead.exportRaw"}
@@ -217,6 +218,7 @@ def test_no_key_and_no_text_stays_in_memory(seen):
                                               "the seed of a pre-shared key"}
     assert looked["a link sealed"] >= looked["a note sealed"] | {"the key spelled", "the key of an address"}
     assert looked["a link opened"] >= {"the key of an address", "aead.open", "the block read"}
+    assert looked["a link whose address names another text"] == {"the key of an address", "the key out of an address"}
     assert looked["the key of a link"] == wrap | {"aead.open", "the key spelled"}
 
 
@@ -247,3 +249,12 @@ def test_nothing_is_handed_over_that_does_not_read_as_what_was_given(seen):
 def test_the_other_spellings_of_a_point_are_refused_where_the_engine_would_take_them(seen):
     """Mutation: the point's first byte not looked at, and left to the engine."""
     assert seen["lenient"] == {"answer": "WRAP_INVALID @ openNote.point", "asked": 0}
+
+
+def test_a_private_key_is_one_of_the_curve_and_gives_its_own_label_alone(seen):
+    """Mutations: a key of another curve taken from an engine that hands it over, a browser that cannot work out the
+    public half refusing the key altogether, the hybrid seed serving any label: each caught."""
+    got = seen["privateKeys"]
+    assert [one.split(" @ ")[0] for one in got["otherCurve"]] == ["KEY_UNUSABLE"] * 2
+    assert got["withoutHalf"] == ["private", "P-384", None], "its vaults still open"
+    assert got["labels"] == [48] + ["refused"] * 4
