@@ -42,6 +42,8 @@ class _Cache(dict):
 def db(monkeypatch):
     cache = _Cache()
     monkeypatch.setattr(session_end, "_redis", lambda: cache)
+    # A test before this one may have found no Redis: for some seconds after that nobody asks it again.
+    monkeypatch.setattr(session_end.redis_guard, "guard_is_open", lambda now: False)
     monkeypatch.setattr(auth_service, "denylist_token", lambda token, ttl: None)
     monkeypatch.setattr(auth_service, "is_session_denylisted", lambda stored: False)
     monkeypatch.setattr(api, "_force_close_after_commit", lambda *a, **k: None)
