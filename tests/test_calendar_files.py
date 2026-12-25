@@ -118,6 +118,10 @@ END:VALARM""")
     ("DTSTART:20270301T100000Z\nDURATION:-PT1H", "times"), ("DTSTART:20270301T100000Z\nDURATION:1 hour", "times"),
     ("DTSTART:20270301T100000Z\nDTEND:20270501T100000Z", "long"),
     ("DTSTART;VALUE=DATE:20270301\nDTEND;VALUE=DATE:20270403", "long"),
+    ("DTSTART:20270301T100000Z\nDTEND:20270401T093000Z", "long"),
+    # A day added to an event with hours, and hours added to whole days, say no time.
+    ("DTSTART:20270301T090000Z\nRDATE;VALUE=DATE:20270305", "times"),
+    ("DTSTART;VALUE=DATE:20270301\nRDATE:20270305T090000Z", "times"),
     ("DTSTART:20400301T100000Z", "far"),
     ("DTSTART:20270301T100000Z\nSTATUS:CANCELLED", {"over": 0, "cancelled": 1}),
     ("DTSTART:20270101T100000Z\nDTEND:20270101T110000Z", {"over": 1, "cancelled": 0}),
@@ -226,7 +230,8 @@ def test_the_last_time_begins_by_the_end_of_a_series(until, last):
 
 @pytest.mark.parametrize("rule", [
     "FREQ=HOURLY", "FREQ=WEEKLY;BYHOUR=9", "FREQ=MONTHLY;BYMONTHDAY=1,15", "FREQ=MONTHLY;BYDAY=MO",
-    "FREQ=YEARLY;BYDAY=20MO",
+    "FREQ=YEARLY;BYDAY=20MO", "FREQ=YEARLY;BYDAY=2TU", "FREQ=MONTHLY;BYMONTHDAY=5;BYSETPOS=2",
+    "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=0",
     "FREQ=MONTHLY;BYDAY=5FR", "FREQ=MONTHLY;BYMONTHDAY=-2", "FREQ=MONTHLY;BYMONTH=6", "FREQ=YEARLY;BYWEEKNO=20",
     "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", "FREQ=DAILY;INTERVAL=2;BYDAY=MO", "FREQ=DAILY;INTERVAL=0",
     "FREQ=DAILY;INTERVAL=1000", "FREQ=DAILY;COUNT=0", "FREQ=DAILY;COUNT=2;UNTIL=20280101", "FREQ=DAILY;COUNT=two",
@@ -369,6 +374,9 @@ def test_made_series_are_read_as_a_second_reading_reads_them():
     ("", "other"), ("hello", "other"), ("<html>BEGIN:VCALENDAR</html>", "other"), ("PK\x03\x04", "other"),
     ("BEGIN:VCALENDAR\nEND:VCALENDAR", "none"), ("BEGIN:VCARD\nFN:Bob\nEND:VCARD", "other"),
     ("BEGIN:VCALENDAR\nBEGIN:VTODO\nSUMMARY:x\nEND:VTODO\nEND:VCALENDAR", "none"),
+    # An event is one of the calendar's own, not one inside something else.
+    ("BEGIN:VCALENDAR\nBEGIN:X-OLD\nBEGIN:VEVENT\nDTSTART:20270301T090000Z\nEND:VEVENT\nEND:X-OLD\nEND:VCALENDAR",
+     "none"),
 ])
 def test_what_is_no_calendar_file_is_refused_with_a_sentence(text, why):
     got = _js("out(await read(given));", text)
@@ -384,9 +392,25 @@ def test_a_file_is_at_most_1_mb_and_2000_events():
             (await read(big(Math.floor(most)))).events.length,
             (await read(big(Math.ceil(most + 0.5)))).why]);""", [one])
     assert got == [2000, "many", 1, "size"]
+    # What is over counts too: a file is read as far as it may go, not as far as something is wanted of it.
+    assert _js("out(await read(given));", _file(*["DTSTART:20200301T090000Z"] * 2001))["why"] == "many"
     # Dates added to one event count as events.
     dates = ",".join(f"{date(2027, 3, 1) + timedelta(days=d):%Y%m%d}T090000Z" for d in range(2100))
     assert _js("out(await read(given));", _file(f"DTSTART:20270301T090000Z\nRDATE:{dates}"))["why"] == "many"
+
+
+def test_a_series_with_more_dates_left_out_than_it_may_name_is_left_out():
+    days = [f"{date(2027, 3, 2) + timedelta(days=d):%Y%m%d}" for d in range(5001)]
+    for n, out in ((5000, []), (5001, ["repeat"])):
+        got = _read("DTSTART;VALUE=DATE:20270301\nRRULE:FREQ=DAILY;COUNT=5\n"
+                    f"EXDATE;VALUE=DATE:{','.join(days[:n])}")
+        assert [one["why"] for one in got["out"]] == out
+
+
+def test_the_first_of_two_titles_counts_and_a_mark_before_the_file_is_none_of_it():
+    text = "\ufeff" + _file("SUMMARY:One\nSUMMARY:Two\nDTSTART:20270301T090000Z\nDTSTART:20270302T090000Z")
+    [one] = _js("out(await read(given));", text)["events"]
+    assert (one["title"], one["when"][0]["day"]) == ("One", "2027-03-01")
 
 
 def test_words_that_are_too_long_are_shortened_and_said():

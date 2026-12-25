@@ -353,7 +353,7 @@
         const step = number('INTERVAL', 1, T.MOST_STEP) || 1;
         const count = number('COUNT', 1, 999999);
         const place = number('BYSETPOS', -1, 4);
-        if (!every || place === 0 || (count && given.UNTIL)) throw new Out('repeat');
+        if (!every || (count && given.UNTIL)) throw new Out('repeat');
         const days = !given.BYDAY ? null : given.BYDAY.split(',').map((one) => {
             const m = one.match(/^([+-]?\d{1,2})?(MO|TU|WE|TH|FR|SA|SU)$/);
             if (!m) throw new Out('repeat');
