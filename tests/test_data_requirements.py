@@ -377,10 +377,10 @@ class _Deployment:
         return self.dv.parse_env(self.env.read_text(encoding="utf-8")).get("DOCKVAULT_IMAGE", "")
 
 
-def _answers(blockers):
+def _answers(blockers, **more):
     def ask(_args):
         return argparse.Namespace(returncode=0, stderr="", stdout="booting...\n" + json.dumps(
-            {"ok": True, "blockers": blockers}) + "\n")
+            {"ok": True, "blockers": blockers, **more}) + "\n")
     return ask
 
 
@@ -417,6 +417,14 @@ def test_going_back_asks_the_running_version_and_refuses_while_something_is_in_t
     assert "v0.33.1 would refuse to start on this data" in out
     assert "--force-downgrade" in out and "ALLOW_START_ON_NEWER_DATA=true" in out
     assert deployment.image() == deployment.dv.LOCAL_IMAGE, "the downgrade went ahead"
+
+
+def test_going_back_says_what_the_older_version_does_otherwise_and_goes_on(tmp_path, monkeypatch, capsys):
+    """A hint is no blocker: who would be asked for a passkey is said, and the change is made."""
+    deployment = _Deployment(tmp_path, monkeypatch, ask=_answers([], hints=["3 people have a passkey."]))
+    deployment.update("v0.33.1")
+    assert "Before you go back: 3 people have a passkey." in capsys.readouterr().out
+    assert deployment.image().endswith(":v0.33.1")
 
 
 def test_going_back_can_be_forced_and_says_what_the_older_image_will_do(tmp_path, monkeypatch, capsys):

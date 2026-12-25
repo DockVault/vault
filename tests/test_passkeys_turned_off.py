@@ -102,9 +102,20 @@ def test_the_sign_in_page_is_told_whose_password_goes_alone_beside_a_passkey(mon
     S, told, in_force = _settings_route(monkeypatch, db, root, registry, wss)
     status, body = _call(S, "GET", "/settings/sign-in")
     assert status == 200 and body["password_alone_beside_a_passkey"] == {"external": 1, "user": 1}
+    # Before the vault goes back to a release that asks for every passkey, the host reads how many these are. It is a
+    # hint: what stops going back is another list. Mutation: no hint, or one for a release that asks as this one does.
+    from app.core import host_compliance
+    (says,) = host_compliance.going_back_hints(db, "0.40.0")
+    assert says.startswith("2 people have a passkey that is not asked for after the password. 0.40.0 asks for it, and ")
+    assert says.index("remove it under Your account before you go back") < says.index("one touch on the device")
+    assert [host_compliance.going_back_hints(db, v) for v in ("0.42.0", "0.42.1", "0.35.2")] == [[], [], []]
     # Asked for by now: nothing left to say.
     in_force.update({wss.MODE: wss.REQUIRED_FOR_ROLES, wss.REQUIRED_ROLES: ["user"]})
     assert wss.password_alone_beside_a_passkey(db) == {"external": 1}
+    assert host_compliance.going_back_hints(db, "0.41.0")[0].startswith("1 person has a passkey that is not asked for")
+    monkeypatch.setattr(wss, "password_alone_beside_a_passkey", lambda db: 1 / 0)
+    monkeypatch.setattr(db, "rollback", lambda: None, raising=False)
+    assert host_compliance.going_back_hints(db, "0.40.0") == []
 
 
 def test_the_sign_in_page_is_told_who_holds_only_a_passkey_and_they_are_told_when_passkeys_go_off(monkeypatch):

@@ -5499,6 +5499,13 @@ def parse_downgrade_blockers(answer):
     return blockers
 
 
+def going_back_hints(answer):
+    """The sentences beside the blockers of the same answer: what the older version does otherwise, for people to know.
+    None of them stops anything. Releases before 0.42.0 give none."""
+    hints = answer.get("hints") if isinstance(answer, dict) else None
+    return [h for h in hints if isinstance(h, str) and h] if isinstance(hints, list) else []
+
+
 def release_image_ref(version):
     """The published GHCR reference for a version. '0.9.0' and 'v0.9.0' both -> '<repo>:v0.9.0'.
     Returns '' for a missing/unknown version, which callers read as "no release to pull"."""
@@ -13488,8 +13495,10 @@ class DockVault:
         # first. An image older than that has no check and starts regardless, so going back to one
         # over such data is refused here even when forced: this is the only check there is.
         if down and version_source == "the running container":
-            offered, blockers, why = self._downgrade_blockers(tag)
+            offered, blockers, why, hints = self._downgrade_blockers(tag)
             target_checks = checks_newer_data(tag)
+            for hint in hints:
+                print(pal.paint("\n  Before you go back: " + server_text(hint), "yellow"))
             if blockers:
                 print(pal.paint("\n  %s has changed this deployment's data in a way %s cannot read:"
                                 % (current, tag), "red"))
@@ -13792,7 +13801,7 @@ class DockVault:
         return True
 
     def _downgrade_blockers(self, target):
-        """What the running deployment says stops it going back to `target`: (offered, blockers, why).
+        """What the running deployment says stops it going back to `target`: (offered, blockers, why, hints).
 
         Asked of the host operator in the running web container (the one-container layout names the
         service `vault`, the split one `vault-api`):
@@ -13800,7 +13809,8 @@ class DockVault:
             python -m app.core.host_operator downgrade-blockers --target X.Y.Z
 
         which answers, as its last line, {"ok": true, "blockers": [{"key": ..., "requires_at_least":
-        "X.Y.Z", "reason": ..., "undo": ...}, ...]} -- an empty list when nothing is in the way.
+        "X.Y.Z", "reason": ..., "undo": ...}, ...]} -- an empty list when nothing is in the way. Its "hints"
+        are sentences for the person, which stop nothing (going_back_hints).
         offered is True with that answer; False when the container's host operator has no such
         action (argparse calls it an invalid choice), or the container has no host operator at all
         (Python finds no such module), which is every release before the one that added the action
@@ -13833,11 +13843,11 @@ class DockVault:
 
         answer = self._with_the_memory_for_it(put)
         if answer is offers_none:
-            return False, [], ""
+            return False, [], "", []
         blockers = parse_downgrade_blockers(answer)
         if blockers is not None:
-            return True, blockers, ""
-        return None, [], server_text(answer.get("error")) if isinstance(answer, dict) else ""
+            return True, blockers, "", going_back_hints(answer)
+        return None, [], server_text(answer.get("error")) if isinstance(answer, dict) else "", []
 
     def _perform_leg(self, tag, from_source, index=1, total=1, wrote_key=False):
         """Move the deployment onto one version and prove it came up before going on.
@@ -15757,7 +15767,10 @@ class DockVault:
             target = given("target", "Version to go back to (X.Y.Z)")
             if not target:
                 self._fail("name the version with --target")
-            blockers = answered("downgrade-blockers", "--target", target).get("blockers") or []
+            answer = answered("downgrade-blockers", "--target", target)
+            blockers = answer.get("blockers") or []
+            for hint in going_back_hints(answer):
+                print(pal.paint("  Before you go back: %s\n" % server_text(hint), "yellow"))
             if not blockers:
                 print(pal.paint("  Nothing stops going back to %s.\n" % server_text(target), "green"))
                 return

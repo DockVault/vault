@@ -1405,7 +1405,8 @@ def _run(args, api) -> int:
             if data_requirements._parse(target) is None:
                 return _refuse("Name the version to go back to with --target X.Y.Z.")
             return _answer({"ok": True, "target": target,
-                            "blockers": host_compliance.downgrade_blockers(db, target)})
+                            "blockers": host_compliance.downgrade_blockers(db, target),
+                            "hints": host_compliance.going_back_hints(db, target)})
 
         if args.action == "admin-access":
             from app.core import admin_access_settings

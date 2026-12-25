@@ -522,7 +522,8 @@ link.
   the server's operator may approve a case, the case's justification. Printed on the host's terminal and not
   audited, since the operator can read the database anyway; approving an auditor right or a case, turning a
   case down, confirming a case's legal hold and revoking an auditor right are audited as the host operator.
-  What stops going back to an older version is listed without any personal data.
+  What stops going back to an older version is listed without any personal data; beside it stands how many people the
+  older version would ask for a passkey that this one does not ask for.
 - **`python dockvault.py tripwire test`** on the host (new in 0.38.1): sends each detector's self-test (or the
   one `--detector` names) out every way a detection goes, with evidence made for the test and never a real
   value: a line on the tool's error output (printed on the host's terminal; the container's own log does not hold

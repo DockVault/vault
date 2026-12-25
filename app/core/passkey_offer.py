@@ -135,6 +135,27 @@ def give(user_id, session_hash: str) -> str:
     return ticket
 
 
+# The releases that know passkeys and ask for every one of them after the password.
+ASK_FOR_EVERY_PASSKEY = ((0, 36, 0), (0, 42, 0))
+
+
+def going_back_says(db, target) -> Optional[str]:
+    """For the host, before it goes back to ``target``: how many people that release would ask for a passkey this one
+    does not ask for, and what helps them. None where it would ask nobody. Nothing stops for it: the older release reads
+    the data, and one touch signs each of them in."""
+    from app.core import data_requirements, webauthn_settings
+    version = data_requirements._parse(target)
+    if version is None or not ASK_FOR_EVERY_PASSKEY[0] <= version < ASK_FOR_EVERY_PASSKEY[1]:
+        return None
+    people = sum(webauthn_settings.password_alone_beside_a_passkey(db).values())
+    if not people:
+        return None
+    return (f"{'1 person has' if people == 1 else f'{people} people have'} a passkey that is not asked for after the "
+            f"password. {target} asks for it, and whoever does not have it at hand cannot sign in there with the password. "
+            "Have them remove it under Your account before you go back. After you go back, one touch on the device that "
+            "holds it still signs them in, and they can remove it there. The README says more: Going back below 0.42.0.")
+
+
 def shown(ticket) -> None:
     """The card is on the screen: the ticket has AFTER_SHOWN_SECONDS left at most. Only ever shortens it."""
     if not _well_formed(ticket):

@@ -345,7 +345,7 @@ def test_an_update_that_could_not_ask_for_want_of_memory_knows_that_it_did_not(a
 
     asked, questions = _short_of_memory(app, monkeypatch, yes=True)
     monkeypatch.setattr(app, "_run_dc", lambda *a, **k: asked.append(a) or _Proc(3, json.dumps(SHORT)))
-    assert app._downgrade_blockers("0.40.0") == (None, [], SHORT["error"])
+    assert app._downgrade_blockers("0.40.0") == (None, [], SHORT["error"], [])
     assert len(questions) == 1 and "--anyway" in asked[-1]
 
 
@@ -379,8 +379,8 @@ def test_whoever_ran_it_reads_what_happened_and_where_to_look(app, monkeypatch, 
 
 def test_a_question_before_a_way_back_that_was_ended_says_so(app, monkeypatch):
     asked = _ended(app, monkeypatch)
-    offered, blockers, why = app._downgrade_blockers("0.40.0")
-    assert (offered, blockers, len(asked)) == (None, [], 1)
+    offered, blockers, why, hints = app._downgrade_blockers("0.40.0")
+    assert (offered, blockers, hints, len(asked)) == (None, [], [], 1)
     assert "The question was ended by the system" in why and "no memory left for it" in why
 
 

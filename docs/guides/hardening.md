@@ -332,7 +332,17 @@ release's upgrade conditions gives a query that finds them.
 
 **Going back below 0.42.0** makes every passkey a second factor again: an account that took the offer after a sign-in
 is asked for its passkey after the password, and whoever does not have it at hand cannot sign in there with the
-password. An administrator resets the account's second factor.
+password. `python dockvault.py cases --action downgrade-blockers --target X.Y.Z` says how many people that is.
+
+- Best is to have them remove such passkeys under **Your account** before you go back. After you go back, one touch
+  still signs them in on the device that holds the passkey, and they remove it there. No administrator is needed for
+  either.
+- Whoever has lost that device needs an administrator to reset their second factor. They must then set up an
+  authenticator app at their next sign-in, and their passkeys are gone for good, also after an update back to 0.42.0.
+- Where people with a second factor have to use a temporary credential over SFTP, the older release refuses their
+  password there.
+- If an administrator removed the passkey somebody was asked for, and one from the offer stayed, the older release
+  removes that one too at its first start. It does not come back.
 
 ## The administration on demand
 

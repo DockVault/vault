@@ -1512,9 +1512,20 @@ when they have one.
   after it) get no offer: they add a passkey under **Your account**, with their code. Every passkey of an administrator
   or an auditor is asked for. A new vault makes the offer; a vault updated from a release before 0.42.0 does so once an
   administrator turns on **Offer passkeys**.
-- **Going back below 0.42.0.** An older release counts a passkey from the offer as a second factor, as it counts them
-  all: it asks for that passkey after the password, and whoever does not have it at hand cannot sign in there with the
-  password. An administrator resets the account's second factor.
+- **Going back below 0.42.0.** An older release asks for every passkey after the password, also for one from the offer.
+  Whoever does not have it at hand cannot sign in there with the password.
+  - Before you go back, have people remove such passkeys under **Your account**.
+    `python dockvault.py cases --action downgrade-blockers --target X.Y.Z` says how many people have one, and so does
+    the update back.
+  - After it, most people need nobody: on the device that holds the passkey one touch still signs them in. They remove
+    it there under **Your account**, and their password works everywhere again.
+  - Whoever has lost that device needs an administrator, who resets their second factor. It costs something: at their
+    next sign-in they must set up an authenticator app, and their passkeys are gone for good, also after you update
+    again.
+  - Over SFTP the older release refuses the password of somebody who has such a passkey, if people with a second factor
+    have to use a temporary credential there.
+  - If an administrator removed the passkey somebody was asked for, and one from the offer stayed, the older release
+    removes that one too at its first start. It does not come back.
 - **Adding a provider.** **Add a provider** offers presets for Microsoft Entra ID, Google Workspace, Okta,
   Keycloak and Authentik, and takes any other OpenID Connect provider. Each provider's **Connection** page shows
   the addresses to give the provider's console: the redirect address

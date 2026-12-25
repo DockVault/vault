@@ -183,7 +183,7 @@ def _stub(monkeypatch, tool, *, backups):
     monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.1.0", "the running container"))
     # The running version was asked before a way back, and names nothing. Where it cannot be asked, update stops there
     # (tests/test_data_requirements.py).
-    monkeypatch.setattr(tool, "_downgrade_blockers", lambda target: (True, [], ""))
+    monkeypatch.setattr(tool, "_downgrade_blockers", lambda target: (True, [], "", []))
     monkeypatch.setattr(tool, "_do_backup", lambda env, args: backups.append(True))
 
 
@@ -385,7 +385,7 @@ def _going_back_from_0_36(tmp_path, monkeypatch, offered):
     _stub(monkeypatch, tool, backups=[])
     monkeypatch.setattr(dv, "fetch_main_lifecycle_matrix", lambda *a, **k: None)
     monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.36.0", "the running container"))
-    monkeypatch.setattr(tool, "_downgrade_blockers", lambda target: (offered, [], ""))
+    monkeypatch.setattr(tool, "_downgrade_blockers", lambda target: (offered, [], "", []))
     _update(tool, tag="v0.35.2", dry_run=True)
 
 

@@ -167,6 +167,19 @@ def downgrade_blockers(db, target) -> list:
             for r in rows]
 
 
+def going_back_hints(db, target) -> list:
+    """What an older release does otherwise, for people to know before: sentences, none of which stops anything. Never
+    raises: what stops going back is said whatever becomes of these."""
+    from app.core import passkey_offer
+    try:
+        says = passkey_offer.going_back_says(db, target)
+    except Exception as exc:  # noqa: BLE001 -- a hint
+        db.rollback()
+        print(f"Warning: who would be asked for a passkey was not read ({type(exc).__name__})", file=sys.stderr)
+        return []
+    return [says] if says else []
+
+
 def _compliance_marker_in_line(db):
     """compliance_marker.sync() in a transaction of its own; when it cannot run, whether the records must be kept
     (compliance_marker.kept_now). True when they must, False or None otherwise. Never raises."""
@@ -252,7 +265,8 @@ def _act(db, args) -> None:
 
     if args.action == "downgrade-blockers":
         target = _version(args.target)
-        return _answer({"ok": True, "target": target, "blockers": downgrade_blockers(db, target)})
+        return _answer({"ok": True, "target": target, "blockers": downgrade_blockers(db, target),
+                        "hints": going_back_hints(db, target)})
 
     if args.action == "list":
         grants = (db.query(AuditorGrant).filter(AuditorGrant.status.in_(AUDITOR_GRANT_OPEN))

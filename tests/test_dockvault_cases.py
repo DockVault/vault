@@ -181,6 +181,15 @@ def test_downgrade_blockers_are_listed(app, monkeypatch, capsys):
     assert "to undo it first: Release them" in out
 
 
+def test_what_an_older_version_does_otherwise_is_said_and_stops_nothing(app, monkeypatch, capsys):
+    tool = _Tool({"downgrade-blockers": {"ok": True, "blockers": [], "hints": ["3 people have a passkey.\x1b[2J", 7]}})
+    monkeypatch.setattr(app, "_run_case_tool", tool)
+    app.cases(_args("--action", "downgrade-blockers", "--target", "0.40.0", "--non-interactive"))
+    out = capsys.readouterr().out
+    assert "Before you go back: 3 people have a passkey." in out and "\x1b" not in out and "7" not in out
+    assert "Nothing stops going back to 0.40.0." in out
+
+
 def test_a_change_that_cannot_be_undone_is_not_offered_as_one_to_undo(app, monkeypatch, capsys):
     """A row whose way back is a backup, the post-quantum markers' undo, is listed as its way back, never as something
     to undo first. Mutation: every undo listed as one to undo first: caught."""
