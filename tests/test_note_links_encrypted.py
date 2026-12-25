@@ -140,16 +140,31 @@ def test_what_no_page_sends_is_refused_and_nothing_is_shared(w, ann, change, sta
         assert db.query(m.NoteLink).count() == 0
 
 
-def test_a_copy_is_as_long_as_the_longest_note_with_a_title_and_a_message(w, ann, monkeypatch):       # noqa: F811
-    """Whatever the setting says now: the note may be from before it. Mutation: the message not counted."""
-    monkeypatch.setattr(api, "_NOTE_BODY_MAX_CEILING", 100)
-    note = encrypted(w, ann)
+def _shares(w, ann, note, block):                                                                   # noqa: F811
+    return share(w, ann, note, id=str(uuid.uuid4()), sealed=sealed(text=sn.b64(sn.text(block))))
+
+
+def test_a_copy_is_as_long_as_the_longest_note_with_a_title_and_a_message(w, ann):                    # noqa: F811
+    """By what the setting says. Mutations: the message not counted, the highest setting there is counted."""
+    w.blob["note_max_chars"] = 100
     longest = ne.block_for(4 * (100 + 255 + 500) + ne.BLOCK_FIXED_BYTES)
     assert longest == 4096 and ne.block_for(4 * (100 + 255) + ne.BLOCK_FIXED_BYTES) == 2048
-    for block, status in ((longest, 200), (longest * 2, 400)):
-        got = share(w, ann, note, id=str(uuid.uuid4()), sealed=sealed(text=sn.b64(sn.text(block))))
-        assert got[0] == status, got
-    assert reason(got, 400) == "note_too_long"
+    for note in (encrypted(w, ann), readable(w, ann)):
+        assert _shares(w, ann, note, longest)[0] == 200
+        assert reason(_shares(w, ann, note, longest * 2), 400) == "note_too_long"
+
+
+@pytest.mark.parametrize("kind", ["encrypted", "readable"])
+def test_a_note_from_before_the_setting_was_lowered_is_shared_whole(w, ann, kind):                    # noqa: F811
+    """As a link to a readable note always was. Mutation: only the setting asked."""
+    w.blob["note_max_chars"] = 5_000
+    note = (readable(w, ann, "long", "x" * 5_000) if kind == "readable"
+            else encrypted(w, ann, **sn.sealed(24_576)))
+    w.blob["note_max_chars"] = 100
+    whole = ne.block_for(4 * (5_000 + 255 + 500) + ne.BLOCK_FIXED_BYTES)
+    got = _shares(w, ann, note, whole)
+    assert got[0] == 200, got
+    assert reason(_shares(w, ann, note, whole + 3 * ne.BLOCK_STEP), 400) == "note_too_long"
 
 
 def test_an_id_in_use_is_nobodys_to_take(w, ann):                                                   # noqa: F811
@@ -180,6 +195,23 @@ def test_the_list_of_links_is_counted_with_what_it_carries(w, ann, monkeypatch):
     assert ask(w, ann, "GET", "/note-links")[0] == 200
     ((_id, size),) = sizes
     assert size >= ne.sealed_bytes(ne.SMALL_BLOCKS[0]) * 4 // 3
+
+
+def test_a_long_copy_waits_its_turn_as_a_long_text_does(w, ann, monkeypatch):                       # noqa: F811
+    """It is counted before it is read, and the view is spent last. Mutation: the encrypted text left out of what is
+    counted, so that it is read and answered at once."""
+    from app.core import hash_slots, opened_note
+    link, copy = shared(w, ann, encrypted(w, ann), max_uses=1)
+    monkeypatch.setattr(opened_note, "AT_ONCE_BYTES", len(base64.b64decode(copy["text"])))
+    seen = []
+
+    def held(self, *a, **k):
+        seen.append(a)
+        raise hash_slots.Busy("no memory was free")
+    monkeypatch.setattr(opened_note.OpenedNote, "__init__", held)
+    assert redeem(w, link)[0] == 503 and len(seen) == 1
+    with w.factory() as db:
+        assert db.get(m.NoteLink, uuid.UUID(link["id"])).use_count == 0
 
 
 @pytest.mark.parametrize("halves", [{"encrypted": True}, {"sealed_key": "k"}, {"sealed_text": b"t"},

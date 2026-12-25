@@ -20954,8 +20954,8 @@ async def create_note_link(
         if not is_encrypted:
             _refuse_encrypting_a_note(db, current_user)
         _refuse_another_key(db, current_user, payload.sealed.key_sha384)
-        copy = _checked_sealed(db, payload.sealed, _NOTE_BODY_MAX_CEILING, more=_LINK_MESSAGE_MAX,
-                               header=note_encryption.LINK_WRAP_HEADER)
+        copy = _checked_sealed(db, payload.sealed, _most_note_characters(db, note, is_encrypted),
+                               more=_LINK_MESSAGE_MAX, header=note_encryption.LINK_WRAP_HEADER)
         title, text = note_encryption.PLACEHOLDER_TITLE, note_encryption.PLACEHOLDER_LINK_BODY
     elif is_encrypted:
         raise _note_refused("note_encrypted", "This note is encrypted. Reload the page to share it by a link.")
@@ -26573,6 +26573,20 @@ def _checked_sealed(db, sealed: NoteSealed, most: Optional[int] = None, more: in
     except note_encryption.ShapeError:
         raise _note_refused("note_not_sealed", "This is not an encrypted note. Nothing was saved.",
                             status.HTTP_400_BAD_REQUEST)
+
+
+def _most_note_characters(db, note, is_encrypted: bool) -> int:
+    """How many characters an encrypted copy of ``note`` may have: what the setting says, or what the note itself was
+    allowed when it was saved. How many an encrypted one has only its owner knows: at most what its block holds."""
+    from sqlalchemy import Integer, func
+    from app.core import note_encryption
+    from app.core.models import Note
+    if is_encrypted:
+        size = db.query(func.octet_length(Note.sealed_text, type_=Integer)).filter(Note.id == note.id).scalar()
+        has = -(-(note_encryption.block_of(size or 0) or 0) // note_encryption.BYTES_PER_CHARACTER)
+    else:
+        has = len(note.body or "")
+    return max(_note_max_chars(db), has)
 
 
 def _make_encrypted(n, key, text, key_sha384) -> None:
