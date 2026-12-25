@@ -352,7 +352,7 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
                      "error_id": error_id},
             headers=getattr(exc, "headers", None),
         )
-    if isinstance(exc, RefusedWithMore):
+    if isinstance(exc, (RefusedWithMore, long_lists.TooLong)):
         return JSONResponse(status_code=exc.status_code, content={**exc.more, "detail": exc.detail},
                             headers=getattr(exc, "headers", None))
     return await fastapi_http_exception_handler(request, exc)
@@ -28614,9 +28614,10 @@ async def list_vault_files(
 
     def rows(session, who):
         with _listing_refusals():
-            both = zip((Folder, File), _listed_texts(session, vault_id, who[-1]))
-            return [((table, one), version, size) for table, (query, texts) in both for one, version, size in
-                    query.with_entities(table.id, long_lists.version_of(table), long_lists.bytes_of(*texts))]
+            for table, (query, texts) in zip((Folder, File), _listed_texts(session, vault_id, who[-1])):
+                for one, version, size in query.with_entities(table.id, long_lists.version_of(table),
+                                                              long_lists.bytes_of(*texts)).yield_per(1000):
+                    yield (table, one), version, size
 
     def read(session, who, ids):
         with _listing_refusals():
@@ -28630,7 +28631,11 @@ async def list_vault_files(
             return _uploads_under_way(session, *who)
 
     return long_lists.WholeList(account, admitted, rows, read, ItemsWithETag(request), beside=under_way,
-                                view=lambda session, who: _listed_as(session, *who))
+                                view=lambda session, who: _listed_as(session, *who), too_long=FOLDER_TOO_LONG)
+
+
+FOLDER_TOO_LONG = ("This folder holds more files than this vault can list at once. Move some into other folders, or give "
+                   "the vault more memory.")
 
 
 def _listed_as(db, vault, user, vault_id, folder_uuid) -> tuple:

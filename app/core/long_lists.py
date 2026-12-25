@@ -46,6 +46,7 @@ import json
 import time
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from fastapi import HTTPException
 from sqlalchemy import String, literal_column
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.functions import FunctionElement
@@ -485,9 +486,11 @@ def _on_its_own_session(work, *args):
 # and as under way. One from the web app is never in neither; one over SFTP may be, until the page asks again: it
 # stops being under way as its client closes it, before the file is finished and becomes a row.
 #
-# What let the request in is asked again in every part, on its session: the list may have waited, and nothing that was
-# read on the event loop is touched in the thread. Nothing is sent before the last part, so a refusal is an answer of
-# its own. A list of at most AT_ONCE_ROWS rows and SHORT_BYTES of names is answered on the event loop, as it always was.
+# What let the request in is asked again in every part, on its session: the list may have waited, and nothing that
+# was read on the event loop is touched in the thread. Nothing is sent before the last part, so a refusal is an
+# answer of its own. One that is more than this vault could ever hold (most_at_once) is not made at all, and is told
+# so (TooLong) while its rows are counted. A list of at most AT_ONCE_ROWS rows and SHORT_BYTES of names is answered
+# on the event loop, as it always was.
 
 AT_ONCE_ROWS = 100
 LOOKS = 4
@@ -495,6 +498,32 @@ LOOKS = 4
 ROW_TEXT = 1 * KiB
 ROW_MADE = 4 * KiB
 PART_OF_ROWS = forms_in_memory.Kind(LISTED.always + PART_ROWS * ROW_MADE, LISTED.times)
+# What stays free beside the longest list: for the passwords that are checked just then, of so many at once, and for
+# all else that goes on. And what a list may take in the smallest vault.
+SIGN_INS_BESIDE = 2
+FREE_BESIDE = 8 * 1024 * KiB
+LEAST_AT_ONCE = 32 * 1024 * KiB
+TOO_LONG_REASON = "too_long"
+TOO_LONG = "This list is longer than this vault can make at once. Give the vault more memory."
+
+
+class TooLong(HTTPException):
+    """A list that this vault can never hold whole: 413 with a reason of its own, and without Retry-After, for waiting
+    does not help. ``more`` goes beside the sentence, as that of RefusedWithMore (app/api/api_server.py)."""
+
+    def __init__(self, words: str = TOO_LONG):
+        self.more = {"reason": TOO_LONG_REASON}
+        super().__init__(status_code=413, detail=words)
+
+
+def most_at_once() -> Optional[int]:
+    """What the longest list may take, counted as _text_of does: the memory of this vault without what its processes
+    use at rest and some sign-ins. None where the memory is not known."""
+    counted = hash_slots.turns()
+    if counted.limit is None:
+        return None
+    beside = min(counted.count, SIGN_INS_BESIDE) * hash_slots.PER_HASH_BYTES + FREE_BESIDE
+    return max(LEAST_AT_ONCE, counted.limit - hash_slots.at_rest(administration=False) - beside)
 
 
 def bytes_of(*texts):
@@ -582,8 +611,8 @@ class InPieces(Response):
 
 
 def _text_of(rows) -> int:
-    """What the answer for ``rows`` takes until it is sent, about."""
-    return sum(size or 0 for _, _, size in rows) + len(rows) * ROW_TEXT
+    """What the answer for ``rows`` takes until it is sent, about. They are looked at one at a time."""
+    return sum((size or 0) + ROW_TEXT for _, _, size in rows)
 
 
 class WholeList(Response):
@@ -591,7 +620,8 @@ class WholeList(Response):
 
     ``let_in(session)``: asks again what let the request in, and gives what the others need of it (``who``). It may
     commit, the others may not.
-    ``rows(session, who)``: its rows in their order, each (a key, its ``version_of``, the bytes of its texts).
+    ``rows(session, who)``: its rows in their order, each (a key, its ``version_of``, the bytes of its texts). One after
+    the other where there may be very many: they are counted first, and nothing of that is kept.
     ``read(session, who, keys)``: what is answered for those of them that are still there, {key: item}.
     ``view(session, who)``: all that decides which of the rows are shown to ``who``, and what of them and beside them,
     but the rows themselves: as plain values that can be compared, cheap to ask, for it is asked in every step. A list
@@ -599,12 +629,14 @@ class WholeList(Response):
     made while somebody might see more must not be sent once they may see less.
     ``beside(session, who)``: items after those of the rows, which are not in the database; asked before the last look,
     so that what becomes a row meanwhile is not missing from both.
-    All raise what the route would. ``written`` puts the items together and gives the answer
+    All raise what the route would. ``too_long``: what somebody is told whose list this vault can never hold (TooLong).
+    ``written`` puts the items together and gives the answer
     (app/core/response_hash_utils.py). The route closes its own session: nothing of it may be used in any of them, which
     run in a thread."""
 
     def __init__(self, account, let_in: Callable, rows: Callable, read: Callable, written,
-                 beside: Optional[Callable] = None, lists: Optional[Lists] = None, *, view: Callable):
+                 beside: Optional[Callable] = None, lists: Optional[Lists] = None, *, view: Callable,
+                 too_long: str = TOO_LONG):
         super().__init__()
         self._account, self._let_in, self._rows, self._read = str(account), let_in, rows, read
         self._written, self._beside = written, beside or (lambda session, who: [])
@@ -612,6 +644,7 @@ class WholeList(Response):
         self._view, self._seen = view, None                # what every text that is kept was made under
         self._made = {}                                    # key -> (the version its text is of, the text or None)
         self._bytes = 0                                    # of those texts
+        self._too_long, self._most = too_long, most_at_once()
 
     async def __call__(self, scope, receive, send) -> None:
         gone = asyncio.ensure_future(_left(receive))
@@ -637,6 +670,8 @@ class WholeList(Response):
                 _go_on(gone)
                 part, size = parts.pop(0)
                 await self._step(functools.partial(_on_its_own_session, self._part, part), size, gone)
+                if self._most is not None and self._bytes > self._most:    # more than its rows let expect
+                    raise TooLong(self._too_long)
                 out.holds(max(text, self._bytes))
             _go_on(gone)
             rows = await self._step(functools.partial(self._look, look == LOOKS), PART_BYTES, gone)
@@ -651,11 +686,20 @@ class WholeList(Response):
         return parts_of([((key, version), size) for key, version, size in rows
                          if self._made.get(key, (None,))[0] != version])
 
+    def _counted(self, session, who):
+        """The rows one after the other, until they are more than this vault can hold."""
+        text = 0
+        for row in self._rows(session, who):
+            text += _text_of((row,))
+            if self._most is not None and text > self._most:
+                raise TooLong(self._too_long)
+            yield row
+
     def _first(self, session) -> list:
-        return self._rows(session, self._let_in(session))
+        return list(self._counted(session, self._let_in(session)))
 
     def _size(self, session) -> int:
-        return _text_of(self._first(session))
+        return _text_of(self._counted(session, self._let_in(session)))
 
     def _part(self, session, part: list) -> None:
         who = self._let_in(session)
@@ -688,7 +732,7 @@ class WholeList(Response):
             who = self._let_in(session)
             beside = self._beside(session, who)
             with _one_moment(session):
-                rows, another = self._rows(session, who), self._seen_now(session, who)
+                rows, another = list(self._counted(session, who)), self._seen_now(session, who)
                 missing = self._missing(rows)
                 if len(missing) > 1 and not last:
                     return rows
