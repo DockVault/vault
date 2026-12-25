@@ -103,6 +103,7 @@ PLACES = {
     # a demand for a factor that the password alone would still lead to setting up: the offered key becomes it
     (API, "_demand_left_open_beside"): OWED,
     (API, "_ask_for_the_passkey_a_demand_was_met_with"): THE_KEY,
+    (API, "login._finish"): THE_KEY,                          # the one the held sign-in began with
     # what an administrator, or the server's operator, does to somebody's factors
     (API, "_make_credential_change"): BOTH,             # a reset takes every key; a removal asks what was owed
     (API, "admin_reset_second_factor"): EVERY_KEY,

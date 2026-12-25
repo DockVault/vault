@@ -285,6 +285,7 @@ NOT_THE_ACCOUNT = {
     ("DELETE", "/ecc/vaults/{vault_id}/members/{user_id}"): "a zero-knowledge vault's key, not the account",
     ("PUT", "/vaults/{vault_id}/password"): "a vault's password, not an account's",
     ("DELETE", "/invites/{invite_id}"): "an invitation not yet accepted: there is no account yet",
+    ("POST", "/settings/test-email"): "a test message; the mail server's own login is called there, not /auth/login",
     ("DELETE", "/share-tags/{tag_id}"): "a share tag, not an account",
     ("DELETE", "/note-link-tags/{tag_id}"): "a note-link tag, not an account",
     ("DELETE", "/receiver-tags/{tag_id}"): "a receiver tag, not an account",
@@ -316,6 +317,8 @@ OWN_ACCOUNT = {
     ("POST", "/auth/sign-out"): "the session of the token sent, which is the caller's own",
     ("POST", "/auth/second-factor/step-up"): "the caller's own second factor, used for a step-up",
     ("POST", "/auth/second-factor/verify"): "the second factor of the account signing in, after its password",
+    ("POST", "/auth/login"): ("the account signing in with its password after its passkey, which becomes its second "
+                              "factor where one is demanded"),
     ("POST", "/auth/passkeys/sign-in/verify"): ("the account signing in with its passkey, which becomes its second "
                                                 "factor where one is demanded"),
 }

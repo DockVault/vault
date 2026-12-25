@@ -295,6 +295,37 @@ def test_where_a_factor_is_demanded_the_offered_passkey_becomes_it_at_its_first_
     assert h.sign_in(auth, sign_count=2)[0] == 200 and len(told) == 1
 
 
+def test_a_touch_that_checked_nobody_makes_the_factor_only_with_the_password_after_it(monkeypatch):
+    """Where the vault does not ask the device to check the person, a touch without the check is held for the password.
+    Whoever holds the device alone changes nothing. With the password after it the sign-in is whole: the passkey is
+    the factor that was demanded, or the password alone would go on leading to a set-up, sign-in after sign-in.
+    Mutations: made the factor while the sign-in is held; the held sign-in does not say which passkey it was."""
+    from app.core import webauthn_settings
+    from app.services import webauthn_service as ws
+    h, alice, auth, row, told = _an_offered_key(monkeypatch, second_factor_reset_at=datetime(2026, 11, 20))
+    monkeypatch.setattr(webauthn_settings, "policy", lambda: ws.PasskeyPolicy(require_uv=False))
+    monkeypatch.setattr(webauthn_settings, "verification_required", lambda *a, **k: False, raising=False)
+    status, body = h.sign_in(auth, flags=FLAG.UP)
+    assert status == 200 and body["access_token"] is None and body["stage"] == "password", body
+    assert row.asked_after_password is False and told == [] and alice.second_factor_reset_at is not None
+    assert ("action", "passkey_asked_changed") not in h.audits
+    _the_password_can_be_typed(monkeypatch)
+    status, whole = _call_h(h.S, "POST", "/auth/login", {"username": "alice", "password": "pw"},
+                            {"Authorization": f"Bearer {body['pre_auth_token']}"})
+    assert status == 200 and _claims(whole["access_token"])["amr"] == ["hwk", "pwd"], whole
+    assert row.asked_after_password is True and alice.second_factor_reset_at is None and len(told) == 1
+    assert ("action", "passkey_asked_changed") in h.audits
+
+
+def test_a_password_alone_makes_no_passkey_the_factor(monkeypatch):
+    """The control: nothing of a passkey is in a sign-in that began at the form."""
+    h, alice, auth, row, told = _an_offered_key(monkeypatch, demanded=False)
+    _the_password_can_be_typed(monkeypatch)
+    status, body = _call(h.S, "POST", "/auth/login", {"username": "alice", "password": "pw"})
+    assert status == 200 and "access_token" in body, body
+    assert row.asked_after_password is False and told == []
+
+
 def test_sent_to_a_set_up_by_the_password_the_person_is_told_that_the_passkey_goes_in(monkeypatch):
     """Only after the password, which somebody else may have typed, is anything said of the account; and not where a
     passkey does not serve (the administration on demand) or is not the whole sign-in."""
@@ -381,17 +412,7 @@ def test_an_administrator_always_adds_the_password(monkeypatch):
     assert h.audits == [] or all(a[0] != "success" for a in h.audits)
     # A wrong password at that stage counts against the account's lockouts like one typed at the form, and
     # against the pending login's own cap; the token is still usable until the cap.
-    from app.core import security
-    monkeypatch.setattr(security, "verify_password", lambda plain, hashed: plain == "pw" and hashed == "x")
-    from app.services import auth_service as A
-    monkeypatch.setattr(A, "verify_password", lambda plain, hashed: plain == "pw" and hashed == "x")
-    from app.core import sign_in_lockout
-    # The memory store has no advisory lock and no lockout rows: the lockouts' own writes are stand-ins here; what
-    # the pin wants is that the stage goes through the service, which counts a wrong password against the account.
-    for name in ("take_turn", "end_administrators_open_locks", "clear_after_success"):
-        monkeypatch.setattr(sign_in_lockout, name, lambda *a, **k: None)
-    monkeypatch.setattr(sign_in_lockout, "release_expired", lambda *a, **k: 0)
-    monkeypatch.setattr(sign_in_lockout, "phantom_attempt", lambda *a, **k: None)
+    _the_password_can_be_typed(monkeypatch)
     headers = {"Authorization": f"Bearer {body['pre_auth_token']}"}
     status, wrong = _call_h(h.S, "POST", "/auth/login", {"username": "root", "password": "nope"}, headers)
     assert status == 401, wrong
@@ -399,6 +420,20 @@ def test_an_administrator_always_adds_the_password(monkeypatch):
     status, right = _call_h(h.S, "POST", "/auth/login", {"username": "root", "password": "pw"}, headers)
     assert status == 200 and "access_token" in right, right
     assert _claims(right["access_token"])["amr"] == ["hwk", "pwd"] and pending.consumed_at is not None
+
+
+def _the_password_can_be_typed(monkeypatch):
+    """Every account's password is "pw". The memory store has no advisory lock and no lockout rows: the lockouts' own
+    writes are stand-ins, and the service counts a wrong password against the account all the same."""
+    from app.core import security
+    monkeypatch.setattr(security, "verify_password", lambda plain, hashed: plain == "pw" and hashed == "x")
+    from app.services import auth_service as A
+    monkeypatch.setattr(A, "verify_password", lambda plain, hashed: plain == "pw" and hashed == "x")
+    from app.core import sign_in_lockout
+    for name in ("take_turn", "end_administrators_open_locks", "clear_after_success"):
+        monkeypatch.setattr(sign_in_lockout, name, lambda *a, **k: None)
+    monkeypatch.setattr(sign_in_lockout, "release_expired", lambda *a, **k: 0)
+    monkeypatch.setattr(sign_in_lockout, "phantom_attempt", lambda *a, **k: None)
 
 
 def test_a_key_registered_at_another_address_is_refused_and_kept(monkeypatch):

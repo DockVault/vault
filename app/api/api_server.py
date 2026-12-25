@@ -11611,6 +11611,13 @@ async def login(
         outcome = sign_in.finish(db, result)
         if isinstance(outcome, sign_in.PendingStep):
             return JSONResponse(status_code=200, content=outcome.body)
+        if result.passkey_id:
+            # Held for the password after a passkey that had not checked the person: whole only now.
+            from app.core.models import WebAuthnCredential
+            row = db.query(WebAuthnCredential).filter(WebAuthnCredential.id == uuid.UUID(result.passkey_id),
+                                                      WebAuthnCredential.user_id == user.id).first()
+            if row is not None:
+                _ask_for_the_passkey_a_demand_was_met_with(db, user, row, request)
 
         from app.core.temp_scope import is_scoped as _is_scoped
         return _login_answer(request, outcome.access_token, user, is_temporary=outcome.is_temporary,
@@ -11696,6 +11703,7 @@ async def login(
                     session_token=session_token, pending=pending,
                     provider_id=sign_in.provider_of(pending),
                     provider_mfa_trusted=sign_in.provider_mfa_of(pending),
+                    passkey_id=sign_in.passkey_of(pending),
                     # What the first proof read: the held sign-in's, or this check's.
                     sessions_ended=(sign_in.ended_of(pending) if pending is not None
                                     else getattr(auth_service, "sessions_ended_as_read", None))))
@@ -16599,9 +16607,10 @@ def _demand_left_open_beside(db, user, row) -> bool:
 
 
 def _ask_for_the_passkey_a_demand_was_met_with(db, user, row, request) -> None:
-    """After a sign-in with a passkey that checked the person, whole as ever: where a second factor is demanded of the
-    account (the vault's rule, its department's, one for this person, an administrator's reset) and the password alone
-    would still lead to setting one up, this passkey becomes that factor and is asked for after the password from now on.
+    """After a sign-in with a passkey, whole as ever (it checked the person, or the password was typed after it): where a
+    second factor is demanded of the account (the vault's rule, its department's, one for this person, an
+    administrator's reset) and the password alone would still lead to setting one up, this passkey becomes that factor
+    and is asked for after the password from now on.
 
     Everybody else sets their factor up at the first sign-in under the demand, and the password alone opens nothing
     after it. Whoever took the offer came in past that step, so the password alone could go on setting one up for
@@ -16727,7 +16736,7 @@ async def passkey_sign_in_verify(
     method = sign_in.SOFTWARE_KEY if row.backup_eligible else sign_in.HARDWARE_KEY
     result = sign_in.SignInResult(user, [method], client_ip, user_verified=assertion.uv,
                                   passwordless_allowed=_passkey_signs_in_alone(db, user, row),
-                                  sessions_ended=ended)
+                                  passkey_id=str(row.id), sessions_ended=ended)
     try:
         outcome = sign_in.finish(db, result)
     except AccountLockedError as locked:

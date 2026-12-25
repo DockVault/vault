@@ -206,6 +206,9 @@ class SignInResult:
     # this person sign in with a user-verified passkey alone.
     user_verified: bool = False
     passwordless_allowed: bool = False
+    # And its id, which a held sign-in carries in its token (:func:`passkey_of`): what it may become at the sign-in's
+    # end (api_server._ask_for_the_passkey_a_demand_was_met_with) is asked there, not where it is held.
+    passkey_id: Optional[str] = None
     # One the browser made by itself (app/services/quiet_sign_in.py): nobody pressed anything, so where it cannot be
     # finished it is no failed sign-in of the account.
     quiet: bool = False
@@ -352,6 +355,8 @@ def read_pre_auth(payload: dict, pending: PendingLogin) -> None:
     provider = payload.get("idp")
     pending._provider_id = provider if isinstance(provider, str) else None
     pending._provider_mfa_trusted = payload.get("provider_mfa") is True
+    passkey = payload.get("passkey")
+    pending._passkey_id = passkey if isinstance(passkey, str) else None
     ended = payload.get("ended")
     pending._sessions_ended = ended if isinstance(ended, int) and not isinstance(ended, bool) else None
     sid, sub = payload.get("idp_sid"), payload.get("idp_sub")
@@ -365,6 +370,11 @@ def read_pre_auth(payload: dict, pending: PendingLogin) -> None:
     at = payload.get("idp_auth_time")
     pending._provider_auth_time = (datetime.fromtimestamp(at, tz=timezone.utc)
                                    if isinstance(at, int) and not isinstance(at, bool) and 0 <= at < 2 ** 33 else None)
+
+
+def passkey_of(pending: Optional[PendingLogin]) -> Optional[str]:
+    """The id of the passkey a held sign-in began with, or None."""
+    return getattr(pending, "_passkey_id", None)
 
 
 def methods_so_far(pending: Optional[PendingLogin]) -> List[str]:
@@ -746,6 +756,8 @@ def begin_pending(db, result: SignInResult, stage: str, *, enrollment_required: 
         # The trusted provider MFA counts at the end of the sign-in too (an administrator's password stage
         # after it), so the fact travels with the stage.
         claims["provider_mfa"] = True
+    if result.passkey_id:
+        claims["passkey"] = result.passkey_id
     token = create_access_token(data=claims, expires_delta=timedelta(minutes=PRE_AUTH_TTL_MINUTES))
     if stage == STAGE_PASSWORD:
         methods = ["password"]
