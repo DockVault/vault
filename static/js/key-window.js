@@ -116,12 +116,13 @@
         return held.length > 0;
     }
 
-    // ``shows``: this field's line has the button that shows what is typed, in every field of the step.
-    function field(view, name, label, { help = null, shows = false } = {}) {
+    // ``shows``: this field's line has the button that shows what is typed, in every field of the step. ``reads``: the
+    // id of what stands elsewhere in the step and is read out with this field.
+    function field(view, name, label, { help = null, shows = false, reads = null } = {}) {
         const id = `key-window-${name}`;
         const input = node('input', { id, type: 'password', class: 'form-control', autocomplete: 'one-time-code',
             autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false',
-            'aria-describedby': [help !== null && `${id}-help`, `${id}-error`].filter(Boolean).join(' ') });
+            'aria-describedby': [help !== null && `${id}-help`, `${id}-error`, reads].filter(Boolean).join(' ') });
         const show = shows && node('button', { type: 'button', id: 'key-window-show', class: 'kw-show',
             'aria-pressed': 'false', text: 'Show' });
         if (show) show.addEventListener('click', () => reveal(show.getAttribute('aria-pressed') !== 'true'));
@@ -236,9 +237,10 @@
             body: [heading('Choose a passphrase'),
                 words('It protects your encryption key, which opens your zero-knowledge vaults. You enter it again '
                     + 'each time you unlock them.'),
-                field(view, 'new', 'Passphrase', { help: RULE, shows: true }),
+                field(view, 'new', 'Passphrase', { help: RULE, shows: true, reads: 'key-window-warning' }),
                 field(view, 'again', 'The same passphrase again', { help: '' }),
                 node('div', { class: 'alert alert-warning kw-note' }, icon('alert-triangle'), node('p', {
+                    id: 'key-window-warning',
                     text: 'Nobody can recover this passphrase, your administrator included. If you forget it, only a '
                         + 'recovery file lets you back in, which you can save in a moment. Keep the passphrase '
                         + 'somewhere safe, such as a password manager.' }))],
@@ -375,7 +377,7 @@
     }
     if (seen) ['resize', 'scroll'].forEach(what => seen.addEventListener(what, fit));
     // The field that is filled in is in view with its label, which not every browser sees to by itself. The keyboard
-    // comes after the press on a field: the browser says when the window has its new size, in some a moment after fit().
+    // comes after the press on a field: the browser says when the window has its new size, in some just after fit().
     // A step that was just drawn stands at its top until the person does something in it: its heading is read first.
     let atTop = false;
     const goesOn = () => { atTop = false; };

@@ -43,7 +43,7 @@
 .modal-body .kw-help { margin: .3rem 0 0; }
 .modal-body .kw-help:empty { display: none; }
 .modal-body .kw-help[data-good="true"] { color: var(--success-strong); font-weight: 500; }
-.kw-field:has([aria-invalid="true"]) .kw-help[data-good="true"] { display: none; }   /* never praise above an error */
+.kw-field:has([aria-invalid="true"]) .kw-help { display: none; }   /* one line about a field: what is wrong with it */
 .modal-body .kw-error { margin: .3rem 0 0; color: var(--error); font-size: var(--text-sm); font-weight: 500; line-height: 1.4; }
 .modal-body .kw-error[hidden] { display: none; }
 /* It is there at once: a step is drawn anew more than once, and its messages must not slide in each time. */

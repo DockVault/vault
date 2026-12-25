@@ -681,7 +681,11 @@ def test_every_step_is_read_out(page: Page, opened):
     now = window.locator('[aria-current="step"]')
     expect(now).to_contain_text("Passphrase")
     expect(page.locator(f"{WINDOW}-new")).to_have_accessible_name("Passphrase")
-    expect(page.locator(f"{WINDOW}-new")).to_have_accessible_description(re.compile("At least 12 characters"))
+    expect(page.locator(f"{WINDOW}-new")).to_have_accessible_description(
+        re.compile("At least 12 characters.*Nobody can recover this passphrase"))
+    enter(page, new="short")        # one line about a field: what is wrong with it, and no hint beside it
+    expect(page.locator(f"{WINDOW}-new-error")).to_be_visible()
+    expect(page.locator(f"{WINDOW}-new-help")).to_be_hidden()
     _to_the_file(page)
     expect(now).to_contain_text("Recovery file")
     page.click(OTHER)
