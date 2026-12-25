@@ -37,6 +37,7 @@ const make = (tag, id, into) => { const n = document.createElement(tag); n.id = 
 const profile = make('button', 'profile-btn');
 const card = make('div', 'passkey-offer'); card.hidden = true;
 const said = make('p', 'passkey-offer-said', card);
+const told = make('div', 'passkey-offer-came');
 const setUp = make('button', 'passkey-offer-set-up', card);
 const notNow = make('button', 'passkey-offer-not-now', card);
 const never = make('button', 'passkey-offer-never', card);
@@ -159,12 +160,74 @@ out({ seen, left: timers.length });
     ("const n = make('section', 'whats-new-card');", "n.setAttribute('hidden', '');"),
     ("const n = make('div', 'n'); n.className = 'notice-banners'; make('div', 'a-notice', n);", "n.replaceChildren();"),
     ("const n = make('div', 'n'); n.setAttribute('aria-modal', 'true'); n.getClientRects = () => [1];",
-     "n.getClientRects = () => [];")],
-    ids=["a dialog", "a call", "a call that rings", "what's new", "a notice", "an open file"])
+     "n.getClientRects = () => [];"),
+    ("const n = make('div', 'n'); n.className = 'chat-composer'; n.getClientRects = () => [1];",
+     "n.getClientRects = () => [];"),
+    ("const n = make('textarea', 'n'); n.focus();", "n.blur();"), ("const n = make('input', 'n'); n.focus();", "n.blur();"),
+    ("const n = make('div', 'n'); n.isContentEditable = true; n.focus();", "n.blur();")],
+    ids=["a dialog", "a call", "a call that rings", "what's new", "a notice", "an open file", "an open conversation",
+         "the cursor in a message", "the cursor in a field", "the cursor in a text"])
 def test_what_it_waits_for(node, over):
     got = page(node + "\nconst meanwhile = await shows();\n" + over + "\nawait pass(1500);\n"
                "out({ meanwhile, then: !card.hidden });")
     assert got == {"meanwhile": False, "then": True}
+
+
+def test_a_button_or_a_box_with_the_focus_does_not_hold_it_back():
+    got = page(r"""
+const box = make('input', 'box'); box.type = 'checkbox'; box.focus();
+const seen = [await shows()];
+PasskeyOffer.reset(); authToken = 'two'; profile.focus();
+seen.push(await shows());
+out(seen);
+""")
+    assert got == [True, True]
+
+
+def test_it_counts_from_when_it_is_in_view():
+    """On a small or enlarged screen the page may stand lower, with the card above what is seen. It was "Not now" for a
+    month all the same, unseen. Mutation: counted as it is drawn."""
+    got = page(r"""
+let looks = null, watched = 0;
+global.IntersectionObserver = window.IntersectionObserver = class {
+    constructor(f) { looks = f; }
+    observe(node) { watched += node === card ? 1 : 0; }
+    disconnect() { looks = null; } };
+const see = (ratio, tall = 0) => { if (looks) looks([{ intersectionRatio: ratio, intersectionRect: { height: tall },
+    rootBounds: { height: 256 } }]); };
+const puts = () => asked.filter((a) => a[0] === 'PUT').length;
+const seen = {};
+await shows(); see(0); see(0.4, 60); await pass(60000);
+seen.unseen = [!card.hidden, puts()];
+see(0.5, 70); await settle();
+seen.seen = [puts(), watched, looks === null];
+notNow.click(); await settle(); seen.at_once = puts();              // its first moment counts from here
+await pass(700); notNow.click(); await settle(); seen.then = puts();
+PasskeyOffer.reset(); authToken = 'two'; asked.length = 0;
+await shows(); see(0.3, 128); await settle(); seen.large = puts();   // half the window, where the letters are that large
+PasskeyOffer.reset(); authToken = 'three'; asked.length = 0;
+await shows(); PasskeyOffer.reset(); see(1); await settle(); seen.ended = [puts(), looks === null];
+out(seen);
+""")
+    assert got == {"unseen": [True, 0], "seen": [1, 1, True], "at_once": 1, "then": 2, "large": 1, "ended": [0, True]}
+
+
+def test_a_screen_reader_is_told_once_that_it_came():
+    """It takes no focus, so nothing else says that it is there. The words stand outside the card: a region that comes
+    with its words in it is not read. They go with the card."""
+    got = page(r"""
+const before = told.textContent;
+await signedIn(); const waiting_for = told.textContent;
+await pass(3000); const there = told.textContent;
+await pass(60000); const later = told.textContent;
+notNow.click(); await settle();
+out({ before, waiting_for, there, later, after: told.textContent });
+""")
+    assert got == {"before": "", "waiting_for": "", "there": "New at the top of the page: sign in with one touch next time.",
+                   "later": "New at the top of the page: sign in with one touch next time.", "after": ""}
+    html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    region = '<div id="passkey-offer-came" class="sr-only" role="status" aria-live="polite"></div>'
+    assert html.index(region) < html.index('<div id="passkey-offer" ')
 
 
 @pytest.mark.parametrize("kind", ["pointerdown", "keydown", "wheel"])

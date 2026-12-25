@@ -50,7 +50,7 @@
     height: calc(100vh - var(--navbar-height, 3rem) - var(--key-line-height, 0px) - 2.5rem);
     /* dvh, where the browser has it, leaves out a phone's toolbars. */
     height: calc(100dvh - var(--navbar-height, 3rem) - var(--key-line-height, 0px) - 2.5rem);
-    min-height: 480px;
+    min-height: calc(480px - var(--key-line-height, 0px));   /* what stands above it must not push the message field off */
     border: 1px solid var(--chat-line);
     border-radius: var(--chat-r);
     background: var(--chat-canvas);

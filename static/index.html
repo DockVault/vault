@@ -41,7 +41,7 @@
     <link rel="stylesheet" href="/static/css/account-window.css?v=20261228a" integrity="sha384-yYL4gCsD7TmQx1NUhhPLUODHNTfobMXtYAQb+yuIFHx1m6Xm8OsC2s+WBQEtA8kJ">
     <!-- The changes the browser makes to the person's stored data (static/js/client_task_views.js). -->
     <link rel="stylesheet" href="/static/css/client-tasks.css?v=20261213a" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
-    <link rel="stylesheet" href="/static/css/chat.css?v=20261228a" integrity="sha384-ARh/LjInBh8BcLYPSB7BIfe+P0Fn6MxPlD+6gRixxM4q/kmedopp7hPBRNMWIiAs">
+    <link rel="stylesheet" href="/static/css/chat.css?v=20261228a" integrity="sha384-Wt+cZroqCVZ4iBaxrN5scz6q81L6aAAtunPLGla475ed4cMDsv1kHn8N1SI94WLr">
     <link rel="stylesheet" href="/static/css/rooms.css?v=20261228a" integrity="sha384-X0sdUe95MrXlrIX64GDM0+xPFr7ZTtvk/K/OOGtYkqGhnFmROB/MJ3pTUqyKm+D1">
     <link rel="stylesheet" href="/static/css/calls.css?v=20261228a" integrity="sha384-6ERVi4ZnkcsvcrxjYdehEKPmvLfmrfS6Fu8nwpPy2u5OsD4gR9uEcw6b7v6DXvg5">
     <link rel="stylesheet" href="/static/css/group_calls.css?v=20261228a" integrity="sha384-VmBpJs42f0gjEzWBYYOjRVXlFFtwS0VmIho81cevYZXRFdg8iMK/9jqiCXE5Cnqe">
@@ -517,6 +517,7 @@
 
         <!-- After a sign-in with the password: a passkey for this device (static/js/passkey-offer.js). Before the
              line below, so that only one of the two shows. -->
+        <div id="passkey-offer-came" class="sr-only" role="status" aria-live="polite"></div>
         <div id="passkey-offer" class="passkey-offer" role="region" aria-labelledby="passkey-offer-title" hidden>
             <span class="passkey-offer-tile"><svg class="icon" aria-hidden="true"><use href="#i-fingerprint"/></svg></span>
             <div class="passkey-offer-words">
@@ -5006,7 +5007,7 @@
     <script src="/static/js/client_task_admin.js?v=20261228a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
     <script src="/static/js/key-window.js?v=20261228a" integrity="sha384-f7JuMjYLPoGReIcnUIlFOPe98f5/oPs4hknxuZUtfvkyYXxZ4wfU9AarqRsGtW92"></script>
     <script src="/static/js/key-set-up.js?v=20261228a" integrity="sha384-N49mj4F3vhx0LuzJs6g3jHRsj40uD8cgIXTK8m3gaecluMIbW/0XaWOlxBEXdwpw"></script>
-    <script src="/static/js/passkey-offer.js?v=20261225a" integrity="sha384-iD5O7tawK0S8fnPBQWo3ixpk/aKj+fnL0G/MdY1x8nqjEday8oC8i6eFWptl7Ihw"></script>
+    <script src="/static/js/passkey-offer.js?v=20261225a" integrity="sha384-VZSySY2Dplr+PeIqI2AIndTCIV67/2tFhXIce/Cdu+TXCN7dJBX/GZgQ9/52uPq/"></script>
     <script src="/static/js/key-reminder.js?v=20261228a" integrity="sha384-U01Midb3znP1xMTme2QRx1yGno2HGyTdTL9vow8gS5qEJbmHaSrfcsyPb/6VLxoT"></script>
     <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
     <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>

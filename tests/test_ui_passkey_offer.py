@@ -376,6 +376,58 @@ def test_it_waits_for_a_call_a_dialog_and_the_tour_and_a_reload_does_not_bring_i
     expect(page.locator(CARD)).to_be_hidden()
 
 
+def test_it_does_not_come_over_an_open_conversation(page: Page, no_offer, authenticator, person):
+    """Somebody opens a link to a chat on a phone and signs in: the card pushed the message field, with the cursor in it,
+    off the screen. It waits until the conversation is left. And once it is there, a conversation opened then has its
+    message field in view."""
+    user, other, told = person(), person(), []
+    page.on("request", lambda r: told.append(r.method) if r.url.endswith("/passkeys/offer") else None)
+    client = ApiClient(BASE_URL)
+    client.login(user["_username"], user["_password"])
+    chat = client.post("/chat/conversations", json={"people": [other["id"]]}).json()["conversation"]["id"]
+    field = "#chats-section .chat-composer textarea"
+    in_view = f"() => {{ const r = document.querySelector('{field}').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }}"
+    page.set_viewport_size({"width": 360, "height": 640})
+    page.goto("/#chat=" + chat)
+    page.fill("#username", user["_username"])
+    page.fill("#password", user["_password"])
+    page.click("#login-form button[type=submit]")
+    expect(page.locator(field)).to_be_visible(timeout=15000)
+    page.wait_for_timeout(LATER)
+    expect(page.locator(CARD)).to_be_hidden()
+    assert page.evaluate(in_view)
+    page.evaluate("document.activeElement.blur()")                           # the cursor left it, the conversation is open
+    page.wait_for_timeout(2500)
+    expect(page.locator(CARD)).to_be_hidden()
+    assert told == ["POST"]
+    page.evaluate("navigateToSection('dashboard')")
+    expect(page.locator(CARD)).to_be_visible(timeout=5000)
+    page.evaluate("navigateToSection('chats')")
+    expect(page.locator(field)).to_be_visible(timeout=10000)
+    page.wait_for_timeout(500)
+    _shot(page, "chat-with-the-card-360")
+    assert page.evaluate(in_view)
+
+
+def test_a_card_above_what_is_in_view_does_not_count_yet(page: Page, no_offer, authenticator, person):
+    """On a small or enlarged screen the page may stand lower than its top. Unseen, the card is not "Not now"."""
+    user, told = person(), []
+    page.on("request", lambda r: told.append(r.method) if r.url.endswith("/passkeys/offer") else None)
+    page.set_viewport_size({"width": 320, "height": 256})
+    _sign_in(page, user)
+    page.evaluate("scrollTo(0, 400)")
+    expect(page.locator("#passkey-offer-came")).to_have_text("New at the top of the page: sign in with one touch next time.",
+                                                             timeout=10000)
+    page.wait_for_timeout(1500)
+    assert page.locator(CARD).bounding_box()["y"] < -100 and told == ["POST"]
+    with page.expect_request(lambda r: r.method == "PUT" and r.url.endswith("/passkeys/offer")):
+        page.evaluate("scrollTo(0, 0)")
+    page.wait_for_timeout(SETTLED)
+    page.click("#passkey-offer-not-now")
+    expect(page.locator(CARD)).to_be_hidden()
+    expect(page.locator("#passkey-offer-came")).to_have_text("")
+
+
 def test_the_switch_beside_the_key(page: Page, browser, no_offer, authenticator, person):
     """A key from the offer cannot be asked for while it is all there is: a lost device would lock the person out. With
     a key that is asked for, turning it off takes a touch, and from then on the password signs in alone."""

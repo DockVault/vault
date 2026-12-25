@@ -13,9 +13,10 @@
  *
  * The card is no window: it takes no focus and lies over nothing. It comes into the page's flow, so it must not come
  * under a hand that is on its way: whoever pressed or typed since the sign-in sees it after another one, and a press in
- * its first moment does nothing. It waits while a dialog, a call or a file is open, and while What's new or a notice to
- * read stands there. One ask at a time: it takes the place of the line about the encryption key, which comes at every
- * sign-in, and that line stays away until the next.
+ * its first moment does nothing. It waits while a dialog, a call, a file or a conversation is open, while a text field
+ * has the cursor, and while What's new or a notice to read stands there. One ask at a time: it takes the place of the
+ * line about the encryption key, which comes at every sign-in, and that line stays away until the next. A screen reader
+ * says once that it came. It counts as shown from when it is in view: a page may stand lower than its own top.
  *
  * PasskeyOffer.afterSignIn()  a session has just begun on this page, or the page was loaded again.
  * PasskeyOffer.reset()        the session ended.
@@ -35,6 +36,10 @@ window.PasskeyOffer = (function () {
     // What the card waits for: a dialog, a call on or ringing, What's new, a notice.
     const IN_THE_WAY = '.modal.active, .call-root[class*="is-"], #call-incoming-stack > *, '
         + '#whats-new-card:not([hidden]), .notice-banners:not(:empty)';
+    // The same where it can be seen: an open file, a conversation, whose message field the card would push off a phone.
+    const OPEN = '[aria-modal="true"]:not(.modal), .chat-composer';
+    const NOT_TYPED_IN = ['button', 'checkbox', 'color', 'file', 'image', 'radio', 'range', 'reset', 'submit'];
+    const CAME = 'New at the top of the page: sign in with one touch next time.';
     const NEXT_TIME = 'Next time press "Sign in with a passkey".';
     const $ = (id) => document.getElementById(id);
 
@@ -44,6 +49,7 @@ window.PasskeyOffer = (function () {
     let came = 0;                           // when it came on the screen
     let offer = null;                       // {ticket, until, started}
     let waiting = null;
+    let watching = null;                    // looks whether the card is in view
 
     // A sign-in that has just ended: by its session's own times, with room for this device's clock.
     function fresh() {
@@ -83,8 +89,10 @@ window.PasskeyOffer = (function () {
     function somethingInTheWay() {
         if (document.hidden || document.querySelector(IN_THE_WAY)) return true;
         if (window.WelcomeTour && WelcomeTour.isOpen()) return true;
-        return Array.from(document.querySelectorAll('[aria-modal="true"]:not(.modal)'))
-            .some((node) => node.getClientRects().length > 0);
+        const at = document.activeElement;
+        if (at && (at.isContentEditable || at.localName === 'textarea'
+            || (at.localName === 'input' && !NOT_TYPED_IN.includes(at.type)))) return true;
+        return Array.from(document.querySelectorAll(OPEN)).some((node) => node.getClientRects().length > 0);
     }
 
     function draw() {
@@ -96,11 +104,28 @@ window.PasskeyOffer = (function () {
         coming = false;
         came = Date.now();
         $('passkey-offer').hidden = false;
+        if ($('passkey-offer-came')) $('passkey-offer-came').textContent = CAME;
         if (window.KeyReminder) KeyReminder.giveWay();
-        // From here the ticket ends sooner, and the card counts as put off until something is pressed.
+        if (typeof IntersectionObserver !== 'function') { seen(); return; }
+        // Half of it, or half of the window where the letters are that large.
+        watching = new IntersectionObserver((looks) => {
+            const look = looks[looks.length - 1];
+            if (look.intersectionRatio >= 0.5
+                || (look.rootBounds && look.intersectionRect.height * 2 >= look.rootBounds.height)) seen();
+        }, { threshold: [0, 0.1, 0.2, 0.3, 0.4, 0.5] });
+        watching.observe($('passkey-offer'));
+    }
+
+    // In view: from here the ticket ends sooner, and the card counts as put off until something is pressed.
+    function seen() {
+        unwatch();
+        if (!offer) return;
+        came = Date.now();
         apiRequest(ADDRESS, { method: 'PUT', silent: true, body: JSON.stringify({ became: 'shown', ticket: offer.ticket }) })
             .catch(() => {});
     }
+
+    function unwatch() { if (watching) watching.disconnect(); watching = null; }
 
     // The person is at work already: the card would move the page under their hand. The next sign-in asks again.
     function atWork() { if (coming) putAway(); }
@@ -111,10 +136,12 @@ window.PasskeyOffer = (function () {
         turn += 1;
         clearTimeout(waiting);
         waiting = null;
+        unwatch();
         coming = false;
         offer = null;
         busy(false);
         say('');
+        if ($('passkey-offer-came')) $('passkey-offer-came').textContent = '';
         if (card) card.hidden = true;
         return hadFocus;
     }
