@@ -29,7 +29,7 @@
         countFailed: 0,      // counts not given in a row (too busy, no connection): each is asked for again, later
         countDue: 0,         // when the count planned (countTimer) is asked for
         countDraw: Math.random(), // where in its spread this page asks the next count (firstWait), drawn for each count
-        sizes: new Map(),    // how many people each room of the list has, for the wait before a count (firstWait)
+        sizes: new Map(),    // how many people each room has (the count's answer, the list), for firstWait
         counting: false,
         countAgain: false,
         countedAt: 0,        // when it was last asked
@@ -333,10 +333,13 @@
     const COUNT_FIRST_MS = 400;
     const COUNT_EVERY_MS = 2000;
     // Everybody in a room is told of a message at the same moment. Whoever is not looking at that room asks after a
-    // random wait, longer the more people it has, so that the pages of a large room do not all ask at once. Where the
-    // page does not know how many there are, or for a room of up to about ten, after COUNT_FIRST_MS.
+    // random wait, longer the more people it has, so that the pages of a large room do not all ask at once; a room of
+    // up to about ten after COUNT_FIRST_MS. The count's answer says how many each room has. Until the first answer
+    // has come the page knows nothing, as every page in a large room just after a restart: 0.4 to 3 s
+    // (SPREAD_UNKNOWN_MS). After it, a room it does not know of asks after COUNT_FIRST_MS.
     const SPREAD_EACH_MS = 40;
     const SPREAD_MOST_MS = 8000;
+    const SPREAD_UNKNOWN_MS = 3000;
     // A count the vault did not give (too busy, or no connection) is asked for again: after 2 to 4 seconds, then twice
     // that, and so on, five times at most. After the last of them the next change asks.
     const AGAIN_MS = 2000;
@@ -350,8 +353,9 @@
         const id = String(room);
         if (lookingAt(id)) return COUNT_FIRST_MS;
         const open = R.room && String(R.room.id) === id && typeof R.room.members === 'number';
-        const people = open ? R.room.members : R.sizes.get(id) || 0;
-        const most = Math.min(SPREAD_MOST_MS, people * SPREAD_EACH_MS);
+        const people = open ? R.room.members : R.sizes.get(id);
+        const unknown = R.counts ? COUNT_FIRST_MS : SPREAD_UNKNOWN_MS;
+        const most = people === undefined ? unknown : Math.min(SPREAD_MOST_MS, people * SPREAD_EACH_MS);
         // One draw for every change until the count goes: many messages in a room are as one, not the soonest of many.
         return most > COUNT_FIRST_MS ? COUNT_FIRST_MS + R.countDraw * (most - COUNT_FIRST_MS) : COUNT_FIRST_MS;
     }
@@ -413,6 +417,9 @@
     function takeCounts(out, byMe) {
         const before = R.counts;
         const now = new Map();
+        (out.rooms || []).forEach((room) => {
+            if (typeof room.members === 'number') R.sizes.set(String(room.id), room.members);
+        });
         (out.rooms || []).forEach((room) => (room.channels || []).forEach((c) => {
             // The channel being read shows nothing new while its reading is on its way to the server.
             const read = R.readAt.get(String(c.id));
@@ -1196,7 +1203,7 @@
 
     // The rooms' cards, in the page's list.
     function drawList(rooms) {
-        R.sizes = new Map(rooms.map((r) => [String(r.id), Number(r.members) || 0]));
+        rooms.forEach((r) => { if (typeof r.members === 'number') R.sizes.set(String(r.id), r.members); });
         const list = page().querySelector('.rooms-list');
         R.from = cardsOf(rooms);
         list.replaceChildren();

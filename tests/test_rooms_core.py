@@ -3084,6 +3084,45 @@ def test_unread_leaves_out_a_room_whose_second_factor_the_sign_in_lacks_and_refu
         assert _status(R.unread, db, _me(db, w.bob, temp=True))[0] == 403
 
 
+def test_unread_says_how_many_people_each_room_has_in_one_statement_for_all_the_rooms(deal):
+    """The page spreads its next question over a room's people, so the answer says how many there are: the number on
+    the room's card, to someone from outside too; a room asking for a second factor the sign-in lacks is still left
+    out; and thirty rooms take as many statements as one. Mutations: a statement per room; the number of another room;
+    the people from outside left out: caught."""
+    import sqlalchemy as sa
+    w = deal
+    statements = []
+
+    def counted(who):
+        listen = (lambda *a, **k: statements.append(1))
+        sa.event.listen(w.engine, "before_cursor_execute", listen)
+        try:
+            with w.factory() as db:
+                got = R.unread(db, _me(db, who))
+        finally:
+            sa.event.remove(w.engine, "before_cursor_execute", listen)
+        count = len(statements)
+        del statements[:]
+        return count, {r["id"]: r["members"] for r in got["rooms"]}
+    with w.factory() as db:
+        card = [R.view(db, room, mine)["members"] for room, mine in R.my_rooms(db, _me(db, w.bob))]
+    one, sizes = counted(w.bob)
+    assert card == [3] and sizes == {str(w.rid): 3}
+    assert counted(w.eve)[1] == {str(w.rid): 3}, "someone from outside is told the same"
+    carl = _person(w, "carl", email="carl@vault.example")
+    rooms = [_room(w, name=f"Room {i}") for i in range(29)]
+    for i, room in enumerate(rooms):
+        _add(w, room, w.ada, w.bob)
+        if i % 2:
+            _add(w, room, w.ada, carl)
+    thirty, sizes = counted(w.bob)
+    assert thirty == one, (one, thirty)
+    assert sizes == {str(w.rid): 3, **{str(r): 3 if i % 2 else 2 for i, r in enumerate(rooms)}}
+    with w.factory() as db:
+        R.set_second_factor(db, _signed(db, w.ada), w.rid, True)
+    assert str(w.rid) not in counted(w.bob)[1]
+
+
 def test_the_unread_question_is_a_route_of_its_own_with_the_polling_allowance(deal):
     """Asked before a room's own route, which would take "unread" for a room's id. Mutations: declared after it; left
     in the default allowance: caught."""

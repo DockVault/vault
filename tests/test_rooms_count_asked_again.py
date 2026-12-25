@@ -48,6 +48,27 @@ def test_the_pages_of_a_large_room_ask_for_their_count_spread_over_its_people():
     assert len(huge) == 40 and max(huge) <= 8000 and max(huge) > 6000, "a room of 400 waits at most 8 s"
 
 
+def test_a_page_that_never_opened_rooms_spreads_by_what_the_count_says():
+    """The count's answer says how many people each room has: the dashboard, a vault and the chats know it too."""
+    out = _scenario("never_opened")
+    assert out["first"] == 1, "asked once at sign-in"
+    large = out["large"]
+    assert len(large) == 100 and FIRST <= min(large) and max(large) <= 100 * 40, large
+    assert sum(1 for w in large if w < 1300) >= 10 and sum(1 for w in large if w > 3100) >= 10, sorted(large)
+    assert out["small"] == [FIRST] * 10
+    assert out["unknown"] == [FIRST] * 10, "a room the answer does not name asks after 0.4 s once it has come"
+
+
+def test_before_the_first_answer_a_page_that_knows_nothing_waits_up_to_three_seconds():
+    out = _scenario("before_first_answer")
+    before = out["before"]
+    assert len(before) == 40 and FIRST <= min(before) and max(before) <= 3000, before
+    assert max(before) - min(before) > 1500, "spread, not all at one moment"
+    assert len(out["answered"]) == 1 and out["answered"][0] <= 3000, out
+    assert out["small"] == [FIRST] * 10 and out["unknown"] == [FIRST] * 10, out
+    assert max(out["large"]) > 3000, "then as the answer says"
+
+
 def test_the_room_in_front_asks_at_once_and_behind_it_waits_for_its_people():
     out = _scenario("in_front")
     assert out["opened"] == 1 and out["here"] == [FIRST], out

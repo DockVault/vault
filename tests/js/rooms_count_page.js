@@ -82,8 +82,9 @@ window.Live.news = (n) => told.push(['news', n && n.text]);
 window.Live.chime = () => told.push(['chime']);
 window.Live.inFront = () => true;
 let unread = 0;
-const counted = () => ({ total: unread, rooms: [{ id: ROOM, unread, channels: [{ id: CHANNEL, unread, missed_calls: 0,
-    muted: false }] }] });
+// The count says how many people each room has; the company's room only the list knows (joined since).
+const counted = () => ({ total: unread, rooms: [{ id: ROOM, unread, members: 100, channels: [{ id: CHANNEL, unread,
+    missed_calls: 0, muted: false }] }, { id: SMALL, unread: 0, members: 6, channels: [] }] });
 routes['/rooms/config'] = { available: true, may_create: false };
 routes['/rooms'] = { rooms: [{ id: ROOM, name: 'Everyone', role: 'member', state: 'active', members: 100, guests: 0 },
     { id: SMALL, name: 'Team', role: 'member', state: 'active', members: 6, guests: 0 },
@@ -114,10 +115,46 @@ async function ready() {
     asked.length = 0;
     Object.keys(counts).forEach((k) => { counts[k] = 0; });
 }
+// Signed in, the Rooms page never opened.
+async function signedIn() {
+    signIn();
+    window.Rooms.start();
+    await pass(1000);
+}
 const message = (room) => window.dispatchEvent(Object.assign(new Event('dockvault:chat'),
     { detail: { room_id: room, conversation_id: CHANNEL, chat_event: 'message', actor_id: 'someone' } }));
 
+// The waits of `times` messages in `room`, each the only one until its count.
+async function waits(room, times) {
+    const got = [];
+    for (let i = 0; i < times; i++) {
+        const from = now;
+        message(room);
+        await pass(17000);
+        got.push(...ask(UNREAD).filter((t) => t >= from).map((t) => t - from));
+        await pass(3000);
+    }
+    return got;
+}
+
 const S = {
+    // A page that never opened Rooms: the count's answer says how many people each room has.
+    async never_opened() {
+        await signedIn();
+        const first = ask(UNREAD).length;
+        return { first, large: await waits(ROOM, 100), small: await waits(SMALL, 10),
+            unknown: await waits(HUGE, 10) };
+    },
+    // Changes before the first answer has come (the count was refused): 0.4 to 3 s; after it, as it says.
+    async before_first_answer() {
+        routes[UNREAD] = { status: 403, json: { detail: 'No.' } };
+        await signedIn();
+        const before = await waits(SMALL, 40);
+        routes[UNREAD] = () => ({ status: 200, json: counted() });
+        const answered = await waits(SMALL, 1);
+        return { before, answered, small: await waits(SMALL, 10), unknown: await waits(HUGE, 10),
+            large: await waits(ROOM, 40) };
+    },
     // A message in a room of 100, many times over: when the count is asked after it, and that a burst is one question.
     async spread() {
         await ready();
@@ -252,7 +289,8 @@ const S = {
         const from = now;
         message(SMALL);
         await pass(1000);
-        for (let i = 0; i < 10; i++) { message(ROOM); message(SMALL); await pass(200); }
+        // Until 2 s: before the soonest the count can be asked for again.
+        for (let i = 0; i < 10; i++) { message(ROOM); message(SMALL); await pass(100); }
         await pass(30000);
         const first = ask(UNREAD).map((t) => t - from);
         // Changes while the busy answer is on its way: the question asked again answers them too.
