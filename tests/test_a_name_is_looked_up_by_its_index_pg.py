@@ -11,7 +11,8 @@ import uuid
 from pathlib import Path
 
 import pytest
-from sqlalchemy import event, text
+from cryptography.fernet import Fernet
+from sqlalchemy import event, or_, text
 
 from _bare_api_env import set_bare_api_env
 
@@ -22,6 +23,8 @@ from test_host_accounts import _person  # noqa: E402
 
 from app.api import api_server as api  # noqa: E402
 from app.core import models as m  # noqa: E402
+from app.core import security  # noqa: E402
+from app.core.authorization import PermissionService  # noqa: E402
 from app.services import vault_service as vs  # noqa: E402
 from app.sftp.sftp_server import SFTPServerInterface as Sftp  # noqa: E402
 
@@ -133,6 +136,65 @@ def test_every_place_asks_through_the_one_condition():
     for path in Path(vs.__file__).parents[1].rglob("*.py"):
         code = path.read_text(encoding="utf-8")
         assert not re.search(r"or_\(\s*\w+\.name_bi ==[^\n]*\n?\s*\w+\.(original_name|name) ==", code), path
+
+
+def _held_twice(w) -> list:
+    """The files and folders with a name in the clear beside their index."""
+    with w.factory() as db:
+        return [r[0] for r in db.execute(text(
+            "SELECT id FROM files WHERE name_bi IS NOT NULL AND coalesce(original_name, name) IS NOT NULL UNION ALL "
+            "SELECT id FROM folders WHERE name_bi IS NOT NULL AND name IS NOT NULL"))]
+
+
+def _as_asked_before(w, name) -> tuple:
+    """Whether a file and a folder of ``name`` are found, by name_is and by the plain "or" it stands for."""
+    index = security.name_blind_index(w.vault, name)
+    with w.factory() as db:
+        return tuple((db.query(model.id).filter(model.vault_id == w.vault, vs.name_is(model, w.vault, name)).all(),
+                      db.query(model.id).filter(model.vault_id == w.vault, or_(model.name_bi == index, clear == name))
+                      .all()) for model, clear in ((m.File, m.File.original_name), (m.Folder, m.Folder.name)))
+
+
+def test_every_way_a_name_is_written_leaves_it_in_one_place(full, monkeypatch):
+    """Made, renamed, renamed from before names were sealed, sealed at the start, and renamed under another key: no row
+    has an index and another name in the clear, so nothing the plain "or" found is lost. Mutation: a rename that leaves
+    the new name in the clear beside the index: caught."""
+    w, names = full, ["File 7", f"File {FULL}", "Folder 7", f"Folder {FULL}", "File new", "Folder new", "Folder made"]
+
+    def one(model, name):
+        with w.factory() as db:
+            return db.query(model.id).filter(model.vault_id == w.vault, vs.name_is(model, w.vault, name)).scalar()
+
+    def rename(what, name):
+        with w.factory() as db:
+            service = vs.VaultService(db, PermissionService(db))
+            service.rename_file(what, name, db.get(m.User, w.ada), vault_id=w.vault)
+
+    def right(*there):
+        assert _held_twice(w) == []
+        for name in names:
+            for now, before in _as_asked_before(w, name):
+                assert now == before and len(now) <= 1, name
+        assert [name for name in names if any(now for now, _ in _as_asked_before(w, name))] == list(there)
+
+    right("File 7", f"File {FULL}", "Folder 7", f"Folder {FULL}")
+    old_file, old_folder = one(m.File, f"File {FULL}"), one(m.Folder, f"Folder {FULL}")
+    with w.factory() as db:
+        vs.VaultService(db, PermissionService(db)).create_folder(w.vault, "Folder made", db.get(m.User, w.ada),
+                                                                 parent_folder_id=w.top)
+    rename(one(m.File, "File 7"), "File new")
+    rename(old_folder, "Folder new")                                    # from before names were sealed
+    right(f"File {FULL}", "Folder 7", "File new", "Folder new", "Folder made")
+    api._backfill_encrypted_names()
+    with w.factory() as db:
+        assert db.query(m.File).filter(m.File.name_bi.is_(None)).count() == 0
+    right(f"File {FULL}", "Folder 7", "File new", "Folder new", "Folder made")
+    # Another key: a sealed name can neither be read nor looked up, by either question. A rename puts it right.
+    monkeypatch.setattr(security.settings, "encryption_key", Fernet.generate_key().decode())
+    right()
+    rename(old_file, "File new")
+    rename(old_folder, "Folder new")
+    right("File new", "Folder new")
 
 
 def test_a_sealed_row_has_no_name_in_the_clear(full):
