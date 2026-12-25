@@ -26,7 +26,6 @@ from app.api.managed_settings_router import limit_statements
 from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import passkey_offer, public_url, webauthn_challenges
-from app.core.active_factors import active_factors
 from app.core.database import get_db
 from app.core.models import User, UserPreference
 from app.core.security import verify_access_token
@@ -69,9 +68,6 @@ def offer_a_passkey(request: Request, current_user: User = Depends(get_current_u
             or not passkey_offer.due(_answered(db, current_user.id), _today())
             or len(api._passkeys_of(db, current_user.id)) >= api.PASSKEY_LIMIT):
         return NOTHING
-    two_kinds = bool(claims.get("mfa_at"))
-    if active_factors(db, current_user.id).owed_after_password and not two_kinds:
-        return NOTHING
     session_hash = api._current_session_hash(request)
     if not session_hash:
         return NOTHING
@@ -79,7 +75,7 @@ def offer_a_passkey(request: Request, current_user: User = Depends(get_current_u
         if not passkey_offer.first_ask(claims["sign_in_id"]):
             return NOTHING
         return {"offer": True, "origin": public_url.expected_origin(),
-                "ticket": passkey_offer.give(current_user.id, session_hash, two_kinds=two_kinds)}
+                "ticket": passkey_offer.give(current_user.id, session_hash)}
     except webauthn_challenges.Unavailable:
         return NOTHING
 

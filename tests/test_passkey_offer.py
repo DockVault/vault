@@ -140,14 +140,21 @@ def test_a_passkey_added_under_your_account_is_asked_for_as_before(monkeypatch):
     assert o.h.rows()[0].asked_after_password is None and o.factors().owed_after_password is True
 
 
-def test_an_account_with_an_authenticator_keeps_to_being_asked(monkeypatch):
+def test_one_code_at_the_sign_in_never_adds_a_passkey_as_well(monkeypatch):
+    """Whoever owes a factor adds the next one with it: somebody lured out of one password and one code would else have
+    left a stranger a passkey that lasts."""
+    from app.core import passkey_offer
     o = Offered(monkeypatch, totp=True)
-    # Signed in with the code as well: the ticket stands in for the step-up, and the key is one factor among others.
-    row = o.take_it(amr=("pwd", "totp"), mfa_at=int(time.time()))
-    assert row.asked_after_password is None
-    # A sign-in that did not show the code gives no ticket.
-    o = Offered(monkeypatch, totp=True)
-    assert o.ask() == {"offer": False}
+    with_the_code = {"amr": ("pwd", "totp"), "mfa_at": int(time.time())}
+    assert o.ask(**with_the_code) == {"offer": False} and o.ask(sign_in="two") == {"offer": False}
+    # Even a ticket, had there been one, stands in for no code.
+    ticket = passkey_offer.give(o.person.id, o.S.hash_session_token("the-session"))
+    status, refused = o.begin(ticket, current_password="pw")
+    assert status == 403 and refused["detail"]["reason"] == "step_up_required" and o.h.rows() == []
+    # Nor for a passkey that is asked for after the password.
+    o = Offered(monkeypatch)
+    o.take_it().asked_after_password = None
+    assert o.ask(sign_in="two") == {"offer": False}
 
 
 def test_a_second_device_takes_the_offer_and_the_password_still_goes_alone(monkeypatch):
@@ -183,6 +190,8 @@ def test_the_ticket_is_given_once_for_each_sign_in(monkeypatch):
     o = Offered(monkeypatch)
     assert o.ask()["offer"] is True
     assert o.ask() == {"offer": False}
+    o.cache.now = 60                                    # to the end of the minute in which a sign-in may ask
+    assert o.ask(ago=59) == {"offer": False}
     assert o.ask(sign_in="the next one")["offer"] is True
 
 
@@ -318,6 +327,32 @@ def test_nobody_is_offered_one_where_it_would_not_be_the_whole_sign_in(monkeypat
     assert with_(sso_freshness, "held_to_a_provider", lambda db, user, **kw: object()) == {"offer": False}
     right = types.SimpleNamespace(status="active", approved_credential_ids=[])
     assert with_(auditor_rights, "open_grant", lambda db, user_id, **kw: right) == {"offer": False}
+
+
+def test_an_account_with_as_many_passkeys_as_it_may_hold_is_offered_none(monkeypatch):
+    o = Offered(monkeypatch)
+    o.take_it()
+    monkeypatch.setattr(o.S, "PASSKEY_LIMIT", 1)
+    assert o.ask(sign_in="two") == {"offer": False}
+    monkeypatch.setattr(o.S, "PASSKEY_LIMIT", 2)
+    assert o.ask(sign_in="three")["offer"] is True
+
+
+@pytest.mark.parametrize("what", ["offers", "role", "limit"])
+def test_who_is_offered_one_is_judged_again_when_the_ticket_is_used(monkeypatch, what):
+    from app.core import webauthn_settings
+    from app.core.models import RoleEnum
+    o = Offered(monkeypatch)
+    ticket = o.ask()["ticket"]
+    if what == "offers":
+        monkeypatch.setattr(webauthn_settings, "offers", lambda: False)     # an administrator turned the offer off
+    elif what == "role":
+        o.person.role = RoleEnum("admin")
+    else:
+        monkeypatch.setattr(o.S, "PASSKEY_LIMIT", 0)
+    status, refused = o.begin(ticket)
+    assert status in (400, 409), refused
+    assert o.h.rows() == []
 
 
 @pytest.mark.parametrize("address, can", [("https://vault.example.test", True), ("http://vault.example.test", False),

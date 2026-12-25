@@ -1503,8 +1503,10 @@ when they have one.
   the vault asks for one, a sign-in with the password alone still leads to setting one up. **Your account** has a
   switch beside each passkey, **Also ask for a passkey after my password**. Turning it on needs the password, and
   turning it off needs the same proof as removing the passkey. A person's own steps (an SSH key, an email address)
-  take one touch in place of the password where a passkey signs them in alone. Administrators, and people who hold the
-  auditor right, get no offer, and every passkey of theirs is asked for. A new vault makes the offer; a vault updated
+  take one touch in place of the password where a passkey signs them in alone. Administrators, people who hold the
+  auditor right, and people whose password alone does not sign them in (an authenticator app, a passkey asked for after
+  it) get no offer: they add a passkey under **Your account**, with their code. Every passkey of an administrator or an
+  auditor is asked for. A new vault makes the offer; a vault updated
   from a release before 0.42.0 does so once an administrator turns on **Offer passkeys**.
 - **Going back below 0.42.0.** An older release counts a passkey from the offer as a second factor, as it counts them
   all: it asks for that passkey after the password, and whoever does not have it at hand cannot sign in there with the

@@ -14,8 +14,9 @@ stands in for that proof at POST /users/me/passkeys/register/options:
 - gone after TICKET_SECONDS, and AFTER_SHOWN_SECONDS after the page says the card is on the screen. The card may wait
   behind the welcome tour, and whoever sits down at a page left open finds a card whose ticket has ended.
 
-An account that owes a factor after its password showed it at that sign-in, or gets no ticket: a passkey added to such
-an account is a second one of its factors.
+**Who.** Only an account that owes nothing after its password. One that owes a code or a passkey guards its factors with
+it: whoever got one password and one code out of its owner would otherwise be handed, with the same code, a passkey
+that lasts. Such a person adds a passkey under Your account, where the factor is asked for.
 
 Kept in Redis alone, behind the shared outage guard: without it nothing is offered, and nobody is told.
 
@@ -85,14 +86,16 @@ def _times_and_day(kept: Optional[str]) -> tuple:
 def for_account(db, user) -> bool:
     """Whether ``user`` is one whose passkey, taken from the offer, would be the whole of the next sign-in: the role
     lets a passkey in alone, no rule asks for every key of the account after the password, and the account signs in
-    with a password of its own. And whether a passkey can be made here at all."""
+    with a password of its own, which is enough by itself. And whether a passkey can be made here at all."""
+    from app.core.active_factors import active_factors
     from app.services import sign_in, sso_freshness
     return (webauthn_settings.enabled() and webauthn_settings.offers() and webauthn_settings.passkeys_can_be_made()
             and webauthn_settings.role_name(user) in webauthn_settings.sign_in_roles()
             and not getattr(user, "_is_temp_session", False)
             and sign_in.has_a_password_it_can_type(user)
             and not webauthn_settings.every_key_is_asked_for(db, user)
-            and sso_freshness.held_to_a_provider(db, user) is None)
+            and sso_freshness.held_to_a_provider(db, user) is None
+            and not active_factors(db, user.id).owed_after_password)
 
 
 def fresh_from_the_password(claims: Mapping, now: Optional[float] = None) -> bool:
@@ -119,10 +122,10 @@ def first_ask(sign_in_id) -> bool:
         ASKED_PREFIX + _hash(str(sign_in_id)), "1", ex=2 * MOST_SECONDS_SINCE_SIGN_IN, nx=True)))
 
 
-def give(user_id, session_hash: str, *, two_kinds: bool) -> str:
-    """A ticket for this account's session. ``two_kinds``: whether two kinds of proof were shown at the sign-in."""
+def give(user_id, session_hash: str) -> str:
+    """A ticket for this account's session."""
     ticket = secrets.token_hex(32)
-    record = json.dumps({"user": str(user_id), "session": session_hash, "two_kinds": bool(two_kinds)})
+    record = json.dumps({"user": str(user_id), "session": session_hash})
     if not _store("passkey_offer.give",
                   lambda r: r.set(TICKET_PREFIX + _hash(ticket), record, ex=TICKET_SECONDS, nx=True)):
         raise webauthn_challenges.Unavailable("the ticket could not be written")
@@ -141,21 +144,17 @@ def shown(ticket) -> None:
     _store("passkey_offer.shown", shorten)
 
 
-def spend(ticket, *, user_id, session_hash: Optional[str]) -> Optional[dict]:
-    """The ticket's record when it was given to this session of this account, else None; either way it is gone.
-    Raises webauthn_challenges.Unavailable while the store cannot be reached."""
+def spend(ticket, *, user_id, session_hash: Optional[str]) -> bool:
+    """Whether the ticket was given to this session of this account; either way it is gone. Raises
+    webauthn_challenges.Unavailable while the store cannot be reached."""
     if not _well_formed(ticket) or not session_hash:
-        return None
+        return False
     raw = _store("passkey_offer.spend", lambda r: r.getdel(TICKET_PREFIX + _hash(ticket)))
-    if not raw:
-        return None
     try:
-        record = json.loads(raw)
+        record = json.loads(raw) if raw else None
     except ValueError:
-        return None
-    if not isinstance(record, dict) or record.get("user") != str(user_id) or record.get("session") != session_hash:
-        return None
-    return record
+        return False
+    return isinstance(record, dict) and record.get("user") == str(user_id) and record.get("session") == session_hash
 
 
 def _well_formed(ticket) -> bool:

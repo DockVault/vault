@@ -70,8 +70,8 @@ PLACES = {
     (API, "_passkey_last_factor_refusal"): BOTH,        # a demand is met by the owed ones; a role's rule by every key
     ("app/api/sso_router.py", "start_link"): OWED,
     # the offer after a sign-in, and the switch beside each key
-    ("app/api/passkey_offer_router.py", "offer_a_passkey"): OWED,   # an account that owes a factor showed it just now
-    (API, "_passkey_offer_stands_in"): OWED,
+    ("app/core/passkey_offer.py", "for_account"): OWED,     # whoever owes a factor adds a passkey with it
+    ("app/api/passkey_offer_router.py", "offer_a_passkey"): EVERY_KEY,          # the limit of keys an account may hold
     (API, "ask_for_my_passkey_after_the_password"): OWED,
     (API, "_passkey_asked_refusal"): SHOWN,             # something to fall back on, should the device be lost
     (API, "_passkey_public"): ONLY_SHOWS,

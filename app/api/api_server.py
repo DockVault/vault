@@ -15614,17 +15614,15 @@ def _passkey_first_proof(db, user, request, current_password, *, refused: str = 
 
 
 def _passkey_offer_stands_in(db, user, request, ticket) -> bool:
-    """Whether ``ticket`` stands in for the proof a registration needs (:func:`_passkey_first_proof`): the one the
-    offer after this session's sign-in gave, spent here, for an account that would still be offered a passkey. An
-    account that came to owe a factor since, and did not show it at that sign-in, proves it as any other."""
+    """Whether ``ticket`` stands in for the password a registration needs (:func:`_passkey_first_proof`): the one the
+    offer after this session's sign-in gave, spent here, for an account that would still be offered a passkey. It never
+    stands in for a factor: an account that came to owe one since proves it as any other."""
     from app.core import passkey_offer, webauthn_challenges
-    from app.core.active_factors import active_factors
     try:
         given = passkey_offer.spend(ticket, user_id=user.id, session_hash=_current_session_hash(request))
     except webauthn_challenges.Unavailable:
         raise HTTPException(status_code=503, detail="Passkeys are temporarily unavailable. Try again in a moment.")
-    return (given is not None and passkey_offer.for_account(db, user)
-            and (given.get("two_kinds") is True or not active_factors(db, user.id).owed_after_password))
+    return given and passkey_offer.for_account(db, user)
 
 
 def _count_a_try_at_a_passkey(user) -> None:

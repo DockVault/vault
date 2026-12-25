@@ -95,8 +95,8 @@ _spec(MODE, "enum", OPTIONAL, "Passkeys", choices=(OFF, OPTIONAL, REQUIRED_FOR_R
            "'Roles that must have a passkey' set one up, within 'Days to set a required passkey up'.")
 _spec(OFFER, "bool", False, "Offer passkeys", since="0.42.0", env=OFFER,
       help="After a sign-in with a password, offer to set up a fingerprint, face or PIN for next time. A passkey "
-           "made this way signs its owner in and is not asked for after the password. Administrators, and people "
-           "who hold the auditor right, are offered none.")
+           "made this way signs its owner in and is not asked for after the password. Administrators, people who "
+           "hold the auditor right, and people who have a second factor are offered none.")
 _spec(REQUIRED_ROLES, "list", [], "Roles that must have a passkey", choices=ROLES, env=REQUIRED_ROLES,
       help="Applies with the mode 'required for roles'. No save-time check can know whether every person's "
            "browser can make a passkey: the grace period and the host tool (python dockvault.py accounts --action "
