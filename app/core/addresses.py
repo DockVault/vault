@@ -30,6 +30,12 @@ in the same places, so they ask it, over a Unix socket (SOCKET_NAME) in the dire
 place both halves of a split deployment share already: it can be opened only by the account the vault runs as, and
 holds nothing on the disk. A process that cannot ask (the web process is still starting, or its directory cannot hold
 a socket) uses a key of its own and asks again: until then its counts by place are its own, and nothing else changes.
+
+**One web process.** A vault runs one, and this leans on it. A second one beside it would make keys of its own, take
+the socket's name from the first, and count the same place under another stand-in: every limit by place would give a
+second set of guesses, a lock by place would hold in one of the two only, and its start would drop the first one's
+locks by place (sign_in_lockout.drop_places). Before a vault runs two (app/core/one_at_a_time.py), the second must ask
+for the keys as the SFTP server does (follow), and only the one that holds a claim may make them (serve).
 """
 import hashlib
 import hmac
@@ -220,7 +226,8 @@ _following = False
 
 def _ring() -> _Ring:
     """The keys in force now. In the process that makes them, its own; in another, the ones it was given, asked for
-    again every ASK_AGAIN_SECONDS, or its own while there is nobody to ask."""
+    again every ASK_AGAIN_SECONDS and the moment today's time is over (a lock the web process arms under the new key is
+    then known here at once), or its own while there is nobody to ask."""
     global _held, _asked_for, _ask_after
     with _lock:
         now = time.monotonic()
@@ -238,6 +245,7 @@ def _ring() -> _Ring:
             _held = _Ring(now)
         if _made_here or not _asked_for:
             _held.turn(now)
+        _ask_after = min(_ask_after, _held.until)
         # A copy: the caller computes with it outside the lock, and a turn overwrites the keys it drops.
         return _Ring(now, _held.current, _held.until - now, _held.previous, _held.previous_until - now)
 
@@ -263,9 +271,10 @@ def _ask(now: float) -> Optional[_Ring]:
     except OSError:
         return None
     magic, current, left, previous, previous_left = _ANSWER.unpack(answer)
-    if magic != _MAGIC or left <= 0:
+    if magic != _MAGIC:
         return None
-    return _Ring(now, current, left, previous, previous_left)
+    # Its time may end while the answer is on its way: used for this one question then, and asked for again at the next.
+    return _Ring(now, current, max(left, 0.0), previous, previous_left)
 
 
 def _say_apart() -> None:

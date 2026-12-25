@@ -158,12 +158,13 @@ def over_limit(message: dict, limit: int) -> bool:
 
 
 def connect_source(scope) -> str:
-    """The address a connect is counted under: the client address the HTTP side would record
-    (trusted-proxy aware), with an IPv6 address grouped to its /64."""
+    """What a connect is counted under, in the cache: the client address the HTTP side would record
+    (trusted-proxy aware), with an IPv6 address grouped to its /64; in a vault that keeps no addresses, the
+    place's stand-in (app/core/addresses.py)."""
     from starlette.requests import HTTPConnection
+    from app.core.addresses import throttle_subject
     from app.core.net_utils import client_ip
-    from app.core.sign_in_lockout import source_of
-    return source_of(client_ip(HTTPConnection(scope)))
+    return throttle_subject(client_ip(HTTPConnection(scope)))
 
 
 def connect_allowed(source: str) -> bool:

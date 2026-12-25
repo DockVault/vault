@@ -15,6 +15,10 @@ background loop would then run in each of them, at the same time. Here:
   that is not to do the work at all waits for the mark of its version instead (``wait_until_ready``), so it never
   runs the schema's DDL while the deployment serves: a no-op ALTER TABLE still takes the table's lock.
 
+One thing is not ready for a second web process: in a vault that keeps no addresses (KEEP_NO_ADDRESSES) each would
+make the keys of the counts by place for itself, so that every limit by place gives a second set of guesses and a lock
+by place holds in one of them only (app/core/addresses.py, "One web process", says what a second one must do first).
+
 The pruner (app/core/retention.py), the notice sender (app/core/owner_notices.py) and the database maintenance
 (app/core/background_maintenance.py) take locks of their own the same way.
 """

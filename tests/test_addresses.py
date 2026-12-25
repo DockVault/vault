@@ -207,6 +207,43 @@ def test_a_process_with_nobody_to_ask_counts_under_a_key_of_its_own_and_says_so_
     assert addresses.throttle_subject(V4) != one
 
 
+def test_the_other_processes_have_the_new_key_as_soon_as_it_is_made(on, clock, monkeypatch):
+    """They ask again every half a minute, and at once when the day of the key they hold is over: a place the web
+    process has just locked out would otherwise try on over SFTP until they next asked."""
+    maker = addresses._Ring(clock.at, left=100.0)
+    asked = []
+
+    def ask(now):
+        asked.append(now)
+        maker.turn(now)
+        return addresses._Ring(now, maker.current, maker.until - now, maker.previous, maker.previous_until - now)
+    monkeypatch.setattr(addresses, "_ask", ask)
+    monkeypatch.setattr(addresses, "_following", True)
+
+    def as_the_maker_counts():
+        maker.turn(clock.at)
+        return addresses._stand_in(maker.current, addresses._source(V4))
+    first = addresses.throttle_subject(V4)
+    assert first == as_the_maker_counts() and len(asked) == 1
+    clock.at += 95                                    # asked again, and then not for 30 s, were it not for the change
+    assert addresses.throttle_subject(V4) == first and len(asked) == 2
+    clock.at += 4
+    assert addresses.throttle_subject(V4) == first and len(asked) == 2
+    clock.at += 2                                     # the web process has a new key for one second
+    assert addresses.throttle_subjects(V4) == [as_the_maker_counts(), first]
+    assert first != as_the_maker_counts() and len(asked) == 3
+    assert addresses.throttle_subject(V4) and len(asked) == 3, "asked at every question"
+
+
+def test_an_answer_whose_time_ends_on_its_way_is_asked_for_again(on, clock, monkeypatch):
+    keys = [addresses._Ring(0.0), addresses._Ring(0.0)]
+    answers = [addresses._Ring(clock.at, keys[0].current, 0.0), addresses._Ring(clock.at, keys[1].current, 50.0)]
+    monkeypatch.setattr(addresses, "_ask", lambda now: answers.pop(0))
+    monkeypatch.setattr(addresses, "_following", True)
+    assert addresses.throttle_subject(V4) == addresses._stand_in(keys[0].current, V4)
+    assert addresses.throttle_subject(V4) == addresses._stand_in(keys[1].current, V4) and answers == []
+
+
 def test_nothing_starts_where_addresses_are_kept(off):
     before = threading.active_count()
     addresses.follow()
@@ -222,7 +259,10 @@ def test_nothing_starts_where_addresses_are_kept(off):
 # What reads a client's address, by call or by attribute.
 _CALLS = {"client_ip", "current_client_ip", "source_of", "getpeername", "_peer"}
 _ATTRIBUTES = {"client", "live_address"}
-_KEYS = {"client", "x-forwarded-for", "x-real-ip", "forwarded"}
+_KEYS = {"client", "x-forwarded-for", "x-real-ip", "forwarded", "peername"}
+
+COUNTED_IN_MEMORY = "open connections, counted in memory"
+HANDED_ON = "hands it to throttle_subject"
 
 # Each reader of an address there is, by (file, function), and what it does with it. None of them writes it down.
 READERS = {
@@ -238,13 +278,14 @@ READERS = {
     ("app/core/session_cookie.py", "is_https"): "is the peer a trusted proxy",
     ("app/core/session_cookie.py", "_note_a_cookie_without_secure"): "the start's advice, which names none in the mode",
     ("app/core/admin_access.py", "_address"): "the networks the administration answers; its row asks address_for_record",
-    ("app/core/rate_limiter.py", "RateLimitMiddleware._get_client_identifier"): "hands it to throttle_subject",
-    ("app/core/request_guard.py", "_source"): "open connections, counted in memory",
-    ("app/core/websocket_guard.py", "connect_source"): "open connections, counted in memory",
+    ("app/core/rate_limiter.py", "RateLimitMiddleware._get_client_identifier"): HANDED_ON,
+    ("app/core/request_guard.py", "_source"): COUNTED_IN_MEMORY,
+    ("app/core/request_guard.py", "Door.connection_made"): COUNTED_IN_MEMORY,
+    ("app/core/websocket_guard.py", "connect_source"): HANDED_ON,
     ("app/core/response_tripwire.py", "_socket_address"): "gives what address_for_record gives",
-    ("app/sftp/sftp_server.py", "_ConnectionAdmission.admit"): "open connections, counted in memory",
-    ("app/sftp/sftp_server.py", "_ConnectionAdmission.authenticated"): "the same",
-    ("app/sftp/sftp_server.py", "_ConnectionAdmission.release"): "the same",
+    ("app/sftp/sftp_server.py", "_ConnectionAdmission.admit"): COUNTED_IN_MEMORY,
+    ("app/sftp/sftp_server.py", "_ConnectionAdmission.authenticated"): COUNTED_IN_MEMORY,
+    ("app/sftp/sftp_server.py", "_ConnectionAdmission.release"): COUNTED_IN_MEMORY,
     ("app/sftp/sftp_server.py", "_MessageSFTPServer._process"): "the networks administrator power applies from",
     ("app/sftp/sftp_server.py", "_MessageSFTPServer.finish_subsystem"): "the same",
     ("app/sftp/sftp_server.py", "SFTPServer.__init__"): "keeps the address apart from what may be written down",
@@ -267,7 +308,7 @@ def _readers(source: str) -> dict:
             elif isinstance(child, ast.Call):
                 name = getattr(child.func, "id", getattr(child.func, "attr", None))
                 first = child.args[0] if child.args else None
-                reads = name in _CALLS or (name == "get" and isinstance(first, ast.Constant)
+                reads = name in _CALLS or (name in ("get", "get_extra_info") and isinstance(first, ast.Constant)
                                            and str(first.value).lower() in _KEYS)
             elif isinstance(child, ast.Attribute):
                 reads = child.attr in _ATTRIBUTES
@@ -298,6 +339,43 @@ def test_every_reader_of_an_address_is_known():
     assert not gone, f"no longer read an address: take them out of READERS: {sorted(gone)}"
 
 
+def _stores_named(source: str) -> set:
+    """What ``source`` names of the places that outlive a connection: the cache, the counts kept in it, the database."""
+    named = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            named |= {part for name in [getattr(node, "module", None) or "", *(a.name for a in node.names)]
+                      for part in name.split(".")}
+        elif isinstance(node, (ast.Name, ast.Attribute)):
+            named.add(getattr(node, "id", getattr(node, "attr", None)))
+    return {n for n in named if any(word in n.lower() for word in ("redis", "rate_limit", "session", "sqlalchemy"))}
+
+
+def test_what_is_said_of_a_reader_is_so():
+    """One that counts "in memory" names no store in its module (the SFTP server's in its class), and one that hands
+    the address to throttle_subject calls it and reads it nowhere else."""
+    for (label, where), what in READERS.items():
+        source = (ROOT / label).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        if what == COUNTED_IN_MEMORY:
+            owner = where.partition(".")[0]
+            held = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == owner), None)
+            text = source if held is None or label.endswith("request_guard.py") else ast.get_source_segment(source, held)
+            assert _stores_named(text) == set(), (label, where)
+        elif what == HANDED_ON:
+            function = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                            and n.name == where.rpartition(".")[2])
+            handed = {id(inner) for n in ast.walk(function) if isinstance(n, ast.Call)
+                      and getattr(n.func, "id", getattr(n.func, "attr", "")) == "throttle_subject"
+                      for inner in ast.walk(n)}
+            reads = [n for n in ast.walk(function) if isinstance(n, ast.Call)
+                     and getattr(n.func, "id", getattr(n.func, "attr", "")) in _CALLS]
+            assert reads and all(id(n) in handed for n in reads), (label, where)
+    # The control: the limit on WebSocket connects is a count in the cache, and its module says so.
+    assert _stores_named((ROOT / "app/core/websocket_guard.py").read_text(encoding="utf-8")) == {
+        "rate_limiter", "check_rate_limit"}
+
+
 def test_the_reading_finds_an_address_taken_past_the_module():
     control = '''
 def a(request): return request.client.host
@@ -308,8 +386,28 @@ def e(headers): return headers.get("X-Forwarded-For")
 def f(scope): return scope["client"][0]
 def g(ip): return f"k:{source_of(ip)}"
 def h(request): return get_client_ip(request), throttle_subject(None), self.client_address
+def i(raw): return raw.get_extra_info("peername")[0]
 '''
-    assert set(_readers(control)) == {"a", "b", "C.d", "e", "f", "g"}
+    assert set(_readers(control)) == {"a", "b", "C.d", "e", "f", "g", "i"}
+
+
+@pytest.mark.parametrize("client", [V4, V6], ids=["IPv4", "IPv6"])
+def test_an_opened_websocket_is_counted_in_the_cache_under_a_stand_in(on, monkeypatch, client):
+    """The limit on WebSocket connects is a count in the cache, on the web address and on the administration alike."""
+    from app.core import rate_limiter as limits, websocket_guard as guard
+    counted = []
+
+    def count(identifier, *a, prefix, **k):
+        counted.append(f"{prefix}:{identifier}")
+        return True, 1, 0
+    monkeypatch.setattr(limits.rate_limiter, "check_rate_limit", count)
+    scope = {"type": "websocket", "path": "/ws/monitor", "headers": [], "client": (client, 5)}
+    assert guard.connect_allowed(guard.connect_source(scope)) is True
+    monkeypatch.setattr(settings, "keep_no_addresses", False)
+    assert guard.connect_allowed(guard.connect_source(scope)) is True
+    in_the_mode, as_shipped = (key.partition("ip:")[2] for key in counted)
+    assert addresses.is_stand_in(in_the_mode), "a client's address in the cache of a vault that keeps none"
+    assert as_shipped == {V4: V4, V6: "2001:db8:aa:bb::/64"}[client]
 
 
 def test_the_two_answers_the_rest_of_the_code_asks_are_none_in_the_mode(on, monkeypatch):
