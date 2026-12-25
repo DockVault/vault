@@ -3848,12 +3848,17 @@ def _activity_events_page(rdb, AuditLog, request, current_user, db, wanted_ids, 
         start_at = ev.decode_cursor(cursor)
         if count_only:
             return {"count": ev.after_cursor(base, AuditLog, start_at).order_by(None).count()}
+        few = ev.few_found(base, AuditLog, filters)
+        total = None
+        if page is not None or start_at is None:
+            total = len(few) if few is not None else base.order_by(None).count()
         if page is not None:
-            total = base.order_by(None).count()
             out.update(total=total, page=page, pages=ev.page_count(total, limit), page_size=limit)
         elif start_at is None:
-            out["total"] = base.order_by(None).count()
-        if page is not None and start_at is None:
+            out["total"] = total
+        if few is not None:
+            rows, more = ev.page_of_few(base, AuditLog, few, start_at, page, limit)
+        elif page is not None and start_at is None:
             try:
                 rows, more = ev.numbered_page(base, AuditLog, page, limit, out["total"])
             except ev.PageTooFar:

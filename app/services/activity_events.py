@@ -475,6 +475,38 @@ def numbered_page(base, AuditLog, page: int, size: int, total: int):
     return list(reversed(rows)), skip > 0
 
 
+#: Up to this many events that match are counted and paged from one read of the table.
+FEW = 5_000
+
+
+def few_found(q, AuditLog, filters: dict):
+    """The (time, id) of every row of ``q``, newest first, when ``filters`` choose rows and at most FEW match;
+    otherwise None. A page is found by walking the rows from the newest, which is quick where many match. Where few do,
+    the walk goes through the whole table after the count already has: these are then read once, for both."""
+    if not any(key not in _CHOOSE_NO_ROWS and not is_empty_filter(value) for key, value in filters.items()):
+        return None
+    found = q.order_by(None).with_entities(AuditLog.timestamp, AuditLog.id).limit(FEW + 1).all()
+    return None if len(found) > FEW else sorted(((ts, row_id) for ts, row_id in found), reverse=True)
+
+
+#: The filters that leave most rows in, or are answered by the walk itself: a time range is a part of it.
+_CHOOSE_NO_ROWS = frozenset({"start", "end", "ids", "hidden_cases", "words_kept", "own_refusals", "user_exact"})
+
+
+def page_of_few(q, AuditLog, found, cursor, page: Optional[int], size: int):
+    """(rows newest first, whether older rows follow) of what few_found found: after ``cursor`` when there is one,
+    otherwise the numbered ``page``, or the newest rows without one."""
+    if cursor is not None:
+        first = next((n for n, key in enumerate(found) if key < cursor), len(found))
+    else:
+        first = (max(1, page or 1) - 1) * size
+    ids = [row_id for _ts, row_id in found[first:first + size]]
+    if not ids:
+        return [], False
+    rows = q.filter(AuditLog.id.in_(ids)).order_by(AuditLog.timestamp.desc(), AuditLog.id.desc()).all()
+    return rows, first + size < len(found)
+
+
 def after_cursor(q, AuditLog, cursor: Optional[Tuple[datetime, uuid.UUID]]):
     """Rows older than the cursor, in the page order (newest first, id as the tie-break)."""
     if cursor is None:
