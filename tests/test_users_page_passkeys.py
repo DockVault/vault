@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 _SHIPPED = ("_el", "parseServerTime", "formatDayMonth", "_changedBy", "pendingApproval", "confirmCredentialChange",
             "_passkeysShownFor", "loadUserPasskeys", "renderUserPasskeys", "_passkeyWhen", "_passkeyStateText",
-            "_zkKeyHoldSays", "removeUserPasskey", "_passkeysCounted", "_passkeysHeld",
+            "_zkKeyHoldSays", "passkeysInWords", "passkeysThatStay", "removeUserPasskey", "_passkeysCounted", "_passkeysHeld",
             "renderUserDetail", "serverSaid")
 
 
@@ -69,6 +69,7 @@ const showConfirm = async (message, title, input, label) => { confirms.push([mes
 const showSuccess = (m) => toasts.push(['success', m]);
 const showError = (m) => toasts.push(['error', m]);
 const showHeldChange = (r) => toasts.push(['held', r.message]);
+const showToast = (m, type, ms) => toasts.push([type, m, ms]);
 const loadUsers = async () => { reloads.push(1); };
 const svgUseIcon = () => document.createElement('svg');
 const iconSvg = () => '';
@@ -185,6 +186,47 @@ out({ declined, confirm: confirms[1], deletes: asked.filter((a) => a.method === 
     assert got["deletes"] == ["/users/u-carol/passkeys/k-1"]
     assert got["toasts"] == [["success", "Passkey removed. carol was signed out everywhere."]]
     assert got["reloads"] == 1
+
+
+def test_whoever_takes_the_last_asked_for_passkey_away_is_told_which_ones_still_sign_in():
+    """The passkeys of the offer are never asked for after the password, and one of them may have been made by somebody
+    who knew it. Before the removal the page names each, with the day it was added, and after it again: it signs in, and
+    becomes the account's second factor at its first sign-in."""
+    got = _node(r"""
+const key = (id, label, more) => Object.assign({ id, label, created_at: '2026-06-03T10:00:00Z', last_used_at: null,
+    synced: false, provisional: false, usable: true, user_verified: true, asked_after_password: true }, more);
+const said = async (keys, answer) => {
+    answers['/users/u-carol/passkeys'] = { passkeys: keys, limit: 20 };
+    answers['/users/u-carol/passkeys/k-1'] = answer;
+    confirms.length = toasts.length = 0;
+    await loadUserPasskeys('u-carol');
+    host.querySelector('.user-passkey-remove-btn').click();
+    await tick(); await tick(); await tick();
+    return { before: confirms[0][0], after: toasts[0] };
+};
+const quiet = { asked_after_password: false };
+out({ one: await said([key('k-1', 'phone'), key('k-2', 'Windows computer', quiet)],
+          { removed: true, passkeys_that_stay: [{ label: 'Windows computer', created_at: '2026-06-03T10:00:00Z' }] }),
+      two: await said([key('k-1', 'phone'), key('k-2', '', quiet), key('k-3', 'Mac', quiet)],
+          { removed: true, passkeys_that_stay: [{ label: '', created_at: '2026-06-03T10:00:00Z' }, { label: 'Mac', created_at: null }] }),
+      none: await said([key('k-1', 'phone'), key('k-2', 'tablet'), key('k-3', 'old', { asked_after_password: false, usable: false })],
+          { removed: true }),
+      day: new Date('2026-06-03T10:00:00Z').toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }),
+      six: passkeysInWords(['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((label) => ({ label }))) });
+""")
+    day = got["day"]
+    one = (f"carol’s account keeps 1 passkey: “Windows computer” (added on {day}). It signs in without the password. "
+           "If carol does not know it, remove it too.")
+    two = (f"carol’s account keeps 2 passkeys: one without a name (added on {day}) and “Mac”")
+    assert one in got["one"]["before"]
+    assert got["one"]["after"] == ["warning", "Passkey removed. carol was signed out everywhere and holds no second "
+                                              "factor now. " + one, 30000]
+    assert two + f" (added on {day}). They sign in without the password. If carol does not know one of them, remove " \
+        "it too." in got["two"]["before"]
+    assert two + ". They sign in" in got["two"]["after"][1]
+    assert "keeps" not in got["none"]["before"]
+    assert got["none"]["after"] == ["success", "Passkey removed. carol was signed out everywhere."]
+    assert got["six"] == "7 passkeys: “a”, “b”, “c”, “d”, “e” and 2 more"
 
 
 def test_a_removal_promises_an_emailed_code_only_where_the_vault_can_send_one():

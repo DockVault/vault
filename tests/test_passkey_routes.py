@@ -619,6 +619,18 @@ def test_an_administrator_removes_a_passkey_as_a_credential_change_and_never_the
     h.rows().append(own)
     status, out = _call(h.S, "DELETE", f"/users/{admin.id}/passkeys/{own.id}")
     assert status == 400 and "profile" in out["detail"] and own.retired_at is None
+    # With a passkey that was never asked for after the password still there, the answer names it, and so does the
+    # owner's notice.
+    target.second_factor_reset_at = None
+    row = lambda label, asked: types.SimpleNamespace(**{**vars(key), "id": uuid.uuid4(), "retired_at": None, "label": label,
+                                                        "asked_after_password": asked, "rp_id": RP_ID,
+                                                        "created_at": datetime(2026, 12, 3, 9)})
+    lost, offered = row("phone", None), row("Mac", False)
+    h.rows()[:] = [lost, offered]
+    status, out = _call(h.S, "DELETE", f"/users/{target.id}/passkeys/{lost.id}")
+    assert status == 200 and out == {"removed": True, "passkeys_that_stay": [
+        {"label": "Mac", "created_at": "2026-12-03T09:00:00Z"}]}, out
+    assert 'still has 1 passkey: "Mac" (added on 3 December 2026)' in h.notices[-1]["body"]
 
 
 @pytest.mark.parametrize("left, marked", [

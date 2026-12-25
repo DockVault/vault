@@ -114,24 +114,28 @@ def test_an_account_with_passkeys_is_told_they_sign_in_without_the_password(db, 
                   {"rp_id": "old.example.test"}):
         _passkey(db, alice, **state)
     api._remind_of_ssh_keys(db, alice)
-    assert told == [] and api._passkeys_that_sign_in_alone(db, alice) == 0
+    assert told == [] and api._passkeys_that_sign_in_alone(db, alice) == []
     with monkeypatch.context() as off:                      # one that never checked the person comes after the password
         off.setattr("app.core.webauthn_settings.require_uv", lambda: False)
-        assert api._passkeys_that_sign_in_alone(db, alice) == 0
-    _passkey(db, alice)
+        assert api._passkeys_that_sign_in_alone(db, alice) == []
+    _passkey(db, alice, label="Mac", created_at=datetime(2026, 12, 3, 9))
     api._remind_of_ssh_keys(db, alice)
     ((ids, ntype, title, body, target),) = told
     assert ids == [str(alice.id)] and ntype == "account_changed" and target == "#profile/sign-in"
     assert title == "Your account keeps its passkeys"
-    assert "Your account has 1 passkey. It still signs you in without the password" in body
+    # By its name and the day it was added: the one somebody else made is told from the others by that.
+    assert ('Your account has 1 passkey: "Mac" (added on 3 December 2026). It still signs you in without the password'
+            in body)
     assert "a new password does not remove a passkey" in body and "remove any you do not recognise" in body
-    _passkey(db, alice, asked_after_password=False)          # one from the offer signs in alone just the same
+    # One from the offer signs in alone just the same.
+    _passkey(db, alice, asked_after_password=False, label="Windows computer", created_at=datetime(2026, 12, 9, 9))
     _key(db, alice, "laptop")
     _device(db, alice)
     api._remind_of_ssh_keys(db, alice, changed=True)
     _ids, _ntype, title, body, target = told[-1]
     assert title == "Your account keeps its passkeys, SSH keys and devices" and target == "#profile/sign-in"
-    assert body.startswith("Your password was changed. Your account has 2 passkeys. They still sign you in ")
+    assert body.startswith('Your password was changed. Your account has 2 passkeys: "Mac" (added on 3 December 2026) '
+                           'and "Windows computer" (added on 9 December 2026). They still sign you in ')
     assert "Your account has 1 SSH key." in body and "Your account also has 1 registered device." in body
 
 

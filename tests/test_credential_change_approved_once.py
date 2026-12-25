@@ -118,7 +118,7 @@ def test_a_change_refused_while_applying_leaves_the_request_held(factory, monkey
         s.close()
 
 
-def test_an_approved_passkey_removal_names_the_passkey_in_its_record(factory, applied):
+def test_an_approved_passkey_removal_names_the_passkey_in_its_record(factory, applied, monkeypatch):
     # A removal held under the two-person rule and approved later writes no passkey_admin_removed row: its
     # approval's record is the one an administrator finds, so it names the passkey that was removed.
     s = factory()
@@ -132,10 +132,20 @@ def test_an_approved_passkey_removal_names_the_passkey_in_its_record(factory, ap
         held = cc.hold(s, kind=cc.PASSKEY, target_id=carol.id, requester_id=alice.id, requester_name="alice",
                        summary="s", payload={"passkey_id": key})
         s.commit()
-        api._approve_credential_change(s, held, carol, approver=bob)
+        answer = api._approve_credential_change(s, held, carol, approver=bob)
         assert applied == [(cc.PASSKEY, {"passkey_id": key})]
         (row,) = s.query(AuditLog).filter(AuditLog.action == "credential_change_approved").all()
         assert row.details["kind"] == cc.PASSKEY and row.details["passkey_id"] == key, row.details
+        assert "passkeys_that_stay" not in answer
+        # Where the account is left with no factor, whoever approves is told which passkeys still sign it in, as
+        # whoever removes one at once is.
+        stay = [{"label": "Mac", "created_at": "2026-12-03T09:00:00Z"}]
+        monkeypatch.setattr(api, "_apply_credential_change", lambda *a, **k: {
+            "passkey_id": key, "left_without_a_factor": True, "passkeys_that_stay": stay})
+        held = cc.hold(s, kind=cc.PASSKEY, target_id=carol.id, requester_id=alice.id, requester_name="alice",
+                       summary="s", payload={"passkey_id": key})
+        s.commit()
+        assert api._approve_credential_change(s, held, carol, approver=bob) == {"passkeys_that_stay": stay}
     finally:
         s.close()
 

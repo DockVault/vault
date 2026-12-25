@@ -10014,7 +10014,9 @@ async function decideCredentialRequest(req, action, btn) {
         if (action === 'approve') {
             if (r && r.reset_link) _showResetLinkModal(r.reset_link, who, r.expires_in_minutes);
             else if (r && r.email_sent === false) showError('Approved, but the reset link could not be emailed. Check the email settings.');
-            else showSuccess('Approved. The change was made.');
+            else if (r && r.passkeys_that_stay && r.passkeys_that_stay.length) {
+                showToast('Approved. The passkey is removed. ' + passkeysThatStay(who, r.passkeys_that_stay), 'warning', 30000);
+            } else showSuccess('Approved. The change was made.');
         } else {
             showSuccess(action === 'withdraw' ? 'Request withdrawn. Nothing was changed.' : 'Request denied. Nothing was changed.');
         }
@@ -10878,6 +10880,29 @@ async function loadUserPasskeys(userId, root = document) {
     renderUserPasskeys(userId, (data && Array.isArray(data.passkeys)) ? data.passkeys : [], root);
 }
 
+// Passkeys in a sentence: how many, and each by its name and the day it was added, so that its owner can tell the one
+// that is not theirs. Of more than five, the first five.
+function passkeysInWords(keys) {
+    const named = keys.map((key) => {
+        const added = parseServerTime(key.created_at);
+        return (key.label ? '“' + key.label + '”' : 'one without a name') + (added
+            ? ' (added on ' + added.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) + ')' : '');
+    });
+    if (named.length > 5) named.splice(5, named.length, (keys.length - 5) + ' more');
+    const last = named.pop();
+    return keys.length + (keys.length === 1 ? ' passkey: ' : ' passkeys: ')
+        + (named.length ? named.join(', ') + ' and ' : '') + last;
+}
+
+// What an administrator is told of the passkeys an account keeps, which sign it in without its password.
+function passkeysThatStay(name, keys) {
+    if (!keys || !keys.length) return '';
+    const one = keys.length === 1;
+    return name + '’s account keeps ' + passkeysInWords(keys) + '. ' + (one ? 'It signs' : 'They sign')
+        + ' in without the password. If ' + name + ' does not know ' + (one ? 'it, remove it' : 'one of them, remove it')
+        + ' too.';
+}
+
 function renderUserPasskeys(userId, keys, root = document) {
     const host = root.querySelector(`.user-passkeys-list[data-user-id="${userId}"]`);
     if (!host) return;
@@ -10921,7 +10946,7 @@ function renderUserPasskeys(userId, keys, root = document) {
             const remove = _el('button', 'btn btn-sm btn-danger user-passkey-remove-btn', 'Remove');
             remove.type = 'button';
             remove.setAttribute('aria-label', 'Remove the passkey ' + (key.label || 'with no name'));
-            remove.addEventListener('click', () => removeUserPasskey(userId, key, remove));
+            remove.addEventListener('click', () => removeUserPasskey(userId, key, remove, keys));
             item.appendChild(remove);
         }
         host.appendChild(item);
@@ -10944,14 +10969,18 @@ function _zkKeyHoldSays(u) {
         + (smtp === true ? '.' : ' (where this vault sends no email, only the person who runs the server can lift that).');
 }
 
-async function removeUserPasskey(userId, key, btn) {
+async function removeUserPasskey(userId, key, btn, keys = []) {
     const u = (usersView.users || []).find(x => x.id === userId);
     const name = u ? u.username : 'this user';
+    // The passkeys never asked for after the password go on signing the account in when this one is gone. Whose they
+    // are, only the person can say.
+    const stay = passkeysThatStay(name, keys.filter((k) => k.id !== key.id && k.usable && k.asked_after_password === false));
     const which = key.label ? 'the passkey “' + key.label + '”' : 'this passkey';
     if (!await confirmCredentialChange(u, 'The passkey is removed',
         'Remove ' + which + ' from ' + name + '’s account? It no longer signs them in or confirms it is them. All of '
         + name + '’s sessions end, everywhere, and they sign in again with what their account still has; if it was '
-        + 'the last second factor it held, they set one up again at their next sign-in. It counts as a change to their '
+        + 'the last second factor it held, they set one up again at their next sign-in with the password. '
+        + (stay ? stay + ' ' : '') + 'It counts as a change to their '
         + 'sign-in details: for 14 days another change needs a second administrator, and, ' + _zkKeyHoldSays(u),
         'Remove the passkey?')) return;
     if (btn) btn.disabled = true;
@@ -10959,7 +10988,10 @@ async function removeUserPasskey(userId, key, btn) {
         const r = await apiRequest(`/users/${encodeURIComponent(userId)}/passkeys/${encodeURIComponent(key.id)}`,
             { method: 'DELETE' });
         if (r && r.held) showHeldChange(r);
-        else showSuccess('Passkey removed. ' + name + ' was signed out everywhere.');
+        else if (r && r.passkeys_that_stay && r.passkeys_that_stay.length) {
+            showToast('Passkey removed. ' + name + ' was signed out everywhere and holds no second factor now. '
+                + passkeysThatStay(name, r.passkeys_that_stay), 'warning', 30000);
+        } else showSuccess('Passkey removed. ' + name + ' was signed out everywhere.');
     } catch (e) {
         if (!(e && e.shown)) showError(serverSaid(e, 'Could not remove the passkey.'));
     } finally {

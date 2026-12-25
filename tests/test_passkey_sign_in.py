@@ -273,6 +273,7 @@ def test_where_a_factor_is_demanded_the_offered_passkey_becomes_it_at_its_first_
     whoever knew it, for ever. The key that signed in is that factor from then on. The sign-in itself is whole."""
     from app.core.active_factors import active_factors
     h, alice, auth, row, told = _an_offered_key(monkeypatch, second_factor_reset_at=datetime(2026, 11, 20))
+    row.created_at = datetime(2026, 11, 3, 9, 30)
     assert active_factors(h.db, alice.id).owed_after_password is False
     status, body = h.sign_in(auth)
     assert status == 200 and "access_token" in body, body
@@ -280,8 +281,16 @@ def test_where_a_factor_is_demanded_the_offered_passkey_becomes_it_at_its_first_
     assert active_factors(h.db, alice.id).owed_after_password is True
     assert ("action", "passkey_asked_changed") in h.audits
     ((title, change, more),) = told
-    assert title == "A passkey is asked for after your password" and "Windows computer" in change
-    assert "another device" in more["what_to_do"]
+    assert title == "A passkey is asked for after your password"
+    # Which passkey, and since when it is there: the owner may never have made it.
+    assert 'The passkey "Windows computer", added on 3 November 2026, was used to sign in' in change
+    assert "Your password alone no longer signs you in." in change
+    # Said to the owner who made it (a second way in, while this one is open), and to one who did not and may be
+    # locked out by it: the way out is an administrator.
+    advice = more["what_to_do"]
+    assert "add an authenticator app, or a passkey on a security key or another device" in advice
+    assert "while you are still signed in" in advice
+    assert "If you did not add it, tell an administrator at once, even if you can no longer sign in." in advice
     # Once: it is an ordinary passkey now.
     assert h.sign_in(auth, sign_count=2)[0] == 200 and len(told) == 1
 

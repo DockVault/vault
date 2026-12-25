@@ -8605,8 +8605,11 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
             # under way with them. The person signs in again with what the account still has.
             _revoke_sessions(db, user_id=target.id, actor_username=actor_name, why="sign_in")
             sign_in.spend_sign_ins_under_way(db, target.id)
+        # Left with no factor, the account may still hold passkeys that were never asked for after the password. Each
+        # signs in, and becomes the factor at its first sign-in: whoever removed this one, and the owner, are told.
+        stay = _passkeys_that_sign_in_alone(db, target) if left_without else []
         return {"passkey_id": str(row.id), "passkey_label": row.label or "", "left_without_a_factor": left_without,
-                "signed_out": bool(for_someone_else)}
+                "signed_out": bool(for_someone_else), **({"passkeys_that_stay": stay} if stay else {})}
     raise ValueError(f"unknown credential change: {kind}")
 
 
@@ -9027,8 +9030,13 @@ def _credential_change_notice(kind, result, by_host=False, *, mask_new_email=Fal
         label = result.get("passkey_label") or ""
         named = f"the passkey \"{label}\"" if label else "an unnamed passkey"
         out = " Your account was signed out everywhere." if result.get("signed_out") else ""
-        last = (" It was your account's last second factor: you will set up a new one at your next sign-in."
-                if result.get("left_without_a_factor") else "")
+        stay = result.get("passkeys_that_stay") or []
+        last = ("" if not result.get("left_without_a_factor") else
+                " It was your account's last second factor: you will set up a new one at your next sign-in." if not stay
+                else " It was the last one your account was asked for after the password. Your account still has "
+                     f"{_passkeys_in_words(stay)}. {'It signs' if len(stay) == 1 else 'They sign'} in without the "
+                     "password. At your next sign-in with the password you set up a new second factor. Then look at your "
+                     "passkeys under Your account, and remove any you do not recognise.")
         return ("A passkey was removed from your account",
                 f"{who} removed {named} from your account. It can no longer sign in or prove a step-up.{out}{last}")
     return ("Your account was changed", f"{who} changed your sign-in details.")
@@ -9939,17 +9947,33 @@ def _devices_that_sync(db, user_id) -> int:
         Device.expires_at.is_(None) | (Device.expires_at > datetime.utcnow())).count()
 
 
-def _passkeys_that_sign_in_alone(db, user) -> int:
-    """How many of the account's passkeys sign ``user`` in without the password (:func:`_passkey_signs_in_alone`). A
-    new password leaves them all, so whoever sets one is told of them."""
+def _passkeys_that_sign_in_alone(db, user) -> list:
+    """The account's passkeys that sign ``user`` in without the password (:func:`_passkey_signs_in_alone`), oldest
+    first, each as {label, created_at}. A new password leaves them all, so whoever sets one is told of them; and so is
+    an administrator who takes away the last passkey the account is asked for."""
     from app.core import webauthn_settings
-    from app.core.models import WebAuthnCredential
     if not webauthn_settings.usable_passkeys(db, user.id):
-        return 0
-    return sum(1 for key in db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id == user.id,
-                                                                WebAuthnCredential.retired_at.is_(None)).all()
-               if getattr(key, "uv_initialized", False) and _passkey_signs_in_alone(db, user, key)
-               and webauthn_settings.why_a_key_is_no_factor(db, key) is None)
+        return []
+    return [{"label": getattr(key, "label", None) or "", "created_at": _passkey_time(getattr(key, "created_at", None))}
+            for key in _passkeys_of(db, user.id)
+            if key.retired_at is None and getattr(key, "uv_initialized", False) and _passkey_signs_in_alone(db, user, key)
+            and webauthn_settings.why_a_key_is_no_factor(db, key) is None]
+
+
+# How many passkeys a sentence names, before it only counts the rest.
+PASSKEYS_NAMED = 5
+
+
+def _passkeys_in_words(keys) -> str:
+    """``keys`` (:func:`_passkeys_that_sign_in_alone`) for a sentence: how many, and each by its name and the day it was
+    added, so that its owner can tell the one that is not theirs."""
+    named = [(f'"{key["label"]}"' if key["label"] else "one without a name")
+             + (f" (added on {_cc_date(datetime.fromisoformat(key['created_at'].replace('Z', '+00:00')))})"
+                if key["created_at"] else "") for key in keys]
+    if len(named) > PASSKEYS_NAMED:
+        named = named[:PASSKEYS_NAMED] + [f"{len(named) - PASSKEYS_NAMED} more"]
+    return (f"{len(keys)} passkey{'' if len(keys) == 1 else 's'}: "
+            + (named[0] if len(named) == 1 else ", ".join(named[:-1]) + " and " + named[-1]))
 
 
 def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str] = None) -> Optional[dict]:
@@ -9968,9 +9992,9 @@ def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str]
         return None
     said = [opening or f"Your password was {'changed' if changed else 'reset'}."]
     if passkeys:
-        some, still = (("1 passkey", "It still signs") if passkeys == 1 else
-                       (f"{passkeys} passkeys", "They still sign"))
-        said.append(f"Your account has {some}. {still} you in without the password: a new password does not remove a "
+        still = "It still signs" if len(passkeys) == 1 else "They still sign"
+        said.append(f"Your account has {_passkeys_in_words(passkeys)}. {still} you in without the password: a new "
+                    "password does not remove a "
                     "passkey. Look at them under Your account, and remove any you do not recognise.")
     if kept:
         keys, still = (("1 SSH key", "It still signs") if kept == 1 else (f"{kept} SSH keys", "They still sign"))
@@ -16287,7 +16311,8 @@ async def admin_remove_passkey(
     """Admin: remove (retire) one of a user's passkeys. A credential change under the two-person rule
     (app/core/credential_changes.py): the second change to the same account within 14 days waits for another
     administrator (202). The owner is told. An administrator never adds a passkey for someone else: there is no
-    route for it. Your own passkeys are removed from your profile, under that route's guards."""
+    route for it. Your own passkeys are removed from your profile, under that route's guards. Where the account is
+    left with no second factor, ``passkeys_that_stay`` names the passkeys that still sign it in."""
     from app.core import credential_changes as cc
     target = db.query(User).filter(User.id == user_id).first()
     if not target:
@@ -16313,7 +16338,7 @@ async def admin_remove_passkey(
     except Exception:      # noqa: BLE001
         pass
     _notify_credential_change(db, cc.PASSKEY, target, outcome.result, by_name=current_user.username)
-    return {"removed": True}
+    return {"removed": True, **{k: outcome.result[k] for k in ("passkeys_that_stay",) if k in outcome.result}}
 
 
 # --- Passkeys: signing in ------------------------------------------------------------------------
@@ -16556,7 +16581,7 @@ def _ask_for_the_passkey_a_demand_was_met_with(db, user, row, request) -> None:
         row.asked_after_password = True
         if getattr(user, "second_factor_reset_at", None) is not None:
             user.second_factor_reset_at = None                     # a factor is set up again
-        label = row.label or ""
+        label, added = row.label or "", _cc_date(row.created_at)
         db.commit()
     except Exception as e:      # noqa: BLE001 -- the person is signed in
         db.rollback()
@@ -16564,11 +16589,16 @@ def _ask_for_the_passkey_a_demand_was_met_with(db, user, row, request) -> None:
         return
     _passkey_audit(db, user, request, "passkey_asked_changed",
                    {"passkey_id": str(key_id), "asked": True, "reason": "second_factor_required"})
-    named = f"your passkey \"{label}\"" if label else "your passkey"
+    named = f"The passkey \"{label}\"" if label else "A passkey without a name"
+    # Said to two people who cannot be told apart: the owner, who needs a second way in while this one is open, and an
+    # owner whose account somebody else signed in to, who may have no way in any more.
     _passkey_notice(db, user, "A passkey is asked for after your password",
-                    f"A second factor is required for your account, so {named} is now asked for after your password too.",
-                    what_to_do="Before you sign in on another device, add a passkey there or an authenticator app, under "
-                               "Your account.")
+                    f"A second factor is required for your account. {named}, added on {added}, was used to sign in, so "
+                    "it is that second factor now. Your password alone no longer signs you in.",
+                    what_to_do="If the passkey is yours, add an authenticator app, or a passkey on a security key or "
+                               "another device, under Your account while you are still signed in. If you did not add "
+                               "it, tell an administrator at once, even if you can no longer sign in. They can remove "
+                               "it and set a new password for you.")
 
 
 @app.post("/auth/passkeys/sign-in/verify")
@@ -18245,7 +18275,8 @@ def _approve_credential_change(db, change, target, *, approver, request=None) ->
         record(result)
     db.commit()
     _announce_decided_change(db, change, target, cc.APPROVED, result)
-    return {k: result[k] for k in ("reset_link", "expires_in_minutes", "email_sent") if k in result}
+    return {k: result[k] for k in ("reset_link", "expires_in_minutes", "email_sent", "passkeys_that_stay")
+            if k in result}
 
 
 @app.get("/admin/credential-requests")

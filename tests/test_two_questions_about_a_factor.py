@@ -462,6 +462,24 @@ def test_an_administrator_taking_the_real_key_away_leaves_the_next_one_to_be_set
     done = h.S._make_credential_change(h.db, cc.PASSKEY, h.user, {"passkey_id": str(real.id)}, actor_id=uuid.uuid4(),
                                        actor_name="root", for_someone_else=True)
     assert done["left_without_a_factor"] is True and h.user.second_factor_reset_at is not None
+    # It still signs in, and becomes the factor at its first sign-in: whoever took the real one away is told of it by
+    # its name and its day, and so is the owner, in place of "your account's last second factor".
+    assert done["passkeys_that_stay"] == [{"label": offered.label, "created_at": offered.created_at.isoformat() + "Z"}]
+    title, said = h.S._credential_change_notice(cc.PASSKEY, done)
+    assert title == "A passkey was removed from your account"
+    named = f'"{offered.label}"' if offered.label else "one without a name"
+    assert f"Your account still has 1 passkey: {named} (added on {h.S._cc_date(offered.created_at)}). It signs in" in said
+    assert "remove any you do not recognise" in said and "your account's last second factor" not in said
+
+
+def test_a_sentence_names_the_passkeys_with_their_day_and_counts_the_rest():
+    from app.api import api_server as S
+    key = lambda label, day: {"label": label, "created_at": f"2026-12-{day:02d}T23:59:00Z"}
+    assert S._passkeys_in_words([key("Mac", 3)]) == '1 passkey: "Mac" (added on 3 December 2026)'
+    assert S._passkeys_in_words([key("Mac", 3), {"label": "", "created_at": None}]) == \
+        '2 passkeys: "Mac" (added on 3 December 2026) and one without a name'
+    many = S._passkeys_in_words([key(f"k{n}", n) for n in range(1, 8)])
+    assert many.startswith('7 passkeys: "k1" (added on 1 December 2026), "k2"') and many.endswith(" and 2 more")
 
 
 def test_the_page_is_told_what_is_held_and_whether_it_is_owed(monkeypatch):
