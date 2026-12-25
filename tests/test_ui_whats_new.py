@@ -8,6 +8,7 @@ told more than is theirs, is in tests/test_whats_new.py; the page's own rules in
 """
 import json
 import re
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -452,7 +453,10 @@ def test_show_me_goes_to_every_place_and_back(page: Page, person, an_administrat
             if not h.get("target") or (h["for"] == "administrators") is not administrators:
                 continue
             where = f"{version['version']} {h['id']} -> {h['target']}"
-            page.evaluate("([v, h]) => { WhatsNew.open(v, h); }", [version["version"], h["id"]])
+            # The first window notes that What's new was opened. That may go out a moment after the window stands, and
+            # belongs to the opening, not to the way there.
+            with nullcontext() if been else page.expect_request("**/users/me/whats-new"):
+                page.evaluate("([v, h]) => { WhatsNew.open(v, h); }", [version["version"], h["id"]])
             expect(page.locator(TITLE)).to_have_text(h["title"])
             expect(page.locator(SHOW_ME)).to_be_visible()
             wrote.clear()
