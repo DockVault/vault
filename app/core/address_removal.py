@@ -355,15 +355,21 @@ def _statistics(p, tables) -> bool:
 
 
 def _sample_dropped(p, table, column) -> None:
-    """Drop PostgreSQL's sample of ``column``: the column is given the type it has. A table that stays busy raises."""
+    """Drop PostgreSQL's sample of ``column``: the column is given the type it has. That also puts back how the server
+    stores the type's values, which is set again where it was chosen (the packed audit blocks, stored without a
+    second compression). A table that stays busy raises."""
     from sqlalchemy import text
     for turn in range(1, _LOCK_TRIES + 1):
         try:
             with p.transaction() as db:
                 db.execute(text(f"SET LOCAL lock_timeout = {_LOCK_MS}"))
-                kind = db.execute(text("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = "
-                                       "to_regclass(:t) AND attname = :c"), {"t": table, "c": column}).scalar_one()
+                asked = text("SELECT format_type(atttypid, atttypmod), CASE attstorage WHEN 'e' THEN 'EXTERNAL' WHEN "
+                             "'m' THEN 'MAIN' WHEN 'x' THEN 'EXTENDED' ELSE 'PLAIN' END FROM pg_attribute "
+                             "WHERE attrelid = to_regclass(:t) AND attname = :c")
+                kind, stored = db.execute(asked, {"t": table, "c": column}).one()
                 db.execute(text(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE {kind}"))
+                if db.execute(asked, {"t": table, "c": column}).one()[1] != stored:
+                    db.execute(text(f"ALTER TABLE {table} ALTER COLUMN {column} SET STORAGE {stored}"))
             return
         except Exception as exc:  # noqa: BLE001 -- raised again but for a lock that may be free in a moment
             if turn == _LOCK_TRIES or not _lock_not_had(exc):

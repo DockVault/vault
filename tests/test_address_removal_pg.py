@@ -320,6 +320,26 @@ def test_a_reader_of_a_moment_is_waited_for_within_the_pass(full, jobs, monkeypa
     assert jobs.record()["stored"] is True and set(_sampled(full)) == RECORDED
 
 
+def test_a_column_keeps_its_storage_choice_where_its_sample_is_dropped(full, jobs):
+    """The packed audit blocks are stored without the server's own compression, a choice made at each start; dropping
+    the sample gave it up until the next one. Mutation: the storage not set again: caught."""
+    asked = ("SELECT (SELECT attstorage FROM pg_attribute WHERE attrelid = 'audit_archive_blocks'::regclass AND attname "
+             "= 'payload'), (SELECT count(*) FROM pg_stats WHERE tablename = 'audit_archive_blocks' AND attname = "
+             "'payload')")
+    with full.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+        c.execute(m.AuditArchiveBlock.__table__.insert(), [
+            dict(day=NOW.date(), part=n, first_hour=NOW, last_hour=NOW, row_count=1, codec="zstd", format=1,
+                 payload=b"packed %d" % (n % 5), raw_bytes=9, aggregates={}, created_at=NOW) for n in range(40)])
+        c.execute(text("ANALYZE audit_archive_blocks"))
+        c.execute(text("DELETE FROM audit_archive_blocks"))
+        assert tuple(c.execute(text(asked)).one()) == ("e", 1), "an old sample of a table with no rows left"
+    _removed_from_the_audit_log(full)
+    jobs(gone.run_stored)
+    jobs(gone.run_recorded)
+    with full.connect() as c:
+        assert tuple(c.execute(text(asked)).one()) == ("e", 0)
+
+
 def test_a_persons_own_words_keep_their_sample_and_the_job_still_ends(full, jobs):
     """A notice may hold an address a person wrote to another: theirs, and no reason to go on for ever."""
     with full.begin() as c:
