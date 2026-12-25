@@ -18,8 +18,8 @@ HARNESS = ROOT / "tests" / "js" / "note_link_page.js"
 NOTE = ["plan", "buy bread\n<b>two</b>", "for you"]
 NOTHING = ["", "", ""]
 READ = {"first": "reveal", "seen": "content", "note": NOTE, "words": "", "views": 1}
-CUT = ("The address of this link is not complete, or something was added to it. Open the link again from the message "
-       "you got, with everything after the # sign.")
+CUT = ("The address of this link is not complete, or something was added to it. Copy the whole address from the "
+       "message you got, and open it again.")
 CANNOT = ("This browser cannot open an encrypted note here. Use a current browser, and an address that begins with "
           "https.")
 OTHER = ("This link was made for an encrypted note, and the server sent something else. It is not shown. Tell the "
@@ -115,10 +115,12 @@ def test_what_was_put_behind_the_address_does_not_keep_the_note_closed(seen):
 
 def test_a_key_that_came_in_the_path_is_never_sent_on(seen):
     """Some mail filters write %23 for the #. The first request, for the page, has it then; no later one does, and the
-    address bar is cleaned of it. Mutations: the path not cut at the #, decoded once only, not cleaned."""
+    address bar is cleaned of it, also where a % behind it cannot be decoded, another # follows or it stands behind a
+    question mark. Mutations: the path not cut at the #, cut after it was decoded, one %25 only, not cleaned."""
     asks = [["address", "/l/tokentoken"], ["/note-links/tokentoken/redeem", {"peek": True}],
             ["/note-links/tokentoken/redeem", {}]]
-    for one in ("once", "twice", "added"):
+    for one in ("once", "twice", "four times", "added", "a stray sign", "half a sign", "twice and a stray sign",
+                "and another #", "behind a ?"):
         assert seen["path"][one] == {**READ, "asked": asks}, one
     assert seen["path"]["some"] == {**_refused(CUT), "asked": asks[:2]}
 

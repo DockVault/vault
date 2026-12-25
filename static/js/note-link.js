@@ -21,36 +21,37 @@
   function $(id) { return document.getElementById(id); }
 
   // The token is the last part of /l/{token}. Some mail filters and chats write %23 for the # of an address, and some
-  // do so twice: what follows it there is the key too. A % that stands for nothing is left as it is.
+  // do so more than once: what follows it there is the key too, also behind a ?. It is looked for before anything is
+  // decoded: a % that stands for nothing, which cannot be, is left as it is.
+  var HASH_WRITTEN = /%(?:25)*23/;
   var parts = window.location.pathname.split("/").filter(Boolean);
   var token = parts.length ? parts[parts.length - 1] : "";
-  for (var again = 0; again < 3 && token.indexOf("#") < 0; again++) {
-    try { token = decodeURIComponent(token); } catch (_) { break; }
-  }
-  var keyInPath = "";
-  if (token.indexOf("#") >= 0) {
-    keyInPath = token.slice(token.indexOf("#") + 1);
-    token = token.slice(0, token.indexOf("#"));
-  }
+  var split = HASH_WRITTEN.exec(token);
+  if (split) token = token.slice(0, split.index);
+  try { token = decodeURIComponent(token); } catch (_) { /* as it is */ }
+  split = split || HASH_WRITTEN.exec(window.location.search);
+  var keyInPath = split ? split.input.slice(split.index + split[0].length) : "";
 
   var library = null;        // of static/js/ecc_crypto.js, where the browser can use it
   var key = "";              // what followed the # of the address
   var turn = 0;              // of an address opened in this tab: an answer to an earlier one is dropped
 
   function takeKey() {
-    key = window.location.hash.slice(1) || keyInPath;
+    key = keyOf(window.location.hash.slice(1));
+    if (!hasKey() && keyInPath) key = keyOf(keyInPath);
     if (window.location.hash || keyInPath) {
       window.history.replaceState(null, "", keyInPath ? "/l/" + encodeURIComponent(token)
         : window.location.pathname + window.location.search);
       keyInPath = "";
     }
-    // What a chat or a tracker put behind it, and what cannot be of a key, is not of the address: ")", ".", "&from=...".
-    key = key.replace(/^([A-Za-z0-9_-]{64})[^A-Za-z0-9_-].*$/, "$1");
     try {
       library = library || new ECCCryptoLibrary();
       library._subtle();
     } catch (_) { library = null; }
   }
+
+  // What a chat or a tracker put behind it, and what cannot be of a key, is not of the address: ")", ".", "&from=...".
+  function keyOf(end) { return end.replace(/^([A-Za-z0-9_-]{64})[^A-Za-z0-9_-].*$/, "$1"); }
 
   // Whether the address is one of an encrypted copy, whole.
   function hasKey() { return /^[A-Za-z0-9_-]{64}$/.test(key); }
@@ -63,8 +64,8 @@
       return false;
     }
     if (encrypted && !hasKey()) {
-      notice("The address of this link is not complete, or something was added to it. Open the link again from the "
-        + "message you got, with everything after the # sign.");
+      notice("The address of this link is not complete, or something was added to it. Copy the whole address "
+        + "from the message you got, and open it again.");
       return false;
     }
     if (encrypted && !library) {

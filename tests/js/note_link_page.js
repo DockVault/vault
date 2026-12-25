@@ -48,7 +48,7 @@ const said = async (run) => {
 
 /** What a visitor sees who opens `/l/<token><hash>`. `server(body)`: [status, answer]. `inPath`: what follows the token
  *  in the path itself. */
-function visit(hash, server, crypto = webcrypto, inPath = '') {
+function visit(hash, server, crypto = webcrypto, inPath = '', search = '') {
     const { document } = install({});
     IDS.forEach(([, id, hidden]) => {
         const el = document.createElement('div');
@@ -57,7 +57,7 @@ function visit(hash, server, crypto = webcrypto, inPath = '') {
         document.body.appendChild(el);
     });
     const listeners = {};
-    const location = { pathname: '/l/' + TOKEN + inPath, search: '', hash };
+    const location = { pathname: '/l/' + TOKEN + inPath, search, hash };
     const asked = [];
     const window = { location, atob, crypto, addEventListener: (name, run) => { listeners[name] = run; },
         history: { replaceState: (_a, _b, to) => { location.hash = ''; asked.push(['address', to]); } } };
@@ -130,13 +130,13 @@ function visit(hash, server, crypto = webcrypto, inPath = '') {
         : [200, { title: 'Encrypted note', body: 'words of the server', encrypted: true, link_id: made.id,
             sealed_text: made.sealed.text, secret_kind: 'none', message: null, brand: 'Acme', ...more }]);
     const end = '#' + made.key;
-    const opened = async (hash, server, crypto, inPath) => {
-        const page = visit(hash, server, crypto, inPath);
+    const opened = async (hash, server, crypto, inPath, search) => {
+        const page = visit(hash, server, crypto, inPath, search);
         await rest();
         const first = page.seen();
         if (first === 'reveal') await page.press('reveal-btn');
         return { first, seen: page.seen(), note: page.note(), words: page.words(), views: page.views(),
-            ...(inPath ? { asked: page.asked } : {}) };
+            ...(inPath || search ? { asked: page.asked } : {}) };
     };
     const page = visit(end, honest({ message: 'not the owner' }));
     await rest();
@@ -173,9 +173,12 @@ function visit(hash, server, crypto = webcrypto, inPath = '') {
     const HASH = '%23' + made.key;
     out.path = {};
     for (const [name, inPath] of [['once', HASH], ['twice', HASH.replace('%', '%25')], ['added', HASH + '.'],
-        ['some', HASH.slice(0, 40)], ['stray', '%']]) {
+        ['four times', HASH.replace('%', '%252525')], ['a stray sign', HASH + '%'], ['half a sign', HASH + '%E2%80'],
+        ['twice and a stray sign', HASH.replace('%', '%25') + '%25'], ['some', HASH.slice(0, 40)], ['stray', '%']]) {
         out.path[name] = await opened('', honest(), webcrypto, inPath);
     }
+    out.path['and another #'] = await opened('#x', honest(), webcrypto, HASH);
+    out.path['behind a ?'] = await opened('', honest(), webcrypto, '', '?utm_source=1' + HASH);
     out.cut.pin = await opened('', coded);
     const cut = visit('', honest());
     await rest();
