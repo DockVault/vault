@@ -140,6 +140,11 @@ ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up a
 #   5a. the turns of the secure rooms the account is an admin of, in the order of their ids (app/core/rooms.py
 #      left_without_admin), taken where it is made an account from outside. Nothing that holds a room's turn takes an
 #      account's turn or locks its row;
+#   5b. the calendar: the rows of events (calendar_events), a series before what stands for its times and then in
+#      ascending id order, then the account's row, then the person's own calendar (calendar_books; app/core/calendar.py
+#      _held, _turn). A write to the calendar takes the account's row FOR KEY SHARE alone, which waits for none of
+#      the locks of item 4 that leave the row's key free. What takes that row whole, a deletion of the account
+#      (ecc_router.no_key_came_meanwhile, calendar_gone.person_leaves), holds the person's events before it;
 #   6. the deployment's turn at its places (app/core/host_accounts.py take_the_places_turn), taken by whatever
 #      makes an account, brings one back or makes an invitation: the last lock its transaction takes before its
 #      commit, held to the commit, with nothing locked after it but the turns of item 7. The deployment's turn

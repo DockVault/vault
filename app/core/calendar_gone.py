@@ -16,6 +16,7 @@ def _now() -> datetime:
 
 
 NEWS = "calendar_news"               # and what those in the events it organised are told
+ITS_LIST = ("list_text", "list_sha384", "list_key", "list_key_sha384", "list_sender_key")
 TOLD = "calendar_told"              # what app/core/after_commit.py calls the pages to be told once an account is gone
 
 
@@ -69,11 +70,12 @@ def person_leaves(db, user_id) -> None:
     not say who is in it, only its organiser.
 
     The events are held first and the account's row after them, as every write here does; then nobody can add an event
-    of theirs any more, and those that came meanwhile are held as well."""
+    of theirs any more, and those that came meanwhile are held as well. A deletion that takes the account's row before
+    it calls this holds the events before that (``hold``), or a save of theirs under way and it wait for each other."""
     from sqlalchemy import or_
     from app.core.models import CalendarEvent, CalendarPerson, User
     for _ in range(2):
-        _hold(db, user_id)
+        hold(db, user_id)
         db.query(User.id).filter(User.id == user_id).with_for_update(of=User).all()
     now, others = _now(), CalendarPerson.user_id != user_id
     tell = {str(row[0]) for row in db.query(CalendarPerson.user_id).join(
@@ -90,8 +92,7 @@ def person_leaves(db, user_id) -> None:
     db.query(CalendarPerson).filter(CalendarPerson.user_id == user_id).delete(synchronize_session=False)
     # The organiser's own list was sealed for a key that goes with the account.
     db.query(CalendarEvent).filter(CalendarEvent.organiser_id == user_id).update(
-        {name: None for name in ("organiser_id", "list_text", "list_sha384", "list_key", "list_key_sha384",
-                                 "list_sender_key")}, synchronize_session=False)
+        {name: None for name in ("organiser_id", *ITS_LIST)}, synchronize_session=False)
     clear(db)
     if tell:
         after_commit.later(db, TOLD, tell)
@@ -106,7 +107,7 @@ def key_was_made(db, user_id) -> None:
     from app.api.api_server import _directory_search_scope
     from app.core.models import CalendarEvent, User
     scope = _directory_search_scope(db)
-    _hold(db, user_id)
+    hold(db, user_id)
     tell = [organiser.id for organiser in db.query(User).filter(User.id.in_(
         db.query(CalendarEvent.organiser_id).filter(_of(user_id), CalendarEvent.organiser_id.isnot(None))))
         if organiser.id == user_id or in_reach(db, organiser, [user_id], scope)]
@@ -117,7 +118,7 @@ def key_was_made(db, user_id) -> None:
         nudge({str(id_) for id_ in tell})
 
 
-def _hold(db, user_id) -> None:
+def hold(db, user_id) -> None:
     """The events of ``user_id``, a series before what stands for its times, as every write here holds them."""
     from app.core.models import CalendarEvent
     db.query(CalendarEvent.id).filter(_of(user_id)).order_by(
@@ -148,9 +149,12 @@ def _new_marks(db, *which, everybody: bool) -> None:
 
 def after_an_older_release(db) -> int:
     """At the start. A release that does not know the calendar deletes an account without ``person_leaves``: its events
-    have no organiser then, and still stand as if they took place. How many were cancelled; the caller commits."""
+    have no organiser then, and still stand as if they took place, and the list only their organiser could open is
+    still there. How many were cancelled; the caller commits."""
     from app.core.models import CalendarEvent
     clear(db)
+    db.query(CalendarEvent).filter(CalendarEvent.organiser_id.is_(None), CalendarEvent.list_text.isnot(None)).update(
+        {name: None for name in ITS_LIST}, synchronize_session=False)
     return _cancel(db, CalendarEvent.organiser_id.is_(None), _now())
 
 

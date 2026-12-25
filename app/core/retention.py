@@ -46,7 +46,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
-from sqlalchemy import and_, not_, or_, text
+from sqlalchemy import and_, delete, not_, or_, text
 
 from app.core import settings_registry as registry
 
@@ -339,10 +339,13 @@ class Pass:
                     if reason is not None:
                         from app.core import kept_tables
                         kept_tables.mark_deletes(db, reason)
-                    db.query(model).filter(id_column.in_([r[0] for r in rows])).delete(
-                        synchronize_session=False)
-                    times = [r[1] for r in rows if r[1] is not None]
-                    batch.add(len(rows), min(times) if times else None, max(times) if times else None)
+                    # Asked again, now that the rows are held: of a row that changed while they were looked for the
+                    # database asks anew what stands in it, and not what a condition reads in other rows.
+                    gone = set(db.execute(delete(model).where(id_column.in_([r[0] for r in rows]), *conditions)
+                                          .returning(id_column), execution_options={"synchronize_session": False})
+                               .scalars())
+                    times = [r[1] for r in rows if r[0] in gone and r[1] is not None]
+                    batch.add(len(gone), min(times) if times else None, max(times) if times else None)
                     self.record(db, batch, model.__tablename__)
             result.add(batch.deleted, batch.oldest, batch.newest)
             if len(rows) < self.batch_rows:

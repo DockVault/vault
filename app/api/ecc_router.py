@@ -677,10 +677,12 @@ async def register_public_key(
             db.commit()
         except Exception:  # noqa: BLE001
             db.rollback()
-        # And whoever invited them to an event sees that it can be sealed for them now. Best-effort, as above.
+        # And whoever invited them to an event sees that it can be sealed for them now. Best-effort, as above; in a
+        # thread, since it waits for every one of those events that somebody is saving.
         try:
+            from app.api.api_server import _in_a_worker_thread
             from app.core import calendar_gone
-            calendar_gone.key_was_made(db, current_user.id)
+            await _in_a_worker_thread(db, calendar_gone.key_was_made, db, current_user.id)
         except Exception:  # noqa: BLE001
             db.rollback()
 
@@ -1266,7 +1268,8 @@ def record_rotations_owed_by(db: Session, user_id) -> List[str]:
 def no_key_came_meanwhile(db: Session, user_id) -> None:
     """The last question before the account's row goes: whether it was given a vault's key after
     record_rotations_owed_by looked, so that the vault would not know of the rotation it owes. Then nothing is deleted
-    and the answer is busy (StaleDataError). With the row locked here no key can come any more."""
+    and the answer is busy (StaleDataError). With the row locked here no key can come any more. The events of the
+    person's calendar are held before (calendar_gone.hold): a write to one holds it and then comes to this row."""
     db.query(User.id).filter(User.id == user_id).with_for_update().first()
     db.flush()
     for vault in db.query(Vault).filter(Vault.id.in_(

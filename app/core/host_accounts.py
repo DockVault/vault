@@ -1001,8 +1001,9 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True, not_a
         # In a few statements, not a file at a time: a person within the free limits may hold tens of thousands of
         # files. The vaults trigger refuses a held vault's deletion as its statement runs.
         service.delete_vaults_rows_at_once(owned, getattr(by, "username", None))
-        no_key_came_meanwhile(db, user_id)
         from app.core import calendar_gone, rollback_markers
+        calendar_gone.hold(db, user_id)                 # before the account's row, as a save of theirs takes them
+        no_key_came_meanwhile(db, user_id)
         # The database's cascade deletes the account's member rows, which may leave a vault with no version-2 wrap.
         rollback_markers.mark(db, rollback_markers.PQ_ONLY_VAULTS)
         # What they organised and others are in is cancelled, not taken from them.

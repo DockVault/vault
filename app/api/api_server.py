@@ -19384,8 +19384,9 @@ async def delete_user(
                                                  details={"main_vault": True, "with_account": str(user_id)}))
                 # Its statements run now: the vaults trigger refuses here a hold placed after the checks above.
                 service.delete_vaults_rows_at_once([main_id], current_user)
-            no_key_came_meanwhile(db, user.id)
             from app.core import calendar_gone, rollback_markers
+            calendar_gone.hold(db, user.id)             # before the account's row, as a save of theirs takes them
+            no_key_came_meanwhile(db, user.id)
             # The database's cascade deletes the account's member rows, which may leave a vault with no version-2
             # wrap.
             rollback_markers.mark(db, rollback_markers.PQ_ONLY_VAULTS)
