@@ -391,7 +391,7 @@ def test_the_tab_that_signs_out_asks_for_the_sign_in_policy_at_once(page: Page, 
     replacing a tab told of the sign-out waits for that), and the page it replaces asks for none (one request per
     sign-out, as before)."""
     # In every page of the tab, from its first script on (the new page included): each request for the policy is noted
-    # in the tab's sessionStorage (which outlives the page) with the page that sent it, whether that page was still
+    # in localStorage (which outlives the page and the sign-out) with the page that sent it, whether that page was still
     # being read, and the event it was sent in, if any. Events are not counted: Firefox tells every page that loads in
     # the tab in front that it has the focus, before the page's own scripts run.
     page.add_init_script("""
@@ -399,17 +399,17 @@ def test_the_tab_that_signs_out_asks_for_the_sign_in_policy_at_once(page: Page, 
             const send = window.fetch;
             window.fetch = function (url) {
                 if (String(url).includes('/auth/policy')) {
-                    const asked = JSON.parse(sessionStorage.getItem('probe_policy') || '[]');
+                    const asked = JSON.parse(localStorage.getItem('probe_policy') || '[]');
                     asked.push({ page: performance.timeOrigin, state: document.readyState,
                                  event: window.event ? window.event.type : null });
-                    sessionStorage.setItem('probe_policy', JSON.stringify(asked));
+                    localStorage.setItem('probe_policy', JSON.stringify(asked));
                 }
                 return send.apply(this, arguments);
             };
         })();
     """)
     sign_in_on_the_tab(page, ana)
-    old = page.evaluate("() => { sessionStorage.removeItem('probe_policy'); return performance.timeOrigin; }")
+    old = page.evaluate("() => { localStorage.removeItem('probe_policy'); return performance.timeOrigin; }")
     with replaced(page):
         with page.expect_request(_is_policy, timeout=15000) as asked:
             page.evaluate("() => logout()")
@@ -417,7 +417,7 @@ def test_the_tab_that_signs_out_asks_for_the_sign_in_policy_at_once(page: Page, 
     new = page.evaluate("() => performance.timeOrigin")
     assert new != old
     page.wait_for_timeout(1000)                   # a moment in which a second request would come
-    noted = page.evaluate("() => JSON.parse(sessionStorage.getItem('probe_policy') || '[]')")
+    noted = page.evaluate("() => JSON.parse(localStorage.getItem('probe_policy') || '[]')")
     assert noted == [{"page": new, "state": "loading", "event": None}], (
         f"not asked once, by the new page as it loads: {noted} (old {old})")
 

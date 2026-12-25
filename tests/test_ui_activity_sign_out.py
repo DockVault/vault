@@ -220,23 +220,23 @@ def test_the_vault_unlocks_of_the_person_who_signed_out_are_forgotten(page: Page
     assert not any(receipts), "the next person's reads carry the receipt of the person who signed out"
 
 
-# Notes, in the tab's sessionStorage (which outlives the page a sign-out replaces), each export of the events
+# Notes, in localStorage (which outlives a sign-out), each export of the events
 # (POST /activity/export) that is cancelled.
 WATCH_CANCELS = """() => {
-    sessionStorage.setItem('probe_cancelled', '[]');
+    localStorage.setItem('probe_cancelled', '[]');
     const fetchOf = window.fetch;
     window.fetch = function (url, init) {
         const sent = fetchOf.apply(this, arguments);
         sent.catch((e) => {
             if (!(e && e.name === 'AbortError' && String(url).includes('/activity/export'))) return;
-            const cancelled = JSON.parse(sessionStorage.getItem('probe_cancelled') || '[]');
+            const cancelled = JSON.parse(localStorage.getItem('probe_cancelled') || '[]');
             cancelled.push(String(url));
-            sessionStorage.setItem('probe_cancelled', JSON.stringify(cancelled));
+            localStorage.setItem('probe_cancelled', JSON.stringify(cancelled));
         });
         return sent;
     };
 }"""
-CANCELLED = "() => JSON.parse(sessionStorage.getItem('probe_cancelled') || '[]').length"
+CANCELLED = "() => JSON.parse(localStorage.getItem('probe_cancelled') || '[]').length"
 
 # Holds the page's read of an export's answer until window.__letRead() is called.
 HOLD_READ = """() => {

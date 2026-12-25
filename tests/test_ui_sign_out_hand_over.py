@@ -54,10 +54,10 @@ def two(admin):
     admin.delete_user(ben["id"])
 
 
-# The question ana leaves open, and what a cancel answers it with. Each answer is noted in the tab's sessionStorage
-# too, which outlives the page the sign-out replaces.
+# The question ana leaves open, and what a cancel answers it with. Each answer is noted in localStorage too:
+# it outlives the page the sign-out replaces, and what the tab keeps for the person who left does not.
 _NOTE = ("(v) => { window.__asked.push(v);"
-         " sessionStorage.setItem('probe_asked', JSON.stringify(window.__asked)); }")
+         " localStorage.setItem('probe_asked', JSON.stringify(window.__asked)); }")
 _ASK = {
     "prompt": ("() => { window.__asked = []; showPrompt('A question of the person who leaves.', 'Asked before',"
                " { password: true }).then(" + _NOTE + "); }", None),
@@ -67,7 +67,7 @@ _ASK = {
 
 
 def _asked(page: Page):
-    return page.evaluate("() => JSON.parse(sessionStorage.getItem('probe_asked') || 'null')")
+    return page.evaluate("() => JSON.parse(localStorage.getItem('probe_asked') || 'null')")
 
 
 @pytest.mark.parametrize("kind", ["prompt", "confirm"])

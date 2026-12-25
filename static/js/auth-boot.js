@@ -53,6 +53,53 @@
     }, true);
 })();
 
+// What this tab keeps for a reload (its sessionStorage: the unlocked password of an ordinary vault, the place in the
+// vault, the chat and the room that were open) belongs to one sign-in. A browser gives it back with a closed tab that
+// is opened again, also after the sign-out and when somebody else has signed in meanwhile. So the sign-in it was kept
+// in is written beside it, and a page that loads with another sign-in, or none, empties it here, before any other
+// script reads it. Everything goes but what STAYS names; a key somebody adds later goes too.
+var DockVaultTab = (function () {
+    'use strict';
+    var OWNER = 'dv_kept_by';
+    var STAYS = [
+        // the session itself, where the browser gives the page no local storage
+        'authToken', 'authTokenAt', 'authRenewalRefused', 'currentUser', 'userPermissions', 'isScopedTemp',
+        // why the sign-in screen is shown, where the tab was (ids), and a sign-in under way at a provider
+        'dv_signed_out_reason', 'dv_signed_out_told', 'dv_ended_as', 'dv_sso_flow', 'dv_sso_finishing'];
+
+    // The sign-in a session's marker is of. It stays the same when the session is renewed.
+    function signInOf(marker) {
+        try {
+            var claims = JSON.parse(atob(String(marker).split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+            return String(claims.sign_in_id || claims.sid || '');
+        } catch (e) { return ''; }
+    }
+
+    // From now on what the tab keeps is of the sign-in of `marker`: a sign-in on this page, or a later one of the same
+    // person that the page goes on with.
+    function keepFor(marker) {
+        try {
+            var whose = signInOf(marker);
+            if (whose) sessionStorage.setItem(OWNER, whose);
+            else sessionStorage.removeItem(OWNER);
+        } catch (e) { /* storage blocked: nothing is kept */ }
+    }
+
+    var stored = null;
+    try { stored = localStorage.getItem('authToken'); } catch (e) { /* blocked */ }
+    try {
+        stored = stored || sessionStorage.getItem('authToken');
+        var whose = signInOf(stored);
+        if (!whose || sessionStorage.getItem(OWNER) !== whose) {
+            var keys = [];
+            for (var i = 0; i < sessionStorage.length; i++) keys.push(sessionStorage.key(i));
+            keys.forEach(function (key) { if (STAYS.indexOf(key) < 0) sessionStorage.removeItem(key); });
+        }
+        keepFor(stored);
+    } catch (e) { /* blocked: nothing is kept */ }
+    return { keepFor: keepFor };
+})();
+
 (function () {
     'use strict';
     try {

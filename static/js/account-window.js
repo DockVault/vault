@@ -916,8 +916,7 @@
         on('us-never-remember-pw', 'change', (e) => {
             if (state.forceNoRememberVaultPassword) { e.target.checked = true; return; }
             const never = !!e.target.checked;
-            state.neverRememberVaultPassword = never;
-            if (never) { state.rememberedVaults = {}; state._persistRemembered(); }   // drop anything already held
+            state.chooseNeverRemember(never);         // "never" drops anything already held
             if (window.saveUserPreference) {
                 window.saveUserPreference({ never_remember_vault_password: never ? 'on' : 'off' });
             }

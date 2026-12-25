@@ -58,7 +58,7 @@ globalThis.CustomEvent = class { constructor(type, how) { this.type = type; this
 const told = [];
 document.dispatchEvent = (e) => { told.push(e); return true; };
 globalThis.sessionStorage = { kept: {}, setItem(k, v) { this.kept[k] = v; },
-    getItem(k) { return this.kept[k] || null; } };
+    getItem(k) { return this.kept[k] || null; }, removeItem(k) { delete this.kept[k]; } };
 var API_BASE = '';
 var authToken = 'the-token';
 function authHeaders() { return {}; }
@@ -68,7 +68,11 @@ function showWarning(m) { said.push(m); }
 function showInfo() {} function showSuccess() {} function showPermissionDenied() {}
 // The page waits before it asks a second time whether the vault is gone: here it only notes for how long.
 const waited = [];
-globalThis.setTimeout = (fn, ms) => { waited.push(ms); Promise.resolve().then(fn); return waited.length; };
+// A remembered password's own time, minutes long, does not pass here.
+globalThis.setTimeout = (fn, ms) => {
+    if (ms > 60000) return 0;
+    waited.push(ms); Promise.resolve().then(fn); return waited.length;
+};
 function isZkVault() { return false; }
 function updateBreadcrumb() {}
 function _retryAfterMs() { return null; }
@@ -152,7 +156,7 @@ def test_the_old_password_is_sent_once_and_the_new_one_opens_the_vault():
     server.password = 'new';
     for (let i = 0; i < 9; i += 1) await tick();                       // 54 seconds with the page open
     const while_covered = { sent: server.sent.slice(), wrong: server.wrong, cover: covered(), drawn,
-        kept: [state.vaultPassword, state.rememberedVaults[VAULT] || null, sessionStorage.kept.dv_remembered] };
+        kept: [state.vaultPassword, state.rememberedVaults[VAULT] || null, sessionStorage.getItem('dv_remembered')] };
     server.sent.length = 0;
     document.getElementById('vault-covered-password').value = 'new';
     await openCoveredVault('new');
@@ -164,7 +168,7 @@ def test_the_old_password_is_sent_once_and_the_new_one_opens_the_vault():
     assert then["sent"] == ["old"] and then["wrong"] == 1
     assert then["cover"] == {"shown": BOTH, "title": "This vault's password was changed", "error": ""}
     assert then["drawn"] == [], "the names stay in the page behind the cover"
-    assert then["kept"] == [None, None, "{}"]
+    assert then["kept"] == [None, None, None]
     assert got["after"] == {"sent": ["new", "new"], "wrong": 1, "cover": {**then["cover"], "shown": NEITHER},
                             "drawn": ["plan.txt"], "resumed": [VAULT], "password": "new", "remembered": "new",
                             "field": "", "said": []}

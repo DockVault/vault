@@ -368,12 +368,25 @@ const state = {
     // zero-knowledge secret -- it IS sent to the server (as the X-Vault-Password
     // header) to unlock the vault on each request, and it is held here in the
     // clear, so sessionStorage is trusted. Exposure is bounded by the unlock
-    // window, the per-user opt-out, and the admin org floor, and it is wiped on
-    // logout.
+    // window (when that is over the password goes, also with nobody at the page),
+    // the per-user opt-out, and the admin org floor, and it is wiped on logout.
+    // It belongs to one sign-in: a tab opened again under another one, or none,
+    // finds nothing (static/js/auth-boot.js).
     rememberedVaults: {},
     // Per-user preference: when on, the browser never remembers a vault password (always re-ask),
     // regardless of the vault's unlock window. Loaded from server preferences on boot.
     neverRememberVaultPassword: false,
+    // While that preference is not known (the vault was busy when the page asked): what is typed meanwhile, by vault,
+    // in memory alone. Nothing new is stored then, and what this tab holds from before stays.
+    undecidedVaults: null,
+    chooseNeverRemember(never) {
+        const meanwhile = this.undecidedVaults || {};
+        this.undecidedVaults = null;
+        this.neverRememberVaultPassword = never;
+        if (never || this.forceNoRememberVaultPassword) this.rememberedVaults = {};
+        else Object.assign(this.rememberedVaults, meanwhile);
+        this._persistRemembered();
+    },
     // Deployment-wide org floor (admin-set): when on, remembering is forbidden for everyone and the
     // per-user toggle is shown forced-on. Mirrors the server-side unlock_remember_minutes clamp.
     forceNoRememberVaultPassword: false,
@@ -383,8 +396,15 @@ const state = {
         // stale/local unlock window from any call site can't override either.
         if (this.forceNoRememberVaultPassword || this.neverRememberVaultPassword) { delete this.rememberedVaults[vaultId]; this._persistRemembered(); return; }
         const mins = (typeof minutes === 'number' && minutes >= 0) ? minutes : 15;
-        if (mins === 0) { delete this.rememberedVaults[vaultId]; this._persistRemembered(); return; } // 0 = always ask
-        this.rememberedVaults[vaultId] = { password, expiresAt: Date.now() + mins * 60 * 1000 };
+        if (mins === 0) { this.forgetVaultPassword(vaultId); return; } // 0 = always ask
+        const held = { password, expiresAt: Date.now() + mins * 60 * 1000 };
+        if (this.undecidedVaults) {
+            const before = this.rememberedVaults[vaultId];
+            if (before && before.password !== password) this.forgetVaultPassword(vaultId);      // it was changed
+            this.undecidedVaults[vaultId] = held;
+            return;
+        }
+        this.rememberedVaults[vaultId] = held;
         this._persistRemembered();
     },
     getRememberedVaultPassword(vaultId) {
@@ -394,11 +414,27 @@ const state = {
         return null;
     },
     forgetVaultPassword(vaultId) {
+        if (this.undecidedVaults) delete this.undecidedVaults[vaultId];
         delete this.rememberedVaults[vaultId];
         this._persistRemembered();
     },
     _persistRemembered() {
-        try { sessionStorage.setItem('dv_remembered', JSON.stringify(this.rememberedVaults)); } catch (_) {}
+        const ends = Object.values(this.rememberedVaults).map((r) => r.expiresAt);
+        try {
+            if (ends.length) sessionStorage.setItem('dv_remembered', JSON.stringify(this.rememberedVaults));
+            else sessionStorage.removeItem('dv_remembered');
+        } catch (_) {}
+        clearTimeout(this._rememberedTimer);
+        // At most an hour at once: a timer set for longer than about 24 days would run at once.
+        this._rememberedTimer = ends.length
+            ? setTimeout(() => this._dropOverdue(), Math.min(Math.max(Math.min(...ends) - Date.now(), 0), 3600000)) : null;
+    },
+    _rememberedTimer: null,
+    _dropOverdue() {
+        for (const id of Object.keys(this.rememberedVaults)) {
+            if (this.rememberedVaults[id].expiresAt <= Date.now()) delete this.rememberedVaults[id];
+        }
+        this._persistRemembered();
     },
     _loadRemembered() {
         try {
@@ -4819,6 +4855,7 @@ async function _signInFetch(url, init) {
 function _keepSignIn(marker) {
     if (window.SessionTabs) SessionTabs.signedIn(marker);
     else storage.setItem('authToken', marker);
+    if (window.DockVaultTab) DockVaultTab.keepFor(marker);
 }
 
 function _sendSignOut(token) {
@@ -5587,8 +5624,10 @@ function logout(how, reason) {
     // Drop remembered vault passwords + restored-view so they can't leak to
     // another user who logs in on this same tab without a refresh.
     state.rememberedVaults = {};
-    try { sessionStorage.removeItem('dv_remembered'); } catch (_) {}
+    state.undecidedVaults = null;
+    state._persistRemembered();
     try { sessionStorage.removeItem('dv_nav'); } catch (_) {}
+    if (window.DockVaultTab) DockVaultTab.keepFor(null);    // and no longer of which sign-in it was
     try { sessionStorage.removeItem(UPLOAD_CHOICES_KEY); } catch (_) {}
 
     // Clear storage with helper (handles both localStorage and sessionStorage), but for a session that goes on in
@@ -31369,7 +31408,8 @@ async function enterAuthedSession() {
 // DOM/screens) so no screen flashes before the page navigates away.
 // Where the vault is busy they are asked for again (``late``) and applied when they come, the skin with the next load
 // of the page: a page somebody works in is not loaded anew under them. Until then the page takes the careful side of
-// what the person may have chosen: it remembers no vault password, and hides the text of notes.
+// what the person may have chosen: it stores no vault password anew (what the tab holds stays: not known is not
+// "never"), and hides the text of notes.
 async function applyServerPreferences(late = false) {
     if (!authToken) return false;
     const asked = _sessionsEnded;
@@ -31381,7 +31421,8 @@ async function applyServerPreferences(late = false) {
         if (asked !== _sessionsEnded) return false;     // the session ended meanwhile
         if (resp.ok) prefs = await resp.json();
         else if (askAgainForSession('preferences', resp, () => applyServerPreferences(true)) && !late) {
-            state.neverRememberVaultPassword = true;
+            state.neverRememberVaultPassword = false;
+            state.undecidedVaults = {};
             state.notesHideText = true;
         }
     } catch (_) { /* none came: what this browser keeps of them stays */ }
@@ -31408,8 +31449,7 @@ function applyAccountChoices(prefs) {
     applyNotesHidePref(prefs);
 
     // Per-user "never remember my vault password" preference (stored as 'on'/'off').
-    state.neverRememberVaultPassword = prefs.never_remember_vault_password === 'on';
-    if (state.neverRememberVaultPassword) { state.rememberedVaults = {}; state._persistRemembered(); }
+    state.chooseNeverRemember(prefs.never_remember_vault_password === 'on');
 }
 
 // The deployment's rules a sign-in reads once, each asked again by itself where the vault was busy.

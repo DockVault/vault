@@ -839,6 +839,7 @@
     function adopt(token) {
         if (!token) return false;
         authToken = token;
+        if (window.DockVaultTab) DockVaultTab.keepFor(token);
         armFromToken(token);
         return true;
     }

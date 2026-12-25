@@ -242,23 +242,23 @@ def test_listed_files_too_large_to_read_whole_are_refused_before_the_export_is_p
         page.context.close()
 
 
-# Notes, in the tab's sessionStorage (which outlives the page a sign-out replaces), each export's request (an
+# Notes, in localStorage (which outlives a sign-out), each export's request (an
 # address under /exports/) that is cancelled.
 WATCH_CANCELS = """() => {
-    sessionStorage.setItem('probe_cancelled', '[]');
+    localStorage.setItem('probe_cancelled', '[]');
     const fetchOf = window.fetch;
     window.fetch = function (url, init) {
         const sent = fetchOf.apply(this, arguments);
         sent.catch((e) => {
             if (!(e && e.name === 'AbortError' && String(url).includes('/exports/'))) return;
-            const cancelled = JSON.parse(sessionStorage.getItem('probe_cancelled') || '[]');
+            const cancelled = JSON.parse(localStorage.getItem('probe_cancelled') || '[]');
             cancelled.push(String(url));
-            sessionStorage.setItem('probe_cancelled', JSON.stringify(cancelled));
+            localStorage.setItem('probe_cancelled', JSON.stringify(cancelled));
         });
         return sent;
     };
 }"""
-CANCELLED = "() => JSON.parse(sessionStorage.getItem('probe_cancelled') || '[]').length"
+CANCELLED = "() => JSON.parse(localStorage.getItem('probe_cancelled') || '[]').length"
 
 # Holds the page's read of an export's answer (an address under /exports/) until window.__letRead() is called.
 HOLD_READ = """() => {

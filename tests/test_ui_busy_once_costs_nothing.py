@@ -34,11 +34,12 @@ LATE = 25000         # the wait of an answer whose time the page has to guess is
 
 @pytest.fixture
 def wrong(page: Page):
-    """What the page threw."""
+    """What the page threw. WebKit calls a question that a reload cut off refused by "access control checks"."""
     seen = []
     page.on("pageerror", kept_in(seen))
     yield seen
-    assert not seen, seen
+    threw = [one for one in seen if not one.endswith("due to access control checks.")]
+    assert not threw, threw
 
 
 def _refuse(page: Page, path, times=1, status=503, tell="1", body=None):
@@ -141,14 +142,14 @@ def test_a_vault_busy_for_every_question_of_a_sign_in_costs_nothing_either(page:
     questions = {path: _refuse(page, path) for path in (*QUESTIONS, *OTHERS)}
     _sign_in(page, user)
     # What the account's choices are is not known: the careful side of each holds until it is.
-    assert page.evaluate("() => [state.neverRememberVaultPassword, state.notesHideText]") == [True, True]
+    assert page.evaluate("() => [!!state.undecidedVaults, state.notesHideText]") == [True, True]
     assert not (set().union(*QUESTIONS.values()) & _menu(page)), _menu(page)
     end = time.monotonic() + LATE / 1000 + 10
     while time.monotonic() < end and (_menu(page) != whole or min(map(len, questions.values())) < 2):
         page.wait_for_timeout(200)
     assert _menu(page) == whole, (whole - _menu(page), _menu(page) - whole)
     assert {path: len(asked) for path, asked in questions.items() if len(asked) < 2} == {}
-    page.wait_for_function("() => state.neverRememberVaultPassword === false", timeout=LATE)
+    page.wait_for_function("() => state.undecidedVaults === null && !state.neverRememberVaultPassword", timeout=LATE)
     expect(page.locator("#dashboard-section")).to_be_visible()
 
 

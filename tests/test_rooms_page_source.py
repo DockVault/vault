@@ -91,6 +91,7 @@ def test_the_invitation_page_asks_only_an_account_from_outside_to_sign_in():
 
 def test_an_invitation_link_is_its_page_before_any_cached_session():
     boot = _read("static", "js", "auth-boot.js")
+    boot = boot[boot.index("return { keepFor"):]                # past the tab's store, which shows no screen
     assert "(invite|room_invitation)=" in boot
     assert boot.index("(invite|room_invitation)=") < boot.index("localStorage.getItem('authToken')")
 
