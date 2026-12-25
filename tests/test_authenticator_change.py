@@ -79,6 +79,7 @@ def test_a_code_of_the_new_app_puts_it_in_the_place_of_the_old_one(monkeypatch):
     from app.core import second_factor as sf
     from app.core.models import SecondFactorRecoveryCode
     h = _h(monkeypatch)
+    monkeypatch.setattr(h.S, "_whom_to_tell", lambda db, user: "an administrator")      # there is one
     (old,) = _enrollments(h)
     kept = types.SimpleNamespace(id=uuid.uuid4(), user_id=h.user.id, code_prefix="p", code_hash="h", consumed_at=None)
     h.db.rows_of(SecondFactorRecoveryCode).append(kept)
@@ -361,9 +362,11 @@ def test_a_factor_the_policy_requires_says_so_before_it_is_asked_for(monkeypatch
     h = _h(monkeypatch)
     _deployment(monkeypatch, "combined")
     monkeypatch.setattr(h.S, "_second_factor_effective", lambda db, user: {"required": True, "in_effect": True})
-    said = "A second factor is required for your account and cannot be disabled."
+    said = ("A second factor is required for your account, so your authenticator app cannot be turned off. You can "
+            "change it for another one.")
     assert _call(h.S, "GET", STATE, None, {})[1]["stays_because"] == said
     assert _turn_off(h) == (409, {"detail": said})
+    assert _start(h)["change"]                                  # the way it names is open under the same demand
     _enrollments(h).clear()
     assert _call(h.S, "GET", STATE, None, {})[1]["stays_because"] is None      # nothing to turn off
 

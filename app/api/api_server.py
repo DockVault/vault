@@ -15423,10 +15423,16 @@ AUTHENTICATOR_KEPT_FOR_THE_ADMINISTRATION = (
     "cannot be turned off. You can change it for another one.")
 
 
+AUTHENTICATOR_KEPT_FOR_A_RULE = (
+    "A second factor is required for your account, so your authenticator app cannot be turned off. You can change it "
+    "for another one.")
+
+
 def _why_the_second_factor_stays(db, user) -> Optional[str]:
-    """Why ``user`` may not turn its second factor off, or None."""
+    """Why ``user`` may not turn its second factor off, or None: with the way that is open to them in its place
+    (change_authenticator). A passkey is no such way: while a factor is demanded the app stays, with one or without."""
     if _second_factor_effective(db, user)["required"]:
-        return "A second factor is required for your account and cannot be disabled."
+        return AUTHENTICATOR_KEPT_FOR_A_RULE
     # Another kind of factor than an authenticator app may be turned off: the administration takes none, and tells
     # its owner to (sign_in.ADMINISTRATION_OTHER_FACTOR).
     enrollment = _sf_enrollment(db, user.id, status="active")
