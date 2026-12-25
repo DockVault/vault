@@ -22,7 +22,7 @@ from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import calendar as cal
 from app.core import calendar_format as cf
-from app.core import calendar_settings, readers
+from app.core import calendar_lists, calendar_settings, readers
 from app.core.database import get_db
 from app.core.models import User
 
@@ -211,21 +211,23 @@ def calendar_config(current_user: User = Depends(get_current_user)):
 
 
 @router.get("/calendar")
-def calendar_window(first: datetime = Query(alias="from"), last: datetime = Query(alias="to"),
-                    current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def calendar_window(first: datetime = Query(alias="from"), last: datetime = Query(alias="to"),
+                          current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The caller's events in the months that hold ``from`` to ``to`` (at most 62 days), each only as ``id`` and
     ``tag``: a page then reads those it does not have with that tag, and forgets those that are not here."""
     bounds = [moment.astimezone(timezone.utc).replace(tzinfo=None) if moment.tzinfo else moment
               for moment in (first, last)]
-    return {"events": [one._asdict() for one in _run(
-        db, current_user, READ_LIMIT, lambda: cal.window(db, current_user, *bounds))]}
+    return await calendar_lists.answer(db, current_user.id, cal.WINDOW_BYTES, lambda: {
+        "events": [one._asdict() for one in _run(
+            db, current_user, READ_LIMIT, lambda: cal.window(db, current_user, *bounds))]})
 
 
 @router.post("/calendar/read")
-def calendar_read(body: Ids, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def calendar_read(body: Ids, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The events ``ids`` the caller is in, whole, as they stand at one moment; ``more``: ids to ask for again, where
     one answer did not hold all. An id in neither is no event of the caller's."""
-    return _run(db, current_user, READ_LIMIT, lambda: cal.read(db, current_user, body.ids, scope=_scope(db)))
+    return await calendar_lists.answer(db, current_user.id, cal.READ_BYTES, lambda: _run(
+        db, current_user, READ_LIMIT, lambda: cal.read(db, current_user, body.ids, scope=_scope(db))))
 
 
 @router.post("/calendar/keys")
