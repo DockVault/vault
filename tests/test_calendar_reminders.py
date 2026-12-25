@@ -162,17 +162,110 @@ def test_the_page_offers_exactly_what_the_server_tells():
 
 def test_no_to_one_time_of_a_series_is_no_to_that_time_and_an_old_no_is_none(told):
     id_ = _event(told, told.bob, told.cyd, times=WEEKLY)
+    _answer(told, told.bob, id_, 1, "yes")
     _answer(told, told.bob, id_, 1, "no", time_at=WEEKLY[1][0])
     _answer(told, told.cyd, id_, 1, "no")
     week = timedelta(weeks=1)
     assert told.look(before(10)) == [("ada", "in 10 minutes"), ("bob", "in 10 minutes")]
     assert told.look(before(10) + week) == [("ada", "in 10 minutes")]
     # Another time makes the answers old ones: cyd did not say no to what it is now.
-    later = tuple((start + timedelta(hours=1), end + timedelta(hours=1), what) for start, end, what in WEEKLY)
+    later = tuple((start + 5 * week, end + 5 * week, what) for start, end, what in WEEKLY)
     _change(told, told.ada, id_, 1, told.bob, told.cyd, times=later, before="nobody")
     _saved(told, id_, datetime(2027, 1, 1))
-    assert told.look(before(10) + 2 * week + timedelta(hours=1)) == [
+    assert told.look(before(10) + 5 * week) == [
         ("ada", "in 10 minutes"), ("bob", "in 10 minutes"), ("cyd", "in 10 minutes")]
+
+
+EVERY_MINUTE = tuple((AT + timedelta(minutes=n), AT + timedelta(minutes=n + 1), 0) for n in range(40))
+
+
+def test_who_has_not_answered_is_told_of_the_first_time_alone(told):
+    """An invitation nobody asked for does not make a phone sound for each of its four hundred times."""
+    id_ = _event(told, told.bob, told.cyd, times=WEEKLY)
+    with told.factory() as db:              # cyd was invited after the first of them
+        db.query(m.CalendarPerson).filter_by(event_id=id_, user_id=told.cyd).update(
+            {"added_at": AT + timedelta(days=1)})
+        db.commit()
+    heard = [[who for who, _ in told.look(before(10) + timedelta(weeks=n))] for n in range(4)]
+    assert heard == [["ada", "bob"], ["ada", "cyd"], ["ada"], ["ada"]]
+    # Told of the first, they hear nothing of another that becomes the first; with an answer they are told of each.
+    times = ((*WEEKLY[0][:2], 1), *WEEKLY[1:])
+    _change(told, told.ada, id_, 1, told.bob, told.cyd, times=times, before="nobody")
+    _saved(told, id_, datetime(2027, 1, 1))
+    assert told.look(before(9) + timedelta(weeks=1)) == []
+    _answer(told, told.cyd, id_, 2, "maybe")
+    assert ("cyd", "in 10 minutes") in told.look(before(10) + timedelta(weeks=3, seconds=1))
+
+
+def test_whoever_comes_too_late_for_the_first_reminder_gets_none_of_the_next(told):
+    """They want to know a week before, and were invited a day before it begins."""
+    id_ = _event(told, told.bob, times=WEEKLY)
+    with told.factory() as db:
+        db.query(m.CalendarPerson).filter_by(event_id=id_, user_id=told.bob).update(
+            {"added_at": AT - timedelta(days=1), "reminder_minutes": 7 * 24 * 60})
+        db.commit()
+    heard = [who for n in range(4) for who, _ in told.look(before(10) + timedelta(weeks=n))
+             + told.look(AT + timedelta(weeks=n - 1))]
+    assert "bob" not in heard and "ada" in heard
+
+
+def test_a_first_time_that_does_not_take_place_is_none(told):
+    _event(told, told.bob, times=((*WEEKLY[0][:2], 1), *WEEKLY[1:]))
+    assert told.look(before(10)) == []
+    assert told.look(before(10) + timedelta(weeks=1)) == [("ada", "in 10 minutes"), ("bob", "in 10 minutes")]
+
+
+@pytest.mark.parametrize("word", ["yes", "maybe"])
+def test_of_one_event_nobody_is_told_more_than_once_in_a_quarter_of_an_hour(told, word):
+    id_ = _event(told, told.bob, told.cyd, times=EVERY_MINUTE)
+    _answer(told, told.bob, id_, 1, word)
+    heard = {}
+    for minute in range(-10, 40):
+        for who, _says in told.look(AT + timedelta(minutes=minute, milliseconds=(minute % 4) * 40)):
+            heard.setdefault(who, []).append(minute)
+    assert heard == {"ada": [-10, 5, 20, 35], "bob": [-10, 5, 20, 35], "cyd": [-10]}
+
+
+def test_another_event_is_told_of_in_the_same_quarter_of_an_hour(told):
+    for minutes in (0, 5):
+        _event(told, times=((AT + timedelta(minutes=minutes), NINE[1], 0),))
+    assert [len(told.look(before(minutes))) for minutes in (10, 5)] == [1, 1]
+
+
+@pytest.mark.parametrize("said, told_of", [("no", [False] * 2), ("yes", [True] * 2), (None, [True, False])])
+def test_what_was_said_to_a_series_holds_for_its_times_that_were_moved(told, said, told_of):
+    """A moved time is an event of its own: with neither the no nor the yes, each would sound once more."""
+    series = _event(told, told.bob, times=WEEKLY)
+    if said:
+        _answer(told, told.bob, series, 1, said)
+    moved = [_move(told, told.ada, series, n, told.bob, in_series=(told.bob,)).id for n in (0, 1)]
+    for id_ in (series, *moved):
+        _saved(told, id_, datetime(2027, 1, 1))
+    heard = [[who for who, _ in told.look(before(10) + timedelta(weeks=n))] for n in (0, 1)]
+    assert heard == [["ada", *(["bob"] if one else [])] for one in told_of]
+
+
+def test_an_answer_to_what_a_series_was_before_holds_for_none_of_its_moved_times(told):
+    series = _event(told, told.bob, times=[(start - timedelta(hours=1), end, 0) for start, end, _ in WEEKLY])
+    _answer(told, told.bob, series, 1, "no")
+    _change(told, told.ada, series, 1, told.bob, times=WEEKLY, before="nobody")
+    moved = _move(told, told.ada, series, 0, told.bob, in_series=(told.bob,)).id
+    for id_ in (series, moved):
+        _saved(told, id_, datetime(2027, 1, 1))
+    assert [who for who, _ in told.look(before(10))] == ["ada", "bob"]
+
+
+def test_an_answer_to_the_moved_time_itself_goes_before_what_was_said_to_the_series(told):
+    series = _event(told, told.bob, told.cyd, times=WEEKLY)
+    _answer(told, told.bob, series, 1, "no")
+    _answer(told, told.cyd, series, 1, "yes")
+    _answer(told, told.cyd, series, 1, "no", time_at=WEEKLY[1][0])
+    moved = [_move(told, told.ada, series, n, told.bob, told.cyd, in_series=(told.bob, told.cyd)).id for n in (0, 1)]
+    _answer(told, told.bob, moved[0], 1, "yes")
+    for id_ in (series, *moved):
+        _saved(told, id_, datetime(2027, 1, 1))
+    assert [who for who, _ in told.look(before(10))] == ["ada", "bob", "cyd"]
+    assert [who for who, _ in told.look(before(10) + timedelta(weeks=1))] == ["ada"], "no to that time, no to all"
 
 
 def test_a_time_left_out_a_vote_and_something_cancelled_remind_nobody(told):
@@ -233,6 +326,14 @@ def test_a_whole_day_is_counted_from_when_the_person_begins_to_work_where_they_a
         for one in told.look(now, now - timedelta(minutes=13)) + told.look(now + timedelta(minutes=5), now):
             heard[one] = heard.get(one, []) + [quarter / 4]
     assert heard == {("ada", "today"): [8], ("bob", "today"): [13.75], ("cyd", "tomorrow"): [-28]}
+
+
+def test_a_whole_day_that_is_over_is_not_told_as_yesterday(told):
+    """Whoever begins to work just before midnight, and a look that comes after it."""
+    _event(told, times=WHOLE, all_day=True)
+    _book(told, told.ada, zone="UTC", work_from=23 * 60 + 55, work_to=24 * 60, reminder_minutes=0)
+    assert told.look(DAY + timedelta(days=1, minutes=5)) == []
+    assert told.look(DAY + timedelta(hours=23, minutes=59)) == [("ada", "today")]
 
 
 def test_a_whole_day_missed_for_an_hour_is_not_told_and_a_zone_nobody_knows_holds_up_no_other(told):

@@ -8,6 +8,10 @@ Where an event gave the server only its months nobody is reminded.
 - Who: everybody in the event, its organiser too, but those who said no to that time or to all of it; asked again when
   the notice is sent (still_wanted). Nobody of a vote or of something cancelled, and nobody whose account has no
   calendar (calendar.refusal).
+- How often: whoever organises it, or said yes or maybe, of each time, but of one event at most once in BETWEEN.
+  Whoever has not answered of the first time alone that begins after they were invited, once: an invitation nobody
+  asked for does not make their phone sound day and night. An event that stands for a time of a series counts as that
+  series: for what was answered, where it has no answer of its own, and for how often.
 - When: as the person set it for the event, else as their calendar says, always one of AHEAD. A whole day has no
   moment: it is counted from when the person begins to work (CalendarBook), in the time zone they gave, and without one
   the server cannot know their day and does not remind them of it.
@@ -51,7 +55,10 @@ HANDFUL = 50
 SPREAD = 2.0
 SPREAD_MOST = 45.0
 KEY = "calendar"
-A_DAY = timedelta(days=1)
+A_DAY, AN_HOUR = timedelta(days=1), timedelta(hours=1)
+# Of one event nobody is told more often. The looks come at full minutes, but not to the second (A_BIT).
+BETWEEN, A_BIT = timedelta(minutes=15), timedelta(seconds=30)
+FIRST = "first"                      # what the ledger has for somebody who has not answered, in place of a time
 # "Tomorrow" is wrong once it is: how long a browser's push service may keep such a word at most.
 KEPT = timedelta(hours=6)
 
@@ -64,10 +71,17 @@ class Due(NamedTuple):
     ahead: int
     says: str
     until: datetime                  # from then on it is of no use
+    whole_id: uuid.UUID              # the series the event stands for a time of, or the event
+    answered: bool = True            # they organise it, or said yes or maybe
 
     @property
     def key(self) -> str:
-        return f"{KEY}:{self.event_id}:{cf.seconds(self.starts_at)}:{self.ahead}"
+        return f"{_of(self.whole_id)}:" + (
+            f"{self.event_id}:{cf.seconds(self.starts_at)}:{self.ahead}" if self.answered else FIRST)
+
+
+def _of(whole_id) -> str:
+    return f"{KEY}:{whole_id}"
 
 
 def on() -> bool:
@@ -102,19 +116,42 @@ def work_begins(day: date, minute: int, zone: ZoneInfo) -> datetime:
 
 # --------------------------------------------------------------------------- what is due
 
+def _to_its_series():
+    """For an event that stands for a time of a series: what its person said to that time, or to all, of the series."""
+    from sqlalchemy import or_, select
+    from sqlalchemy.orm import aliased
+    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson
+    said, series = aliased(CalendarAnswer), aliased(CalendarEvent)
+    return select(said.answer).join(series, series.id == said.event_id).where(
+        said.event_id == CalendarEvent.series_id, said.user_id == CalendarPerson.user_id,
+        or_(said.time_at == CalendarEvent.replaces, said.time_at == cal.ALL_TIMES),
+        said.revision >= series.asked_revision).order_by(said.time_at.desc()).limit(1).correlate(
+        CalendarEvent, CalendarPerson).scalar_subquery()
+
+
 def _those(db, *more):
-    """The times at which events take place with each person of them who did not say no, and what is asked of them."""
-    from sqlalchemy import func
+    """The times at which events take place with each person of them who is to be told of them, and what is asked of
+    them."""
+    from sqlalchemy import and_, exists, func, not_, or_
+    from sqlalchemy.orm import aliased
     from app.core.models import CalendarBook, CalendarEvent, CalendarPerson, CalendarTime
-    word, with_answers = cal.answers()
+    its_own, with_answers = cal.answers()
+    word = func.coalesce(func.nullif(its_own, ""), _to_its_series(), "")
+    answered = or_(CalendarEvent.organiser_id == CalendarPerson.user_id, word != "")
+    earlier = aliased(CalendarTime)
+    first = not_(exists().where(earlier.event_id == CalendarEvent.id, cal.takes_place(earlier),
+                                earlier.starts_at < CalendarTime.starts_at,
+                                earlier.starts_at > CalendarPerson.added_at))
     ahead = func.coalesce(CalendarPerson.reminder_minutes, CalendarBook.reminder_minutes, UNLESS_SAID)
     rows = with_answers(db.query(
         CalendarTime.starts_at, CalendarPerson.event_id, CalendarPerson.user_id, CalendarPerson.added_at,
-        CalendarEvent.changed_at).select_from(CalendarTime).join(
+        CalendarEvent.changed_at, answered.label("answered"),
+        func.coalesce(CalendarEvent.series_id, CalendarEvent.id).label("whole_id")).select_from(CalendarTime).join(
         CalendarEvent, CalendarEvent.id == CalendarTime.event_id).join(
         CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).outerjoin(
         CalendarBook, CalendarBook.user_id == CalendarPerson.user_id))
-    return rows.filter(CalendarEvent.state == cal.PLANNED, cal.takes_place(), word != "no", *more), ahead
+    return rows.filter(CalendarEvent.state == cal.PLANNED, cal.takes_place(), word != "no", or_(answered, first),
+                       *more), ahead
 
 
 def _in_handfuls(rows) -> Iterable[list]:
@@ -146,7 +183,7 @@ def due(db, first: datetime, now: datetime) -> Iterable[List[Due]]:
                 CalendarTime.starts_at <= now + before, CalendarTime.starts_at > now - AFTER_BEGIN)):
             yield [Due(row.user_id, row.event_id, row.starts_at, ahead,
                        soon(row.starts_at - now, ahead, now - (row.starts_at - before)),
-                       min(row.starts_at + AFTER_BEGIN, now + kept))
+                       min(row.starts_at + AFTER_BEGIN, now + kept), row.whole_id, row.answered)
                    for row in some if _there_in_time(row, row.starts_at - before)]
         yield from _whole_days(db, days, ahead, first, now)
 
@@ -176,15 +213,15 @@ def _whole_days(db, days, ahead: int, first: datetime, now: datetime) -> Iterabl
         if work_begins(day, minute, zone) - before > now:
             day -= A_DAY
         moment = work_begins(day, minute, zone) - before
-        if moment <= first:
-            continue
         today = now.replace(tzinfo=timezone.utc).astimezone(zone).date()
+        if moment <= first or day < today:              # a look that comes past midnight: that day is over
+            continue
         rows, wanted = _those(db)
         for some in _in_handfuls(rows.filter(
                 wanted == ahead, CalendarEvent.all_day.is_(True), CalendarBook.zone == name,
                 CalendarBook.work_from == minute, CalendarTime.starts_at == datetime(day.year, day.month, day.day))):
             yield [Due(row.user_id, row.event_id, row.starts_at, ahead, in_days((day - today).days),
-                       work_begins(today + A_DAY, 0, zone))
+                       work_begins(today + A_DAY, 0, zone), row.whole_id, row.answered)
                    for row in some if _there_in_time(row, moment)]
 
 
@@ -206,11 +243,20 @@ def still_wanted(db, about: Iterable[Tuple[str, str, int]]) -> Set[str]:
 
 def _claim(db, some: List[Due], now: datetime) -> List[Due]:
     """Of ``some``, those nobody was told of yet, written down as told. The accounts are held so that one deleted
-    meanwhile is left out and takes nobody else's word with it."""
+    meanwhile is left out and takes nobody else's word with it; so is a time of an event the person was told of less
+    than BETWEEN before."""
     from app.core.models import NoticeLedger, User
     people = {user.id for user in db.query(User).filter(User.id.in_({one.user_id for one in some})).order_by(
         User.id).with_for_update(read=True, key_share=True) if cal.refusal(user) is None}
-    some = [one for one in some if one.user_id in people]
+    just = {(cal.as_id(user_id), key.split(":")[1]) for user_id, key in db.query(
+        NoticeLedger.user_id, NoticeLedger.dedup_key).filter(
+        NoticeLedger.user_id.in_(people), NoticeLedger.dedup_key.like(f"{KEY}:%"),
+        NoticeLedger.created_at > now - BETWEEN + A_BIT)}
+    first = {}
+    for one in some:
+        if one.user_id in people and (one.user_id, str(one.whole_id)) not in just:
+            first.setdefault((one.user_id, one.whole_id), one)
+    some = list(first.values())
     if not some:
         return []
     if db.get_bind().dialect.name == "postgresql":
@@ -259,6 +305,7 @@ def sweep_once(now: Optional[datetime] = None, since: Optional[datetime] = None,
 
 def votes(now: Optional[datetime] = None, since: Optional[datetime] = None) -> int:
     """Tell those who have not voted that a vote ends soon. Returns how many were told."""
+    from sqlalchemy import and_, or_
     from app.core import calendar_notices
     from app.core.database import get_db_context
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, User
@@ -267,20 +314,24 @@ def votes(now: Optional[datetime] = None, since: Optional[datetime] = None) -> i
     now = now or datetime.utcnow()
     first, soon_over = max(now - LATE, since - OVERLAP) if since is not None else now - LATE, []
     with get_db_context() as db:
-        for event, organiser in db.query(CalendarEvent, User).join(User, User.id == CalendarEvent.organiser_id).filter(
-                CalendarEvent.vote_ends > now, CalendarEvent.vote_ends <= now + A_DAY).order_by(
-                CalendarEvent.vote_ends, CalendarEvent.id):
+        # Never whole events: a vote is up to 40 KiB of text, and this looks every minute.
+        for event in db.query(
+                CalendarEvent.id, CalendarEvent.vote_ends, CalendarEvent.changed_at, CalendarEvent.asked_revision,
+                User.id.label("organiser"), User.username).join(User, User.id == CalendarEvent.organiser_id).filter(
+                CalendarEvent.vote_ends > now, or_(*(and_(
+                    CalendarEvent.vote_ends > first + before, CalendarEvent.vote_ends <= now + before)
+                    for before in (A_DAY, AN_HOUR)))).order_by(CalendarEvent.vote_ends, CalendarEvent.id):
             long = event.vote_ends - event.changed_at >= 2 * A_DAY
-            moment = event.vote_ends - (A_DAY if long else timedelta(hours=1))
+            moment = event.vote_ends - (A_DAY if long else AN_HOUR)
             if not (first < moment <= now and event.changed_at <= moment + JUST_SAVED):
                 continue
             voted = db.query(CalendarAnswer.id).filter(
                 CalendarAnswer.event_id == event.id, CalendarAnswer.user_id == CalendarPerson.user_id,
                 CalendarAnswer.revision >= event.asked_revision)
             people = {str(row[0]) for row in db.query(CalendarPerson.user_id).filter(
-                CalendarPerson.event_id == event.id, CalendarPerson.user_id != organiser.id,
+                CalendarPerson.event_id == event.id, CalendarPerson.user_id != event.organiser,
                 CalendarPerson.added_at <= moment + JUST_SAVED, ~voted.exists())}
-            soon_over.append((event.id, cf.seconds(event.vote_ends), people, organiser.id, organiser.username))
+            soon_over.append((event.id, cf.seconds(event.vote_ends), people, event.organiser, event.username))
     return sum(len(calendar_notices.tell_of_vote(*one)) for one in soon_over)
 
 
