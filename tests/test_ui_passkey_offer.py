@@ -14,6 +14,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _account_window import show_tab
+from _sf_helpers import enrolled_admin, step_up_receipt
 from conftest import ApiClient, BASE_URL, as_one_that_never_set_one_up
 from test_ui_accessibility import _findings, _said
 from test_ui_e2e import _gen_ssh_pubkey
@@ -555,6 +556,136 @@ def test_an_administrator_who_sets_a_password_reads_it_too(page: Page, browser, 
         expect(said).to_contain_text("It signs in without the password.")
         _shot(theirs, "an-administrator-sets-a-password")
     finally:
+        other.close()
+
+
+def _change_password_window(page: Page, user):
+    """The administrator's window for a new password of ``user``."""
+    _open_users(page)
+    search_users(page, user["_username"])
+    page.click(f'#users-list .exp-row[data-id="{user["id"]}"] .exp-toggle')
+    page.click(f'.change-password-btn[data-user-id="{user["id"]}"]')
+    return page.locator("#change-password-modal")
+
+
+def test_a_new_password_and_the_passkeys_gone_in_one_change(page: Page, browser, no_offer, authenticator, person,
+                                                          admin_creds):
+    """The password was stolen, and the passkey is a stranger's. An administrator sets a password and removes the
+    passkeys in the same window: the stranger's page goes to the sign-in screen, and neither the passkey nor the old
+    password opens the account. The window names the passkey, and ticks nothing by itself."""
+    user = person()
+    _offered_passkey(page, user, "Front desk Mac")
+    other = _another_browser(browser)
+    try:
+        theirs = other.new_page()
+        _login(theirs, admin_creds)
+        window = _change_password_window(theirs, user)
+        asks = window.locator("#change-password-factors")
+        expect(asks).to_contain_text("“Front desk Mac” was added in the last 30 days.", timeout=10000)
+        expect(asks).to_contain_text("lock the account first. That throws them out at once.")
+        box = window.get_by_label("Also remove their passkeys and other second factors")
+        expect(box).not_to_be_checked()
+        box.check()
+        _shot(theirs, "an-administrator-also-removes-the-passkeys")
+        for field in ("#change-password-new", "#change-password-confirm"):
+            theirs.fill(field, "Another-Pass-9x!")
+        theirs.click("#change-password-form button[type=submit]")
+        said = theirs.locator(".toast-success", has_text="Password changed.")
+        expect(said).to_contain_text("are removed, and every sign-in has ended.", timeout=15000)
+        _shot(theirs, "an-administrator-also-removed-the-passkeys")
+    finally:
+        other.close()
+    expect(page.locator("#login-screen")).to_be_visible(timeout=20000)
+    page.wait_for_timeout(1500)
+    page.click("#passkey-sign-in-btn")
+    expect(page.locator("#login-error")).to_contain_text("That passkey was not accepted.", timeout=10000)
+    for password, comes_in in ((user["_password"], False), ("Another-Pass-9x!", True)):
+        client = ApiClient(BASE_URL)
+        answer = client.post("/auth/login", json={"username": user["_username"], "password": password})
+        assert (answer.status_code == 200) is comes_in
+
+
+def test_a_removed_passkey_ends_the_sign_ins_it_made(page: Page, browser, no_offer, authenticator, person):
+    """The owner removes a stranger's passkey under Your account. The stranger, signed in with it, is on the sign-in
+    screen a moment later; the owner stays where they are. The question says so before, and the message after."""
+    user = person()
+    _offered_passkey(page, user, "Front desk Mac")
+    _sign_out(page)
+    page.click("#passkey-sign-in-btn")
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    other = _another_browser(browser)
+    try:
+        theirs = other.new_page()
+        _sign_in(theirs, user)
+        _open_account(theirs)
+        row = theirs.locator("#us-passkeys-body .passkey-row")
+        expect(row).to_contain_text("Front desk Mac", timeout=10000)
+        row.get_by_role("button", name="Remove").click()
+        expect(theirs.locator("#confirm-modal")).to_contain_text("Whoever signed in with it is signed out. You stay "
+                                                                 "signed in here.")
+        _shot(theirs, "removing-a-passkey-ends-its-sign-ins")
+        theirs.click("#confirm-modal-confirm-btn")
+        step = theirs.locator("#stepup-modal-body input[type=password]")
+        expect(step).to_be_visible(timeout=10000)
+        step.fill(user["_password"])
+        theirs.locator("#stepup-modal-body .btn-primary").first.click()
+        expect(theirs.locator(".toast-success", has_text="Whoever was signed in with it is signed out.")
+               ).to_be_visible(timeout=10000)
+        _shot(theirs, "a-removed-passkey-ended-its-sign-ins")
+        expect(page.locator("#login-screen")).to_be_visible(timeout=20000)
+        theirs.reload()
+        expect(theirs.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    finally:
+        other.close()
+
+
+def test_whoever_is_asked_for_a_strangers_passkey_reads_whom_to_tell(page: Page, browser, no_offer, authenticator,
+                                                                    person, admin):
+    """A second factor is asked for, and the stranger's passkey became it. The owner still has one page open. Before a
+    new password there it says that the next sign-in asks for the passkey, and whom to tell; so does the sign-in screen
+    after it, and the step that asks for a passkey says who can help whoever has none."""
+    user = person()
+    _offered_passkey(page, user, "Front desk Mac")
+    other = _another_browser(browser)
+    boss, client, _secret, codes = enrolled_admin(admin)        # a change of this rule asks for a second factor
+    before = list(admin.get("/settings").json().get("mfa_required_user_ids") or [])
+
+    def rule(ids):
+        client.put("/settings", json={"mfa_required_user_ids": ids}, headers={"X-Second-Factor": step_up_receipt(
+            client, action="account.second_factor", recovery_codes=codes)}).raise_for_status()
+    try:
+        theirs = other.new_page()
+        _sign_in(theirs, user)
+        rule([*before, user["id"]])
+        _sign_out(page)
+        page.click("#passkey-sign-in-btn")
+        expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+        theirs.reload()
+        expect(theirs.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+        _open_account(theirs)
+        theirs.click("#us-password-change")
+        line = theirs.locator("#us-password-passkeys")
+        expect(line).to_contain_text("A new password signs you out, and the next sign-in asks for it. If it is not "
+                                     "yours, tell an administrator at once, before you change the password.",
+                                     timeout=10000)
+        _shot(theirs, "before-a-new-password-that-stops-at-a-passkey")
+        for field, text in (("#us-cur-pw", user["_password"]), ("#us-new-pw", "Another-Pass-9x!"),
+                            ("#us-new-pw2", "Another-Pass-9x!")):
+            theirs.fill(field, text)
+        theirs.click("#us-password-save")
+        note = theirs.locator("#login-error")
+        expect(note).to_contain_text("The next sign-in asks for it. If it is not yours, tell an administrator at once.",
+                                     timeout=15000)
+        _shot(theirs, "after-a-new-password-that-stops-at-a-passkey")
+        theirs.fill("#username", user["_username"])
+        theirs.fill("#password", "Another-Pass-9x!")
+        theirs.click("#login-form button[type=submit]")
+        expect(theirs.locator("#sf-passkey-lost")).to_contain_text(
+            "Ask an administrator, or whoever runs this vault, to reset your second factor.", timeout=15000)
+        _shot(theirs, "the-sign-in-that-stops-at-a-passkey")
+    finally:
+        rule(before)
+        admin.delete_user(boss["id"])
         other.close()
 
 
