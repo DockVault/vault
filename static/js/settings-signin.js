@@ -78,7 +78,8 @@
             return { node: group, read: () => boxes.filter((b) => b.checked).map((b) => b.value), group: true };
         }
         const lines = el('textarea', 'form-control');
-        lines.id = id; lines.rows = 3; lines.autocomplete = 'off'; lines.value = chosen.join('\n');
+        lines.id = id; lines.rows = 3; lines.value = chosen.join('\n');
+        DockVaultTab.notKept(lines);
         lines.placeholder = 'One on each line';
         return { node: lines, read: () => lines.value.split(/[\s,]+/).filter(Boolean) };
     }

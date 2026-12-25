@@ -16,6 +16,7 @@
  *   AccountWindow.mayLeave(why, title, go, how) -> before the page goes elsewhere: waits for what is being saved, asks
  *                                      about what is typed, and answers whether to go.
  *   AccountWindow.photo()           -> the person's photo changed (static/js/profile-photo.js).
+ *   AccountWindow.neverRemember()   -> what the person chose about vault passwords is known now (app.js).
  *
  * The four pages stay in the document, so what is typed in one is still there after a look at another; its tab carries
  * a dot meanwhile. Closing the window asks once when something typed would be lost, and waits for what is being saved
@@ -732,22 +733,28 @@
             el('us-theme').value = tm.currentTheme === 'dark' ? 'dark' : 'light';
             el('us-skin').value = tm.chosenUi === 'v1' ? 'v1' : 'v2';
         }
-        // The person's own choice at once; then the vault's rule for everybody, which holds the box on.
-        const never = el('us-never-remember-pw');
-        const forcedNote = el('us-never-remember-forced');
-        never.checked = !!state.neverRememberVaultPassword;
-        never.disabled = false;
-        forcedNote.style.display = 'none';
+        // What the page knows at once; then the vault's rule for everybody, asked anew, which holds the box on. The one
+        // known stands until then, and where there is no answer.
+        drawNeverRemember();
         apiRequest('/temp-passcode-policy', { silent: true }).then((p) => {
-            const forced = !!(p && p.force_no_remember_vault_password === true);
-            state.forceNoRememberVaultPassword = forced;
-            if (!forced) return;
-            state.rememberForbidden();
-            never.checked = true;
-            never.disabled = true;
-            forcedNote.style.display = '';
-            taken([never]);
+            if (!p) return;
+            if (p.force_no_remember_vault_password === true) state.rememberForbidden();
+            else state.forceNoRememberVaultPassword = false;
+            drawNeverRemember();
         }).catch(() => {});
+    }
+
+    // While the page does not know what the person chose, nothing is said and nothing can be chosen over it.
+    function drawNeverRemember() {
+        const never = el('us-never-remember-pw');
+        if (!never) return;
+        const forced = state.forceNoRememberVaultPassword;
+        const unknown = !forced && state.undecidedVaults !== null;
+        never.checked = forced || (!unknown && !!state.neverRememberVaultPassword);
+        never.disabled = forced || unknown;
+        el('us-never-remember-forced').style.display = forced ? '' : 'none';
+        el('us-never-remember-wait').hidden = !unknown;
+        taken([never]);
     }
 
     function drawSounds(mine) {
@@ -956,6 +963,7 @@
         shows: (tab) => front() && chosen === tab,
         settle: (tab) => { if (front() && chosen === tab) AccountSaves.place('us-tab-' + tab); },
         photo: drawPhoto,
+        neverRemember: drawNeverRemember,
     };
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);

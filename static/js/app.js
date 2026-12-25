@@ -3908,6 +3908,7 @@ async function finishSecondFactorLogin(accessToken) {
     const box = _sfBox();
     if (box) { box.replaceChildren(); box.style.display = 'none'; }
     _openOnlyTheHashThePageCameWith();
+    if (window.SessionTabs) SessionTabs.placeBack();
     // enterAuthedSession fetches /users/me, applies prefs, loads permissions, and reveals the
     // dashboard — the same boot a refreshed session runs.
     await enterAuthedSession();      // which opens the app-wide socket
@@ -31575,6 +31576,7 @@ function applyAccountChoices(prefs) {
 
     // Per-user "never remember my vault password" preference (stored as 'on'/'off').
     state.chooseNeverRemember(prefs.never_remember_vault_password === 'on');
+    if (window.AccountWindow) AccountWindow.neverRemember();        // it may be open, waiting for this
 }
 
 // The deployment's rules a sign-in reads once, each asked again by itself where the vault was busy.

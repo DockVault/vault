@@ -704,7 +704,9 @@
     function input(type, attrs) {
         const i = el(type === 'textarea' ? 'textarea' : 'input', 'form-control');
         if (type !== 'textarea') i.type = type;
-        i.autocomplete = 'off';         // a reason half written, or a word searched for, is not the browser's to keep
+        // A reason half written, or a word searched for, is not the browser's to keep.
+        if (type === 'textarea') DockVaultTab.notKept(i);
+        else i.autocomplete = 'off';
         Object.entries(attrs || {}).forEach(([k, v]) => { if (v != null) i.setAttribute(k, v); });
         return i;
     }

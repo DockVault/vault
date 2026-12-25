@@ -195,7 +195,7 @@ def _says_off(name, setup):
     its = re.escape(name)
     return bool(re.search(rf"\b{its}\.autocomplete = 'off'|\b{its}\.setAttribute\('autocomplete', 'off'\)"
                           rf"|notKept\(this\.{its}\)|Object\.assign\({its}, \{{[^}}]*autocomplete: 'off'", setup)
-                or "autocomplete: 'off'" in setup.split("\n", 1)[0])
+                or f"DockVaultTab.notKept({name});" in setup or "autocomplete: 'off'" in setup.split("\n", 1)[0])
 
 
 def test_every_text_field_a_script_makes_is_decided():
@@ -206,7 +206,16 @@ def test_every_text_field_a_script_makes_is_decided():
     assert [k for k in SCRIPT_MAY if k not in made or _says_off(k[2], made[k])] == [], "a line too many"
     maker = (STATIC / "js" / "compliance.js").read_text(encoding="utf-8")
     maker = maker[maker.index("    function input(type, attrs) {"):]
-    assert "        i.autocomplete = 'off';" in maker[:maker.index("\n    }\n")]
+    maker = maker[:maker.index("\n    }\n")]
+    assert "if (type === 'textarea') DockVaultTab.notKept(i);\n        else i.autocomplete = 'off';" in maker
+
+
+def test_a_text_area_a_script_makes_goes_through_not_kept():
+    """There a phone's keyboard keeps its suggestions: a field that says "off" itself has none in Chrome on Android."""
+    made = [(k, setup) for k, setup in _made().items() if "textarea'" in setup.split("\n", 1)[0]]
+    assert len(made) == 5
+    copies = {("activity.js", "ta"), ("person-card.js", "field")}           # a moment's, to copy a text from
+    assert {(k[0], k[2]) for k, setup in made if ".notKept(" not in setup} == copies
 
 
 def test_a_field_written_as_html_says_it_too():

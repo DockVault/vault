@@ -164,6 +164,38 @@ def test_the_place_is_kept_as_ids_and_given_back_to_the_same_person_alone():
     assert (other["opens"], other["nav"], other["hash"], other["left"]) == (False, None, "", [])
 
 
+PUT_AWAY = """sessionStorage.setItem('dv_ended_as', JSON.stringify({ who: 'ana', name: null, putAway: true,
+    place: { nav: { section: 'vault', vaultId: 'v1' }, hash: '' } }));
+    const place = () => (JSON.parse(sessionStorage.getItem('dv_ended_as')) || { place: {} }).place.nav || null;
+    const vault = (n) => !!n && n.vaultId === 'v1';"""
+
+
+def test_a_tab_the_browser_had_put_away_waits_for_its_person():
+    """static/js/tab-store.js left its place. It stays while the sign-in screen is shown: the browser may put the tab
+    away once more."""
+    waits = PUT_AWAY + "const opens = SessionTabs.atLoad(false, false); const left = vault(place()); "
+    got = _run(waits + "storage.setItem('authToken', mark('ana', 'two')); heard.focus(); await soon();"
+               "const then = vault(place()); load(); authToken = mark('ana', 'two');"
+               "SessionTabs.atLoad(false, false); out([opens, left, opened, then, vault(nav), place()]);")
+    assert got == [False, True, 1, True, True, None]
+    # Somebody else signs in in another tab: it opens as any tab with nobody's session does, without the place.
+    got = _run(waits + "nav = null; storage.setItem('authToken', mark('ben', 'two')); heard.focus(); await soon();"
+               "out([opened, place()]);")
+    assert got == [1, None]
+    got = _run(waits + "storage.setItem('authToken', mark('ana', 'two', { is_temporary: true })); heard.focus();"
+               "await soon(); out(opened);")
+    assert got == 0
+
+
+@pytest.mark.parametrize("who, more, back", [("ana", "", True), ("ben", "", False),
+                                             ("ana", "{ is_temporary: true }", False)])
+def test_a_sign_in_in_that_tab_gives_the_place_back_to_its_person_alone(who, more, back):
+    got = _run(PUT_AWAY + "SessionTabs.atLoad(false, false); SessionTabs.signedIn(mark('%s', 'two', %s));"
+               "const before = nav; SessionTabs.placeBack(); const then = vault(nav); nav = null;"
+               "SessionTabs.placeBack(); out([before, then, nav, sessionStorage.keys()]);" % (who, more or "{}"))
+    assert got == [None, back, None, []]
+
+
 @pytest.mark.parametrize("first, then, follows", [
     pytest.param("mark('ana', 'one')", "", True, id="signed in over it"),
     pytest.param("mark('ana', 'one')", "storage.removeItem('authToken');", False, id="signed out in between"),

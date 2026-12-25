@@ -59,7 +59,7 @@
     <script src="/static/js/ui-boot.js?v=20260703a" integrity="sha384-ZN1x31dIEuvoLZ7WsGuRpGi4QuyOE4Hgre2n88OKdtvq5NaIqAXnYwTAsZyoZz3U"></script>
     <!-- What this tab kept from before belongs to one sign-in: seen to before any other script reads it, here and on
          every other page of the vault. See static/js/tab-store.js. -->
-    <script src="/static/js/tab-store.js?v=20261222a" integrity="sha384-WPOoEZm5T04T5nMr7Saof7v5B94Nam8pBE2Jjb6Xgdp6CPBOIdirQOuv12gdi8Jc"></script>
+    <script src="/static/js/tab-store.js?v=20261222a" integrity="sha384-HS4fBJ0pVo0EKT4/k2NyI/0kZaEKyWSkdSWtq9Xzw/o00B1dPOyuQy7X8tWIJArc"></script>
     <!-- Auth boot: picks the first-paint screen from whether a session token is
          cached, so an expired/logged-out load never flashes the app shell, and stops
          the browser sending any form itself before app.js has bound the handlers. It
@@ -4336,8 +4336,9 @@
 
                                 <div class="us-section">
                                     <h4 class="us-section-title">Privacy</h4>
-                                    <label class="checkbox-row"><input type="checkbox" id="us-never-remember-pw" aria-describedby="us-never-remember-forced"><span>Never remember vault passwords in this browser</span></label>
+                                    <label class="checkbox-row"><input type="checkbox" id="us-never-remember-pw" aria-describedby="us-never-remember-forced us-never-remember-wait"><span>Never remember vault passwords in this browser</span></label>
                                     <small class="form-help" id="us-never-remember-forced" style="display:none;">Your administrator requires this: vault passwords are never remembered on this vault.</small>
+                                    <small class="form-help" id="us-never-remember-wait" hidden>What you chose has not arrived from the vault yet.</small>
                                 </div>
                             </div>
                         </div>
@@ -4974,19 +4975,19 @@
     <script src="/static/js/key-window.js?v=20261224a" integrity="sha384-f7JuMjYLPoGReIcnUIlFOPe98f5/oPs4hknxuZUtfvkyYXxZ4wfU9AarqRsGtW92"></script>
     <script src="/static/js/key-set-up.js?v=20261224a" integrity="sha384-N49mj4F3vhx0LuzJs6g3jHRsj40uD8cgIXTK8m3gaecluMIbW/0XaWOlxBEXdwpw"></script>
     <script src="/static/js/key-reminder.js?v=20261222a" integrity="sha384-W1pqbM2UIheU9f14vpRpYeCnKXWGDLVHzzJvIwoDvFNIe6ZDQKCnKkMpcU9izoob"></script>
-    <script src="/static/js/app.js?v=20261223b" integrity="sha384-lw9e+w9iiSCwQ7bPdYIQ6uISp7H9Ejo55gTgADLYsMk1lZ7GUecW86sPnHmG4Q9i"></script>
+    <script src="/static/js/app.js?v=20261223b" integrity="sha384-snGV8bDyzQ37Ss3ZZ1QIsmlbCKCPRZ089qrNdKz2mowYLW8Hd8EhTZorgSUw7DYo"></script>
     <script src="/static/js/follow.js?v=20261222a" integrity="sha384-OvONAqEgNTBgavIuIlTTMjl96GxVgLO7wC6ycs7fO+RZx98DRhQn4DKKCh/O/uCO"></script>
     <script src="/static/js/dashboard-actions.js?v=20261213a" integrity="sha384-DUqhn9nhWsPN89Lx2qa/D4BYJ0XVyPNmVgVtOJCayocbXwwEVo6Bsa/VR92daPPn"></script>
     <script src="/static/js/session-watch.js?v=20261222a" integrity="sha384-/CkfjoNalTsrXa+pvfxTd0+N/r5L8CDpzferVSHQZa7kHc08codIt4R2NpX+JV+6"></script>
-    <script src="/static/js/session-tabs.js?v=20261222a" integrity="sha384-EiAQrb4Vc71bdVLPs/YIJuWu5dyaKkW0nGJOs9olUNmDETMdmoX/K2vJqVwhG1rm"></script>
+    <script src="/static/js/session-tabs.js?v=20261222a" integrity="sha384-yEe1Du+6nSOoQR1oQ54s19uPdP1rrN+kzyxFwpBwXCEpoWI3+2KkwF+V1hbSKr+Y"></script>
     <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
     <script src="/static/js/activity.js?v=20261222a" integrity="sha384-wGK7r80mYTmYQ1HV3LLbT3yrVgkhNFx5wac68owO+2mleo1DD8kQdh3jMjvfgt5a"></script>
     <script src="/static/js/audit-integrity.js?v=20261217a" integrity="sha384-8HWOiXMdxcpLe0OCBRvonGhTkhjmV0JrxFgwRcSg7lZiSSU86zQyZVEjClnYE/EK"></script>
     <script src="/static/js/activity-archive.js?v=20261108a" integrity="sha384-HPAY4ykY+X3lb7GG0JGubFxa0R/UViSsRms939g5JcLleB7+m23o6ZzTcL9Omt8D"></script>
     <script src="/static/js/settings-records.js?v=20261204a" integrity="sha384-TDRdcdEs2fJl+3nZlx4r9E6nJRrXzXgKI3Ii6TlGZ88cYXBrB5exmK5CGN8Hb/Uq"></script>
     <script src="/static/js/settings-retention.js?v=20261222a" integrity="sha384-TOcbt6Maz71QqZuRyKhzwkXsc31IVwD9UDGEi/V5q62oAKnMaTpxDeMwdyhR8nj0"></script>
-    <script src="/static/js/settings-signin.js?v=20261126c" integrity="sha384-IOC6cR/LPhV6Tc17X91JV1A5Dm/cGyZpE8j8gXXEFALlY0GDI9+FEq+INUs2uszV"></script>
-    <script src="/static/js/settings-sso.js?v=20261126b" integrity="sha384-cNVD6tlxP2X6VoKy2zpHcqipSXMhO6AeQi3f3mPxATPNZgNOhXgqtnDXR9Qgnurk"></script>
+    <script src="/static/js/settings-signin.js?v=20261126c" integrity="sha384-cBOPRWSissmdgMTjgu3zBUlQM20IoZVjJC51y+qCki7qKMGbQ/QNah2CkXS8u35Q"></script>
+    <script src="/static/js/settings-sso.js?v=20261126b" integrity="sha384-wGvPLNOywmUHRv2U3jjvM20RMxOZMiA4pUObTlavSdXMRaFFqpX0OV2sG+IbGhdP"></script>
     <script src="/static/js/settings-erase.js?v=20261108a" integrity="sha384-YWAN6sVpFSgq126oXQ+x4l66FOvU+nNUr69Wdkl21SniXPmNY8aj0mcbu+OtA/Vl"></script>
     <script src="/static/js/settings-removal.js?v=20261108a" integrity="sha384-rWoKCpwYWAjoOoyEFYSJidlxDznuwEXDMzwzLSIdc/q+J9iltCiUykcdCdjbURf0"></script>
     <script src="/static/js/settings-integrity.js?v=20261108a" integrity="sha384-KwrR8zy6bbZKSkrYTIrTS/5gTSla5S+aOnStl0P49rczTgP4hMD2O5tF7obi0+YX"></script>
@@ -4997,8 +4998,8 @@
     <script src="/static/js/account-menu.js?v=20261222a" integrity="sha384-ANxSOsLh0mt4AxxRVW7kp63u66IrVZlCvghoecDmTWe8ZYcG308T4OlnaED70itk"></script>
     <script src="/static/js/account-pages.js?v=20261221a" integrity="sha384-YPGJ/shwUt6eagF3x8INJZjYM1JCk+7E46nhGCgrV3kWJY1f/RmFdy3F5iUSvmcF"></script>
     <!-- "Your account", its tabs and forms. -->
-    <script src="/static/js/account-window.js?v=20261222a" integrity="sha384-RGLbHoCtWwwP0pjap1J/FlZB/FsY6FUlojILMHadRAqEpap3smTJqqLyIxEm6WXS"></script>
-    <script src="/static/js/compliance.js?v=20261223a" integrity="sha384-j+23Gn/miVhPvlHgSrltbazddE2CsHwKofePwNbmpkl6iIHvO4AGwQg0+mu1rwnw"></script>
+    <script src="/static/js/account-window.js?v=20261222a" integrity="sha384-WGg7+O8LLmuep9eCJp71DMWySfvnbmTebHUN5GZDTIpZC+qY40x9HhieqAmx0GQm"></script>
+    <script src="/static/js/compliance.js?v=20261223a" integrity="sha384-EuqQO2SqBH6XHpPOUdrW//2/3X5UjYvs0f8wYl9Tr67zOEdodcJyBIVEdEiQhz+r"></script>
     <script src="/static/js/settings-decoys.js?v=20261217a" integrity="sha384-bg1gVx4sxXqGO9FmXWiXbCWSW1rGdLeWtfsJghbWzG2RtDj0pWl56lapj6kcBnB8"></script>
     <script src="/static/js/main-vault.js?v=20261221a" integrity="sha384-xnb/JPxVvq7iMSMUuqN0AIVW+vDf5RQgd6LG8RiCtwbWgg5oTTp3+jh8jDk4+zZR"></script>
     <!-- The numbers of the side menu and the line for something new, for the pages below. -->

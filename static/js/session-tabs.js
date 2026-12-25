@@ -24,7 +24,8 @@
 //
 // What is kept in this tab's sessionStorage after a session has ended (ENDED_KEY): the account's id, which session it
 // was (nameOf), and where the tab was, as ids only: no name of a vault, a folder or a person. It opens nothing and is
-// read once.
+// read once. static/js/tab-store.js leaves the same for a tab the browser had put away while its session ended
+// (`putAway`): that one stays while the sign-in screen is shown, as the browser may put the tab away once more.
 (function () {
     'use strict';
 
@@ -107,7 +108,7 @@
     function mayOpen(marker) {
         const claims = claimsOf(marker);
         if (!running(claims) || claims.is_temporary || !claims.sub) return false;
-        if (!ended) return !unknown;
+        if (!ended || (ended.putAway && ended.who !== claims.sub)) return !unknown;
         return !!ended.who && ended.who === claims.sub && ended.name !== nameOf(claims)
             && !(ended.passed && ended.passed === signInOf(claims));
     }
@@ -150,7 +151,7 @@
     }
 
     function open(stored) {
-        const to = ended ? ended.place : place();
+        const to = ended && !(ended.putAway && ended.who !== claimsOf(stored).sub) ? ended.place : place();
         if (_hashForSignIn) to.hash = _hashForSignIn;
         ended = { who: claimsOf(stored).sub, name: null, place: to, unsent: !!(ended && ended.unsent),
             unsaved: !!(ended && ended.unsaved) };
@@ -274,9 +275,9 @@
     function atLoad(signedOut, cameBack) {
         ended = read(tab, ENDED_KEY);
         if (!ended || typeof ended !== 'object') ended = null;
-        try { sessionStorage.removeItem(ENDED_KEY); } catch (_) {}
         unknown = signedOut && !ended;
         const opens = !!authToken && (!signedOut || mayOpen(authToken));
+        try { if (opens || !(ended && ended.putAway)) sessionStorage.removeItem(ENDED_KEY); } catch (_) {}
         if (!opens) { onSignInScreen = true; return false; }
         const claims = claimsOf(authToken);
         const theirs = !!ended && !!claims && !claims.is_temporary && ended.who === claims.sub;
@@ -334,10 +335,20 @@
                 localStorage.removeItem(OVER_KEY);
             }
         } catch (_) {}
+        const its = ended && ended.putAway && !!now && !now.is_temporary && ended.who === now.sub;
+        carried = its ? ended.place.nav : null;
         ended = null;
         try { sessionStorage.removeItem(ENDED_KEY); } catch (_) {}
         storage.setItem('authToken', marker);
         tell('signed-in');
+    }
+
+    // After a sign-in in two steps the page opens as a reload does (app.js, finishSecondFactorLogin): there the tab
+    // that was put away finds its place too. After a password alone the page opens on the dashboard, as ever.
+    let carried = null;
+    function placeBack() {
+        if (carried && !getNavState()) saveNavState(carried);
+        carried = null;
     }
 
     // Whether the sign-in of `theirs` (claims) was made over that of `mine` while it was running, by the same person.
@@ -349,7 +360,7 @@
     }
 
     window.SessionTabs = { sessionEnded, write, atLoad, look, sending, underWay, signedIn, follows, samePersonRunning,
-        unanswered, byHand };
+        unanswered, byHand, placeBack };
 
     const wire = () => {
         if (!byId('login-still')) return;

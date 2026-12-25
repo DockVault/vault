@@ -136,5 +136,14 @@ def test_account_toggle_user_pref_and_org_force(page: Page, admin, fresh_admin):
         expect(forced).to_be_checked()
         expect(forced).to_be_disabled()
         expect(page.locator("#us-never-remember-forced")).to_be_visible()
+
+        # The rule the page knows stands while the vault does not answer. Mutation: lifted as the window opens: caught.
+        page.keyboard.press("Escape")
+        page.route("**/temp-passcode-policy", lambda route: route.fulfill(status=503, json={"detail": "busy"}))
+        _open_account_modal(page)
+        expect(forced).to_be_checked()
+        expect(forced).to_be_disabled()
+        assert page.evaluate("""() => { state.rememberVaultPassword('vault-xyz', 'the-password', 60);
+            return state.getRememberedVaultPassword('vault-xyz'); }""") is None
     finally:
         admin.put("/settings", json={"force_no_remember_vault_password": False})

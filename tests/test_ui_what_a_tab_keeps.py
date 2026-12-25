@@ -11,6 +11,7 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from _account_window import open_account
 from conftest import ApiClient, unique
 from test_ui_busy_once_costs_nothing import LATE, _refuse, _sign_in, _sign_in_here, wrong   # noqa: F401 -- a fixture
 
@@ -70,6 +71,14 @@ def test_a_reload_asks_for_nothing(page: Page, locked, wrong):                  
     assert not ITS_OWN & set(page.evaluate(STORE))
 
 
+def _only_the_place(left, locked):
+    """What waits for the same person: which vault was open. Ids alone, no name and no password."""
+    assert set(left) <= {"dv_ended_as"}, left
+    place = json.loads(left["dv_ended_as"])
+    assert place["who"] == str(locked[1][0]["id"]) and place["place"]["nav"]["vaultId"] == locked[0]["id"]
+    assert locked[0]["name"] not in json.dumps(left) and PASSWORD not in json.dumps(left)
+
+
 @pytest.mark.parametrize("who", ["nobody", "somebody else"])
 def test_a_tab_opened_again_after_a_sign_out_holds_nothing(page: Page, locked, wrong, who):    # noqa: F811
     _open(page, locked)
@@ -87,8 +96,11 @@ def test_a_tab_opened_again_after_a_sign_out_holds_nothing(page: Page, locked, w
     expect(again.locator("#login-screen" if who == "nobody" else "#dashboard-screen")).to_be_visible(timeout=15000)
     again.wait_for_timeout(1500)
     left = again.evaluate(STORE)
-    assert PASSWORD not in json.dumps(left) and locked[0]["id"] not in json.dumps(left), left
-    if who == "somebody else":
+    assert PASSWORD not in json.dumps(left), left
+    if who == "nobody":
+        _only_the_place(left, locked)
+    else:
+        assert locked[0]["id"] not in json.dumps(left), left
         assert not again.locator("#vault-view-section.active").count()
         again.evaluate("(id) => { openVault(id); }", locked[0]["id"])
         expect(again.locator(QUESTION)).to_be_visible(timeout=15000)
@@ -108,12 +120,12 @@ def test_every_other_page_of_the_vault_sees_to_it_too(page: Page, locked, wrong,
     expect(other.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     _sign_out(other)
     page.wait_for_function("() => !sessionStorage.getItem('dv_remembered')", timeout=5000)
-    assert not (ITS_OWN | {"dv_kept_by"}) & set(page.evaluate(STORE))
+    _only_the_place(page.evaluate(STORE), locked)
     # Closed before that, and brought back on such a page.
     again = page.context.new_page()
     again.add_init_script("for (const [k, v] of Object.entries(%s)) sessionStorage.setItem(k, v);" % json.dumps(held))
     again.goto(path)
-    assert not (ITS_OWN | {"dv_kept_by"}) & set(again.evaluate(STORE))
+    _only_the_place(again.evaluate(STORE), locked)
 
 
 def test_a_sign_out_the_vault_did_not_hear_of_leaves_nothing_that_opens_the_session(page: Page, locked, wrong):   # noqa: F811,E501
@@ -159,12 +171,23 @@ def test_never_is_obeyed_when_the_choices_do_not_come(page: Page, locked, wrong,
     page.evaluate("() => { window._written = 0; const set = Storage.prototype.setItem;"
                   " Storage.prototype.setItem = function (k, v) {"
                   "     if (k === 'dv_remembered') window._written += 1; return set.call(this, k, v); }; }")
+    # Your account offers no choice over one it does not know. Mutation: the box left open: caught.
+    open_account(page, "preferences")
+    box, says = page.locator("#us-never-remember-pw"), page.locator("#us-never-remember-wait")
+    if page.evaluate("() => state.undecidedVaults !== null"):
+        expect(box).to_be_disabled()
+        expect(box).not_to_be_checked()
+        expect(says).to_be_visible()
+    else:
+        assert status is None, "asked again at once"
+    page.keyboard.press("Escape")
     page.evaluate("(id) => { openVault(id); }", locked[0]["id"])
     page.fill(QUESTION, PASSWORD)
     page.press(QUESTION, "Enter")
     expect(page.get_by_text(locked[2]).first).to_be_visible(timeout=15000)
     page.wait_for_function("() => state.undecidedVaults === null && state.neverRememberVaultPassword", timeout=30000)
     assert len(asked) >= 2 and page.evaluate("() => window._written") == 0
+    assert page.locator("#us-never-remember-pw").evaluate("(box) => [box.checked, box.disabled]") == [True, False]
     assert "dv_remembered" not in page.evaluate(STORE)
 
 

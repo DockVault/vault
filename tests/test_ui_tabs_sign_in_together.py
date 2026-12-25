@@ -171,6 +171,95 @@ def test_the_other_tabs_open_by_themselves_where_they_were(page: Page, admin, an
     assert errors == []
 
 
+STORE = "() => Object.fromEntries(Object.keys(sessionStorage).map((k) => [k, sessionStorage.getItem(k)]))"
+
+
+@pytest.mark.parametrize("then, opens_at", [
+    ("the next morning, looked at before the sign-in in another tab", "its folder"),
+    ("the next morning, looked at after the sign-in in another tab", "its folder"),
+    ("signed out and in again in another tab", "its folder"),
+    ("signed in again in another tab over the running session", "its folder"),
+    ("signed in in this tab, with a second factor", "its folder"),
+    ("signed in in this tab, with the password alone", "the dashboard"),
+    ("somebody else signs in in another tab", "the dashboard"),
+    ("somebody else signs in in this tab", "the dashboard")])
+def test_a_tab_the_browser_had_put_away_finds_its_place(page: Page, admin, ana, errors, then, opens_at):
+    """A browser puts tabs away, over night or to save memory, and gives each its store back. The place is the only
+    thing the page takes from it, and only for the same person. Mutation: the place not carried over: caught."""
+    vault, _, inner = _vault_with_a_folder(admin, ana)
+    other = admin.create_user(role="user") if "somebody else" in then else ana
+
+    page.goto("/")
+    _out(page)
+    late = _another(page, SLEEPER)
+    _out(late)
+    late.evaluate("() => { window.__asleep = true; }")         # stays on the sign-in screen
+    _submit(page, ana)
+    _in(page, ana)
+    deep = _another(page)
+    _in(deep, ana)
+    deep.evaluate("(id) => openVault(id)", vault["id"])
+    deep.evaluate("([id, name]) => openFolder(id, name)", [inner["id"], inner["name"]])
+    deep.wait_for_function("(id) => String(state.currentFolderId) === id", arg=inner["id"], timeout=10000)
+    held = deep.evaluate(STORE)
+    assert inner["id"] in held["dv_nav"]
+    deep.close()
+
+    again = page.context.new_page()
+    again.goto("/static/css/chat.css")                         # the vault's address, and none of its pages: once only
+    again.evaluate("(all) => { for (const [k, v] of Object.entries(all)) sessionStorage.setItem(k, v); }", held)
+    if "over the running" in then:
+        before = _marker(page)
+        _submit(late, ana)
+        _in(late, ana)
+        assert _marker(late) != before
+        again.goto("/")
+    else:
+        if "next morning" in then:
+            page.evaluate("() => { logout(); }")
+        else:
+            _sign_out(page)
+        _settled(page)
+        if "before" in then or "this tab" in then:
+            again.goto("/")
+            _out(again)
+            assert set(again.evaluate(STORE)) == {"dv_ended_as"}
+            again.reload()                                     # put away once more on that screen
+            _out(again)
+        here = again if "this tab" in then else page
+        if "second factor" in then:
+            client = admin.clone_anonymous()
+            client.login(ana["_username"], ana["_password"])
+            secret, _ = enroll_totp(ana, client)
+            _submit(here, ana)
+            here.fill("#sf-code-input", _totp_next(secret))
+            here.click("#login-second-factor button")
+        else:
+            _submit(here, other)
+        _in(here, other)
+        if "after" in then or "again in another" in then:
+            again.goto("/")
+    late.close()
+    _in(again, other)
+    if opens_at == "its folder":
+        again.wait_for_function("(id) => String(state.currentFolderId) === id", arg=inner["id"], timeout=10000)
+        expect(again.locator("#vault-view-section")).to_be_visible()
+    else:
+        again.wait_for_timeout(1500)
+        for _ in range(2):
+            assert not again.evaluate("() => state.currentVaultId")
+            expect(again.locator("#vault-view-section")).to_be_hidden()
+            left = again.evaluate("() => JSON.stringify({ ...sessionStorage })")
+            assert vault["id"] not in left and inner["id"] not in left
+            again.reload()                                     # nor does a reload open what waited there
+            _in(again, other)
+            again.wait_for_timeout(500)
+    assert not again.evaluate("() => sessionStorage.getItem('dv_ended_as')")
+    assert errors == []
+    if other is not ana:
+        admin.delete_user(other["id"])
+
+
 @pytest.mark.parametrize("slept", ["on the sign-in screen", "signed in"])
 def test_a_tab_that_slept_opens_when_it_wakes(page: Page, ana, errors, slept):
     _sign_in(page, ana)
@@ -246,6 +335,14 @@ def test_the_same_person_s_second_sign_in_takes_no_tab_and_no_upload_away(page: 
     assert "film.bin" in names
     _in(page, ana)
     _in(late, ana)
+    # What the first tab keeps is the new sign-in's now: a reload finds its place, and asks for no password again.
+    # Mutation: it stays the old one's (session-watch.js, keepFor): caught.
+    page.evaluate("() => state.rememberVaultPassword('some-vault', 'typed before', 60)")
+    page.reload()
+    _in(page, ana)
+    page.wait_for_function("(id) => state.currentVault && state.currentVault.id === id", arg=vault["id"],
+                           timeout=15000)
+    assert page.evaluate("() => state.getRememberedVaultPassword('some-vault')") == "typed before"
     assert errors == []
 
 

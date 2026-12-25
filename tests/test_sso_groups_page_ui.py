@@ -26,6 +26,7 @@ WHY_NOT = "Contoso may not raise administrator requests. Turn on “Administrato
 PRELUDE = r"""
 const dom = require('./tests/js/mini_dom.js');
 const { document } = dom.install();
+global.DockVaultTab = { notKept: (field) => { field.autocomplete = 'off'; } };       // static/js/auth-boot.js
 // A textarea's rows is its height in lines (the small document knows only a table's rows).
 const tableRows = Object.getOwnPropertyDescriptor(dom.Element.prototype, 'rows');
 Object.defineProperty(dom.Element.prototype, 'rows', { configurable: true,

@@ -214,7 +214,7 @@
 
     function area(id, list) {
         const node = _el('textarea', 'form-control');
-        node.id = id; node.rows = 3; node.autocomplete = 'off'; node.value = (list || []).join('\n'); node.placeholder = 'One on each line';
+        node.id = id; node.rows = 3; DockVaultTab.notKept(node); node.value = (list || []).join('\n'); node.placeholder = 'One on each line';
         return node;
     }
 

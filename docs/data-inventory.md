@@ -528,10 +528,8 @@ keeps for a reload in its session storage (see below), and
 display choices (theme, skin, layout; and a copy of the table sorts and the density the account keeps, see
 `user_preferences`). While a renewal the vault refused during a call runs the session to its end, it also
 keeps the vault's sentence for that refusal and the last 24 characters of the session's marker, so that a tab opened
-in those seconds does not offer to stay signed in. After a session has ended, the tab's session storage keeps, for
-the page that shows the sign-in screen, the account's id, the id of the sign-in with the second its last session began,
-and where the tab was, as ids without any name, so that the tab can open there when the same person signs in again in
-any tab; it is read once and removed. The session's own id is not among them: with the cookie it opens the session.
+in those seconds does not offer to stay signed in. After a session has ended, the tab's session storage keeps one note
+(`dv_ended_as`, see below) for the page that shows the sign-in screen.
 While uploads are open, the tab's session storage keeps which files each of them may replace (`dv_upload_choices`: the
 ids of the upload, the vault and the files, no name), until the vault's list no longer has the upload or the person
 signs out.
@@ -563,12 +561,17 @@ answer and send it in an Authorization header. Signing out removes the cookie as
 - `dv_nav`: the vault or the page that was open, as ids, and for an ordinary vault the names of the folders on the way
   to the open one. In a zero-knowledge vault it holds no names.
 - `dockvault.chat.active`, `dockvault.chat.float` and `dv_room`: which chat, chat window and room were open, as ids.
-- **New in 0.41.0:** `dv_kept_by`, the id of the sign-in all this belongs to. A browser gives a tab that was closed and
-  is opened again its session storage back, also after a sign-out in another tab. Every page of the vault (the web app,
-  the pages of links and of upload links, the page about recordings) now empties it before it does anything else when
-  nobody is signed in, or somebody else, and an open one does so when it hears of the sign-out. Before, the next person
-  at that browser could find it there. What is no page of the vault's own, such as a single script or `/health` typed
-  into the address bar, cannot do that.
+- **New in 0.41.0:** `dv_kept_by`, the ids of the sign-in and of the account all this belongs to. A browser gives a
+  tab that was closed and is opened again its session storage back, also after a sign-out in another tab. Every page
+  of the vault (the web app, the pages of links and of upload links, the page about recordings) now empties it before
+  it does anything else when nobody is signed in, or somebody else, and an open one does so when it hears of the
+  sign-out. Before, the next person at that browser could find it there. What is no page of the vault's own, such as a
+  single script or `/health` typed into the address bar, cannot do that.
+- **New in 0.41.0:** `dv_ended_as`, after the end of a session: the account's id, the id of the sign-in with the second
+  its last session began, and where the tab was: the vault, the folders and the page, as ids without any name. So the
+  tab can open there when the same person signs in again, in any tab. A tab the browser had put away meanwhile keeps
+  its place in the same way. It is read once and removed, and a sign-in of anybody else removes it unread. The
+  session's own id is not in it: together with the cookie it would open the session.
 
 Browsers write session storage to their own files on the disk. Signing out removes it for the page at once; in the
 browser's files a copy may stay until the browser has been closed and started again.

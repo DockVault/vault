@@ -29,11 +29,16 @@ def _marker(**claims):
 ANNA, BEN = _marker(sub="anna", sign_in_id="s-anna", sid="1"), _marker(sub="ben", sign_in_id="s-ben", sid="2")
 ANNA_RENEWED = _marker(sub="anna", sign_in_id="s-anna", sid="9")
 STANDS = '{"v":{"password":"its password","since":1000,"expiresAt":9000000000000}}'
-KEPT = {"dv_remembered": STANDS, "dv_nav": '{"section":"vault"}',
+KEPT = {"dv_remembered": STANDS, "dv_nav": '{"section":"vault","vaultId":"v1","folderId":"f2","from":"vaults",'
+        '"path":[{"id":"f1","name":"Contracts"},{"id":"f2","name":"Signed"}],"more":"x"}',
         "dockvault.chat.active": "c", "dockvault.chat.float": "{}", "dv_room": "{}", "dv_upload_choices": "{}",
         "something a later version keeps": "x"}
-FOR_THE_SIGN_IN = {"dv_signed_out_reason": "r", "dv_signed_out_told": "1", "dv_ended_as": "{}", "dv_sso_flow": "{}",
+FOR_THE_SIGN_IN = {"dv_signed_out_reason": "r", "dv_signed_out_told": "1", "dv_ended_as": '{"who":"anna"}',
+                   "dv_sso_flow": "{}",
                    "dv_sso_finishing": "{}"}
+# What is carried over of all that: the place, as ids, for a sign-in of the same account.
+PLACE = {"who": "anna", "name": None, "putAway": True, "place": {"hash": "", "nav": {
+    "section": "vault", "vaultId": "v1", "folderId": "f2", "from": "vaults", "path": [{"id": "f1"}, {"id": "f2"}]}}}
 
 # A page as it loads: ``app`` for the vault's main page, which has the app. ``then``: what happens on it afterwards.
 _LOAD = r"""
@@ -79,7 +84,7 @@ def _load(local, tab, app=True, now=1_000_000, **more):
 
 def test_a_reload_finds_what_the_tab_kept():
     first = _load({"authToken": ANNA}, {}, after=ANNA)
-    assert first == {"dv_kept_by": "s-anna"}
+    assert first == {"dv_kept_by": "s-anna anna"}
     for marker in (ANNA, ANNA_RENEWED):                 # F5, also after the session was renewed
         assert _load({"authToken": marker}, {**KEPT, **first}) == {**KEPT, **first}
     # A session that names no sign-in is not that one: nothing stays to be taken for its own. Its own id is never
@@ -90,23 +95,46 @@ def test_a_reload_finds_what_the_tab_kept():
 
 @pytest.mark.parametrize("who, stored, then", (
     ("nobody", {}, {}),
-    ("somebody else", {"authToken": BEN}, {"dv_kept_by": "s-ben"}),
+    ("somebody else", {"authToken": BEN}, {"dv_kept_by": "s-ben ben"}),
     ("a token of an earlier release", {"authToken": "eyJ.eyJ.x"}, {}),
     ("the browser gives no storage", None, {})))
 def test_a_tab_opened_again_under_another_sign_in_is_empty(who, stored, then):
-    got = _load(stored, {**KEPT, **FOR_THE_SIGN_IN, "dv_kept_by": "s-anna"})
-    assert got == {**FOR_THE_SIGN_IN, **then}, who
+    """But for the place, which waits for the same person."""
+    got = _load(stored, {**KEPT, **FOR_THE_SIGN_IN, "dv_kept_by": "s-anna anna"})
+    place = got.pop("dv_ended_as", None)
+    assert (place and json.loads(place)) == (None if who == "somebody else" else PLACE)
+    assert got == {**{key: v for key, v in FOR_THE_SIGN_IN.items() if key != "dv_ended_as"}, **then}, who
+
+
+def test_the_place_alone_is_carried_over_and_only_for_the_same_account():
+    again = _marker(sub="anna", sign_in_id="s-later", sid="3")
+    kept = {**KEPT, "dv_kept_by": "s-anna anna"}
+    got = _load({"authToken": again}, dict(kept))
+    assert json.loads(got.pop("dv_ended_as")) == PLACE and got == {"dv_kept_by": "s-later anna"}
+    # Nobody at first, and what comes then: the same person has it, anybody else's page drops it unread.
+    waiting = _load({}, dict(kept))
+    assert list(waiting) == ["dv_ended_as"] and _load({}, dict(waiting)) == waiting
+    assert json.loads(_load({"authToken": again}, dict(waiting))["dv_ended_as"]) == PLACE
+    for other in (BEN, _marker(sub="anna", sign_in_id="s-temp", sid="4", is_temporary=True)):
+        for tab in (kept, waiting):
+            assert "dv_ended_as" not in _load({"authToken": other}, dict(tab))
+    # What a temporary credential left is nobody's, nor is what no account is known of.
+    for whose in ("s-temp ", "s-anna", ""):
+        assert "dv_ended_as" not in _load({"authToken": again}, {**KEPT, "dv_kept_by": whose})
+    # A tab whose session ended while it was open left its own note, and has no place in its store any more.
+    left = {"dv_ended_as": '{"who":"anna","name":"s-anna 1","place":{"nav":null,"hash":"#activity"}}'}
+    assert _load({}, dict(left)) == left
 
 
 def test_what_nobody_put_a_name_to_goes():
     """A tab of the release before: whose password it is nobody can say, and it is asked for once."""
-    assert _load({"authToken": ANNA}, dict(KEPT)) == {"dv_kept_by": "s-anna"}
+    assert _load({"authToken": ANNA}, dict(KEPT)) == {"dv_kept_by": "s-anna anna"}
 
 
 def test_the_session_itself_stays_where_the_browser_gives_only_the_tabs_store():
     own = {"authToken": ANNA, "authTokenAt": "1", "currentUser": "{}", "userPermissions": "[]", "isScopedTemp": ""}
-    assert _load({}, {**own, **KEPT, "dv_kept_by": "s-anna"}) == {**own, **KEPT, "dv_kept_by": "s-anna"}
-    assert _load({}, {**own, **KEPT, "dv_kept_by": "s-ben"}) == {**own, "dv_kept_by": "s-anna"}
+    assert _load({}, {**own, **KEPT, "dv_kept_by": "s-anna anna"}) == {**own, **KEPT, "dv_kept_by": "s-anna anna"}
+    assert _load({}, {**own, **KEPT, "dv_kept_by": "s-ben ben"}) == {**own, "dv_kept_by": "s-anna anna"}
 
 
 def test_the_store_is_looked_at_first_on_every_page():
@@ -124,15 +152,16 @@ def test_the_store_is_looked_at_first_on_every_page():
 
 @pytest.mark.parametrize("app", (True, False))
 def test_a_page_of_a_link_opened_by_the_person_themselves_costs_nothing(app):
-    kept = {**KEPT, "dv_kept_by": "s-anna"}
+    kept = {**KEPT, "dv_kept_by": "s-anna anna"}
     assert _load({"authToken": ANNA}, dict(kept), app=app) == kept
-    assert _load({"authToken": BEN}, dict(kept), app=app) == {"dv_kept_by": "s-ben"}
+    assert _load({"authToken": BEN}, dict(kept), app=app) == {"dv_kept_by": "s-ben ben"}
+    assert list(_load({}, dict(kept), app=app)) == ["dv_ended_as"]
 
 
 def test_a_page_without_the_app_hears_of_a_sign_out_and_looks_at_the_clock():
     """The main page's app does it there, so that a tab that goes on with a new sign-in of the same person keeps its
     place."""
-    own = {**KEPT, "dv_kept_by": "s-anna"}
+    own = {**KEPT, "dv_kept_by": "s-anna anna"}
 
     def then(*what, app=False, tab=own):
         return _load({"authToken": ANNA}, dict(tab), app=app, then=what)
@@ -152,10 +181,11 @@ def test_a_page_without_the_app_hears_of_a_sign_out_and_looks_at_the_clock():
 def test_an_overdue_password_goes_as_the_page_loads():
     text = ('{"a":{"password":"p","since":1,"expiresAt":999999},"b":{"password":"q","since":1,"expiresAt":1000001},'
             '"c":{"password":"r","since":2000000,"expiresAt":3000000},"d":null}')
-    got = _load({"authToken": ANNA}, {"dv_remembered": text, "dv_kept_by": "s-anna"})
+    got = _load({"authToken": ANNA}, {"dv_remembered": text, "dv_kept_by": "s-anna anna"})
     assert list(json.loads(got["dv_remembered"])) == ["b"]
     for broken in ("{", '"x"', "null"):
-        assert _load({"authToken": ANNA}, {"dv_remembered": broken, "dv_kept_by": "s-anna"}) == {"dv_kept_by": "s-anna"}
+        got = _load({"authToken": ANNA}, {"dv_remembered": broken, "dv_kept_by": "s-anna anna"})
+        assert got == {"dv_kept_by": "s-anna anna"}
 
 
 # --------------------------------------------------------------------------- a vault's unlocked password
