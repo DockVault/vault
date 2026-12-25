@@ -589,16 +589,17 @@ def _env_line_value(rest, lookup):
     return _env_replace(rest.strip(" \t"), lookup)
 
 
-def container_env_values(text, environ=None):
+def container_env_values(text, environ=None, readings=2):
     """Every setting of .env's ``text`` as docker compose gives it to a container (env_file): the last line of a name
     wins, whatever the process environment ``environ`` (os.environ when None) says of the same name. A value in single
     quotes is taken as it stands; one in double quotes with its escapes and its ${...} replaced; an unquoted one is cut
-    at " #" (a space, then #), trimmed, and its ${...} replaced. Compose reads the file twice: once with what the
-    process environment or a line above says of a name in ${...}, then with what that reading came to, so a name set
-    further down counts too. None for a quote that is never closed: compose refuses the file."""
+    at " #" (a space, then #), trimmed, and its ${...} replaced. Compose reads the file twice for a container: once with
+    what the process environment or a line above says of a name in ${...}, then with what that reading came to, so a
+    name set further down counts too. For the compose files' own ${...} it reads the file once (``readings=1``). None
+    for a quote that is never closed: compose refuses the file."""
     environ = os.environ if environ is None else environ
     whole = None
-    for _reading in range(2):
+    for _reading in range(readings):
         read = {}
 
         def lookup(name, found=read if whole is None else whole):
@@ -615,10 +616,10 @@ def container_env_values(text, environ=None):
 
 def compose_env_values(text, names, environ=None):
     """The values of ``names`` as docker compose gives them to the compose files, from .env's ``text``
-    (container_env_values) and the process environment ``environ`` (os.environ when None), which compose prefers to
-    .env. parse_env differs on purpose: it keeps what the setup scripts wrote."""
+    (container_env_values, read once) and the process environment ``environ`` (os.environ when None), which compose
+    prefers to .env. parse_env differs on purpose: it keeps what the setup scripts wrote."""
     environ = os.environ if environ is None else environ
-    read = container_env_values(text, environ)
+    read = container_env_values(text, environ, readings=1)
     return {name: (environ[name] if name in environ else read[name]) for name in names
             if name in environ or name in read}
 
