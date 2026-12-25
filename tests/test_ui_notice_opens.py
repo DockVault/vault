@@ -2,12 +2,14 @@
 openNotice, static/js/push.js, static/js/app.js keepNoticeForSignIn), in a real browser.
 
 The browser cannot be made to tap a notice, so the worker's own openNotice is run in the vault's worker, as its
-notificationclick runs it; the page is frozen as a phone puts a page away (DevTools Page.setWebLifecycleState). So:
+notificationclick runs it. A page that cannot run, as one a phone has put away, is one whose every moment is taken for
+eight seconds: DevTools' freeze (Page.setWebLifecycleState) does not hold a page that is shown, and in a headless
+browser every page is shown, so a page "frozen" so still answers. So:
 
   * a page that lives answers and opens the conversation itself: it is not loaded anew, and keeps what was typed;
-  * a frozen page does not answer, and the worker loads it anew on the conversation, which is open after the load;
+  * a page that cannot run does not answer, and the worker loads it anew on the conversation, open after the load;
   * a page on its sign-in screen answers and keeps the conversation for the sign-in;
-  * a frozen sign-in page is loaded anew on the conversation, which opens after the sign-in.
+  * a sign-in page that cannot run is loaded anew on the conversation, which opens after the sign-in.
 """
 import pytest
 from playwright.sync_api import Page, expect
@@ -68,11 +70,10 @@ def _open(page: Page, cid):
     expect(page.locator(f'.chat-item.is-active[data-conversation-id="{cid}"]')).to_be_visible(timeout=15000)
 
 
-def _frozen(page: Page):
-    cdp = page.context.new_cdp_session(page)
-    page.evaluate("() => { window.__before = true; }")
-    cdp.send("Page.setWebLifecycleState", {"state": "frozen"})
-    return cdp
+def _cannot_run(page: Page):
+    """The page's every moment taken for eight seconds, from its next task on: it answers nothing meanwhile."""
+    page.evaluate("""() => { window.__before = true;
+        setTimeout(() => { const t = Date.now(); while (Date.now() - t < 8000) { /* taken */ } }, 0); }""")
 
 
 def test_a_page_that_lives_opens_the_conversation_itself_and_is_not_loaded_anew(page: Page, pair):
@@ -87,18 +88,17 @@ def test_a_page_that_lives_opens_the_conversation_itself_and_is_not_loaded_anew(
     assert "notice" not in page.url
 
 
-def test_a_frozen_page_is_loaded_anew_on_the_conversation(page: Page, pair):
+def test_a_page_that_cannot_run_is_loaded_anew_on_the_conversation(page: Page, pair):
     """The black window on a phone: the page put away answered nothing, and nothing more happened. Mutation: no
-    loading anew (the page stays frozen and the conversation never opens)."""
+    loading anew (the page stays as it was and the conversation never opens)."""
     cid = _conversation(pair)
     page.goto("/")
     _sign_in(page, pair[0])
     worker = _worker(page)
-    cdp = _frozen(page)
+    _cannot_run(page)
     _tap(worker, f"/#chat={cid}")
-    cdp.send("Page.setWebLifecycleState", {"state": "active"})
     page.wait_for_function("() => window.__before === undefined && document.readyState === 'complete'",
-                           timeout=15000)
+                           timeout=30000)
     _open(page, cid)
     assert "notice" not in page.url, "the query of the load stayed in the address"
 
@@ -116,16 +116,16 @@ def test_a_page_on_its_sign_in_screen_keeps_the_conversation_for_the_sign_in(pag
     _open(page, cid)
 
 
-def test_a_frozen_sign_in_page_is_loaded_anew_and_opens_the_conversation_after_the_sign_in(page: Page, pair):
+def test_a_sign_in_page_that_cannot_run_is_loaded_anew_and_opens_the_conversation_after_the_sign_in(page: Page,
+                                                                                                    pair):
     cid = _conversation(pair)
     page.goto("/")
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
     worker = _worker(page)
-    cdp = _frozen(page)
+    _cannot_run(page)
     _tap(worker, f"/#chat={cid}")
-    cdp.send("Page.setWebLifecycleState", {"state": "active"})
     page.wait_for_function("() => window.__before === undefined && document.readyState === 'complete'",
-                           timeout=15000)
+                           timeout=30000)
     assert "notice" not in page.url and "chat=" not in page.url, page.url
     _sign_in(page, pair[0])
     _open(page, cid)
