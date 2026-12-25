@@ -590,7 +590,7 @@ meanwhile cost the link nothing. A download needs no list, and the link's page a
 (`"listing": false`).
 
 The text of a note link is counted there as well, for whoever has the link (`POST /note-links/{token}/redeem`,
-`app/core/opened_note.py`): up to 16 KB, as it is stored, it is answered where it is asked for, and a longer one is made
+`app/core/opened_note.py`): up to 8 KB, as it is stored, it is answered where it is asked for, and a longer one is made
 in a thread under a place in memory and counted, as what it takes in the answer, until its reader has it. The view is
 spent once the text is there, so an answer "busy" costs the link nothing, and the link's page asks again by itself. In
 the line for that room at most 32 visitors of all links wait. One more goes at once where it fits; else the last of the

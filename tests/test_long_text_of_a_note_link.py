@@ -139,10 +139,10 @@ def test_a_long_text_is_the_short_one_to_the_byte(link, monkeypatch, what, secre
 
 def test_a_text_goes_at_once_up_to_a_length_as_it_is_stored(link):
     seen = []
-    for characters in (11_000, 13_000):
+    for characters in (5_000, 7_000):
         link.write("x" * characters)
         seen.append(_ask(link)[1])
-    assert seen == [False, True] and opened_note.AT_ONCE_BYTES == 16 * 1024
+    assert seen == [False, True] and opened_note.AT_ONCE_BYTES == 8 * 1024
 
 
 @pytest.mark.parametrize("asks", ({"peek": True}, {}, {"secret": "a-wrong-one"}))

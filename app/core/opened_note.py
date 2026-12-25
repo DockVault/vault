@@ -17,7 +17,7 @@ from app.core.response_hash_utils import JsonList
 
 KiB = 1024
 # Up to so many bytes of text, as it is stored, are answered where they are asked for.
-AT_ONCE_BYTES = 16 * KiB
+AT_ONCE_BYTES = 8 * KiB
 # What the making takes beside the text as it is stored: opened, as characters of up to four bytes, and as JSON, in
 # which a character may be six.
 MAKING = forms_in_memory.Kind(1024 * KiB, 9)
