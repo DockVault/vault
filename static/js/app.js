@@ -31392,17 +31392,27 @@ function _noteViewList() {
 
 async function openNoteView(id, source) {
     _notesState();
-    state.noteViewSource = source === 'received' ? 'received' : 'mine';
-    if (!await _noteCanBeShown(id)) return;
-    state.noteViewId = id;
+    if (!await _noteToRead(id, source === 'received' ? 'received' : 'mine')) return;
     openModal('note-view-modal');
     renderNoteView();
 }
 
-// An encrypted note that is still closed is opened first, with the passphrase where the key is locked.
-async function _noteCanBeShown(id) {
-    const n = _noteViewList().find(x => x.id === id);
-    return !n || !n.encrypted || !!(await NotesPage.readable(n));
+// Which note the reader shows next. An encrypted note that is still closed is opened first, with the passphrase where
+// the key is locked: of several asked for meanwhile, the last one counts. False where it is not to be shown.
+async function _noteToRead(id, source) {
+    const asked = state.noteViewAsked = {};
+    const n = ((source === 'received' ? state.notesReceived : state.notes) || []).find(x => x.id === id);
+    if (n && n.encrypted && !await NotesPage.readable(n)) return false;
+    if (state.noteViewAsked !== asked) return false;
+    state.noteViewSource = source;
+    state.noteViewId = id;
+    return true;
+}
+
+// Close the dialog `id`, and no other one that was opened since.
+function _closeNoteDialog(id) {
+    const dialog = document.getElementById(id);
+    if (dialog && dialog.classList.contains('active')) closeModal();
 }
 
 function renderNoteView() {
@@ -31418,10 +31428,9 @@ function renderNoteView() {
             const item = _el('button', 'note-view-rail-item' + (cur && n.id === cur.id ? ' active' : ''),
                              _noteName(_noteShown(n)));
             item.type = 'button';
+            const source = state.noteViewSource;
             item.addEventListener('click', async () => {
-                if (!await _noteCanBeShown(n.id)) return;
-                state.noteViewId = n.id;
-                renderNoteView();
+                if (await _noteToRead(n.id, source)) renderNoteView();
             });
             rail.appendChild(item);
         });
@@ -31448,7 +31457,10 @@ function renderNoteView() {
         if (state.noteViewSource === 'received') {
             const adopt = _el('button', 'btn btn-primary', 'Add to my notes');
             adopt.type = 'button';
-            adopt.addEventListener('click', async () => { await adoptNote(cur.id); closeModal(); });
+            adopt.addEventListener('click', async () => {
+                await adoptNote(cur.id);
+                if (state.noteViewId === cur.id) _closeNoteDialog('note-view-modal');
+            });
             actions.appendChild(adopt);
         } else if (!cur.sealedState) {
             const edit = _el('button', 'btn btn-secondary', 'Edit');
@@ -31470,11 +31482,14 @@ function renderNoteView() {
 // Open the editor for a note as it is shown, or for a new one (null). Where the text will be encrypted, the key is
 // needed: it is asked for before anything is written.
 async function editNote(note) {
+    // Another editor asked for while this one waited is the one that opens: no text typed since is put away.
+    const asked = state.noteEditAsked = {};
     const encrypts = typeof NotesPage !== 'undefined' && ((note && note.encrypted) || NotesPage.sealsNew());
     if (encrypts && !await NotesPage.mayWrite()) return;
+    if (state.noteEditAsked !== asked) return;
     if (note && note.older) {
         const sure = await showConfirm(NotesPage.wordsBeforeEdit(note), 'Edit this version?', null, 'Edit it');
-        if (!sure) return;
+        if (!sure || state.noteEditAsked !== asked) return;
         NotesPage.accept(note);
     }
     openNoteEditor(note);
@@ -31651,9 +31666,10 @@ async function toggleNoteFavorite(id, on) {
 async function deleteNoteItem(id, title) {
     const ok = await showConfirm('This cannot be undone.', `Delete the note "${title || 'Untitled'}"?`, null, 'Delete');
     if (!ok) return;
+    const whose = currentUser.id;
     try {
         await apiRequest('/notes/' + id, { method: 'DELETE' });
-        if (typeof EncryptedNotes !== 'undefined') EncryptedNotes.deleted(id, currentUser.id);
+        if (typeof EncryptedNotes !== 'undefined') EncryptedNotes.deleted(id, whose);
         showSuccess('Note deleted');
         await loadNotes();
     }
@@ -31776,7 +31792,7 @@ function _emptyLinkFields(prefix) {
 async function openNotePublicLink(id) {
     const policy = state._noteLinkPolicy;        // the tile that leads here is pressed only when it is known
     if (!policy) return;
-    state.noteLinkForm = { id };
+    const form = state.noteLinkForm = { id, sealed: false };
     _emptyLinkFields('note-public');
     _npEl('note-public-form').hidden = false;
     _npEl('note-public-result').hidden = true;
@@ -31800,8 +31816,8 @@ async function openNotePublicLink(id) {
     const who = _npEl('note-public-who');
     if (who) {
         const note = (state.notes || []).find(n => n.id === id);
-        state.shareNoteSealed = typeof NotesPage !== 'undefined' && NotesPage.sealsLink(note);
-        who.textContent = typeof NotesPage === 'undefined' ? '' : NotesPage.whoReadsLink(state.shareNoteSealed);
+        form.sealed = typeof NotesPage !== 'undefined' && NotesPage.sealsLink(note);
+        who.textContent = typeof NotesPage === 'undefined' ? '' : NotesPage.whoReadsLink(form.sealed);
         who.hidden = !who.textContent;
     }
     openModal('note-public-link-modal');
@@ -31931,24 +31947,25 @@ async function submitNotePublicLink() {
     const form = state.noteLinkForm;
     const here = () => _linkFormStands('note-public-link-modal', form, state.noteLinkForm);
     const note = (state.notes || []).find(n => n.id === form.id);
-    const which = `The link for the note "${(note && note.title) || 'Untitled'}"`;
+    // Asked when it is said: the title of an encrypted note is not known any more once the key was locked.
+    const which = () => `The link for the note "${note ? _noteName(_noteShown(note)) : 'Untitled note'}"`;
     btn.disabled = true;
     try {
         const asked = _notePublicPayload();
         let made = null;
-        if (typeof NotesPage !== 'undefined' && !state.shareNoteSealed) await NotesPage.whatHolds('No link was made.');
+        if (typeof NotesPage !== 'undefined' && !form.sealed) await NotesPage.whatHolds('No link was made.');
         // As the form said, also where the server has another word for the note by now.
-        if (typeof NotesPage !== 'undefined' && (state.shareNoteSealed || NotesPage.sealsLink(note))) {
+        if (typeof NotesPage !== 'undefined' && (form.sealed || NotesPage.sealsLink(note))) {
             made = await NotesPage.sealLink(asked.note_id, asked.message);
-            if (!here()) return;                // nothing was sent
-            if (!made) { btn.disabled = false; return; }
+            if (!made) { if (here()) btn.disabled = false; return; }
             delete asked.message;               // it is in the encrypted copy
             Object.assign(asked, { id: made.id, sealed: made.sealed });
         }
         const link = await apiRequest('/note-links', { method: 'POST', body: JSON.stringify(asked) });
         if (made && link.id !== made.id) throw new Error('The server gave no clear answer. Look under Shared first.');
         if (!here()) {
-            _sayLinkMadeLate(which, LINK_SEEN_AGAIN.note, (await _saveLinkReCopy('note', link)).saved);
+            const { saved } = await _saveLinkReCopy('note', link);
+            _sayLinkMadeLate(which(), LINK_SEEN_AGAIN.note, saved);
             loadNotes();
             return;
         }
@@ -31968,7 +31985,7 @@ async function submitNotePublicLink() {
         loadNotes();
     } catch (e) {
         if (typeof NotesPage !== 'undefined') NotesPage.heardWhy(e);
-        if (!here()) { _sayNoLinkLate(which, e); return; }
+        if (!here()) { _sayNoLinkLate(which(), e); return; }
         if (err) { err.textContent = (e && e.message) || 'Could not create the link.'; err.hidden = false; }
         btn.disabled = false;
     }

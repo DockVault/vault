@@ -1,0 +1,177 @@
+"""What is begun for one note is done for that note, and never for the one that is open by the time an answer comes: a
+encrypted link, an editor, reading, sending, deleting (the forms for links: test_link_form_is_one_items_js.py). The page's own scripts run under Node (tests/js/whole_page.js) against a
+server the test stands in for, whose answers wait until the test lets them go."""
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+
+PAGE = r"""
+(async () => {
+const { document, print } = require('./tests/js/whole_page.js').load();
+const $ = (id) => document.getElementById(id);
+const sent = [], said = [], held = [], deleted = [];
+let hold = () => false, refuse = null;
+const rest = () => new Promise((done) => setTimeout(done, 20));
+const go = async (n = 0) => { held.splice(n, 1)[0](); await rest(); };
+const wait = () => new Promise((done) => held.push(done));
+currentUser = { id: 'me' };
+// What app.js asks of static/js/notes-encrypted-page.js, for readable notes; a test makes one of them wait.
+const NotesPage = global.NotesPage = { sealsNew: () => false, mayWrite: async () => true, sealsLink: () => false,
+    whoReadsLink: () => '', whatHolds: async () => {}, heardWhy() {}, sayWhoReads() {}, readable: async (n) => n,
+    wordsBeforeEdit: () => '', accept() {}, drawn() {} };
+global.EncryptedNotes = { view: (n) => ({ ...n, sealedState: '', older: '' }),
+    deleted: (...who) => deleted.push(who) };
+global.apiRequest = async (path, options) => {
+    const method = (options && options.method) || 'GET', body = options && options.body && JSON.parse(options.body);
+    if (method !== 'GET') sent.push([method, path, body && (body.note_id || body.recipient_user_id), body
+        && body.message]);
+    if (hold(method, path)) await wait();
+    if (refuse) throw Object.assign(new Error(refuse), { status: 400 });
+    if (path === '/note-links') return method === 'POST' ? { id: 'link-' + body.note_id, token: 'of-' + body.note_id }
+        : { links: [] };
+    if (path === '/notes') return { notes: state.notes };
+    if (path === '/notes/received') return { notes: state.notesReceived };
+    return {};
+};
+global.showSuccess = (m) => { said.push('ok: ' + m); };
+global.showToast = (m, kind) => { said.push(kind + ': ' + m); };
+global.showError = (m) => { said.push('error: ' + m); };
+global.showConfirm = async () => true;
+global.openModal = (id) => { global.closeModal(); $(id).classList.add('active'); };
+global.closeModal = () => { DIALOGS.forEach((id) => $(id).classList.remove('active')); };
+const DIALOGS = ['note-public-link-modal', 'note-editor-modal', 'note-view-modal', 'note-send-modal'];
+const open = () => DIALOGS.filter((id) => $(id).classList.contains('active')).join();
+const one = { id: 'one', title: 'one', body: 'first', revision: 1 }, two = { ...one, id: 'two', title: 'two' };
+state._noteLinkPolicy = { enabled: true, tags: [{ id: 'tag', name: 'Any', min_token_len: 22, require_secret: 'none' }] };
+Object.assign(state, { notes: [one, two], notesReceived: [{ ...one, id: 'got', title: 'got' }] });
+const editor = () => $('note-editor-title-input').value;
+const read = () => $('note-view-title').textContent;
+const shown = () => ({ link: $('note-public-result').hidden ? null : $('note-public-link-value').value,
+    error: $('note-public-error').hidden ? null : $('note-public-error').textContent,
+    ready: !$('note-public-create').disabled });
+global._saveLinkReCopy = async (kind, link) => { sent.push(['copy', link.id]); return { saved: true }; };
+global.loadNotes = async () => {};
+// A <select> takes its first choice by itself; this one is an <input>.
+const make = () => { $('note-public-tag').value = 'tag'; $('note-public-secret').value = 'none';
+    return submitNotePublicLink(); };
+const to = (id) => Object.assign(state.noteSendForm, { to: id, name: id });
+const out = {};
+BODY
+print(JSON.stringify({ ...out, sent, said }));
+process.exit(0);
+})().catch((e) => { process.stdout.write('FAILED ' + e.stack); process.exit(1); });
+"""
+
+
+def _page(body):
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    done = subprocess.run([node, "-"], input=PAGE.replace("BODY", body), capture_output=True, text=True,
+                          encoding="utf-8", timeout=60, cwd=str(ROOT), env=dict(os.environ, TZ="UTC"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_what_comes_late_for_one_link_does_nothing_to_the_form_of_the_next():
+    """Nothing was made after all, and the other link is being made: its button rests. Mutation: the button of the form
+    that is there let go: caught."""
+    got = _page(r"""
+    NotesPage.sealsLink = () => true;
+    NotesPage.sealLink = async () => { await wait(); return null; };
+    await openNotePublicLink('one'); make(); await rest();
+    await openNotePublicLink('two'); make(); await rest();
+    await go(); out.making = shown().ready; await go(); out.over = shown().ready;
+    """)
+    assert (got["making"], got["over"]) == (False, True) and got["sent"] == []
+
+
+def test_an_editor_that_had_to_wait_does_not_open_over_another_ones_text():
+    got = _page(r"""
+    NotesPage.sealsNew = () => true;
+    NotesPage.mayWrite = async () => { await wait(); return true; };
+    editNote(one); await rest(); editNote(two); await rest();
+    await go(1); out.open = editor(); $('note-editor-title-input').value = 'typed'; await go();
+    out.then = [editor(), state.noteEdited.id];
+    """)
+    assert got["open"] == "two" and got["then"] == ["typed", "two"]
+
+
+def test_an_older_version_that_waits_for_a_yes_does_not_either():
+    got = _page(r"""
+    global.showConfirm = async () => { await wait(); return true; };
+    editNote({ ...one, older: true }); await rest(); await editNote(two); $('note-editor-title-input').value = 'typed';
+    await go(); out.then = [editor(), state.noteEdited.id];
+    """)
+    assert got["then"] == ["typed", "two"]
+
+
+def test_the_note_that_was_asked_for_last_is_read_from_its_own_list():
+    """Mutations: the list set before the wait, the first answer taken: each caught."""
+    got = _page(r"""
+    one.encrypted = true;
+    NotesPage.readable = async () => { await wait(); return true; };
+    openNoteView('one', 'mine'); await rest(); await openNoteView('got', 'received');
+    out.first = read(); await go(); out.then = [read(), state.noteViewSource, open()];
+    """)
+    assert got["first"] == "got" and got["then"] == ["got", "received", "note-view-modal"]
+
+
+def test_until_a_note_is_opened_the_one_before_it_stays():
+    """The page is drawn again meanwhile. Mutation: the other list taken before the note is open: caught."""
+    got = _page(r"""
+    await openNoteView('two', 'mine');
+    state.notesReceived[0].encrypted = true;
+    NotesPage.readable = async () => { await wait(); return null; };
+    openNoteView('got', 'received'); await rest(); renderNoteView(); out.waiting = read();
+    await go(); renderNoteView(); out.refused = read();
+    """)
+    assert got["waiting"] == "two" and got["refused"] == "two"
+
+
+def test_an_answer_closes_no_dialog_but_its_own():
+    """An editor opened meanwhile holds text. Mutation: whatever is open closed: caught."""
+    got = _page(r"""
+    hold = (method) => method === 'POST';
+    openSendNote('one'); to('ben'); confirmSendNote(); await rest();
+    openNoteEditor(two); await go(); out.after = open();
+    openSendNote('one'); to('ben'); confirmSendNote(); await rest();
+    openSendNote('two'); await go(); out.other = open();
+    to('ann'); confirmSendNote(); await rest(); await go(); out.own = open();
+    await openNoteView('got', 'received');
+    $('note-view-actions').children[0].click(); await rest();
+    openNoteEditor(two); await go(); out.adopted = open();
+    state.notesReceived.push({ ...one, id: 'more', title: 'more' });
+    await openNoteView('got', 'received');
+    $('note-view-actions').children[0].click(); await rest();
+    $('note-view-rail').children[1].click(); await rest(); await go(); out.next = [open(), read()];
+    """)
+    assert got["next"] == ["note-view-modal", "more"], "the one read by then stays open"
+    assert (got["after"], got["other"], got["own"], got["adopted"]) == (
+        "note-editor-modal", "note-send-modal", "", "note-editor-modal")
+    assert [one[1:3] for one in got["sent"]] == [["/notes/one/send", "ben"], ["/notes/one/send", "ben"],
+                                                 ["/notes/two/send", "ann"]] + [["/notes/got/adopt", None]] * 2
+
+
+def test_a_note_that_could_not_be_sent_gives_no_button_to_the_next():
+    got = _page(r"""
+    hold = (method) => method === 'POST';
+    openSendNote('one'); to('ben'); confirmSendNote(); await rest();
+    openSendNote('two'); refuse = 'No'; await go(); out.ready = !$('note-send-confirm').disabled;
+    """)
+    assert got["ready"] is False, "nobody is chosen for this one yet"
+
+
+def test_a_deletion_is_remembered_for_the_person_who_asked_for_it():
+    got = _page(r"""
+    hold = (method) => method === 'DELETE';
+    deleteNoteItem('one', 'one'); await rest(); currentUser = null; await go(); out.deleted = deleted;
+    """)
+    assert got["deleted"] == [["one", "me"]] and got["said"] == ["ok: Note deleted"]
