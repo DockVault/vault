@@ -11,9 +11,8 @@ from conftest import ApiClient, BASE_URL, unique
 
 pytestmark = pytest.mark.ui
 
-PREFIX = {"note": "note-public", "file": "pfl", "upload": "rc"}
-ROUTE = {"note": "**/note-links", "file": "**/public-links", "upload": "**/receivers"}
-CLOSE = {"note": "#note-public-cancel", "file": "#pfl-cancel", "upload": "#rc-cancel"}
+PREFIX = {"note": "note-public", "file": "pfl", "folder": "pfl", "upload": "rc"}
+ROUTE = {"note": "**/note-links", "file": "**/public-links", "folder": "**/public-links", "upload": "**/receivers"}
 
 
 @pytest.fixture
@@ -32,7 +31,7 @@ def person(admin):
     user = admin.create_user(role="user")
     client = ApiClient(BASE_URL)
     client.login(user["_username"], user["_password"])
-    yield user, client, {"note": tags[0][2], "file": tags[0][2], "upload": tags[1][2]}
+    yield user, client, {"note": tags[0][2], "file": tags[0][2], "folder": tags[0][2], "upload": tags[1][2]}
     admin.delete_user(user["id"])
     for path, tag, _ in tags:
         admin.delete(f"{path}/{tag}")
@@ -57,18 +56,21 @@ def _two_items(page: Page, client, kind):
         def form(title):
             page.locator("#notes-list .card", has_text=title).get_by_role("button", name="Share", exact=True).click()
             page.click("#note-share-public")
-    elif kind == "file":
+    elif kind in ("file", "folder"):
         vault = client.create_vault(name=unique("late-links"))
         for title in ("Alpha", "Bravo"):
-            sent = client.post(f"/vaults/{vault['id']}/files",
-                               files=[("files", (title + ".txt", b"text of " + title.encode(), "text/plain"))])
+            if kind == "folder":
+                sent = client.post(f"/vaults/{vault['id']}/folders", json={"name": title})
+            else:
+                sent = client.post(f"/vaults/{vault['id']}/files",
+                                   files=[("files", (title + ".txt", b"text of " + title.encode(), "text/plain"))])
             assert sent.status_code in (200, 201), sent.text
         page.evaluate("(id) => { openVault(id); }", vault["id"])
 
         def form(title):
-            row = page.locator("#vault-files-table-body tr", has_text=title + ".txt").first
+            row = page.locator("#vault-files-table-body tr", has_text=title).first
             row.locator('button[data-action="more"]').click()
-            page.locator('#file-context-menu button[data-action="publiclink-file"]').click()
+            page.locator(f'#file-context-menu button[data-action="publiclink-{kind}"]').click()
     else:
         page.click("#nav-uploadlinks")
 
@@ -88,7 +90,7 @@ def _shown(page: Page, kind):
 
 
 @pytest.mark.parametrize("answer", ["made", "refused"])
-@pytest.mark.parametrize("kind", ["note", "file", "upload"])
+@pytest.mark.parametrize("kind", ["note", "file", "folder", "upload"])
 def test_an_answer_that_comes_late_is_not_shown_in_the_form_of_the_next(page: Page, person, kind, answer):
     user, client, tags = person
     p = PREFIX[kind]
@@ -113,7 +115,7 @@ def test_an_answer_that_comes_late_is_not_shown_in_the_form_of_the_next(page: Pa
     page.click(f"#{p}-create")
     page.wait_for_timeout(500)
     assert held, "the request was not sent"
-    page.click(CLOSE[kind])
+    page.click(f"#{p}-cancel")
     form("Bravo")
     page.select_option(f"#{p}-tag", label=tags[kind])
     expect(page.locator(f"#{p}-create")).to_be_enabled()
