@@ -485,13 +485,15 @@ def _open(*answers, press=False):
 
 
 def test_the_page_opens_by_itself_once_the_vault_is_free():
-    shown = _open(BUSY, BUSY, [200, A_FILE])
-    assert shown["asked"] == ['{"peek":true}'] * 3 and all(5000 <= ms <= 7500 for ms in shown["waits"])
+    """Each wait is longer than the last, so those who were told the same moment do not come back together."""
+    shown = _open(BUSY, BUSY, BUSY, [200, A_FILE])
+    assert shown["asked"] == ['{"peek":true}'] * 4 and len(shown["waits"]) == 3
+    assert all(5000 * n <= ms <= 7500 * n for n, ms in enumerate(shown["waits"], 1)), shown["waits"]
     assert set(shown["said"]) == {"loading: The service is busy. This page opens as soon as it answers."}
     assert shown["at_last"] == "content | Download"
 
 
-@pytest.mark.parametrize("busy, times", ((BUSY, 6), ([503, {}], 1), ([503, {}, "600"], 1), ([503, {}, "soon"], 1)))
+@pytest.mark.parametrize("busy, times", ((BUSY, 4), ([503, {}], 1), ([503, {}, "600"], 1), ([503, {}, "soon"], 1)))
 def test_it_does_not_ask_for_ever_nor_where_it_is_not_told_when(busy, times):
     shown = _open(*[busy] * 6)
     assert len(shown["asked"]) == times

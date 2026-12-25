@@ -59,8 +59,9 @@
   }
 
   // A vault that is busy answers 503 and when to ask again (Retry-After). Nothing was spent then, so the page asks
-  // again by itself; `waiting` is told at the first such answer. The last one is the caller's.
-  var BUSY_RETRIES = 5, BUSY_WAIT_MOST_SECONDS = 30;
+  // again by itself, each time later than the last; `waiting` is told at the first such answer. The last one is the
+  // caller's. Few times: a link is not asked often from one address, and every try checks its password again.
+  var BUSY_RETRIES = 3, BUSY_WAIT_MOST_SECONDS = 30;
 
   function redeemWhenFree(peek, waiting, asked) {
     asked = asked || 0;
@@ -69,7 +70,7 @@
       if (!(wait > 0) || wait > BUSY_WAIT_MOST_SECONDS || asked >= BUSY_RETRIES) { return resp; }
       if (!asked) { waiting(); }
       return new Promise(function (resolve) {
-        setTimeout(resolve, wait * 1000 * (1 + Math.random() / 2));
+        setTimeout(resolve, wait * 1000 * (asked + 1) * (1 + Math.random() / 2));
       }).then(function () { return redeemWhenFree(peek, waiting, asked + 1); });
     });
   }

@@ -336,9 +336,9 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     answer, and what it asks once after a sign-in, on a busy answer alone, but for the person's own choices, which are
     asked for again whatever kept them away (askAgainWhenTold, the fifth, and askAgainForSession; brand.js, ask, for
     the vault's name and colours), ten times at most. The page of a link (public-link.js,
-    redeemWhenFree) asks again too, five times at most and after no wait over 30 seconds, and the page of a note's link
-    (note-link.js) does three times at most: a busy answer there has spent no use of the link, and whoever opened it has
-    no account and no other page to go to. The page of an upload link sends a part of a file again (upload-link.js,
+    redeemWhenFree) and that of a note's link (note-link.js) ask again too, three times at most, each later than the
+    last, and not where they are told to wait over 30 seconds: a busy answer there has spent no use of the link, and
+    whoever opened it has no account and no other page to go to. The page of an upload link sends a part of a file again (upload-link.js,
     putChunk), four times at most and after no wait over 15 seconds, as _fetchWhenFree does for the signed-in: a part
     answered busy was not stored. The chat (chat.js) asks again how a conversation or the list stands, and says again
     what was read, after a wait that doubles each time, five times at most: a busy vault would else leave the page
@@ -374,9 +374,9 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     assert users == ["app.js"] * 4, users
     assert [s for s in seen if s[1] == "_pasteOne"] == [("app.js", "_pasteOne", "429")]
     assert any(s[2] == "503" for s in seen)          # the scan reads what it is meant to
-    for name, tries in (("public-link.js", 5), ("note-link.js", 3)):
+    for name in ("public-link.js", "note-link.js"):
         link = strip_comments((ROOT / "static" / "js" / name).read_text(encoding="utf-8"))
-        assert f"BUSY_RETRIES = {tries}, BUSY_WAIT_MOST_SECONDS = 30;" in link, name
+        assert "BUSY_RETRIES = 3, BUSY_WAIT_MOST_SECONDS = 30;" in link, name
         assert link.count("setTimeout(resolve, ") == 1, name
         assert ("if (!(wait > 0) || wait > BUSY_WAIT_MOST_SECONDS || asked >= BUSY_RETRIES) { return resp; }"
                 in link), name
