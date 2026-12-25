@@ -68,7 +68,7 @@
         note = document.createElement('div');
         note.id = 'page-files-note';
         note.setAttribute('role', 'alert');
-        note.style.cssText = 'position:fixed;z-index:12000;top:8px;left:8px;right:8px;max-width:560px;margin:0 auto;'
+        note.style.cssText = 'position:fixed;z-index:10400;top:8px;left:8px;right:8px;max-width:560px;margin:0 auto;'
             + 'box-sizing:border-box;padding:12px 16px;border-radius:8px;background:#1f2937;color:#fff;'
             + 'font:16px/1.4 system-ui,sans-serif;display:flex;flex-wrap:wrap;gap:8px;align-items:center';
         var text = document.createElement('span');
@@ -93,6 +93,15 @@
     // A password the browser fills in by itself is not typed.
     addEventListener('input', function () { if (touched) typed = true; }, true);
 
+    // Safari may report a stylesheet that did not come only after the page has started. By then it shows in what there
+    // is of it: a sheet without a rule, one whose rules nobody may read, or none though the file came to its end. One
+    // that a script turned on may still be on its way, and is not missing for that.
+    function empty(link) {
+        if (link.disabled) return false;
+        if (!link.sheet) return performance.getEntriesByName(link.href).length > 0;
+        try { return !link.sheet.cssRules.length; } catch (e) { return true; }
+    }
+
     var ended = 0;
     var since = Date.now();
     var watch = setInterval(function () {
@@ -110,6 +119,7 @@
     // before the app's own listeners, which start it: a page that is about to be loaded again does not start.
     addEventListener('DOMContentLoaded', function (e) {
         clearInterval(watch);
+        if (!missing && Array.from(document.querySelectorAll('link[rel="stylesheet"]')).some(empty)) missing = 1;
         if (missing && again()) e.stopImmediatePropagation();
         else if (missing) say();
     }, true);

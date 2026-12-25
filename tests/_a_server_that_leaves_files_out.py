@@ -11,11 +11,12 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-WAYS = ("closed", "reset", "hangs", "cut", "half", "broken", "refused", "unknown")
+WAYS = ("closed", "reset", "hangs", "cut", "half", "broken", "refused", "unknown", "late")
 #: closed   the connection ends without an answer         hangs    no answer, and the connection stays
 #: reset    the same, torn down                           half     half the file, and then nothing more
 #: cut      half the file, and the connection ends        broken   the whole file, one letter another one
 #: refused  a 503                                         unknown  a 404
+#: late     the whole file, three seconds later
 _PER_HOP = {"connection", "keep-alive", "transfer-encoding", "content-length", "upgrade", "host", "origin"}
 
 
@@ -84,6 +85,8 @@ class LeavingOut:
             return self._end(h, torn=way == "reset")
         if way in ("refused", "unknown"):
             return self._send(h, 503 if way == "refused" else 404, [("Content-Type", "text/plain")], b"no")
+        if way == "late":
+            over.wait(3)
         body = h.rfile.read(int(h.headers.get("Content-Length") or 0)) or None
         up = http.client.HTTPConnection(*self.vault, timeout=60)
         try:

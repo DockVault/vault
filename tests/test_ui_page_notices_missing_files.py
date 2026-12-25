@@ -218,6 +218,18 @@ def test_a_slow_page_is_left_alone(vault, page):
     expect(note(page)).to_have_count(0)
 
 
+def test_a_stylesheet_turned_on_by_a_script_may_take_its_time(vault, page):
+    """The other interface's stylesheet is still on its way when the page starts: it is not missing. (Safari starts
+    the page only when it is there.)"""
+    page.add_init_script("localStorage.setItem('ui', 'v1');")
+    vault.leave_out(["redesign.css"], "late")
+    page.goto("/")
+    ready(page)
+    page.wait_for_timeout(600)
+    assert loads(vault) == 1
+    expect(note(page)).to_have_count(0)
+
+
 @pytest.mark.parametrize("name", ["chat.js", "calls.css"])
 def test_a_page_from_before_an_update_is_fetched_anew(vault, page, name):
     """The vault was updated while the page was on its way: the page names the old file, and the new one comes, which
@@ -263,6 +275,30 @@ def test_a_public_page_heals_and_the_vault_was_asked_nothing_before(vault, page,
     asked = page.evaluate("() => JSON.parse(sessionStorage.getItem('asks'))")
     if which != "the recording notice":                           # that one reads what everybody may read
         assert [kind for kind, url in asked if "not-a-real-one" in url] == ["reload"], asked
+
+
+@pytest.mark.parametrize("which", list(PUBLIC))
+def test_a_public_page_that_has_everything_is_loaded_once(vault, page, which):
+    path, _script, there = PUBLIC[which]
+    page.goto(path)
+    expect(page.locator(there)).to_be_visible()
+    page.wait_for_timeout(600)
+    assert vault.asked.count(path) == 1
+    expect(note(page)).to_have_count(0)
+
+
+@pytest.mark.parametrize("way", ["closed", "cut", "broken", "refused"])
+@pytest.mark.parametrize("path, name", [("/", "calls.css"), ("/l/not-a-real-one", "public-page.css")])
+def test_a_stylesheet_the_browser_reports_too_late_is_noticed(vault, page, path, name, way):
+    """Safari sends the error after the page has started, not each time. Here it never comes at all."""
+    page.add_init_script("""addEventListener('error', (e) => {
+        if (e.target.tagName === 'LINK') e.stopImmediatePropagation(); }, true);""")
+    vault.leave_out(lambda p: vault.asked.count(path) < 2 and p.endswith("/" + name), way)
+    page.goto(path)
+    page.wait_for_function("() => performance.getEntriesByType('navigation')[0].type === 'reload'")
+    page.wait_for_timeout(600)
+    assert vault.asked.count(path) == 2
+    expect(note(page)).to_have_count(0)
 
 
 @pytest.mark.parametrize("which", list(PUBLIC))
