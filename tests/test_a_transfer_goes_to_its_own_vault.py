@@ -29,7 +29,8 @@ def _function(name):
     return APP[found.start() + 1:APP.index("\n}\n", found.start()) + 3]
 
 
-PAGE = _between("const state = {", "\n};\n") + _between("const VAULT_PASSWORD_REFUSED = ", ";\n") + "".join(map(_function, (
+PAGE = _between("const state = {", "\n};\n") + _between("const VAULT_PASSWORD_REFUSED = ", ";\n")
+PAGE += "".join(map(_function, (
     "authHeaders", "noteVaultRefusal", "vaultPasswordRefused", "_vaultPasswordFor", "isOpenVault", "fileAsked",
     "downloadHeaders", "keepingPasswords", "downloadFile", "_downloadFile", "_downloadRefusal", "bulkDownloadFiles",
     "zkFileKeyVersion"))) + "const uploads = {" + _between("    _vaultHeaders(vaultId) {", "\n    },\n") + "};\n"
@@ -56,7 +57,8 @@ const isZkVault = (v) => v.type === 'zero_knowledge';
 const isCodedCryptoError = () => false, safeMessageForCode = () => '';
 const downloadProgress = { start: () => 1, update() {}, done() {} };
 const readResponseWithProgress = async (r) => r.blob();
-const zkMaybeDecryptResponse = async (r, vault, keyVersion, id) => { opened.push([vault.id, keyVersion, id]); return r.blob(); };
+const zkMaybeDecryptResponse = async (r, vault, keyVersion, id) => {
+    opened.push([vault.id, keyVersion, id]); return r.blob(); };
 const covered = [];
 const coverVault = () => { covered.push(state.currentVault.id); state.setVaultPassword(null); };
 const realTimeout = globalThis.setTimeout;
@@ -70,7 +72,8 @@ const show = (vault, files = []) => {
     state.currentVault = vault; state.setVaultPassword(vault && server[vault.id]);
     state.currentFiles = files; state.unlockedVaultId = vault && vault.id;
 };
-const files = (n) => Array.from({ length: n }, (_, i) => ({ id: 'f' + i, name: 'f' + i, type: 'file', size: 4, key_version: 3 }));
+const files = (n) => Array.from({ length: n },
+    (_, i) => ({ id: 'f' + i, name: 'f' + i, type: 'file', size: 4, key_version: 3 }));
 let at = {};                                                     // what happens while the n-th request is on its way
 const fetch = async (url, how) => {
     const [, vault, file] = url.match(/\/vaults\/([^/]+)\/files\/([^/]+)\/download/);
@@ -78,7 +81,8 @@ const fetch = async (url, how) => {
     asked.push([vault === A.id ? 'A' : 'B', file, given]);
     if (at[asked.length]) at[asked.length]();
     if (how.signal.aborted) { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
-    const right = given === server[vault], body = { detail: given ? 'Invalid vault password' : 'Vault password is required' };
+    const right = given === server[vault];
+    const body = { detail: given ? 'Invalid vault password' : 'Vault password is required' };
     return { ok: right, status: right ? 200 : 401, headers: { get: () => null }, blob: async () => new Blob(['x']),
              json: async () => body, clone() { return this; } };
 };
@@ -122,18 +126,23 @@ def test_a_file_that_waits_for_its_turn_is_the_one_that_was_pressed(left):
     assert got["saved"] == ["f0", "f1", "f2"] and got["said"] == []
 
 
+@pytest.mark.parametrize("sink", ["buffered", "streaming"])
 @pytest.mark.parametrize("left", LEFT)
-def test_an_encrypted_file_is_opened_with_its_own_vaults_key(left):
+def test_an_encrypted_file_is_opened_with_its_own_vaults_key(left, sink):
     """Its vault, whether it is encrypted, and the version of the key are the ones of the press. Mutations: the kind of
     vault read from the open one: caught; the version looked up when the answer is there: caught."""
     got = _node(f"""
+    state.downloadSink = '{sink}';                                 // read in one piece, or written as it comes
+    globalThis.zkTryStreamedDownload = async (r, of, id, name) => {{
+        saved.push(name); await zkMaybeDecryptResponse(r, of.vault, of.keyVersion, id); return true; }};
+    globalThis.dvTryStandardStreamedDownload = async (r, name) => {{ saved.push(name); return true; }};
     const secret = {{ ...A, type: 'zero_knowledge' }}, plain = {{ ...A }};
     show(secret, files(1)); at[1] = () => {LEFT[left]};
-    await downloadFile('f0', 'f0');
+    await downloadFile('f0', 'f0'); const first = opened.splice(0);
     show(plain, files(1)); at[2] = () => show({{ ...B, type: 'zero_knowledge' }}, files(1));
     await downloadFile('f0', 'f0');
-    out({{ opened: opened.map(([v, k, f]) => [v === A.id, k, f]) }});""")
-    assert got["opened"] == [[True, 3, "f0"]], "the first is opened with its key, the second needs none"
+    out({{ first: first.map(([v, k, f]) => [v === A.id, k, f]), second: opened }});""")
+    assert got["first"] == [[True, 3, "f0"]] and got["second"] == [], "the second needs no key"
     assert got["saved"] == ["f0", "f0"] and got["said"] == []
 
 
@@ -190,7 +199,8 @@ let broken = 0;                                                  // how often th
 const eccLib = () => ({
     _peekStream: async (body) => ({ head: 'H', stream: body }), _inspectV2Header: () => 'UNSUPPORTED',
     v2ContentResumeOffset: () => ({ totalPlaintext: 64, offset: 40, done: false }),
-    decryptStreamV2: async (s, n, dek, c, piece) => { piece(new Uint8Array([1])); if (broken-- > 0) throw new Error('network'); },
+    decryptStreamV2: async (s, n, dek, c, piece) => {
+        piece(new Uint8Array([1])); if (broken-- > 0) throw new Error('network'); },
 });
 const response = { body: {}, headers: { get: (n) => ({ 'Content-Length': '100', ETag: '"e"' })[n] || null } };
 const read = (of) => zkTryStreamedDownload(response, of, 'f0', 'f0', new AbortController());
@@ -198,7 +208,8 @@ const read = (of) => zkTryStreamedDownload(response, of, 'f0', 'f0', new AbortCo
 
 
 def _stream(body):
-    return _node(STREAM + _function("zkTryStreamedDownload") + "show({ ...A, type: 'zero_knowledge' }, files(1));\n" + body)
+    return _node(STREAM + _function("zkTryStreamedDownload") + "show({ ...A, type: 'zero_knowledge' }, files(1));\n"
+                 + body)
 
 
 def test_no_download_is_opened_in_the_browser_before_its_key_is_there():

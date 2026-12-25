@@ -152,10 +152,12 @@ const extended = [];
 const DIALOG = {
     name: ['edit-vault-info-modal', (v) => openVaultForm('info', v),
            () => handleEditVaultInfo({ preventDefault() {} })],
-    access: ['vault-grant-modal', (v) => Object.assign(vaultGrantState, { vault: v, opened: {} }), () => confirmVaultGrant()],
+    access: ['vault-grant-modal', (v) => Object.assign(vaultGrantState, { vault: v, opened: {} }),
+             () => confirmVaultGrant()],
     move: ['move-to-vault-modal', (v) => { _moveToVault = { from: v, targets: [{ id: 'f', name: 'f' }] }; },
            () => runMoveToVault()],
-    extend: ['extend-expiry-modal', (v) => { _extendPending = { kind: 'public', id: v.id, onDone: () => extended.push(v.id) }; },
+    extend: ['extend-expiry-modal',
+             (v) => { _extendPending = { kind: 'public', id: v.id, onDone: () => extended.push(v.id) }; },
              () => saveExtendExpiry()],
 };
 const [dialog, open, press] = DIALOG[WHICH];
@@ -173,8 +175,8 @@ def test_a_late_answer_closes_only_the_dialog_it_was_asked_in(which, meanwhile, 
     the same one: it stays, with what is typed in it, and tells nothing about the first vault. Mutations: every dialog
     closed: caught; the dialog closed by its name alone: caught."""
     js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
-    script = (f"const WHICH = {json.dumps(which)}, FAILS = {json.dumps(fails)}, THEN = {json.dumps(meanwhile)};" + DIALOGS
-              + "const vaultForms = {};\n" + "".join(_function(js, name) for name in (
+    script = (f"const WHICH = {json.dumps(which)}, FAILS = {json.dumps(fails)}, THEN = {json.dumps(meanwhile)};"
+              + DIALOGS + "const vaultForms = {};\n" + "".join(_function(js, name) for name in (
                   "isOpenVault", "mayChangeVault", "openVaultForm", "vaultFormSent", "copiesOfVault", "vaultFormSaved",
                   "handleEditVaultInfo", "confirmVaultGrant", "runMoveToVault", "_pasteOne", "saveExtendExpiry",
                   "_linkFormStands", "openModal", "closeAnswered", "clearCredentialInputsOnClose")) + """
@@ -238,6 +240,51 @@ const apiRequest = async (path, how) => { sent.push([path, JSON.parse(how.body)]
         assert got["sent"] == [] and got["keys"] == []
         assert got["told"] == ['"Old" is no longer in the list, so it can\'t be renamed here. Open its folder and try '
                                'again.']
+
+
+WHERE = """
+const A = { id: 'a', name: 'A' }, B = { id: 'b', name: 'B' }, sent = [], told = [], shown = [];
+const state = { currentVault: A, currentFolderId: 'plans', selectedFileIds: new Set(['f']) };
+const isZkVault = () => false, vaultPasswordHeader = () => ({}), showSuccess = () => {};
+const loadVaultFiles = async () => {};
+const showError = (m) => told.push(m), folderIsBeingOpened = () => false;
+const showPrompt = async () => { THEN(); return 'New'; };
+const apiRequest = async (path, how) => { sent.push([path, JSON.parse(how.body)]); };
+// The dialog that moves files to another vault: what it lists is asked for, and comes when THEN has happened.
+const el = {}, made = () => ({ replaceChildren() { this.has = []; }, appendChild(o) { this.has.push(o); } });
+const document = { getElementById: (id) => (el[id] = el[id] || made()), createElement: () => ({}) };
+const currentUser = { id: 'me' }, _moveToVaultTargets = () => [{ id: 'f', name: 'f' }];
+const openModal = (id) => shown.push(id);
+const knownFor = async () => { await null; THEN(); return [A, B].map((v) => ({ ...v, is_owner: true })); };
+let _moveToVault = null;
+"""
+
+
+def _in_page(then, functions, run):
+    js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    script = (f"const THEN = () => {{ {then} }};" + WHERE + "".join(_function(js, name) for name in functions)
+              + f"({run})().then(() => console.log(JSON.stringify({{ sent, told, shown, "
+                "of: _moveToVault && [_moveToVault.from.id, (el['mtv-dest'].has || []).map((o) => o.value)] })));")
+    done = subprocess.run([shutil.which("node"), "-"], input=script, capture_output=True, text=True, encoding="utf-8",
+                          timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("then", ["", "state.currentFolderId = 'other';", "state.currentFolderId = null;"],
+                         ids=["it stays open", "another folder is opened", "the top is opened"])
+def test_a_new_folder_goes_where_its_button_was_pressed(then):
+    """Mutation: the folder that is open when the name was typed: caught."""
+    got = _in_page(then, ("isOpenVault", "mayChangeVault", "createFolder"), "createFolder")
+    assert got["sent"] == [["/vaults/a/folders", {"parent_folder_id": "plans", "name": "New"}]], got
+
+
+def test_the_dialog_that_moves_files_does_not_open_over_another_vault():
+    """It opens at the press, for that vault; the vaults to choose from, come late, open nothing and are A's choices.
+    Mutation: opened when they have come: caught."""
+    got = _in_page("shown.push('B is open'); state.currentVault = B;", ("openMoveToVaultModal", "showMoveToVaults"),
+                   "openMoveToVaultModal")
+    assert got["shown"] == ["move-to-vault-modal", "B is open"] and got["of"] == ["a", ["b"]]
 
 
 def test_what_is_kept_of_the_vault_on_screen_can_be_put_back():

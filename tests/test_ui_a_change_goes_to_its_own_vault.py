@@ -352,6 +352,63 @@ def test_copies_and_moves_are_pasted_where_the_dialog_says(page, admin, admin_cr
     assert sorted(i["name"] for i in now["items"]) == ["copy.txt", "move.txt"]
 
 
+def test_a_new_folder_goes_into_the_folder_its_button_stood_in(page, admin, admin_creds, two, watched):
+    """The name is asked for while another folder is opened. Mutation: the folder open when it is given: caught."""
+    first, _ = two
+    _login(page, admin_creds["username"], admin_creds["password"])
+    _open(page, first)
+    page.click(f'.file-name[data-folder-id="{first["folder"]}"]')
+    page.wait_for_function("() => !!state.currentFolderId && listedHere()")
+    page.click("#create-folder-btn")
+    page.fill("#confirm-modal-input", "Drafts")
+    page.evaluate("() => { document.querySelector('#vault-breadcrumb [data-folder-id=\"\"]').click(); }")
+    page.wait_for_function("() => !state.currentFolderId && listedHere()")
+    page.click("#confirm-modal-confirm-btn")
+    expect(page.locator(".toast-success").first).to_be_visible(timeout=10000)
+
+    def names(**where):
+        return [i["name"] for i in admin.get(f"/vaults/{first['id']}/files", params=where,
+                                             headers={"X-Vault-Password": ONE}).json()["items"]]
+    assert names(folder_id=first["folder"]) == ["Drafts"] and names() == ["Plans"]
+
+
+def test_the_dialog_that_moves_files_stays_with_the_vault_it_was_opened_in(page, admin, admin_creds, two, watched):
+    """Closed while its list of vaults is on its way, it does not open over another vault; left open there, it moves
+    nothing. Mutation: opened when the list has come: caught."""
+    first, second = two
+    target = admin.create_vault(name=unique("target"))
+    try:
+        r = admin.post(f"/vaults/{first['id']}/files", files=[("files", ("a.txt", b"a", "text/plain"))],
+                       headers={"X-Vault-Password": ONE})
+        r.raise_for_status()
+        _login(page, admin_creds["username"], admin_creds["password"])
+        _open(page, first)
+        page.wait_for_function("() => state.currentFiles.some((f) => f.name === 'a.txt')")
+        page.evaluate("""() => { const real = window.apiRequest; window.__held = [];
+            window.apiRequest = async (path, how) => {
+                if (path === '/vaults') await new Promise((go) => window.__held.push(go));
+                return real(path, how);
+            }; }""")
+        page.evaluate("() => { openMoveToVaultModal(); }")
+        page.wait_for_function("() => window.__held.length > 0")
+        page.locator("#move-to-vault-modal .close-modal-btn, #move-to-vault-modal .modal-close").first.click()
+        _open(page, second)
+        page.evaluate("() => { window.__held.forEach((go) => go()); window.__held = { push: (go) => go() }; }")
+        page.wait_for_timeout(500)
+        assert page.locator(".modal.active").count() == 0
+        _open(page, first)
+        page.wait_for_function("() => state.currentFiles.some((f) => f.name === 'a.txt')")
+        page.evaluate("() => { openMoveToVaultModal(); }")
+        page.select_option("#mtv-dest", target["id"])
+        _open(page, second)
+        page.click("#mtv-move")
+        expect(page.get_by_text(NOT_SENT).first).to_be_visible()
+        page.wait_for_timeout(300)
+        assert watched == []
+    finally:
+        admin.delete_vault(target["id"])
+
+
 def test_while_a_vault_asks_for_its_password_the_one_held_is_not_sent_to_it(page, admin_creds, two, watched):
     first, second = two
     _login(page, admin_creds["username"], admin_creds["password"])

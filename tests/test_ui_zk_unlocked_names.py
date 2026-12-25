@@ -211,7 +211,7 @@ def test_a_new_name_is_still_there_after_a_lock_and_an_unlock(page: Page, two_va
 
 
 def test_a_folder_that_left_the_list_is_not_renamed_under_a_key_that_is_guessed(page: Page, two_vaults):
-    """The question for its new name stands while another folder is opened: which key its name has is not known there."""
+    """The question for its new name stands while another folder is opened: which key it needs is not known there."""
     labelled, _, _ = two_vaults
     _open_labelled(page, labelled)
     page.wait_for_function("() => listedHere()")

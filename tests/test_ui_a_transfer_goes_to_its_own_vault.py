@@ -27,7 +27,8 @@ HOLD = """([words, method]) => { const real = window.fetch; window.__held = [];
         return real(url, how);
     }; }"""
 HELD = "() => window.__held.length > 0"
-LET_GO = "() => { const all = window.__held; window.__held = { push: (go) => go(), length: 0 }; all.forEach((go) => go()); }"
+LET_GO = """() => { const all = window.__held; window.__held = { push: (go) => go(), length: 0 };
+    all.forEach((go) => go()); }"""
 
 
 def _put(client, vault, name, content, password=None):
@@ -86,7 +87,7 @@ def test_the_rest_of_several_files_still_comes(page, admin, admin_creds, two, wa
     _no_error(page)
 
 
-def test_the_download_button_of_a_preview_is_for_the_file_it_shows(page, admin, admin_creds, two, watched):  # noqa: F811
+def test_the_download_button_of_a_preview_is_for_its_file(page, admin, admin_creds, two, watched):  # noqa: F811
     first, second = two
     _put(admin, first["id"], "shown.txt", b"what the preview shows", ONE)
     _login(page, admin_creds["username"], admin_creds["password"])
