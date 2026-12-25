@@ -72,8 +72,8 @@ from typing import Dict, Iterable, NamedTuple, Optional
 
 from sqlalchemy import text, update
 
-from app.core.addresses import (KEY_GRACE_SECONDS, KEY_SECONDS, STAND_IN_PREFIX, address_for_record, throttle_subject,
-                                throttle_subjects)
+from app.core.addresses import (KEY_GRACE_SECONDS, KEY_SECONDS, STAND_IN_PREFIX, address_for_record,
+                                oldest_key_made, throttle_subject, throttle_subjects)
 from app.core.admin_power import holds_admin_role
 from app.core.models import RoleEnum, SignInLockout, SignInPhantom, User
 
@@ -489,16 +489,21 @@ def prune_stale(db, *, now=None) -> int:
     window_start), and an address count untouched for a day. Keeps the table small. A name's count kept
     in the database (sign_in_phantoms) goes when it is no longer read, as it would leave the cache. A count or
     lock under a place's stand-in (app/core/addresses.py) goes when no key is left that could give that stand-in
-    again: nobody can meet it any more, so a lock with no end from one place ends with that day."""
+    again: nobody can meet it any more, so a lock with no end from one place ends with that day, and the Users page
+    does not go on showing one that holds nobody. (The web process, which runs this, knows when its keys were made;
+    by the length of a key's life alone it would be known only a day later.)"""
     now = now or utcnow()
     tbl = SignInLockout
+    keys_since = now - timedelta(seconds=KEY_SECONDS + KEY_GRACE_SECONDS)
+    made = oldest_key_made()
+    if made is not None:
+        keys_since = max(keys_since, _from_ts(made))
     removed = db.query(tbl).filter(tbl.locked_at.is_(None), tbl.source == ACCOUNT_WIDE,
                                    tbl.window_start < now - ACCOUNT_PERIOD).delete(synchronize_session=False)
     removed += db.query(tbl).filter(tbl.locked_at.is_(None), tbl.source != ACCOUNT_WIDE,
                                     tbl.last_failure_at < now - STALE_ADDRESS_COUNT).delete(synchronize_session=False)
     removed += db.query(tbl).filter(tbl.source.like(f"{STAND_IN_PREFIX}%"),
-                                    tbl.last_failure_at < now - timedelta(seconds=KEY_SECONDS + KEY_GRACE_SECONDS)
-                                    ).delete(synchronize_session=False)
+                                    tbl.last_failure_at < keys_since).delete(synchronize_session=False)
     removed += db.query(SignInPhantom).filter(SignInPhantom.expires_at <= now).delete(synchronize_session=False)
     return removed
 

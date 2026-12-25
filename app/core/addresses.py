@@ -181,13 +181,15 @@ def _stand_in(key, source: str) -> str:
 # --- the keys ---------------------------------------------------------------------------------------------------
 
 class _Ring:
-    """Today's key and, for an hour after its day, the one before."""
+    """Today's key and, for an hour after its day, the one before. ``made`` and ``made_before`` say when each was made,
+    in seconds since the epoch, and are None of a key that came from another process."""
 
     def __init__(self, now: float, current=None, left: float = KEY_SECONDS, previous=None, previous_left: float = 0.0):
         self.current = bytearray(current if current is not None else secrets.token_bytes(KEY_BYTES))
         self.until = now + left
         self.previous = bytearray(previous) if previous is not None and previous_left > 0 else None
         self.previous_until = now + previous_left
+        self.made, self.made_before = time.time() if current is None else None, None
 
     def turn(self, now: float) -> None:
         """Make a new key when today's day is over, and forget the one before when its hour is."""
@@ -200,6 +202,7 @@ class _Ring:
             _overwrite(self.previous)
         self.previous, self.previous_until = self.current, self.until + KEY_GRACE_SECONDS
         self.current, self.until = bytearray(secrets.token_bytes(KEY_BYTES)), now + KEY_SECONDS
+        self.made, self.made_before = time.time(), self.made
         if now >= self.previous_until:            # nobody looked for longer than the hour
             _overwrite(self.previous)
             self.previous = None
@@ -250,6 +253,16 @@ def _ring() -> _Ring:
         _ask_after = min(_ask_after, _held.until)
         # A copy: the caller computes with it outside the lock, and a turn overwrites the keys it drops.
         return _Ring(now, _held.current, _held.until - now, _held.previous, _held.previous_until - now)
+
+
+def oldest_key_made() -> Optional[float]:
+    """When the oldest key that is still known was made (seconds since the epoch). What was last counted under a
+    stand-in before that can be met by nobody any more. None in a process that does not make the keys."""
+    if keeps_addresses() or not _made_here:
+        return None
+    _ring()                                       # a key whose hour is over goes first
+    with _lock:
+        return _held.made if _held.previous is None else _held.made_before
 
 
 def socket_path() -> Path:

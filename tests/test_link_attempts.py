@@ -195,7 +195,8 @@ def test_a_right_answer_takes_back_the_places_own_across_the_change_of_the_key(k
     from app.core.config import settings
     clock = SimpleNamespace(at=0.0)
     monkeypatch.setattr(settings, "keep_no_addresses", True)
-    monkeypatch.setattr(addresses, "time", SimpleNamespace(monotonic=lambda: clock.at, sleep=lambda _s: None))
+    monkeypatch.setattr(addresses, "time", SimpleNamespace(monotonic=lambda: clock.at, time=lambda: clock.at,
+                                                              sleep=lambda _s: None))
     for name, value in (("_held", None), ("_made_here", True), ("_asked_for", False), ("_ask_after", 0.0)):
         monkeypatch.setattr(addresses, name, value)
     token = token_of(kind)

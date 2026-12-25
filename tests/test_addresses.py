@@ -138,7 +138,8 @@ def test_every_column_that_holds_an_address_is_of_the_type():
 @pytest.fixture
 def clock(monkeypatch):
     now = SimpleNamespace(at=1000.0)
-    monkeypatch.setattr(addresses, "time", SimpleNamespace(monotonic=lambda: now.at, sleep=lambda _s: None))
+    monkeypatch.setattr(addresses, "time", SimpleNamespace(monotonic=lambda: now.at, sleep=lambda _s: None,
+                                                              time=lambda: 1_800_000_000 + now.at))
     return now
 
 
@@ -158,6 +159,20 @@ def test_a_key_lasts_a_day_and_the_one_before_an_hour_more(on, clock, monkeypatc
     # Nobody asked for days: neither key is left.
     clock.at += 3 * addresses.KEY_SECONDS
     assert len(addresses.throttle_subjects(V4)) == 1 and second not in addresses.throttle_subjects(V4)
+
+
+def test_the_web_process_knows_since_when_it_has_the_oldest_of_its_keys(on, clock, monkeypatch):
+    assert addresses.oldest_key_made() is None, "another process does not know"
+    monkeypatch.setattr(addresses, "_made_here", True)
+    first = addresses.time.time()
+    assert addresses.throttle_subject(V4) and addresses.oldest_key_made() == first
+    clock.at += addresses.KEY_SECONDS + 5
+    second = addresses.time.time()
+    assert addresses.oldest_key_made() == first, "the one before is known for an hour more"
+    clock.at += addresses.KEY_GRACE_SECONDS
+    assert addresses.oldest_key_made() == second
+    clock.at += 9 * addresses.KEY_SECONDS             # nobody looked for days
+    assert addresses.oldest_key_made() == addresses.time.time()
 
 
 def test_no_key_is_written_or_said(on, capsys):

@@ -942,7 +942,8 @@ def places(clocked, limits, monkeypatch):
     began = clocked.t
     monkeypatch.setattr(settings, "keep_no_addresses", True)
     monkeypatch.setattr(addresses, "time", SimpleNamespace(
-        monotonic=lambda: (clocked.t - began).total_seconds(), sleep=lambda _s: None))
+        monotonic=lambda: (clocked.t - began).total_seconds(), sleep=lambda _s: None,
+        time=lambda: clocked.t.replace(tzinfo=timezone.utc).timestamp()))
     for name, value in (("_held", None), ("_made_here", True), ("_asked_for", False), ("_ask_after", 0.0)):
         monkeypatch.setattr(addresses, name, value)
     return clocked
@@ -968,9 +969,11 @@ def test_a_place_stays_locked_out_across_the_change_of_the_key(places):
     assert [places.attempt(n) for n in names] == ["wrong", "wrong"], "the account and the name part ways"
 
 
-def test_a_lock_by_place_is_pruned_once_no_key_can_give_its_stand_in(places, Session):
-    """Not before: a place locked out hours ago is still refused. And whatever end the lock has: nobody can meet it."""
+def test_a_lock_by_place_is_pruned_once_no_key_can_give_its_stand_in(places, Session, monkeypatch):
+    """Not before: a place locked out hours ago is still refused. And whatever end the lock has: nobody can meet it.
+    Told by how long a key lives, where nothing says when the keys were made."""
     from app.core.addresses import STAND_IN_PREFIX
+    monkeypatch.setattr(L, "oldest_key_made", lambda: None)
     uid = _add_user(Session)
     s = Session()
     for hours, end in ((2, None), (24, None), (26, None), (27, timedelta(days=3))):
@@ -985,6 +988,38 @@ def test_a_lock_by_place_is_pruned_once_no_key_can_give_its_stand_in(places, Ses
     left = {r.source for r in s.query(SignInLockout).all()}
     s.close()
     assert left == {ATTACKER, f"{STAND_IN_PREFIX}{2:032x}", f"{STAND_IN_PREFIX}{24:032x}"}
+
+
+def test_the_users_page_shows_no_lock_by_place_that_holds_nobody(places, limits, Session):
+    """Locked out for a day, an hour before the day's new key. Once the key before is forgotten the place is let in
+    again, and the lock is gone from the page with the next pass, not a day later. One made since then stays."""
+    from app.core.addresses import KEY_GRACE_SECONDS, KEY_SECONDS, throttle_subject, throttle_subjects
+    limits["lockout_duration"] = 24 * 60
+
+    def shown():
+        places.prune()
+        s = Session()
+        try:
+            uid = s.query(User.id).filter(User.username == "real-person").scalar()
+            return L.blocks_by_user(s, [uid]).get(uid, {}).get("addresses", 0)
+        finally:
+            s.close()
+    assert places.attempt("real-person", HOME) == "wrong"             # the day of the key begins
+    places.t += timedelta(seconds=KEY_SECONDS - 3600)
+    for _ in range(THRESHOLD):
+        places.attempt("real-person")
+    assert places.attempt("real-person")[0] == L.SCOPE_ADDRESS and shown() == 1
+    places.t += timedelta(seconds=3600 + 60)
+    assert places.attempt("real-person")[0] == L.SCOPE_ADDRESS and shown() == 1, "the key before is still known"
+    for _ in range(THRESHOLD):
+        places.attempt("real-person", HOME)
+    assert shown() == 2
+    places.t += timedelta(seconds=KEY_GRACE_SECONDS)
+    assert shown() == 1
+    s = Session()
+    held = [r.source for r in s.query(SignInLockout).all() if r.locked_at and r.source != L.ACCOUNT_WIDE]
+    s.close()
+    assert held == [throttle_subject(HOME)] and len(throttle_subjects(ATTACKER)) == 1
 
 
 def test_a_start_drops_what_was_counted_by_place_before_it(places, Session, monkeypatch):
