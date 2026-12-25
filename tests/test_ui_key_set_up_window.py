@@ -210,7 +210,8 @@ def test_the_place_it_names_is_there(page: Page, opened, person, skin, size):  #
     expect(at(page, "done")).to_contain_text(place)
     page.click(MAIN)
     close_the_accounts_key(page)
-    button = page.get_by_role("button", name=re.compile("^Account menu"))
+    button = page.locator("#profile-btn")
+    expect(button).to_have_accessible_name(re.compile("Account menu"))
     expect(button.locator("img.person-photo")).to_have_count(1)
     box = button.bounding_box()
     width, height = SIZES[size]
