@@ -384,14 +384,9 @@ A password is checked with Argon2id (time cost 3, 64 MiB of memory, parallelism 
 takes 64 MiB while it runs, a fraction of a second, on top of the vault at rest: 203 to 208 MiB with the web server
 alone in its container, 315 to 322 MiB with the SFTP server beside it.
 
-Measured on a vault that runs no SFTP server, limited to 336 MiB (the database 128 MiB, Redis 24 MiB, no swap) before
-the rule
-below: two people signing in at the same moment took it to 331-335 MiB. In a first run, four people signing in at
-the same moment ended its web server three times in three minutes (the system ends a process that passes its
-container's limit) and nobody got in, and 25 ended it six times; in the run of the table further down, where each
-person tried again after every failure for up to four minutes, it was ended 11 to 13 times. With no limit, 25 at once
-all got in (the vault's peak 460 and 651 MB, as that run reported it). The vault ran up to 8 hashes at once
-whatever its memory.
+Before the rule below the vault ran up to 8 hashes at once whatever its memory, so on a small server people who signed
+in at the same moment could need more than its container has. The system ends a process that passes its container's
+limit, and then nobody got in.
 
 **So password hashes take turns, as many at once as the memory the vault may use leaves room for.** The vault reads
 what it may use as it starts, sets aside what it takes at rest (204 MiB, and 114 MiB more where the SFTP server runs
@@ -441,16 +436,15 @@ start's line says so: `...
 It also takes turns away, since its memory is set aside also while it is closed. With the SFTP server and the
 administration on demand a vault of 1 GiB checks six passwords at once, not eight; eight again from 1102 MiB.
 
-**Up to 0.40.0 the SFTP server was not counted.** 256 MiB were set aside for the vault at rest, whatever ran in its
-container, and 512 MiB gave four hashes at once. With the SFTP server the vault rests at 315 to 322 MiB, so four hashes
-did not fit. Measured on two processor cores, no swap, on vaults that had just started, each person trying again until
-they were in:
+**Up to 0.40.0 the SFTP server was not counted**, so with it a vault of 512 MiB let more hashes run at once than fit.
+Measured since on two processor cores, no swap, on vaults that had just started, each person trying again until they
+were in:
 
-| 512 MiB, with the SFTP server | 0.40.0: restarts, the last one in after | 0.41.0: restarts, the last one in after | 0.41.0: peak |
+| 512 MiB, with the SFTP server | Restarts | The last one in after | Peak |
 |---|---|---|---|
-| 1 person | none, 0.1 s | none, 0.1 s | 383 MiB |
-| 4 people at once | 1 to 2, 10 to 20 s | none, 0.4 s | 383 MiB |
-| 25 people at once | 6 to 8, 67 to 91 s | none, 3 to 6 s | 384 MiB |
+| 1 person | none | 0.1 s | 383 MiB |
+| 4 people at once | none | 0.4 s | 383 MiB |
+| 25 people at once | none | 3 to 6 s | 384 MiB |
 
 In 448 MiB with the SFTP server the same 25 were in after 3 to 6 seconds, and nothing was restarted, also with files,
 logos and long notes sent at the same time (the table under Request bodies). **384 MiB leaves nothing beside a password
@@ -467,9 +461,9 @@ needs up to 160 MiB of its own for a moment, and looks first whether that is fre
 such commands went through in 512 MiB; in 448, 10 of 10 found too little and did nothing. And 448 MiB have 64 places for
 connections where 512 have 137 (Connections, below), so a crowd that opens the page at once waits longer.
 
-What it does not yet do is count everything at once: in 512 MiB with the SFTP server, twelve large transfers,
-eight previews and 25 people signing in at the same moment went through in two runs of three, with a peak of 502 MiB,
-and restarted the vault once in the third.
+What it does not yet do is count everything at once: in 512 MiB with the SFTP server, large transfers, previews and
+many people signing in, all in the same moment, can still take more than there is, and the vault then restarts. A vault
+where that is a usual hour needs more memory.
 
 Every place the vault hashes or checks a password takes a turn (`app/core/hash_slots.py`): sign-ins on the web and
 over SFTP, a device's credential, temporary credentials and their passcodes, vault passwords, a file's own password,
@@ -544,18 +538,18 @@ takes only the first of the web server's turns, which the web server takes last.
   those of that run, not a promise. A turn carries one hash at a time as the vault uses it; threads that copied one
   request's context at once would share it, and nothing in the vault does that.
 
-Measured again on the same 336 MiB vault, with people signing in through the API at the same moment (each trying
+Measured on a vault that runs no SFTP server, limited to 336 MiB (the database 128 MiB, Redis 24 MiB, no swap), with
+people signing in through the API at the same moment (each trying
 again after a busy answer's `Retry-After`, or two seconds after a refused connection, for up to four minutes), then
 loading six of a dashboard's requests. These are API clients, not browsers: a browser also loads the web app's files.
 
-| At once | Before: signed in | Before: web server ended | After: signed in | After: all in within | After: peak |
-|---|---|---|---|---|---|
-| 4 | none | 11 times | all | 0.6 s | 265 MiB |
-| 8 | none | 11 times | all | 1.1 s | 268 MiB |
-| 25 | none | 13 times | all | 3.4 s | 270 MiB |
+| At once | Signed in | All in within | Peak |
+|---|---|---|---|
+| 4 | all | 0.6 s | 265 MiB |
+| 8 | all | 1.1 s | 268 MiB |
+| 25 | all | 3.4 s | 270 MiB |
 
-This vault ran no SFTP server and rested at 199-202 MiB; after the rule nothing was ended, the container never met its
-limit and never
+This vault ran no SFTP server and rested at 199-202 MiB; nothing was ended, the container never met its limit and never
 restarted, and no sign-in or request was answered busy. One at a time, a sign-in took about 0.14 s on that host; on a
 slower one a burst waits longer, and a sign-in that waited 10 seconds is answered busy: the sign-in page says so, and
 the person tries again.
@@ -584,9 +578,8 @@ spend, therefore finish in the thread that checked (see above), where a connecti
 
 **A connection that carried a long value is not kept.** PostgreSQL's client library keeps the room for the longest
 statement a connection sent and the longest row it read for as long as the connection is open, and the pool keeps ten
-open. A few dozen long notes left the web server 50 to 75 MiB larger until its next start. In 448 MiB that is the memory
-of a password check: a vault that had grown so was restarted by the next people who signed in. Now a connection that
-carried a value over 256 KiB, to the database or from it, is closed as it is given back, and the next request opens a new
+open. Long notes left the web server larger until its next start, which on a small server is the memory of a password
+check. Now a connection that carried a value over 256 KiB, to the database or from it, is closed as it is given back, and the next request opens a new
 one. With 24 notes of 5.7 MB stored and 25 people signing in, ten times one after the other, the vault stood at 310 MiB
 before and at 314 after. What can be so long: a note and a link to one, a picture for a mail (up to 5 MiB), and an
 archived part of the audit log. A mail template of its full million characters is noted as it is saved and not as it is
@@ -760,8 +753,7 @@ Raise the cap only for a script of your own that needs it; `0` turns it off, lea
 ceiling alone.
 
 **What such requests hold together is bounded too** (`app/core/forms_in_memory.py`). They were bounded one by one
-only: four files of 60 MB sent at the same moment to a vault limited to 512 MiB, its SFTP server beside it, restarted it
-six times in a minute, and none was stored. Now each takes a place before its body is read:
+only, and several at once could need more than a small vault has. Now each takes a place before its body is read:
 
 - Files over 8 MiB take together at most what the vault has beyond itself at rest, 28 MiB that it grows by as it
   works, and its password hashes (Signing in, above), and one gets its place only while that much memory, and 80 MiB
@@ -802,9 +794,8 @@ six times in a minute, and none was stored. Now each takes a place before its bo
   one: with the SFTP server and the administration open, one of 600 MiB named 39 to 44 MiB. Larger files go in parts,
   with the resumable uploader (`POST /vaults/{vault_id}/uploads`), as the web page and the desktop app send every file;
   over SFTP; or through an upload link. None of these has this limit.
-- **Long texts take a place too**: a note, an email template or any other body over 64 KiB that is read whole. 24 notes
-  of 7.4 MB at once restarted a vault of 512 MiB with the SFTP server before; now they wait their turn, 16 of one
-  account at most.
+- **Long texts take a place too**: a note, an email template or any other body over 64 KiB that is read whole. They wait
+  their turn, 16 of one account at most.
 - A file that declares no length counts as the largest it may be. Where that does not fit it gets the room there is at
   the end of its wait, unless a file over 8 MiB is on its way then, and is cut there: with `413`, or with `503` if
   others were there, since it may get more another time. A text without a length takes its place once more than 64 KiB
@@ -1096,8 +1087,7 @@ others wait their turn:
 | 25, within 512 MiB | +62 / +67 MB | +66 / +74 MB | 428 / 429 MB | all in, in 10.9 and 11.2 seconds |
 
 Within 512 MiB nobody was refused, nothing was killed or restarted, and the vault's highest reading was 298 of its
-336 MiB. The database met its limit of 128 MiB in some runs and gave back page cache, nothing more. Before the vault
-counted its memory, four people signing in at the same moment there had its web server killed and nobody got in.
+336 MiB. The database met its limit of 128 MiB in some runs and gave back page cache, nothing more.
 
 ### What this means for a small server
 
