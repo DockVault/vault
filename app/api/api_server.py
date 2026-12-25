@@ -10477,6 +10477,9 @@ async def do_reset(token: str, body: ResetPasswordRequest, request: Request, db:
             # The administrator who made the link asked for it. They went when it was made; the old password worked
             # until now, and whoever knew it may have set another up since.
             _take_the_second_factors(db, user, for_someone_else=True)
+            # An auditor right given since, bound to the factor that goes now, ends with it.
+            from app.core import auditor_rights
+            auditor_rights.after_own_factor_removed(db, user)
         db.commit()
     except Exception as exc:  # noqa: BLE001
         try:

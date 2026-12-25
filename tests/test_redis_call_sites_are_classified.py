@@ -132,7 +132,8 @@ _REGISTRY = {
         "_forget_marks": ("D", 1),               # and what is kept of a device that is gone (each key ends by itself)
     },
     "core/session_end.py": {                     # why an account's sessions ended, for the sign-in page: each behind
-        "_write": ("D", 1), "_marked": ("D", 1),     # the guard, skipped while open (the page says that it ended)
+        "_write": ("D", 1), "_write_some": ("D", 1),  # the guard, skipped while open (the page says that it ended)
+        "_marked": ("D", 2),                     # the mark of the one session, then the account's
     },
     "core/address_removal.py": {                 # a vault told to keep no addresses: the sweep of the counts kept
         "_cache": ("E", 6),                      # under one, by the pruner's own thread, never on the loop; one that

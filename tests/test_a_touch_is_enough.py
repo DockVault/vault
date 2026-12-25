@@ -161,7 +161,7 @@ def test_an_offered_key_is_removed_with_the_password_alone_or_with_a_touch(monke
     status, body = _touch(h, auth, OWN_FACTOR) if how == "touch" else _by_password(h, OWN_FACTOR)
     assert status == 200, body
     status, out = _call_h(h.S, "DELETE", f"/users/me/passkeys/{row.id}", None, {"X-Second-Factor": body["receipt"]})
-    assert status == 200 and out == {"removed": True}, out
+    assert status == 200 and out == {"removed": True, "older_sign_ins_ended": False}, out
 
 
 def test_an_account_that_owes_a_factor_still_gives_it_to_manage_its_own(monkeypatch):

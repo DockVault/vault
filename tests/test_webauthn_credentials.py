@@ -34,10 +34,11 @@ def test_the_table_holds_what_the_authenticator_made_and_what_the_vault_must_rem
         "id", "user_id", "credential_id", "public_key_cose", "cose_alg", "sign_count", "transports", "aaguid",
         "attested", "backup_eligible", "backup_state", "uv_initialized", "discoverable", "label", "created_at", "last_used_at",
         "created_by_session", "provisional_until", "retired_at", "prf_slot_id", "rp_id",
-        "asked_after_password"}
+        "asked_after_password", "asked_told_at"}
     assert t.c.rp_id.nullable                  # a row from before the address was recorded says nothing
     # Empty means yes, so a key made before the column goes on being asked for after the password.
     assert t.c.asked_after_password.nullable and t.c.asked_after_password.default is None
+    assert t.c.asked_told_at.nullable          # empty: its owner was not told of a rule that asks for it
     # The authenticator's id is unique across accounts; the key goes with the account.
     assert t.c.credential_id.unique and not t.c.credential_id.nullable
     (fk,) = t.c.user_id.foreign_keys

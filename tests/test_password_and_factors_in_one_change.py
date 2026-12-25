@@ -285,6 +285,19 @@ def test_the_auditor_right_ends_as_at_a_reset_of_the_second_factor(db, monkeypat
     assert kinds == [cc.SECOND_FACTOR, cc.SECOND_FACTOR, cc.PASSWORD]
 
 
+def test_the_auditor_right_ends_with_the_factor_the_used_link_takes(db, monkeypatch):
+    """A right given after the link was made is bound to the factor set up since, which goes when the link is used.
+    Mutations: the right left; ended by a link that takes no factor."""
+    ada, anna, ben = _user(db, "ada", RoleEnum.ADMIN), _broken_into(db), _user(db, "ben")
+    with_the_factors, alone = _link(db, ada, anna), _link(db, ada, ben, factors=False)
+    ended = []
+    monkeypatch.setattr(auditor_rights, "after_own_factor_removed", lambda db, user: ended.append(user.username))
+    _use(db, alone)
+    assert ended == []
+    _use(db, with_the_factors)
+    assert ended == ["anna"]
+
+
 @pytest.mark.parametrize("made", [True, False])
 def test_an_email_that_does_not_go_says_what_is_left(db, monkeypatch, made):
     """The factors go in the transaction that makes the link. Where the link was made and only its email failed, they

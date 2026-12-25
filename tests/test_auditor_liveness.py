@@ -254,7 +254,7 @@ TRIGGERS = {
 @pytest.fixture
 def links(monkeypatch):
     """A reset link is made without the reset machinery: its row is what counts."""
-    def mint(db_, user, base_url, *, created_by_id, made_by_other=False):
+    def mint(db_, user, base_url, *, created_by_id, made_by_other=False, removes_factors=False):
         return "https://vault.example.test/?reset=x"
     monkeypatch.setattr(api, "_mint_reset_link", mint)
     monkeypatch.setattr(api, "_password_reset_policy", lambda db_: (True, 30))
@@ -590,6 +590,13 @@ def test_every_deletion_of_a_second_factor_reaches_the_grant():
     """A grant is bound to an enrollment: whatever deletes an active one ends the grant through a hook (the
     computed check refuses it anyway)."""
     sites = {(f, fn) for f, fn, unconfirmed in _enrollment_deletions() if not unconfirmed}
-    assert sites == {("api_server.py", "_make_credential_change"), ("api_server.py", "disable_second_factor"),
+    assert sites == {("api_server.py", "_take_the_second_factors"), ("api_server.py", "disable_second_factor"),
                      ("api_server.py", "confirm_authenticator_change")}
+    # What takes them all is called by a credential change, whose wrapper has the hook, and by a used reset link.
+    callers = {node.name for node in ast.walk(ast.parse((ROOT / "app" / "api" / "api_server.py").read_text("utf-8")))
+               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and any("_take_the_second_factors(" in ast.unparse(call) for call in ast.walk(node)
+                       if isinstance(call, ast.Call))}
+    assert callers == {"_make_credential_change", "take_the_factors", "do_reset"}     # the second: inside the first
+    assert ("auditor_rights", "after_own_factor_removed") in _calls(inspect.unwrap(api.do_reset))
     assert ("auditor_rights", "after_own_factor_removed") in _calls(inspect.unwrap(api.confirm_authenticator_change))

@@ -176,10 +176,10 @@ def push(room, monkeypatch):
 
 
 def _sign_in(w, who, *, revoked=False):
-    """A session of ``who``: (its id, its plain token)."""
+    """A session of ``who``, signed in without a passkey: (its id, its plain token)."""
     token = uuid.uuid4().hex
     sid = _insert(w, "active_sessions", session_token=hash_session_token(token), user_id=who,
-                  ip_address="198.51.100.7", is_active=True, revoked=revoked)
+                  ip_address="198.51.100.7", is_active=True, revoked=revoked, passkey_id="none")
     return sid, token
 
 
@@ -1151,7 +1151,7 @@ def _own_factor_change(w, monkeypatch, how):
             monkeypatch.setattr(api, "_passkey_last_factor_refusal", lambda db, user, row: None)
             out = run_coroutine(inspect.unwrap(api.remove_my_passkey)(key.id, request=request, current_user=bob,
                                                                       db=db))
-            assert out == {"removed": True}
+            assert out == {"removed": True, "older_sign_ins_ended": False}
         else:
             monkeypatch.setattr(api, "_passkeys_enabled", lambda db: True)
             monkeypatch.setattr(webauthn_challenges, "take", lambda challenge_id, purpose: SimpleNamespace(
