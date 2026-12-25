@@ -418,6 +418,9 @@
 .cal-people, .cal-votes, .cal-keys { margin: 0; padding: 0; list-style: none; }
 .cal-person { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto; gap: .6rem; align-items: center; min-height: 36px; }
 .cal-person > :nth-child(2) { overflow-wrap: anywhere; }
+.cal-person.is-left { grid-template-columns: minmax(0, 1fr) auto; }     /* an event, with no face before it */
+.cal-person.is-left small { display: block; }
+.cal-person.is-left + .is-left { margin-top: .6rem; }
 .cal-face { display: grid; flex: none; width: 26px; height: 26px; place-items: center; border-radius: 50%; background: var(--surface-2); color: var(--text-secondary); font-size: 10px; font-weight: 600; }
 .cal-face.is-yes { box-shadow: 0 0 0 1.5px var(--success); }
 .cal-face.is-no { opacity: .6; }

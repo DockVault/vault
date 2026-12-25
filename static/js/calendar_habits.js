@@ -77,8 +77,8 @@
         const leftRow = (event) => {
             const said = el('small', null, `Left on ${words().dayText(T.local(Date.parse(event.left_at), O.zone).day,
                 { day: 'numeric', month: 'long', year: 'numeric' })}`);
-            const li = el('li', 'cal-person', el('span', null,
-                `${event.organiser ? `Event of ${event.organiser}` : 'An event'}, ${whenText(event, O.zone)}`), said);
+            const which = `${event.organiser ? `Event of ${event.organiser}` : 'An event'}, ${whenText(event, O.zone)}`;
+            const li = el('li', 'cal-person is-left', el('span', null, which, said));
             const again = button('btn btn-secondary btn-sm', async () => {
                 const what = await O.comeBack(event);
                 if (!what) return;
@@ -87,7 +87,7 @@
                 li.tabIndex = -1;
                 li.focus();
             }, 'Come back');
-            again.setAttribute('aria-label', `Come back to ${li.firstChild.textContent}`);
+            again.setAttribute('aria-label', `Come back to ${which}`);
             li.append(again);
             return li;
         };

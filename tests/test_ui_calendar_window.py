@@ -1089,6 +1089,8 @@ def test_what_one_left_is_in_the_settings_and_goes_on(win, people, monkeypatch):
     expect(rows).to_have_count(2)
     expect(rows.first).to_contain_text("Event of ada, ")
     expect(rows.first).to_contain_text("Left on ")
+    win.page.set_viewport_size({"width": 360, "height": 760})           # its name has the room beside the button
+    assert rows.first.locator("span").first.bounding_box()["width"] > 180
     more.press("Enter")
     expect(rows).to_have_count(3)
     expect(rows.nth(2)).to_be_focused()
