@@ -82,6 +82,9 @@ ROUTES = {
     "DELETE /users/me/passkeys/{passkey_id}": BOTH,
     "PATCH /users/me/passkeys/{passkey_id}": BOTH,
     "POST /users/me/passkeys/{passkey_id}/confirm": BOTH,
+    "POST /users/me/passkeys/{passkey_id}/asked-after-password": BOTH,
+    "POST /users/me/passkeys/offer": USER,      # a passkey offered after a sign-in (app/core/passkey_offer.py)
+    "PUT /users/me/passkeys/offer": USER,
     "GET /users/me/preferences": BOTH,
     "PUT /users/me/preferences": BOTH,
     "POST /users/me/welcome-tour/seen": BOTH,

@@ -83,6 +83,8 @@ COMPUTED = {
      "'file_rename' if f is not None else 'folder_rename'"): ("file_rename", "folder_rename"),
     # The audit of a request on a link, made by _link_audit for the action it is given.
     ("app/api/api_server.py", "_audit", "action"): ("public_link_redeem", "receiver_upload_open"),
+    # A wrong password at the proof a passkey asks for: at its registration, or at the switch beside it.
+    ("app/api/api_server.py", "_passkey_first_proof", "refused"): ("passkey_registration_failed", "passkey_asked_changed"),
     ("app/core/host_mail.py", "set_server", "action"): ("email_profile_created", "email_profile_updated"),
     ("app/services/sso_freshness.py", "_audit", "action"): ("sso_freshness_warned", "sso_freshness_expired"),
     # A detection writes its detector's action, one of app/core/tripwire.py's ACTIONS (register refuses any other), or

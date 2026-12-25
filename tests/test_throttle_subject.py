@@ -538,8 +538,9 @@ HELPERS = {"_serve_public_link_download": {"download_public_link"},
 # Budgets of a signed-in account kept per account, not per client: each has its own test.
 # (The code that confirms an account's own address: tests/test_email_confirmation_admin.py; a contact request's hour
 # and day: tests/test_contacts.py; tries at an address, kept per account or per invitation:
-# tests/test_email_change_answers.py.)
-PER_ACCOUNT = {"search_users", "passkey_register_options", "_email_confirmation_limit", "_charge_contact_request",
+# tests/test_email_change_answers.py; the proofs a passkey's registration and its switch ask for:
+# tests/test_passkey_routes.py and tests/test_passkey_offer.py.)
+PER_ACCOUNT = {"search_users", "_count_a_try_at_a_passkey", "_email_confirmation_limit", "_charge_contact_request",
                "_count_address_try"}
 
 

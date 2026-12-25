@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Union
 import asyncio
 import contextlib
+import dataclasses
 import errno
 import functools
 import itertools
@@ -47,7 +48,8 @@ from app.core.true_end import TrueEndMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request as StarletteRequest
 import anyio
-from pydantic import BaseModel, EmailStr, Field, RootModel, ValidationError, field_validator, model_validator
+from pydantic import (BaseModel, EmailStr, Field, RootModel, StrictBool, ValidationError, field_validator,
+                      model_validator)
 import sqlalchemy
 from sqlalchemy.orm import Session, defer
 import io
@@ -93,7 +95,7 @@ from app.core import sftp_switches
 from app.core.models import User, RoleEnum, PermissionEnum, VaultPermissionEnum, Vault, File, Folder, Group, user_groups, ChunkedUploadSession, UserPreference, ShareTag, Share, ShareClaim, RetiredObjectId, VaultStorageGrant, SchemaStep, NoteLinkTag, NoteLink, PublicLink, ReceiverTag, Receiver, ReceiverUploadSession, SecondFactorEnrollment, SecondFactorRecoveryCode, SecondFactorAction, PendingLogin
 from app.core import sharing_policy
 from app.core import note_link_policy
-from app.core import whats_new
+from app.core import passkey_offer, whats_new
 from app.core import receiver_policy
 from app.core import upload_link_deadlines
 from app.core import emptied_link_vaults
@@ -1437,6 +1439,9 @@ app.include_router(person_card_router)
 # What a person has seen of What's new after an update (app/core/whats_new.py).
 from app.api.whats_new_router import router as whats_new_router  # noqa: E402
 app.include_router(whats_new_router)
+# The offer of a passkey after a sign-in with a password (app/core/passkey_offer.py).
+from app.api.passkey_offer_router import router as passkey_offer_router  # noqa: E402
+app.include_router(passkey_offer_router)
 
 @app.get("/download-sw.js", include_in_schema=False)
 async def download_service_worker():
@@ -14481,14 +14486,16 @@ _PREF_NOT_FOR_TEMP_SESSIONS = frozenset({"hide_note_text", "activity_page_size",
 # app's welcome tour (written only by POST /users/me/welcome-tour/seen, below), whether the person's notices
 # on phones and computers leave names out (written only by PUT /push/settings, app/api/push_router.py, which
 # refuses what notices refuse), and the versions whose What's new was opened, also with the administrators' highlights in
-# it, and whose card was dismissed (written only by POST /users/me/whats-new, app/api/whats_new_router.py).
+# it, and whose card was dismissed (written only by POST /users/me/whats-new, app/api/whats_new_router.py), and what
+# they answered to the offer of a passkey (written only by PUT /users/me/passkeys/offer, app/api/passkey_offer_router.py).
 # PUT /users/me/preferences sets none of them.
 WELCOME_TOUR_SEEN = "welcome_tour_seen_at"
 _PREF_PATTERNS = {"settings_seen": re.compile(r"\d{1,4}\.\d{1,4}\.\d{1,4}"),
                   WELCOME_TOUR_SEEN: re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"),
                   "push_hide_names": re.compile(r"on|off"),
                   whats_new.SEEN: whats_new.VERSION_SHAPE, whats_new.DISMISSED: whats_new.VERSION_SHAPE,
-                  whats_new.SEEN_AS_ADMINISTRATOR: whats_new.VERSION_SHAPE}
+                  whats_new.SEEN_AS_ADMINISTRATOR: whats_new.VERSION_SHAPE,
+                  passkey_offer.PREFERENCE: passkey_offer.SHAPE}
 
 
 def _tables_preference_ok(value) -> bool:
@@ -15276,6 +15283,8 @@ class PasskeyRegisterOptionsRequest(BaseModel):
     # The account password, required only for the first factor (an account with no factor yet proves its
     # password, as the TOTP enrollment does); an account with a factor proves the account.second_factor step-up.
     current_password: Optional[str] = Field(default=None, max_length=1024)
+    # The ticket of the offer after a sign-in, which stands in for that proof (app/core/passkey_offer.py).
+    offer_ticket: Optional[str] = Field(default=None, max_length=128)
 
 
 class PasskeyRegisterVerifyRequest(BaseModel):
@@ -15286,6 +15295,12 @@ class PasskeyRegisterVerifyRequest(BaseModel):
 
 class PasskeyRenameRequest(BaseModel):
     label: str = Field(min_length=1, max_length=PASSKEY_LABEL_MAX)
+
+
+class PasskeyAskedRequest(BaseModel):
+    asked: StrictBool
+    # The account password, to turn it on for an account that owes no factor yet.
+    current_password: Optional[str] = Field(default=None, max_length=1024)
 
 
 def _passkey_policy(db):
@@ -15400,6 +15415,7 @@ def _passkey_public(db, row, now=None) -> dict:
             "transports": list(row.transports or []), "algorithm": _PASSKEY_ALG_NAMES.get(row.cose_alg, str(row.cose_alg)),
             "attested": bool(getattr(row, "attested", False)),
             "user_verified": bool(getattr(row, "uv_initialized", False)),
+            "asked_after_password": bool(webauthn_settings.asked_after_the_password(db, [row])),
             "provisional": provisional, "provisional_until": _passkey_time(row.provisional_until) if provisional else None}
 
 
@@ -15539,13 +15555,13 @@ def _passkey_first_proof_kind(db, user) -> tuple:
     return ("provider", providers) if providers else ("none", [])
 
 
-def _passkey_first_proof(db, user, request, current_password) -> None:
+def _passkey_first_proof(db, user, request, current_password, *, refused: str = "passkey_registration_failed") -> None:
     """The proof a registration needs: an account that owes a factor after its password presents the
     account.second_factor step-up (a code, a recovery code, or a passkey); one that owes none proves its password
     in the body, as the TOTP enrollment does. An account with no factor and no password it could type (it signs in
     only through its provider) proves a fresh sign-in at that provider: the re-authentication this session staged
     for managing its own factors, spent here once. The password in the body counts for nothing there: nobody
-    knows it."""
+    knows it. ``refused``: the action a wrong password is recorded under."""
     from app.core.security import verify_password
     kind, providers = _passkey_first_proof_kind(db, user)
     if kind == "step_up":
@@ -15555,8 +15571,7 @@ def _passkey_first_proof(db, user, request, current_password) -> None:
         if not current_password or not verify_password(current_password, user.password_hash):
             if current_password:
                 # A wrong password, not a missing one (the page asks once without, to learn what is owed).
-                _passkey_audit(db, user, request, "passkey_registration_failed", {"reason": "wrong_password"},
-                               status="failure")
+                _passkey_audit(db, user, request, refused, {"reason": "wrong_password"}, status="failure")
             raise HTTPException(status_code=400, detail=CURRENT_PASSWORD_REFUSED)
         return
     if kind == "none":
@@ -15574,6 +15589,36 @@ def _passkey_first_proof(db, user, request, current_password) -> None:
             "reason": "provider_confirmation_required", "action": PASSKEY_FIRST_PROOF_ACTION,
             "message": "Confirm with your organisation's sign-in first, then add the passkey.",
             "providers": [{"id": str(p.id), "label": p.label or p.name} for p in providers]})
+
+
+def _passkey_offer_stands_in(db, user, request, ticket) -> bool:
+    """Whether ``ticket`` stands in for the proof a registration needs (:func:`_passkey_first_proof`): the one the
+    offer after this session's sign-in gave, spent here, for an account that would still be offered a passkey. An
+    account that came to owe a factor since, and did not show it at that sign-in, proves it as any other."""
+    from app.core import passkey_offer, webauthn_challenges
+    from app.core.active_factors import active_factors
+    try:
+        given = passkey_offer.spend(ticket, user_id=user.id, session_hash=_current_session_hash(request))
+    except webauthn_challenges.Unavailable:
+        raise HTTPException(status_code=503, detail="Passkeys are temporarily unavailable. Try again in a moment.")
+    return (given is not None and passkey_offer.for_account(db, user)
+            and (given.get("two_kinds") is True or not active_factors(db, user.id).owed_after_password))
+
+
+def _count_a_try_at_a_passkey(user) -> None:
+    """The account's budget for the proofs its passkeys ask for: spent before the proof, so a wrong password is counted
+    like every other try. A stolen session gets a bounded number of guesses at the password here, not as many as it
+    can send."""
+    from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
+    try:
+        allowed, _, reset = _rl.check_rate_limit(identifier=str(user.id), limit=PASSKEY_OPTIONS_LIMIT,
+                                                 window=PASSKEY_OPTIONS_WINDOW, prefix="passkey_register",
+                                                 fail_open=False)
+    except RateLimiterUnavailable:
+        raise HTTPException(status_code=503, detail="Passkeys are temporarily unavailable. Try again in a moment.")
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many registration attempts. Try again later.",
+                            headers={"Retry-After": str(retry_after_seconds(reset, PASSKEY_OPTIONS_WINDOW))})
 
 
 def _passkey_notice(db, user, title: str, change: str, *, removed: bool = False,
@@ -15677,13 +15722,12 @@ async def passkey_register_options(
     db: Session = Depends(get_db),
 ):
     """Start registering a passkey for the caller's own account: the account's limit, the proof the account owes
-    (the step-up, or the password for a first factor), then a fresh challenge and the options the browser hands
-    to ``navigator.credentials.create``. The answer says whether the key will be provisional (registered within
+    (the step-up, or the password for a first factor; right after a sign-in, the ticket of the offer), then a fresh
+    challenge and the options the browser hands to ``navigator.credentials.create``. The answer says whether the key will be provisional (registered within
     14 days after an administrator changed this account's sign-in details). Reachable with a normal session OR a
     forced-enrollment pre-auth token (a role that must hold a passkey, past its grace): the password was given at
     the form, so that sign-in is the proof."""
     from app.core import webauthn_challenges
-    from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
     from app.services import webauthn_service as ws
     current_user, pending = principal
     _passkey_refuse_temp(current_user)
@@ -15693,18 +15737,12 @@ async def passkey_register_options(
     user = db.query(User).filter(User.id == current_user.id).first()
     if user is None:
         raise HTTPException(status_code=404, detail="User not found")
-    # The account's budget comes before the proof, so a wrong password is counted like every other try: a stolen
-    # session gets a bounded number of guesses at the password here, not as many as it can send.
-    try:
-        allowed, _, reset = _rl.check_rate_limit(identifier=str(user.id), limit=PASSKEY_OPTIONS_LIMIT,
-                                                 window=PASSKEY_OPTIONS_WINDOW, prefix="passkey_register",
-                                                 fail_open=False)
-    except RateLimiterUnavailable:
-        raise HTTPException(status_code=503, detail="Passkeys are temporarily unavailable. Try again in a moment.")
-    if not allowed:
-        raise HTTPException(status_code=429, detail="Too many registration attempts. Try again later.",
-                            headers={"Retry-After": str(retry_after_seconds(reset, PASSKEY_OPTIONS_WINDOW))})
-    if pending is None:
+    _count_a_try_at_a_passkey(user)
+    from_offer = (pending is None and body.offer_ticket is not None
+                  and _passkey_offer_stands_in(db, user, request, body.offer_ticket))
+    if from_offer:
+        hash_slots.let_go()                        # the sign-in a moment ago is the proof: no password is checked
+    elif pending is None:
         await _hash_off_the_loop(_passkey_first_proof, db, user, request, body.current_password)
     else:
         hash_slots.let_go()                        # the password was given at the form: none is asked for
@@ -15715,8 +15753,11 @@ async def passkey_register_options(
         raise HTTPException(status_code=409, detail=f"An account can hold {PASSKEY_LIMIT} passkeys. Remove one first.")
     rp = _passkey_relying_party(db)
     policy = _passkey_policy(db)
+    if from_offer:
+        # It is to sign its owner in by itself, so it checks them whatever the vault's rule is.
+        policy = dataclasses.replace(policy, require_uv=True)
     try:
-        challenge = webauthn_challenges.issue(webauthn_challenges.REGISTER, user_id=str(user.id))
+        challenge = webauthn_challenges.issue(webauthn_challenges.REGISTER, user_id=str(user.id), from_offer=from_offer)
     except webauthn_challenges.Unavailable:
         raise HTTPException(status_code=503, detail="Passkeys are temporarily unavailable. Try again in a moment.")
     now = datetime.utcnow()
@@ -15731,7 +15772,7 @@ async def passkey_register_options(
         from app.core import webauthn_settings
         accepted, still_allowed = {}, set(webauthn_settings.allowed_alg_codes())
         options = ws.registration_options(rp, policy, challenge=challenge.challenge_bytes, user_id=ws.user_handle_for(user.id),
-                                          username=user.username, display_name=None,
+                                          username=user.username, display_name=None, this_device=from_offer,
                                           existing=[(c.credential_id, tuple(c.transports or ())) for c in existing
                                                     if c.cose_alg in still_allowed
                                                     and webauthn_settings.why_a_key_is_no_factor(
@@ -15786,6 +15827,8 @@ async def passkey_register_verify(
         raise HTTPException(status_code=409, detail=f"An account can hold {PASSKEY_LIMIT} passkeys. Remove one first.")
     rp = _passkey_relying_party(db)
     policy = _passkey_policy(db)
+    if challenge.from_offer:
+        policy = dataclasses.replace(policy, require_uv=True)
     try:
         key = ws.verify_registration(rp, policy, challenge=challenge.challenge_bytes, credential=body.credential,
                                      existing_ids=[c.credential_id for c in existing])
@@ -15804,6 +15847,10 @@ async def passkey_register_verify(
             "reason": "synced_not_allowed",
             "message": "Your role needs a passkey bound to one device: this one is synced between devices."})
     now = datetime.utcnow()
+    # A passkey from the offer is one its owner may use and need not: the password goes on being enough by itself. An
+    # account that owes a factor after its password keeps to that, with this key among what it can show.
+    from app.core.active_factors import active_factors
+    asked = False if challenge.from_offer and not active_factors(db, user.id).owed_after_password else None
     row = WebAuthnCredential(
         id=uuid.uuid4(), user_id=user.id, credential_id=key.credential_id, public_key_cose=key.public_key_cose,
         cose_alg=key.cose_alg, sign_count=key.sign_count, transports=list(key.transports) or None, aaguid=key.aaguid,
@@ -15811,7 +15858,7 @@ async def passkey_register_verify(
         attested=policy.attestation == webauthn_settings.DIRECT,
         discoverable=key.discoverable, label=_passkey_label(body.label), created_at=now,
         created_by_session=_current_session_hash(request), provisional_until=_passkey_provisional_until(db, user.id, now),
-        rp_id=rp.rp_id)
+        rp_id=rp.rp_id, asked_after_password=asked)
     db.add(row)
     # In the key's own transaction, inside the turn: a factor set up again after an administrator's reset meets
     # the requirement that asked for it, and the passkey a role must hold is held now (its grace is over; should
@@ -15870,7 +15917,9 @@ async def list_my_passkeys(
     signs in only through its provider, the sentence saying a passkey does not replace that. Each key says whether
     anything older on the account can confirm it (``confirmable``; false for a key that is not provisional), and why it
     may not be removed now (``stays_because``, None where it may): the page says that in place of the button, which
-    would be refused only after the step-up, a recovery code spent on it perhaps."""
+    would be refused only after the step-up, a recovery code spent on it perhaps. ``asked_switch`` says whether the
+    switch "Also ask for a passkey after my password" stands beside it, and ``asked_stays_because`` why it cannot be
+    turned now, in the same way."""
     from app.core import sso_only, webauthn_settings
     _passkey_refuse_temp(current_user)
     now = datetime.utcnow()
@@ -15881,6 +15930,8 @@ async def list_my_passkeys(
         key = _passkey_public(db, r, now)
         key["confirmable"] = bool(key["provisional"]) and _passkey_vouchers(db, current_user.id, r, now)
         key["stays_because"] = _passkey_last_factor_refusal(db, current_user, r)
+        key["asked_switch"] = _passkey_asked_is_the_owners(db, current_user)
+        key["asked_stays_because"] = _passkey_asked_refusal(db, current_user, r, not key["asked_after_password"])
         shown.append(key)
     return {"passkeys": shown, "limit": PASSKEY_LIMIT,
             "require_user_verification": webauthn_settings.require_uv(),
@@ -15909,6 +15960,82 @@ async def rename_my_passkey(
     row.label = label
     db.commit()
     _passkey_audit(db, current_user, request, "passkey_renamed", {"passkey_id": str(row.id)})
+    return _passkey_public(db, row)
+
+
+def _passkey_asked_is_the_owners(db, user) -> bool:
+    """Whether ``user`` decides whether a passkey is asked for after the password: the account signs in with a password
+    of its own, and no rule asks for every key it holds (webauthn_settings.every_key_is_asked_for)."""
+    from app.core import webauthn_settings
+    return sign_in.has_a_password_it_can_type(user) and not webauthn_settings.every_key_is_asked_for(db, user)
+
+
+def _passkey_asked_refusal(db, user, row, asked: bool) -> Optional[str]:
+    """Why ``row`` cannot be set to be ``asked`` for after the password now, or None. On needs something for the day
+    the device is lost; off gives up a factor, and is refused where removing the key is."""
+    from app.core import webauthn_settings
+    from app.core.active_factors import active_factors
+    if not sign_in.has_a_password_it_can_type(user):
+        return "Your account has no password of its own, so nothing is asked for after it."
+    if webauthn_settings.every_key_is_asked_for(db, user):
+        return "Your role is asked for a passkey after the password at every sign-in."
+    if not asked:
+        return _passkey_last_factor_refusal(db, user, row)
+    if active_factors(db, user.id).code or webauthn_settings.usable_passkeys(db, user.id, without=row.id) > 0:
+        return None
+    return ("Set up an authenticator app or add a second passkey first. With this one alone, losing the device would "
+            "lock you out.")
+
+
+@app.post("/users/me/passkeys/{passkey_id}/asked-after-password")
+async def ask_for_my_passkey_after_the_password(
+    passkey_id: uuid.UUID,
+    body: PasskeyAskedRequest,
+    request: Request,
+    _a_token: None = Depends(a_token_of_this_vault),
+    # Turning it on may check the password: its turn is taken first, holding nothing while it waits.
+    _hash_turn: None = Depends(hash_slots.take_for_request),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The switch "Also ask for a passkey after my password" beside one of the caller's passkeys. On asks what a first
+    registration asks (:func:`_passkey_first_proof`): afterwards the password alone signs nobody in. Off asks what
+    removing the key asks, the account.second_factor step-up, while the key still is the factor it was. Refused
+    (409) before any proof is asked for where it cannot be (:func:`_passkey_asked_refusal`), and judged again in the
+    account's turn. Both are recorded and told to the owner."""
+    from app.core import webauthn_settings
+    _passkey_refuse_temp(current_user)
+
+    def refuse(user, row) -> None:
+        why = _passkey_asked_refusal(db, user, row, body.asked)
+        if why is not None:
+            raise HTTPException(status_code=409, detail=why)
+
+    row = _passkey_of(db, current_user.id, passkey_id)
+    if bool(webauthn_settings.asked_after_the_password(db, [row])) == body.asked:
+        return _passkey_public(db, row)
+    refuse(current_user, row)
+    if body.asked:
+        _count_a_try_at_a_passkey(current_user)
+        await _hash_off_the_loop(_passkey_first_proof, db, current_user, request, body.current_password,
+                                 refused="passkey_asked_changed")
+    else:
+        hash_slots.let_go()
+        _enforce_step_up(db, current_user, request, "account.second_factor")
+    current_user = _account_in_its_turn(db, current_user, request)
+    row = _passkey_of(db, current_user.id, passkey_id)
+    refuse(current_user, row)
+    row.asked_after_password = body.asked
+    label = row.label or ""
+    db.commit()
+    _passkey_audit(db, current_user, request, "passkey_asked_changed", {"passkey_id": str(row.id), "asked": body.asked})
+    named = f"The passkey \"{label}\"" if label else "Your passkey"
+    if body.asked:
+        _passkey_notice(db, current_user, "A passkey is asked for after your password",
+                        f"{named} is now asked for after your password.", undo="turn it off under Your account")
+    else:
+        _passkey_notice(db, current_user, "A passkey is no longer asked for after your password",
+                        f"{named} is no longer asked for after your password.", removed=True)
     return _passkey_public(db, row)
 
 

@@ -67,6 +67,7 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("passkey_registered", "sign_in", "Passkey added", "notice"),
     AuditAction("passkey_registration_failed", "sign_in", "Passkey registration refused", "warning"),
     AuditAction("passkey_renamed", "sign_in", "Passkey renamed", "info"),
+    AuditAction("passkey_asked_changed", "sign_in", "Passkey asked for after the password, or no longer", "notice"),
     AuditAction("passkey_confirmed", "sign_in", "Provisional passkey confirmed", "notice"),
     AuditAction("passkey_removed", "sign_in", "Passkey removed", "notice"),
     AuditAction("passkey_sign_count_regressed", "sign_in", "Passkey counter went backwards (a copy?)", "warning"),

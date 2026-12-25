@@ -456,7 +456,7 @@ def test_a_shown_passkey_says_whether_it_is_a_factor_now_and_why_not(S, db, monk
         assert shown(row) == (False, "passkeys_turned_off") == (False, wss.PASSKEYS_TURNED_OFF)
     # Every answer that shows a key is made by the one function, with the database it reads the rules from.
     source = (Path(__file__).resolve().parents[1] / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
-    assert source.count("_passkey_public(db, ") == 8 and source.count("_passkey_public(") == 8
+    assert source.count("_passkey_public(db, ") == 10 and source.count("_passkey_public(") == 10
 
 
 def test_an_algorithm_is_looked_up_once_for_a_whole_list(S, db, monkeypatch):

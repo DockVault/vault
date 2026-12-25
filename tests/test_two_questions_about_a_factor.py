@@ -69,6 +69,12 @@ PLACES = {
     (API, "_passkey_first_proof_kind"): BOTH,           # the owed one first, then the password, then what can be shown
     (API, "_passkey_last_factor_refusal"): BOTH,        # a demand is met by the owed ones; a role's rule by every key
     ("app/api/sso_router.py", "start_link"): OWED,
+    # the offer after a sign-in, and the switch beside each key
+    ("app/api/passkey_offer_router.py", "offer_a_passkey"): OWED,   # an account that owes a factor showed it just now
+    (API, "_passkey_offer_stands_in"): OWED,
+    (API, "ask_for_my_passkey_after_the_password"): OWED,
+    (API, "_passkey_asked_refusal"): SHOWN,             # something to fall back on, should the device be lost
+    (API, "_passkey_public"): ONLY_SHOWS,
     (API, "get_my_second_factor"): ONLY_SHOWS,
     (API, "enroll_totp"): THE_CODE,
     (API, "confirm_totp"): THE_CODE,
@@ -86,7 +92,7 @@ PLACES = {
     (API, "_passkeys_of"): CARRIES,
     (API, "_passkey_of"): THE_KEY,
     (API, "passkey_register_options"): THE_KEY,
-    (API, "passkey_register_verify"): THE_KEY,
+    (API, "passkey_register_verify"): OWED,             # a key from the offer is asked for only beside another factor
     (API, "list_my_passkeys"): ONLY_SHOWS,
     (API, "_passkey_vouchers"): THE_KEY,
     (API, "confirm_my_passkey"): THE_KEY,

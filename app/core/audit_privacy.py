@@ -181,8 +181,9 @@ _IDENTIFIER_KEYS = (
     # the auditor right: the grant, and who proposed it (a username); and in the record of an owner told of a name
     # revealed, the auditor who asked for it (the id of the account)
     "grant_id", "proposed_by", "auditor_id",
-    # a passkey: its row id, and whether it was registered soon after an administrator changed the account
-    "passkey_id", "provisional",
+    # a passkey: its row id, whether it was registered soon after an administrator changed the account, and whether
+    # its owner set it to be asked for after the password
+    "passkey_id", "provisional", "asked",
     # single sign-on: the provider and identity rows, what the sign-in was for, how an identity was linked
     "provider_id", "identity_id", "purpose", "linked_by", "ends_sign_in", "confirmed_at_provider",
     # a provider an administrator changed: the preset it was made from, the names of the fields that changed (what

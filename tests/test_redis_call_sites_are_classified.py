@@ -74,6 +74,10 @@ _REGISTRY = {
     "core/webauthn_challenges.py": {             # a passkey ceremony's challenge: no fallback; refused at
         "issue": ("B", 1), "take": ("B", 1),     # once, before the socket, while the guard is open
     },
+    "core/passkey_offer.py": {                   # the ticket of the offer after a sign-in, in the same store and
+        "first_ask": ("B", 1), "give": ("B", 1),     # behind the same guard: without it nothing is offered
+        "shown": ("B", 2), "spend": ("B", 1),
+    },
     "core/sso_state.py": {                       # the single sign-on stores: no fallback; the vault's own
         "begin": ("B", 6), "take": ("B", 2),     # client is handed out behind the outage guard (_redis), so
         "store_handover": ("B", 1), "take_handover": ("B", 1),   # each call is refused before the socket

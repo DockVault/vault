@@ -31,6 +31,7 @@ from fido2.attestation.base import InvalidAttestation
 from fido2.server import Fido2Server, to_descriptor
 from fido2.utils import websafe_decode, websafe_encode
 from fido2.webauthn import (AttestationConveyancePreference, AttestedCredentialData, AttestationObject,
+                            AuthenticatorAttachment,
                             AuthenticatorData, PublicKeyCredentialDescriptor, PublicKeyCredentialParameters,
                             PublicKeyCredentialRpEntity, PublicKeyCredentialType, PublicKeyCredentialUserEntity,
                             ResidentKeyRequirement, UserVerificationRequirement)
@@ -251,16 +252,19 @@ def _check_policy(policy: PasskeyPolicy, *, registration: bool = True) -> None:
 
 def registration_options(rp: RelyingParty, policy: PasskeyPolicy, *, challenge: bytes, user_id: bytes,
                          username: str, display_name: Optional[str],
-                         existing: Iterable[Tuple[bytes, Sequence[str]]] = ()) -> dict:
+                         existing: Iterable[Tuple[bytes, Sequence[str]]] = (), this_device: bool = False) -> dict:
     """The options a browser gives ``PublicKeyCredential.parseCreationOptionsFromJSON``, under ``publicKey``:
     the relying party, the person, the allowed algorithms in the policy's order, a discoverable key preferred,
     user verification per policy, the attestation setting, the person's existing keys excluded, and the
-    ``credProps`` extension asked for."""
+    ``credProps`` extension asked for. ``this_device``: a passkey of the device the person sits at, and one that the
+    browser finds without a name, which is what signs a person in with one touch."""
     _check_policy(policy)
     server = _server(rp, policy)
     user = PublicKeyCredentialUserEntity(id=user_id, name=username, display_name=display_name or username)
     options, _ = server.register_begin(
-        user, credentials=_descriptors(existing), resident_key_requirement=ResidentKeyRequirement.PREFERRED,
+        user, credentials=_descriptors(existing),
+        resident_key_requirement=ResidentKeyRequirement.REQUIRED if this_device else ResidentKeyRequirement.PREFERRED,
+        authenticator_attachment=AuthenticatorAttachment.PLATFORM if this_device else None,
         user_verification=_uv_requirement(policy), challenge=challenge, extensions={"credProps": True})
     return _json(dict(options))
 
