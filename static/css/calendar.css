@@ -147,6 +147,7 @@
     background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--k) 17%, var(--surface-0)) 0 5px, var(--surface-0) 5px 10px);
 }
 .cal .is-ask:is(.cal-ev, .cal-band) { background: var(--surface-0); outline: 1px dashed var(--k); outline-offset: -1px; }
+.cal .is-no:is(.cal-ev, .cal-band) { border-left-style: dotted; background: var(--surface-0); color: var(--text-tertiary); }
 .cal .is-gone { opacity: .7; }
 .cal .is-gone:is(.cal-ev, .cal-band, .cal-line, .cal-agenda-row) :is(b, span) { text-decoration: line-through; }
 .cal .is-on:is(.cal-ev, .cal-band) { background: color-mix(in srgb, var(--k) 26%, var(--surface-0)); box-shadow: 0 0 0 1px var(--k); }
@@ -226,6 +227,7 @@
 .cal .is-gone.cal-agenda-row time span { text-decoration: none; }
 .cal-agenda-row > i { align-self: stretch; border-radius: 2px; background: var(--k); }
 .cal-agenda-row.is-ask > i { background: repeating-linear-gradient(var(--k) 0 4px, transparent 4px 7px); }
+.cal-line.is-no i, .cal-agenda-row.is-no > i { background: none; box-shadow: inset 0 0 0 1px var(--border-secondary, var(--text-tertiary)); }
 .cal-agenda-row.is-maybe > i { background: repeating-linear-gradient(135deg, var(--k) 0 2px, transparent 2px 4px); }
 .cal .cal-open { min-width: 0; padding: 0; border: 0; background: none; font-size: inherit; text-align: left; color: var(--text-primary); cursor: pointer; }
 .cal .cal-open::after { content: ""; position: absolute; inset: 0; }      /* the whole row opens the event */
@@ -258,7 +260,7 @@
 /* ---- narrower windows ---- */
 @media (max-width: 1060px) {
     .cal-body { grid-template-columns: minmax(0, 1fr); }
-    .cal-mini, .cal:not(.has-side) .cal-side { display: none; }
+    .cal-mini, .cal:not(.has-side) .cal-side, .cal-side:has(> .cal-beside:empty) { display: none; }
 }
 @media (min-width: 641px) and (max-width: 900px) {
     .cal-bar h2 { flex: 1 1 60%; order: -2; margin: 0; }
@@ -408,12 +410,24 @@
 .cal-says > .icon { width: 16px; height: 16px; margin-top: 2px; }
 .cal-says .btn, .cal-part .btn { margin-top: .4rem; }
 .cal-says > div { display: grid; gap: .35rem; justify-items: start; }
+.cal-says p { margin: 0; }
+/* beside the page: what is not shown, and why */
+.cal-beside { display: grid; gap: .5rem; }
+.cal-beside .cal-says { padding: .7rem .8rem; border: 1px solid var(--surface-3); border-radius: var(--radius-md); background: var(--surface-0); font-size: 13px; line-height: 1.45; }
+.cal-beside:empty { display: none; }
 .cal-people, .cal-votes, .cal-keys { margin: 0; padding: 0; list-style: none; }
 .cal-person { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto; gap: .6rem; align-items: center; min-height: 36px; }
 .cal-person > :nth-child(2) { overflow-wrap: anywhere; }
 .cal-face { display: grid; flex: none; width: 26px; height: 26px; place-items: center; border-radius: 50%; background: var(--surface-2); color: var(--text-secondary); font-size: 10px; font-weight: 600; }
 .cal-face.is-yes { box-shadow: 0 0 0 1.5px var(--success); }
 .cal-face.is-no { opacity: .6; }
+/* a person's own kinds of events */
+.cal-kinds { display: grid; gap: .4rem; margin: 0 0 .5rem; padding: 0; list-style: none; }
+.cal-kinds:empty { display: none; }
+.cal-kind { display: grid; grid-template-columns: 14px minmax(0, 1fr) 6.5rem 34px; gap: .5rem; align-items: center; }
+.cal-kind.is-new { grid-template-columns: 14px minmax(0, 1fr) 6.5rem; }
+.cal-kind input, .cal-kind select { width: 100%; min-width: 0; margin: 0; }
+.cal-swatch { display: block; width: 14px; height: 14px; border-radius: 3px; background: var(--k); }
 .cal-mine { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
 .cal-mine .cal-f { flex: 1 1 9rem; margin: 0; }
 .cal-answer { display: grid; flex: 1 1 100%; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; }

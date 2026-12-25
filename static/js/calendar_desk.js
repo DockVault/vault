@@ -9,6 +9,7 @@
  *     await desk.save(draft, said)            { id } or { asks }
  *     await desk.answer(sheet, answer, said)  the same
  *     await desk.notes(sheet)                 what was written to the answers
+ *     await desk.kinds()                      the person's own kinds of events; keepKinds(change) saves them
  *
  * A **sheet** is an event as this page knows it: { event, words, copies, by, why, doubts, list }. `event` is what the
  * server says, `words` what is written in it, or null with the reason in `why`: 'locked' (the reader's key is not
@@ -35,8 +36,9 @@
  * device, and `changed(id)` is told of every event this page changed.
  *
  * What fails is an Error with the server's sentence, or with a `why` of this page: 'locked', 'readers' (who can open it
- * is not what the event itself says), 'unopened', 'strange' (this page cannot work with when it is), 'unknown' (no
- * answer came: it may be saved or not).
+ * is not what the event itself says), 'unopened', 'strange' (this page cannot work with when it is), 'answer' (what
+ * the server says makes no sense), 'kinds' (the person's own cannot be opened, so they are not written over), 'unknown'
+ * (no answer came: it may be saved or not).
  */
 (function () {
     'use strict';
@@ -124,9 +126,16 @@
             return sheet;
         }
 
+        // An id has one spelling here. The library opens a text also where the server writes its id in capitals, and
+        // what this page remembers of it would then be of another event.
+        const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+        const orderly = (event) => [event.id, event.organiser, ...[event.series].filter(Boolean),
+            ...event.people.map((one) => one.id)].every((id) => ID.test(id));
+
         // The vault is asked for its copies once for all of them, and only of those this person has no key for: each
         // time it writes down that they asked.
         async function open(events) {
+            if (!events.every(orderly)) throw problem('answer');
             const own = await keys.own();
             const hasKey = (event) => event.key && (!own || event.key_sha384 === own.sha384);
             const ids = events.filter((event) => event.readers === 'server' && !hasKey(event)).map((event) => event.id);
@@ -185,11 +194,14 @@
             }
         }
 
+        // The beginning of a text's hash is enough to tell it from another.
+        const markOf = (sha384) => sha384.slice(0, 32);
         // A lower number than the last one seen here, or the same with another text, is an older state.
         function look(sheet, name, number, sha384) {
+            const mark = markOf(sha384);
             const [last, text] = remember.get(name) || [0, null];
-            const older = number < last || (number === last && text !== sha384);
-            if (number > last) remember.set(name, [number, sha384]);
+            const older = number < last || (number === last && text !== mark);
+            if (number > last) remember.set(name, [number, mark]);
             else if (older && !doubted(sheet, 'older')) sheet.doubts.push({ what: 'older' });
         }
         const doubted = (sheet, what) => sheet.doubts.some((one) => one.what === what);
@@ -244,9 +256,9 @@
          * another one in this browser, or now (`said`). `less`: the vault could open it until now, so its list holds
          * keys nobody was asked about, and whoever has none cannot read it any more. A key that was set up after
          * somebody else changed the account is asked about for each event. A no counts for this event, until its people
-         * are let in (`anew`).
+         * are let in (giveKeys, which has no `list`).
          */
-        async function targets(people, { list, readers, less, quiet, anew }, said, asks) {
+        async function targets(people, { list, readers, less, quiet }, said, asks) {
             const others = people.filter((id) => id !== me);
             const found = await publicKeys(others);
             const answers = said.keys || {};
@@ -261,7 +273,7 @@
                 const answered = yes || answers[id] === null;
                 const known = (had === its && !less)
                     || (key ? kept.yes === its && !key.flagged : kept.yes === '' && !less);
-                const declined = Boolean(key) && had === null && kept.no === its && !anew;
+                const declined = Boolean(key) && had === null && kept.no === its;
                 const gets = key && (readers === 'server' || known || yes);
                 to.push(gets ? { id, point: key.point, sha384: its } : { id, sha384: null });
                 if (yes) remember.set(keyName(id), { yes: its || '' });
@@ -380,7 +392,7 @@
         }
         function done(id, revision, sha384) {
             unsure.delete(id);
-            remember.set(`event ${me} ${id}`, [revision, sha384]);
+            remember.set(`event ${me} ${id}`, [revision, markOf(sha384)]);
             changed(id);
             return { id };
         }
@@ -492,7 +504,7 @@
             if (sheet.by !== 'key' || !sheet.list) return save(draftOf(sheet), said);
             if (doubted(sheet, 'readers')) throw problem('readers');
             const asks = [];
-            const all = await targets(ids, { list: null, readers: event.readers, anew: true }, said, asks);
+            const all = await targets(ids, { list: null, readers: event.readers }, said, asks);
             if (asks.length) return { asks };
             const to = all.filter((one) => one.id !== me && one.sha384);
             if (!to.length) return { id: event.id };
@@ -635,6 +647,79 @@
             }
         }
 
+        // ---- the person's own kinds of events (static/js/calendar_kinds.js) ----
+
+        const ownPlace = (number) => ({ owner: me, subject: me, number });
+        // { book, words, sha384, why, doubts }: the server's part of the person's calendar, and the encrypted one.
+        async function kinds() {
+            const book = await api('GET', '/calendar/book');
+            const sheet = { book, words: null, sha384: null, why: null, doubts: [] };
+            const [last] = remember.get(`own ${me}`) || [0];
+            if (!book.text) {
+                sheet.words = { kinds: [], of: {} };
+                if (last > book.revision) sheet.doubts.push({ what: 'older' });
+                return sheet;
+            }
+            const own = await keys.own();
+            if (!own || book.key_sha384 !== own.sha384) return { ...sheet, why: own ? 'no_key' : 'locked' };
+            try {
+                const got = await keys.open('own', { text: book.text, key: book.key }, ownPlace(book.revision));
+                Object.assign(sheet, { words: got.words, sha384: got.sha384 });
+                look(sheet, `own ${me}`, book.revision, got.sha384);
+            } catch (error) {
+                if (!error.why) throw error;
+                sheet.why = error.why;
+            }
+            return sheet;
+        }
+        /*
+         * Saves what `change(words)` makes of them, and gives what is there then. Another page of theirs may have saved
+         * meanwhile: the change is then made of that. What cannot be opened here, or is an older state than this page
+         * has seen, is written over only with `over`.
+         */
+        async function keepKinds(change, over = false) {
+            await ownKey();
+            for (let tries = 1; ; tries += 1) {
+                const sheet = await kinds();
+                const lost = !sheet.words || doubted(sheet, 'older');
+                if (lost && !over) throw problem('kinds');
+                const next = await living(change(sheet.words || { kinds: [], of: {} }));
+                const number = sheet.book.revision + 1;
+                const sealed = await keys.seal('own', next, {
+                    ...ownPlace(number), copies: 0, savedAt: now(), people: [{ id: me }],
+                });
+                try {
+                    await api('PUT', '/calendar/book', {
+                        revision: sheet.book.revision, text_sha384: sheet.book.text_sha384, text: sealed.text,
+                        own_key: sealed.keys[me],
+                    });
+                } catch (error) {
+                    if (error.reason === 'changed' && tries < 3) continue;
+                    if (error.status) throw error;
+                    const there = await kinds().catch(() => null);          // no answer came: is it there?
+                    if (!there || there.book.text_sha384 !== sealed.sha384) throw error;
+                }
+                remember.set(`own ${me}`, [number, markOf(sealed.sha384)]);
+                return { ...sheet, words: next, sha384: sealed.sha384, why: null, doubts: [],
+                    book: { ...sheet.book, revision: number, text_sha384: sealed.sha384 } };
+            }
+        }
+        // The words, ordered, without events that are gone. Of many a part is asked for each time, another by chance.
+        async function living({ kinds: all, of }) {
+            const ids = Object.keys(of).sort();
+            const from = Math.floor(Math.random() * ids.length);
+            const some = [...ids.slice(from), ...ids.slice(0, from)].slice(0, AT_ONCE);
+            const gone = new Set();
+            if (some.length) {
+                try {
+                    const got = await api('POST', '/calendar/read', { ids: some });
+                    const there = new Set([...got.events.map((event) => event.id), ...got.more]);
+                    for (const id of some) if (!there.has(id)) gone.add(id);
+                } catch (_) { /* then with a later save */ }
+            }
+            return { kinds: all, of: Object.fromEntries(ids.filter((id) => !gone.has(id)).map((id) => [id, of[id]])) };
+        }
+
         const tell = (method, what) => async (id, body) => {
             await api(method, `/calendar/events/${id}/${what}`, body);
             changed(id);
@@ -643,6 +728,7 @@
 
         return Object.freeze({
             read, readOne, open, save, draftOf, split, setTime, giveKeys, cancel, remove, answer, notes,
+            kinds, keepKinds,
             leave: tell('POST', 'leave'),
             comeBack: tell('POST', 'come-back'),
             keepMine: tell('PUT', 'mine'),                              // { shows_as, reminder_minutes }

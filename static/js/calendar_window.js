@@ -10,7 +10,9 @@
  *
  * `me`: { id, name }; `habits`: { minutes, pause, from, to, working }; `readers`: that part of GET /calendar/config;
  * `search(text)` gives people, each { id, name }; `unlock()` asks for the key and answers whether it is open;
- * `saved(id)` is told of what was saved, `kept(habits)` of other settings. Each call gives the dialog.
+ * `saved(id)` is told of what was saved, `kept(habits)` of other settings. `kinds`: { now(), kept(sheet) }, the
+ * person's own kinds of events as the page has them (a sheet of desk.kinds(), or null), and what is told of others.
+ * Each call gives the dialog.
  */
 (function () {
     'use strict';
@@ -18,6 +20,7 @@
     const T = window.CalendarTime;
     const D = window.CalendarDesk;
     const F = window.CalendarForm;
+    const K = window.CalendarKinds;
     const ALL = -1;
     const words = () => window.CalendarViews.words;
 
@@ -60,6 +63,8 @@
         unopened: 'This event cannot be opened here, so this cannot be done.',
         strange: 'This page cannot work with when this event is. Nothing was saved.',
         unknown: 'No answer came, so it may be saved or not. Try again: the page looks first.',
+        answer: 'The answer of the server makes no sense, so nothing of it is shown.',
+        kinds: 'Your kinds of events cannot be opened here, so nothing was changed. See Calendar settings.',
         gone: 'This event is gone, or you are no longer in it.',
         no_note: 'The organiser has no key, so only yes, maybe or no can be sent.',
     };
@@ -259,12 +264,14 @@
 
         // ---- an event ----
 
-        async function look(id, start = null) {
+        // `says`: what went wrong before, said below it.
+        async function look(id, start = null, says = '') {
             const W = open();
             const wait = { title: 'Event', box: el('div', 'cal-ask', line('One moment …')), foot: [] };
             W.go(wait);
             await W.run(() => reload(W, id, start));
             if (W.step() === wait) wait.box.replaceChildren(line('This event could not be read.'));
+            else if (says) W.say(says);
             return W.made;
         }
         async function reload(W, id, start) {
@@ -399,7 +406,11 @@
                     kept.textContent = 'Saved, for you alone.';
                 }));
             }
-            box.append(part('bell', el('div', 'cal-mine', ...mine.nodes), kept));
+            const kind = kindField(W, K.keyOf(event), (id) => W.run(async () => {
+                await keepKinds(K.given(K.keyOf(event), id));
+                kept.textContent = 'Saved, for you alone.';
+            }));
+            box.append(part('bell', el('div', 'cal-mine', ...mine.nodes, kind && kind.node), kept));
 
             // What can be done with it.
             if (event.own) {
@@ -633,7 +644,7 @@
          * the series is cut there, and a new one goes on from it. The new one is saved first, so that no time is ever
          * in neither; where the second save fails, pressing again does only that one.
          */
-        function formStep(W, { sheet = null, one = null, after = null, start = {} }) {
+        function formStep(W, { sheet = null, one = null, after = null, moved = null, start = {} }) {
             const base = sheet && sheet.words ? desk.draftOf(sheet) : null;
             const entered = base && base.when[0];
             let cut = after === null ? null : desk.split(sheet, after);
@@ -651,13 +662,16 @@
                     : singleTime(one, entered.zone)];
             }
             if (cut) begins.when = [cut.after];
+            if (moved) begins.when = [moved];
             let on = sheet;                                        // the state it is saved over
             let made = false;                                      // the new series is there already
             const box = el('div');
             const strange = Boolean(base) && !D.workable(sheet.words);
+            const had = sheet && K.keyOf(sheet.event);
+            const kind = kindField(W, had);
             const form = F.mount(box, {
                 start: begins, me, zone: O.zone, habits: O.habits, readers: O.readers, names: W.names, strange,
-                mine: sheet ? sheet.event.mine : null, single: Boolean(one), search: O.search,
+                mine: sheet ? sheet.event.mine : null, single: Boolean(one), search: O.search, kind,
                 busy: (what) => desk.busy({ ...what, without: fresh ? null : id }),
                 edited: () => { if (W.step() === step) W.edited(); },
                 find: () => findStep(W, form, !one && !(base && base.months)),
@@ -683,6 +697,11 @@
                     if (mine.shows_as !== was.shows_as || mine.reminder_minutes !== was.reminder_minutes) {
                         // The event is saved by now; that this part is not is no reason to say it is not.
                         await desk.keepMine(id, mine).catch(() => {});
+                    }
+                    // One time of a series goes by the series; the later ones, saved as a new one, by themselves.
+                    const on_ = one ? had : id;
+                    if (kind && kind.value() !== kind.of(on_)) {
+                        await keepKinds(K.given(on_, kind.value())).catch(() => {});
                     }
                     saved(id);
                     W.close();
@@ -743,6 +762,39 @@
             return W.made;
         }
 
+        /*
+         * An event, or one time of a series, was moved by hand to `when` ({ day, clock, minutes } in this person's
+         * zone, { day } for whole days). Where nobody else is in it, it is saved at once. Else its form opens with the
+         * new time, and what is asked of the others is seen before anything is sent. Gives the window, or null where
+         * none was needed.
+         */
+        async function move(id, start, when) {
+            try {
+                const sheet = await desk.readOne(id);
+                if (!sheet.words) return await look(id, start);
+                const time = sheet.words.times.find((one) => one[0] === start);
+                const [entered] = sheet.words.when;
+                const { zone } = entered;
+                const l = when.clock && T.local(T.moment(when.day, when.clock, O.zone), zone);
+                const moved = !l ? { day: when.day, days: entered.days, allDay: true }
+                    : { day: l.day, clock: l.clock, minutes: when.minutes, zone };
+                const series = sheet.words.times.length > 1;
+                if (!series && sheet.event.people.length === 1) {
+                    const got = await desk.save(desk.draftOf(sheet, { when: [moved] }));
+                    if (!got.asks) {
+                        saved(id);
+                        return null;
+                    }
+                }
+                const W = open();
+                W.learn(sheet.event);
+                W.go(formStep(W, { sheet, one: series ? time : null, moved }));
+                return W.made;
+            } catch (error) {
+                return look(id, start, failure(error));
+            }
+        }
+
         // ---- the person's own settings ----
 
         async function settings() {
@@ -750,16 +802,81 @@
             const wait = { title: 'Calendar settings', box: el('div', 'cal-ask', line('One moment …')), foot: [] };
             W.go(wait);
             await W.run(async () => {
-                const [book, left] = await Promise.all([desk.book(), desk.left()]);
-                if (!W.isClosed()) W.show(settingsStep(W, window.CalendarHabits.habitsOf(book), left));
+                const [sheet, left] = await Promise.all([desk.kinds(), desk.left()]);
+                if (!W.isClosed()) W.show(settingsStep(W, sheet, left));
             });
             if (W.step() === wait) wait.box.replaceChildren(line('Your settings could not be read.'));
             return W.made;
         }
-        function settingsStep(W, habits, left) {
+        // What the person's own kinds look like on the page: `sheet` as desk.kinds() gives it.
+        const readable = (sheet) => Boolean(sheet && sheet.words && !sheet.doubts.length);
+        async function keepKinds(change, over) {
+            const sheet = await desk.keepKinds(change, over);
+            O.kinds.kept(sheet);
+            return sheet;
+        }
+        // The field for what is called `on` there, null for a new event; or nothing where they cannot be read.
+        function kindField(W, on, changed) {
+            const now = O.kinds && O.kinds.now();
+            if (!readable(now)) return null;
+            const its = K.field({ words: now.words, on, changed, another: () => W.go(kindStep(W, its)) });
+            return { ...its, of: (id) => O.kinds.now().words.of[id] || '' };
+        }
+        function kindStep(W, its) {
+            const one = K.one(O.kinds.now().words);
+            return {
+                title: 'Another kind of event', box: el('div', 'cal-ask', one.node,
+                    line('Only you see your kinds. They are encrypted, and in Calendar settings you change them.')),
+                foot: [button('btn btn-secondary', () => W.back(), 'Go back'), button('btn btn-primary', async () => {
+                    const got = one.value();
+                    if (got.says) { W.say(got.says); return; }
+                    const sheet = await W.run(() => keepKinds(got.change));
+                    if (!sheet) return;
+                    const { kinds } = sheet.words;
+                    W.back();
+                    its.show(sheet.words, kinds[kinds.length - 1].id);
+                    its.select.dispatchEvent(new Event('change', { bubbles: true }));       // as if it were chosen
+                }, 'Add')],
+            };
+        }
+
+        // The person's own kinds in their settings: { node, save() }.
+        function kindsPart(W, sheet) {
+            if (!sheet) return null;
+            const only = (...inside) => ({ node: el('div', 'cal-ask', ...inside), value: () => ({ change: null }) });
+            if (sheet.why === 'locked') {
+                return only(line('They are encrypted, and your key is locked.'),
+                    button('btn btn-secondary btn-sm', () => W.run(async () => {
+                        if (!await O.unlock()) return;
+                        const [book, left] = await Promise.all([desk.kinds(), desk.left()]);
+                        if (!W.isClosed()) W.show(settingsStep(W, book, left));
+                    }), 'Unlock'));
+            }
+            const edited = () => W.edited();
+            if (readable(sheet)) return K.list({ words: sheet.words, edited });
+            const place = el('div');
+            let its = only(line(sheet.words ? 'The server shows an older state of them than this browser has seen.'
+                : 'They cannot be opened here. If you have another device where they can be, look there first.'),
+            button('btn btn-secondary btn-sm', () => {
+                its = K.list({ words: sheet.words || K.NONE, edited });
+                its.over = true;
+                place.replaceChildren(line(sheet.words ? 'These are kept when you save, and what was newer is lost.'
+                    : 'When you save, the ones there were are lost.', 'is-warning'), its.node);
+                edited();
+            }, sheet.words ? 'Go on with this state' : 'Begin anew'));
+            place.append(its.node);
+            return { node: place, value: () => {
+                const got = its.value();
+                return its.over && !got.says ? { change: got.change || ((now) => now), over: true } : got;
+            } };
+        }
+
+        function settingsStep(W, sheet, left) {
+            const habits = window.CalendarHabits.habitsOf(sheet.book);
             const box = el('div');
+            const kinds = O.kinds ? kindsPart(W, sheet) : null;
             const form = window.CalendarHabits.mount(box, {
-                habits, left, zone: O.zone, edited: () => W.edited(),
+                habits, left, zone: O.zone, edited: () => W.edited(), kinds: kinds && kinds.node,
                 comeBack: (event) => W.run(async () => {
                     await desk.comeBack(event.id);
                     saved(event.id);
@@ -768,8 +885,10 @@
             });
             const save = button('btn btn-primary', () => {
                 const got = form.value();
-                if (got.says) { W.say(got.says); return; }
+                const its = got.says || !kinds ? got : kinds.value();
+                if (its.says) { W.say(its.says); return; }
                 W.run(async () => {
+                    if (kinds && its.change) await keepKinds(its.change, its.over);
                     await desk.keepHabits(got);
                     if (O.kept) O.kept(got);
                     W.close();
@@ -779,7 +898,7 @@
                 foot: [button('btn btn-secondary', () => W.made.close(), 'Cancel'), save] };
         }
 
-        return Object.freeze({ look, create, settings });
+        return Object.freeze({ look, create, move, settings });
     }
 
     // ---- what is asked before something is saved ----
@@ -893,5 +1012,5 @@
             + 'fingerprint with the '
         + 'person before they can open this.';
 
-    window.CalendarWindow = Object.freeze({ make });
+    window.CalendarWindow = Object.freeze({ make, answerOf, failure });
 }());

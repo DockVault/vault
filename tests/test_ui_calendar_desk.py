@@ -176,6 +176,18 @@ def test_an_older_list_of_the_organisers_is_said(people):  # noqa: F811
         assert "list" in _doubts(people.read("ada", id_)), change
 
 
+def test_an_id_the_server_writes_in_capitals_is_not_taken(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    for place in ("id", "organiser", "people"):
+        def shout(answer, place=place):
+            for event in answer.get("events", []) if isinstance(answer, dict) else []:
+                for one, name in [(one, "id") for one in event["people"]] if place == "people" else [(event, place)]:
+                    one[name] = one[name].upper()
+            return answer
+        people.change = shout
+        assert _failed(people.read, "bob", id_).why == "answer", place
+
+
 def test_the_list_of_another_text_with_the_same_number_is_said(people):  # noqa: F811
     id_ = people.save("ada", people.new("ada", "bob"))
     people.lose = "before"
@@ -312,6 +324,15 @@ def test_a_yes_to_a_key_counts_for_other_events_until_it_is_another_one(people):
     assert asked("bob") == [(bob, "changed")], "a key taken without a question is no known one"
 
 
+def test_a_key_that_changed_is_said_to_have_also_by_a_browser_that_remembers_nothing(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.new_key("bob")
+    people.page.evaluate("() => window.kept.ada.clear()")
+    asked = []
+    people.save("ada", people.draft("ada", id_), asked)
+    assert [(one["id"], one["is"]) for one in asked[0]["people"]] == [(people.id["bob"], "changed")]
+
+
 def test_a_key_set_up_after_somebody_else_changed_the_account_is_asked_about_each_time(people):  # noqa: F811
     people.save("ada", people.new("ada", "bob"))
 
@@ -324,6 +345,32 @@ def test_a_key_set_up_after_somebody_else_changed_the_account_is_asked_about_eac
     for _ in range(2):
         [asked] = people.run("ada", "desk.save(a, {})", people.new("ada", "bob"))["asks"]
         assert [(one["is"], one["flagged"]) for one in asked["people"]] == [("new", True)]
+
+
+def test_an_organisers_key_that_was_set_up_after_such_a_change_is_asked_about_also_after_a_yes(people):  # noqa: F811
+    ids = [people.save("ada", people.new("ada", "bob")) for _ in range(2)]
+    people.new_key("ada")
+    asked = []
+    work = "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes', text: 'I come' }, b))"
+    people.do("bob", work, ids[0], asked=asked)
+    assert _whats(asked) == ["organiser"]
+
+    def flag(answer):
+        for one in answer.get("keys", []) if isinstance(answer, dict) else []:
+            if "public_key" in one:
+                one["registered_after_admin_change"] = True
+        return answer
+    people.change = flag
+    people.do("bob", work, ids[1], asked=asked)
+    assert _whats(asked) == ["organiser", "organiser"] and asked[1]["key"]["flagged"]
+
+
+def test_a_key_given_to_somebody_in_what_the_vault_can_open_is_not_asked_about(people):  # noqa: F811
+    people.w.rule("choose_nobody")
+    id_ = people.save("ada", people.new("ada", "bob", readers="server"))
+    people.new_key("bob")
+    assert people.run("ada", "desk.readOne(a).then((s) => desk.giveKeys(s, [b], {}))", id_, people.id["bob"]) == {
+        "id": id_}
 
 
 def test_what_the_vault_could_open_is_asked_about_when_it_may_not_any_more(people):  # noqa: F811
@@ -437,6 +484,21 @@ def test_what_was_changed_after_a_save_without_an_answer_is_not_lost(people):  #
     assert (sheet["words"]["title"], sheet["event"]["revision"]) == ("Dinner", 2)
 
 
+def test_a_save_that_arrives_late_is_known_when_the_next_one_is_made(people):  # noqa: F811
+    draft = people.new("ada", "bob")
+    said = people.yes(people.run("ada", "desk.save(a, {})", draft)["asks"])
+    people.lose = "before"
+    assert _failed(people.run, "ada", "desk.save(a, b)", draft, said).status is None
+    # It was on its way after all.
+    people.page.evaluate("""async () => {
+        const [name, method, path, body] = window.asked.filter((one) => one[2] === '/calendar/events').pop();
+        await window.parts[name].api(method, path, body);
+    }""")
+    people.save("ada", {**draft, "title": "Dinner"})
+    sheet = people.read("ada", draft["id"])
+    assert (sheet["words"]["title"], sheet["event"]["revision"], sheet["doubts"]) == ("Dinner", 2, [])
+
+
 def test_an_answer_that_got_none_is_looked_for(people):  # noqa: F811
     id_ = people.save("ada", people.new("ada", "bob"))
     work = "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes', text: 'late' }, b))"
@@ -461,6 +523,17 @@ def test_an_answer_carries_a_note_that_only_the_two_can_open(people):  # noqa: F
     assert (got[people.id["cyd"]]["text"], got[people.id["cyd"]]["why"]) == ("", None), "a note without words is a note"
     assert not any(one["differs"] for one in got.values())
     assert [one["person"] for one in people.run("cyd", notes, id_)] == [people.id["cyd"]]
+
+
+def test_a_note_that_cannot_be_opened_says_whether_the_key_is_locked_or_another_one(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.do("bob", "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes', text: 'Late' }, b))", id_)
+    notes = "desk.readOne(a).then((s) => desk.notes(s))"
+    people.page.evaluate("() => { window.spare = window.has.ada; window.has.ada = null; }")
+    assert [one["why"] for one in people.run("ada", notes, id_)] == ["locked"]
+    people.page.evaluate("() => { window.has.ada = window.spare; }")
+    people.new_key("ada")
+    assert [one["why"] for one in people.run("ada", notes, id_)] == ["no_key"]
 
 
 def test_an_answer_to_the_organiser_one_knows_asks_nothing(people):  # noqa: F811

@@ -10,9 +10,9 @@
  *     { id, from, to }            moments, or { id, allDay: true, first, last } as days ('2027-01-20')
  *     title                       null while the key is locked: the views then say "Busy", its times and whether it
  *                                 is cancelled, and nothing more whatever else the item holds
- *     kind                        its colour, one of KINDS
+ *     kind, called                its colour, one of KINDS, and what the person calls this kind of event
  *     place, room, call, join     what is written under the title; `join`: the call can be joined now
- *     answer                      'ask' (not answered yet), 'maybe', or nothing
+ *     answer                      'ask' (not answered yet), 'maybe', 'no', or nothing
  *     gone, own, private          cancelled; may be moved by this person; nobody else is in it
  *     pause                       minutes kept free after it
  *
@@ -382,7 +382,7 @@
         const nameOf = (t) => (known(t) ? t.item.title : 'Busy');
         const kindOf = (t) => (known(t) ? `cal-k-${KINDS.includes(t.item.kind) ? t.item.kind : 'grey'}` : 'cal-shut');
         function stateOf(t) {
-            const answer = known(t) && { ask: 'is-ask', maybe: 'is-maybe' }[t.item.answer];
+            const answer = known(t) && { ask: 'is-ask', maybe: 'is-maybe', no: 'is-no' }[t.item.answer];
             return [t.item.gone ? 'is-gone' : answer, t.item.id === S.on && 'is-on'].filter(Boolean).join(' ');
         }
         const movable = (t) => Boolean(O.move && t.item.own && !t.item.gone && known(t));
@@ -393,8 +393,9 @@
         // All that the picture says, in words.
         function label(t) {
             const i = t.item;
-            const more = known(t) ? [i.place, i.room && `room ${i.room}`, i.call && 'call', i.private && 'private',
-                !i.gone && { ask: 'not answered yet', maybe: 'maybe' }[i.answer]] : [];
+            const more = known(t) ? [i.called, i.place, i.room && `room ${i.room}`, i.call && 'call',
+                i.private && 'private',
+                !i.gone && { ask: 'not answered yet', maybe: 'maybe', no: 'you said no' }[i.answer]] : [];
             return [nameOf(t), whenText(t), ...more, i.gone && 'cancelled'].filter(Boolean).join(', ');
         }
         // The button that an event is, in every view but the agenda.
@@ -528,7 +529,7 @@
             const i = t.item;
             const tall = (p.b - p.a) / 60 * HOUR_PX;
             const out = [];
-            if (i.pause && p.ends && !i.gone && i.answer !== 'ask' && p.end < DAY) {
+            if (i.pause && p.ends && !i.gone && !['ask', 'no'].includes(i.answer) && p.end < DAY) {
                 const rest = el('div', 'cal-pause');
                 rest.title = `A pause of ${some(i.pause, 'minute', 'minutes')}`;
                 rest.style.top = px(p.end);
@@ -662,7 +663,8 @@
             b.dataset.key = `event ${i.id} ${day}`;
             thing.set(b, t);
             b.append(el('b', '', nameOf(t)));
-            const said = i.gone ? 'Cancelled' : known(t) && { ask: 'Not answered yet', maybe: 'Maybe' }[i.answer];
+            const said = i.gone ? 'Cancelled'
+                : known(t) && { ask: 'Not answered yet', maybe: 'Maybe', no: 'You said no' }[i.answer];
             const sub = el('small', '');
             const where = known(t) ? whereOf(i) : null;
             if (said) sub.append(el('span', '', said));

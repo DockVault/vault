@@ -8,7 +8,8 @@
  *                        with the field focused
  *
  * `habits`: that part of GET /calendar/book; `zone`: this device's; `left`: the answer of GET /calendar/left;
- * `comeBack(event)`: a promise, true when the person is in the event again.
+ * `comeBack(event)`: a promise, true when the person is in the event again;
+ * `kinds`: a node for their own kinds of events.
  */
 (function () {
     'use strict';
@@ -84,6 +85,8 @@
                 field('My events end early', early, el('small', null,
                     'So there is a break before the next one. You can turn it off for each event.')),
                 field('Remind me', remind, el('small', null, 'Each event can have its own.')),
+                O.kinds ? group('Your kinds of events', O.kinds, el('small', null,
+                    'Only you see them, and they are encrypted.')) : null,
                 rows.length ? group('Events you left', el('ul', 'cal-people', ...rows), el('small', null,
                     'What they are about stands only in the event itself.')) : null));
         const changed = () => { if (O.edited) O.edited(); };

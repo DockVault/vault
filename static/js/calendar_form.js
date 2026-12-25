@@ -451,7 +451,7 @@
             el('div', null, opens, titleField, when, voteEnds, repeat, field('Place', place), field('Text', text)),
             el('div', null, invite, rows, button('btn btn-secondary btn-block cal-find-open', () => O.find(),
                 words().icon('search'), 'Find a time'),
-                ...mine.nodes, tick(visible, 'Everybody sees who is invited'),
+                ...mine.nodes, ...(O.kind ? [O.kind.node] : []), tick(visible, 'Everybody sees who is invited'),
                     tick(propose, 'They may suggest another time')));
         box.addEventListener('input', (event) => { if (event.target.type !== 'date' && O.edited) O.edited(); });
         box.addEventListener('change', (event) => { if (event.target !== search) changed(); });
