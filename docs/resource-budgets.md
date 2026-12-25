@@ -589,6 +589,14 @@ spent once the whole list is there, before its first byte: an answer "busy" or "
 meanwhile cost the link nothing. A download needs no list, and the link's page asks for it without one
 (`"listing": false`).
 
+The text of a note link is counted there as well, for whoever has the link (`POST /note-links/{token}/redeem`,
+`app/core/opened_note.py`): up to 16 KB, as it is stored, it is answered where it is asked for, and a longer one is made
+in a thread under a place in memory and counted, as what it takes in the answer, until its reader has it. The view is
+spent once the text is there, so an answer "busy" costs the link nothing, and the link's page asks again by itself. In
+the line for that room at most 32 visitors of all links wait. One more goes at once where it fits; else the last of the
+link and address that has the most is told "busy", and no other. A text so long that this vault never has the memory for
+it is answered 413 with the reason `too_long`.
+
 The page does not ask for the open folder again while its last question waits, and after an answer that took long it
 leaves the same folder alone for ten times as long.
 

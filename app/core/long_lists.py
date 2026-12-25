@@ -69,6 +69,7 @@ ONE_ACCOUNT = 4 * 1024 * KiB
 OPEN_OF_ONE = 3                                          # a page asks for its three lists at once
 NOT_SIGNED_IN = TOGETHER // 2                            # of TOGETHER, for all lists of links' visitors (Visitor)
 MOST_WAITING_OF_ONE = 16
+MOST_VISITORS_WAITING = 32                               # in the line for room: of all links, from however many places
 WAIT_SECONDS = 20.0
 STILL_SECONDS = 60.0
 SLOW_BYTES_A_SECOND = 64 * KiB
@@ -116,6 +117,10 @@ class Visitor(str):
 
 def _whose(account: str) -> str:
     return "visitors" if isinstance(account, Visitor) else account
+
+
+class Never(hash_slots.Busy):
+    """No place in memory, nor would one come with nothing else here."""
 
 
 class GoingOut:
@@ -181,7 +186,7 @@ class GoingOut:
         """Waits for room for ``size`` instead of what it has, and keeps nothing meanwhile. Busy as at the start."""
         self._owner._out.remove(self)
         self._owner._wake()
-        await self._owner._room(self.account, size, gone)
+        await self._owner._room(self.account, size, gone, it_had=True)
         self.size = size
         self._owner._out.append(self)
 
@@ -276,14 +281,32 @@ class Lists:
                 self._out.remove(out)
             self._wake()
 
-    async def _room(self, account: str, size: int, gone) -> None:
-        """Returns once there is room for ``size`` bytes of ``account``, which are to be counted at once."""
+    def _keep_the_line_short(self, me: tuple) -> None:
+        """Where too many visitors wait and ``me``, the last to come, cannot go at once, one of them is told "busy": the
+        last of who has the most, waiting and on their way together, or ``me`` where that is no more than its own."""
+        waiting = [one for one in self._line if isinstance(one[0], Visitor)]
+        if len(waiting) <= MOST_VISITORS_WAITING or self._next() is me:
+            return
+        many = collections.Counter(one[0] for one in waiting)
+        many.update(out.account for out in self._out if out.account in many)
+        most = max(many.values())
+        out = me if most <= many[me[0]] else [one for one in waiting if many[one[0]] == most][-1]
+        self._line.remove(out)
+        out[2].set()
+
+    async def _room(self, account: str, size: int, gone, it_had=False) -> None:
+        """Returns once there is room for ``size`` bytes of ``account``, which are to be counted at once. ``it_had``:
+        it had room and needs more, so the line may be long."""
         if sum(me[0] == account for me in self._line) >= MOST_WAITING_OF_ONE:
             raise hash_slots.Busy("too many long answers of one account waited")
         me, until = (account, size, asyncio.Event()), _clock() + WAIT_SECONDS
         self._line.append(me)
+        if isinstance(account, Visitor) and not it_had:
+            self._keep_the_line_short(me)
         try:
             while True:
+                if me not in self._line:
+                    raise hash_slots.Busy("too many visitors of links waited for a long answer")
                 me[2].clear()
                 if gone is not None and _is_gone(gone):
                     raise _Gone()
@@ -295,7 +318,8 @@ class Lists:
                     await asyncio.wait_for(me[2].wait(), _LOOK_AGAIN_SECONDS)
             self._served_now(account)
         finally:
-            self._line.remove(me)
+            if me in self._line:
+                self._line.remove(me)
             asyncio.get_running_loop().call_soon(self._wake)       # once this one is counted
 
     @contextlib.asynccontextmanager
@@ -324,15 +348,17 @@ class Lists:
 
     async def made(self, make: Callable, account: str, body: int, kind: forms_in_memory.Kind = LISTED, gone=None):
         """What ``make`` returns, run in a thread under a place for ``body`` bytes of ``kind``, one at a time. The place
-        is asked for when its turn has come: who waits for that keeps none. Busy where no turn or no place came, and
-        _Gone, with nothing made, where the client had left (``gone``: _left) when its turn came."""
+        is asked for when its turn has come: who waits for that keeps none. Busy where no turn or no place came (Never
+        where none that large ever comes), and _Gone, with nothing made, where the client had left (``gone``: _left)
+        when its turn came."""
         async with self._turn(account):
             if gone is not None:
                 _go_on(gone)
             try:
                 place = await self._places().take(body, f"lists:{account}", kind)
-            except forms_in_memory.NoRoom:
-                raise hash_slots.Busy("no memory was free for a long list") from None
+            except forms_in_memory.NoRoom as none:
+                its = Never if isinstance(none, forms_in_memory.TooMuch) else hash_slots.Busy
+                raise its("no memory was free for a long list") from None
             place.whole()
             try:
                 return await off_loop.run_to_end(make)
@@ -685,7 +711,7 @@ class WholeList(Response):
     async def __call__(self, scope, receive, send) -> None:
         gone = asyncio.ensure_future(_left(receive))
         try:
-            text = await self._step(functools.partial(_on_its_own_session, self._size), 0, gone)
+            text = await self._how_much(gone)
             async with self._lists.going_out(self._account, text, gone) as out:
                 await self._make_all(out, gone)
                 if self._last is not None:
@@ -716,6 +742,10 @@ class WholeList(Response):
             rows = await self._step(functools.partial(self._look, look == LOOKS), PART_BYTES, gone)
             if rows is None:
                 return
+
+    async def _how_much(self, gone) -> int:
+        """The bytes of the answer, about."""
+        return await self._step(functools.partial(_on_its_own_session, self._size), 0, gone)
 
     async def _step(self, make: Callable, size: int, gone):
         return await self._lists.made(make, self._account, size, PART_OF_ROWS, gone)

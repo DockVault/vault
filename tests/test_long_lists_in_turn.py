@@ -69,7 +69,7 @@ def test_the_numbers_are_those_of_the_paper():
     """docs/resource-budgets.md names them. One that is changed is changed there too."""
     assert (ll.SHORT_BYTES, ll.SHORT_ROWS, ll.PART_BYTES, ll.PART_ROWS) == (256 * KiB, 1000, 512 * KiB, 500)
     assert (ll.TOGETHER, ll.ONE_ACCOUNT, ll.OPEN_OF_ONE, ll.MOST_WAITING_OF_ONE) == (16 * MiB, 4 * MiB, 3, 16)
-    assert ll.NOT_SIGNED_IN == 8 * MiB
+    assert (ll.NOT_SIGNED_IN, ll.MOST_VISITORS_WAITING) == (8 * MiB, 32)
     assert (ll.WAIT_SECONDS, ll.STILL_SECONDS, ll.LARGE_THROUGH_SECONDS) == (20, 60, 60)
     assert (ll.SLOW_BYTES_A_SECOND, ll.SLOW_AFTER_SECONDS, ll.SLOW_WINDOW_SECONDS) == (64 * KiB, 30, 10)
     assert (ll.AT_ONCE_ROWS, ll.PIECE_BYTES, ll.TAKEN_BYTES, ll.LOOKS) == (100, 256 * KiB, 32 * KiB, 4)

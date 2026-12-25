@@ -40,6 +40,12 @@ class _Rows:
     def filter(self, *args, **kwargs):
         return self
 
+    def options(self, *args):
+        return self
+
+    def scalar(self):               # how long the texts are
+        return 0
+
     def first(self):
         return self._row
 
@@ -163,9 +169,11 @@ def _code(js):
 def test_the_page_peeks_on_load_and_redeems_only_on_a_click():
     code = _code((ROOT / "static" / "js" / "note-link.js").read_text(encoding="utf-8"))
     start = code[code.index("function start() {"):code.index("if (document.readyState")]
-    assert start.count("redeem(null, true)") == 1 and "redeem(null, false)" not in start
+    assert start.count("redeemWhenFree(null, true, stillComing)") == 1 and "openFrom(" not in start
     reveal = code[code.index("function reveal() {"):code.index("function start() {")]
-    assert reveal.count("redeem(null, false)") == 1
+    assert reveal.count('openFrom($("reveal-btn"), null, ') == 1
+    assert code.count("redeemWhenFree(secret, false, ") == 1        # in openFrom, which only the two buttons call
+    assert code.count("openFrom(") == 3 and code.count(" redeem(") == 2
     assert code.count('$("reveal-btn").addEventListener("click", reveal);') == 1
     # A peek's answer offers the button, and only a redeem's answer (which carries the note) renders it.
     assert 'if (data && data.available === true && !("body" in data)) { offerReveal(data); return; }' in code

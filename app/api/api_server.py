@@ -67,6 +67,7 @@ from app.core import page_files
 from app.core import lock_wait
 from app.core import long_lists
 from app.core import made_aside
+from app.core import opened_note
 from app.core import one_at_a_time
 from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
 from app.core.sign_in_lockout import source_of
@@ -19960,7 +19961,6 @@ async def redeem_note_link(
     answers {available, secret_kind} (its page then waits for a "Show note" click), one with a secret
     answers with the prompt, as a first request without the secret does."""
     import time as _t
-    from sqlalchemy import update as _sa_update, or_ as _or
     from app.core.security import verify_password
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
 
@@ -19991,15 +19991,65 @@ async def redeem_note_link(
         raise HTTPException(status_code=429, detail="Too many requests.",
                             headers={"Retry-After": str(_retry)})
 
-    def _audit(status, reason=None, link_id=None):
-        try:
-            AuditLogger(db).log_action(
-                action="note_link_redeem", status=status, resource_type="note_link",
-                resource_id=str(link_id) if link_id else None,
-                details={"reason": reason} if reason else None, ip_address=client_ip)
-        except Exception:
-            pass
+    _audit = _link_audit(db, "note_link_redeem", "note_link", client_ip)
+    _presented_hash = _notelink_token_hash(token)
+    link = _notelink_usable(db, _presented_hash, _audit)
+    # Read once: an audit row commits, and what is asked of the link after it is read again with all its text.
+    link_id, secret_kind = link.id, link.secret_kind
 
+    if secret_kind != "none":
+        # A locked link refuses everything, including the correct secret.
+        _refuse_a_locked_link(_notelink_attempts, _presented_hash, _audit, link_id)
+        # A peek never checks a secret (so it can neither spend a view nor count a wrong guess): it is
+        # answered as a first request without one is, with the prompt.
+        raw = "" if peek else ((payload.secret if payload else None) or "")
+        if not raw.strip():
+            # The page needs to know which prompt to show; no consume, no failure recorded.
+            raise HTTPException(status_code=401,
+                                detail={"error": "secret_required", "secret_kind": secret_kind})
+        # A PIN carries no meaningful whitespace (and is stored stripped); a password is verbatim, so
+        # the two ends agree. Bound the length before argon2 on this anonymous surface — an over-long
+        # secret is simply treated as wrong (never hashed).
+        secret = raw.strip() if secret_kind == "pin" else raw
+        if len(secret) > _NOTELINK_SECRET_MAX or not link.password_hash \
+                or not await _hash_off_the_loop(verify_password, secret, link.password_hash):
+            n = _notelink_attempts.record_wrong(_presented_hash, source_of(client_ip))
+            _audit("failure", reason="wrong_secret", link_id=link_id)
+            if n >= _notelink_attempts.limit:
+                raise _link_locked_refusal(_notelink_attempts)
+            raise HTTPException(status_code=401,
+                                detail={"error": "wrong_secret", "secret_kind": secret_kind})
+        # Again: guesses sent at the same moment all passed the look above, and were counted while this one was checked.
+        _refuse_a_locked_link(_notelink_attempts, _presented_hash, _audit, link_id)
+        _notelink_attempts.forget_own(_presented_hash, source_of(client_ip))
+
+    if peek:
+        # A link with no secret, peeked at: the page shows its "Show note" button, nothing is spent.
+        needs = {"available": True, "secret_kind": secret_kind, "message": getattr(link, "message", None) or None,
+                 "brand": _brand_name(db)}
+        _audit("success", reason="peek", link_id=link_id)
+        return needs
+
+    # (2) A long text is made and sent under a place in memory (app/core/opened_note.py), its view spent last of all.
+    stored = db.query(long_lists.bytes_of(NoteLink.title_snapshot, NoteLink.body_snapshot)).filter(
+        NoteLink.id == link_id).scalar() or 0
+    if stored > opened_note.AT_ONCE_BYTES:
+        visitor = long_lists.Visitor(f"{link_id} {source_of(client_ip)}")
+        db.close()
+
+        def audit_of(session):
+            return _link_audit(session, "note_link_redeem", "note_link", client_ip)
+        return opened_note.OpenedNote(
+            visitor, stored, lambda session: _notelink_usable(session, _presented_hash, audit_of(session)),
+            _notelink_shown, lambda session, its: _notelink_spend(session, its.id, audit_of(session)))
+    texts, beside = _notelink_shown(db, link)
+    _notelink_spend(db, link_id, _audit)
+    return {**texts, **beside}
+
+
+def _notelink_usable(db, token_hash: str, _audit):
+    """The note link of ``token_hash`` while it may be opened, without its texts, which are read when they are asked of
+    it; else the uniform 404. Everything but its secret."""
     # Disabling the feature is a KILL SWITCH for the anonymous read path, not just for creation: an
     # admin turning it off (e.g. abuse response) must stop already-minted links from serving too.
     # Same generic 404 as any other unavailable state (no oracle).
@@ -20007,11 +20057,11 @@ async def redeem_note_link(
         _audit("failure", reason="feature_disabled")
         raise HTTPException(status_code=404, detail="This link is not available.")
 
-    _presented_hash = _notelink_token_hash(token)
-    link = db.query(NoteLink).filter(NoteLink.token_hash == _presented_hash).first()
+    link = db.query(NoteLink).options(defer(NoteLink.title_snapshot), defer(NoteLink.body_snapshot)).filter(
+        NoteLink.token_hash == token_hash).first()
     # A missing OR unusable link returns the SAME 404 (no revoked/expired/exhausted oracle). The
     # hash lookup is confirmed in constant time, like the other bearer tokens.
-    if link and not hmac.compare_digest(link.token_hash or "", _presented_hash):
+    if link and not hmac.compare_digest(link.token_hash or "", token_hash):
         link = None
     if not link or _notelink_status(link) != "active":
         _audit("failure", reason="not_available", link_id=(link.id if link else None))
@@ -20022,43 +20072,22 @@ async def redeem_note_link(
     if _link_owner_if_live(db, link.owner_id) is None:
         _audit("failure", reason="owner_unavailable", link_id=link.id)
         raise HTTPException(status_code=404, detail="This link is not available.")
+    return link
 
-    if link.secret_kind != "none":
-        # A locked link refuses everything, including the correct secret.
-        _refuse_a_locked_link(_notelink_attempts, _presented_hash, _audit, link.id)
-        # A peek never checks a secret (so it can neither spend a view nor count a wrong guess): it is
-        # answered as a first request without one is, with the prompt.
-        raw = "" if peek else ((payload.secret if payload else None) or "")
-        if not raw.strip():
-            # The page needs to know which prompt to show; no consume, no failure recorded.
-            raise HTTPException(status_code=401,
-                                detail={"error": "secret_required", "secret_kind": link.secret_kind})
-        # A PIN carries no meaningful whitespace (and is stored stripped); a password is verbatim, so
-        # the two ends agree. Bound the length before argon2 on this anonymous surface — an over-long
-        # secret is simply treated as wrong (never hashed).
-        secret = raw.strip() if link.secret_kind == "pin" else raw
-        if len(secret) > _NOTELINK_SECRET_MAX or not link.password_hash \
-                or not await _hash_off_the_loop(verify_password, secret, link.password_hash):
-            n = _notelink_attempts.record_wrong(_presented_hash, source_of(client_ip))
-            _audit("failure", reason="wrong_secret", link_id=link.id)
-            if n >= _notelink_attempts.limit:
-                raise _link_locked_refusal(_notelink_attempts)
-            raise HTTPException(status_code=401,
-                                detail={"error": "wrong_secret", "secret_kind": link.secret_kind})
-        # Again: guesses sent at the same moment all passed the look above, and were counted while this one was checked.
-        _refuse_a_locked_link(_notelink_attempts, _presented_hash, _audit, link.id)
-        _notelink_attempts.forget_own(_presented_hash, source_of(client_ip))
 
-    if peek:
-        # A link with no secret, peeked at: the page shows its "Show note" button, nothing is spent.
-        _audit("success", reason="peek", link_id=link.id)
-        return {"available": True, "secret_kind": link.secret_kind,
-                "message": getattr(link, "message", None) or None, "brand": _brand_name(db)}
+def _notelink_shown(db, link) -> tuple:
+    """(the texts of a note link, what stands beside them), as whoever opens it gets them."""
+    return ({"title": link.title_snapshot or "", "body": link.body_snapshot or ""},
+            {"secret_kind": link.secret_kind, "message": getattr(link, "message", None) or None,
+             "brand": _brand_name(db)})
 
-    # (2) Atomically consume one use under a WHERE guard so max-uses/expiry/revoke can't be raced.
+
+def _notelink_spend(db, link_id, _audit) -> None:
+    """Spend one view of a note link under a WHERE guard, so that max-uses, expiry and revoke cannot be raced."""
+    from sqlalchemy import update as _sa_update, or_ as _or
     now = datetime.utcnow()
     stmt = (_sa_update(NoteLink)
-            .where(NoteLink.id == link.id, NoteLink.revoked.is_(False),
+            .where(NoteLink.id == link_id, NoteLink.revoked.is_(False),
                    _or(NoteLink.max_uses.is_(None), NoteLink.use_count < NoteLink.max_uses),
                    _or(NoteLink.expires_at.is_(None), NoteLink.expires_at > now))
             .values(use_count=NoteLink.use_count + 1, view_count=NoteLink.view_count + 1,
@@ -20066,11 +20095,9 @@ async def redeem_note_link(
     res = db.execute(stmt)
     db.commit()
     if res.rowcount == 0:
-        _audit("failure", reason="not_available", link_id=link.id)
+        _audit("failure", reason="not_available", link_id=link_id)
         raise HTTPException(status_code=404, detail="This link is not available.")
-    _audit("success", link_id=link.id)
-    return {"title": link.title_snapshot or "", "body": link.body_snapshot or "",
-            "secret_kind": link.secret_kind, "message": getattr(link, "message", None) or None, "brand": _brand_name(db)}
+    _audit("success", link_id=link_id)
 
 
 # ---------------------------------------------------------------------------

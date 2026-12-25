@@ -45,6 +45,12 @@ class _Query:
     def filter(self, *args, **kwargs):
         return self
 
+    def options(self, *args):
+        return self
+
+    def scalar(self):               # how long a note's texts are
+        return 0
+
     def first(self):
         return self._result
 

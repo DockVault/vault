@@ -83,6 +83,45 @@
     });
   }
 
+  // A vault that is busy answers 503 and when to ask again (Retry-After). Nothing was spent then, so the page asks
+  // again by itself, each time later than the last; `waiting` is told at the first such answer. The last one is the
+  // caller's. Few times: a link is not asked often from one address, and every try checks its password again.
+  var BUSY_RETRIES = 3, BUSY_WAIT_MOST_SECONDS = 30;
+
+  function redeemWhenFree(secret, peek, waiting, asked) {
+    asked = asked || 0;
+    return redeem(secret, peek).then(function (resp) {
+      var wait = resp.status === 503 ? Number(resp.headers.get("Retry-After")) : 0;
+      if (!(wait > 0) || wait > BUSY_WAIT_MOST_SECONDS || asked >= BUSY_RETRIES) { return resp; }
+      if (!asked) { waiting(); }
+      return new Promise(function (resolve) {
+        setTimeout(resolve, wait * 1000 * (asked + 1) * (1 + Math.random() / 2));
+      }).then(function () { return redeemWhenFree(secret, peek, waiting, asked + 1); });
+    });
+  }
+
+  function stillComing() {
+    $("loading").textContent = "The service is busy. This page opens as soon as it answers.";
+  }
+
+  // Opens the note from `btn`, which says that it waits while the service is busy.
+  function openFrom(btn, secret, failed) {
+    var words = btn.textContent;
+    btn.disabled = true;
+    hide("secret-error"); hide("reveal-error");
+    redeemWhenFree(secret, false, function () { btn.textContent = "Waiting\u2026"; })
+      .then(function (resp) {
+        if (resp.status === 503) { failed("The service is busy. Please try again in a moment."); return; }
+        return handle(resp);
+      })
+      .catch(function () { failed("Network error. Please try again."); })
+      .then(function () { btn.disabled = false; btn.textContent = words; });
+  }
+
+  function failedAt(id) {
+    return function (text) { $(id).textContent = text; show(id); };
+  }
+
   // Some error details arrive as an object ({error, secret_kind}); FastAPI wraps them under "detail".
   function parseDetail(payload) {
     var d = payload && payload.detail;
@@ -117,6 +156,10 @@
       notice("This link is not available. It may have expired, been used up, or been revoked.");
       return;
     }
+    if (resp.status === 413) {
+      notice("This note is too long to be opened here. Ask the person who sent you the link.");
+      return;
+    }
     if (resp.status === 503) {
       notice("The service is temporarily unavailable. Please try again shortly.");
       return;
@@ -126,26 +169,11 @@
 
   function submitSecret(ev) {
     ev.preventDefault();
-    var btn = $("secret-submit");
-    var input = $("secret-input");
-    btn.disabled = true;
-    redeem(input.value, false)
-      .then(handle)
-      .catch(function () { notice("Network error. Please try again."); })
-      .then(function () { btn.disabled = false; });
+    openFrom($("secret-submit"), $("secret-input").value, failedAt("secret-error"));
   }
 
   function reveal() {
-    var btn = $("reveal-btn");
-    btn.disabled = true;
-    redeem(null, false)
-      .then(handle)
-      .catch(function () {
-        var err = $("reveal-error");
-        err.textContent = "Network error. Please try again.";
-        err.classList.remove("hidden");
-      })
-      .then(function () { btn.disabled = false; });
+    openFrom($("reveal-btn"), null, failedAt("reveal-error"));
   }
 
   function start() {
@@ -154,7 +182,7 @@
     $("reveal-btn").addEventListener("click", reveal);
     // A peek first: a link with no secret offers "Show note", a protected one returns 401 with its
     // secret_kind and we prompt. Neither spends a view or records a failed attempt.
-    redeem(null, true)
+    redeemWhenFree(null, true, stillComing)
       .then(handle)
       .catch(function () { notice("Network error. Please try again."); });
   }

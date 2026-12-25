@@ -128,8 +128,10 @@ def test_redeem_looks_up_by_hash_with_a_constant_time_confirm():
     src = API.read_text(encoding="utf-8")
     redeem = src[src.index("async def redeem_note_link("):]
     redeem = redeem[:redeem.index("\n@app.")]
-    assert "NoteLink.token_hash == _presented_hash" in redeem
-    assert "hmac.compare_digest(link.token_hash" in redeem
+    assert "_presented_hash = _notelink_token_hash(token)" in redeem
+    assert redeem.count("_notelink_usable(db, _presented_hash, ") == 1
+    assert "NoteLink.token_hash == token_hash" in redeem
+    assert 'hmac.compare_digest(link.token_hash or "", token_hash)' in redeem
     assert "NoteLink.token == token" not in redeem   # no plaintext lookup remains
 
 

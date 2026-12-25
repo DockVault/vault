@@ -40,9 +40,9 @@ def _answers(fn):
 
 
 def _secret_block(route):
-    """The `if link.secret_kind != "none":` block of the redeem route: what is answered before the secret."""
+    """The `if secret_kind != "none":` block of the redeem route: what is answered before the secret."""
     blocks = [n for n in ast.walk(_function(ASKED_IN[route])) if isinstance(n, ast.If)
-              and ast.unparse(n.test) == "link.secret_kind != 'none'"]
+              and ast.unparse(n.test) in ("link.secret_kind != 'none'", "secret_kind != 'none'")]
     assert len(blocks) == 1, route
     return blocks[0]
 
@@ -79,6 +79,14 @@ def test_the_message_is_answered_only_after_the_secret_block(route):
         # Nothing else in the file answers it.
         assert len(_calls(ast.parse(SOURCE), (redeemed,))) == 2 and len(_calls(ast.parse(SOURCE), (long_folder,))) == 1
     assert late, route
+    if route == "redeem_note_link":
+        # The note itself and the message beside it come from one function, named twice in the route: for a long text,
+        # which is made in a thread, and for a short one.
+        assert _answers(_function("_notelink_shown"))
+        shown = [n for n in ast.walk(ast.parse(SOURCE)) if isinstance(n, ast.Name) and n.id == "_notelink_shown"]
+        assert len(shown) == 2 and all(asked < n.lineno <= fn.end_lineno for n in shown)
+        assert not [n for n in ast.walk(fn) if isinstance(n, ast.Attribute) and n.attr.endswith("_snapshot")
+                    and ast.unparse(n.value) != "NoteLink"]
     for d in late:
         # A peek of a link with no secret answers the message too; it sits after the secret block as well.
         assert d.lineno > asked, f"{route}: a message at line {d.lineno} is before the secret check"
