@@ -5,12 +5,14 @@ with a clock of its own. tests/test_calendar_pg.py: two processes at once, and w
 import json
 import re
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_calendar_core import DAY, NINE, WEEKLY, _answer, _change, _create, _me, _move, _row, _times, w  # noqa: F401
+from test_calendar_core import (  # noqa: F401
+    DAY, NINE, SCOPE, WEEKLY, _answer, _change, _create, _me, _move, _row, _save, _times, w)
 from test_host_accounts import _rows, world  # noqa: F401
 from test_push_notices import FakeRedis, _at, _device, _sign_in, _to, _turned_on_through_the_route
 
@@ -304,6 +306,21 @@ def test_an_event_made_or_moved_after_its_moment_is_not_told_and_one_saved_just_
     moved = _event(told, told.bob)
     _saved(told, moved, before(7), people=False)            # those in it were there long before
     assert told.look(before(6)) == []
+
+
+def test_what_comes_from_a_file_reminds_only_of_what_is_still_to_come(told):
+    """Events of the past, and one whose moment to be reminded has passed, stay silent; the others follow the usual
+    rule, each at its own moment and not all of them at once."""
+    begin = [NINE[0] + timedelta(minutes=minutes) for minutes in (-60 * 24, -30, 5, 30, 90)]
+    events = [(uuid.uuid4(), _save(told, told.ada, times=((at, at + timedelta(minutes=45), 0),)), "busy")
+              for at in begin]
+    with told.factory() as db:
+        ids = cal.bring_in(db, _me(db, told.ada), events, scope=SCOPE).ids
+    for id_ in ids:
+        _saved(told, id_, NINE[0])
+    assert told.look(NINE[0]) == [] and told.look(NINE[0] + timedelta(minutes=1)) == []
+    assert len(told.look(NINE[0] + timedelta(minutes=20))) == 1
+    assert len(told.look(NINE[0] + timedelta(minutes=80))) == 1
 
 
 def test_a_look_goes_back_an_hour_or_to_a_little_before_the_last_one(told):
