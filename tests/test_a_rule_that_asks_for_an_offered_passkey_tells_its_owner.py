@@ -244,10 +244,12 @@ def test_the_save_of_the_rule_is_what_tells(monkeypatch, setting, value, roles, 
     assert called == []
 
 
-@pytest.mark.parametrize("methods,stops", [(["pwd"], True), (["hwk", "user"], False)], ids=["password", "passkey"])
-def test_a_sign_in_that_stops_at_the_passkey_tells_at_the_latest(monkeypatch, methods, stops):
-    """For a rule that came some other way than a save here: a role changed, a file of settings. A sign-in that goes
-    through tells nothing. Mutation: told when the sign-in is whole."""
+@pytest.mark.parametrize("methods,alone,stops_at", [
+    (["pwd"], True, "second_factor"), (["hwk", "user"], False, "password"), (["hwk", "user"], True, None),
+], ids=["the password", "a passkey, the password next", "a passkey alone"])
+def test_a_sign_in_that_stops_at_the_passkey_tells_at_the_latest(monkeypatch, methods, alone, stops_at):
+    """For a rule that came some other way than a save here: a role changed, a file of settings. A sign-in that began
+    with the passkey tells nothing. Mutations: told when the sign-in is whole, or at any step."""
     from app.services import sign_in
     told = []
     monkeypatch.setattr(api, "_tell_of_a_passkey_a_rule_asks_for", lambda db, user: told.append(user.username))
@@ -264,9 +266,7 @@ def test_a_sign_in_that_stops_at_the_passkey_tells_at_the_latest(monkeypatch, me
     monkeypatch.setattr(sign_in, "a_passkey_meets_the_enrollment", lambda user: False)
     anna = types.SimpleNamespace(id=uuid.uuid4(), username="anna", role=RoleEnum.USER, passkey_required_since=None,
                                  password_hash="x", sso_only=False)
-    result = sign_in.SignInResult(anna, methods, "203.0.113.9", user_verified=True, passwordless_allowed=True)
+    result = sign_in.SignInResult(anna, methods, "203.0.113.9", user_verified=True, passwordless_allowed=alone)
     outcome = sign_in.finish(types.SimpleNamespace(), result)
-    if stops:
-        assert outcome.body == {"stage": sign_in.STAGE_SECOND_FACTOR} and told == ["anna"]
-    else:
-        assert outcome == "whole" and told == []
+    assert outcome == "whole" if stops_at is None else outcome.body == {"stage": stops_at}
+    assert told == (["anna"] if stops_at == "second_factor" else [])
