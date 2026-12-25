@@ -283,8 +283,11 @@ def _where_it_stands(page):
 
 
 def _document(page):
+    """The page's body, without the button of the Activity page that opens the list of tasks: it shows as soon as the
+    app has a handler for one, whether or not anybody has a task (test_client_task_admin.py holds it)."""
     return page.evaluate("""() => {
         const copy = document.body.cloneNode(true);
+        copy.querySelector('#act-client-tasks').remove();
         copy.querySelectorAll('script').forEach((s) => s.remove());
         // The lines of the two script tags leave their indentation behind: text that is only whitespace is not
         // compared.

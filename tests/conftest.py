@@ -4671,6 +4671,9 @@ def admin(admin_creds):
                                "that a run on this stack made before it stopped part-way")
     except Exception as exc:  # noqa: BLE001 -- bookkeeping: the run goes on, and the next one tries again
         _warn(f"the accounts runs that stopped part-way left were not looked at: {type(exc).__name__}: {exc}")
+    # "Not now" to encrypted notes: once a test gave this account an encryption key, the Notes page would ask, over
+    # what a later test presses. An older release under test has no such question (404).
+    client.put("/notes/encryption-choice", json={"choice": "later"})
     yield client
     _tell_of_accounts_left(delete_accounts_this_run_left(client, made_accounts()), "this run made and left")
 

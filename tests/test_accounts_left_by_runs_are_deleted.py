@@ -668,6 +668,9 @@ class _SessionAdmin(_Deleter):
     def login(self, username, password):
         self.events.append("login")
 
+    def put(self, path, json):
+        assert path == "/notes/encryption-choice", "the only thing it saves"
+
     def delete_user(self, account_id):
         self.events.append(f"delete {account_id}")
         return super().delete_user(account_id)
