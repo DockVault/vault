@@ -329,12 +329,14 @@
 
     // ------------------------------------------------------------------ the sign-in
 
-    async function loadConfig() {
+    // What the server says of notices, or null where it is not known. The last answer of this sign-in stays then: one
+    // that did not come says nothing against it.
+    async function loadConfig(options) {
         const turn = P.turn;
         let config = null;
-        try { config = await request('/push/config'); } catch (_) { config = null; }
+        try { config = await request('/push/config', options); } catch (_) { config = null; }
         if (turn !== P.turn) return null;
-        P.config = config;
+        if (config) P.config = config;
         return config;
     }
 
@@ -628,15 +630,21 @@
             try { await P.starting; } catch (_) { /* what the server says below stands */ }
             if (over()) return;
         }
-        const config = await loadConfig();
+        const config = await loadConfig({ whenFree: true });
         if (over()) return;
         const sub = await existing();
         if (over()) return;
         const parts = [el('p', null, 'A notice on this device when someone calls you or writes to you while the '
             + 'vault is not open in front of you, or is open but nobody has used it for 3 minutes. It says who wrote '
             + 'or called, never what was written; a notice of a secure room names nothing.')];
-        if (!config || !config.available) {
-            parts.push(el('p', 'text-muted', (config && config.reason) || 'Notices cannot be turned on now.'));
+        if (!config) {
+            parts.push(listNotLoaded('Whether notices can be turned on here could not be loaded.', null,
+                () => { draw(body, sound).catch(() => {}); }));
+            rest(...parts);
+            return;
+        }
+        if (!config.available) {
+            parts.push(el('p', 'text-muted', config.reason || 'Notices cannot be turned on now.'));
             rest(...parts);
             return;
         }

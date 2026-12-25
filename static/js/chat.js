@@ -74,6 +74,7 @@
         searchSeq: 0,
         people: [],
         peopleLimited: false,    // the lookup's limits left people out of the last search
+        peopleLost: false,       // the last search for people did not come: not known, which is not "nobody"
         float: null,             // {id, minimized}
         floatView: null,
         drafts: new Map(),       // conversation id -> the message being written in it (draftOf)
@@ -155,6 +156,12 @@
     function lookupLimited(error) {
         return !!(error && error.status === 429);
     }
+
+    // The search did not come at all: it is not known whether there is anybody.
+    function lookupLost(error) {
+        return !lookupLimited(error) && !(error && (error.status === 403 || error.status === 404));
+    }
+    const PEOPLE_LOST = 'The people could not be loaded.';
 
     function api(path, options) {
         return apiRequest(path, Object.assign({ silent: true }, options || {}));
@@ -1757,9 +1764,14 @@
             if (room <= 0) { showToast(`A message carries at most ${most} files.`, 'info'); return; }
             const take = list.slice(0, room);
             if (list.length > room) showToast(`A message carries at most ${most} files: ${room} added.`, 'info');
-            const main = window.MainVault ? await window.MainVault.main() : null;
-            if (!main || !main.available) {
-                showToast((main && main.detail) || 'You have no main vault to upload into. Attach files from your vaults.', 'info');
+            const main = window.MainVault ? await window.MainVault.main() : { available: false };
+            if (!main) {
+                showToast('Your main vault could not be loaded, so nothing was added. Try again in a moment.', 'error');
+                return;
+            }
+            if (!main.available) {
+                showToast(main.detail
+                    || 'You have no main vault to upload into. Attach files from your vaults.', 'info');
                 return;
             }
             if (typeof uploadManager === 'undefined' || typeof uploadManager.enqueueNamed !== 'function') {
@@ -3555,6 +3567,7 @@
             note.appendChild(el('p', null, PEOPLE_LIMITED));
             list.appendChild(note);
         }
+        if (S.search.trim() && S.peopleLost) list.appendChild(lostNote(PEOPLE_LOST, findPeople));
         const bare = () => !inviting && !list.querySelector(':scope > :not(.chat-invitations)');
         if (S.listState === 'lost') {
             list.appendChild(lostNote('Your chats could not be loaded.', openPage));
@@ -3815,7 +3828,7 @@
     function findPeople() {
         clearTimeout(peopleTimer);
         const q = S.search.trim();
-        if (!q) { S.people = []; S.peopleLimited = false; renderList(); return; }
+        if (!q) { S.people = []; S.peopleLimited = false; S.peopleLost = false; renderList(); return; }
         peopleTimer = setTimeout(async () => {
             const seq = ++S.searchSeq;
             try {
@@ -3823,10 +3836,12 @@
                 if (seq !== S.searchSeq) return;
                 S.people = out.people || [];
                 S.peopleLimited = false;
+                S.peopleLost = false;
             } catch (e) {
                 if (seq !== S.searchSeq) return;
                 S.people = [];
                 S.peopleLimited = lookupLimited(e);
+                S.peopleLost = lookupLost(e);
             }
             renderList();
         }, 250);
@@ -3930,17 +3945,21 @@
             };
             let seq = 0;
             let timer = null;
-            q.addEventListener('input', () => {
+            const look = () => {
                 clearTimeout(timer);
                 timer = setTimeout(async () => {
                     const mine = ++seq;
                     let found = [];
                     let limited = false;
+                    let lost = false;
                     try {
                         found = (await api('/chat/people?q=' + encodeURIComponent(q.value.trim()))).people || [];
-                    } catch (e) { found = []; limited = lookupLimited(e); }
+                    } catch (e) { found = []; limited = lookupLimited(e); lost = lookupLost(e); }
                     if (mine !== seq) return;
+                    const held = results.contains(document.activeElement);
                     results.replaceChildren();
+                    if (lost) results.appendChild(lostNote(PEOPLE_LOST, look));
+                    if (held) (results.querySelector('.chat-again') || q).focus();
                     found.filter((p) => !exclude.has(p.id)).forEach((p) => {
                         const r = button('chat-people-row');
                         r.appendChild(avatar(p, true));
@@ -3959,7 +3978,8 @@
                         results.appendChild(el('p', 'text-secondary text-sm', limited ? PEOPLE_LIMITED : 'Nobody found.'));
                     }
                 }, 250);
-            });
+            };
+            q.addEventListener('input', look);
             if (nameInput) nameInput.addEventListener('input', refresh);
             const done = (v) => {
                 modal.classList.remove('active');

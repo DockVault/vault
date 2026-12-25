@@ -74,6 +74,8 @@ const decided = [];
 function navDecided(section) { decided.push(section); }
 function dashboardAfterLateAnswer() {}
 function askAgainForSession(name, got) { return !!got && got.reason === 'busy'; }     // app.js: only the busy answer
+// app.js: the button waits for the answer, which is all that is asked here.
+async function knownFor(place, button, path) { button.disabled = true; return apiRequest(path); }
 function openModal() {}
 function _canExtendExpiry() { return true; }
 function _fmtLinkExpiry() { return 'Expires soon'; }
@@ -207,7 +209,7 @@ out(seen);
 def test_the_create_dialogs_say_the_servers_reason_where_they_would_offer_a_type():
     js = APP_JS.read_text(encoding="utf-8")
     for name, said in (("openNotePublicLink", "policy.reason"), ("openReceiverCreate", "policy.reason"),
-                       ("openPublicFileLink", "state._pflPolicy.reason")):
+                       ("showPflTypes", "state._pflPolicy.reason")):
         body = _function(js, name)
         empty = body[body.index("if (!tags.length) {"):body.index("} else {", body.index("if (!tags.length) {"))]
         assert said in empty and ".disabled = true" in empty, name

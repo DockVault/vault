@@ -22,10 +22,12 @@
     async function main(force) {
         if (M.main && !force) return M.main;
         if (M.asking) return M.asking;
+        // Refused is an answer: there is none for this person. Null is "not known".
         M.asking = apiRequest('/vaults/default', { silent: true }).then((out) => {
             M.main = out;
             return out;
-        }).catch(() => null).finally(() => { M.asking = null; });
+        }).catch((e) => (e && (e.status === 403 || e.status === 404) ? { available: false } : null))
+            .finally(() => { M.asking = null; });
         return M.asking;
     }
 

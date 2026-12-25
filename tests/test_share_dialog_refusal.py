@@ -100,6 +100,18 @@ async function apiRequest(path, opts) {
     }
     throw new Error('unexpected ' + path);
 }
+// What the dialog waits for (knownFor in app.js, held by test_ui_not_known_is_not_none.py): the answer to the newest
+// question.
+let knownAsked = 0;
+async function knownFor(place, button, path) {
+    const mine = ++knownAsked;
+    button.disabled = place.disabled = true;
+    place.replaceChildren(_el('option', null, 'Loading…'));
+    const known = await apiRequest(path);
+    if (mine !== knownAsked) return null;
+    place.disabled = false;
+    return known;
+}
 """
 
 SCENARIOS = r"""

@@ -143,6 +143,80 @@ function askAgainForSession(name, got, ask) {
     return askAgainWhenTold(key, got, () => { if (authToken && session === _sessionsEnded) ask(); }) > 0;
 }
 
+// What the page goes by (a policy, a list), as the server answered it: {known}. That it is refused to this person (403)
+// or is not there (404) is an answer too and stands for ``refused``. A busy vault, a fault, no answer at all: {lost},
+// the error; it is not known then, and whoever asked says so (listNotLoaded) and never goes on as if there were none.
+async function askKnown(path, refused, options = {}) {
+    try {
+        return { known: await apiRequest(path, { silent: true, whenFree: true, ...options }) || refused };
+    } catch (e) {
+        return e && (e.status === 403 || e.status === 404) ? { known: refused } : { lost: e || new Error() };
+    }
+}
+
+// A whole list drawn into ``place``. It waits while the vault is busy, and the place says so. Answers the list, or null
+// where it is not known: the place says that, with a way to ask again (``again``).
+async function listFor(place, path, text, again) {
+    const mine = askedFor(place);
+    const held = place.contains(document.activeElement);
+    if (place.querySelector(':scope > .list-not-loaded')) {
+        place.replaceChildren(_el('div', 'text-secondary text-sm p-sm', 'Loading…'));
+    }
+    try {
+        const got = await apiRequest(path, { silent: true, whenFree: true, onBusy: () => {
+            if (mine()) place.replaceChildren(_el('div', 'text-secondary text-sm p-sm', LIST_STILL_COMING));
+        } });
+        return mine() ? (Array.isArray(got) ? got : []) : null;
+    } catch (e) {
+        if (mine()) {
+            place.replaceChildren(listNotLoaded(text, e, again));
+            if (held && document.activeElement === document.body) place.querySelector('button')?.focus();
+        }
+        return null;
+    }
+}
+
+// What a dialog needs before it can go on, in ``place`` (the list to choose from, or a line of text): until it is known
+// ``button`` waits, and where it did not come the dialog says so under the place, with a way to ask again (``again``).
+// Answers what is known, or null; the caller fills the place and lets go of the button.
+async function knownFor(place, button, path, refused, text, again) {
+    const mine = askedFor(place);
+    const say = (words) => {
+        if (place.tagName !== 'SELECT' || !mine()) return;
+        const said = _el('option', null, words);
+        said.value = '';                 // no choice: without a value of its own, its words would be sent as one
+        place.replaceChildren(said);
+        place.disabled = true;
+    };
+    const before = place.parentNode.querySelector(':scope > .list-not-loaded');
+    const held = !!before && before.contains(document.activeElement);
+    if (before) before.remove();
+    if (button) button.disabled = true;
+    say('Loading…');
+    const got = await askKnown(path, refused, { onBusy: () => say(LIST_STILL_COMING) });
+    if (!mine()) return null;
+    if (!got.lost) {
+        const next = place.tagName === 'SELECT' ? place : button;
+        next.disabled = false;
+        if (held && document.activeElement === document.body) next.focus();
+        return got.known;
+    }
+    say('Not loaded');
+    const box = listNotLoaded(text, got.lost, again);
+    place.after(box);
+    if (held && document.activeElement === document.body) box.querySelector('button')?.focus();
+    return null;
+}
+
+// Each question for a place counts from here: a function that says whether it is still the newest one.
+const _askedFor = new WeakMap();
+function askedFor(place) {
+    const mine = {};
+    const session = _sessionsEnded;
+    _askedFor.set(place, mine);
+    return () => _askedFor.get(place) === mine && session === _sessionsEnded;
+}
+
 // The headers of such a question: with the session where there is one, so that it is counted for the account.
 function openingHeaders() {
     return Object.assign({ Accept: 'application/json' }, authToken ? authHeaders(authToken) : {});
@@ -6906,12 +6980,15 @@ async function openCreateShareModal(targetType, targetId, targetName) {
     openModal('create-share-modal');
     setupShareCreateModalOnce();
 
-    const tagSel = document.getElementById('share-tag-select');
-    tagSel.replaceChildren(_el('option', null, 'Loading…'));
-    tagSel.disabled = true;
-    let policy;
-    try { policy = await apiRequest('/share-policy', { silent: true }); }
-    catch (e) { policy = { sharing_enabled: false, tags: [] }; }
+    await askSharePolicy(seq);
+}
+
+// The tags this person may share with, for the dialog opened as ``seq``.
+async function askSharePolicy(seq) {
+    const policy = await knownFor(document.getElementById('share-tag-select'),
+        document.getElementById('share-create-submit'), '/share-policy', { sharing_enabled: false, tags: [] },
+        'What you can share here could not be loaded.', () => askSharePolicy(seq));
+    if (!policy) return;
     await loadSftpPolicyGroups().catch(() => {});  // for the department picker (idempotent)
     // Whether only contacts may be shared with here, known before the audiences are offered.
     if (typeof AccountPages !== 'undefined') await AccountPages.discoveryPolicy();
@@ -11544,10 +11621,13 @@ const groupsView = { groups: [], selectedId: null };
 async function loadGroups() {
     // The departments page is the administrators': refused, and recorded, for anyone else.
     if (!currentUser || currentUser.role !== 'admin') return;
+    const tree = document.getElementById('groups-tree');
+    if (!tree) return;
     try {
         // The people are not loaded here: the "Add members" dialog searches for them (renderAddMembersList).
-        const groups = await apiRequest('/groups', { silent: true }).catch(() => []);
-        groupsView.groups = Array.isArray(groups) ? groups : [];
+        const groups = await listFor(tree, '/groups', 'The departments could not be loaded.', loadGroups);
+        if (!groups) return;
+        groupsView.groups = groups;
         renderGroupTree();
         if (groupsView.selectedId && groupsView.groups.some(g => g.id === groupsView.selectedId)) {
             openGroupDetail(groupsView.selectedId);
@@ -15047,12 +15127,9 @@ function setupShareTagsUI() {
 async function loadShareTags() {
     const host = _stEl('share-tags-list');
     if (!host) return;
-    try {
-        const tags = await apiRequest('/share-tags', { silent: true });
-        shareTagsCache = Array.isArray(tags) ? tags : [];
-    } catch (_) {
-        shareTagsCache = [];
-    }
+    const tags = await listFor(host, '/share-tags', 'The share tags could not be loaded.', loadShareTags);
+    if (!tags) return;
+    shareTagsCache = tags;
     renderShareTagsList();
 }
 
@@ -18594,14 +18671,22 @@ async function openMoveToVaultModal() {
     if (!from || !targets.length) { showWarning('There is nothing here to move.'); return; }
     const chosen = (state.selectedFileIds && state.selectedFileIds.size) > 0;
     if (summary) summary.textContent = `${targets.length} file${targets.length === 1 ? '' : 's'} ${chosen ? 'selected' : 'in this folder'} will move out of this drop vault.`;
-    let vaults = [];
-    try { vaults = await apiRequest('/vaults', { silent: true, whenFree: true }) || []; } catch (_) { vaults = []; }
+    _moveToVault = { from, targets };
+    openModal('move-to-vault-modal');
+    await showMoveToVaults();
+}
+
+// The vaults the files can go into, in the dialog's list; Move waits for them.
+async function showMoveToVaults() {
+    const { from } = _moveToVault;
+    const dest = document.getElementById('mtv-dest');
+    const vaults = await knownFor(dest, document.getElementById('mtv-move'), '/vaults', [],
+        'Your vaults could not be loaded.', showMoveToVaults);
+    if (!vaults) return;
     const mine = vaults.filter(v => v.id !== from.id
         && v.type !== 'zero_knowledge' && !v.has_password
         && (v.is_owner || v.owner_id === (currentUser && currentUser.id) || v.can_write
             || ['write', 'admin', 'owner'].includes(String(v.permission_level || v.access_level || '').toLowerCase())));
-    if (!isOpenVault(from)) return;
-    _moveToVault = { from, targets };
     dest.replaceChildren();
     if (!mine.length) {
         const o = document.createElement('option'); o.value = ''; o.textContent = 'No vault of yours can take them (a standard vault without a password)';
@@ -18612,7 +18697,6 @@ async function openMoveToVaultModal() {
         mine.forEach(v => { const o = document.createElement('option'); o.value = v.id; o.textContent = v.name || v.id; dest.appendChild(o); });
         document.getElementById('mtv-move').disabled = false;
     }
-    openModal('move-to-vault-modal');
 }
 
 async function runMoveToVault() {
@@ -26983,7 +27067,8 @@ function listNotLoaded(text, error, again) {
     if (!refused) {
         const btn = _el('button', 'btn btn-sm btn-secondary', 'Try again');
         btn.type = 'button';
-        btn.addEventListener('click', () => { btn.disabled = true; again(); });
+        // Asked first: a button that is disabled lets go of the keyboard, and ``again`` may have to know it had it.
+        btn.addEventListener('click', () => { again(); btn.disabled = true; });
         box.appendChild(btn);
     }
     return box;
@@ -28212,7 +28297,7 @@ async function handleSetExpiry(e) {
 // Admin CRUD for the public-note-link policy tags (GET/POST/PATCH/DELETE /note-link-tags). A tag is a
 // security FLOOR. This editor covers the policy + the "everyone may use" auto-enroll switch; granular
 // per-user/department allow-lists are set through the API, not here. All controls build via DOM (no innerHTML).
-let noteLinkTagsCache = [];
+let noteLinkTagsCache = null;     // null until they are read, and where they could not be
 let noteLinkTagsUIWired = false;
 
 function _nlEl(id) { return document.getElementById(id); }
@@ -28391,11 +28476,9 @@ function setNoteLinkTagIcon(icon) {
 async function loadNoteLinkTags() {
     const host = _nlEl('nl-tags-list');
     if (!host) return;
-    try {
-        const tags = await apiRequest('/note-link-tags', { silent: true });
-        noteLinkTagsCache = Array.isArray(tags) ? tags : [];
-    } catch (_) { noteLinkTagsCache = []; }
-    renderNoteLinkTagsList();
+    const tags = await listFor(host, '/note-link-tags', 'The link tags could not be loaded.', loadNoteLinkTags);
+    noteLinkTagsCache = tags;
+    if (tags) renderNoteLinkTagsList();
     updatePflTagWarning();
 }
 
@@ -28407,7 +28490,7 @@ function updatePflTagWarning() {
     if (!warn) return;
     const toggle = document.getElementById('setting-public-file-links-enabled');
     const enabled = !!(toggle && toggle.checked);
-    const anyFileFolderTag = noteLinkTagsCache.some(t =>
+    const anyFileFolderTag = !noteLinkTagsCache || noteLinkTagsCache.some(t =>
         (t.allowed_targets || []).some(x => x === 'file' || x === 'folder'));
     warn.hidden = !(enabled && !anyFileFolderTag);
 }
@@ -28914,9 +28997,11 @@ async function _refreshAccountKeypairFlag() {
 
 async function _saveLinkReCopy(kind, link) {
     if (!link || !link.token || !link.id) return { saved: false, reason: 'no-token' };
-    let pub;
-    try { pub = await apiRequest('/ecc/keys/public', { silent: true }); } catch (_e) { pub = null; }
-    if (!pub || !pub.has_keypair || !pub.public_key) return { saved: false, reason: 'no-keypair' };
+    // Whether there is a key has to be known before the copy is given up: it cannot be made later.
+    const got = await askKnown('/ecc/keys/public', {});
+    if (got.lost) return { saved: false, reason: 'error' };
+    const pub = got.known;
+    if (!pub.has_keypair || !pub.public_key) return { saved: false, reason: 'no-keypair' };
     try {
         const ownerPub = await eccLib().importPublicKeyPEM(pub.public_key);
         const ownerId = link.owner_id || (currentUser && currentUser.id);
@@ -28936,19 +29021,34 @@ async function _saveLinkReCopy(kind, link) {
     }
 }
 
-// Set the quiet one-line note under a create result: saved, no-keypair (set up your key), or a
-// best-effort failure that leaves the link one-time-show.
-function _setLinkReCopyNote(resultElId, rc) {
+// Save the copy of a link just made, and say under the link how it went: saved, no key (set up yours), or not saved,
+// while the link is still on the screen to be copied and with a way to save it once more. Nobody waits for it:
+// ``saved`` is called when it is saved, for the list that then offers "Show link".
+async function _keepLinkReCopy(resultElId, kind, link, saved) {
     const host = document.getElementById(resultElId);
-    if (!host) return;
     let note = host.querySelector('.link-recopy-note');
-    if (!note) { note = _el('p', 'text-secondary text-sm mt-sm link-recopy-note'); host.appendChild(note); }
+    if (!note) {
+        note = _el('div', 'text-secondary text-sm mt-sm link-recopy-note');
+        note.setAttribute('role', 'status');
+        host.appendChild(note);
+    }
+    const held = note.contains(document.activeElement);
+    const mine = askedFor(note);
+    note.textContent = 'Saving a copy, so that you can see this link again…';
+    const rc = await _saveLinkReCopy(kind, link);
+    if (rc.saved && saved) saved();
+    if (!mine()) return;                        // another link stands there now
     if (rc.saved) {
         note.textContent = 'You can show this link again later from the Shared tab.';
     } else if (rc.reason === 'no-keypair') {
         note.textContent = 'Set up your encryption key to be able to see links again.';
     } else {
-        note.textContent = 'Re-copy not saved — this link is shown once.';
+        note.replaceChildren(_el('p', null, 'Copy it now, it could not be saved to be shown again.'));
+        const again = _el('button', 'btn btn-secondary btn-sm mt-sm', 'Save it once more');
+        again.type = 'button';
+        again.addEventListener('click', () => { _keepLinkReCopy(resultElId, kind, link, saved); });
+        note.appendChild(again);
+        if (held) again.focus();
     }
 }
 
@@ -28965,9 +29065,10 @@ function _setLinkReCopyNote(resultElId, rc) {
 // this branch becomes the only thing a user sees.
 async function _showLinkAgain(kind, id, urlPrefix) {
     const base = kind === 'note' ? '/note-links/' : kind === 'receiver' ? '/receivers/' : '/public-links/';
-    let resp;
-    try { resp = await apiRequest(base + id + '/token-copy', { silent: true }); } catch (_e) { resp = null; }
-    if (!resp || !resp.token_enc) { showError('No saved copy for this link.'); return; }
+    const got = await askKnown(base + id + '/token-copy', {});
+    if (got.lost) { showError(listFailedWords(got.lost, 'The saved copy could not be loaded.')); return; }
+    const resp = got.known;
+    if (!resp.token_enc) { showError('No saved copy for this link.'); return; }
     let priv;
     try {
         priv = await zkEnsureUnlocked();
@@ -29217,28 +29318,27 @@ function openNoteShare(id) {
     state.shareNoteId = id;
     const pubTile = document.getElementById('note-share-public');
     const disabledNote = document.getElementById('note-share-public-disabled');
-    if (pubTile) pubTile.disabled = false;          // refined once the policy loads
-    if (disabledNote) disabledNote.hidden = true;
     openModal('note-share-modal');
     // The markup's own sentence (the deployment's switch off), kept to say again when the server gives no reason.
     if (disabledNote && disabledNote.dataset.switchedOff === undefined) {
         disabledNote.dataset.switchedOff = disabledNote.textContent;
     }
-    // Learn whether public links are enabled + which tags this user may create with. An account that does not include
-    // public links is offered no new one either, and told why; its links stay in its list, paused.
-    apiRequest('/note-link-policy', { silent: true }).then(p => {
-        state._noteLinkPolicy = p || { enabled: false, tags: [] };
-        const enabled = !!(p && p.enabled) && !(p && p.entitled === false);
-        if (pubTile) pubTile.disabled = !enabled;
-        if (disabledNote) {
-            disabledNote.hidden = enabled;
-            if (!enabled) disabledNote.textContent = (p && p.reason) || disabledNote.dataset.switchedOff || '';
-        }
-    }).catch(() => {
-        state._noteLinkPolicy = { enabled: false, tags: [] };
-        if (pubTile) pubTile.disabled = true;
-        if (disabledNote) disabledNote.hidden = false;
-    });
+    // Learn whether public links are enabled + which tags this user may create with; until that is known the tile
+    // waits. An account that does not include public links is offered no new one either, and told why; its links stay
+    // in its list, paused.
+    const ask = async () => {
+        disabledNote.hidden = true;
+        state._noteLinkPolicy = null;            // only an answer is kept, for the dialog behind the tile
+        const p = await knownFor(disabledNote, pubTile, '/note-link-policy', { enabled: false, tags: [] },
+            'Whether you can make a public link could not be loaded.', ask);
+        if (!p) return;
+        state._noteLinkPolicy = p;
+        const enabled = !!p.enabled && p.entitled !== false;
+        pubTile.disabled = !enabled;
+        disabledNote.hidden = enabled;
+        if (!enabled) disabledNote.textContent = p.reason || disabledNote.dataset.switchedOff || '';
+    };
+    if (pubTile && disabledNote) ask();
 }
 
 function _npEl(id) { return document.getElementById(id); }
@@ -29271,14 +29371,10 @@ function _emptyLinkFields(prefix) {
 }
 
 async function openNotePublicLink(id) {
-    const form = state.noteLinkForm = { id };
-    if (!state._noteLinkPolicy) {
-        try { state._noteLinkPolicy = await apiRequest('/note-link-policy', { silent: true }); }
-        catch (_) { state._noteLinkPolicy = { enabled: false, tags: [] }; }
-    }
-    if (state.noteLinkForm !== form) return;        // another one was asked for meanwhile
+    const policy = state._noteLinkPolicy;        // the tile that leads here is pressed only when it is known
+    if (!policy) return;
+    state.noteLinkForm = { id };
     _emptyLinkFields('note-public');
-    const policy = state._noteLinkPolicy || { enabled: false, tags: [] };
     _npEl('note-public-form').hidden = false;
     _npEl('note-public-result').hidden = true;
     _npEl('note-public-create').hidden = false;
@@ -29440,12 +29536,9 @@ async function submitNotePublicLink() {
         btn.hidden = true;
         // Show the token FIRST (above), THEN try to save the owner-encrypted re-copy. A failure here
         // never fails creation or hides the token -- the link just stays one-time-show.
-        const copy = await _saveLinkReCopy('note', link);
-        if (state.noteLinkForm === form) {
-            _setLinkReCopyNote('note-public-result', copy);
-            if (_npEl('note-public-cancel')) _npEl('note-public-cancel').hidden = true;
-            if (_npEl('note-public-done')) _npEl('note-public-done').hidden = false;
-        }
+        _keepLinkReCopy('note-public-result', 'note', link, loadNotes);
+        if (_npEl('note-public-cancel')) _npEl('note-public-cancel').hidden = true;
+        if (_npEl('note-public-done')) _npEl('note-public-done').hidden = false;
         // Refresh so the new link shows on the "Shared" tab without a page reload.
         loadNotes();
     } catch (e) {
@@ -29478,15 +29571,27 @@ const _PFL_SECRET_STRENGTH = { none: 0, pin: 1, password: 2 };
 // Whether public file links are available to this user right now (feature on + at least one tag that
 // permits file/folder links). Cached from /public-link-policy so the file-browser buttons can gate
 // without a fetch per render. Refreshed when a vault is opened.
+const PFL_OFF = { enabled: false, tags: [] };
+
 async function refreshPublicFileLinkAvailability() {
-    try {
-        const p = await apiRequest('/public-link-policy', { silent: true });
-        state._pflPolicy = p || { enabled: false, tags: [] };
-    } catch (_) { state._pflPolicy = { enabled: false, tags: [] }; }
-    const tags = (state._pflPolicy.tags || []);
-    state._pflEnabled = !!state._pflPolicy.enabled
-        && tags.some(t => (t.targets || []).length > 0);
+    // Not waited for while the vault is busy: a vault opens without it, and its "Public link" comes with the answer.
+    const got = await askKnown('/public-link-policy', PFL_OFF, { whenFree: false });
+    keepPflPolicy(got.lost ? null : got.known);
+    askAgainForSession('public links', got.lost, async () => {
+        await refreshPublicFileLinkAvailability();
+        const vault = state.currentVault;        // whichever is open by now; a row's menu looks when it is opened
+        if (vault && state._pflEnabled) {
+            applyVaultViewPermissions(vault.owner_id === currentUser.id, state.canWriteCurrentVault,
+                state.canManageCurrentVault);
+        }
+    });
     return state._pflEnabled;
+}
+
+// Only an answer is kept: null is "not known", and offers none.
+function keepPflPolicy(policy) {
+    state._pflPolicy = policy;
+    state._pflEnabled = !!policy && !!policy.enabled && (policy.tags || []).some(t => (t.targets || []).length > 0);
 }
 
 function _pflTagsForTarget(targetType) {
@@ -29497,8 +29602,6 @@ function _pflTagsForTarget(targetType) {
 async function openPublicFileLink(vaultId, targetType, targetId, targetName) {
     if (!vaultId || !targetId) { showError('Open the item first.'); return; }
     const target = state._pflTarget = { vaultId, targetType, targetId, targetName: targetName || 'this item' };
-    if (!state._pflPolicy) { await refreshPublicFileLinkAvailability(); }
-    if (state._pflTarget !== target) return;        // another one was asked for meanwhile
     _emptyLinkFields('pfl');
     const nameEl = _pflEl('pfl-target-name'); if (nameEl) nameEl.textContent = state._pflTarget.targetName;
     _pflEl('pfl-form').hidden = false;
@@ -29507,20 +29610,32 @@ async function openPublicFileLink(vaultId, targetType, targetId, targetName) {
     if (_pflEl('pfl-cancel')) _pflEl('pfl-cancel').hidden = false;
     if (_pflEl('pfl-done')) _pflEl('pfl-done').hidden = true;
     const err = _pflEl('pfl-error'); if (err) err.hidden = true;
+    openModal('public-file-link-modal');
+    await showPflTypes(target);
+}
+
+// The link types for ``target``, which the open dialog is for; Create waits for them.
+async function showPflTypes(target) {
     const sel = _pflEl('pfl-tag');
+    if (!state._pflPolicy) {
+        const policy = await knownFor(sel, _pflEl('pfl-create'), '/public-link-policy', PFL_OFF,
+            'The link types could not be loaded.', () => showPflTypes(target));
+        if (!policy) return;
+        keepPflPolicy(policy);
+    }
+    if (state._pflTarget !== target) return;
     sel.replaceChildren();
+    const { targetType } = target;
     const tags = _pflTagsForTarget(targetType);
-    const enabled = !!(state._pflPolicy && state._pflPolicy.enabled);
     if (!tags.length) {
-        const o = _el('option', '', (state._pflPolicy && state._pflPolicy.reason)
-            || (enabled ? ('No link types allow ' + targetType + ' links') : 'Public file links are turned off'));
+        const o = _el('option', '', state._pflPolicy.reason || (state._pflPolicy.enabled
+            ? ('No link types allow ' + targetType + ' links') : 'Public file links are turned off'));
         o.value = ''; sel.appendChild(o);
         _pflEl('pfl-create').disabled = true;
     } else {
         _pflEl('pfl-create').disabled = false;
         tags.forEach(t => { const o = _el('option', '', t.name); o.value = t.id; sel.appendChild(o); });
     }
-    openModal('public-file-link-modal');
     onPflTagChange();
 }
 
@@ -29623,9 +29738,7 @@ async function submitPublicFileLink() {
         _pflEl('pfl-link-value').value = url;
         btn.hidden = true;
         // Show the token FIRST (above), THEN best-effort save the owner-encrypted re-copy.
-        const copy = await _saveLinkReCopy('public', link);
-        if (state._pflTarget !== target) return;
-        _setLinkReCopyNote('pfl-result', copy);
+        _keepLinkReCopy('pfl-result', 'public', link);
         if (_pflEl('pfl-cancel')) _pflEl('pfl-cancel').hidden = true;
         if (_pflEl('pfl-done')) _pflEl('pfl-done').hidden = false;
     } catch (e) {
@@ -30548,6 +30661,14 @@ function _rcPayload() {
     return p;
 }
 
+// The copy of an upload link's address. How it went is said under the address, where that is the one on the screen;
+// a link whose form was left has its card, which offers "Show link" once the copy is saved.
+function _keepReceiverReCopy(id, token, url) {
+    const link = { id, token, owner_id: currentUser && currentUser.id };
+    if (_rcEl('rc-link-value').value === url) _keepLinkReCopy('rc-result', 'receiver', link, loadMyReceivers);
+    else _saveLinkReCopy('receiver', link).then((rc) => { if (rc.saved) loadMyReceivers(); });
+}
+
 async function submitReceiver() {
     const t = _rcSelectedTag();
     const err = _rcEl('rc-error'); if (err) err.hidden = true;
@@ -30580,11 +30701,7 @@ async function submitReceiver() {
         if (here()) _rcShowLinkOnce(url, 'Create an upload link');
         else _sayLinkMadeLate(which, 'under Upload links', true);
         // Wrapped to the owner's own key when there is one, so the link can be copied again later.
-        _saveLinkReCopy('receiver', { id: rec.id, token: rec.token, owner_id: currentUser && currentUser.id })
-            .then((rc) => {
-                if (_rcEl('rc-link-value').value === url) _setLinkReCopyNote('rc-result', rc);
-                if (rc.saved) loadMyReceivers();
-            });
+        _keepReceiverReCopy(rec.id, rec.token, url);
         loadMyReceivers();
     } catch (e) {
         if (!here()) { _sayNoLinkLate(which, e); return; }
@@ -30646,11 +30763,7 @@ async function rcReplaceLink(r) {
             state._rcForm = null;                   // nor is it the form of one that is still being made
             _rcShowLinkOnce(url, 'New upload link');
         }
-        _saveLinkReCopy('receiver', { id: r.id, token: res.token, owner_id: currentUser && currentUser.id })
-            .then((rc) => {
-                if (_rcEl('rc-link-value').value === url) _setLinkReCopyNote('rc-result', rc);
-                if (rc.saved) loadMyReceivers();
-            });
+        _keepReceiverReCopy(r.id, res.token, url);
         loadMyReceivers();
     } catch (e) {
         showError((e && e.message) || 'Could not replace the link.');
@@ -30689,8 +30802,11 @@ function setupReceiverTagsUI() {
 }
 
 async function loadReceiverTags() {
-    try { receiverTagsCache = await apiRequest('/receiver-tags', { silent: true }) || []; }
-    catch (_) { receiverTagsCache = []; }
+    const host = _rtEl('rt-tags-list');
+    if (!host) return;
+    const tags = await listFor(host, '/receiver-tags', 'The upload-link tags could not be loaded.', loadReceiverTags);
+    if (!tags) return;
+    receiverTagsCache = tags;
     renderReceiverTagsList();
 }
 

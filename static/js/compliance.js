@@ -964,9 +964,10 @@
         holds: { loading: 'Loading legal holds…', row: '.cmp-hold', read: (ask) => ask('/compliance/holds'),
             draw: drawHolds },
         auditors: { loading: 'Loading auditors…', row: '.cmp-grant-row', draw: drawAuditors,
-            // With the cases this administrator may see, for how many each auditor has open.
+            // With the cases this administrator may see, for how many each auditor has open; null where they did not
+            // come, which is not "none".
             read: (ask) => Promise.all([ask('/compliance/auditors'),
-                ask('/compliance/cases').then((out) => out.cases || []).catch(() => [])]) },
+                ask('/compliance/cases').then((out) => out.cases || []).catch(() => null)]) },
         me: { loading: 'Loading your auditor right…', row: '.cmp-my-right', read: (ask) => ask('/compliance/me'),
             draw: drawMyRight },
     };
@@ -1707,7 +1708,7 @@
         CP.grants = data.grants || [];
         // The open cases of each auditor (by username), from the cases this administrator may see.
         const open = {};
-        cases.filter((c) => ['pending', 'active', 'suspended'].includes(c.effective_status || c.status))
+        (cases || []).filter((c) => ['pending', 'active', 'suspended'].includes(c.effective_status || c.status))
             .forEach((c) => { open[c.auditor] = (open[c.auditor] || 0) + 1; });
         const out = [];
         const off = offNotice(data.access_enabled);
@@ -1730,7 +1731,8 @@
                 cell(tr, 'Proposed', (g.proposed_by || '–') + ' · ' + day(g.proposed_at));
                 cell(tr, 'Approved', g.approved_at ? ((g.approved_by_operator ? 'the server\'s operator' : (g.approved_by || '–')) + ' · ' + day(g.approved_at)) : (g.lapses_at ? 'lapses ' + day(g.lapses_at) : ''));
                 cell(tr, 'Until', g.expires_at ? day(g.expires_at) + (g.age_days != null ? ' (held ' + plural(g.age_days, 'day') + ')' : '') : '');
-                cell(tr, 'Open cases', g.status === 'proposed' ? '' : String(open[g.username] || 0));
+                const count = cases ? String(open[g.username] || 0) : 'Not known';
+                cell(tr, 'Open cases', g.status === 'proposed' ? '' : count);
                 const acts = el('div', 'cmp-row-actions');
                 if (g.status === 'proposed') {
                     acts.appendChild(button('Review', g.you_may_approve ? 'btn-primary cmp-grant-review' : 'btn-secondary cmp-grant-review', () => openGrant(g.id)));
@@ -1752,6 +1754,9 @@
             const wrap = el('div', 'cmp-table-wrap');
             wrap.appendChild(t.table);
             out.push(wrap);
+        }
+        if (!cases) {
+            out.push(listNotLoaded('The open cases could not be loaded.', null, () => openList(LISTS.auditors, body)));
         }
         body.replaceChildren(...out);
     }

@@ -45,16 +45,19 @@ global.closeModal = () => { DIALOGS.forEach((id) => $(id).classList.remove('acti
 const DIALOGS = ['note-public-link-modal', 'public-file-link-modal', 'receiver-create-modal'];
 Object.assign(state, { notes: [{ id: 'one', title: 'One' }, { id: 'two', title: 'Two' }], notesReceived: [] });
 global._saveLinkReCopy = async (kind, link) => { copies.push(link.id); return { saved }; };
-global._setLinkReCopyNote = (where) => { copies.push(where); };
+const keep = global._keepLinkReCopy;
+global._keepLinkReCopy = (where, ...link) => { copies.push(where); return keep(where, ...link); };
 global.loadNotes = global.loadMyReceivers = async () => {};
 const KIND = {
-    note: { p: 'note-public', open: (id) => openNotePublicLink(id), send: () => submitNotePublicLink() },
+    note: { p: 'note-public', open: async (id) => { state._noteLinkPolicy = { enabled: true, tags: [TAG] }; openNotePublicLink(id); },
+        send: () => submitNotePublicLink() },
     file: { p: 'pfl', open: (id) => openPublicFileLink('vault', id === 'one' ? 'file' : 'folder', id, id + '.txt'),
         send: () => submitPublicFileLink() },
     upload: { p: 'rc', open: async (id) => { await openReceiverCreate(); $('rc-label').value = id; },
         send: () => { $('rc-max-total-mb').value = '5'; return submitReceiver(); } },
 }['WHICH'];
 const p = KIND.p;
+document.createElement('div').appendChild($(p + '-tag'));       // beside it stands what could not be loaded
 const shown = () => ({ link: $(p + '-result').hidden ? null : $(p + '-link-value').value,
     error: $(p + '-error').hidden ? null : $(p + '-error').textContent, ready: !$(p + '-create').disabled,
     typed: [$(p + '-pin').value, $(p + '-password').value, $(p + '-message').value],
@@ -141,9 +144,10 @@ def test_a_form_that_is_still_there_shows_its_answer(which):
     assert any(c.endswith("-result") for c in got["copies"])
 
 
-@KINDS
+@pytest.mark.parametrize("which", ["file", "upload"])
 def test_the_form_asked_for_last_is_the_one_that_opens(which):
-    """Both wait for what may be made here. Mutation: the wait's end not looked at: caught."""
+    """Both wait for what may be made here (a note's form does not: the button that leads to it does). Mutation: the
+    wait's end not looked at: caught."""
     got = _page(which, r"""
     hold = (method, path) => path.endsWith('-policy');
     KIND.open('one'); KIND.open('two'); await rest();
@@ -161,11 +165,13 @@ def test_the_form_asked_for_last_is_the_one_that_opens(which):
 def test_the_copy_of_one_link_saved_late_says_nothing_in_the_form_of_the_next(which):
     got = _page(which, r"""
     global._saveLinkReCopy = async () => { await wait(); return { saved: true }; };
+    const note = () => $(p + '-result').querySelector('.link-recopy-note').textContent;
     await KIND.open('one'); make(); await rest(); closeModal();
-    await KIND.open('two'); if (p === 'rc') await make(); await go();
-    out.cancel = p === 'rc' || !$(p + '-cancel').hidden;
+    await KIND.open('two'); out.cancel = !$(p + '-cancel').hidden; make(); await rest();
+    await go(); out.first = note(); await go(); out.second = note();
     """)
-    assert got["cancel"] is True and got["copies"] == []
+    assert got["cancel"] is True and got["first"].startswith("Saving a copy")
+    assert got["second"] == "You can show this link again later from the Shared tab."
 
 
 def test_a_replaced_upload_address_is_not_shown_in_the_form_of_another_link():

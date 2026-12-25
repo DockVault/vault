@@ -25,7 +25,7 @@ def _js():
 
 def test_creation_wraps_with_the_public_key_only_no_unlock_prompt():
     js = _js()
-    save = js[js.index("async function _saveLinkReCopy("):js.index("function _setLinkReCopyNote(")]
+    save = js[js.index("async function _saveLinkReCopy("):js.index("async function _keepLinkReCopy(")]
     assert "/ecc/keys/public" in save and "/ecc/keys/private" not in save   # public key only -> no unlock
     assert "wrapLinkTokenV2(link.token" in save
     assert "linkId: link.id" in save and "ownerId" in save                  # AAD bound to (link, owner)
@@ -45,7 +45,7 @@ def test_a_link_that_cannot_be_shown_again_says_why():
     node = shutil.which("node")
     assert node, "Node is required"
     js = _js()
-    script = "\n".join([_seam(js), _fn(js, "function isCodedCryptoError("),
+    script = "\n".join([_seam(js), _fn(js, "function isCodedCryptoError("), _fn(js, "async function askKnown("),
                         _fn(js, "async function _showLinkAgain("), """
 const said = [];
 const showError = text => said.push(text), showSuccess = () => said.push('copied');
@@ -85,7 +85,8 @@ const coded = code => () => { throw Object.assign(new Error('raw text'), { isCry
 def test_the_no_keypair_and_not_saved_notes_use_the_confirmed_strings():
     js = _js()
     assert "Set up your encryption key to be able to see links again." in js  # no-keypair UX
-    assert "Re-copy not saved" in js                                          # quiet best-effort failure
+    # Not saved: said while the link is still on the screen, with a way to save it once more.
+    assert "Copy it now, it could not be saved to be shown again." in js and "'Save it once more'" in js
 
 
 def test_creation_shows_the_token_before_it_tries_to_save_the_recopy():
@@ -94,8 +95,9 @@ def test_creation_shows_the_token_before_it_tries_to_save_the_recopy():
                             ("_pflEl('pfl-link-value').value = url;", "public")):
         assert value_set in js
         after = js[js.index(value_set):]
-        save_call = "_saveLinkReCopy('%s', link)" % kind
-        assert save_call in after[:400], "the re-copy save must come AFTER the token is shown"
+        save_call = "'%s', link" % kind
+        assert "_keepLinkReCopy(" in after[:400] and save_call in after[:400], \
+            "the re-copy save must come AFTER the token is shown"
 
 
 def test_both_owner_cards_offer_show_again_only_when_a_recopy_exists():
