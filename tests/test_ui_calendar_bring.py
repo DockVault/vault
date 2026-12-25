@@ -457,6 +457,7 @@ def test_a_long_file_is_drawn_when_it_is_asked_for(people):  # noqa: F811
     box = _look(page, _many(130))
     rows = box.get_by_role("group", name="What comes in").locator("li")
     expect(rows).to_have_count(100)
+    expect(rows.first).to_contain_text("2027, ")               # the year stands with the day, and not after the times
     box.get_by_role("button", name="Show all 130").click()
     expect(rows).to_have_count(130)
     expect(rows.nth(100)).to_be_focused()

@@ -332,6 +332,49 @@ def test_an_answer_with_a_word_reaches_the_organiser(win, people):
     expect(win.box.locator(".cal-counts")).to_have_text("1 maybe")
 
 
+def test_a_step_says_what_it_is_to_whoever_hears_it(win, people):
+    """The window stays, and nothing would be said of its new title: it comes with what takes the focus."""
+    people.w.rule("choose_nobody")
+    win.open("ada")
+    title = win.box.get_by_label("Title")
+    expect(title).to_be_focused()
+    expect(title).to_have_accessible_description("")            # the window itself has just said "New event"
+    title.fill("Lunch")
+    win.invite("bob")
+    win.press("Send invitations")
+    back = win.box.get_by_role("button", name="Go back")
+    expect(back).to_be_focused()
+    expect(back).to_have_accessible_description(re.compile("^Whose key is this[?] bob gets one of your events .* Key "))
+    win.page.keyboard.press("Tab")
+    expect(back).to_have_accessible_description("")             # once, and not at each way past it
+    back.press("Enter")
+    send = win.box.get_by_role("button", name="Send invitations")
+    expect(send).to_be_focused()
+    expect(send).to_have_accessible_description("New event")
+
+
+def test_an_event_says_what_it_is_and_keeps_the_answer_that_was_given_in_focus(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", place="Room 2"))
+    win.open("bob", id_)
+    yes, maybe = (win.box.get_by_role("button", name=one, exact=True) for one in ("Yes", "Maybe"))
+    expect(yes).to_be_focused()
+    expect(yes).to_have_accessible_description(re.compile("^Lunch Monday.* to .* Room 2$"))
+    expect(win.box.get_by_role("list", name="Invited")).to_contain_text("ada")
+    maybe.press("Enter")
+    expect(maybe).to_have_attribute("aria-pressed", "true")
+    expect(maybe).to_be_focused()
+
+
+def test_which_times_are_changed_is_a_named_choice(win, people):
+    win.open("ada", _series(people))
+    win.press("Change")
+    win.title("Change this event")
+    expect(win.box.get_by_role("radiogroup", name="Which times")).to_be_visible()
+    one = win.box.get_by_label("Only this one")
+    expect(one).to_be_focused()
+    expect(one).to_have_accessible_description("Change this event")
+
+
 def test_an_answer_without_a_note_is_named_as_the_vaults_word(win, people):
     people.w.rule("choose_server")
     id_ = people.save("ada", people.new("ada", "eve", readers="server"))

@@ -228,6 +228,38 @@ def test_the_focus_stays_where_it_was_when_the_events_come_again(opened):
     assert _focused(page).startswith("18")                              # gone: the heading, not the page's beginning
 
 
+def test_the_way_through_the_page_by_ear(opened):
+    """What a screen reader is told: the names of what stands there, and what is another one after a press."""
+    page = opened()
+    show(page)
+    cal, said = page.locator(".cal"), page.locator(".cal [role='status']")
+    expect(page.get_by_role("heading", level=2, name=re.compile("18 ?– ?22 January 2027 Week 3$"))).to_be_visible()
+    expect(page.locator(".cal-corner")).to_have_attribute("aria-hidden", "true")
+    # A day has the same number of events wherever it is named: those of the whole day count, a cancelled one does not.
+    for role in ("group", "gridcell"):
+        expect(cal.get_by_role(role, name="Tuesday 19 January, 4 events", exact=True)).to_have_count(1)
+        expect(cal.get_by_role(role, name="Wednesday 20 January, 5 events", exact=True)).to_have_count(1)
+    all_day = cal.get_by_role("group", name="All day", exact=True)
+    expect(all_day.get_by_role("button")).to_have_count(2)
+    # How it is walked through is said on the way in, and which ones M picks up at each of them.
+    way_in = page.locator(".cal [aria-describedby]")
+    expect(way_in).to_have_count(1)
+    expect(way_in).to_have_attribute("tabindex", "0")
+    expect(_ev(page, "Lunch with Elif")).to_have_attribute("aria-keyshortcuts", "M")
+    assert _ev(page, "Contract").get_attribute("aria-keyshortcuts") is None
+    # What is shown after a press is said, whichever button it was.
+    for name, says in (("Later week", "25 ?– ?29 January 2027"), ("Today", "18 ?– ?22 January 2027"),
+                       ("Month", "January 2027"), ("Day", "Wednesday,? 20 January 2027")):
+        cal.get_by_role("button", name=name, exact=True).click()
+        expect(said).to_have_text(re.compile(f"^{says}$"))
+    cal.get_by_role("button", name="Next month", exact=True).click()
+    expect(said).to_have_text("February 2027")
+    expect(cal.get_by_role("button", name="Next month", exact=True)).to_be_focused()
+    cal.get_by_role("button", name="Month", exact=True).click()
+    for name in ("January 2027", "Go to a day of January 2027"):
+        expect(cal.get_by_role("grid", name=name, exact=True)).to_have_count(1)
+
+
 def test_an_event_is_moved_with_the_keys(opened):
     page = opened()
     show(page)
@@ -255,6 +287,7 @@ def test_an_event_is_moved_with_the_keys(opened):
     page.keyboard.press("Escape")
     expect(said).to_have_text("Put back.")
     assert len(told(page, "move")) == 1 and page.locator(".cal-held").count() == 0
+    expect(_ev(page, "Lunch with Elif", "2027-01-20")).to_be_focused()          # and the week it stands in is shown
     # Earlier than midnight is the day before.
     page.evaluate("() => views.show('week', '2027-01-20')")
     _ev(page, "Moving the servers", "2027-01-21").focus()
@@ -494,6 +527,7 @@ def test_a_twelve_hour_clock_has_room(opened):
         expect(page.locator(".cal-hours span").nth(13)).to_contain_text("1:00 PM")
         assert page.evaluate(LOOK) == {"sideways": 0, "over": [], "hours": 0}
         if second:
+            assert page.locator(".cal-corner").get_attribute("aria-hidden") is None     # it names the two zones
             marks = page.locator(".cal-hours span").nth(22)
             em, b = marks.locator("em").bounding_box(), marks.locator("b").bounding_box()
             assert em["x"] + em["width"] < b["x"]

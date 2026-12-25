@@ -9,7 +9,7 @@
  *     events.settings()                   the person's own calendar settings
  *
  * `me`: { id, name }; `habits`: { minutes, pause, from, to, working, told, keptDays }, where `told` says that the
- * server knows the person's time zone; `moved(when, undo)` is told of an event moved at once; `readers`: that
+ * server knows the person's time zone; `moved(when, undo, id)` is told of an event moved at once; `readers`: that
  * part of GET /calendar/config; `search(text)` gives people, each { id, name }; `unlock()` asks for the key and answers
  * whether it is open;
  * `saved(id)` is told of what was saved, `kept(habits)` of other settings. `kinds`: { now(), kept(sheet) }, the
@@ -39,6 +39,7 @@
         return b;
     }
     const line = (text, cls) => el('p', cls || null, text);
+    const newId = () => `cal-id-${Math.random().toString(36).slice(2)}`;
     const says = (icon, ...inside) => el('div', 'cal-says', words().icon(icon), el('div', null, ...inside));
     const some = (n, one, many) => `${n} ${n === 1 ? one : many}`;
     const listed = (names) => (names.length < 2 ? names.join('')
@@ -48,8 +49,8 @@
 
     const LONG = { weekday: 'long', day: 'numeric', month: 'long' };
     const DATE = { day: 'numeric', month: 'long', year: 'numeric' };
-    function whenText([start, end], allDay, zone) {
-        const day = (which) => words().dayText(which, LONG);
+    function whenText([start, end], allDay, zone, look = LONG) {
+        const day = (which) => words().dayText(which, look);
         if (allDay) {
             const [first, last] = [T.local(start * 1000, 'UTC').day, T.local(end * 1000 - 1, 'UTC').day];
             return first === last ? day(first) : `${day(first)} to ${day(last)}`;
@@ -122,11 +123,13 @@
             const place = el('div', 'cal cal-inside');
             const made = window.Dialogs.build({ title: '', body: [place, status], cls: 'cal-window' });
             const heading = made.modal.querySelector('.modal-header h3');
+            heading.id = heading.id || newId();
             const shut = made.close;
             const steps = [];
             const names = new Map([[me.id, me.name]]);
             let busy = false;
             let closed = false;
+            let opened = false;
             made.result.then(() => { closed = true; });
 
             const top = () => steps[steps.length - 1];
@@ -142,7 +145,19 @@
             function focus(step) {
                 const first = step.held && step.held.isConnected ? step.held : step.focus
                     || step.box.querySelector('input:not([hidden]), select, textarea, button') || (step.foot || [])[0];
-                if (first) first.focus({ preventScroll: true });
+                if (first && opened) tell(first, step);
+                opened = true;
+                if (!first) return;
+                first.focus({ preventScroll: true });
+            }
+            // The window stays and says something else now. Whoever hears the page is told so with what takes the focus:
+            // the title, and what the step says (`about`; the sentences of a question). Once, and not each time the
+            // same button is come back to. The window says its first title itself.
+            function tell(node, step) {
+                const says = step.about || (step.box.matches('.cal-ask') ? step.box.querySelectorAll('p') : []);
+                for (const one of says) one.id = one.id || newId();
+                node.setAttribute('aria-describedby', [heading, ...says].map((one) => one.id).join(' '));
+                node.addEventListener('blur', () => node.removeAttribute('aria-describedby'), { once: true });
             }
             // One more step. Its `back` is told when it is left without an answer, and its `stop` when somebody wants
             // to leave while it works.
@@ -362,11 +377,13 @@
                 list.classList.add('is-warning');
                 box.append(list);
             }
-            if (w && w.place) box.append(part('globe', line(w.place)));
+            const place = w && w.place ? line(w.place) : null;
+            if (place) box.append(part('globe', place));
             if (w && w.text) box.append(part('file-text', el('p', 'cal-text', w.text)));
 
             // Who is in it, and what they say.
             const people = el('ul', 'cal-people');
+            people.setAttribute('aria-label', 'Invited');
             const organiser = event.organiser_deleted ? 'The organiser\'s account was deleted.'
                 : event.own ? null : `${W.nameOf(event.organiser)} invites you.`;
             if (others.length || !event.own) {
@@ -450,8 +467,12 @@
                     people.after(el('small', null, 'What was written with the answers could not be read.'));
                 });
             }
+            // An answer that was just given has the focus again: it is said with its name.
+            const answers = (foot[0] || box).querySelector('.cal-answers');
             return { title: (w && w.title) || 'Event', box, foot,
-                focus: event.own ? foot[foot.length - 1] : (foot[0] || box).querySelector('.cal-answers button') };
+                about: [...top.querySelectorAll('p'), ...place ? [place] : []],
+                focus: event.own ? foot[foot.length - 1]
+                    : answers && (answers.querySelector('[aria-pressed="true"]') || answers.querySelector('button')) };
         }
 
         // Each person's row. `notes` are there a moment later: until then nothing is said of whose word an answer is.
@@ -566,9 +587,10 @@
         // ---- taking it away ----
 
         function choice(options) {
-            const name = `cal-choice-${Math.random().toString(36).slice(2)}`;
+            const name = newId();
             const box = el('div', 'cal-choice');
             box.setAttribute('role', 'radiogroup');
+            box.setAttribute('aria-label', 'Which times');
             options.forEach(([value, text, more], i) => {
                 const node = el('input');
                 [node.type, node.name, node.value, node.checked] = ['radio', name, value, i === 0];
@@ -814,7 +836,7 @@
                             }
                             await desk.save(desk.draftOf(now, { when: [entered] }));
                             saved(id);
-                        });
+                        }, id);
                         return null;
                     }
                 }
@@ -894,6 +916,7 @@
                 its.over = true;
                 place.replaceChildren(line(sheet.words ? 'These are kept when you save, and what was newer is lost.'
                     : 'When you save, the ones there were are lost.', 'is-warning'), its.node);
+                its.node.querySelector('input, button').focus();
                 edited();
             }, sheet.words ? 'Go on with this state' : 'Begin anew'));
             place.append(its.node);

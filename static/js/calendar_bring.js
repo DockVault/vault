@@ -145,11 +145,11 @@
             if (found && !W.isClosed()) W.go(foundStep(found, false, read));
         }
 
-        function timeOf(event) {
+        function timeOf(event, look) {
             const [time] = D.timesOf(event.when);
-            return whenText(time, Boolean(event.when[0].allDay), zone);
+            return whenText(time, Boolean(event.when[0].allDay), zone, look);
         }
-        const withYear = (event) => `${timeOf(event)} ${event.when[0].day.slice(0, 4)}`;
+        const withYear = (event) => timeOf(event, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
         function row(event) {
             const [{ rule }] = event.when;
             return el('li', null, el('b', null, event.title), el('small', null, [withYear(event),
@@ -258,7 +258,6 @@
                     + 'what is in your calendar already does not come twice.') : null,
                 found.had ? line(`${some(found.had, 'event was', 'events were')} in your calendar already.`) : null,
                 out.length ? folded(`Left out: ${some(out.length, 'event', 'events')}`, out) : null);
-            box.setAttribute('role', 'status');
             const done = button('btn btn-primary', () => W.back(), 'Done');
             return { title: got.stopped ? 'Stopped' : rest ? 'Not all of them came in' : 'Your events are here', box,
                 foot: [done], focus: done };

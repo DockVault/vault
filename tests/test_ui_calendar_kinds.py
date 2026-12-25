@@ -331,6 +331,7 @@ def test_an_older_state_is_shown_as_one_in_the_settings_and_chosen_nowhere(peopl
     expect(box).to_contain_text("The server shows an older state of them")
     box.get_by_role("button", name="Go on with this state").click()
     expect(box.get_by_label("Name of the kind")).to_have_value("Interviews")
+    assert page.window.evaluate("box => box.contains(document.activeElement)"), "the pressed button is gone"
 
 
 def test_an_answer_that_comes_late_does_not_bring_back_other_kinds(people):  # noqa: F811

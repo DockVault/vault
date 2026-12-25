@@ -66,7 +66,7 @@ def test_an_invited_person_votes_with_the_keyboard(opened):  # noqa: F811
     page = opened()
     show_vote(page, _vote(own=False), me="farid")
     assert page.get_by_role("button", name="Take").count() == 0
-    page.evaluate("() => { window.answerIn = 200; }")
+    page.evaluate("() => { window.answerIn = 2000; }")
     _answer(page, SECOND, "Maybe").focus()
     page.keyboard.press("Enter")
     expect(_answer(page, SECOND, "Maybe")).to_have_attribute("aria-pressed", "true")        # before the server says so

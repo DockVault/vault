@@ -192,6 +192,7 @@
         C.side = el('div', 'cal-beside');
         const place = el('div');
         root.replaceChildren(place);
+        place.addEventListener('keydown', undoKey);
         C.views = window.CalendarViews.mount(place, {
             ...viewHabits(), side: C.side, range: (range) => { C.range = range; load(); },
             open: (item) => show(() => C.events.look(item.event, item.start), item.id),
@@ -345,11 +346,12 @@
     // With one thing to press, which takes the word away. It stays about ten seconds, and longer under the pointer.
     function offer(text, type, label, act) {
         const toast = showToast(text, type, 10000);
-        if (!toast) return;
+        if (!toast) return null;
         const b = el('button', 'btn btn-secondary btn-sm toast-action', label);
         b.type = 'button';
         b.addEventListener('click', () => { toast.remove(); act(); });
         toast.querySelector('.toast-content').append(b);
+        return b;
     }
     // Something begins soon. This page knows what, where it can open it; a page nobody looks at says nothing: whoever
     // is away from every page gets the notice on their devices.
@@ -370,18 +372,28 @@
         });
         if (window.Live) window.Live.chime();
     }
-    // One's own event was moved by hand, which is saved at once and happens by accident too.
-    function moved(when, undo) {
+    // One's own event was moved by hand, which is saved at once and happens by accident too. The way back is offered in
+    // the corner, and by the keys everybody knows for it. The focus goes back to the event with it.
+    function moved(when, undo, id) {
         const day = words().dayText(when.day, { weekday: 'short', day: 'numeric', month: 'short' });
         const clock = when.allDay ? '' : `, ${words().clockText(when.clock)}`;
-        offer(`Moved to ${day}${clock}`, 'success', 'Undo', async () => {
-            const { generation } = C;
+        C.undo = offer(`Moved to ${day}${clock}`, 'success', 'Undo', async () => {
+            const { generation, views } = C;
+            if (inFront()) views.focus(id);
             try {
                 await undo();
+                if (generation === C.generation) views.say('Moved back.');
             } catch (error) {
                 if (generation === C.generation) showError(window.CalendarWindow.failure(error));
             }
         });
+    }
+    function undoKey(event) {
+        const asked = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey
+            && event.key.toLowerCase() === 'z';
+        if (!asked || !C.undo || !C.undo.isConnected) return;
+        event.preventDefault();
+        C.undo.click();
     }
 
     // The key was opened or locked. Locked, no word of an event that needed it stays on the page, but for one that is

@@ -385,15 +385,27 @@ def _corner(page, text):
     return toast
 
 
-def test_an_event_moved_at_once_is_said_and_goes_back_with_one_press(people):  # noqa: F811
+@pytest.mark.parametrize("by", ["the button", "the keys"])
+def test_an_event_moved_at_once_is_said_and_goes_back_with_one_press(people, by):  # noqa: F811
     id_ = people.save("ada", people.new("ada"))
     was = people.read("ada", id_)["words"]
     page = Page(people, "ada").open()
     _by_a_day(page, "Lunch")
     toast = _corner(page, MOVED)
-    toast.get_by_role("button", name="Undo", exact=True).press("Enter")
+    if by == "the button":
+        toast.get_by_role("button", name="Undo", exact=True).press("Enter")
+    else:
+        expect(page.event("Lunch")).to_be_focused()
+        page.page.keyboard.press("Control+Shift+z")             # this does a thing again and takes nothing back
+        expect(toast).to_have_count(1)
+        page.page.keyboard.press("Control+z")
     expect(page.event("Lunch")).to_have_attribute("aria-label", re.compile("Monday 1 March, 09:00 to 10:00"))
     expect(toast).to_have_count(0)
+    expect(page.root.get_by_role("status")).to_have_text("Moved back.")
+    page.settled()
+    expect(page.event("Lunch")).to_be_focused()                 # the button is gone: the focus is not lost with it
+    page.page.keyboard.press("Control+z")                       # there is nothing more to take back
+    page.settled()
     assert people.read("ada", id_)["words"] == was
     assert people.page.evaluate("() => window.said") == []
 

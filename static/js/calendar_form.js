@@ -336,6 +336,7 @@
         search.autocomplete = 'off';
         const found = el('div', 'cal-found');
         const rows = el('ul', 'cal-people');
+        rows.setAttribute('aria-label', 'Invited');
         const said = el('small');
         said.setAttribute('aria-live', 'polite');
         const invite = field('Invite', search, found, said);

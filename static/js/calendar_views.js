@@ -168,7 +168,8 @@
         const status = el('p', 'sr-only');
         status.setAttribute('role', 'status');
         const help = el('p', 'sr-only', 'Arrow keys go from one event to the next. Enter opens it. '
-            + 'M picks up an event of your own to move it.');
+            + 'M picks up an event of your own to move it. Control or Command with Z takes the last move back, while '
+            + 'the message about it is there.');
         help.id = 'cal-help';
         const bar = el('div', 'cal-bar');
         const side = el('div', 'cal-side');
@@ -197,6 +198,7 @@
         }
         const isWork = (day) => !O.workdays.length || O.workdays.includes(T.weekday(day));
         const on = (day) => S.things.filter((t) => t.first <= day && day <= t.last);
+        const countOn = (day) => on(day).filter((t) => !t.item.gone).length;
         // The part of a timed thing that falls on a day.
         const partOn = (t, day) => ({
             t, begins: day === t.first, ends: day === t.last,
@@ -207,10 +209,12 @@
 
         function go(day, v) {
             const was = [view(), S.day].join();
+            const read = title();
             S.day = day;
             S.mini = null;
             if (v) S.view = v;
             draw();
+            if (title() !== read) say(title());
             if ([view(), S.day].join() !== was) call('seen', { view: S.view, day: S.day });
         }
         function step(by) {
@@ -220,7 +224,6 @@
             } else {
                 go(T.addDays(S.day, by * (v === 'day' ? 1 : 7)));
             }
-            say(title());
         }
         function sameDayOfMonth(day, by) {
             const first = T.addDays(day, 1 - Number(day.slice(8)));
@@ -246,7 +249,7 @@
             const v = view();
             const heading = el('h2', '', title());
             heading.tabIndex = -1;
-            if (v === 'work' || v === 'week') heading.append(el('small', '', `Week ${T.weekNumber(S.day)}`));
+            if (v === 'work' || v === 'week') heading.append(' ', el('small', '', `Week ${T.weekNumber(S.day)}`));
             const what = { day: 'day', month: 'month' }[v] || 'week';
             const steps = el('span', 'cal-step');
             const back = button('btn btn-secondary', '', () => step(-1), `Earlier ${what}`);
@@ -254,7 +257,7 @@
             back.append(icon('chevron-left'));
             on_.append(icon('chevron-right'));
             steps.append(back, on_);
-            const now = button('btn btn-secondary', 'Today', () => { S.scroll = null; go(today()); say(title()); });
+            const now = button('btn btn-secondary', 'Today', () => { S.scroll = null; go(today()); });
             const choice = el('div', 'seg-filter');
             choice.setAttribute('role', 'group');
             choice.setAttribute('aria-label', 'View');
@@ -284,10 +287,10 @@
         // ---- days in a table: the small month, and the month ----
 
         // The days as a table one walks through with the arrows; `make` makes each. Gives the node.
-        function dayTable(weeks, cls, short, make) {
+        function dayTable(weeks, cls, short, what, make) {
             const table = el('div', cls);
             table.setAttribute('role', 'grid');
-            table.setAttribute('aria-label', dayText(weeks[1][0], { month: 'long', year: 'numeric' }));
+            table.setAttribute('aria-label', what + dayText(weeks[1][0], { month: 'long', year: 'numeric' }));
             const heads = el('div', 'cal-row');
             heads.setAttribute('role', 'row');
             for (const d of weeks[0]) {
@@ -307,7 +310,7 @@
         }
         function daySquare(tag, day, month, stop) {
             const c = el(tag, '');
-            const n = on(day).filter((t) => !t.item.gone).length;
+            const n = countOn(day);
             c.dataset.day = day;
             c.setAttribute('role', 'gridcell');
             c.setAttribute('aria-label', `${longDay(day)}, ${countText(n)}`);
@@ -328,13 +331,14 @@
                 drawMini();
                 askFor();
                 mini.querySelectorAll('button')[by > 0 ? 1 : 0].focus();
+                say(dayText(S.mini, { month: 'long', year: 'numeric' }));
             };
             const back = button('btn-icon', '', () => turn(-1), 'Month before');
             const next = button('btn-icon', '', () => turn(1), 'Next month');
             back.append(icon('chevron-left'));
             next.append(icon('chevron-right'));
             head.append(el('span', '', dayText(at, { month: 'long', year: 'numeric' })), back, next);
-            const table = dayTable(T.month(at, O.weekStart), 'cal-mini-days', 'narrow', (day) => {
+            const table = dayTable(T.month(at, O.weekStart), 'cal-mini-days', 'narrow', 'Go to a day of ', (day) => {
                 const c = daySquare('button', day, month, at);
                 c.type = 'button';
                 c.dataset.key = `mini ${day}`;
@@ -437,6 +441,7 @@
             const heads = el('div', 'cal-heads');
             const corner = el('div', 'cal-corner', two ? '' : `W ${T.weekNumber(list[0])}`);
             if (two) corner.append(el('span', '', zoneName(O.second)), el('span', '', zoneName(O.zone)));
+            else corner.setAttribute('aria-hidden', 'true');            // the heading says which week it is
             heads.append(corner);
             for (const day of list) {
                 const h = button('cal-head', '', () => go(day, 'day'), longDay(day));
@@ -480,6 +485,8 @@
         // What lasts whole days, as bands over the days it takes.
         function bands(list) {
             const row = el('div', 'cal-bands');
+            row.setAttribute('role', 'group');
+            row.setAttribute('aria-label', 'All day');
             row.append(el('span', '', 'All day'));
             const shown = S.things.filter((t) => t.band).map((t) => ({ t, ...over(list, t.first, t.last) }))
                 .filter((p) => p.a >= 0);
@@ -508,7 +515,7 @@
                 .map((p) => ({ ...p, b: Math.max(p.b, Math.min(DAY, p.a + LEAST)), end: p.b })));
             col.dataset.day = day;
             col.setAttribute('role', 'group');
-            col.setAttribute('aria-label', `${longDay(day)}, ${countText(parts.length)}`);
+            col.setAttribute('aria-label', `${longDay(day)}, ${countText(countOn(day))}`);
             const off = (a, b) => {
                 const o = el('div', 'cal-off');
                 o.style.top = px(a);
@@ -571,7 +578,7 @@
                 .map((t) => ({ t, ...over(week, t.first, t.last) })).filter((p) => p.a >= 0));
             const lanes = new Map(weeks.map((week) => [week[0], bandsOf(week)]));
             const phone = NARROW.matches;
-            const table = dayTable(weeks, 'cal-month', 'short', (day) => {
+            const table = dayTable(weeks, 'cal-month', 'short', '', (day) => {
                 const c = daySquare('div', day, month, S.day);
                 const start = T.week(day, O.weekStart)[0];
                 const i = T.daysBetween(start, day);
@@ -689,7 +696,6 @@
             if (!card.childNodes.length) card.append(el('p', 'cal-nothing', `Nothing planned until ${until}`));
             const later = button('cal-later', `Go on after ${until}`, () => {
                 go(T.addDays(S.day, AGENDA_DAYS));
-                say(title());
             });
             later.dataset.key = 'later';
             card.append(later);
@@ -768,8 +774,9 @@
                 || all.find((x) => !x.t.band && x.t.item.to > now) || all[0];
             for (const x of all) {
                 x.node.tabIndex = x === next ? 0 : -1;
-                x.node.setAttribute('aria-describedby', 'cal-help');
+                if (movable(x.t)) x.node.setAttribute('aria-keyshortcuts', 'M');
             }
+            next.node.setAttribute('aria-describedby', 'cal-help');     // said on the way in, and not at every step
         }
         // The hours and the month take the height the window has below them.
         function fit() {
@@ -901,7 +908,8 @@
             const same = h.was === [h.day, h.a, h.length].join();
             if (!done || (same && h.mode !== 'new')) {
                 if (h.keys) S.focus = h.t.item.id;
-                draw();
+                // Back to where it stands, when the keys had gone on to another week with it.
+                if (h.keys && !days().includes(h.t.first)) go(h.t.first); else draw();
                 if (h.keys) focusEvent(h.t.item.id);
                 if (h.keys) say('Put back.');
                 return;
