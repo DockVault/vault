@@ -25,6 +25,8 @@ const NotesPage = (() => {
     const NOTHING = Object.freeze({ offered: false, choice: null, max_chars: 0, readable: 0, encrypted: 0 });
 
     let policy = NOTHING;
+    let known = false;              // the server has said what holds for this person
+    let choosing = null;            // their answer, while it is on its way to the server
     let askedForKey = false;        // this tab has asked for the passphrase by itself, or was locked since
     let askedToEncrypt = false;     // and whether to encrypt
     let askedForOld = false;        // and that the notes that are readable still be encrypted
@@ -49,13 +51,35 @@ const NotesPage = (() => {
     // ---- what the server says ---------------------------------------------------------------------------------
 
     function policyIs(answer) {
-        policy = answer && typeof answer === 'object' ? { ...NOTHING, ...answer } : NOTHING;
+        const said = !!answer && typeof answer === 'object';
+        policy = said ? { ...NOTHING, ...answer } : NOTHING;
+        known = known || said;
         sayWhoReads();
     }
 
     async function readPolicy() {
         const answer = await apiRequest('/zk-enabled', { silent: true });
         policyIs(answer && answer.notes_encryption);
+        known = true;
+    }
+
+    // Before a save: what the person chose holds from their answer on, not from the moment the server has it. Where
+    // neither can be found out, nothing is saved: it could go out readable against their word.
+    async function whatHolds() {
+        const nothing = 'Nothing was saved. What you typed is still in the editor.';
+        if (choosing) {
+            try {
+                await choosing;
+            } catch (_) {
+                if (!sealsNew()) throw new Error(`Your answer about encryption could not be saved. ${nothing}`);
+            }
+        }
+        if (known) return;
+        try {
+            await readPolicy();
+        } catch (_) {
+            throw new Error(`The server did not say whether your notes are encrypted. ${nothing}`);
+        }
     }
 
     // Whether a note that is not encrypted yet becomes so when it is saved.
@@ -123,6 +147,8 @@ const NotesPage = (() => {
         EncryptedNotes.signedOut();
         EncryptedLinks.forget();
         policy = NOTHING;
+        known = false;
+        choosing = null;
         askedForKey = askedToEncrypt = askedForOld = again = trouble = false;
         ['notes-state', 'notes-readable-again'].forEach((id) => {
             const said = byId(id);
@@ -410,6 +436,7 @@ const NotesPage = (() => {
     // The request that saves `typed` over the note an editor was opened with, or as a new one. Resolves to the server's
     // answer. Where none came, `edited.lost` says what was sent: it may be there all the same.
     async function sendOnce(edited, typed) {
+        await whatHolds();
         const isNew = !edited.id;
         const sealed = !!edited.sealed || sealsNew();
         if (!sealed && EncryptedNotes.saidYes()) await readableAfterAll();
@@ -504,7 +531,18 @@ const NotesPage = (() => {
     }
 
     async function choose(choice) {
-        policyIs(await apiRequest('/notes/encryption-choice', { method: 'PUT', body: JSON.stringify({ choice }) }));
+        const told = apiRequest('/notes/encryption-choice', { method: 'PUT', body: JSON.stringify({ choice }) })
+            .then((answer) => {
+                if (choosing !== told) return;          // signed out, or answered again since
+                policyIs(answer);
+                if (choice !== 'on') EncryptedNotes.sayNo();
+            });
+        choosing = told;
+        try {
+            await told;
+        } finally {
+            if (choosing === told) choosing = null;
+        }
     }
 
     // Once for each person: the answer is kept on the account. Closed without one, it is asked in another visit.
@@ -582,10 +620,7 @@ const NotesPage = (() => {
             told(error, 'Your answer could not be saved.');
             return;
         }
-        if (choice !== 'on') {
-            EncryptedNotes.sayNo();
-            return;
-        }
+        if (choice !== 'on') return;
         await EncryptedNotes.sayYes(old);
         showSuccess('Your notes will be encrypted');
         askedForOld = true;             // the answer itself started it

@@ -143,6 +143,7 @@ Object.assign(global, {
         const body = options.body && JSON.parse(options.body);
         if (method !== 'GET') server.sent.push([method, route, body]);
         if (t.before) t.before(method, route);
+        if (t.slow) await t.slow(method, route);
         if (method !== 'GET' && server.never > 0) { server.never -= 1; throw new Error('No answer from the server'); }
         const got = JSON.parse(JSON.stringify(server.answer(method, route, body)));
         if (method !== 'GET' && server.lost > 0) { server.lost -= 1; throw new Error('No answer from the server'); }
@@ -785,6 +786,56 @@ const SCENARIOS = {
             t.answers = {};
             out[name] = { before, now, error, sent, asked: t.asked, words, notes: server.notes.size };
         }
+        return out;
+    },
+
+    // Saved while the yes is still on its way, while that gets lost, and before the page has heard what was chosen.
+    async a_save_goes_by_the_answer_not_by_when_it_arrives() {
+        const out = {};
+        const yes = async (fails) => {
+            server = new Server();
+            localStorage.clear();
+            zk.privateKey = null;
+            P.signedOut();
+            state.notes = [];
+            Object.assign(server.policy, { offered: true, choice: null });
+            t.answers = { 'Encrypt your notes?': 'Encrypt my notes' };
+            let arrive;
+            const way = new Promise(done => { arrive = done; });
+            t.slow = async (method, route) => {
+                if (route !== '/notes/encryption-choice') return;
+                await way;
+                if (fails) throw new Error('No answer from the server');
+            };
+            const loading = loadNotes();            // comes to its end with the answer
+            await rest();
+            let done = false;
+            const saving = refused(() => P.send(editorOf(null), { title: 'secret', body: 'soon' }))
+                .then((error) => { done = true; return error; });
+            await rest();
+            const waited = !done && !server.sent.some(([, route]) => route === '/notes');
+            arrive();
+            const error = await saving;
+            await loading;
+            t.slow = null;
+            return { waited, error, readable: leaks(), kept: [...server.notes.values()].map(n => !!n.sealed) };
+        };
+        out.slow = await yes(false);
+        out.lost = await yes(true);
+
+        // Signed in, and a note is written before the page heard anything; then the server does not say.
+        for (const [name, fails] of [['unheard', false], ['unsaid', true]]) {
+            server = new Server();
+            localStorage.clear();
+            zk.privateKey = null;
+            P.signedOut();
+            t.slow = async (method, route) => {
+                if (fails && route === '/zk-enabled') throw new Error('No answer from the server');
+            };
+            const error = await refused(() => P.send(editorOf(null), { title: 'secret', body: 'early' }));
+            out[name] = { error, readable: leaks(), kept: [...server.notes.values()].map(n => !!n.sealed) };
+        }
+        t.slow = null;
         return out;
     },
 

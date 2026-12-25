@@ -318,6 +318,19 @@ def test_a_text_too_long_is_told_before_it_is_sent(did):
     assert did["a_text_too_long_is_told_here"] == {"error": "Note is too long (max 5 characters)", "sent": 0}
 
 
+def test_a_save_goes_by_the_answer_not_by_when_it_arrives(did):
+    """Pressed while the yes was still on its way, a save went out readable without a word. Mutations: a save that does
+    not wait for the answer; one that goes on where the answer was lost, or before the server said what was chosen."""
+    got = did["a_save_goes_by_the_answer_not_by_when_it_arrives"]
+    nothing = "Nothing was saved. What you typed is still in the editor."
+    assert got["slow"] == {"waited": True, "error": None, "readable": False, "kept": [True]}
+    assert got["lost"] == {"waited": True, "error": f"Your answer about encryption could not be saved. {nothing}",
+                           "readable": False, "kept": []}
+    assert got["unheard"] == {"error": None, "readable": False, "kept": [True]}
+    assert got["unsaid"] == {"error": f"The server did not say whether your notes are encrypted. {nothing}",
+                             "readable": False, "kept": []}
+
+
 def test_a_link_is_made_of_what_the_note_is_now(did):
     """The note is read again, and an encrypted link holds the message too. Mutations: the row of the list shared; an
     older version shared without a word; a note that does not open shared as an empty one."""
