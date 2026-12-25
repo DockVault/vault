@@ -30,7 +30,8 @@
  * once every script has run) is held instead of lost: it goes no further, the form
  * is marked data-sign-in-queued, and the note under the button says the page is
  * still loading. app.js sends a held sign-in once, when it is ready, with what the
- * fields hold then. Until then the button itself says the page is loading.
+ * fields hold then. Until then the button itself says the page is loading. Where the browser blocks the page's
+ * storage it never is ready, and the note says that instead.
  *
  * What the tab kept is seen to before this: static/js/tab-store.js. Where that file did not come (a proxy's error, a
  * blocked request), nobody can tell whose it is: the passwords, the place and the choices of uploads go here, and the
@@ -56,13 +57,34 @@ var DockVaultTab = typeof DockVaultTab !== 'undefined' ? DockVaultTab : (functio
             // Not to the form's own handler either: one bound before the page is ready sends it then.
             e.stopImmediatePropagation();
             form.setAttribute('data-sign-in-queued', '1');
-            var note = document.getElementById('login-loading-note');
-            if (note) {
-                note.style.marginTop = 'var(--space-sm)';
-                note.textContent = 'The page is still loading. You will be signed in as soon as it is ready.';
-            }
+            say(blocked ? BLOCKED : 'The page is still loading. You will be signed in as soon as it is ready.');
         } catch (err) { /* the browser's own sending is stopped above whatever happens here */ }
     }, true);
+
+    function say(text) {
+        var note = document.getElementById('login-loading-note');
+        if (!note) return;
+        note.style.marginTop = 'var(--space-sm)';
+        note.textContent = text;
+    }
+
+    // Where the browser gives the page no storage at all, app.js stops as it loads: nobody can sign in here, and the
+    // page would say "Loading" for ever.
+    var BLOCKED = 'This browser blocks what the vault needs to keep you signed in. Allow cookies and site data for this '
+        + 'address, then load the page again.';
+    var blocked = false;
+    try {
+        localStorage.getItem('authToken');
+        sessionStorage.getItem('authToken');
+    } catch (e) {
+        blocked = true;
+        document.addEventListener('DOMContentLoaded', function () {
+            say(BLOCKED);
+            var button = document.getElementById('login-submit'), label = document.getElementById('login-submit-label');
+            if (button) button.disabled = true;
+            if (label) label.textContent = 'Sign in';
+        });
+    }
 })();
 
 (function () {

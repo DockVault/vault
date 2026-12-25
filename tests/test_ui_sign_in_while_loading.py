@@ -227,3 +227,21 @@ def test_once_the_page_has_loaded_the_button_says_sign_in_and_signs_in(page: Pag
     page.locator("#password").press("Enter")
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     expect(page.locator("#login-loading-note")).to_have_text("")
+
+
+@pytest.mark.parametrize("store", ("localStorage", "sessionStorage"))
+def test_a_browser_that_blocks_the_pages_storage_is_told_so(page: Page, store):
+    """Nobody can sign in there, and the page said it was loading for ever. Mutation: one of the two stores not looked
+    at: caught."""
+    page.add_init_script("""Object.defineProperty(window, '%s',
+        { get() { throw new DOMException('The operation is insecure.', 'SecurityError'); } });""" % store)
+    page.goto("/")
+    note = page.locator("#login-loading-note")
+    expect(note).to_contain_text("This browser blocks what the vault needs to keep you signed in.")
+    expect(page.locator("#login-submit")).to_be_disabled()
+    expect(page.locator("#login-submit-label")).to_have_text("Sign in")
+    page.fill("#username", "somebody")
+    page.fill("#password", "Something-1-!")
+    page.press("#password", "Enter")
+    expect(note).to_contain_text("Allow cookies and site data for this address")
+    assert "Something" not in page.url

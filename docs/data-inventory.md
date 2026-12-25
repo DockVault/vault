@@ -603,6 +603,22 @@ browser's files a copy may stay until the browser has been closed and started ag
 of the upload and the vault. No readable name or content is in it. A record goes when the upload is done or cancelled,
 at sign-out, and at the next opening of the page once it is 25 hours old.
 
+**All of it by name.** Every key the web app writes to the browser's storage, beside those described above and below:
+
+- The session, gone with the sign-out: `authToken` (the marker, not a token), `authTokenAt`, `authRenewalRefused`,
+  `currentUser`, `userPermissions` and `isScopedTemp` (whether it is a temporary credential's).
+- Around the sign-in screen: `dv_signed_out_reason` and `dv_signed_out_told` (why the tab shows it, read once),
+  `dv_sso_finishing` (the name of the provider a sign-in comes back from, for a moment), `dv_sign_in_over` (the ids of the
+  sign-ins a later one replaced) and `passkeyUsedHere` (that a passkey was used in this browser, not whose). The last two stay
+  after a sign-out.
+- Looks and layout, which stay after a sign-out and name nobody: `theme`, `ui`, `accent`, `background`, `sidebarCollapsed`,
+  `vaultsView`, `vaultsOpen`, `vaultSort`, `vaultSortDir`, `vaultFavGroup`, `filesView`, `notesTab`, `settingsAdvanced`,
+  `activity.detailsOpen`, `activity.mostActive`, `activity.moreCharts`, `dockvault.chat.rail`, `dockvault.chat.detail`,
+  `dockvault.chat.vault` and `dockvault.rooms.vault` (whether the files beside a chat or a room are open).
+- Also staying: `dv_branding` (the vault's own name, logo and colours), `dv-update-dismissed`, `dv-line-banner-dismissed` and
+  `dockvault.retention.banner.dismissed` (lines somebody closed), and `dockvault.chat.emoji`, the emoji last chosen in chats in
+  this browser, by whomever.
+
 **What the browser keeps by itself.** On a phone, a preview of a file of an ordinary vault above 40 MB may be written to
 the browser's own files while it is looked at. **Changed in 0.42.0:** every other preview is held in memory only; before, a
 browser wrote large ones to its files on a computer too. A notice the browser shows may name a person or a chat, as far as the settings allow

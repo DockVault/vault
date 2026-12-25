@@ -17,7 +17,8 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
-STATIC = Path(__file__).resolve().parents[1] / "static"
+ROOT = Path(__file__).resolve().parents[1]
+STATIC = ROOT / "static"
 TAB_STORE = STATIC / "js" / "tab-store.js"
 LINK_PAGES = ("recording.html", "note-link.html", "public-link.html", "upload-link.html")
 
@@ -350,3 +351,46 @@ assert.deepEqual(Object.keys(state.undecidedVaults), ['b']); kept.dv_nav = '{}';
 assert.deepEqual([state.rememberedVaults, state.undecidedVaults, kept, keptFor], [{}, null, {}, [null]]);
 assert.ok(timers.every((t) => !t));
 """)
+
+
+# --------------------------------------------------------------------------- every key, by name
+
+# Functions that store under the key they are given, and how the rest of their file calls them or names the keys.
+_BY_ARGUMENT = {("activity.js", "key"): r"storeSet\('([^']+)'", ("live.js", "key"): r"const \w+_KEY = '([^']+)'",
+                ("call_dock.js", "key"): r"const \w+_KEY = '([^']+)'",
+                ("app.js", "key"): None}                                    # storage.setItem, found as any other
+
+
+def _stored_keys():
+    """Each key a script of the page writes to the browser's storage -> the files that do."""
+    keys = {}
+    for path in sorted((STATIC / "js").glob("*.js")):
+        src = path.read_text(encoding="utf-8")
+        for given in re.findall(r"\bsetItem\(\s*([^,]+?)\s*(?:,|\))", src):
+            literal = re.fullmatch(r"""['"]([^'"]+)['"]""", given)
+            named = re.match(r"([A-Z][A-Z_]*)\b", given)
+            if literal:
+                found = [literal.group(1)]
+            elif named:
+                found = re.findall(rf"\b(?:const|let|var) {named.group(1)} = '([^']+)';", src)
+            else:
+                assert (path.name, given) in _BY_ARGUMENT, f"{path.name}: which key is {given}?"
+                calls = _BY_ARGUMENT[(path.name, given)]
+                found = re.findall(calls, src) if calls else ["authToken"]
+            assert found, f"{path.name}: which key is {given}?"
+            for key in found:
+                keys.setdefault(key, set()).add(path.name)
+    return keys
+
+
+def test_the_inventory_names_every_key_the_page_stores():
+    """A new one fails here until docs/data-inventory.md says what it holds and when it goes. Mutations: a new key in
+    either store, by its name, by a constant and through storeSet: caught."""
+    keys = _stored_keys()
+    assert len(keys) > 45 and {"dv_nav", "dv_room", "theme", "activity.moreCharts", "callTabPlace"} <= set(keys)
+    told = (ROOT / "docs" / "data-inventory.md").read_text(encoding="utf-8")
+    told = told[told.index("\n## The browser\n"):]
+    assert sorted(k for k in keys if f"`{k}`" not in told) == []
+    scripts = "".join(p.read_text(encoding="utf-8") for p in (STATIC / "js").glob("*.js"))
+    assert not re.search(r"(?:local|session)Storage(?:\.\w+ = |\[[^\]]+\] = )", scripts), \
+        "a key is stored with setItem, where this finds it"
