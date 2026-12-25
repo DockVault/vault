@@ -50,6 +50,18 @@ DROP = """([name]) => {
     return {over: over.defaultPrevented, drop: drop.defaultPrevented, veil};
 }"""
 
+# Whether a file held over the channel is offered no place: so it is once the page knows that this person adds none.
+# Until then it takes the file and decides afterwards.
+REFUSES = """() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(['held'], 'held.txt', {type: 'text/plain'}));
+    const at = document.querySelector('#rooms-section .chat-scroll');
+    const over = new DragEvent('dragover', {bubbles: true, cancelable: true, dataTransfer: dt});
+    at.dispatchEvent(over);
+    at.dispatchEvent(new DragEvent('dragleave', {bubbles: true, dataTransfer: dt}));
+    return !over.defaultPrevented;
+}"""
+
 PANEL = "#chat-channel-vault-panel"
 CHANNEL = "#rooms-section .rooms-channel-view"
 MESSAGES = re.compile(r".*/chat/conversations/[0-9a-f-]{36}/messages$")
@@ -579,6 +591,7 @@ def test_someone_from_outside_in_a_read_only_channel_vault_gets_no_file_from_the
     page.locator('#rooms-section .chat-tool[aria-label="Attach files"]').click()
     expect(page.locator(".chat-menu-item")).to_have_text(["From the room’s files"])
     page.keyboard.press("Escape")
+    page.wait_for_function(REFUSES, timeout=10000)
     took = page.evaluate(DROP, ["mine.txt"])
     assert took["veil"] is False, took                                      # not offered as a drop
     expect(page.locator("#rooms-section .chat-chip")).to_have_count(0)

@@ -438,29 +438,39 @@ def test_a_team_vault_whose_stored_team_key_cannot_be_read_still_takes_a_members
 
 def test_the_owners_notice_of_a_members_report_opens_that_vault(page: Page, zk):
     """An owner of several zero-knowledge vaults is told which one a member's report is about: the notice
-    opens it, by its id (a zero-knowledge vault's name is sealed)."""
-    from conftest import ZK_EPHEMERAL_STUB, ZK_WRAPPED_DEK_STUB, create_zk_vault, ensure_ecc_keypair, post_zk
+    opens it, by its id (a zero-knowledge vault's name is sealed). With the account's key locked it asks for the
+    passphrase first, and no vault is the open one until then."""
+    from conftest import ensure_ecc_keypair
     owner, co = zk()
     member, cm = zk()
-    ensure_ecc_keypair(co)
     ensure_ecc_keypair(cm)
-    vids = [create_zk_vault(co)["id"] for _ in range(2)]
+    vids = []
     try:
-        for vid in vids:
-            post_zk(co, f"/ecc/vaults/{vid}/members", json={
-                "user_id": member["id"], "wrapped_dek": ZK_WRAPPED_DEK_STUB,
-                "ephemeral_public_key": ZK_EPHEMERAL_STUB}).raise_for_status()
-            co.post(f"/vaults/{vid}/permissions", json={"user_id": member["id"], "level": "read"}).raise_for_status()
-        r = cm.post(f"/ecc/vaults/{vids[1]}/key-proof/report", json={"dek_epoch": 1, "finding": "dek_check"})
+        _login(page, owner["_username"], owner["_password"])
+        for _ in range(2):
+            vids.append(_create_zk_vault_via_ui(page, co, OWNER_PASS))
+            assert page.evaluate(SHARE, [vids[-1], member["id"]]) is True
+            co.post(f"/vaults/{vids[-1]}/permissions",
+                    json={"user_id": member["id"], "level": "read"}).raise_for_status()
+        # The first one made is not the one the page would open by chance.
+        r = cm.post(f"/ecc/vaults/{vids[0]}/key-proof/report", json={"dek_epoch": 1, "finding": "dek_check"})
         assert r.status_code == 200, r.text
 
-        _login(page, owner["_username"], owner["_password"])
+        page.goto("/")                                                  # a page anew: the key is locked
+        expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
         page.click("#notif-btn")
         notice = page.locator("#notif-list .notif-item", has_text="does not match")
         expect(notice).to_have_count(1, timeout=10000)
         expect(notice).to_contain_text("will not write")
         notice.click()
-        page.wait_for_function("(v) => state.currentVaultId === v", arg=vids[1], timeout=15000)
+        asked = page.locator("#confirm-modal-input")
+        expect(asked).to_be_visible(timeout=15000)
+        expect(page.locator("#confirm-modal")).to_contain_text("encryption passphrase")
+        assert page.evaluate("() => state.currentVaultId || null") is None
+        asked.fill(OWNER_PASS)
+        asked.press("Enter")
+        page.wait_for_function("(v) => state.currentVaultId === v", arg=vids[0], timeout=15000)
+        expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
     finally:
         for vid in vids:
             co.delete_vault(vid)
