@@ -19,6 +19,7 @@ from playwright.sync_api import Page, expect
 
 from _account_menu import open_account_menu
 from _chat_settings_live import put_chat_setting
+from _ui_hand_over import SIGN_OUT_STANDS, replaced, sign_out_as
 from conftest import unique
 from test_ui_rooms import _domain, _ok, only_rooms, people                         # noqa: F401 -- fixtures
 from test_ui_sso_sign_in import kept_in
@@ -83,10 +84,12 @@ def _whole_menu(page: Page, user):
     _sign_in(page, user)
     before, seen = None, _menu(page)
     end = time.monotonic() + 20
-    while time.monotonic() < end and (seen != before or "chats" not in seen or "contacts-btn" not in seen):
+    # The tour's entry comes last: the tour asks for itself about a second after the sign-in.
+    while time.monotonic() < end and (seen != before or not {"chats", "contacts-btn", "welcome-tour-btn"} <= seen):
         page.wait_for_timeout(700)
         before, seen = seen, _menu(page)
-    page.evaluate("() => logout()")
+    with replaced(page):             # a sign-out loads the page again: what comes next is asked of the new one
+        page.evaluate("() => logout()")
     expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
     return seen
 
@@ -168,17 +171,21 @@ def test_a_refusal_hides_the_entry_and_is_not_asked_again(page: Page, people, wr
     assert len(asked) == 1
 
 
-def test_who_has_signed_out_is_not_asked_about_again(page: Page, people, wrong):
-    """And the next person's menus are their own: with their rights not known, they hold nothing of the one before."""
+@pytest.mark.parametrize("how", SIGN_OUT_STANDS)
+def test_who_has_signed_out_is_not_asked_about_again(page: Page, people, wrong, how):
+    """And the next person's menus are their own: with their rights not known, they hold nothing of the one before.
+    While the sign-out itself is on its way, the page that wanted to ask again is still there."""
     _, ada = people("ada")
     _, bob = people("bob", role="external")
-    asked = _refuse(page, "/rooms/config", times=1)
+    asked = _refuse(page, "/rooms/config", times=1, tell="4")          # asked again after four to eight seconds
     _sign_in(page, ada)
     expect(page.locator('.sidebar-item[data-section="vaults"]')).to_be_visible(timeout=15000)
-    page.evaluate("() => logout()")
-    expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+    held = sign_out_as(page, how)
     page.wait_for_timeout(11000)
     assert len(asked) == 1, "the vault was asked for somebody who has left"
+    if held:
+        with replaced(page):
+            held.release()
     rights = _refuse(page, RIGHTS, times=99, tell="60")
     _sign_in_here(page, bob)
     expect(page.locator("#profile-btn")).to_be_visible()
