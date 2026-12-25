@@ -113,7 +113,7 @@ def finish(monkeypatch):
         def log_action(self, **kw):
             made["audit"].append(("action", kw.get("action")))
 
-    def _create_session(self, user, temp_credential_id, ip, expires_at=None, channel=None, commit=True):
+    def _create_session(self, user, temp_credential_id, ip, expires_at=None, channel=None, commit=True, passkey=None):
         made["sessions"].append((user.username, ip, channel))
         return "sess-" + user.username
 

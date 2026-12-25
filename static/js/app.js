@@ -11305,12 +11305,15 @@ async function renderAccountPasskeys() {
         remove.setAttribute('aria-label', 'Remove ' + (key.label || 'this passkey'));
         remove.addEventListener('click', async () => {
             const ok = await showConfirm('Remove the passkey "' + (key.label || 'Passkey') + '"? It will no longer sign you '
-                + 'in or confirm it is you.' + (key.removal_says ? ' ' + key.removal_says : ''),
+                + 'in or confirm it is you. Whoever signed in with it is signed out. You stay signed in here.'
+                + (data.older_sign_ins ? ' Your other sign-ins from before the vault\'s last update end too.' : '')
+                + (key.removal_says ? ' ' + key.removal_says : ''),
                 'Remove passkey', null, 'Remove');
             if (!ok) return;
             try {
-                await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id), { method: 'DELETE' });
-                showSuccess('Passkey removed.');
+                const r = await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id), { method: 'DELETE' });
+                showSuccess('Passkey removed. Whoever was signed in with it is signed out.'
+                    + (r && r.older_sign_ins_ended ? ' So are your other sign-ins from before the vault\'s last update.' : ''));
                 if (keys.length === 1 || key.id === here) _setMyPasskeyHere(null);
             } catch (e) {
                 showError((e.unanswered ? AccountSaves.lost('The passkey may have been removed.', e) : e.message)

@@ -871,6 +871,10 @@ class ActiveSession(Base):
     # on with that one (app/core/live_session.py stands_as). NULL: never renewed, or renewed by an earlier release.
     # It signs nobody in. Nullable and added by the boot DDL.
     renewed_as = Column(String(255), nullable=True)
+    # The passkey this session was signed in with (webauthn_credentials.id, no foreign key: the row of a passkey its
+    # owner removed is gone), or 'none' for a sign-in without one (app/core/passkey_sessions.py). Removing the passkey
+    # ends the session. NULL: written by an earlier release, so not known. Nullable and added by the boot DDL.
+    passkey_id = Column(String(64), nullable=True)
     
     # Relationships
     user = relationship('User', back_populates='active_sessions')

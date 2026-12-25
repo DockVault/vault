@@ -35,6 +35,7 @@ from typing import Iterable, List, Optional, Sequence
 
 from fastapi import HTTPException
 
+from app.core import passkey_sessions
 from app.core.admin_power import holds_admin_role
 from app.core.models import PendingLogin
 from app.core.security import create_access_token
@@ -206,8 +207,10 @@ class SignInResult:
     # this person sign in with a user-verified passkey alone.
     user_verified: bool = False
     passwordless_allowed: bool = False
-    # And its id, which a held sign-in carries in its token (:func:`passkey_of`): what it may become at the sign-in's
-    # end (api_server._ask_for_the_passkey_a_demand_was_met_with) is asked there, not where it is held.
+    # And its id, which a held sign-in carries in its token (:func:`passkey_of`), and every step after it with that
+    # token: the session it becomes says with which passkey it was made (app/core/passkey_sessions.py), and what the
+    # passkey may become at the sign-in's end (api_server._ask_for_the_passkey_a_demand_was_met_with) is asked there,
+    # not where it is held.
     passkey_id: Optional[str] = None
     # One the browser made by itself (app/services/quiet_sign_in.py): nobody pressed anything, so where it cannot be
     # finished it is no failed sign-in of the account.
@@ -226,6 +229,8 @@ class SignInResult:
     def __post_init__(self):
         if self.sessions_ended is None:
             self.sessions_ended = as_read(self.user)
+        if self.passkey_id is None:
+            self.passkey_id = passkey_of(self.pending)
 
 
 @dataclass
@@ -562,6 +567,11 @@ def in_the_accounts_turn(db, result: "SignInResult") -> None:
         # A passkey by itself, taken when the account's role let one in alone. The account as it stands now does
         # not (made an administrator meanwhile, or given the auditor right): refused as from before a change,
         # and the person signs in again with what the account now owes.
+        drop_the_session_the_proof_made(db, result)
+        raise HTTPException(status_code=401, detail=EXPIRED)
+    if result.passkey_id and not passkey_sessions.still_there(db, user.id, result.passkey_id):
+        # Made with a passkey that was removed since: its owner's removal ends what it had signed in, in this same
+        # turn, and nothing else is signed in with it after that.
         drop_the_session_the_proof_made(db, result)
         raise HTTPException(status_code=401, detail=EXPIRED)
     refuse_unless_the_account_may_sign_in(db, user, result.client_ip)
@@ -1335,7 +1345,9 @@ def complete_sign_in(db, result: SignInResult) -> SignedIn:
         auth = AuthService(db)
         session_token = auth._create_session(
             user, None, result.client_ip, expires_at=datetime.now(timezone.utc) + SESSION_ROW_LIFETIME,
-            channel=auth.WEB, commit=False)
+            channel=auth.WEB, commit=False, passkey=result.passkey_id or passkey_sessions.NO_PASSKEY)
+    elif result.passkey_id:
+        passkey_sessions.write(db, session_token, result.passkey_id)     # the password's door made it, after the passkey
     now = datetime.now(timezone.utc)
     user.last_login = now
     # With the session, in the one transaction: what turns the provider off, or logs the person out at the
@@ -1535,8 +1547,9 @@ def renew(db, user, old: dict, *, client_ip: Optional[str], now: Optional[dateti
     2. The renewal takes the account's turn at its sessions (``_sessions_turn``, which every revocation of an
        account's sessions takes too) and reads the old session under it, locked. A session that has ended, or is
        not this account's, is refused here with nothing made.
-    3. In that same transaction the new session row is made, what the old one remembers of an identity
-       provider's sign-in moves to it (``carry_renewed_provider_session``), the old one's row names it (``renewed_as``:
+    3. In that same transaction the new session row is made, with the passkey the old one was signed in with, what the
+       old one remembers of an identity provider's sign-in moves to it (``carry_renewed_provider_session``), the old
+       one's row names it (``renewed_as``:
        a download under way goes on with it, app/core/live_session.py) and the old one is ended, all committed
        together. Nothing sees the old session ended with the new one not yet there, or the new one while the old
        still stands. A revocation of the account's sessions (a password change, a sign-out everywhere) comes wholly
@@ -1568,7 +1581,7 @@ def renew(db, user, old: dict, *, client_ip: Optional[str], now: Optional[dateti
             raise ended_already
         auth = AuthService(db)
         new_session = auth._create_session(user, None, client_ip, expires_at=now + SESSION_ROW_LIFETIME,
-                                           channel=auth.WEB, commit=False)
+                                           channel=auth.WEB, commit=False, passkey=old_row.passkey_id)
         carry_renewed_provider_session(db, old_row, new_session)
         # The devices this sign-in turned notices on for keep them: with names until the new token ends, without
         # until the sign-in's renewal limit (app/core/push_notices.py).

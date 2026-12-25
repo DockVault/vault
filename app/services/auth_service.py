@@ -29,7 +29,7 @@ from app.core.session_hash_utils import hash_session_token
 from app.core.database import redis_client, get_db_context
 from app.core.safe_log import safe_event
 from app.core.config import settings
-from app.core import (password_rehash, rate_limit_settings, sign_in_lockout, stand_in_hashes, surfaces,
+from app.core import (passkey_sessions, password_rehash, rate_limit_settings, sign_in_lockout, stand_in_hashes, surfaces,
                       vault_attempt_throttle)
 from app.core.temp_cred_slot import outstanding_conditions
 
@@ -1961,8 +1961,10 @@ class AuthService:
         expires_at: Optional[datetime] = None,
         channel: Optional[str] = None,
         commit: bool = True,
+        passkey: Optional[str] = passkey_sessions.NO_PASSKEY,
     ) -> str:
-        """Create a new active session, signed in on ``channel`` (WEB or SFTP).
+        """Create a new active session, signed in on ``channel`` (WEB or SFTP), with ``passkey`` (its id), without
+        one, or, in the place of a session that does not say, None (app/core/passkey_sessions.py).
 
         ``commit=False`` writes the row without committing it: the caller commits it with the rest of its
         transaction (a renewal commits the new session and the end of the old one together). No cache entry is
@@ -1983,6 +1985,7 @@ class AuthService:
             expires_at=expires_at,
             channel=channel,
             surface=surfaces.current_surface(),
+            passkey_id=passkey,
         )
 
         # The committed row is the session: every request reads it by the token's hash. Nothing keeps a

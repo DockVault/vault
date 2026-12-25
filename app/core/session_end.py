@@ -8,7 +8,9 @@ has ended; so does this one after an answer without it.
 - OFF, LOCKED: read from the account as it is now.
 - PASSWORD, SIGN_IN (a second factor or a passkey changed), EVERYWHERE (an administrator ended every session): a mark
   in the cache for the account, written once the change is committed (note) and kept for KEPT_SECONDS. It says when,
-  so a session signed in since is not told of it, and which session was kept, so neither is that one later.
+  so a session signed in since is not told of it, and which session was kept, so neither is that one later. Where a
+  change ends some of the account's sessions and not the others (a passkey removed), each of them has its own mark
+  (note_some).
 
 The word is told only to whoever holds the token of a session that this server opened and has ended; nobody else
 learns that an account exists, or anything about it. Best effort: without the cache the page says that the session
@@ -33,8 +35,10 @@ OFF = "off"
 LOCKED = "locked"
 MARKED = (PASSWORD, SIGN_IN, EVERYWHERE)
 KEY = "session:ended:"
+KEY_OF_ONE = "session:ended:one:"
 KEPT_SECONDS = 24 * 3600
 _WORK = "session_end_note"
+_WORK_OF_SOME = "session_end_note_some"
 
 
 def _redis():
@@ -58,6 +62,25 @@ def _write(items) -> None:
 
 
 after_commit.handler(_WORK, _write)
+
+
+def note_some(db, stored_tokens, why: str) -> None:
+    """These sessions of an account, by their stored tokens, are ended in ``db``'s transaction because of ``why``, and
+    its others stay: marked one by one, since a mark for the account would later speak for the others too."""
+    if why not in MARKED:
+        raise ValueError("not a reason for the end of an account's sessions")
+    for stored in stored_tokens:
+        after_commit.later(db, _WORK_OF_SOME, (stored, why))
+
+
+def _write_some(items) -> None:
+    r = _redis()
+    for stored, why in items:
+        redis_guard.best_effort("session_end.note",
+                                lambda s=stored, w=why: r.set(KEY_OF_ONE + s, w, ex=KEPT_SECONDS))
+
+
+after_commit.handler(_WORK_OF_SOME, _write_some)
 
 
 def reason(db, session_token: str) -> Optional[str]:
@@ -100,6 +123,10 @@ def _reason(db, stored_token: str) -> Optional[str]:
 
 def _marked(user_id: uuid.UUID, started_at, stored_token: str) -> Optional[str]:
     r = _redis()
+    own = redis_guard.best_effort("session_end.reason", lambda: r.get(KEY_OF_ONE + stored_token))
+    if own:
+        own = own.decode() if isinstance(own, bytes) else own
+        return own if own in MARKED else None
     raw = redis_guard.best_effort("session_end.reason", lambda: r.get(KEY + str(user_id)))
     if not raw:
         return None

@@ -459,16 +459,19 @@ out(seen);
 
 def test_the_question_before_a_removal_says_that_the_second_factor_goes_with_it():
     """Two passkeys, one of them asked for after the password: with that one removed the password signs in alone, and
-    the other one is on the page as before. Unticking it does the same, and says the same."""
+    the other one is on the page as before. Unticking it does the same, and says the same. Whose sign-ins end with a
+    passkey is said before and after, with the ones from before the vault wrote down which passkey made them."""
     got = account_node(r"""
 const then = 'Your password will then sign you in alone, without a passkey.';
 const keys = [KEY('Phone', { asked_after_password: true, asked_switch: true, removal_says: then }),
     KEY('Laptop', { asked_after_password: false, asked_switch: true, removal_says: null })];
 answers['GET /users/me/passkeys'] = LIST(keys);
-answers['DELETE /users/me/passkeys/Phone'] = answers['DELETE /users/me/passkeys/Laptop'] = {};
+answers['DELETE /users/me/passkeys/Phone'] = { removed: true, older_sign_ins_ended: false };
+answers['DELETE /users/me/passkeys/Laptop'] = { removed: true, older_sign_ins_ended: true };
 answers['POST /users/me/passkeys/Phone/asked-after-password'] = {};
 answers['GET /users/me/second-factor'] = {};
 for (const name of ['Phone', 'Laptop']) {
+    answers['GET /users/me/passkeys'] = LIST(keys, { older_sign_ins: name === 'Laptop' });
     await renderAccountPasskeys();
     body.querySelectorAll('button').find((b) => b.getAttribute('aria-label') === 'Remove ' + name).click();
     for (let i = 0; i < 20; i++) await tick();
@@ -480,10 +483,13 @@ box.checked = false; box.dispatch('change');
 for (let i = 0; i < 20; i++) await tick();
 out({ confirms, removed, unticked: toasts.map((t) => t[1]) });
 """)
-    asked = 'Remove the passkey "%s"? It will no longer sign you in or confirm it is you.'
-    assert got["confirms"] == [asked % "Phone" + " Your password will then sign you in alone, without a passkey.",
-                               asked % "Laptop"]
-    assert got["removed"] == ["Passkey removed.", "Passkey removed."]
+    asked = ('Remove the passkey "%s"? It will no longer sign you in or confirm it is you. Whoever signed in with it is '
+             "signed out. You stay signed in here.")
+    assert got["confirms"] == [
+        asked % "Phone" + " Your password will then sign you in alone, without a passkey.",
+        asked % "Laptop" + " Your other sign-ins from before the vault's last update end too."]
+    done = "Passkey removed. Whoever was signed in with it is signed out."
+    assert got["removed"] == [done, done + " So are your other sign-ins from before the vault's last update."]
     assert got["unticked"] == ["Your password signs you in alone now, without a passkey."]
 
 

@@ -8605,9 +8605,10 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
                 WebAuthnCredential.id != row.id).all()))
             if left_without and not others_kept:
                 target.second_factor_reset_at = datetime.utcnow()
-            # Somebody else took a key from the account: a device that is lost, or a key that may be another's.
-            # Nothing says which sessions that key made, so all of the account's sessions end, and its sign-ins
-            # under way with them. The person signs in again with what the account still has.
+            # Somebody else took a key from the account: a device that is lost, or a key that may be another's, whose
+            # holder may be signed in some other way as well. All of the account's sessions end, those the key made
+            # (app/core/passkey_sessions.py) among them, and its sign-ins under way. The person signs in again with
+            # what the account still has.
             _revoke_sessions(db, user_id=target.id, actor_username=actor_name, why="sign_in")
             sign_in.spend_sign_ins_under_way(db, target.id)
         # Left with no factor, the account may still hold passkeys that were never asked for after the password. Each
@@ -16108,7 +16109,7 @@ async def passkey_register_verify(
         outcome = sign_in.finish(db, sign_in.SignInResult(
             user, sign_in.methods_so_far(pending) + [method], get_client_ip(request), pending=pending,
             provider_id=sign_in.provider_of(pending), provider_mfa_trusted=sign_in.provider_mfa_of(pending),
-            user_verified=bool(row.uv_initialized), sessions_ended=sign_in.ended_of(pending)))
+            user_verified=bool(row.uv_initialized), passkey_id=str(row.id), sessions_ended=sign_in.ended_of(pending)))
         if isinstance(outcome, sign_in.PendingStep):
             return JSONResponse(status_code=201, content={"passkey": shown, **outcome.body})
         return session_answer(request, {"passkey": shown}, outcome.access_token, status_code=201)
@@ -16120,6 +16121,7 @@ async def passkey_register_verify(
 
 @app.get("/users/me/passkeys")
 async def list_my_passkeys(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -16136,8 +16138,9 @@ async def list_my_passkeys(
     held that a sign-in asks for. ``asked_choice``: nothing is asked for after the password yet, and the person says at
     the next passkey whether it is; ``password_goes_on``: the password alone signs in, now and with no passkey left.
     ``one_touch``: this account could be offered a passkey after a sign-in, so the page
-    has the same with one press."""
-    from app.core import passkey_offer, sso_only, webauthn_settings
+    has the same with one press. ``older_sign_ins``: the account is signed in elsewhere from before the vault wrote down
+    with which passkey, so that sign-in ends whichever passkey is removed."""
+    from app.core import passkey_offer, passkey_sessions, sso_only, webauthn_settings
     _passkey_refuse_temp(current_user)
     now = datetime.utcnow()
     from app.core import public_url
@@ -16164,6 +16167,8 @@ async def list_my_passkeys(
             "only_factor_says": _passkey_only_factor_says(db, current_user, keys, held) if at_sign_in else None,
             "password_goes_on": sign_in.has_a_password_it_can_type(current_user) and not at_sign_in,
             "one_touch": passkey_offer.for_account(db, current_user),
+            "older_sign_ins": bool(keys) and passkey_sessions.any_that_does_not_say(
+                db, current_user.id, kept=_kept_session_of(db, current_user, request)),
             "provider_only": sso_only.passkey_note(db, current_user)}
 
 
@@ -16275,7 +16280,9 @@ async def remove_my_passkey(
 ):
     """Remove one of the caller's passkeys, under the account.second_factor step-up. Refused (409) when it is the
     last passkey of an account whose role must hold one, or the last factor of an account whose policy requires
-    one, that signs in only through a provider, or that the administration on demand admits. Sessions stay: a passkey is a way in, not a session."""
+    one, that signs in only through a provider, or that the administration on demand admits. Every sign-in made with it
+    ends, but for the one it is removed in (:func:`_end_what_the_passkey_signed_in`): whoever it was that added it is
+    out. ``older_sign_ins_ended``: sign-ins from before the vault wrote down with which passkey were among them."""
     _passkey_refuse_temp(current_user)
     # In the account's turn: of two keys removed at once, each found the other and counted it as the one that is left.
     current_user = _account_in_its_turn(db, current_user, request)
@@ -16286,16 +16293,42 @@ async def remove_my_passkey(
     label = row.label or ""
     passkey_id_text = str(row.id)
     db.delete(row)
+    ended, older = _end_what_the_passkey_signed_in(db, current_user, passkey_id_text, request)
     # A second factor of the person's own changed: the devices of their sign-ins that have ended get no more
     # notices (app/core/push_notices.py), in this transaction.
     from app.core import push_notices
     push_notices.forget_ended(db, current_user.id)
     db.commit()
-    _passkey_audit(db, current_user, request, "passkey_removed", {"passkey_id": passkey_id_text})
+    _passkey_audit(db, current_user, request, "passkey_removed",
+                   {"passkey_id": passkey_id_text, "sessions_closed": ended})
     named = f"the passkey \"{label}\"" if label else "a passkey"
     _passkey_notice(db, current_user, "A passkey was removed from your account",
-                    f"You removed {named} from your account.", removed=True)
-    return {"removed": True}
+                    f"You removed {named} from your account. Whoever was signed in with it is signed out.", removed=True)
+    return {"removed": True, "older_sign_ins_ended": older}
+
+
+def _kept_session_of(db, user, request) -> Optional[str]:
+    """The stored token of the session ``request`` came with, as what it stands as now: renewed while the request
+    waited, the one in its place (app/core/live_session.py stands_as). None where it came with none."""
+    token = _current_session_token(request)
+    if token is None:
+        return None
+    return live_session.stands_as(db, hash_session_token(token), user.id) or hash_session_token(token)
+
+
+def _end_what_the_passkey_signed_in(db, user, passkey_id: str, request) -> tuple:
+    """End the sign-ins of ``user`` made with the passkey ``passkey_id``, which its owner removes in this transaction,
+    in the account's turn, and those that do not say what they were made with (app/core/passkey_sessions.py). The
+    session the request came with stays, whatever it was made with. A sign-in still under way is refused where it is
+    written (sign_in.in_the_accounts_turn). Returns how many ended, and whether any of them did not say. Does not
+    commit."""
+    from app.core import passkey_sessions, session_end
+    ending = passkey_sessions.made_with(db, user.id, passkey_id, kept=_kept_session_of(db, user, request))
+    older = any(row.passkey_id is None for row in ending)
+    if ending:
+        session_end.note_some(db, [row.session_token for row in ending], session_end.SIGN_IN)
+        _revoke_sessions(db, session_ids=[row.id for row in ending], actor_username=user.username)
+    return len(ending), older
 
 
 def _authenticator_app_older_than(db, user_id, moment) -> bool:
@@ -17053,7 +17086,7 @@ async def passkey_second_factor_verify(
     outcome = sign_in.finish(db, sign_in.SignInResult(
         user, sign_in.methods_so_far(pending) + [method], client_ip, pending=pending,
         provider_id=sign_in.provider_of(pending), provider_mfa_trusted=sign_in.provider_mfa_of(pending),
-        user_verified=assertion.uv, sessions_ended=sign_in.ended_of(pending)))
+        user_verified=assertion.uv, passkey_id=str(row.id), sessions_ended=sign_in.ended_of(pending)))
     if isinstance(outcome, sign_in.PendingStep):
         return JSONResponse(status_code=200, content=outcome.body)
     return session_answer(request, {"recovery_code_used": False,
@@ -38190,6 +38223,9 @@ END $$;""",
             # The session a renewed one went on as (see ActiveSession.renewed_as). Nullable, no default; an older
             # release ignores it.
             "ALTER TABLE active_sessions ADD COLUMN IF NOT EXISTS renewed_as VARCHAR(255)",
+            # The passkey a session was signed in with (see ActiveSession.passkey_id). Nullable, no default: not known
+            # for a session from before, or one an older release writes; that release ignores the column.
+            "ALTER TABLE active_sessions ADD COLUMN IF NOT EXISTS passkey_id VARCHAR(64)",
             # Previews of shared files, counted apart from downloads (the model declares NOT NULL DEFAULT 0).
             "ALTER TABLE share_claims ADD COLUMN IF NOT EXISTS preview_count INTEGER NOT NULL DEFAULT 0",
             # Whether a view-only recipient may view a share's files in the browser: a switch on each tag,

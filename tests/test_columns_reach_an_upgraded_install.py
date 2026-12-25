@@ -105,6 +105,7 @@ def test_the_guard_sees_the_columns_it_is_about():
     not add is found missing, and every table 0.33.5 had is still declared."""
     new = set(_new_on_older_tables())
     for column in (("active_sessions", "zk_envelope_released_at"), ("active_sessions", "renewed_as"),
+                   ("active_sessions", "passkey_id"),
                    ("credential_changes", "envelope_released_at"),
                    ("user_keypairs", "registered_after_admin_change"), ("vaults", "rotation_owed_epoch"),
                    ("audit_logs", "case_id"), ("users", "password_set_by_other_at"),

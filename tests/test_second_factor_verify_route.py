@@ -169,7 +169,7 @@ def verify(monkeypatch):
 
     monkeypatch.setitem(S.app.dependency_overrides, get_db, _fake_db)
     monkeypatch.setattr(AuthService, "_create_session",
-                        lambda self, u, t, ip, expires_at=None, channel=None, commit=True:
+                        lambda self, u, t, ip, expires_at=None, channel=None, commit=True, passkey=None:
                         made["sessions"].append(u.username) or "sess")
     monkeypatch.setattr(S, "AuditLogger", _Audit)
     monkeypatch.setattr(S, "_login_second_factor_in_effect", lambda db, user: True)

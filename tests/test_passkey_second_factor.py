@@ -43,7 +43,8 @@ class Harness(SignInHarness):
         # The session the caller acts from: a factor is written from it only while it stands.
         from app.core.models import ActiveSession
         self.session = types.SimpleNamespace(id=uuid.uuid4(), user_id=users[0].id, is_active=True, revoked=False,
-                                             renewed_as=None, session_token=S.hash_session_token("the-session"))
+                                             renewed_as=None, session_token=S.hash_session_token("the-session"),
+                                             temp_credential_id=None, channel="web", passkey_id="none")
         monkeypatch.setattr(S, "_current_session_token", lambda request: "the-session")
         self.db.rows_of(ActiveSession).append(self.session)
         self.receipts = {}
@@ -244,7 +245,7 @@ def test_a_passkey_only_account_proves_a_step_up_with_its_passkey(monkeypatch):
     assert h.receipts[receipt] == (str(alice.id), "account.second_factor", "sess-1", f"passkey:{row.id}")
     # The receipt opens the guarded route: the account removes its passkey (nothing requires a factor here).
     status, out = _call_h(h.S, "DELETE", f"/users/me/passkeys/{row.id}", None, {"X-Second-Factor": receipt})
-    assert status == 200 and out == {"removed": True}
+    assert status == 200 and out == {"removed": True, "older_sign_ins_ended": False}
     # A receipt is spent by one use.
     status, out = _call_h(h.S, "DELETE", f"/users/me/passkeys/{row.id}", None, {"X-Second-Factor": receipt})
     assert status in (403, 404)

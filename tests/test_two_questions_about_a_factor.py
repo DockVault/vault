@@ -102,6 +102,8 @@ PLACES = {
     (API, "_passkey_removal_says"): OWED,               # does the password go alone once this key is gone?
     (API, "_passkey_only_factor_says"): BOTH,           # one key is asked for, and there is nothing else to show
     (API, "_passkeys_by_name"): ONLY_SHOWS,             # after a new password, at a held set-up, at a promotion
+    ("app/core/passkey_sessions.py", "<module>"): THE_KEY,  # with which key a session was made
+    ("app/core/passkey_sessions.py", "still_there"): THE_KEY,       # is the one a sign-in began with still held?
     # a demand for a factor that the password alone would still lead to setting up: the offered key becomes it
     (API, "_demand_left_open_beside"): OWED,
     (API, "_ask_for_the_passkey_a_demand_was_met_with"): THE_KEY,

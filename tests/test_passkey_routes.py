@@ -111,7 +111,8 @@ class Harness:
                                              confirmed_at=datetime.utcnow() - timedelta(days=90))] if totp else []
         # The session the caller acts from: a factor is written from it only while it stands.
         self.session = types.SimpleNamespace(id=uuid.uuid4(), user_id=user.id, is_active=True, revoked=False,
-                                             renewed_as=None, session_token=S.hash_session_token("the-session"))
+                                             renewed_as=None, session_token=S.hash_session_token("the-session"),
+                                             temp_credential_id=None, channel="web", passkey_id="none")
         monkeypatch.setattr(S, "_current_session_token", lambda request: "the-session")
         self.db = DB({User: [user], WebAuthnCredential: [], SecondFactorEnrollment: enrollments,
                             SecondFactorRecoveryCode: [], SecondFactorAction: [], SystemSetting: [],
@@ -466,7 +467,7 @@ def test_rename_cleans_the_label_and_remove_needs_the_step_up(monkeypatch):
     # A passkey-only account proves this step-up with its passkey.
     assert out["detail"]["methods"] == ["passkey"]
     status, out = _call(h.S, "DELETE", f"/users/me/passkeys/{row.id}", None, {"X-Second-Factor": "ok"})
-    assert status == 200 and out == {"removed": True} and h.rows() == []
+    assert status == 200 and out == {"removed": True, "older_sign_ins_ended": False} and h.rows() == []
     assert [a["action"] for a in h.audits][-1] == "passkey_removed"
     assert h.notices[-1]["title"] == "A passkey was removed from your account" and "My phone" in h.notices[-1]["body"]
     assert h.emails[-1]["key"] == "sign_in_method_changed"
