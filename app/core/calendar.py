@@ -979,8 +979,8 @@ def answer(db, user, event_id, seen: Seen, word: str, *, time_at: datetime = ALL
 def answers(*, older: bool = False):
     """What each person of an event said to each of its times, for a query over the three tables (CalendarPerson,
     CalendarEvent, CalendarTime): their word ("" for none), and what joins it to the query. An answer to the time comes
-    before one to all of the event; one from before the times it has now is none. ``older``: then a yes or a maybe from
-    before still counts, where they have said nothing since."""
+    before one to all of the event; one from before the times it has now is none. ``older``: then some from before still
+    count, where they have said nothing since (what_counts)."""
     from sqlalchemy import and_, func
     from sqlalchemy.orm import aliased
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime
@@ -998,10 +998,12 @@ def answers(*, older: bool = False):
 
 
 def what_counts(one, asked):
-    """The word of the answer ``one`` if it was given to the revision ``asked`` or a later one; without that, a yes or
-    a maybe, whenever they said it."""
-    from sqlalchemy import case
-    return case((one.revision >= asked if asked is not None else one.answer.in_(("yes", "maybe")), one.answer))
+    """The word of the answer ``one`` if it was given to the revision ``asked`` or a later one. Without that, whenever
+    they said it: a yes or a maybe, and what they said to one time alone, also a no. It is about that very time, and an
+    answer to all would have taken it away. An older no to all is none."""
+    from sqlalchemy import case, or_
+    return case((one.revision >= asked if asked is not None else or_(
+        one.answer.in_(("yes", "maybe")), one.time_at != ALL_TIMES), one.answer))
 
 
 def takes_place(time=None):

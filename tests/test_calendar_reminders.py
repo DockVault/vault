@@ -176,7 +176,47 @@ def test_no_to_one_time_of_a_series_is_no_to_that_time_and_an_old_no_is_none(tol
         ("ada", "in 10 minutes"), ("bob", "in 10 minutes"), ("cyd", "in 10 minutes")]
 
 
+@pytest.mark.parametrize("change, says", [
+    ("a week more", "no"), ("the last one later", "no"), ("this one moved", "yes"), ("this one longer", "no")])
+def test_a_no_to_one_time_stays_one_when_the_organiser_changes_the_series(told, change, says):
+    """Bob comes every week but the second. That he is asked again takes only his answers to times that are no more.
+    Mutation: an older no to one time counts for nothing, as one to all: caught."""
+    id_ = _event(told, told.bob, times=WEEKLY)
+    _answer(told, told.bob, id_, 1, "yes")
+    (start, end, _), (last, over, _) = WEEKLY[1], WEEKLY[-1]
+    _answer(told, told.bob, id_, 1, "no", time_at=start)
+    week, hour = timedelta(weeks=1), timedelta(hours=1)
+    times = {"a week more": (*WEEKLY, (last + week, over + week, 0)),
+             "the last one later": (*WEEKLY[:-1], (last + hour, over + hour, 0)),
+             "this one moved": (WEEKLY[0], (start + hour, end + hour, 0), *WEEKLY[2:]),
+             "this one longer": (WEEKLY[0], (start, end + hour, 0), *WEEKLY[2:])}[change]
+    _change(told, told.ada, id_, 1, told.bob, times=times, before="nobody")
+    _saved(told, id_, AT + timedelta(days=1), people=False)
+    second = before(10) + week + (hour if says == "yes" else timedelta(0))
+    assert [who for who, _says in told.look(second)] == ["ada", *(["bob"] if says == "yes" else [])]
+    assert [who for who, _says in told.look(before(10) + 2 * week)] == ["ada", "bob"]
+
+
 EVERY_MINUTE = tuple((AT + timedelta(minutes=n), AT + timedelta(minutes=n + 1), 0) for n in range(40))
+
+
+@pytest.mark.parametrize("ahead", [10, 15, 30, 60, 1440])
+@pytest.mark.parametrize("after", [1, 14])
+def test_whoever_says_yes_because_of_the_reminder_does_not_get_it_again(told, ahead, after):
+    """Nor after a new start of the program within the hour. The next time of the series is told as to anybody who
+    comes. Mutation: the ledger has the word for who has not answered alone, and not the time: caught."""
+    id_ = _event(told, told.bob, times=WEEKLY[:2])
+    _mine(told, told.ada, id_, rem.NOT_AT_ALL)
+    _mine(told, told.bob, id_, ahead)
+    start, heard, last, held = before(ahead), [], before(ahead) - timedelta(minutes=1), None
+    for n in range(50):
+        if n == after:
+            _answer(told, told.bob, id_, 1, "yes")
+        now = start + timedelta(minutes=n)
+        heard += [n for _one in told.look(now, last, held)]
+        last, held = now, told.held
+    assert heard == [0] and told.look(start + timedelta(minutes=50)) == []
+    assert [who for who, _says in told.look(start + timedelta(weeks=1))] == ["bob"]
 
 
 def test_who_has_not_answered_is_told_of_the_first_time_alone(told):
@@ -480,6 +520,20 @@ def test_the_day_before_is_tomorrow_where_the_clocks_change(told, day, begins):
     assert heard == [(moment, "tomorrow")]
 
 
+@pytest.mark.parametrize("zone, day, hour, minute, says", [
+    ("Europe/Athens", (2027, 3, 29), 0, 15, "in 2 days"), ("Europe/Athens", (2027, 3, 29), 10, 0, "tomorrow"),
+    ("Europe/Athens", (2027, 10, 31), 23, 15, "today"), ("Europe/Athens", (2027, 10, 31), 22, 45, "tomorrow"),
+    ("Europe/Athens", (2027, 3, 27), 0, 15, "tomorrow"), (None, (2027, 3, 29), 0, 15, "tomorrow")])
+def test_a_day_before_a_time_of_the_clock_is_said_by_the_two_dates(told, zone, day, hour, minute, says):
+    """24 hours before a quarter past midnight, on the night the clocks went forward, is not the day before. Who gave no
+    zone hears it by the hours. Mutation: by the hours for everybody: caught."""
+    local = datetime(*day, hour, minute, tzinfo=rem.ZoneInfo("Europe/Athens"))
+    at = local.astimezone(timezone.utc).replace(tzinfo=None)
+    _book(told, told.ada, zone=zone, reminder_minutes=1440)
+    _event(told, times=((at, at + timedelta(minutes=30), 0),))
+    assert told.look(at - timedelta(days=1)) == [("ada", says)]
+
+
 def test_a_whole_day_is_told_at_each_persons_own_moment_and_never_for_what_was_made_after_it(told):
     for who, begins in ((told.ada, 540), (told.bob, 600)):
         _book(told, who, zone="UTC", work_from=begins)
@@ -569,13 +623,13 @@ def test_what_is_told_is_saved_first_so_an_end_in_between_tells_nobody_twice(tol
     _event(told, told.bob)
 
     def broken(_some):
-        assert len(_rows(told, "notice_ledger")) == 2       # another connection reads it already
+        assert len(_rows(told, "notice_ledger")) == 3       # another connection reads it already; two of them bob's
         raise RuntimeError("the process ends")
     monkeypatch.setattr(rem, "_tell", broken)
     with pytest.raises(RuntimeError):
         told.look(before(10))
     monkeypatch.undo()
-    assert len(_rows(told, "notice_ledger")) == 2
+    assert len(_rows(told, "notice_ledger")) == 3
 
 
 def test_many_are_read_in_handfuls_with_a_pause_between_and_each_is_told_once(told, monkeypatch):

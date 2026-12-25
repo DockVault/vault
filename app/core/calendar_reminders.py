@@ -8,14 +8,15 @@ Where an event gave the server only its months nobody is reminded.
 - Who: everybody in the event, its organiser too, but those who said no to that time or to all of it; asked again when
   the notice is sent (still_wanted). Nobody of a vote or of something cancelled, and nobody whose account has no
   calendar (calendar.refusal).
-- How often: whoever organises it, or said yes or maybe, of each time. A yes or a maybe from before the event got a
-  new time counts here too, though they are asked again: somebody who wanted to come is better told once too often
-  than not at all. Of one event nobody is told more often than once in BETWEEN for the same time ahead ("in 10
-  minutes" does not hold back "tomorrow"). What is held back comes after that, if it has not begun by then and is not
-  LATE; of an event with more times than that in one hour, some are never told. Whoever has not answered is told of
-  the first time alone that begins after they were invited, once: an invitation nobody asked for does not make their
-  phone sound day and night. An event that stands for a time of a series counts as that series: for what was answered,
-  where it has no answer of its own, and for how often.
+- How often: whoever organises it, or said yes or maybe, of each time. A yes or a maybe from before the event got a new
+  time counts here too, though they are asked again: somebody who wanted to come is better told once too often than not
+  at all. So does a no to one time that is still there. Of one event nobody is told more often than once in BETWEEN for
+  the same time ahead ("in 10 minutes" does not hold back "tomorrow"). What is held back comes after that, if it has
+  not begun by then and is not LATE; of an event with more times than that in one hour, some are never told. Whoever
+  has not answered is told of the first time alone that begins after they were invited, once, also where they say yes
+  because of it: an invitation nobody asked for does not make their phone sound day and night. An event that stands for
+  a time of a series counts as that series: for what was answered, where it has no answer of its own, and for how
+  often.
 - When: as the person set it for the event, else as their calendar says, always one of AHEAD. A whole day has no
   moment: it is counted from when the person begins to work (CalendarBook), in the time zone they gave, and without one
   the server cannot know their day and does not remind them of it.
@@ -82,9 +83,11 @@ class Due(NamedTuple):
     answered: bool = True            # they organise it, or said yes or maybe
 
     @property
-    def key(self) -> str:
-        return f"{_of(self.whole_id)}:" + (
-            f"{self.event_id}:{cf.seconds(self.starts_at)}:{self.ahead}" if self.answered else FIRST)
+    def keys(self) -> Tuple[str, ...]:
+        """What the ledger gets, and what must not stand there yet. For somebody who has not answered the time as well:
+        they may answer now, and have been told of it."""
+        time_ = f"{_of(self.whole_id)}:{self.event_id}:{cf.seconds(self.starts_at)}:{self.ahead}"
+        return (time_,) if self.answered else (f"{_of(self.whole_id)}:{FIRST}", time_)
 
 
 def _of(whole_id) -> str:
@@ -98,9 +101,12 @@ def on() -> bool:
 
 # --------------------------------------------------------------------------- how soon
 
-def soon(left: timedelta, ahead: int, late: timedelta) -> str:
-    """How soon something with a time of the clock begins, in words. Told in time it is what the person asked for."""
-    minutes = ahead if late < JUST_SAVED else round(left.total_seconds() / 60)
+def soon(starts: datetime, now: datetime, ahead: int, zone: Optional[ZoneInfo] = None) -> str:
+    """How soon something with a time of the clock begins, in words. Told in time it is what the person asked for. A day
+    or more is said by the two dates in their ``zone``: where the clocks change, 24 hours before a quarter past midnight
+    is not the day before."""
+    left = starts - now
+    minutes = ahead if timedelta(minutes=ahead) - left < JUST_SAVED else round(left.total_seconds() / 60)
     if minutes <= 0:
         return "now"
     if minutes < 60:
@@ -108,7 +114,7 @@ def soon(left: timedelta, ahead: int, late: timedelta) -> str:
     hours = round(minutes / 60)
     if hours < 24:
         return "in 1 hour" if hours == 1 else f"in {hours} hours"
-    return in_days(round(hours / 24))
+    return in_days((_day_there(starts, zone) - _day_there(now, zone)).days if zone else round(hours / 24))
 
 
 def in_days(days: int) -> str:
@@ -154,7 +160,7 @@ def _those(db, *more):
     ahead = func.coalesce(CalendarPerson.reminder_minutes, CalendarBook.reminder_minutes, UNLESS_SAID)
     rows = with_answers(db.query(
         CalendarTime.starts_at, CalendarPerson.event_id, CalendarPerson.user_id, CalendarPerson.added_at,
-        CalendarEvent.changed_at, answered.label("answered"),
+        CalendarEvent.changed_at, answered.label("answered"), CalendarBook.zone,
         func.coalesce(CalendarEvent.series_id, CalendarEvent.id).label("whole_id")).select_from(CalendarTime).join(
         CalendarEvent, CalendarEvent.id == CalendarTime.event_id).join(
         CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).outerjoin(
@@ -191,7 +197,7 @@ def due(db, first: datetime, now: datetime) -> Iterable[List[Due]]:
                 wanted == ahead, CalendarEvent.all_day.is_(False), CalendarTime.starts_at > first + before,
                 CalendarTime.starts_at <= now + before, CalendarTime.starts_at > now - AFTER_BEGIN)):
             yield [Due(row.user_id, row.event_id, row.starts_at, ahead,
-                       soon(row.starts_at - now, ahead, now - (row.starts_at - before)),
+                       soon(row.starts_at, now, ahead, _zone(row.zone)),
                        min(row.starts_at + AFTER_BEGIN, now + kept), row.whole_id, row.starts_at - before,
                        row.starts_at, row.answered)
                    for row in some if _there_in_time(row, row.starts_at - before)]
@@ -208,11 +214,18 @@ def _their_days(db) -> List[Tuple[str, ZoneInfo, int]]:
     found = []
     for name, minute in db.query(CalendarBook.zone, CalendarBook.work_from).filter(
             CalendarBook.zone.isnot(None)).distinct().order_by(CalendarBook.zone, CalendarBook.work_from):
-        try:
-            found.append((name, ZoneInfo(name), minute))
-        except (KeyError, ValueError, OSError):         # one that this server's list of zones does not have
-            continue
+        zone = _zone(name)
+        if zone is not None:
+            found.append((name, zone, minute))
     return found
+
+
+def _zone(name: Optional[str]) -> Optional[ZoneInfo]:
+    """None where they gave none, or one that this server's list of zones does not have."""
+    try:
+        return ZoneInfo(name) if name else None
+    except (KeyError, ValueError, OSError):
+        return None
 
 
 def _whole_days(db, days, ahead: int, first: datetime, now: datetime) -> Iterable[List[Due]]:
@@ -291,10 +304,10 @@ def _claim(db, some: List[Due], first: datetime, now: datetime) -> Tuple[List[Du
     from app.core.models import NoticeLedger, User
     people = {user.id for user in db.query(User).filter(User.id.in_({one.user_id for one in some})).order_by(
         User.id).with_for_update(read=True, key_share=True) if cal.refusal(user) is None}
-    told = Told(db, people, {one.key for one in some}, now)
+    told = Told(db, people, {key for one in some for key in one.keys}, now)
     mine, held = [], []
     for one in some:
-        if one.user_id not in people or (one.user_id, one.key) in told.keys:
+        if one.user_id not in people or any((one.user_id, key) in told.keys for key in one.keys):
             continue
         if one.moment <= first and not (one.held_until > now and told.since(one, one.moment - BETWEEN)):
             continue
@@ -302,8 +315,9 @@ def _claim(db, some: List[Due], first: datetime, now: datetime) -> Tuple[List[Du
             held.append(one)
             continue
         mine.append(one)
-        told.keys.add((one.user_id, one.key))
-        told.add(one.user_id, one.key, now)
+        for key in one.keys:
+            told.keys.add((one.user_id, key))
+            told.add(one.user_id, key, now)
     if not mine:
         return [], held
     if db.get_bind().dialect.name == "postgresql":
@@ -311,10 +325,11 @@ def _claim(db, some: List[Due], first: datetime, now: datetime) -> Tuple[List[Du
     else:
         from sqlalchemy.dialects.sqlite import insert
     new = db.execute(insert(NoticeLedger).values([
-        {"id": uuid.uuid4(), "user_id": one.user_id, "dedup_key": one.key, "created_at": now} for one in mine]
+        {"id": uuid.uuid4(), "user_id": one.user_id, "dedup_key": key, "created_at": now}
+        for one in mine for key in one.keys]
     ).on_conflict_do_nothing().returning(NoticeLedger.user_id, NoticeLedger.dedup_key)).all()
     new = {(cal.as_id(user_id), key) for user_id, key in new}
-    return [one for one in mine if (one.user_id, one.key) in new], held
+    return [one for one in mine if all((one.user_id, key) in new for key in one.keys)], held
 
 
 def _tell(some: List[Due]) -> None:
