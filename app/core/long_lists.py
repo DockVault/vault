@@ -30,7 +30,8 @@ What it takes, and what keeps anybody from taking it all:
   a time, so that a slow line is not taken for one that stands still. One that takes too little loses it when somebody
   else waits for room: after SLOW_AFTER_SECONDS, less than SLOW_BYTES_A_SECOND over the last SLOW_WINDOW_SECONDS, or
   than the whole of a large one needs to be through in LARGE_THROUGH_SECONDS. All of these are seconds in which the
-  server waited for the client. As many of them go as the one who waits needs, the slowest first;
+  server waited for the client. As many of them go as the one who waits needs, the slowest first. The log says that
+  in a line, and then in one a minute (``_PutOut``): it is no failure, and nobody can fill the log with it;
 - whoever is signed out or switched off meanwhile gets no further part: the answer breaks off. So it does when what
   decides who sees what of the rows became another (``view``).
 
@@ -43,6 +44,7 @@ import collections
 import contextlib
 import functools
 import json
+import logging
 import time
 from typing import Callable, List, Optional, Sequence, Tuple
 
@@ -54,6 +56,7 @@ from starlette.responses import Response
 
 from app.core import forms_in_memory, hash_slots, off_loop
 
+logger = logging.getLogger("uvicorn.error")
 KiB = 1024
 SHORT_BYTES = 256 * KiB
 SHORT_ROWS = 1000
@@ -81,6 +84,7 @@ _REMEMBERED = 256                                        # accounts of which the
 COUNTED_AT_ONCE = 2.0
 _LOOK_SECONDS = 1.0
 _LOOK_AGAIN_SECONDS = 0.25
+SAY_AGAIN_SECONDS = 60.0
 _clock = time.monotonic
 
 Sized = Sequence[Tuple[object, Optional[int]]]          # (a row's id, the bytes of its texts as they are stored)
@@ -123,6 +127,50 @@ class Never(hash_slots.Busy):
     """No place in memory, nor would one come with nothing else here."""
 
 
+class TooSlow(ConnectionError):
+    """The client took too little of its answer for too long and loses its connection. Raised, for that is how the
+    server learns that an answer broke off."""
+
+
+class _PutOut:
+    """What the log says of them: a line of the first one, and then each minute how many more there were."""
+
+    def __init__(self):
+        self._more, self._loop = 0, None                 # the loop on which the minute runs, if one does
+
+    def one(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._loop is loop:
+            self._more += 1
+            return
+        self._more = 0
+        logger.info("A client took a long answer too slowly and lost its connection. If there are more, the next line "
+                    "about them comes in a minute.")
+        self._a_minute(loop)
+
+    def _a_minute(self, loop) -> None:
+        self._loop = loop
+        loop.call_later(SAY_AGAIN_SECONDS, self._over, loop)
+
+    def _over(self, loop) -> None:
+        more, self._more, self._loop = self._more, 0, None
+        if more:
+            logger.info("Clients that took a long answer too slowly and lost their connection in the last minute: %d.",
+                        more)
+            self._a_minute(loop)
+
+
+_put_out = _PutOut()
+
+
+class NotForTheSlow(logging.Filter):
+    """On the web server's error log, which writes every exception that ends an answer as a failure of the application,
+    with its whole traceback: TooSlow is none (``_PutOut`` says it). Everything else is written as ever."""
+
+    def filter(self, record):  # noqa: A003
+        return not (isinstance(record.exc_info, tuple) and isinstance(record.exc_info[1], TooSlow))
+
+
 class GoingOut:
     """An answer of ``account`` on its way, which holds ``size`` bytes until its client has taken them."""
 
@@ -156,7 +204,8 @@ class GoingOut:
                 still += seconds
                 self._mark()
                 if not going.done() and (still >= STILL_SECONDS or self._gives_way()):
-                    raise ConnectionError("a long answer was taken too slowly")
+                    _put_out.one()
+                    raise TooSlow("a long answer was taken too slowly")
         finally:
             if not going.done():
                 going.cancel()

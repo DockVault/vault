@@ -853,13 +853,16 @@ NO_PUBLIC_ADDRESS_FOR_EMAILED_LINKS = (
 def _install_access_log_redaction() -> None:
     """Attach the access-log redaction filters once (idempotent), covering both run modes:
     `python -m app.api.api_server` and an ASGI server importing `app`. uvicorn writes a WebSocket
-    handshake, with its path and query, to its error log rather than the access log."""
+    handshake, with its path and query, to its error log rather than the access log. That log also gets
+    the filter that keeps a client's slowness from being written as a failure (app/core/long_lists.py)."""
     lg = logging.getLogger("uvicorn.access")
     if not any(isinstance(f, _AccessLogRedactFilter) for f in lg.filters):
         lg.addFilter(_AccessLogRedactFilter())
     lg = logging.getLogger("uvicorn.error")
     if not any(isinstance(f, _WebSocketLogRedactFilter) for f in lg.filters):
         lg.addFilter(_WebSocketLogRedactFilter())
+    if not any(isinstance(f, long_lists.NotForTheSlow) for f in lg.filters):
+        lg.addFilter(long_lists.NotForTheSlow())
 
 
 def _opener_policy_applies(request) -> bool:
