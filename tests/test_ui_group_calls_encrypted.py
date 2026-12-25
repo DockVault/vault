@@ -448,9 +448,10 @@ def test_somebody_put_on_one_pages_list_is_on_the_screen_there(crew):  # noqa: F
         told.keys[name] = key;
     }""")
     call.joins(2)
+    # Nothing is heard of them: named beside the call's time at once, and with a tile a few seconds later.
+    expect(page.locator(".group-call-tile[aria-label='eve']")).to_be_visible(timeout=15000)
     call.sound_goes_on(0, 1, 2)
     assert [p.locator(".group-call-tile").count() for p in call.pages] == [4, 3, 3]
-    expect(page.locator(".group-call-tile[aria-label='eve']")).to_be_visible()
     expect(page.locator("#group-call-check")).to_be_disabled()
     expect(page.locator("#group-call-check-missing")).to_have_text("Not connected to eve yet.")
 
