@@ -174,14 +174,17 @@ newest.
 - **Decide whether the vault keeps addresses at all.** As shipped it records which IP address somebody connected from.
   With `KEEP_NO_ADDRESSES=true` it writes down none. See
   [A vault that keeps no addresses](#a-vault-that-keeps-no-addresses) for what that costs and what it cannot reach.
-- **Keep sign-ins short.** Session Timeout is a limit on not using the vault: about how long a page stays signed in
-  with nobody at it. Whoever works in the vault is kept signed in without being asked: a key, a press or the pointer in
-  the page within the last three minutes (a third of the time, where the timeout is shorter than nine minutes), in a
-  page that shows and has the keyboard, in any tab of the same sign-in. A page that is only open, asks the server
-  something, plays or rings does not count; there the page asks for a minute whether to stay, and then signs out.
-  During a call its person is kept signed in too. "Stay signed in for at most" (24 hours by default) is how long any of
-  this can keep one sign-in going, and nothing extends it: the page says ten minutes before that the sign-in ends. On
-  shared computers choose a short Session Timeout, and tell people to sign out.
+- **Keep sign-ins short.** Session Timeout is how long a page stays signed in with nobody at it, at most: after the
+  last use the sign-in ends between half of that time and the whole of it. Whoever works in the vault is kept signed
+  in without being asked: a key, a press or the moved pointer once half of the time is over, or in the last three
+  minutes before the page would ask (a quarter of the time, where the timeout is shorter than twelve minutes), in a
+  page that shows and has the keyboard, in any tab of the same sign-in. A held key, a pointer that only trembles, and
+  a page that is only open, asks the server something, plays or rings do not count; there the page asks for a minute
+  whether to stay, and then signs out. During a call its person is kept signed in too. "Stay signed in for at most"
+  (24 hours by default) is how long any of this can keep one sign-in going, and nothing extends it: the page says ten
+  minutes before that the sign-in ends. A longer limit counts from the next renewal: whoever has already been told
+  when the sign-in ends signs in again. On shared computers choose a short Session Timeout, and tell people to sign
+  out.
 - **Configure email.** Owners are told of access to their vaults in the app always, and by email only when the
   vault can send email; an owner who seldom signs in learns of it by email.
 - **State a contact** in Settings (the recording notice's contact): it is the address every notice to a vault's
@@ -288,10 +291,11 @@ sign-on needs an `https` address, and an IP address serves it where the provider
 - **Leave the automatic sign-in off where people share computers** (**Sign people in automatically when they open the
   vault**, on the provider's Sessions page, off by default). With it, the length of a sign-in at the vault no longer
   says how often a person proves who they are: the provider does, and whoever sits down at a browser that is still
-  signed in there opens the vault as that person, unless they pressed **Sign out** in it or told it **Do not sign me in
-  automatically on this computer**. Turn it on where each person has a computer of their own that locks by itself, and
-  set the provider's own sign-in frequency to what you want. The vault's second factor is still asked for, unless you
-  count the provider's (above).
+  signed in there opens the vault as that person, unless they pressed **Sign out** in it or told it **Do not sign me
+  in automatically on this computer**. A press on **Sign out** with no connection to the vault counts in that browser
+  only: one that is stopped in the seconds after it can come back with what it held before. Turn it on where each
+  person has a computer of their own that locks by itself, and set the provider's own sign-in frequency to what you
+  want. The vault's second factor is still asked for, unless you count the provider's (above).
 - **Take phone numbers only if you want them in the vault** (**Take phone number**, off by default). Administrators
   see every number, except a temporary administrator under the personal profile. Other people see it on the card with
   a person's details only while Settings, Accounts & Access, **What people see about each other** shows it (off by

@@ -869,9 +869,9 @@ docker exec -i vault python -m app.core.host_operator settings set < rules.json
 
   - The password rules: `password_min_length`, `require_uppercase`, `require_lowercase`, `require_numbers` and
     `require_special`.
-  - How long a sign-in lasts: `session_timeout`, in minutes, about how long a page stays signed in with nobody using
-    it, and `session_renewal_max_hours`, how long work in the vault, a call or "Stay signed in" can keep one sign-in
-    going; 0 for the deployment's own.
+  - How long a sign-in lasts: `session_timeout`, in minutes, how long a page stays signed in with nobody using it (it
+    ends between half of the time and the whole of it after the last use), and `session_renewal_max_hours`, how long
+    work in the vault, a call or "Stay signed in" can keep one sign-in going; 0 for the deployment's own.
   - The second factor: `mfa_mode` (`optional` or `required`), `mfa_required_group_ids` and `mfa_required_user_ids` (the
     departments and people it is required of when it is optional), `mfa_allowed_methods`, `mfa_email_code_ttl_minutes`,
     and for SFTP `mfa_sftp_policy` (`allow` or `temp_credential_only`).
@@ -1522,9 +1522,10 @@ when they have one.
   often people sign in is then up to the provider. It is complete only where the vault trusts the provider's second
   factor; otherwise it stops at the vault's code. **Sign out** ends it until the next sign-in, a page that closed in
   front of the person waits for **Continue with ...**, and each person can tick **Do not sign me in automatically on
-  this computer** in **Your account**, under **Sign-in**. It is not for computers people share: whoever opens the vault
-  in a browser where the last person did not press **Sign out** comes in as that person. Administrators, auditors,
-  temporary credentials, the administration on demand and the installed app always ask for a press.
+  this computer** in **Your account**, under **Sign-in**. After an update or a restart that empties the vault's cache,
+  everybody presses the button once. It is not for computers people share: whoever opens the vault in a browser where
+  the last person did not press **Sign out** comes in as that person. Administrators, auditors, temporary credentials,
+  the administration on demand and the installed app always ask for a press.
 - **People who leave** (all on by default). A provider's back-channel logout ends the sessions it names. When the
   provider refuses a person it knows, their access here ends. After 30 days without a sign-in through the
   provider, the person's SSH keys, temporary credentials and devices pause, and their password, a passkey by itself
