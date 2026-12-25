@@ -27,6 +27,7 @@ from test_ui_sso_sign_in import kept_in
 pytestmark = pytest.mark.ui
 
 SENTENCE = "The vault is busy with this right now. Try again in a moment."
+WAITS = "The vault is busy. This page opens as soon as it answers."
 RIGHTS = "/permissions/users/[^/]+"
 LATE = 25000         # the wait of an answer whose time the page has to guess is up to ten seconds
 
@@ -151,6 +152,46 @@ def test_a_vault_busy_for_every_question_of_a_sign_in_costs_nothing_either(page:
     expect(page.locator("#dashboard-section")).to_be_visible()
 
 
+def test_the_tours_entry_comes_though_the_vault_was_busy_more_than_once(page: Page, people, wrong):
+    """The tour asks for itself, a second after the sign-in, what the page has asked before."""
+    _, user = people("ada")
+    asked = _refuse(page, "/auth/session", times=4)
+    _sign_in(page, user)
+    end = time.monotonic() + 60
+    while time.monotonic() < end and "welcome-tour-btn" not in _menu(page):
+        page.wait_for_timeout(300)
+    assert "welcome-tour-btn" in _menu(page), len(asked)
+    assert len(asked) > 4
+
+
+@pytest.mark.parametrize("section,path", [("chats", "/chat/config"), ("rooms", "/rooms/config")])
+def test_a_page_that_waits_for_a_busy_vault_after_a_reload_says_so(page: Page, people, wrong, section, path):
+    _, user = people("ada")
+    _sign_in(page, user)
+    page.click(f'.sidebar-item[data-section="{section}"]')
+    there = page.locator(f"#{section}-section")
+    expect(there).to_be_visible()
+    _refuse(page, path, tell="4")
+    page.wait_for_load_state("networkidle")       # WebKit throws for every question that a reload cuts off
+    page.reload()
+    expect(there).to_have_attribute("aria-busy", "true", timeout=15000)
+    says = page.locator(".nav-waiting")
+    expect(says).to_have_text(WAITS)
+    expect(says).to_be_visible()
+    assert says.bounding_box()["y"] < 300, "it is not at the top of the page"
+    expect(there).to_be_visible(timeout=LATE)                          # it opens by itself
+    expect(says).to_have_count(0)
+    # Left for another page meanwhile: the sentence does not go with the person.
+    page.unroute_all()
+    _refuse(page, path, tell="4")
+    page.wait_for_load_state("networkidle")
+    page.reload()
+    expect(says).to_have_text(WAITS, timeout=15000)
+    page.click('.sidebar-item[data-section="dashboard"]')
+    expect(page.locator("#dashboard-section")).to_be_visible()
+    expect(says).to_have_count(0)
+
+
 def test_a_dashboards_buttons_come_with_the_rights(page: Page, people, wrong):
     _, user = people("ada")
     _refuse(page, RIGHTS)
@@ -212,7 +253,7 @@ def test_a_guest_lands_in_rooms_and_is_shown_nothing_else_meanwhile(page: Page, 
     section = page.locator("#rooms-section")
     expect(section).to_have_attribute("aria-busy", "true", timeout=15000)      # empty, and waiting
     assert not {"dashboard", "notes", "shared", "uploadlinks", "vaults"} & _menu(page), _menu(page)
-    expect(page.get_by_text("Your rooms are still coming.")).to_be_visible()
+    expect(page.get_by_text(WAITS)).to_be_visible()
     expect(page.locator("#nav-rooms")).to_be_visible(timeout=LATE)
     expect(section).to_be_visible()
     expect(section).not_to_have_attribute("aria-busy", "true")
@@ -316,6 +357,14 @@ def _whole(page: Page, before, vault):
 QUESTION = "#confirm-modal"
 
 
+def _break(page: Page, held):
+    """The question held on its way (it is asked a moment after the name has changed) is answered with a fault."""
+    end = time.monotonic() + 15
+    while not held and time.monotonic() < end:
+        page.wait_for_timeout(50)
+    held[0].fulfill(status=500, headers={"Content-Type": "application/json"}, body='{"detail": "Something broke."}')
+
+
 def test_name_and_rights_change_over_in_one_step(page: Page, people, two_vaults, wrong):
     """From one's own vault to one that may only be read: no moment has the one's name and the other's buttons."""
     _, user, first, _ = two_vaults
@@ -389,9 +438,84 @@ def test_while_a_vault_is_being_opened_nothing_of_the_one_before_stands_under_it
     page.click('[data-vault-tab="info"]')
     expect(page.locator("#info-vault-name")).to_have_text(second["name"])
     # Refused after that: every part of the page is the first vault's again.
-    held[0].fulfill(status=500, headers={"Content-Type": "application/json"}, body='{"detail": "Something broke."}')
+    _break(page, held)
     expect(page.locator("#vault-view-title")).to_have_text(first["name"], timeout=15000)
     _whole(page, {**before, "tab": "files"}, first)
+
+
+def test_what_was_ticked_in_the_vault_before_does_not_stand_under_the_new_ones_name(page: Page, two_vaults, wrong):
+    """Nor the folder it was in. Both are there again when the new one could not be opened."""
+    _, user, first, second = two_vaults
+    _inside(page, user, first)
+    page.locator("#vault-files-table-body .file-check").first.check()
+    bar, path = page.locator("#files-bulk-bar"), page.locator("#vault-breadcrumb")
+    expect(bar).to_be_visible()
+    before = page.evaluate(HERE)
+    assert "Letters" in before["path"], before
+    held = []
+    page.route(lambda url: urlparse(url).path == f"/vaults/{second['id']}/files", lambda route: held.append(route))
+    page.evaluate("(id) => { openVault(id); }", second["id"])
+    expect(page.locator("#vault-view-title")).to_have_text(second["name"], timeout=15000)
+    expect(page.locator("#vault-files-tab")).to_contain_text("Loading files...")
+    expect(path).to_have_text("Root")
+    expect(bar).to_be_hidden()
+    assert page.evaluate("() => state.selectedFileIds.size") == 0
+    _break(page, held)
+    expect(page.locator("#vault-view-title")).to_have_text(first["name"], timeout=15000)
+    assert page.evaluate(HERE) == before
+    expect(bar).to_be_visible()
+    expect(page.locator("#files-bulk-count")).to_have_text("1")
+    expect(page.locator("#vault-files-table-body .file-check").first).to_be_checked()
+
+
+def test_the_buttons_of_ones_own_vault_are_back_when_one_to_read_did_not_open(page: Page, people, two_vaults, wrong):
+    _, user, first, _ = two_vaults
+    other, _ = people("eve")
+    read = other.create_vault(name=unique("Only to read"))
+    try:
+        given = other.post(f"/vaults/{read['id']}/permissions", json={"user_id": user["id"], "level": "read"})
+        assert given.status_code in (200, 201), given.text
+        before = _inside(page, user, first)
+        shown = """() => [...document.querySelectorAll('#vault-view-section button, [data-vault-tab]')]
+            .filter((e) => getComputedStyle(e).display !== 'none' && e.getClientRects().length)
+            .map((e) => e.id || e.dataset.vaultTab || e.textContent.trim())"""
+        own = page.evaluate(shown)
+        assert "upload-file-btn" in own and "settings" in own, own
+        held = []
+        page.route(lambda url: urlparse(url).path == f"/vaults/{read['id']}/files", lambda route: held.append(route))
+        page.evaluate("(id) => { openVault(id); }", read["id"])
+        expect(page.locator("#vault-view-title")).to_have_text(read["name"], timeout=15000)
+        assert not {"upload-file-btn", "settings"} & set(page.evaluate(shown))
+        _break(page, held)
+        expect(page.locator("#vault-view-title")).to_have_text(first["name"], timeout=15000)
+        assert page.evaluate(shown) == own
+        assert page.evaluate(HERE) == before
+    finally:
+        other.delete_vault(read["id"])
+
+
+def test_a_passphrase_typed_late_opens_nothing_over_the_vault_opened_meanwhile(page: Page, two_vaults, wrong):
+    client, user, first, second = two_vaults
+    _inside(page, user, first)
+    # The second one is told to be a zero-knowledge vault, and the question for the passphrase stands until answered.
+    def answer(route):
+        got = route.fetch()
+        route.fulfill(response=got, json={**got.json(), "type": "zero_knowledge"})
+    page.route(lambda url: urlparse(url).path == f"/vaults/{second['id']}", answer)
+    page.evaluate("() => { window.zkEnsureUnlocked = () => new Promise((ok) => { window.__typed = ok; }); }")
+    third = client.create_vault(name=unique("Third"))
+    try:
+        page.evaluate("(id) => { openVault(id); }", second["id"])
+        page.wait_for_function("() => window.__typed", timeout=15000)
+        assert page.evaluate(HERE)["open"] == first["id"]
+        page.evaluate("(id) => openVault(id)", third["id"])
+        expect(page.locator("#vault-view-title")).to_have_text(third["name"], timeout=15000)
+        now = page.evaluate(HERE)
+        page.evaluate("() => window.__typed()")
+        page.wait_for_timeout(1500)
+        assert page.evaluate(HERE) == now and now["open"] == third["id"]
+    finally:
+        client.delete_vault(third["id"])
 
 
 @pytest.mark.parametrize("how", ["cancelled", "wrong"])

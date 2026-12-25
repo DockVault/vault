@@ -1960,7 +1960,8 @@ function navItemHidden(item) {
 // hidden, opens the dashboard; the page behind it is never loaded, so it asks the server nothing,
 // before the answer says it is this account's.
 const navDeciding = new Map();   // section -> { promise, resolve }, from sign-in until its item is decided
-let navWaiting = null;           // { section, target }: the section on screen, empty, waiting for its answer
+let navWaiting = null;           // { target, said, timer }: the section on screen, empty, waiting for its answer
+const NAV_WAIT_SAYS_MS = 1500;   // the empty page says why it is empty, unless the answer comes sooner
 
 function navBeginDeciding(sections) {
     sections.forEach((section) => {
@@ -1986,8 +1987,10 @@ function navItemRefused(item) {
 // The section that was waiting for its answer is left: by the answer itself, by going elsewhere, by signing out.
 function navStopWaiting() {
     if (!navWaiting) return;
-    const target = navWaiting.target;
+    const { target, said, timer } = navWaiting;
     navWaiting = null;
+    clearTimeout(timer);
+    said.remove();
     if (target) { target.style.visibility = ''; target.removeAttribute('aria-busy'); }
 }
 
@@ -1998,13 +2001,19 @@ function navOpenWhileDeciding(item, section) {
     document.querySelectorAll('.sidebar-item').forEach(i => i.classList.remove('active'));
     document.querySelectorAll('.content-section').forEach(s => s.classList.remove('active'));
     const target = document.getElementById(`${section}-section`);
+    const said = _el('p', 'text-secondary p-md nav-waiting');
+    said.setAttribute('role', 'status');
     if (target) {
         // Nothing of the page is drawn or read out until it is known to be this account's.
         target.style.visibility = 'hidden';
         target.setAttribute('aria-busy', 'true');
         target.classList.add('active');
+        target.before(said);
     }
-    const mine = navWaiting = { section, target };
+    const timer = setTimeout(() => {
+        said.textContent = 'The vault is busy. This page opens as soon as it answers.';
+    }, NAV_WAIT_SAYS_MS);
+    const mine = navWaiting = { target, said, timer };
     navDeciding.get(section).promise.then(() => {
         if (navWaiting !== mine) return;   // the person went elsewhere by the sidebar, or signed out
         navStopWaiting();
@@ -17224,6 +17233,9 @@ async function openVault(vaultId, options) {
             applyVaultViewPermissions(isOwner, canWrite, canManage);
             stopVaultFileWatch();
             state.currentFiles = [];
+            state.selectedFileIds = new Set();
+            updateBreadcrumb();
+            updateFilesBulkBar();
             filesPlaceSays('Loading files...');
             saveNavState();
         }

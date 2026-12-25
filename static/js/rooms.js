@@ -319,8 +319,7 @@
         guestShell(true);
         if (waitingHere() || typeof navigateToSection !== 'function') return;
         R.waited = true;
-        navigateToSection('rooms');
-        showToast('The vault is busy. Your rooms are still coming.', 'info');
+        navigateToSection('rooms');         // which says that the vault is busy
     }
 
     function waitingHere() {

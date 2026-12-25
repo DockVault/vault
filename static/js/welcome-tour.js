@@ -897,16 +897,30 @@
         if (item) item.hidden = !session || !!(session.is_temp_session || session.is_scoped_temp);
     }
 
+    // The session, for the menu's entry, which comes with the answer. The vault was busy: asked again, as everything a
+    // sign-in asks (app.js, askAgainForSession). That late, it brings the entry alone: the first tour does not open
+    // over what the person has begun meanwhile, and is still due at the next sign-in.
+    function askSession(asked) {
+        return request('/auth/session').then((session) => {
+            if (asked === turn) showMenuItem(session);
+            return session;
+        }, (e) => {
+            if (asked !== turn) return null;
+            showMenuItem(null);
+            if (typeof askAgainForSession === 'function') askAgainForSession('tour', e, () => { askSession(asked); });
+            return null;
+        });
+    }
+
     // After a sign-in: the menu's "Take the tour" for an account's own session, and the first tour if it is due.
     // Resolves true when the tour opened.
     async function afterSignIn() {
         const asked = turn;
-        const answers = await Promise.all([within(request('/auth/session'), ANSWER_WITHIN_MS),
+        const answers = await Promise.all([within(askSession(asked), ANSWER_WITHIN_MS),
             within(request('/users/me/preferences'), ANSWER_WITHIN_MS)]);
         if (asked !== turn) return false;
         const session = answers[0];
         const prefs = answers[1];
-        showMenuItem(session);
         const user = me();
         const id = user && user.id ? String(user.id) : '';
         if (!shouldOpen(prefs, session)) {

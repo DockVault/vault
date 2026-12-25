@@ -691,6 +691,40 @@ out({ waiting, after, aside, leftAlone, back, closedAside, replay, saved: asked.
     assert got["saved"] == [], "stepping aside and a close that is not the person's keep nothing"
 
 
+def test_a_busy_vault_costs_nobody_the_menus_entry_and_a_late_answer_opens_no_tour():
+    got = _node("""
+const later = [];
+global.askAgainForSession = (name, e, ask) => { later.push([name, e.message, ask]); return true; };
+const signOut = () => { screen.classList.remove('active'); changed(screen); };
+const signIn = () => { screen.classList.add('active'); changed(screen); };    // the page checks 900 ms later
+arrange({}, null, { 'GET /auth/session': new Error('busy') });
+signIn();
+await sleep(1100);
+const first = { open: T.isOpen(), menu: item.hidden, waits: later.map((l) => l.slice(0, 2)) };
+later.pop()[2]();                                       // busy once more
+await sleep(20);
+const second = { menu: item.hidden, waits: later.length };
+arrange({});
+later.pop()[2]();                                       // answered at last: the first tour is due, and is not opened
+await sleep(1500);
+const answered = { menu: item.hidden, open: T.isOpen(), waits: later.length };
+// The answer of a session that has ended changes nothing.
+signOut();
+arrange({}, null, { 'GET /auth/session': new Error('busy') });
+signIn();
+await sleep(1100);
+arrange({});
+signOut();
+later.pop()[2]();
+await sleep(20);
+out({ first, second, answered, left: { menu: item.hidden } });
+""")
+    assert got["first"] == {"open": False, "menu": True, "waits": [["tour", "busy"]]}
+    assert got["second"] == {"menu": True, "waits": 1}
+    assert got["answered"] == {"menu": False, "open": False, "waits": 0}
+    assert got["left"] == {"menu": True}
+
+
 def test_a_check_that_fails_or_is_overtaken_by_a_sign_out_opens_nothing_and_a_sign_out_closes_it():
     got = _node("""
 const posts = () => asked.filter((a) => a.startsWith('POST')).length;
