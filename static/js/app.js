@@ -1675,6 +1675,27 @@ function listFailedWords(e, what) {
     return `${what} ${serverWords(e) || 'Try again in a moment.'}`;
 }
 
+// The lists that many pages ask for, at the sign-in, at every page and at each return to the tab: their last answer is
+// kept in this page's memory with its mark, and the next question asks only whether there is anything new since. Kept as
+// it came, so that what one page does to its list is in no other's.
+const LISTS_ASKED_AGAIN = ['/vaults', '/chat/conversations'];
+// In characters: a longer list is asked for whole each time.
+const LIST_KEPT_MOST = 4 * 1024 * 1024;
+const _listsKept = new Map();
+
+// What is kept of `endpoint` for the session `ended` belongs to, where `options` is a plain question for it.
+function _listKept(endpoint, options, ended) {
+    if (!LISTS_ASKED_AGAIN.includes(endpoint) || (options.method || 'GET') !== 'GET') return null;
+    const kept = _listsKept.get(endpoint);
+    return kept && kept.ended === ended ? kept : { ended, tag: null, text: null };
+}
+
+function _keepList(endpoint, ended, response, text) {
+    _listsKept.delete(endpoint);
+    const tag = response.headers.get('ETag');
+    if (tag && ended === _sessionsEnded && text.length <= LIST_KEPT_MOST) _listsKept.set(endpoint, { ended, tag, text });
+}
+
 function apiRequest(endpoint, options = {}) {
     const asked = _sessionsEnded;
     const dropped = () => new Promise(() => {});
@@ -1724,6 +1745,8 @@ async function _apiRequestNow(endpoint, options = {}) {
         delete sent.list;
         delete sent.onBusy;
         if (options.list) sent.signal = options.list.signal;
+        const kept = _listKept(endpoint, options, sentEnded);
+        if (kept && kept.tag) headers['If-None-Match'] = kept.tag;
         const response = await (reads
             ? _fetchWhenFree(`${API_BASE}${endpoint}`, sent, () => sentEnded === _sessionsEnded, options.onBusy)
             : fetch(`${API_BASE}${endpoint}`, sent));
@@ -1732,6 +1755,8 @@ async function _apiRequestNow(endpoint, options = {}) {
             console.log(`API Request: ${options.method || 'GET'} ${endpoint}`, response.status);
         }
         
+        if (response.status === 304 && kept && kept.tag) return JSON.parse(kept.text);
+
         // Parse response body for error details
         let data;
         const contentType = response.headers.get('content-type');
@@ -1740,6 +1765,7 @@ async function _apiRequestNow(endpoint, options = {}) {
             // instead of throwing "Unexpected end of JSON input".
             const raw = await response.text();
             data = raw ? JSON.parse(raw) : null;
+            if (kept && response.ok) _keepList(endpoint, sentEnded, response, raw);
         } else if (!response.ok) {
             // Non-JSON error response
             const text = await response.text();
@@ -5532,6 +5558,7 @@ function logout(how, reason) {
     if (window.SessionTabs) SessionTabs.sessionEnded(authToken, asked);  // whose it was and where, before it is cleared
     _sessionsEnded += 1;      // answers to calls made until now are dropped (apiRequest)
     giveUpListQuestions(null);    // and nothing more of them is asked, nor made by the server
+    _listsKept.clear();
     // The next person's sign-in on this page holds its token here until the page goes (the wait for /users/me after
     // a second factor, the moment before the replacement unloads it): no tail of this session may sign it out.
     _renewedAway.clear();

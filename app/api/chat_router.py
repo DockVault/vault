@@ -35,7 +35,7 @@ from app.core import rooms as rooms_core
 from app.core import search as search_core
 from app.core.database import get_db
 from app.core.models import User
-from app.core.response_hash_utils import ITEMS, JsonList
+from app.core.response_hash_utils import ITEMS, JsonList, JsonListWithETag
 
 router = api_router(tags=["Chat"])
 
@@ -328,17 +328,22 @@ def _made_aside(request, db, user, people, make):
 def list_conversations(current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
                        request: Request = None):
     """The caller's conversations, newest first, each with its members, last message and unread count; and the groups
-    they are invited to (``invitations``: the group's name and who asked, nothing more of it)."""
+    they are invited to (``invitations``: the group's name and who asked, nothing more of it). With an ETag: a page
+    asks for the list at every return to it, and is told 304 where nothing in it changed."""
     from app.core import group_invites
     _ready(current_user)
 
     def make(session, user):
         _ready(user)
         shape = {"conversations": [ITEMS], "invitations": group_invites.waiting_for(session, user)}
-        return JsonList(shape), ([one] for one in chat.one_by_one(session, user))
-    return _made_aside(request, db, current_user, chat.people_listed, make) or {
-        "conversations": chat.list_for(db, current_user),
-        "invitations": group_invites.waiting_for(db, current_user)}
+        return JsonListWithETag(request, shape), ([one] for one in chat.one_by_one(session, user))
+    aside = _made_aside(request, db, current_user, chat.people_listed, make)
+    if aside is not None:
+        return aside
+    answer, items = make(db, current_user)
+    for some in items:
+        answer.add(some)
+    return answer.answer()
 
 
 @router.post("/chat/conversations")

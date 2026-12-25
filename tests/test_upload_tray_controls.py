@@ -1418,7 +1418,7 @@ def test_two_resume_clicks_behind_a_full_gate_are_one_run_and_a_landed_row_is_ne
 
 
 DRAWN = ("render() {", "_patchRow(row, it) {", "_buildRow(it) {", "_renderSub(sub, it) {", "_buildControls(el, it) {",
-         "_percent(it) {", "_statusLabel(status) {")
+         "_percent(it) {", "_statusLabel(status) {", "_nameShown(it) {")
 
 MINI_DOM = """
     // A DOM just big enough for the shipped render(): what is asserted below is what is DRAWN.

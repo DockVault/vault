@@ -108,6 +108,8 @@ def test_the_uploads_the_listing_and_the_previews_go_through_it():
                      r"const sent = \{ \.\.\.options, headers \};\s+"
                      r"delete sent\.list;\s+delete sent\.onBusy;\s+"
                      r"if \(options\.list\) sent\.signal = options\.list\.signal;\s+"
+                     r"const kept = _listKept\(endpoint, options, sentEnded\);\s+"
+                     r"if \(kept && kept\.tag\) headers\['If-None-Match'\] = kept\.tag;\s+"
                      r"const response = await \(reads\s+\? _fetchWhenFree\(`\$\{API_BASE\}\$\{endpoint\}`, sent, "
                      r"\(\) => sentEnded === _sessionsEnded, options\.onBusy\)", js)  # a sign-out ends the wait
     previews = re.findall(r"(\w+)\(`[^`]*/files/\$\{\w+\}/preview`", js)

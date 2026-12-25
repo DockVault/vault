@@ -8,7 +8,9 @@
   * accepting puts them in from the newest message on; declining, withdrawing and the sender leaving end it;
   * a choice is kept as the person picked it, also when it is the deployment's default that day.
 """
+import json
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
@@ -57,7 +59,8 @@ def _add(w, who, cid, *people):
 
 def _listing(w, who):
     with _db(w) as db:
-        return routes.list_conversations(current_user=_me(db, who), db=db)
+        answer = routes.list_conversations(current_user=_me(db, who), db=db, request=SimpleNamespace(headers={}))
+        return json.loads(answer.body)
 
 
 def _answer(w, who, cid, how):

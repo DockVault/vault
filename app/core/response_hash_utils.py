@@ -250,6 +250,24 @@ class JsonList:
         return InPieces(self._all())
 
 
+class JsonListWithETag(JsonList):
+    """The same answer with an ETag, made of its bytes: 304 when the caller has it already."""
+
+    def __init__(self, request: Request, shape=(ITEMS,)):
+        super().__init__(shape)
+        self._request = request
+
+    def answer(self) -> Response:
+        pieces = self._all()
+        digest = hashlib.sha256()
+        for piece in pieces:
+            digest.update(piece)
+        etag = digest.hexdigest()
+        if check_if_none_match(self._request, etag):
+            return create_not_modified_response()
+        return InPieces(pieces, headers={"ETag": f'"{etag}"', "Cache-Control": "no-cache"})
+
+
 class ItemsWithETag(JsonList):
     """The answer of a list ``{"items": [...]}``, or of another ``shape``: 304 when the caller has it already, else the
     list with its ETag. Byte for byte what ``handle_conditional_response`` makes of it."""
