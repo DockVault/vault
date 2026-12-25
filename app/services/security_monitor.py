@@ -387,12 +387,10 @@ class SecurityMonitor:
             return int(count)
         except Exception as e:
             _cache_guard_record_failure(time.time())
-            # redis_key embeds the raw username:ip (see _windowed_count callers), so sanitize it
-            # before it reaches the log -- a CRLF-carrying username must not forge log lines here,
-            # the same defence record_failed_login already applies to its own log output.
+            # Never the key, which names a person's account and the place (an address, or its stand-in), nor the
+            # server's own words, which can quote the command with its key.
             logger.warning(
-                f"Security monitor Redis counter unavailable "
-                f"({_sanitize_for_log(redis_key)}): {e}; using in-memory fallback")
+                f"Security monitor Redis counter unavailable ({type(e).__name__}); using in-memory fallback")
             # The in-memory deque only holds THIS request's events (the monitor is per-request), so
             # thresholds can no longer trip -> detection is effectively blind. Surface that to operators.
             self._signal_detection_degraded()

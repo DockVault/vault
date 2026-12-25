@@ -104,16 +104,10 @@ def test_error_paths_do_not_leak_exception_text():
 
 
 @pytest.mark.unit
-def test_security_monitor_fallback_log_sanitizes_user_controlled_values():
-    # _windowed_count's redis_key embeds the RAW "username:ip" (see its callers), and the
-    # Redis-unavailable warning logs that key -- so it must sanitize it, or a CRLF-carrying
-    # username forges log lines (CWE-117) on the fallback path, the same defence
-    # record_failed_login already applies to its own log output. The alert-resolved log names no
-    # one: who resolved the alert is in its row and the audit log.
+def test_the_security_monitors_log_lines_name_nobody():
+    # What the Redis-unavailable warning says is in tests/test_security_monitor_cache_guard.py. The
+    # alert-resolved log names no one: who resolved the alert is in its row and the audit log.
     src = _read("app/services/security_monitor.py")
-    assert "_sanitize_for_log(redis_key)" in src, \
-        "the Redis-fallback warning must sanitize redis_key before logging it"
-    assert "({redis_key})" not in src, "redis_key must not be interpolated into the log raw"
     assert 'logger.info(f"Security alert {alert_id} resolved")' in src, \
         "the alert-resolved log must say only which alert was resolved"
     assert "resolved_by)}" not in src and "resolved by {" not in src, \

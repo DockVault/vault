@@ -736,7 +736,8 @@ return {over, tostring(reset_at)}
             
         except Exception as e:
             _cb_record_failure(time.time())  # trip the breaker after repeated failures
-            logger.error(f"Rate limit check failed: {e}", exc_info=True)
+            # Only the kind of error: a server that refuses the command quotes it, with the key that names the caller.
+            logger.error(f"Rate limit check failed: {type(e).__name__}")
             if not fail_open:
                 # Fail closed: signal the caller so it can deny the request or
                 # fall back to a durable throttle. Never silently allow

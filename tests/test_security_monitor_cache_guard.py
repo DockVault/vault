@@ -119,6 +119,36 @@ def test_the_counter_skips_the_socket_while_the_guard_is_open():
     A._cache_guard_record_success()
 
 
+def test_what_a_failed_count_logs_names_neither_the_account_nor_the_place(caplog):
+    """The key has both in it, and a server that refuses the command quotes it with its key."""
+    A._cache_guard_record_success()
+    key = "security:failed_login:mallory:203.0.113.7"
+
+    class _Refuses:
+        def incrby(self, key, amount):
+            raise RuntimeError(f"unknown command 'INCRBY', with args beginning with: '{key}' '{amount}'")
+    mon = _counter_monitor(fail=True)
+    mon.redis = _Refuses()
+    with caplog.at_level("INFO"):
+        assert mon._windowed_count(key, 600, mon._fallback) == 99
+    (said,) = [r.getMessage() for r in caplog.records if "counter unavailable" in r.getMessage()]
+    assert "mallory" not in said and "203.0.113.7" not in said and "RuntimeError" in said
+    A._cache_guard_record_success()
+
+
+def test_what_a_failed_limit_check_logs_names_no_caller(caplog):
+    class _Refuses:
+        def eval(self, script, count, key, *arguments):
+            raise RuntimeError(f"unknown command 'EVAL', with args beginning with: '{script[:9]}' '{count}' '{key}'")
+    limiter = R.RateLimiter.__new__(R.RateLimiter)
+    limiter.redis = _Refuses()
+    R._cb_record_success()
+    with caplog.at_level("INFO"):
+        assert limiter._sliding_window_check("rate_limit:login_ip:203.0.113.7", 5, 60)[0] is True
+    R._cb_record_success()
+    assert "Rate limit check failed: RuntimeError" in caplog.text and "203.0.113.7" not in caplog.text
+
+
 def test_a_failed_counter_op_leaves_the_limiter_breaker_closed_and_opens_the_guard():
     from collections import deque
     R._cb_record_success()
