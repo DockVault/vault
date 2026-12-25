@@ -8448,7 +8448,7 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         _revoke_sessions(db, user_id=target.id, actor_username=actor_name, why="password")
         sign_in.spend_sign_ins_under_way(db, target.id)
         if for_someone_else:
-            # The sessions end; the account's SSH keys do not, and sign in to SFTP as before. The person is told.
+            # The sessions end; the account's passkeys and SSH keys do not, and sign in as before. The person is told.
             _remind_of_ssh_keys_once_committed(db, target)
         return {}
     if kind == cc.RESET_LINK:
@@ -9939,19 +9939,39 @@ def _devices_that_sync(db, user_id) -> int:
         Device.expires_at.is_(None) | (Device.expires_at > datetime.utcnow())).count()
 
 
+def _passkeys_that_sign_in_alone(db, user) -> int:
+    """How many of the account's passkeys sign ``user`` in without the password (:func:`_passkey_signs_in_alone`). A
+    new password leaves them all, so whoever sets one is told of them."""
+    from app.core import webauthn_settings
+    from app.core.models import WebAuthnCredential
+    if not webauthn_settings.usable_passkeys(db, user.id):
+        return 0
+    return sum(1 for key in db.query(WebAuthnCredential).filter(WebAuthnCredential.user_id == user.id,
+                                                                WebAuthnCredential.retired_at.is_(None)).all()
+               if getattr(key, "uv_initialized", False) and _passkey_signs_in_alone(db, user, key)
+               and webauthn_settings.why_a_key_is_no_factor(db, key) is None)
+
+
 def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str] = None) -> Optional[dict]:
-    """The notice that tells ``user`` of what the account keeps that signs in without the password, its SSH keys and
-    its registered devices, for _send_ssh_key_reminder; None for an account with neither. It opens with how the
-    password came to be new: reset by a link, changed by the person (``changed``), or ``opening`` in the caller's
-    own words. The web app shows no devices, so who ends one is an administrator (DELETE /devices/{device_id})."""
+    """The notice that tells ``user`` of what the account keeps that signs in without the password, its passkeys, its
+    SSH keys and its registered devices, for _send_ssh_key_reminder; None for an account with none of them. It opens
+    with how the password came to be new: reset by a link, changed by the person (``changed``), or ``opening`` in the
+    caller's own words. The web app shows no devices, so who ends one is an administrator (DELETE
+    /devices/{device_id})."""
     from app.core.health import check_sftp_status
     from app.core.models import UserSSHKey
     kept = db.query(UserSSHKey.id).filter(UserSSHKey.user_id == user.id).count()
     runs_sftp = check_sftp_status() != "disabled"
     devices = _devices_that_sync(db, user.id)
-    if not (kept or devices):
+    passkeys = _passkeys_that_sign_in_alone(db, user)
+    if not (kept or devices or passkeys):
         return None
     said = [opening or f"Your password was {'changed' if changed else 'reset'}."]
+    if passkeys:
+        some, still = (("1 passkey", "It still signs") if passkeys == 1 else
+                       (f"{passkeys} passkeys", "They still sign"))
+        said.append(f"Your account has {some}. {still} you in without the password: a new password does not remove a "
+                    "passkey. Look at them under Your account, and remove any you do not recognise.")
     if kept:
         keys, still = (("1 SSH key", "It still signs") if kept == 1 else (f"{kept} SSH keys", "They still sign"))
         if runs_sftp:
@@ -9964,12 +9984,14 @@ def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str]
     if devices:
         some, sync = (("1 registered device", "It still syncs") if devices == 1 else
                       (f"{devices} registered devices", "They still sync"))
-        said.append(f"Your account {'also ' if kept else ''}has {some}. {sync} the vaults you gave "
+        said.append(f"Your account {'also ' if kept or passkeys else ''}has {some}. {sync} the vaults you gave "
                     f"{'it' if devices == 1 else 'them'}: a new password does not remove a device. If you do not know "
                     "of one, ask an administrator to remove it.")
-    what = " and ".join([*(["SSH keys"] if kept else []), *(["devices"] if devices else [])])
+    kinds = [name for name, any_kept in (("passkeys", passkeys), ("SSH keys", kept), ("devices", devices)) if any_kept]
+    what = " and ".join([", ".join(kinds[:-1]), kinds[-1]] if kinds[:-1] else kinds)
     return {"user_id": str(user.id), "title": f"Your account keeps its {what}", "body": " ".join(said),
-            "target": account_targets.SFTP if kept else account_targets.PROFILE}
+            "target": (account_targets.SIGN_IN if passkeys else account_targets.SFTP if kept
+                       else account_targets.PROFILE)}
 
 
 def _send_ssh_key_reminder(notice: dict) -> None:
@@ -9979,10 +10001,10 @@ def _send_ssh_key_reminder(notice: dict) -> None:
 
 def _remind_of_ssh_keys(db, user, *, changed: bool = False) -> None:
     """After a password reset by link, or the person's own change of their password (``changed``): tell the
-    account, in the app, of the SSH keys and registered devices it keeps. A new password ends the account's sessions
-    and leaves both, and each signs in without the password; someone who set a new one because another person may have
-    had the account should look at them. Nothing is said to an account with neither. Best-effort, after the commit: it
-    never undoes the reset or the change."""
+    account, in the app, of the passkeys, SSH keys and registered devices it keeps. A new password ends the account's
+    sessions and leaves these, and each signs in without the password; someone who set a new one because another
+    person may have had the account should look at them. Nothing is said to an account with none. Best-effort, after
+    the commit: it never undoes the reset or the change."""
     try:
         notice = _ssh_key_reminder(db, user, changed=changed)
         if notice:
@@ -14133,7 +14155,7 @@ async def update_own_account(
             pass
         answer = person_details.onto(db, UserResponse.model_validate(user), user.id)
         if "password" in changes:
-            # As after a reset by link: the new password left the account's SSH keys where they were.
+            # As after a reset by link: the new password left the account's passkeys and SSH keys where they were.
             _remind_of_ssh_keys(db, user, changed=True)
         return answer
 

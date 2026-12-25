@@ -80,6 +80,27 @@ def test_the_host_and_a_temporary_administrator_never_send_each_other_the_work(m
         assert command in run_admins.NO_SIGN_IN_DETAILS
 
 
+def test_a_password_reset_from_the_host_answers_how_many_passkeys_it_leaves(world, capsys, monkeypatch):
+    """A reset link and a temporary password leave the account's passkeys, which sign it in without either. The tool on
+    the host says so, and a reset of the second factor ends them."""
+    from app.core import webauthn_settings
+    monkeypatch.setattr(webauthn_settings, "address_now", lambda: "vault.example.test")
+    w = world
+    ann = _person(w, "ann", email="ann@example.com")
+    with w.factory() as s:
+        for n in range(2):
+            s.add(m.WebAuthnCredential(user_id=ann, credential_id=b"key %d" % n, public_key_cose=b"key", cose_alg=-7,
+                                       uv_initialized=True, discoverable=True, asked_after_password=False,
+                                       rp_id="vault.example.test"))
+        s.commit()
+    for more in ((), ("--temporary-password",)):
+        answer, code, _err = _host(capsys, "reset-password", *_named("ann"), *more)
+        assert code == 0 and answer["passkeys_stay"] == 2, answer
+    assert _host(capsys, "reset-second-factor", *_named("ann"))[1] == 0
+    answer, code, _err = _host(capsys, "reset-password", *_named("ann"))
+    assert code == 0 and answer["passkeys_stay"] == 0, answer
+
+
 def test_reset_of_a_person_still_works_from_the_host_under_the_personal_profile(world, capsys, monkeypatch):
     """A person's password and second factor, each reset from the host under the personal profile: made and
     recorded as the server's operator's, as on a standard deployment."""

@@ -1,9 +1,9 @@
 """After a password reset by link, after a change of one's own password, and after a password somebody else set,
-the account is told of the SSH keys and the registered devices it keeps.
+the account is told of the passkeys, the SSH keys and the registered devices it keeps.
 
-A new password ends the account's sessions and leaves both, and each signs in without the password. Someone who set a
+A new password ends the account's sessions and leaves them, and each signs in without the password. Someone who set a
 new one because another person may have had the account is told they are there, and what to do about them; an account
-with neither is told nothing. Offline, on the SQLite copy of the model.
+with none is told nothing. Offline, on the SQLite copy of the model.
 
 A password an administrator set (or a user who manages users, an approved request, the server's operator) is one
 the person did not choose: they are told once the change is committed, and the administrator's dialog says that
@@ -42,6 +42,8 @@ def db():
 @pytest.fixture(autouse=True)
 def sftp_runs(monkeypatch):
     monkeypatch.setenv("RUN_SFTP", "1")
+    from app.core import webauthn_settings
+    monkeypatch.setattr(webauthn_settings, "address_now", lambda: "vault.example.test")    # passkeys work there
 
 
 @pytest.fixture
@@ -91,6 +93,54 @@ def test_an_account_with_keys_is_told_they_are_kept(db, told):
     _key(db, alice, "server")
     api._remind_of_ssh_keys(db, alice)
     assert "Your account has 2 SSH keys. They still sign in to SFTP as you" in told[-1][3]
+
+
+def _passkey(db, user, **state):
+    from app.core.models import WebAuthnCredential
+    db.add(WebAuthnCredential(**{"user_id": user.id, "credential_id": uuid.uuid4().bytes, "public_key_cose": b"key",
+                                 "cose_alg": -7, "uv_initialized": True, "discoverable": True,
+                                 "rp_id": "vault.example.test", **state}))
+    db.commit()
+
+
+def test_an_account_with_passkeys_is_told_they_sign_in_without_the_password(db, told, monkeypatch):
+    """Whoever had the account may have added one, and it lasts: a new password is no answer to it. Only the ones that
+    sign the account in by themselves are counted: a retired one, one that never checked the person and one that comes
+    after the password are not, nor is another account's."""
+    from datetime import datetime
+    alice, bob = _user(db, "alice"), _user(db, "bob")
+    _passkey(db, bob)
+    for state in ({"retired_at": datetime(2026, 11, 1)}, {"uv_initialized": False}, {"discoverable": False},
+                  {"rp_id": "old.example.test"}):
+        _passkey(db, alice, **state)
+    api._remind_of_ssh_keys(db, alice)
+    assert told == [] and api._passkeys_that_sign_in_alone(db, alice) == 0
+    with monkeypatch.context() as off:                      # one that never checked the person comes after the password
+        off.setattr("app.core.webauthn_settings.require_uv", lambda: False)
+        assert api._passkeys_that_sign_in_alone(db, alice) == 0
+    _passkey(db, alice)
+    api._remind_of_ssh_keys(db, alice)
+    ((ids, ntype, title, body, target),) = told
+    assert ids == [str(alice.id)] and ntype == "account_changed" and target == "#profile/sign-in"
+    assert title == "Your account keeps its passkeys"
+    assert "Your account has 1 passkey. It still signs you in without the password" in body
+    assert "a new password does not remove a passkey" in body and "remove any you do not recognise" in body
+    _passkey(db, alice, asked_after_password=False)          # one from the offer signs in alone just the same
+    _key(db, alice, "laptop")
+    _device(db, alice)
+    api._remind_of_ssh_keys(db, alice, changed=True)
+    _ids, _ntype, title, body, target = told[-1]
+    assert title == "Your account keeps its passkeys, SSH keys and devices" and target == "#profile/sign-in"
+    assert body.startswith("Your password was changed. Your account has 2 passkeys. They still sign you in ")
+    assert "Your account has 1 SSH key." in body and "Your account also has 1 registered device." in body
+
+
+def test_whose_passkey_comes_after_the_password_is_told_of_none(db, told):
+    ada = _user(db, "ada")
+    ada.role = RoleEnum.ADMIN
+    _passkey(db, ada)
+    api._remind_of_ssh_keys(db, ada)
+    assert told == []
 
 
 def _device(db, user, **state):
@@ -359,6 +409,7 @@ def test_the_administrators_dialog_says_the_keys_stay_and_where_to_remove_them()
     assert "signs this person out everywhere" in said
     assert "Their SSH keys stay valid and still sign in to SFTP" in said
     assert "in their row under Users, SSH keys" in said
+    assert "Their passkeys stay valid too: remove them there, or reset the second factor" in said
     # Inside the form, above the fields, and shown: not the hidden note the dialog fills for some accounts.
     assert dialog.index('id="change-password-keys-note"') < dialog.index('id="change-password-new"')
     assert "hidden" not in note.group(0) and "display" not in note.group(0)

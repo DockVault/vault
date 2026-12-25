@@ -1558,7 +1558,8 @@ def _run(args, api) -> int:
                     details={"updated_username": user.username, "changes": {"password": "changed"},
                              "by": "host operator"})
                 return _answer({"ok": True, "account": user.username, "secret": secret,
-                                "secret_kind": "temporary_password"})
+                                "secret_kind": "temporary_password",
+                                "passkeys_stay": api._passkeys_that_sign_in_alone(db, user)})
             try:
                 outcome = api._credential_change(db, None, user, cc.RESET_LINK,
                                                  summary="Password reset link created by the host operator",
@@ -1575,7 +1576,8 @@ def _run(args, api) -> int:
                          "by": "host operator"})
             return _answer({"ok": True, "account": user.username, "secret": outcome.result["reset_link"],
                             "secret_kind": "reset_link",
-                            "expires_in_minutes": outcome.result["expires_in_minutes"]})
+                            "expires_in_minutes": outcome.result["expires_in_minutes"],
+                            "passkeys_stay": api._passkeys_that_sign_in_alone(db, user)})
 
         if args.action == "unlock":
             from datetime import datetime, timezone

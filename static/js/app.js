@@ -10165,6 +10165,14 @@ function _resetEnds(u) {
     return ends ? ' ' + ends.charAt(0).toUpperCase() + ends.slice(1) : '';
 }
 
+// A new password ends the person's sessions and leaves their passkeys: said before a reset link is made.
+function _passkeysStay(u) {
+    const n = Number(u && u.passkey_count) || 0;
+    if (!n) return '';
+    return n === 1 ? ' Their passkey stays valid: resetting the second factor ends it too.'
+        : ` Their ${n} passkeys stay valid: resetting the second factor ends them too.`;
+}
+
 // Remove one person's photo (static/js/profile-photo.js): they may add another.
 async function removeUserPhoto(userId, btn) {
     const u = (usersView.users || []).find(x => x.id === userId);
@@ -11513,7 +11521,8 @@ function attachUserListeners() {
             // A password set through the link means for an account that never had one what any other does.
             const note = (u && u.password_set_note) || '';
             if (!await confirmCredentialChange(u, 'The link is emailed',
-                'Email a password-reset link to ' + username + '?' + (note ? ' ' + note : ''), 'Send reset link',
+                'Email a password-reset link to ' + username + '?' + _passkeysStay(u) + (note ? ' ' + note : ''),
+                'Send reset link',
                 note || undefined)) return;
             btn.disabled = true;
             try {
@@ -11536,7 +11545,7 @@ function attachUserListeners() {
             const note = (u && u.password_set_note) || '';
             if (!await confirmCredentialChange(u, 'This link is created',
                 'Create a one-time password-reset link for ' + username + '? Anyone with the link can set a new password for this account. It is shown once, expires, and can be used only once; using it signs the account out everywhere.'
-                    + (note ? ' ' + note : ''),
+                    + _passkeysStay(u) + (note ? ' ' + note : ''),
                 'Create reset link', note || undefined)) return;
             btn.disabled = true;
             try {

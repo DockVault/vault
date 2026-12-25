@@ -15114,6 +15114,12 @@ class DockVault:
             if (answer.get("secret") or "").startswith("/"):
                 advice += " Open it on your vault's address (ALLOWED_HOSTS is not set, so it has no host)."
         print(pal.paint("  Done for %s; recorded as the host operator's change." % username, "green"))
+        stay = answer.get("passkeys_stay")
+        if isinstance(stay, int) and stay > 0:
+            print(pal.paint("  %s keeps %d passkey%s, and a new password does not end %s: %s without it. If somebody "
+                            "else may have had the account, use reset-second-factor too, which ends them all."
+                            % (username, stay, "" if stay == 1 else "s", "it" if stay == 1 else "them",
+                               "it signs in" if stay == 1 else "they sign in"), "yellow"))
         self._emit_secret("\n".join([
             pal.paint("\n  ===== %s =====" % heading, "bold", "yellow"),
             "    " + (answer.get("secret") or ""),

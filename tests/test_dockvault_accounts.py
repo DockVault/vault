@@ -119,6 +119,21 @@ def test_a_temporary_password_is_asked_for_and_shown_the_same_way(app, monkeypat
     assert "Tmp-Pw-123!x" in app.shown[0] and "change it" in app.shown[0]
 
 
+@pytest.mark.parametrize("stay, said", [
+    (1, "alice keeps 1 passkey, and a new password does not end it: it signs in without it."),
+    (3, "alice keeps 3 passkeys, and a new password does not end them: they sign in without it."),
+    (0, None), (None, None), ("7", None)])
+def test_a_password_reset_says_which_passkeys_go_on_signing_in(app, monkeypatch, capsys, stay, said):
+    tool = _Tool({"lookup": ACCOUNT, "reset-password": {"ok": True, "account": "alice", "secret": SECRET,
+                                                        "secret_kind": "reset_link", "expires_in_minutes": 5,
+                                                        "passkeys_stay": stay}})
+    monkeypatch.setattr(app, "_run_account_tool", tool)
+    app.accounts(_args("--action", "reset-password", "--username", "alice", "--confirm-username", "alice",
+                       "--non-interactive"))
+    out = " ".join(capsys.readouterr().out.split())
+    assert (said in out and "reset-second-factor too" in out) if said else "passkey" not in out
+
+
 def test_approving_passes_the_confirmation_and_shows_a_link_on_the_terminal(app, monkeypatch, capsys):
     tool = _Tool({"approve": {"ok": True, "approved": {"label": "Password reset link", "target_username": "alice",
                                                        "requested_by": "bob"}, "secret": SECRET}})

@@ -227,12 +227,25 @@ await tick();
 carol.credential_change = { by: 'bob', at: '2026-06-13T10:00:00Z', window_ends: '2026-06-27T10:00:00Z' };
 document.querySelector('.copy-reset-link-btn').click();
 await tick();
-out({ confirms, asked: asked.map((a) => a.path) });
-""", ("_changedBy", "pendingApproval", "confirmCredentialChange", "fillSsoStandingBadges", "attachUserListeners"))
+// Nor does a new password end the person's passkeys.
+carol.credential_change = null;
+carol.passkey_count = 2;
+document.querySelector('.copy-reset-link-btn').click();
+await tick();
+carol.passkey_count = 1;
+document.querySelector('.send-reset-link-btn').click();
+await tick();
+out({ confirms: confirms.slice(0, 3), stay: confirms.slice(3).map((c) => c[0]), asked: asked.map((a) => a.path) });
+""", ("_changedBy", "pendingApproval", "confirmCredentialChange", "fillSsoStandingBadges", "_passkeysStay",
+      "attachUserListeners"))
     copy, send, held = got["confirms"]
     assert copy[0].startswith("Create a one-time password-reset link for carol? Anyone with the link can set a new "
                               "password for this account.")
     assert copy[0].endswith(" " + NEVER) and copy[1:] == ["Create reset link", None]
     assert send[0] == "Email a password-reset link to carol? " + NEVER
     assert held[0].endswith("This link is created only when another administrator approves it. " + NEVER)
+    two, one = got["stay"]
+    assert two.endswith("everywhere. Their 2 passkeys stay valid: resetting the second factor ends them too. " + NEVER)
+    assert one == "Email a password-reset link to carol? Their passkey stays valid: resetting the second factor ends " \
+                  "it too. " + NEVER
     assert got["asked"] == []            # each confirmation was declined: nothing was sent
