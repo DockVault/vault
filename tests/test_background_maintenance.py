@@ -147,6 +147,20 @@ def test_an_invalid_leftover_of_an_interrupted_build_is_dropped_and_built_again(
     assert f"DROP INDEX CONCURRENTLY IF EXISTS {IDX}" in conn.sql()
 
 
+def test_an_index_that_must_be_made_anew_is_dropped_though_it_is_valid_and_built_again():
+    """Mutation: a valid index left alone, as the step that builds it leaves it: caught."""
+    again = BM.rebuild_index(STEP)
+    c = _Conn(states=["valid", "valid"])
+    assert BM.run_steps(_Engine(c), [again]) == {IDX: "rebuilt"}
+    assert _kinds(c.sql()) == ["timeout", "lock", "state", "reader?", "drop", "create", "state", "unlock"]
+    c = _Conn(states=["absent", "valid"])
+    assert BM.run_steps(_Engine(c), [again]) == {IDX: "built"} and "drop" not in _kinds(c.sql())
+    c = _Conn(states=["valid"], old_reader=True)                 # beside a backup the index stays as it is
+    assert BM.run_steps(_Engine(c), [again]) == {IDX: "waiting"} and "drop" not in _kinds(c.sql())
+    with pytest.raises(ValueError):
+        BM.rebuild_index(BM.drop_index("ix_probe_old"))
+
+
 def test_a_second_process_waits_for_the_one_that_is_at_work():
     """One lock for every step, whatever its name: two builds at once wait for each other. Mutation: a lock for each
     step: caught."""
@@ -268,6 +282,7 @@ def test_nothing_here_ever_waits_without_a_lock_timeout():
 
 @pytest.mark.parametrize("step,conn", [
     (STEP, lambda: _Conn(states=["invalid", "valid"])),
+    (BM.rebuild_index(STEP), lambda: _Conn(states=["valid", "valid"])),
     (BM.drop_index("ix_probe_old"), lambda: _Conn(states=["valid", "absent"])),
     (BM.statement("probe", "ALTER TABLE probe SET (fillfactor = 90)", "SELECT done FROM c"), lambda: _Conn(done=[0, 1])),
 ])

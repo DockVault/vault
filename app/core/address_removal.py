@@ -20,8 +20,9 @@ What was stored goes with the pruner's passes (app/core/retention.py, every 15 m
   the waiting time an administrator's has, because .env asks for it and not an account. It begins once the hour it was
   asked in is sealed, so it is done within about two hours and a half where nothing is held.
 
-Each ends with PostgreSQL's own statistics on its tables (``_statistics``): a sample of a column's values, which the
-server keeps apart from the rows and which would name addresses that are gone from them.
+Each ends with PostgreSQL's own statistics on its tables (``_statistics``): a sample of the values of a column, and of
+an index over a part of one, which the server keeps apart from the rows and which would name addresses that are gone
+from them.
 
 The files of the log pull are cleaned when they are opened (app/services/log_sink.py). ``status`` says how far it is,
 for the Settings page and the start's lines: done, or what it waits for. What none of this reaches is in
@@ -301,14 +302,15 @@ def _cache_cleared() -> bool:
         return False
 
 
-# The columns the two jobs empty that PostgreSQL samples (it takes none of a JSON value's), and whether any address
-# still in a sample is one left behind: a person's own words may name one, and a sealed or packed value says nothing.
+# The columns the two jobs empty that PostgreSQL samples (it does so with JSONB, audit_logs.recorded, and not with
+# JSON), and whether any address still in a sample is one left behind: a person's own words may name one, and a sealed
+# or packed value says nothing.
 _SAMPLED_STORED = {"active_sessions": {"ip_address": True}, "receiver_upload_sessions": {"client_ip": True},
                    "pending_logins": {"client_ip": True}, "sign_in_lockouts": {"source": True},
                    "sign_in_phantoms": {"key": True}, "rate_limit_records": {"identifier": True},
                    "notifications": {"body": False}, "sso_sessions": {"id_token_enc": False}}
 _SAMPLED_RECORDED = {"security_alerts": {"ip_address": True, "message": True}, "security_records": {"address": True},
-                     "audit_logs": {"ip_address": True}, "audit_archive_blocks": {"payload": False}}
+                     "audit_logs": {"ip_address": True, "recorded": True}, "audit_archive_blocks": {"payload": False}}
 _ANALYZE_SECONDS, _LOCK_SECONDS = 300, 2
 
 
@@ -316,7 +318,8 @@ def _statistics(p, tables) -> bool:
     """Make PostgreSQL's statistics on ``tables`` ({table: {column: whether an address in its sample is one left}})
     again from the rows as they are now. It takes no sample of a table with no rows and keeps the one it had: there,
     and where one still names an address, the column's is dropped by giving the column the type it has, which writes no
-    row. False when it could not be done now: the next pass tries again."""
+    row. An index with a sample of its own that names one is built again (_indexes_made_again). False when it could not
+    be done now: the next pass tries again."""
     from sqlalchemy import text
     done = True
     for table, columns in tables.items():
@@ -333,6 +336,7 @@ def _statistics(p, tables) -> bool:
                     kind = db.execute(text("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = "
                                            "to_regclass(:t) AND attname = :c"), {"t": table, "c": column}).scalar_one()
                     db.execute(text(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE {kind}"))
+            done = _indexes_made_again(p, table) and done
         except Exception as exc:  # noqa: BLE001 -- asked again by the next pass
             from app.core import retention
             retention._say(f"Warning: the database's statistics on {table} could not be made again "
@@ -352,6 +356,31 @@ def _still_sampled(p, table, columns) -> List[str]:
             "WHERE schemaname = current_schema() AND tablename = :t"), {"t": table}).all()
     return [name for name, common, bounds in samples if name in columns
             and (empty or (columns[name] and (holds_address(common) or holds_address(bounds))))]
+
+
+def _indexes_made_again(p, table) -> bool:
+    """An index over a part of a column (the address in audit_logs.recorded) has a sample of its own, under its own name,
+    and keeps it once no row belongs to it any more: only an index made anew is without. So each of the vault's own on
+    ``table`` (app/core/background_maintenance.py STEPS) whose sample names an address is dropped and built again beside
+    whoever reads and writes, each in a transaction of its own. A build that broke off, now or before, is finished
+    first. False while one is not there as it should be."""
+    from sqlalchemy import text
+    from app.core import background_maintenance as bm
+    todo = []
+    with p.transaction() as db:
+        engine = db.get_bind().engine
+        for step in bm.STEPS:
+            if step.kind != bm.CREATE_INDEX or f" ON {table} " not in step.sql:
+                continue
+            samples = db.execute(text(
+                "SELECT most_common_vals::text, histogram_bounds::text FROM pg_stats "
+                "WHERE schemaname = current_schema() AND tablename = :i"), {"i": step.name}).all()
+            if any(holds_address(sample) for row in samples for sample in row):
+                todo.append(bm.rebuild_index(step))
+            elif bm.index_state(db, step.name) != "valid":
+                todo.append(step)
+    made = bm.run_steps(engine, todo) if todo else {}
+    return all(outcome in ("present", "built", "rebuilt") for outcome in made.values())
 
 
 # --------------------------------------------------------------------------- the two jobs

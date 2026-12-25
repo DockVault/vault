@@ -32,13 +32,14 @@ Every start runs each step in STEPS, in order, and these rules make that safe to
   message can carry values). Nothing here is a schema step: the schema is complete without it, and /health never calls
   it incomplete over a step.
 
-Steps are made with create_index(), drop_index() and statement() and added to STEPS.
+Steps are made with create_index(), drop_index() and statement() and added to STEPS. rebuild_index() is for a caller
+that must have one of these indexes made anew, by the same rules (app/core/address_removal.py).
 """
 from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from sqlalchemy import text
@@ -56,6 +57,7 @@ RETRY_AT_MOST_SECONDS = 3600.0
 
 CREATE_INDEX = "create_index"
 DROP_INDEX = "drop_index"
+REBUILD_INDEX = "rebuild_index"
 STATEMENT = "statement"
 
 
@@ -74,6 +76,14 @@ def create_index(name: str, create_sql: str) -> Step:
             or create_sql.startswith(f"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS {name} ")):
         raise ValueError(f"{name}: the statement must be CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS {name}")
     return Step(name, CREATE_INDEX, create_sql)
+
+
+def rebuild_index(step: Step) -> Step:
+    """The step that drops the index ``step`` builds, a valid one too, and builds it again. Stopped between the two, it
+    leaves no index or an invalid one, which ``step`` itself makes good at the next start."""
+    if step.kind != CREATE_INDEX:
+        raise ValueError(f"{step.name}: only an index that a step builds can be built again")
+    return replace(step, kind=REBUILD_INDEX)
 
 
 def drop_index(name: str) -> Step:
@@ -187,7 +197,7 @@ def index_state(conn, name: str) -> str:
 
 def run_step(conn, step: Step, announce=None) -> str:
     """Run one step on an AUTOCOMMIT connection. Returns ``present`` (nothing to do), ``built``,
-    ``rebuilt`` (an invalid leftover was dropped first), ``dropped``, ``absent`` (nothing to drop),
+    ``rebuilt`` (one there was, or an invalid leftover, was dropped first), ``dropped``, ``absent`` (nothing to drop),
     ``applied``, ``busy`` (another process is at work), ``waiting`` (a build, beside a transaction open for long) or
     ``failed`` (it ran and did not take effect). Raises what the database raises; the caller logs it.
     ``announce(step)`` is called just before the step changes anything."""
@@ -197,16 +207,16 @@ def run_step(conn, step: Step, announce=None) -> str:
     if not conn.execute(_LOCK_SQL, params).scalar():
         return "busy"
     try:
-        if step.kind == CREATE_INDEX:
+        if step.kind in (CREATE_INDEX, REBUILD_INDEX):
             state = index_state(conn, step.name)
-            if state == "valid":
+            if state == "valid" and step.kind == CREATE_INDEX:
                 return "present"
             if conn.execute(_OLD_READER_SQL, {"ms": LOCK_TIMEOUT_MS}).scalar():
                 return "waiting"
             if announce is not None:
                 announce(step)
             leftover = text(f"DROP INDEX CONCURRENTLY IF EXISTS {step.name}")
-            if state == "invalid":
+            if state != "absent":
                 conn.execute(leftover)
             try:
                 conn.execute(text(step.sql))
@@ -218,7 +228,7 @@ def run_step(conn, step: Step, announce=None) -> str:
                 raise
             if index_state(conn, step.name) != "valid":
                 return "failed"
-            return "rebuilt" if state == "invalid" else "built"
+            return "rebuilt" if state != "absent" else "built"
         if step.kind == DROP_INDEX:
             if index_state(conn, step.name) == "absent":
                 return "absent"

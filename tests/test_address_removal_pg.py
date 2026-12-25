@@ -4,7 +4,8 @@ real PostgreSQL in a throwaway container (docker).
 Beside a table the server keeps a sample of each column's values (pg_statistic, read through pg_stats), which it makes
 again only once enough rows changed, and never for a table that has none left. So after a removal the old addresses
 stood there, and VACUUM FULL left them. Each job that takes them out ends with the statistics of its tables made again;
-of a table left empty, and of a column whose sample names an address still, they are dropped.
+of a table left empty, and of a column whose sample names an address still, they are dropped. An index over a part of a
+column (audit_logs.recorded) has a sample of its own, which goes only with the index: it is built again.
 """
 import secrets
 import shutil
@@ -24,6 +25,7 @@ set_bare_api_env()
 
 from _throwaway_pg import reclaim_stale  # noqa: E402
 from app.core import address_removal as gone  # noqa: E402
+from app.core import background_maintenance as bm  # noqa: E402
 from app.core import models as m  # noqa: E402
 from app.core import retention  # noqa: E402
 
@@ -62,6 +64,7 @@ def engine():
         else:
             pytest.skip("throwaway postgres never accepted a connection: %r" % last)
         m.Base.metadata.create_all(made)
+        assert "failed" not in bm.run_steps(made).values(), "the indexes a vault gets once it serves"
         yield made
     finally:
         made.dispose()
@@ -97,8 +100,10 @@ def full(engine):
         rows(m.SecurityAlert, lambda n: dict(id=one(), event_type="failed_login", severity="warning",
                                              ip_address=_address(n), message=f"WARNING: 5 failures from {_address(n)}"))
         rows(m.SecurityRecord, lambda n: dict(id=one(), at=NOW, kind="login_failure", name="x", address=_address(n)))
+        # Some rows with the address itself, the others with a shortened one, as the recording levels wrote them.
         rows(m.AuditLog, lambda n: dict(id=one(), timestamp=NOW, action="login", status="success",
-                                        ip_address=_address(n)))
+                                        ip_address=None if n % 2 else _address(n),
+                                        recorded={"ip": f"203.0.113.{n}/32"} if n % 2 else None))
     _analyze(engine)
     return engine
 
@@ -118,7 +123,25 @@ def _sampled(engine):
 
 ALL = {"active_sessions.ip_address", "receiver_upload_sessions.client_ip", "pending_logins.client_ip",
        "sign_in_lockouts.source", "sign_in_phantoms.key", "rate_limit_records.identifier", "notifications.body",
-       "security_alerts.ip_address", "security_alerts.message", "security_records.address", "audit_logs.ip_address"}
+       "security_alerts.ip_address", "security_alerts.message", "security_records.address", "audit_logs.ip_address",
+       "audit_logs.recorded", "ix_audit_logs_recorded_ip.expr"}
+RECORDED = {"security_alerts.ip_address", "security_alerts.message", "security_records.address",
+            "audit_logs.ip_address", "audit_logs.recorded", "ix_audit_logs_recorded_ip.expr"}
+IP_INDEX = "ix_audit_logs_recorded_ip"
+
+
+def _removed_from_the_audit_log(engine, but="NULL"):
+    """What the removal through the chain does to the rows: ``but`` is what the column keeps beside the address."""
+    with engine.begin() as c:
+        c.execute(text(f"UPDATE audit_logs SET ip_address = NULL, recorded = {but}"))
+
+
+def _index(engine):
+    """(its number, whether it is valid) of the index over the addresses in audit_logs.recorded, or None."""
+    with engine.connect() as c:
+        row = c.execute(text("SELECT c.oid, i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
+                             "WHERE c.relname = :n"), {"n": IP_INDEX}).first()
+        return row and tuple(row)
 
 
 @pytest.fixture
@@ -149,11 +172,8 @@ def jobs(full, monkeypatch):
 def test_nothing_the_server_sampled_names_an_address_once_the_two_jobs_are_over(full, jobs):
     assert set(_sampled(full)) == ALL, "the control: they stand there before"
     jobs(gone.run_stored)
-    left = set(_sampled(full))
-    assert left == {"security_alerts.ip_address", "security_alerts.message", "security_records.address",
-                    "audit_logs.ip_address"} and jobs.record()["stored"] is True
-    with full.begin() as c:                                              # what the removal through the chain does
-        c.execute(text("UPDATE audit_logs SET ip_address = NULL"))
+    assert set(_sampled(full)) == RECORDED and jobs.record()["stored"] is True
+    _removed_from_the_audit_log(full)
     jobs(gone.run_recorded)
     assert _sampled(full) == {} and jobs.record()["cleared_at"] and jobs.said[-1].endswith("are gone")
     # The counts by address were deleted: their tables are empty, of which the server takes no sample.
@@ -165,6 +185,73 @@ def test_nothing_the_server_sampled_names_an_address_once_the_two_jobs_are_over(
     assert kinds["sign_in_lockouts.source"] == "character varying" and kinds["sign_in_phantoms.key"].startswith("character")
 
 
+def test_the_index_over_the_shortened_addresses_is_built_again_only_where_its_sample_names_one(full, jobs):
+    """No row belongs to it any more, so PostgreSQL makes no new sample of it and keeps the old one, through a VACUUM
+    FULL too. Mutation: only the table's own name asked for in pg_stats, as before: caught."""
+    jobs(gone.run_stored)
+    before = _index(full)
+    _removed_from_the_audit_log(full)
+    with full.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+        c.execute(text("VACUUM FULL ANALYZE audit_logs"))
+    assert set(_sampled(full)) & {"audit_logs.recorded", f"{IP_INDEX}.expr"} == {f"{IP_INDEX}.expr"}, "the control"
+    jobs(gone.run_recorded)
+    assert _sampled(full) == {} and jobs.record()["cleared_at"]
+    after = _index(full)
+    assert after[1] is True and after[0] != before[0]
+    with full.connect() as c:
+        assert c.execute(text("SELECT pg_get_indexdef(CAST(:n AS regclass))"), {"n": IP_INDEX}).scalar().endswith(
+            "USING btree (((recorded ->> 'ip'::text))) WHERE (recorded IS NOT NULL)")
+
+
+def test_an_index_whose_rows_give_it_a_new_sample_is_left_as_it_is(full, jobs):
+    jobs(gone.run_stored)
+    before = _index(full)
+    _removed_from_the_audit_log(full, but="""'{"signin_name": "0a0b0c0d0e0f"}'::jsonb""")
+    jobs(gone.run_recorded)
+    assert _sampled(full) == {} and jobs.record()["cleared_at"] and _index(full) == before
+
+
+@pytest.mark.parametrize("broken", ["invalid", "dropped"])
+def test_an_index_whose_build_broke_off_is_finished_before_the_vault_says_gone(full, jobs, broken):
+    """A stop between the drop and the end of the build leaves none, or one PostgreSQL calls invalid. Its sample is gone
+    with it, so only the index itself says that the step was not finished. Mutation: only the sample asked for: caught."""
+    jobs(gone.run_stored)
+    _removed_from_the_audit_log(full)
+    with full.begin() as c:
+        c.execute(text(f"DROP INDEX {IP_INDEX}"))
+        if broken == "invalid":
+            c.execute(text(f"CREATE INDEX {IP_INDEX} ON audit_logs ((recorded->>'ip')) WHERE recorded IS NOT NULL"))
+            c.execute(text("UPDATE pg_index SET indisvalid = false WHERE indexrelid = CAST(:n AS regclass)"),
+                      {"n": IP_INDEX})
+    with full.connect() as reader:                                      # a backup, older than a build may wait for
+        reader.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
+        reader.execute(text("SELECT 1 FROM vaults"))
+        monkey = pytest.MonkeyPatch()
+        monkey.setattr(bm, "LOCK_TIMEOUT_MS", 200)
+        try:
+            time.sleep(0.5)
+            jobs(gone.run_recorded)
+        finally:
+            monkey.undo()
+        said = jobs.record()
+        assert said["cleared_at"] is None and said["waits"] == [gone.STATISTICS_WAIT]
+        assert (_index(full) or (0, False))[1] is False
+        reader.rollback()
+    jobs(gone.run_recorded)
+    assert _index(full)[1] is True and jobs.record()["cleared_at"] and _sampled(full) == {}
+
+
+def test_every_index_over_a_part_of_a_column_is_one_the_step_can_build_again(full):
+    """An index with a sample of its own on one of these tables that no step builds would keep its sample for good."""
+    with full.connect() as c:
+        found = {name for name, in c.execute(text(
+            "SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = "
+            "i.indrelid WHERE i.indexprs IS NOT NULL AND t.relname = ANY(:t)"),
+            {"t": list({**gone._SAMPLED_STORED, **gone._SAMPLED_RECORDED})})}
+    built = {step.name for step in bm.STEPS if step.kind == bm.CREATE_INDEX and " ON audit_logs " in step.sql}
+    assert IP_INDEX in found and found <= built
+
+
 def test_a_table_somebody_reads_for_long_is_asked_again_and_nobody_waits_for_it(full, jobs, monkeypatch):
     """Dropping a column's statistics needs the table for itself for a moment: it gives up after two seconds, and the
     record says over only once it was done."""
@@ -173,9 +260,7 @@ def test_a_table_somebody_reads_for_long_is_asked_again_and_nobody_waits_for_it(
         began = time.monotonic()
         jobs(gone.run_stored)
         assert time.monotonic() - began < 30
-        assert not jobs.record().get("stored") and set(_sampled(full)) & ALL == {
-            "sign_in_phantoms.key", "security_alerts.ip_address", "security_alerts.message", "security_records.address",
-            "audit_logs.ip_address"}
+        assert not jobs.record().get("stored") and set(_sampled(full)) & ALL == {"sign_in_phantoms.key", *RECORDED}
         assert any("statistics on sign_in_phantoms could not be made again" in line for line in jobs.said)
         assert not any("203.0.113." in line for line in jobs.said)
         reader.rollback()
@@ -196,4 +281,4 @@ def test_the_tables_and_columns_named_are_all_the_jobs_empty(full):
     for table, columns in {**gone._SAMPLED_STORED, **gone._SAMPLED_RECORDED}.items():
         assert set(columns) <= set(m.Base.metadata.tables[table].columns.keys()), table
     named = {f"{t}.{c}" for t, columns in {**gone._SAMPLED_STORED, **gone._SAMPLED_RECORDED}.items() for c in columns}
-    assert set(_sampled(full)) <= named
+    assert set(_sampled(full)) <= {*named, f"{IP_INDEX}.expr"}
