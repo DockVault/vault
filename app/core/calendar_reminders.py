@@ -8,10 +8,14 @@ Where an event gave the server only its months nobody is reminded.
 - Who: everybody in the event, its organiser too, but those who said no to that time or to all of it; asked again when
   the notice is sent (still_wanted). Nobody of a vote or of something cancelled, and nobody whose account has no
   calendar (calendar.refusal).
-- How often: whoever organises it, or said yes or maybe, of each time, but of one event at most once in BETWEEN.
-  Whoever has not answered of the first time alone that begins after they were invited, once: an invitation nobody
-  asked for does not make their phone sound day and night. An event that stands for a time of a series counts as that
-  series: for what was answered, where it has no answer of its own, and for how often.
+- How often: whoever organises it, or said yes or maybe, of each time. A yes or a maybe from before the event got a
+  new time counts here too, though they are asked again: somebody who wanted to come is better told once too often
+  than not at all. Of one event nobody is told more often than once in BETWEEN for the same time ahead ("in 10
+  minutes" does not hold back "tomorrow"). What is held back comes after that, if it has not begun by then and is not
+  LATE; of an event with more times than that in one hour, some are never told. Whoever has not answered is told of
+  the first time alone that begins after they were invited, once: an invitation nobody asked for does not make their
+  phone sound day and night. An event that stands for a time of a series counts as that series: for what was answered,
+  where it has no answer of its own, and for how often.
 - When: as the person set it for the event, else as their calendar says, always one of AHEAD. A whole day has no
   moment: it is counted from when the person begins to work (CalendarBook), in the time zone they gave, and without one
   the server cannot know their day and does not remind them of it.
@@ -25,7 +29,7 @@ Where an event gave the server only its months nobody is reminded.
   before where it was opened, or changed, less than two days before (votes). In the bell too: it asks for something.
 - Many at once: they are read in handfuls of HANDFUL, with a pause of SPREAD seconds between two while the minute lasts.
 
-What was looked at last is remembered only to look at less; it decides nothing.
+What was looked at last, and since when something is held back, is remembered only to look at less; it decides nothing.
 """
 from __future__ import annotations
 
@@ -56,7 +60,8 @@ SPREAD = 2.0
 SPREAD_MOST = 45.0
 KEY = "calendar"
 A_DAY, AN_HOUR = timedelta(days=1), timedelta(hours=1)
-# Of one event nobody is told more often. The looks come at full minutes, but not to the second (A_BIT).
+# Of one event nobody is told more often, for the same time ahead. The looks come at full minutes, but not to the
+# second (A_BIT).
 BETWEEN, A_BIT = timedelta(minutes=15), timedelta(seconds=30)
 FIRST = "first"                      # what the ledger has for somebody who has not answered, in place of a time
 # "Tomorrow" is wrong once it is: how long a browser's push service may keep such a word at most.
@@ -72,6 +77,8 @@ class Due(NamedTuple):
     says: str
     until: datetime                  # from then on it is of no use
     whole_id: uuid.UUID              # the series the event stands for a time of, or the event
+    moment: datetime                 # when they were to be told
+    held_until: datetime             # held back, it is told until then: until it begins, or its day is over
     answered: bool = True            # they organise it, or said yes or maybe
 
     @property
@@ -118,14 +125,15 @@ def work_begins(day: date, minute: int, zone: ZoneInfo) -> datetime:
 
 def _to_its_series():
     """For an event that stands for a time of a series: what its person said to that time, or to all, of the series."""
-    from sqlalchemy import or_, select
+    from sqlalchemy import func, or_, select
     from sqlalchemy.orm import aliased
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson
     said, series = aliased(CalendarAnswer), aliased(CalendarEvent)
-    return select(said.answer).join(series, series.id == said.event_id).where(
+    since, ever = cal.what_counts(said, series.asked_revision), cal.what_counts(said, None)
+    return select(func.coalesce(since, ever)).join(series, series.id == said.event_id).where(
         said.event_id == CalendarEvent.series_id, said.user_id == CalendarPerson.user_id,
         or_(said.time_at == CalendarEvent.replaces, said.time_at == cal.ALL_TIMES),
-        said.revision >= series.asked_revision).order_by(said.time_at.desc()).limit(1).correlate(
+        func.coalesce(since, ever).isnot(None)).order_by(since.is_(None), said.time_at.desc()).limit(1).correlate(
         CalendarEvent, CalendarPerson).scalar_subquery()
 
 
@@ -135,7 +143,7 @@ def _those(db, *more):
     from sqlalchemy import and_, exists, func, not_, or_
     from sqlalchemy.orm import aliased
     from app.core.models import CalendarBook, CalendarEvent, CalendarPerson, CalendarTime
-    its_own, with_answers = cal.answers()
+    its_own, with_answers = cal.answers(older=True)
     word = func.coalesce(func.nullif(its_own, ""), _to_its_series(), "")
     answered = or_(CalendarEvent.organiser_id == CalendarPerson.user_id, word != "")
     earlier = aliased(CalendarTime)
@@ -183,7 +191,8 @@ def due(db, first: datetime, now: datetime) -> Iterable[List[Due]]:
                 CalendarTime.starts_at <= now + before, CalendarTime.starts_at > now - AFTER_BEGIN)):
             yield [Due(row.user_id, row.event_id, row.starts_at, ahead,
                        soon(row.starts_at - now, ahead, now - (row.starts_at - before)),
-                       min(row.starts_at + AFTER_BEGIN, now + kept), row.whole_id, row.answered)
+                       min(row.starts_at + AFTER_BEGIN, now + kept), row.whole_id, row.starts_at - before,
+                       row.starts_at, row.answered)
                    for row in some if _there_in_time(row, row.starts_at - before)]
         yield from _whole_days(db, days, ahead, first, now)
 
@@ -206,23 +215,30 @@ def _their_days(db) -> List[Tuple[str, ZoneInfo, int]]:
 
 
 def _whole_days(db, days, ahead: int, first: datetime, now: datetime) -> Iterable[List[Due]]:
+    """A day before is the day before, at the hour they begin to work: 23 or 25 hours, where the clocks change."""
     from app.core.models import CalendarBook, CalendarEvent, CalendarTime
-    before = timedelta(minutes=ahead)
+    whole, rest = ahead // 1440, timedelta(minutes=ahead % 1440)
     for name, zone, minute in days:
-        day = (now + before).replace(tzinfo=timezone.utc).astimezone(zone).date()
-        if work_begins(day, minute, zone) - before > now:
-            day -= A_DAY
-        moment = work_begins(day, minute, zone) - before
-        today = now.replace(tzinfo=timezone.utc).astimezone(zone).date()
+        today = _day_there(now, zone)
+        begins = _day_there(now + rest, zone)
+        moment = work_begins(begins, minute, zone) - rest
+        if moment > now:
+            begins -= A_DAY
+            moment = work_begins(begins, minute, zone) - rest
+        day = begins + timedelta(days=whole)
         if moment <= first or day < today:              # a look that comes past midnight: that day is over
             continue
+        over = work_begins(today + A_DAY, 0, zone)
         rows, wanted = _those(db)
         for some in _in_handfuls(rows.filter(
                 wanted == ahead, CalendarEvent.all_day.is_(True), CalendarBook.zone == name,
                 CalendarBook.work_from == minute, CalendarTime.starts_at == datetime(day.year, day.month, day.day))):
-            yield [Due(row.user_id, row.event_id, row.starts_at, ahead, in_days((day - today).days),
-                       work_begins(today + A_DAY, 0, zone), row.whole_id, row.answered)
-                   for row in some if _there_in_time(row, moment)]
+            yield [Due(row.user_id, row.event_id, row.starts_at, ahead, in_days((day - today).days), over,
+                       row.whole_id, moment, over, row.answered) for row in some if _there_in_time(row, moment)]
+
+
+def _day_there(moment: datetime, zone: ZoneInfo) -> date:
+    return moment.replace(tzinfo=timezone.utc).astimezone(zone).date()
 
 
 def still_wanted(db, about: Iterable[Tuple[str, str, int]]) -> Set[str]:
@@ -241,33 +257,63 @@ def still_wanted(db, about: Iterable[Tuple[str, str, int]]) -> Set[str]:
 
 # --------------------------------------------------------------------------- telling
 
-def _claim(db, some: List[Due], now: datetime) -> List[Due]:
-    """Of ``some``, those nobody was told of yet, written down as told. The accounts are held so that one deleted
-    meanwhile is left out and takes nobody else's word with it; so is a time of an event the person was told of less
-    than BETWEEN before."""
+class Told:
+    """When some people were told of which events, and how long ahead, not long before ``now``."""
+
+    def __init__(self, db, people, keys, now: datetime):
+        from sqlalchemy import or_
+        from app.core.models import NoticeLedger
+        self.keys, self.when = set(), {}
+        for user_id, key, at in db.query(
+                NoticeLedger.user_id, NoticeLedger.dedup_key, NoticeLedger.created_at).filter(
+                NoticeLedger.user_id.in_(people), NoticeLedger.dedup_key.like(f"{KEY}:%"),
+                or_(NoticeLedger.dedup_key.in_(keys), NoticeLedger.created_at > now - LATE - BETWEEN)):
+            self.keys.add((cal.as_id(user_id), key))
+            self.add(cal.as_id(user_id), key, at)
+
+    def add(self, user_id, key: str, at: datetime) -> None:
+        whole_id, ahead = key.split(":")[1], key.rsplit(":", 1)[1]
+        self.when.setdefault((user_id, whole_id, ahead), []).append(at)
+
+    def since(self, one: Due, moment: datetime) -> bool:
+        """Whether somebody was told of the event of ``one``, for the same time ahead, after ``moment``. The one word to
+        who has not answered counts for every time ahead."""
+        return any(at > moment for ahead in (str(one.ahead), FIRST)
+                   for at in self.when.get((one.user_id, str(one.whole_id), ahead), ()))
+
+
+def _claim(db, some: List[Due], first: datetime, now: datetime) -> Tuple[List[Due], List[Due]]:
+    """Of ``some``, those to be told now, written down as told, and those held back because the person was told of the
+    event less than BETWEEN before. What has been told is left out before that, so it holds nothing back by itself.
+    Whose moment came by ``first`` is told only if it was held back then. The accounts are held so that one deleted
+    meanwhile is left out and takes nobody else's word with it."""
     from app.core.models import NoticeLedger, User
     people = {user.id for user in db.query(User).filter(User.id.in_({one.user_id for one in some})).order_by(
         User.id).with_for_update(read=True, key_share=True) if cal.refusal(user) is None}
-    just = {(cal.as_id(user_id), key.split(":")[1]) for user_id, key in db.query(
-        NoticeLedger.user_id, NoticeLedger.dedup_key).filter(
-        NoticeLedger.user_id.in_(people), NoticeLedger.dedup_key.like(f"{KEY}:%"),
-        NoticeLedger.created_at > now - BETWEEN + A_BIT)}
-    first = {}
+    told = Told(db, people, {one.key for one in some}, now)
+    mine, held = [], []
     for one in some:
-        if one.user_id in people and (one.user_id, str(one.whole_id)) not in just:
-            first.setdefault((one.user_id, one.whole_id), one)
-    some = list(first.values())
-    if not some:
-        return []
+        if one.user_id not in people or (one.user_id, one.key) in told.keys:
+            continue
+        if one.moment <= first and not (one.held_until > now and told.since(one, one.moment - BETWEEN)):
+            continue
+        if told.since(one, now - BETWEEN + A_BIT):
+            held.append(one)
+            continue
+        mine.append(one)
+        told.keys.add((one.user_id, one.key))
+        told.add(one.user_id, one.key, now)
+    if not mine:
+        return [], held
     if db.get_bind().dialect.name == "postgresql":
         from sqlalchemy.dialects.postgresql import insert
     else:
         from sqlalchemy.dialects.sqlite import insert
     new = db.execute(insert(NoticeLedger).values([
-        {"id": uuid.uuid4(), "user_id": one.user_id, "dedup_key": one.key, "created_at": now} for one in some]
+        {"id": uuid.uuid4(), "user_id": one.user_id, "dedup_key": one.key, "created_at": now} for one in mine]
     ).on_conflict_do_nothing().returning(NoticeLedger.user_id, NoticeLedger.dedup_key)).all()
     new = {(cal.as_id(user_id), key) for user_id, key in new}
-    return [one for one in some if (one.user_id, one.key) in new]
+    return [one for one in mine if (one.user_id, one.key) in new], held
 
 
 def _tell(some: List[Due]) -> None:
@@ -282,25 +328,33 @@ def _tell(some: List[Due]) -> None:
                                                     for one in ones])
 
 
-def sweep_once(now: Optional[datetime] = None, since: Optional[datetime] = None, *, wait=time.sleep) -> int:
-    """Tell everybody whose moment came since ``since`` (at most LATE ago). Returns how many were told."""
+class Swept(NamedTuple):
+    """How many were told, and since when something is held back, for the next look."""
+    count: int
+    held: Optional[datetime]
+
+
+def sweep_once(now: Optional[datetime] = None, since: Optional[datetime] = None, held: Optional[datetime] = None, *,
+               wait=time.sleep) -> Swept:
+    """Tell everybody whose moment came since ``since`` (at most LATE ago), and whom the look before held back."""
     from app.core.database import get_db_context
     if not on():
-        return 0
+        return Swept(0, None)
     now = now or datetime.utcnow()
     first = max(now - LATE, since - OVERLAP) if since is not None else now - LATE
-    told, began = 0, time.monotonic()
+    count, back, began = 0, [], time.monotonic()
     with get_db_context() as db:
-        for some in due(db, first, now):
-            mine = _claim(db, some, now)
+        for some in due(db, max(now - LATE, min(first, held - A_BIT)) if held is not None else first, now):
+            mine, later = _claim(db, some, first, now)
             db.commit()                       # written down before anybody is told
+            back += [one.moment for one in later]
             if mine:
                 _tell(mine)
-                told += len(mine)
+                count += len(mine)
                 # Not between the two above: who is written down is told at once.
                 if len(some) == HANDFUL and time.monotonic() - began < SPREAD_MOST:
                     wait(SPREAD)
-    return told
+    return Swept(count, min(back, default=None))
 
 
 def votes(now: Optional[datetime] = None, since: Optional[datetime] = None) -> int:
@@ -339,12 +393,13 @@ def votes(now: Optional[datetime] = None, since: Optional[datetime] = None) -> i
 
 _executor: Optional[ThreadPoolExecutor] = None
 _looked: Optional[datetime] = None
+_held: Optional[datetime] = None
 
 
 def _one_round() -> None:
-    global _looked
+    global _looked, _held
     now = datetime.utcnow()
-    sweep_once(now, _looked)
+    _held = sweep_once(now, _looked, _held).held
     votes(now, _looked)
     _looked = now
 

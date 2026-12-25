@@ -972,10 +972,11 @@ def answer(db, user, event_id, seen: Seen, word: str, *, time_at: datetime = ALL
     return Done(event.id, _told(db, event, user) if others else {str(event.organiser_id), str(user.id)})
 
 
-def answers():
+def answers(*, older: bool = False):
     """What each person of an event said to each of its times, for a query over the three tables (CalendarPerson,
     CalendarEvent, CalendarTime): their word ("" for none), and what joins it to the query. An answer to the time comes
-    before one to all of the event; one from before the times it has now is none."""
+    before one to all of the event; one from before the times it has now is none. ``older``: then a yes or a maybe from
+    before still counts, where they have said nothing since."""
     from sqlalchemy import and_, func
     from sqlalchemy.orm import aliased
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime
@@ -983,8 +984,12 @@ def answers():
 
     def said(one, time_at):
         return and_(one.event_id == CalendarPerson.event_id, one.user_id == CalendarPerson.user_id,
-                    one.time_at == time_at, one.revision >= CalendarEvent.asked_revision)
-    return func.coalesce(to_this.answer, to_all.answer, ""), lambda rows: rows.outerjoin(
+                    one.time_at == time_at, *([] if older else [one.revision >= CalendarEvent.asked_revision]))
+    words = [to_this.answer, to_all.answer]
+    if older:
+        words = [what_counts(one, asked) for asked in (CalendarEvent.asked_revision, None)
+                 for one in (to_this, to_all)]
+    return func.coalesce(*words, ""), lambda rows: rows.outerjoin(
         to_this, said(to_this, CalendarTime.starts_at)).outerjoin(to_all, said(to_all, ALL_TIMES))
 
 
@@ -992,6 +997,13 @@ def takes_place(time=None):
     """The times at which an event takes place, for a query over it and its times (``time``: an alias of them): not one
     left out, nor one that has an event of its own, nor one cancelled when the organiser's account went."""
     from sqlalchemy import and_, or_
+def what_counts(one, asked):
+    """The word of the answer ``one`` if it was given to the revision ``asked`` or a later one; without that, a yes or
+    a maybe, whenever they said it."""
+    from sqlalchemy import case
+    return case((one.revision >= asked if asked is not None else one.answer.in_(("yes", "maybe")), one.answer))
+
+
     from app.core.models import CalendarEvent, CalendarTime
     time = CalendarTime if time is None else time
     return and_(time.what == TAKES_PLACE, or_(

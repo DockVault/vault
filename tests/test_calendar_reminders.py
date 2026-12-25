@@ -57,10 +57,10 @@ def told(w, monkeypatch):  # noqa: F811
         return w.answer.get(sub.endpoint, wp.SENT)
     w.send = send
 
-    def look(now, since=None):
+    def look(now, since=None, held=None):
         w.frames.clear()
         monkeypatch.setattr(pn.time, "time", lambda: now.replace(tzinfo=timezone.utc).timestamp())
-        w.count = rem.sweep_once(now, since, wait=w.pauses.append)
+        w.count, w.held = rem.sweep_once(now, since, held, wait=w.pauses.append)
         w.now = now
         names = {str(getattr(w, name)): name for name in ("ada", "bob", "cyd", "dan", "eve")}
         return sorted((names[frame["owner_user_id"]], frame["says"]) for frame in w.frames)
@@ -226,6 +226,114 @@ def test_of_one_event_nobody_is_told_more_than_once_in_a_quarter_of_an_hour(told
     assert heard == {"ada": [-10, 5, 20, 35], "bob": [-10, 5, 20, 35], "cyd": [-10]}
 
 
+def _each_minute(told, start, minutes, away=()):
+    """A look at each of ``minutes`` minutes from ``start`` as the loop does it: whom it told, when and what. While the
+    program is ``away`` there is none, and the one after it starts anew."""
+    heard, last, held = [], start - timedelta(minutes=1), None
+    for n in range(minutes):
+        now = start + timedelta(minutes=n)
+        if n in away:
+            last = held = None
+            continue
+        heard += [(now.strftime("%H:%M"), *one) for one in told.look(now, last, held)]
+        last, held = now, told.held
+    return heard
+
+
+def _times_at(*starts, long=10):
+    return tuple((DAY + timedelta(hours=h, minutes=n), DAY + timedelta(hours=h, minutes=n + long), 0)
+                 for h, n in starts)
+
+
+def test_a_yes_still_counts_for_reminders_after_a_running_series_got_a_new_time(told):
+    """It is asked again, but somebody who wanted to come is reminded. A no from before is none, and neither is a yes
+    after which they said no. Mutation: only answers to the times it has now counted: caught."""
+    more = (WEEKLY[-1][0] + timedelta(weeks=1), WEEKLY[-1][1] + timedelta(weeks=1), 0)
+    id_ = _event(told, told.bob, told.cyd, told.dan, times=WEEKLY)
+    for who, word in ((told.bob, "yes"), (told.cyd, "no"), (told.dan, "maybe")):
+        _answer(told, who, id_, 1, word)
+    _change(told, told.ada, id_, 1, told.bob, told.cyd, told.dan, times=(*WEEKLY, more), before="nobody")
+    _saved(told, id_, AT + timedelta(days=1), people=False)
+    weeks = [before(10) + timedelta(weeks=n) for n in range(1, len(WEEKLY) + 1)]
+    assert [[who for who, _ in told.look(now)] for now in weeks[:-1]] == [["ada", "bob", "dan"]] * (len(weeks) - 1)
+    _answer(told, told.dan, id_, 2, "no")
+    assert [who for who, _ in told.look(weeks[-1])] == ["ada", "bob"]
+
+
+def test_a_yes_to_a_series_from_before_counts_for_a_time_of_it_that_was_moved(told):
+    series = _event(told, told.bob, times=WEEKLY[:-1])
+    _answer(told, told.bob, series, 1, "yes")
+    _change(told, told.ada, series, 1, told.bob, times=WEEKLY, before="nobody")
+    moved = [_move(told, told.ada, series, n, told.bob, in_series=(told.bob,)).id for n in (0, 1)]
+    for id_ in (series, *moved):
+        _saved(told, id_, datetime(2027, 1, 1))
+    assert [[who for who, _ in told.look(before(10) + timedelta(weeks=n))] for n in (0, 1)] == [["ada", "bob"]] * 2
+
+
+@pytest.mark.parametrize("away", [(), tuple(range(47, 53))])
+def test_what_was_told_before_a_new_start_of_the_program_holds_nothing_back(told, away):
+    """At 10:00 and at 10:50, to be told an hour before; the program is away around ten to ten. Mutation: the first of
+    an event picked before what the ledger has is left out: caught."""
+    id_ = _event(told, told.bob, times=_times_at((10, 0), (10, 50)))
+    _answer(told, told.bob, id_, 1, "yes")
+    _mine(told, told.bob, id_, 60)
+    _mine(told, told.ada, id_, -1)
+    heard = _each_minute(told, DAY + timedelta(hours=8, minutes=59), 130, away)
+    late = ("09:52", "bob", "in 58 minutes") if away else ("09:50", "bob", "in 1 hour")
+    assert heard == [("09:00", "bob", "in 1 hour"), late]
+
+
+@pytest.mark.parametrize("shift", [0, 5, 10, 14, 15, 16, 30])
+def test_a_word_for_tomorrow_holds_back_none_for_soon(told, shift):
+    """A daily series told a day before, one time of which was moved and is told ten minutes before. Mutation: held
+    back by the event alone: caught."""
+    daily = tuple((NINE[0] + timedelta(days=n), NINE[1] + timedelta(days=n), 0) for n in range(3))
+    series = _event(told, told.bob, times=daily)
+    _answer(told, told.bob, series, 1, "yes")
+    _mine(told, told.bob, series, 1440)
+    _mine(told, told.ada, series, -1)
+    start = daily[1][0] + timedelta(minutes=shift)
+    moved = _move(told, told.ada, series, 1, told.bob, in_series=(told.bob,),
+                  times=((start, start + timedelta(minutes=30), 0),)).id
+    _mine(told, told.ada, moved, -1)
+    for id_ in (series, moved):
+        _saved(told, id_, datetime(2027, 1, 1))
+    heard = _each_minute(told, daily[1][0] - timedelta(minutes=20), 60)
+    ten = (start - timedelta(minutes=10)).strftime("%H:%M")
+    assert sorted(heard) == sorted([("09:00", "bob", "tomorrow"), (ten, "bob", "in 10 minutes")])
+
+
+def test_what_is_held_back_comes_after_the_quarter_of_an_hour_unless_it_has_begun(told):
+    """Mutations: what is held back forgotten; told though it has begun: both caught."""
+    id_ = _event(told, told.bob, times=_times_at((10, 0), (10, 5), (10, 10), (10, 50)))
+    _answer(told, told.bob, id_, 1, "yes")
+    _mine(told, told.ada, id_, 10)
+    _mine(told, told.bob, id_, 30)
+    heard = _each_minute(told, DAY + timedelta(hours=9, minutes=25), 90)
+    assert [one for one in heard if one[1] == "bob"] == [
+        ("09:30", "bob", "in 30 minutes"), ("09:45", "bob", "in 20 minutes"), ("10:00", "bob", "in 10 minutes"),
+        ("10:20", "bob", "in 30 minutes")]
+    # The one at five past has begun by then.
+    assert [one for one in heard if one[1] == "ada"] == [
+        ("09:50", "ada", "in 10 minutes"), ("10:05", "ada", "in 5 minutes"), ("10:40", "ada", "in 10 minutes")]
+    assert told.held is None
+
+
+def test_a_yes_said_after_the_moment_is_not_told_because_something_else_is_held_back(told):
+    held = _event(told, times=_times_at((10, 0), (10, 5)))
+    _mine(told, told.ada, held, 60)
+    other = _event(told, told.bob, times=_times_at((9, 30)))
+    _answer(told, told.bob, other, 1, "no")
+    _mine(told, told.ada, other, -1)
+    now = DAY + timedelta(hours=9, minutes=5)
+    assert told.look(DAY + timedelta(hours=9)) == [("ada", "in 1 hour")]
+    assert told.look(now, now - timedelta(minutes=1)) == [] and told.held == now
+    _mine(told, told.bob, other, 30)
+    _answer(told, told.bob, other, 1, "yes")
+    now += timedelta(minutes=5)
+    assert told.look(now, now - timedelta(minutes=1), DAY + timedelta(hours=9)) == []
+
+
 def test_another_event_is_told_of_in_the_same_quarter_of_an_hour(told):
     for minutes in (0, 5):
         _event(told, times=((AT + timedelta(minutes=minutes), NINE[1], 0),))
@@ -345,6 +453,20 @@ def test_a_whole_day_missed_for_an_hour_is_not_told_and_a_zone_nobody_knows_hold
         db.commit()
     assert told.look(DAY + timedelta(hours=9, minutes=50)) == []
     assert told.look(DAY + timedelta(hours=9, minutes=49)) == [("bob", "today")]
+
+
+@pytest.mark.parametrize("day", [datetime(2027, 3, 28), datetime(2027, 3, 29), datetime(2027, 10, 31),
+                                 datetime(2027, 11, 1)])
+@pytest.mark.parametrize("begins", [0, 540])
+def test_the_day_before_is_tomorrow_where_the_clocks_change(told, day, begins):
+    """In Athens, also for whoever begins to work at midnight. Mutation: a day counted as 24 hours: caught."""
+    _book(told, told.ada, zone="Europe/Athens", work_from=begins, reminder_minutes=1440)
+    _event(told, times=((day, day + timedelta(days=1), 0),), all_day=True)
+    start = day - timedelta(days=2)
+    heard = [(start + timedelta(minutes=15 * n), says) for n in range(4 * 24 * 3)
+             for _who, says in told.look(start + timedelta(minutes=15 * n))]
+    moment = rem.work_begins((day - timedelta(days=1)).date(), begins, rem.ZoneInfo("Europe/Athens"))
+    assert heard == [(moment, "tomorrow")]
 
 
 def test_a_whole_day_is_told_at_each_persons_own_moment_and_never_for_what_was_made_after_it(told):
@@ -691,18 +813,21 @@ def test_a_minute_takes_its_turn_and_remembers_only_a_look_that_went_well(told, 
     turns, since = [], []
     monkeypatch.setattr(one_at_a_time, "run_alone", lambda lock, fn: turns.append(lock) or fn())
     monkeypatch.setattr(rem, "_looked", None)
+    monkeypatch.setattr(rem, "_held", None)
 
-    def sweep(now, last):
+    def sweep(now, last, held):
         since.append(last)
         if len(since) == 2:
+            assert held == AT, "what the look before held back"
             raise RuntimeError
+        return rem.Swept(1, AT)
     monkeypatch.setattr(rem, "sweep_once", sweep)
     rem._minute()
     first = rem._looked
     assert first is not None
     with pytest.raises(RuntimeError):
         rem._minute()
-    assert rem._looked == first and since == [None, first]
+    assert rem._looked == first and rem._held == AT and since == [None, first]
     assert turns == [one_at_a_time.CALENDAR_REMINDERS] * 2
     monkeypatch.setattr(cf, "READY", False)
     rem._minute()

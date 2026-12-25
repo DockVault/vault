@@ -444,7 +444,7 @@ def _to_be_told(w, now):
 
 def _claims(some, now):
     def work(db):
-        mine = rem._claim(db, some, now)
+        mine, _held = rem._claim(db, some, now - timedelta(minutes=2), now)
         db.commit()
         return {one.user_id for one in mine}
     return work

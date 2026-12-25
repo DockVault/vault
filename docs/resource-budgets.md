@@ -1271,9 +1271,24 @@ events in the same minute, on a vault in 512 MiB, a sign-in meanwhile took 84 ms
 against 85 and 270 ms with nothing due. The container held 247 MiB at most, against 238. The first notice went out after
 0.3 seconds and the last after 21: they are spread over the minute on purpose, and have threads of their own.
 
-**A reminder is lost rather than sent twice.** Each is written down in the database before it is sent. A web server that
-ends between the two leaves it unsent, and nothing sends it later. That is the side chosen: sending first and writing
-down afterwards would tell people twice after a restart.
+**A reminder is lost rather than sent twice.** That is the side chosen: sending first and writing down afterwards would
+tell people twice after a restart. It is lost where
+
+- a web server ends after it wrote the reminder down and before it sent it;
+- no web server ran at the moment it was due, nor in the hour after it, or the event has begun by then;
+- an event has so many times that more than four of one person's fall into one hour: between two notices of one event
+  that are equally long before it lie 15 minutes. What is held back comes after them, but no later than an hour after
+  its moment and never once its time has begun;
+- somebody has not answered: they are told of an event once, whatever number of times it has.
+
+## When people are busy
+
+Whoever looks for a time asks for at most 50 people and 14 days, and one such question is worked on at a time in a
+process. Of the events one organiser made, at most 500 times in those days are read for one person: with 40,000 times
+from one organiser in each of the 50 calendars a question takes 0.03 seconds. Where there are more, the answer is "busy"
+for the whole of those days if the events are the person's own, and "maybe" if somebody else put them there; what the
+others invited them to is read as always. Several organisers who fill the same 50 calendars up to that number each add
+about 0.1 seconds.
 
 ## Bringing in a calendar file
 
