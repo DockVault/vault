@@ -276,7 +276,8 @@ def test_notes_of_a_restored_backup_are_encrypted_again_once_looked_at(did):
     assert got["both"].startswith("2 notes were encrypted before, and the server sent them unencrypted. ")
     assert got["refused"] == {"yes": [], "hidden": False, "choice": "later"}
     assert got["yes"] == {"agreed": True, "hidden": True, "choice": "on", "asked": [], "tasks": [["tasks", "unlock"]]}
-    assert got["labels"] == ["Leave it readable"]
+    assert got["offered"] == ["I looked at it, encrypt it again", "Leave it readable"]
+    assert got["labels"] == ["Leave it readable"], "also for the very same note, once it is offered no more"
 
 
 def test_a_list_from_before_a_note_was_encrypted_is_no_alarm(did):

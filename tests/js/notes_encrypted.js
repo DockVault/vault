@@ -209,8 +209,11 @@ const said = async (run) => {
     global.full = false;
     await N.sayYes([plain]);
     out.yes.push((await N.agreed([plain, { ...plain, title: 'ab', body: '' }, { ...plain, id: idOf(71) }])).length);
+    const left = () => N.toDo([plain, { ...plain, id: idOf(71) }, { ...plain, encrypted: true }]).length;
+    out.toDo = [left()];
     store.set('dv-note-revisions:' + ME, JSON.stringify([...seen(), [plain.id, 1, 'f'.repeat(32)]]));
     N.deleted(idOf(72), ME);                        // read again
+    out.toDo.push(left());
     out.yes.push((await N.agreed([plain])).length, N.view(plain).older);
     N.accept(plain);
     out.yes.push((await N.agreed([plain])).length, N.view(plain).older);

@@ -16,6 +16,8 @@ Licensed under **AGPL-3.0** — self-host it freely.
   derived from the deployment's `ENCRYPTION_KEY`, and file and folder names, MIME types, vault names and note
   text are sealed too. A vault password decides who may open a vault; it does not change how its files are
   encrypted.
+- **Notes the server cannot read** (optional): a note is encrypted in its owner's browser before it is saved, and so
+  is the copy behind a public link to it. An administrator offers it (`NOTES_ENCRYPTION`), and each person chooses.
 - **Zero-knowledge vaults** (optional) — files are encrypted in the browser, so the server
   stores ciphertext it cannot decrypt. The encrypting code is sent by the server; what that means, and how to
   check it, is in the [hardening guide](docs/guides/hardening.md#what-zero-knowledge-covers-and-what-it-does-not).
@@ -1009,7 +1011,8 @@ and threat model: [`docs/design/credential-lock-and-lifecycle.md`](docs/design/c
 
 DockVault encrypts **file contents** (AES-256-GCM, per-file keys derived from the deployment key) and
 **file/folder names + MIME types** at rest, so a raw read of the storage volume yields ciphertext, not
-your files or their names.
+your files or their names. Note text is sealed under that key too, unless the note's owner chose to have their notes
+encrypted in the browser: those the server cannot open.
 
 It does **not** encrypt the rest of the database. Vault names and note text are sealed, but the Postgres
 volume (`vault_pg_data`) holds usernames, emails, and audit records (usernames, client IPs, user agents)

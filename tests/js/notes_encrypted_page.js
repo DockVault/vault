@@ -765,9 +765,12 @@ const SCENARIOS = {
         await elsewhere('three', '', third, 2);
         await loadNotes();
         note('older', '', third, 1);
+        const labels = () => box.querySelectorAll('button').map(b => b.textContent);
+        await loadNotes();
+        const offered = labels();
         server.policy.offered = false;
         await loadNotes();
-        return { both, refused, yes, labels: box.querySelectorAll('button').map(b => b.textContent) };
+        return { both, refused, yes, offered, labels: labels() };
     },
 
     // The list was asked for before a note was encrypted, here or in another tab, and arrives after.

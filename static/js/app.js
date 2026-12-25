@@ -31384,8 +31384,8 @@ async function deleteNoteLink(id) {
 // ---- Note read modal (rendered note + a left rail to switch between notes) --------------------
 // One modal serves both "my notes" (source='mine') and received notes (source='received', shown
 // with a Preview button before adopting). The rail lists the notes from the same source so the
-// reader can jump between them without closing. Body renders with textContent (pre-wrap) — the
-// note text is server-side plaintext and must never be interpreted as HTML.
+// reader can jump between them without closing. Body renders with textContent (pre-wrap): a note's
+// text, encrypted or not, is somebody's words and must never be interpreted as HTML.
 function _noteViewList() {
     return state.noteViewSource === 'received' ? (state.notesReceived || []) : (state.notes || []);
 }

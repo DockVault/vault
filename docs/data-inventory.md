@@ -733,7 +733,7 @@ storage and never sent to the server, and go at sign-out and when the page is cl
 
 **New in 0.42.0:** for a person with encrypted notes, `dv-note-revisions:<account id>` in local storage: the id of each
 encrypted note this browser opened or saved, the last revision it saw of it and the first 16 bytes of the SHA-256 of
-that revision's encrypted text, at most 2,000. By it the page tells when the vault sends an older version of a note, or
+that revision's encrypted text, at most 5,000. By it the page tells when the vault sends an older version of a note, or
 another one under the same number. It stays after signing out, or it would tell nothing at the next sign-in.
 Whoever uses the browser next can read from it that this account has encrypted notes, how many were opened here and how
 often each was changed; never a title, a text or a time. Deleting a note removes its line; clearing the site's data in
@@ -742,8 +742,10 @@ is locked, at sign-out and when the page is closed.
 `dv-note-yes:<account id>`, also in local storage, says that this person chose in this browser to encrypt their notes.
 While notes from before are still to be encrypted, it holds each one's id and the SHA-256 of its title and text, so that
 nothing else is encrypted as written by them. A hash goes once its note is encrypted or deleted, and all of them at
-sign-out, since a short text could be guessed from it; the choice itself stays after signing out. The hash of a question
-that was put off stays with it, made over all the notes it was about.
+sign-out and whenever the sign-in screen is shown, since a short text could be guessed from it; the choice itself stays
+after signing out. The hash of a question that was put off stays with it, made over all the notes it was about.
+`dv-client-task-turns`, in the tab's session storage: while old notes are being encrypted, the random id of this tab's
+turn at it, so that the tab goes on with its own turn after a reload. It goes with the tab.
 
 A sign-out the server did not answer (the browser offline, the sign-out's rate limit, a server error) is said on the
 sign-in screen (**new in 0.41.0**) and sent again while the page stays open: when the browser is back online, after
@@ -1912,4 +1914,6 @@ Notes encrypted in the browser, off unless an administrator offers them (`NOTES_
   `notes.encrypt`, by which a person's browser encrypts the notes they had before they chose it. A row holds how many
   notes are done and how many there are, never which.
 - In the browser: `dv-note-revisions:<account id>`, by the id of each encrypted note the last revision number this
-  browser has seen and the first bytes of a hash of its encrypted text. No title, no text.
+  browser has seen and the first bytes of a hash of its encrypted text. No title, no text. `dv-note-yes:<account id>`:
+  that this person chose to encrypt their notes, and until a note from before is encrypted, a hash of its title and
+  text. `dv-client-task-turns`, for the tab alone: the id of its turn at encrypting them.

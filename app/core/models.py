@@ -2783,10 +2783,11 @@ class NoteLink(Base):
     The platform's first anonymous read path. Reachable by anyone holding the token (no login),
     optionally behind a PIN/password, so the title/body are FROZEN at creation (title_snapshot/
     body_snapshot) — the link never reflects later edits to the source note, and revoking/deleting
-    the note leaves the snapshot intact. Notes are Standard/server-side, so the server renders the
-    snapshot directly (never a ZK vault). The effective policy is resolved at creation from the
-    NoteLinkTag floor + the owner's tightening (note_link_policy.resolve_link_policy) and PERSISTED
-    here, so a later tag edit/delete never changes an existing link. A whole new table, created by
+    the note leaves the snapshot intact. The server reads a snapshot and hands its words to whoever opens the link,
+    unless its owner's browser encrypted it (``encrypted``, the ``sealed_`` columns): then only the page that opens
+    the link can, with the key in the address after the '#', which never reaches the server. The effective policy is
+    resolved at creation from the NoteLinkTag floor + the owner's tightening (note_link_policy.resolve_link_policy)
+    and PERSISTED here, so a later tag edit/delete never changes an existing link. A whole new table, created by
     create_all (additive; no migration).
     """
     __tablename__ = 'note_public_links'

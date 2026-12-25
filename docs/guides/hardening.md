@@ -41,11 +41,25 @@ Notes, note links, chats, secure rooms and upload links are not part of a zero-k
 them with a key it has itself (`ENCRYPTION_KEY` in `.env`): that protects a copy of the database alone, but not from
 somebody who has `.env` too, so also not from whoever runs the server or holds a backup with `.env` in it.
 
+Notes that a person has encrypted in the browser (`NOTES_ENCRYPTION`) are protected in the same way, with the same
+key and passphrase: the server stores them and cannot read them. Four things to tell the people who use them:
+
+- **What was there before stays for a while.** When a note from before is encrypted, its readable text leaves the note,
+  but PostgreSQL's files and write-ahead log keep it until the space is used again, and every backup made before keeps
+  it as long as you keep the backup. It protects a note from whoever reads the database later, not from somebody who
+  has an earlier copy.
+- **Some copies stay readable:** a note that was sent to somebody, a public link made before, and a note from before
+  that has not been encrypted yet.
+- **What the server still sees:** that there is a note, whose it is, who sent it, its star, when it was changed, and
+  roughly how long it is.
+- **A lost key is a lost note.** Without the passphrase and without the recovery key nobody can open encrypted notes,
+  you included.
+
 It does not cover the code that does the encrypting. Each time you open the vault in a browser, the server sends
-the web code (the pages and their scripts) that asks for your passphrase and encrypts and decrypts your files. A
-server that has been changed, by an attacker or by whoever runs it, or anything placed between you and it, could
-send code that keeps a copy of your passphrase or of the files you open. Your browser cannot tell, on its own,
-that the code it received is not what DockVault released.
+the web code (the pages and their scripts) that asks for your passphrase and encrypts and decrypts your files and
+notes. A server that has been changed, by an attacker or by whoever runs it, or anything placed between you and it,
+could send code that keeps a copy of your passphrase or of the files you open. Your browser cannot tell, on its
+own, that the code it received is not what DockVault released.
 
 Three things help you check:
 
