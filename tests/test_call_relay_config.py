@@ -773,21 +773,34 @@ def _relay_log(tmp_path, said, **env):
     return out.stdout + out.stderr
 
 
-SAID = ("0: (1): INFO: Relay ports initialization done\n"
-        "7: (9): ERROR: session 001000000000000001: A peer IP 203.0.113.77 denied in the range: 203.0.113.0-203.0.113.255 "
-        "in server relay.test\n"
-        "8: (9): ERROR: A peer IP 2001:db8:77::5 denied in the range: 2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff\n"
-        "9: (9): ERROR: check_stun_auth: Cannot find credentials of user <1766620000:4f0c>\n")
+# As coturn 4.19 writes them: the time with its zone, the level, the words.
+AT = "2026-12-24T10:11:%02d.350+0000 "
+SAID = (AT % 0 + "INFO Black listing: 203.0.113.0-203.0.113.255\n" + AT % 0 + "INFO Black listing: ::1\n"
+        + AT % 1 + "INFO Relay ports initialization done\n"
+        + AT % 2 + "ERROR session 001000000000000001: A peer IP 203.0.113.77 denied in the range: "
+        "203.0.113.0-203.0.113.255 in server relay.test\n"
+        + AT % 3 + "ERROR A peer IP 2001:db8:77::5 denied in the range: 2001:db8::-2001:db8:ffff:ffff:ffff:ffff:ffff:ffff\n"
+        + AT % 4 + "ERROR check_stun_auth: Cannot find credentials of user <1766620000:4f0c>\n"
+        "a line without a time, from 203.0.113.78:4000\n")
+NONE_NAMED = (AT % 0 + "INFO Black listing: -\n" + AT % 0 + "INFO Black listing: -\n"
+              + AT % 1 + "INFO Relay ports initialization done\n"
+              + AT % 2 + "ERROR session 001000000000000001: A peer IP - denied in the range: - in server relay.test\n"
+              + AT % 3 + "ERROR A peer IP - denied in the range: -\n"
+              + AT % 4 + "ERROR check_stun_auth: Cannot find credentials of user <1766620000:4f0c>\n"
+              "a line without a time, from -:4000\n")
 
 
 @needs_sh
 @pytest.mark.parametrize("value", ["true", "TRUE", " yes ", "1", "on"])
 def test_in_a_vault_that_keeps_no_addresses_the_relays_log_names_none(tmp_path, value):
-    said = _relay_log(tmp_path, SAID, KEEP_NO_ADDRESSES=value)
-    assert "203.0.113" not in said and "2001:db8" not in said
-    assert said.count("A peer IP - denied in the range: ") == 4                     # both outputs, both families
-    assert said.count("0: (1): INFO: Relay ports initialization done") == 2
-    assert said.count("credentials of user <1766620000:4f0c>") == 2, "the rest of a line stays as it was"
+    # Both outputs, both families; the time of each line and the rest of its words stay as they were.
+    assert _relay_log(tmp_path, SAID, KEEP_NO_ADDRESSES=value) == NONE_NAMED * 2
+
+
+def test_the_relay_takes_the_setting_however_the_vault_does():
+    """The vault reads a setting's name in any case; Compose hands the relay what the name it is asked for holds."""
+    text = RELAY_FILE.read_text(encoding="utf-8")
+    assert "KEEP_NO_ADDRESSES: ${KEEP_NO_ADDRESSES:-${keep_no_addresses:-}}\n" in text
 
 
 @needs_sh

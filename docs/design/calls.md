@@ -404,8 +404,8 @@ there is the price. Put plainly: on a weak link, the voice can run about 0.1 s a
   credential's name and so the account's id. A peer refused as a loopback address, and a person past the quota, leave
   no line. Docker keeps that log within `DOCKER_LOG_MAX_SIZE` x `DOCKER_LOG_MAX_FILE` (50 MB by default) and deletes
   it with the container; see `docs/data-inventory.md`. With `KEEP_NO_ADDRESSES=true` in `.env` the relay's start script
-  passes its output through a filter that writes `-` in the place of every address, so both kinds of line stay and
-  name none.
+  passes its output through a filter that writes `-` in the place of every address and every range, so both kinds of
+  line stay, with their time, and name none.
 - **What "encrypted between your browsers" means.** The media is encrypted by keys the two browsers agree; neither
   the vault nor the relay can read it. The browsers check each other's keys by fingerprints carried in the setup
   messages, which pass through the vault's server: someone who controls the server (or its Redis) could put

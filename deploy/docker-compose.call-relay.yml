@@ -60,7 +60,8 @@ services:
       CALL_RELAY_EXTERNAL_IP: ${CALL_RELAY_EXTERNAL_IP:-}
       CALL_RELAY_ALLOWED_PEERS: ${CALL_RELAY_ALLOWED_PEERS:-}
       CALL_RELAY_OWN_ADDRESS: ${CALL_RELAY_OWN_ADDRESS:-}
-      KEEP_NO_ADDRESSES: ${KEEP_NO_ADDRESSES:-}
+      # Written in small letters it is the same setting to the vault, so it is here too.
+      KEEP_NO_ADDRESSES: ${KEEP_NO_ADDRESSES:-${keep_no_addresses:-}}
     # The settings are written into a file in memory, so the secret is in no process's command line.
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -231,14 +232,19 @@ services:
             }'
         } > "$$conf"
         # In a vault that keeps no addresses (KEEP_NO_ADDRESSES, read as the vault reads it) the relay's log names
-        # none: coturn's lines, which name a peer it refused, pass through awk. coturn stays the first process, so it
-        # is stopped as before; awk ends with it.
+        # none: coturn's lines, which name a peer it refused, pass through awk. The time a line begins with stays (its
+        # digits and colons read as an address), and a range is one "-". coturn stays the first process, so it is
+        # stopped as before; awk ends with it.
         case "$$(echo "$${KEEP_NO_ADDRESSES}" | tr -d ' ' | tr 'A-Z' 'a-z')" in
           1 | true | yes | on | t | y)
             [ -p /tmp/said ] || mkfifo /tmp/said
-            awk '{ gsub(/[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+/, "-")
-                   gsub(/[0-9a-fA-F]*:[0-9a-fA-F:]*:[0-9a-fA-F:.]*/, "-")
-                   print; fflush() }' < /tmp/said &
+            awk '{ at = ""
+                   if (match($$0, /^[0-9]+-[0-9]+-[0-9]+T[0-9][0-9]:[0-9][0-9]:[0-9][0-9][.][0-9]+[-+][0-9]+ /)) {
+                     at = substr($$0, 1, RLENGTH); $$0 = substr($$0, RLENGTH + 1)
+                   }
+                   gsub(/[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+(-[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+)?/, "-")
+                   gsub(/[0-9a-fA-F]*:[0-9a-fA-F:]*:[0-9a-fA-F:.]*(-[0-9a-fA-F]*:[0-9a-fA-F:]*:[0-9a-fA-F:.]*)?/, "-")
+                   print at $$0; fflush() }' < /tmp/said &
             exec turnserver -c "$$conf" > /tmp/said 2>&1 ;;
         esac
         exec turnserver -c "$$conf"

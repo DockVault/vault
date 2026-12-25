@@ -442,6 +442,8 @@ def test_in_a_vault_that_keeps_no_addresses_the_log_names_no_peer_and_the_relay_
         assert _delivered(network, secret, network["gateway"]), logs()[-1500:]
         said = logs()
         assert not re.search(r"[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+", said), said[-1500:]
+        refused = [line for line in said.splitlines() if "A peer IP - denied" in line]
+        assert all(re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[.]\d+[-+]\d{4} ", line) for line in refused), refused
         first = run(["docker", "exec", logs.container, "cat", "/proc/1/comm"], timeout=60).stdout.strip()
         assert first == "turnserver"
         began = time.monotonic()
