@@ -5,7 +5,8 @@ The answer for somebody the caller may not reach, for one who switched this off 
 and the same, so it tells nobody whether an account exists.
 
 An event counts for a person in it unless they answered no or show it as free. It counts as "maybe" until they said yes
-to the times it has now. A vote counts for nobody: its times are only proposed."""
+to the times it has now. Of a vote each proposed time is "maybe" for its organiser and for who said yes to it, and
+nothing for the others."""
 from __future__ import annotations
 
 import uuid
@@ -104,12 +105,14 @@ def _taken(db, people, first: int, last: int, without) -> Dict[uuid.UUID, dict]:
         return and_(one.event_id == CalendarPerson.event_id, one.user_id == CalendarPerson.user_id,
                     one.time_number == number, one.revision >= CalendarEvent.asked_revision)
     word = func.coalesce(to_this.answer, to_all.answer, "")
+    comes = or_(CalendarEvent.organiser_id == CalendarPerson.user_id, word == "yes")
     rows = db.query(CalendarPerson.user_id, CalendarEvent.all_day, CalendarTime.starts_at, CalendarTime.ends_at,
-                    or_(CalendarEvent.organiser_id == CalendarPerson.user_id, word == "yes")).select_from(
+                    and_(comes, CalendarEvent.state == cal.PLANNED)).select_from(
         CalendarPerson).join(CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).join(
         CalendarTime, CalendarTime.event_id == CalendarEvent.id).outerjoin(
         to_this, said(to_this, CalendarTime.number)).outerjoin(to_all, said(to_all, cal.ALL_TIMES)).filter(
-        CalendarPerson.user_id.in_(people), CalendarPerson.shows_as == "busy", CalendarEvent.state == cal.PLANNED,
+        CalendarPerson.user_id.in_(people), CalendarPerson.shows_as == "busy",
+        or_(CalendarEvent.state == cal.PLANNED, and_(CalendarEvent.state == cal.VOTE, comes)),
         CalendarTime.left_out.is_(False), word != "no",
         or_(CalendarEvent.cancelled_from.is_(None), CalendarTime.starts_at <= CalendarEvent.cancelled_from),
         CalendarTime.starts_at < end, CalendarTime.ends_at > begin,

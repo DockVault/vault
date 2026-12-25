@@ -82,17 +82,26 @@ def test_a_yes_to_other_times_than_the_event_has_now_is_a_maybe(w):  # noqa: F81
     assert _of(w, w.cyd, w.bob) == {"maybe": [[_at(15), _at(16)]]}
 
 
-def test_what_is_shown_as_free_left_out_cancelled_or_only_voted_on_does_not_count(w):  # noqa: F811
+def test_what_is_shown_as_free_left_out_or_cancelled_does_not_count(w):  # noqa: F811
     free = _create(w, w.ada, w.bob)
     with w.factory() as db:
         cal.keep_mine(db, _me(db, w.ada), free.id, shows_as="free", reminder_minutes=None)
     assert _of(w, w.cyd, w.ada) == {}
     _create(w, w.ada, times=(_time(11, 12, out=True), _time(12, 13)))
-    _create(w, w.ada, times=(_time(14, 15), _time(15, 16)), state=cal.VOTE)
     gone = _create(w, w.ada, times=(_time(17, 18),))
     with w.factory() as db:
         cal.cancel(db, _me(db, w.ada), gone.id)
     assert _of(w, w.cyd, w.ada) == {"busy": [[_at(12), _at(13)]]}
+
+
+def test_a_proposed_time_is_a_maybe_for_its_organiser_and_for_who_said_yes_to_it(w):  # noqa: F811
+    done = _create(w, w.ada, w.bob, w.cyd, w.dan, times=(_time(9, 10), _time(14, 15), _time(17, 18)), state=cal.VOTE)
+    for who, words in ((w.bob, ("yes", "no", "maybe")), (w.cyd, ("no", "yes", "yes"))):
+        for number, word in enumerate(words):
+            _answer(w, who, done.id, 1, word, time_number=number)
+    nine, two, five = [_at(9), _at(10)], [_at(14), _at(15)], [_at(17), _at(18)]
+    assert [(one["busy"], one["maybe"]) for one in _ask(w, w.dan, w.ada, w.bob, w.cyd, w.dan)] == [
+        ([], [nine, two, five]), ([], [nine]), ([], [two, five]), ([], [])]
 
 
 def test_of_a_series_whose_organiser_is_gone_the_times_that_were_do_count(w, monkeypatch):  # noqa: F811
