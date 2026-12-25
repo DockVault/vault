@@ -26,6 +26,10 @@
         // sign-in, which is where counting starts.
         counts: null,
         countTimer: null,
+        countFailed: 0,      // counts not given in a row (too busy, no connection): each is asked for again, later
+        countDue: 0,         // when the count planned (countTimer) is asked for
+        countDraw: Math.random(), // where in its spread this page asks the next count (firstWait), drawn for each count
+        sizes: new Map(),    // how many people each room of the list has, for the wait before a count (firstWait)
         counting: false,
         countAgain: false,
         countedAt: 0,        // when it was last asked
@@ -328,15 +332,49 @@
     // question, and a steady stream at most once every COUNT_EVERY_MS.
     const COUNT_FIRST_MS = 400;
     const COUNT_EVERY_MS = 2000;
+    // Everybody in a room is told of a message at the same moment. Whoever is not looking at that room asks after a
+    // random wait, longer the more people it has, so that the pages of a large room do not all ask at once. Where the
+    // page does not know how many there are, or for a room of up to about ten, after COUNT_FIRST_MS.
+    const SPREAD_EACH_MS = 40;
+    const SPREAD_MOST_MS = 8000;
+    // A count the vault did not give (too busy, or no connection) is asked for again: after 2 to 4 seconds, then twice
+    // that, and so on, five times at most. After the last of them the next change asks.
+    const AGAIN_MS = 2000;
+    const AGAIN_TIMES = 5;
     const FOLLOW_AT_MOST_MS = 60000;
     const FOLLOW_AFTER_MS = 300;     // how soon what was put off under a dialog is tried again
     const READ_SETTLES_MS = 1000;    // a reading here may still be on its way to the server for this long
 
+    // How long after a change in ``room`` its count is asked for (SPREAD_EACH_MS).
+    function firstWait(room) {
+        const id = String(room);
+        if (lookingAt(id)) return COUNT_FIRST_MS;
+        const open = R.room && String(R.room.id) === id && typeof R.room.members === 'number';
+        const people = open ? R.room.members : R.sizes.get(id) || 0;
+        const most = Math.min(SPREAD_MOST_MS, people * SPREAD_EACH_MS);
+        // One draw for every change until the count goes: many messages in a room are as one, not the soonest of many.
+        return most > COUNT_FIRST_MS ? COUNT_FIRST_MS + R.countDraw * (most - COUNT_FIRST_MS) : COUNT_FIRST_MS;
+    }
+
+    // How long to wait before the count that was not given for the ``n``th time is asked for again.
+    function countLater(n) {
+        return (1 + Math.random()) * AGAIN_MS * 2 ** (n - 1);
+    }
+
+    // A count that did not come: the vault was too busy, or the request did not get there. Not a refusal.
+    function notGiven(e) {
+        return !e || !e.status || e.status === 429 || e.status >= 500;
+    }
+
     function countSoon(first) {
         if (!R.config || !R.config.available) return;
         if (R.counting) { R.countAgain = true; return; }
-        if (R.countTimer) return;
         const wait = Math.max(first === undefined ? COUNT_FIRST_MS : first, R.countedAt + COUNT_EVERY_MS - Date.now());
+        // One planned already is the one question, but sooner for a change that is to be asked about sooner. One
+        // planned after a count that was not given stays as it is.
+        if (R.countTimer && (R.countFailed || R.countDue <= Date.now() + wait)) return;
+        clearTimeout(R.countTimer);
+        R.countDue = Date.now() + wait;
         R.countTimer = setTimeout(() => { R.countTimer = null; readCounts(); }, wait);
     }
 
@@ -344,16 +382,29 @@
         const generation = R.generation;
         R.counting = true;
         R.countedAt = Date.now();
+        R.countDraw = Math.random();
         const byMe = R.byMe;                             // what is changed from now on is for the next answer too
         R.byMe = new Set();
         let out = null;
-        try { out = await api('/rooms/unread'); } catch (_) { out = null; /* the next change asks again */ }
+        let given = true;
+        try { out = await api('/rooms/unread'); } catch (e) { out = null; given = !notGiven(e); }
         if (generation !== R.generation) return;         // signed out meanwhile: the answer was another account's
         R.counting = false;
         const missed = R.away;
         if (out) takeCounts(out, byMe);
         else byMe.forEach((id) => R.byMe.add(id));
         follow(missed);
+        R.countFailed = given ? 0 : R.countFailed + 1;
+        // Not given: asked for again, which also answers what changed meanwhile; until then it is the one question
+        // planned (countSoon).
+        if (!given && R.countFailed <= AGAIN_TIMES) {
+            R.countAgain = false;
+            const wait = countLater(R.countFailed);
+            R.countDue = Date.now() + wait;
+            R.countTimer = setTimeout(() => { R.countTimer = null; readCounts(); }, wait);
+            return;
+        }
+        if (!given) R.countFailed = 0;                   // the next change asks again
         if (R.countAgain) { R.countAgain = false; countSoon(); }
     }
 
@@ -1011,6 +1062,8 @@
         clearTimeout(R.countTimer);
         clearTimeout(R.laterTimer);
         R.countTimer = null;
+        R.countFailed = 0;
+        R.sizes = new Map();
         clearTimeout(R.followTimer);
         R.tries = 0;
         R.lost = false;
@@ -1042,7 +1095,9 @@
             R.changed.add(String(ev.room_id));
             if (mine) R.byMe.add(String(ev.room_id));
         }
-        if (kind === 'message' || kind === 'update' || kind === 'members' || (kind === 'read' && mine)) countSoon();
+        if (kind === 'message' || kind === 'update' || kind === 'members' || (kind === 'read' && mine)) {
+            countSoon(firstWait(ev.room_id));
+        }
     });
     // What came while the live connection was gone was told to no one. Once it opens it needs a moment to subscribe.
     // One that was only late missed nothing.
@@ -1141,6 +1196,7 @@
 
     // The rooms' cards, in the page's list.
     function drawList(rooms) {
+        R.sizes = new Map(rooms.map((r) => [String(r.id), Number(r.members) || 0]));
         const list = page().querySelector('.rooms-list');
         R.from = cardsOf(rooms);
         list.replaceChildren();

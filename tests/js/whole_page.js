@@ -5,7 +5,8 @@
 //
 // Every element the script asks for by id exists: an <input> is made the first time (no style, no layout), so a form
 // is filled and read back as in the browser. A <select> made this way takes any value. `options.scripts` names more of
-// the page's scripts to load after app.js, `options.missing` ids that are not made so.
+// the page's scripts to load after app.js, `options.missing` ids that are not made so, and `options.events` that the
+// window's events are heard.
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -27,8 +28,12 @@ function load(options) {
     define('location', { hash: '', pathname: '/', search: '', origin: 'https://vault.example', host: 'vault.example',
                          href: 'https://vault.example/', protocol: 'https:' });
     define('history', { state: null, replaceState: quiet, pushState: quiet });
-    define('addEventListener', quiet);
-    define('dispatchEvent', () => true);
+    // `options.events`: the window's own events reach what listens to them, as in a browser; else none is heard.
+    const heard = {};
+    define('addEventListener', options && options.events
+        ? (type, fn) => { (heard[type] = heard[type] || []).push(fn); } : quiet);
+    define('dispatchEvent', options && options.events
+        ? (e) => { (heard[e.type] || []).slice().forEach((fn) => fn(e)); return true; } : () => true);
     define('matchMedia', () => ({ matches: false, addEventListener: quiet }));
     const print = console.log.bind(console);
     ['log', 'warn', 'error', 'info', 'debug'].forEach((k) => { console[k] = quiet; });
