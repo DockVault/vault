@@ -21401,8 +21401,9 @@ async def redeem_note_link(
 
     # (2) A long text is made and sent under a place in memory (app/core/opened_note.py), its view spent last of all.
     # An encrypted one goes out as base64, which is a third longer.
-    stored = db.query(long_lists.bytes_of(NoteLink.title_snapshot, NoteLink.body_snapshot)
-                      + long_lists.bytes_of(NoteLink.sealed_text) * 3 / 2).filter(NoteLink.id == link_id).scalar() or 0
+    stored = int(db.query(
+        long_lists.bytes_of(NoteLink.title_snapshot, NoteLink.body_snapshot)
+        + long_lists.bytes_of(NoteLink.sealed_text) * 3 / 2).filter(NoteLink.id == link_id).scalar() or 0)
     if stored > opened_note.AT_ONCE_BYTES:
         visitor = long_lists.Visitor(f"{link_id} {throttle_subject(client_ip)}")
         db.close()

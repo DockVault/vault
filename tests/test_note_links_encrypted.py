@@ -152,6 +152,11 @@ def test_a_copy_is_as_long_as_the_longest_note_with_a_title_and_a_message(w, ann
     for note in (encrypted(w, ann), readable(w, ann)):
         assert _shares(w, ann, note, longest)[0] == 200
         assert reason(_shares(w, ann, note, longest * 2), 400) == "note_too_long"
+    # Whatever the note's own length is, the setting allows it.
+    w.blob["note_max_chars"] = 5_000
+    whole = ne.block_for(4 * (5_000 + 255 + 500) + ne.BLOCK_FIXED_BYTES)
+    for note in (encrypted(w, ann), readable(w, ann)):
+        assert _shares(w, ann, note, whole)[0] == 200
 
 
 @pytest.mark.parametrize("kind", ["encrypted", "readable"])

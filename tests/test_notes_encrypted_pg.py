@@ -1,6 +1,8 @@
 """Notes encrypted in the browser, on a real PostgreSQL in a throwaway container (docker): two requests for one note at
 the same moment, a list with long encrypted notes, and a database from before them. Another transaction holds the note
 until every request waits for it, so each began before it could see what the other did."""
+import asyncio
+import json
 import re
 import uuid
 
@@ -15,6 +17,7 @@ from test_two_at_once_pg import _at_once, engine, person, sessions  # noqa: F401
 import _sealed_notes as sn
 from _async_run import run_coroutine
 from app.api import api_server as api
+from app.core import database
 from app.core import models as m
 from app.core import note_encryption as ne
 from app.core import note_encryption_settings, note_takeover
@@ -258,6 +261,44 @@ def test_a_list_reads_each_note_with_its_own_text_and_knows_how_long_it_is(sessi
     assert all("sealed" not in notes[str(one)] for one in (waits, short))
     size = {one: int(n) for one, n in weighed}
     assert len(sn.b64(raw)) - 4 <= size[long] <= len(sn.b64(raw)) + 1000 and size[waits] < 1000
+
+
+@pytest.mark.parametrize("block", (ne.SMALL_BLOCKS[0], 8 * ne.BLOCK_STEP), ids=("short", "long"))
+def test_an_encrypted_copy_is_opened_whole(sessions, ann, monkeypatch, block):                 # noqa: F811
+    """A long one from a thread, under a place in memory. PostgreSQL counts in decimals where SQLite does not.
+    Mutation: the size taken as the database gives it."""
+    from app.core import opened_note, rate_limiter
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    monkeypatch.setattr(api, "_global_settings_blob", lambda db: {"public_note_links_enabled": True})
+    monkeypatch.setattr(api, "get_client_ip", lambda request: "192.0.2.10")
+    monkeypatch.setattr(api._notelink_attempts, "locked", lambda token_hash: False)
+    monkeypatch.setattr(rate_limiter.rate_limiter, "check_rate_limit", lambda *a, **k: (True, 1, 0))
+    token, raw = uuid.uuid4().hex, sn.text(block)
+    key = sn.b64(ne.LINK_WRAP_HEADER + b"k" * (ne.WRAP_BYTES - len(ne.LINK_WRAP_HEADER)))
+    with sessions() as db:
+        db.add(m.NoteLink(id=(link := uuid.uuid4()), owner_id=ann, token_hash=api._notelink_token_hash(token),
+                          token_len=len(token), title_snapshot=ne.PLACEHOLDER_TITLE, secret_kind="none",
+                          body_snapshot=ne.PLACEHOLDER_LINK_BODY, encrypted=True, sealed_key=key, sealed_text=raw))
+        db.commit()
+    parts = []
+
+    async def never():
+        await asyncio.sleep(3600)
+
+    async def send(message):
+        parts.append(message.get("body", b""))
+
+    async def go():
+        with sessions() as db:
+            said = await api.redeem_note_link(token, api.NoteLinkRedeem(), None, db)
+        if not isinstance(said, opened_note.OpenedNote):
+            return said, False
+        await said({"type": "http"}, never, send)
+        return json.loads(b"".join(parts)), True
+    said, long = run_coroutine(go())
+    assert long == (block != ne.SMALL_BLOCKS[0]) and said["sealed_text"] == sn.b64(raw)
+    with sessions() as db:
+        assert db.get(m.NoteLink, link).use_count == 1
 
 
 # --------------------------------------------------------------------------------------------- a database from before
