@@ -38,11 +38,11 @@ from app.core import audit_integrity as ai
 from app.core import audit_privacy as ap
 from app.core import audit_rewrite as rw
 from app.core import audit_value_removal as vr
-from app.core import retention
+from app.core import retention, rollback_markers
 from app.core.config import settings
-from app.core.models import (ActiveSession, ActivitySavedSearch, AuditLog, AuditSeal, Notification, PendingLogin,
-                             RateLimitRecord, ReceiverUploadSession, SecurityAlert, SecurityRecord, SignInLockout,
-                             SignInPhantom, SsoSession, TripwireExpected)
+from app.core.models import (ActiveSession, ActivitySavedSearch, AuditLog, AuditSeal, AuditValueRemoval, Notification,
+                             PendingLogin, RateLimitRecord, ReceiverUploadSession, SecurityAlert, SecurityRecord,
+                             SignInLockout, SignInPhantom, SsoSession, TripwireExpected)
 from app.core.security import SecretPurpose, decrypt_secret_strict, encrypt_secret
 from app.services.sso_sign_in import NO_HINT
 
@@ -647,6 +647,35 @@ def test_it_does_not_wait_behind_an_administrators_own_removal(env):
     assert env.removal_row(asked["id"]).status == vr.COMPLETED and failures(env.verify()) == []
 
 
+def test_a_removal_the_database_ended_does_not_count_and_another_is_asked_for(env):
+    """Whoever writes the database can mark the row as no longer waiting before the removal begins. Mutation: the one
+    that was cancelled still taken for the vault's: caught."""
+    ids, seal = _asked(env)
+    with env.session() as db:
+        db.get(AuditValueRemoval, uuid.UUID(seal.detail["request"])).status = vr.CANCELLED
+        db.commit()
+    _said_gone_once_it_is(env)
+    assert [s.detail["cancels"] for s in env.seals() if s.kind == "cancel"] == [seal.seq]
+    assert len(_requests(env)) == 2 and env.get(ids[0]).ip_address is None
+
+
+def test_the_mark_of_a_removal_stays_whichever_way_the_switch_is_turned(env):
+    """It keeps a release that does not know the removal's seals off this database (app/core/rollback_markers.py), and
+    those stay in the chain for good. Mutation: the record begun anew without it: caught."""
+    def marked():
+        with env.session() as db:
+            return rollback_markers._addresses_removed(db, env.clock())
+    _with_history(env, days=1)
+    switch(env, True)
+    start(env)
+    assert not marked()
+    assert until(env, lambda: _requests(env), step=1, hours=6) and marked()
+    for on in (False, True, False):
+        switch(env, on)
+        assert start(env) and marked()
+    assert len(_requests(env)) == 1
+
+
 @pytest.mark.parametrize("change, why", [
     (lambda d, inputs: inputs.pop(pol.NO_ADDRESSES_INPUT), "whose .env keeps addresses"),
     (lambda d, inputs: d["new"]["levels"].update({ap.EMAILS: ap.NONE}), "of more than addresses"),
@@ -949,6 +978,17 @@ def test_a_restore_not_accepted_is_named_with_what_finishes_it(env):
     # What is no record went in the first pass all the same; the records keep theirs.
     assert not all_of(env, ActiveSession)[0].ip_address and state["waits"] == []
     assert all_of(env, SecurityRecord)[0].address == V4 and all(env.get(i).ip_address for i in rows)
+
+
+def test_an_accepted_restore_is_named_no_more_by_a_process_that_has_not_read_the_chain(env):
+    """Whether one is open says a file, which each process reads. Mutation: it kept in the record as well: caught."""
+    _restored(env)
+    env.passes(2, step=1)
+    assert "accept-restore" in status(env)["held"]["why"]
+    _accept(env)
+    env.fresh_process()
+    assert not ai.state().view_read and status(env)["held"] is None
+    assert "accept-restore" not in gone.start_line(status(env))
 
 
 def test_after_a_restore_the_day_is_named_and_the_addresses_go_once_it_has_passed(env):
