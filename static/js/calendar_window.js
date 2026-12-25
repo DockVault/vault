@@ -1,0 +1,843 @@
+/*
+ * The event window of the calendar: looking at an event, answering it, writing and changing one, and every question
+ * that has to be asked before something is saved. It is one dialog. What comes up on the way is a step inside it, never
+ * a second window: Escape goes one step back, the X closes it. The work is static/js/calendar_desk.js's.
+ *
+ *     const events = CalendarWindow.make({ desk, me, zone, habits, readers, search, unlock, now, saved });
+ *     events.look(id, start)              an event; `start` (seconds) is the time of a series that was pressed
+ *     events.create({ day, clock, minutes, allDay })
+ *
+ * `me`: { id, name }; `habits`: { minutes, pause, from, to, working }; `readers`: that part of GET /calendar/config;
+ * `search(text)` gives people, each { id, name }; `unlock()` asks for the key and answers whether it is open;
+ * `saved(id)` is told of what was saved. Both calls give the dialog.
+ */
+(function () {
+    'use strict';
+
+    const T = window.CalendarTime;
+    const D = window.CalendarDesk;
+    const F = window.CalendarForm;
+    const ALL = -1;
+    const words = () => window.CalendarViews.words;
+
+    function el(tag, cls, ...inside) {
+        const node = document.createElement(tag);
+        if (cls) node.className = cls;
+        node.append(...inside.filter((one) => one !== null && one !== undefined));
+        return node;
+    }
+    function button(cls, onClick, ...inside) {
+        const b = el('button', cls, ...inside);
+        b.type = 'button';
+        b.addEventListener('click', onClick);
+        return b;
+    }
+    const line = (text, cls) => el('p', cls || null, text);
+    const says = (icon, ...inside) => el('div', 'cal-says', words().icon(icon), el('div', null, ...inside));
+    const some = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+    const listed = (names) => (names.length < 2 ? names.join('')
+        : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+
+    // ---- in words ----
+
+    const LONG = { weekday: 'long', day: 'numeric', month: 'long' };
+    const DATE = { day: 'numeric', month: 'long', year: 'numeric' };
+    function whenText([start, end], allDay, zone) {
+        const day = (which) => words().dayText(which, LONG);
+        if (allDay) {
+            const [first, last] = [T.local(start * 1000, 'UTC').day, T.local(end * 1000 - 1, 'UTC').day];
+            return first === last ? day(first) : `${day(first)} to ${day(last)}`;
+        }
+        const [a, b] = [T.local(start * 1000, zone), T.local(end * 1000, zone)];
+        const until = words().clockText(b.clock);
+        return `${day(a.day)}, ${words().clockText(a.clock)} to ${a.day === b.day ? until : `${day(b.day)}, ${until}`}`;
+    }
+    const placeOf = (zone) => zone.split('/').pop().replace(/_/g, ' ');
+    const FAILED = {
+        locked: 'Your key is not open, so this cannot be done. Open it and try again.',
+        readers: 'What the server says about who can open this is not what the event itself says. Nothing was saved.',
+        unopened: 'This event cannot be opened here, so this cannot be done.',
+        strange: 'This page cannot work with when this event is. Nothing was saved.',
+        unknown: 'No answer came, so it may be saved or not. Try again: the page looks first.',
+        gone: 'This event is gone, or you are no longer in it.',
+        no_note: 'The organiser has no key, so only yes, maybe or no can be sent.',
+    };
+    const failure = (error) => FAILED[error.why] || error.message || 'This could not be done.';
+    const CLOSED = {
+        locked: 'Your key is not open.',
+        no_key: 'Nobody has given your key this event yet. The organiser can.',
+        later: 'This was written by a newer version of this page. Reload the page.',
+        damaged: 'This cannot be opened: it is not what was saved, or not for this event.',
+        vault: 'The vault\'s copy of the key cannot be opened.',
+    };
+    const OWN_KEY = 'This was saved with another key than the one you have now, so it cannot be opened here.';
+    const ANSWERS = [['yes', 'Yes'], ['maybe', 'Maybe'], ['no', 'No']];
+    const SAID = { yes: 'Yes', maybe: 'Maybe', no: 'No' };
+
+    // What the two do not agree on, in words. The event's own text counts, and the server's word is named as its word.
+    function doubtText({ what, people = [] }, nameOf) {
+        const who = listed(people.map(nameOf));
+        return {
+            readers:
+                'The server names other people who can open this than the event does. Do not write anything in it.',
+            cancelled: 'Cancelled, says the vault. The organiser has not said so in the event itself.',
+            state: 'The server says something else about how far this event is than the event does.',
+            times: 'The server has other times for this event than the ones written in it. These are the event\'s.',
+            seen: 'The server says something else about who sees the invited than the event does.',
+            series: 'The server says something else about the series this belongs to than the event does.',
+            older: 'You have seen a newer state of this event on this device. This one is older.',
+            list: 'Your own list of who can open this does not fit this event.',
+            later: `Added after the event was last saved, says the vault: ${who}.`,
+            gone: `In the event, but not any more for the vault: ${who}.`,
+            unlisted: `Not on your own list, says the vault: ${who}. They have no key from you.`,
+        }[what];
+    }
+
+    // What one person says to the time that is looked at.
+    function answerOf(event, person, start) {
+        const valid = (person.answers || []).filter((one) => one.revision >= event.asked_revision);
+        return valid.find((one) => one.time === start) || valid.find((one) => one.time === ALL) || null;
+    }
+
+    function make(O) {
+        const { desk, me } = O;
+        const now = O.now || (() => Date.now());
+        const saved = O.saved || (() => {});
+
+        // ---- the window and its steps ----
+
+        function open() {
+            const status = el('p', 'cal-said');
+            status.setAttribute('role', 'alert');
+            const place = el('div', 'cal cal-inside');
+            const made = window.Dialogs.build({ title: '', body: [place, status], cls: 'cal-window' });
+            const heading = made.modal.querySelector('.modal-header h3');
+            const shut = made.close;
+            const steps = [];
+            const names = new Map([[me.id, me.name]]);
+            let busy = false;
+            let closed = false;
+            made.result.then(() => { closed = true; });
+
+            const top = () => steps[steps.length - 1];
+            function draw(step) {
+                heading.textContent = step.title;
+                made.modal.querySelector('.modal-content').classList.toggle('is-wide', Boolean(step.wide));
+                place.replaceChildren(step.box);
+                made.foot.replaceChildren(...(step.foot || []));
+                made.foot.hidden = !(step.foot || []).length;
+                status.textContent = '';
+                made.body.scrollTop = 0;
+            }
+            function focus(step) {
+                const first = step.held && step.held.isConnected ? step.held : step.focus
+                    || step.box.querySelector('input:not([hidden]), select, textarea, button') || (step.foot || [])[0];
+                if (first) first.focus({ preventScroll: true });
+            }
+            // One more step. Its `back` is told when it is left without an answer.
+            function go(step) {
+                if (top()) top().held = document.activeElement;
+                steps.push(step);
+                draw(step);
+                focus(step);
+                window.Dialogs.unsaved(made.modal, steps.some((one) => one.edited));
+            }
+            // In the place of all steps from `step` on, or of all there are.
+            function show(step, from = 0) {
+                steps.splice(from);
+                go(step);
+            }
+            function back(to = steps.length - 1) {
+                const left = steps.splice(Math.max(to, 1));
+                draw(top());
+                focus(top());
+                for (const one of left.reverse()) if (one.back) one.back();
+            }
+            function close() {
+                busy = false;
+                for (const one of steps.splice(0).reverse()) if (one.back) one.back();
+                shut(null);
+            }
+            // Leaves something, and asks first where a step that goes with it was written in.
+            function leave(edited, away) {
+                if (busy) return;
+                if (!edited) { away(); return; }
+                if (top().leaves) { back(); return; }
+                go({
+                    title: 'Close without saving?', box: el('div', 'cal-ask', line('What you wrote is lost.')),
+                    leaves: true, foot: [button('btn btn-secondary', () => back(), 'Go back'),
+                        button('btn btn-danger', away, 'Close')],
+                });
+            }
+            const leaveAll = () => leave(steps.some((one) => one.edited), close);
+            // Escape goes back a step; from the first one it leaves.
+            made.close = () => {
+                const at = steps.length - 1;
+                if (at) leave(top().edited, () => back(at)); else leaveAll();
+            };
+            made.modal.querySelector('.modal-close').addEventListener('click', (event) => {
+                event.stopImmediatePropagation();
+                leaveAll();
+            }, true);
+
+            // One piece of work at a time. What it fails with is said below the step it was begun from.
+            function working(on) {
+                busy = on;
+                if (on) made.modal.setAttribute('aria-busy', 'true'); else made.modal.removeAttribute('aria-busy');
+            }
+            async function run(work, failed) {
+                if (busy) return undefined;
+                working(true);
+                status.textContent = '';
+                const step = top();
+                try {
+                    return await work();
+                } catch (error) {
+                    if (closed) return undefined;
+                    if (steps.includes(step) && step !== top()) back(steps.indexOf(step) + 1);
+                    if (failed && await failed(error)) return undefined;
+                    status.textContent = failure(error);
+                    status.scrollIntoView({ block: 'nearest' });
+                    return undefined;
+                } finally {
+                    working(false);
+                }
+            }
+
+            // Does `work(said)` until it asks nothing more. null: something was not said yes to.
+            async function ask(work, about = {}) {
+                const said = {};
+                for (;;) {
+                    const got = await work(said);
+                    if (!got.asks) return got;
+                    for (const one of got.asks) if (!await question(one, said, about)) return null;
+                }
+            }
+            // One question as a step: true when it was answered, and the answer is in `said`.
+            function question(one, said, about) {
+                const at = steps.length;
+                const { title, box, yes, danger, take } = QUESTIONS[one.what](one, nameOf, about);
+                return new Promise((resolve) => {
+                    const was = busy;
+                    working(false);                     // it waits for a person now
+                    const answered = (answer) => {
+                        working(was);
+                        resolve(answer);
+                    };
+                    const step = {
+                        title, box: el('div', 'cal-ask', ...box), back: () => answered(false),
+                        foot: [button('btn btn-secondary', () => back(), 'Go back'),
+                            button(`btn ${danger ? 'btn-danger' : 'btn-primary'}`, () => {
+                                step.back = null;
+                                take(said);
+                                back(at);
+                                answered(true);
+                            }, yes)],
+                    };
+                    // Nothing that is lost or handed out has the first press.
+                    step.focus = step.foot[0];
+                    go(step);
+                });
+            }
+            const nameOf = (id) => names.get(id) || 'a deleted account';
+            const learn = (event) => {
+                for (const person of [...event.people, ...(event.left || [])]) {
+                    if (person.name) names.set(person.id, person.name);
+                }
+            };
+            return { made, go, show, back, close, run, ask, nameOf, learn, names,
+                say: (text) => { status.textContent = text; },
+                edited: () => { top().edited = true; window.Dialogs.unsaved(made.modal, true); },
+                step: top, isClosed: () => closed };
+        }
+
+        // ---- an event ----
+
+        async function look(id, start = null) {
+            const W = open();
+            const wait = { title: 'Event', box: el('div', 'cal-ask', line('One moment …')), foot: [] };
+            W.go(wait);
+            await W.run(() => reload(W, id, start));
+            if (W.step() === wait) wait.box.replaceChildren(line('This event could not be read.'));
+            return W.made;
+        }
+        async function reload(W, id, start) {
+            const sheet = await desk.readOne(id);
+            if (W.isClosed()) return;
+            W.learn(sheet.event);
+            W.show(sheetStep(W, sheet, start));
+        }
+
+        function sheetStep(W, sheet, start) {
+            const { event, words: w } = sheet;
+            const times = (w && w.times.length ? w.times : event.times).filter((t) => t[2] !== D.LEFT_OUT);
+            const time = times.find((t) => t[0] === start) || times.find((t) => t[1] * 1000 > now()) || times[0];
+            const at = time ? time[0] : null;
+            const isSeries = times.length > 1 && event.state !== 'vote';
+            const others = event.people.filter((one) => one.id !== me.id);
+            const entered = w && w.when[0];
+            const cancelled = event.state === 'cancelled' || (w && w.state === 'cancelled');
+            const box = el('div', 'cal-sheet');
+            const part = (icon, ...inside) => el('div', 'cal-part', words().icon(icon), el('div', null, ...inside));
+            const again = () => reload(W, event.id, at);
+            const about = { readers: event.readers };
+            const act = async (work) => {
+                if (!await W.ask(work, about)) return;
+                saved(event.id);
+                await again();
+            };
+            const does = (work) => W.run(() => act(work));
+
+            // What it is.
+            const top = el('div', 'cal-sheet-top');
+            if (cancelled) top.append(el('p', 'cal-gone', w && w.state === 'cancelled' ?
+                'Cancelled' : 'Cancelled, says the vault'));
+            if (time) top.append(line(whenText(time, event.all_day, O.zone)));
+            if (entered && entered.rule && D.workable(w)) top.append(line(F.repeatText(entered.rule), 'cal-soft'));
+            if (entered && entered.zone && entered.zone !== O.zone && T.zoneKnown(entered.zone) && time) {
+                top.append(line(`${whenText(time, false, entered.zone)} in ${placeOf(entered.zone)}`, 'cal-soft'));
+            }
+            if (event.series) top.append(line('This stands for one time of a series.', 'cal-soft'));
+            box.append(top);
+            // The answer, or the vote: what an invited person came for.
+            async function take(from, until) {
+                const { minutes, ...rest } = w.when[0];
+                const l = T.local(from * 1000, rest.zone || O.zone);
+                const when = [{ day: l.day, clock: l.clock, zone: rest.zone || O.zone,
+                    minutes: Math.round((until - from) / 60) }];
+                return does((said) => desk.save(desk.draftOf(sheet, { when,
+                    state: 'planned', vote_ends: null }), said));
+            }
+            if (event.state === 'vote' && w && !cancelled) {
+                const inside = el('div');
+                box.append(inside);
+                const votes = (work) => act(work).catch((error) => { throw new Error(failure(error)); });
+                window.CalendarVote.mount(inside, {
+                    event, me: me.id, zone: O.zone, now,
+                    vote: (one, word) => votes((said) => desk.answer(sheet, { answer: word, time: one }, said)),
+                    take: (one) => {
+                        const i = w.times.findIndex((t) => t[0] === one);
+                        return votes((said) => desk.save(desk.draftOf(sheet, {
+                            when: [w.when[i]], state: 'planned', vote_ends: null }), said));
+                    },
+                });
+            } else if (!event.own && !cancelled && !event.organiser_deleted) {
+                box.append(answerPart(W, sheet, at, isSeries, does));
+            }
+
+            if (sheet.why) {
+                const inside = [line(event.own && sheet.why === 'no_key' ? OWN_KEY : CLOSED[sheet.why])];
+                if (sheet.why === 'locked') {
+                    inside.push(button('btn btn-primary btn-sm', () => W.run(async () => {
+                        if (await O.unlock()) await again();
+                    }), 'Open your key'));
+                }
+                box.append(part('lock', ...inside));
+            }
+            const doubts = sheet.doubts.filter((one) => one.what !== 'cancelled');
+            if (doubts.length) {
+                const list = says('alert-triangle', ...doubts.map((one) => line(doubtText(one, W.nameOf))));
+                list.classList.add('is-warning');
+                box.append(list);
+            }
+            if (w && w.place) box.append(part('globe', line(w.place)));
+            if (w && w.text) box.append(part('file-text', el('p', 'cal-text', w.text)));
+
+            // Who is in it, and what they say.
+            const people = el('ul', 'cal-people');
+            const organiser = event.organiser_deleted ? 'The organiser\'s account was deleted.'
+                : event.own ? null : `${W.nameOf(event.organiser)} invites you.`;
+            if (others.length || !event.own) {
+                const count = event.invited === null ? 'Only the organiser can see who is invited.'
+                    : `${event.invited} invited`;
+                const inside = [line(count), organiser && el('small', null, organiser),
+                    el('small', 'cal-counts'), people];
+                if (event.own && !event.people_visible) {
+                    inside.splice(1, 0, el('small', null, 'Only you can see who is invited.'));
+                }
+                box.append(part('users', ...inside));
+            }
+            const left = event.left || [];
+            if (left.length) {
+                const all = listed(left.map((one) => W.nameOf(one.id)));
+                box.append(says('info',
+                    line(left.length === 1 ? `${all} has left this event. Only ${all} can come back.`
+                    : `${all} have left this event. Only they can come back.`)));
+            }
+            drawPeople(W, sheet, at, people, null, take);
+            if (event.own && others.some((one) => one.stale)) {
+                const ids = others.filter((one) => one.stale).map((one) => one.id);
+                const have = ids.length === 1 ? 'has a key' : 'have keys';
+                box.append(says('key', line(`${listed(ids.map(W.nameOf))} ${have} that `
+                    + 'cannot open this event yet.'),
+                    button('btn btn-secondary btn-sm', () => does((said) => desk.giveKeys(sheet, ids, said)),
+                        'Let them open it')));
+            }
+
+            // Who can open it.
+            const who = (O.readers.choices.find((one) => one.readers === event.readers) || {}).line
+                || (event.readers === 'server' ? 'The people in it, and the server' : 'Only the people in it');
+            box.append(part('lock', el('p', null, el('span', 'cal-soft', 'Who can open this? '), who),
+                sheet.by === 'vault' ?
+                    el('small', null, 'Opened by the vault for you, not with a key of your own.') : null));
+
+            // For this person alone.
+            const mine = F.mineFields(event.mine);
+            const kept = el('small');
+            kept.setAttribute('aria-live', 'polite');
+            for (const node of [mine.remind, mine.shows]) {
+                node.addEventListener('change', () => W.run(async () => {
+                    await desk.keepMine(event.id, mine.value());
+                    saved(event.id);
+                    kept.textContent = 'Saved, for you alone.';
+                }));
+            }
+            box.append(part('bell', el('div', 'cal-mine', ...mine.nodes), kept));
+
+            // What can be done with it.
+            const foot = [];
+            if (event.own) {
+                const quiet = !others.length || cancelled;
+                foot.push(button('btn btn-secondary', () => W.go(goneStep(W, sheet, at, isSeries, quiet, does)),
+                    quiet ? 'Delete' : 'Cancel event'));
+                if (!cancelled && sheet.why !== 'locked') {
+                    foot.push(button('btn btn-primary', () => {
+                        if (isSeries && canSplit(w)) W.go(whichStep(W, sheet, at, times));
+                        else W.go(formStep(W, { sheet }));
+                    }, w ? 'Change' : 'Write it anew'));
+                }
+            } else foot.push(button('btn btn-secondary', () => W.go(leaveStep(W, sheet, at)), 'Leave this event'));
+            if (others.length) {
+                desk.notes(sheet).then((notes) => drawPeople(W, sheet, at, people, notes, take), () => {
+                    people.after(el('small', null, 'What was written with the answers could not be read.'));
+                });
+            }
+            return { title: (w && w.title) || 'Event', box, foot,
+                focus: box.querySelector('.cal-answers button') || foot[foot.length - 1] };
+        }
+
+        // Each person's row. `notes` are there a moment later: until then nothing is said of whose word an answer is.
+        function drawPeople(W, sheet, at, list, notes, take) {
+            const { event, words: w } = sheet;
+            const count = { yes: 0, maybe: 0, no: 0, open: 0 };
+            const rank = (person) => (person.id === event.organiser ? 0 : 1);
+            const sorted = [...event.people].sort((a, b) => rank(a) - rank(b)
+                || W.nameOf(a.id).localeCompare(W.nameOf(b.id)));
+            const rows = sorted.map((person) => {
+                const its = person.id === event.organiser ? null : answerOf(event, person, at);
+                if (person.id !== event.organiser) count[its ? its.answer : 'open'] += 1;
+                const note = notes && its && notes.find((one) => one.person === person.id && one.time === its.time);
+                const about = [];
+                const canSee = event.own || person.id === me.id;
+                if (notes && its && canSee && (!note || note.why)) about.push(el('small', null, 'Says the vault.'));
+                if (note && note.differs) about.push(el('small', 'is-warning',
+                    'The note with it says something else.'));
+                if (note && note.text) about.push(el('small', 'cal-text', note.text));
+                if (note && note.proposes) {
+                    about.push(el('small', null, `Suggests ${whenText(note.proposes, event.all_day, O.zone)}`));
+                    if (event.own && w && !event.all_day && w.when.length === 1 && !w.when[0].rule) {
+                        about.push(button('btn btn-secondary btn-sm', () => take(...note.proposes), 'Take this time'));
+                    }
+                }
+                const name = person.id === me.id ? `${W.nameOf(me.id)} (you)` : W.nameOf(person.id);
+                const state = person.id === event.organiser ? 'Organiser' : its ? SAID[its.answer] : 'Not answered';
+                return el('li', 'cal-person', F.face(W.nameOf(person.id), its ? `is-${its.answer}` : ''),
+                    el('div', null, name, ...about), el('small', 'cal-state', state));
+            });
+            list.replaceChildren(...rows);
+            const text = [[count.yes, 'yes'], [count.maybe, 'maybe'], [count.no, 'no'], [count.open, 'not answered']]
+                .filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(', ');
+            const place = list.parentElement && list.parentElement.querySelector('.cal-counts');
+            if (place && (event.own || event.people_visible)) place.textContent = text;
+        }
+
+        // Whether single times of a series can be changed here. Where the server is told only the months, none has an
+        // event of its own.
+        const canSplit = (w) => Boolean(w) && !w.months && D.workable(w);
+
+        function answerPart(W, sheet, at, isSeries, does) {
+            const { event } = sheet;
+            const mine = event.people.find((one) => one.id === me.id);
+            const its = mine && answerOf(event, mine, at);
+            const which = isSeries ? el('select') : null;
+            if (which) {
+                which.setAttribute('aria-label', 'Your answer is for');
+                which.add(new Option('For all of them', 'all'));
+                which.add(new Option('Only for this one', 'one', false, Boolean(its && its.time === at)));
+            }
+            const time = () => (which && which.value === 'one' ? at : ALL);
+            const words_ = el('input');
+            words_.type = 'text';
+            words_.maxLength = 1000;
+            words_.placeholder = 'A word with it, for the organiser alone';
+            words_.setAttribute('aria-label', 'A word with your answer, for the organiser alone');
+            const row = el('div', 'cal-answers', ...ANSWERS.map(([word, text]) => {
+                const on = Boolean(its) && its.answer === word;
+                const b = button(`btn btn-secondary${on ? ' is-on' : ''}`, () => does((said) => desk.answer(sheet,
+                    { answer: word, time: time(), text: words_.value.trim() }, said)),
+                        on ? words().icon('check') : null, text);
+                b.setAttribute('aria-pressed', String(on));
+                return b;
+            }));
+            row.setAttribute('role', 'group');
+            row.setAttribute('aria-label', 'Your answer');
+            const canWrite = sheet.by === 'key';
+            if (canWrite && sheet.words.may_propose && !event.all_day) {
+                row.append(button('btn btn-secondary', () => W.go(anotherStep(W, sheet, at, time, does)),
+                    'Another time'));
+            }
+            return el('div', 'cal-answer', which, canWrite ? words_ : null, row);
+        }
+
+        // Another time, suggested to the organiser with the answer.
+        function anotherStep(W, sheet, at, time, does) {
+            const [start, end] = sheet.words.times.find((one) => one[0] === at);
+            const l = T.local(start * 1000, O.zone);
+            const field = (type, value, name) => {
+                const node = el('input');
+                [node.type, node.value] = [type, value];
+                node.setAttribute('aria-label', name);
+                return node;
+            };
+            const day = field('date', l.day, 'Day');
+            const from = field('time', l.clock, 'From');
+            const text = field('text', '', 'A word with it');
+            text.maxLength = 1000;
+            text.placeholder = 'A word with it';
+            const answer = el('select');
+            answer.setAttribute('aria-label', 'To the time as it is');
+            answer.append(new Option('The time as it is: no', 'no'), new Option('The time as it is: maybe', 'maybe'));
+            return {
+                title: 'Suggest another time',
+                box: el('div', 'cal-ask cal-form', el('div', 'cal-f-row', day, from),
+                    line(`It is as long as before, ${some(Math.round((end - start) / 60), 'minute', 'minutes')}. `
+                        + 'Only the organiser sees it, and nothing changes until they take it.', 'cal-soft'),
+                answer, text),
+                foot: [button('btn btn-secondary', () => W.back(), 'Go back'), button('btn btn-primary', () => {
+                    if (!T.isDay(day.value) || !T.isClock(from.value)) {
+                        W.say('Choose a day and when it begins.');
+                        return;
+                    }
+                    const s = Math.floor(T.moment(day.value, from.value, O.zone) / 1000);
+                    does((said) => desk.answer(sheet, { answer: answer.value, time: time(), text: text.value.trim(),
+                        proposes: [s, s + end - start] }, said));
+                }, 'Suggest it')],
+            };
+        }
+
+        // ---- taking it away ----
+
+        function choice(options) {
+            const name = `cal-choice-${Math.random().toString(36).slice(2)}`;
+            const box = el('div', 'cal-choice');
+            box.setAttribute('role', 'radiogroup');
+            options.forEach(([value, text, more], i) => {
+                const node = el('input');
+                [node.type, node.name, node.value, node.checked] = ['radio', name, value, i === 0];
+                box.append(el('label', null, node, el('span', null, text, more ? el('small', null, more) : null)));
+            });
+            return { box, value: () => box.querySelector('input:checked').value };
+        }
+        const SCOPE = (time, times, event, zone) => {
+            const rest = times.filter((one) => one[0] >= time[0]).length;
+            const over = times.filter((one) => one[1] * 1000 <= now()).length;
+            return [['one', 'Only this one', whenText(time, event.all_day, zone)],
+                ['after', 'This one and all after it', some(rest, 'time', 'times')],
+                ['all', 'The whole series', over ? `Also the ${over} that ${over === 1 ? 'is' : 'are'} over` : null]];
+        };
+
+        function goneStep(W, sheet, at, isSeries, quiet, does) {
+            const { event, words: w } = sheet;
+            const times = (w && w.times.length ? w.times : event.times).filter((t) => t[2] !== D.LEFT_OUT);
+            const canCut = isSeries && canSplit(w) && ![w.state, event.state].includes('cancelled');
+            const pick = canCut ? choice(SCOPE(times.find((one) => one[0] === at), times, event, O.zone)) : null;
+            const gone = quiet ? 'It goes out of the calendar for good.'
+                : pick ? 'Everybody invited is told. The whole series stays in their calendars, marked as cancelled; '
+                    + 'single times go out of them.'
+                    : 'Everybody invited is told. The event stays in their calendars, marked as cancelled.';
+            const act = () => {
+                const which = pick ? pick.value() : 'all';
+                if (which === 'one') { does((said) => desk.setTime(sheet, at, D.LEFT_OUT, said)); return; }
+                if (which === 'after') {
+                    const { before } = desk.split(sheet, at);
+                    if (before) { does((said) => desk.save(before, said)); return; }
+                }
+                W.run(async () => {
+                    const got = await W.ask((said) => (quiet ? desk.remove(sheet, said) : desk.cancel(sheet, said)));
+                    if (!got) return;
+                    saved(event.id);
+                    if (quiet) W.close(); else await reload(W, event.id, at);
+                });
+            };
+            return {
+                title: quiet ? 'Delete this event?' : 'Cancel this event?',
+                box: el('div', 'cal-ask', pick && pick.box, line(gone)),
+                foot: [button('btn btn-secondary', () => W.back(), 'Keep it'),
+                    button('btn btn-danger', act, quiet ? 'Delete' : 'Cancel event')],
+            };
+        }
+
+        function leaveStep(W, sheet, at) {
+            const { event } = sheet;
+            const more = event.series ? 'You leave the whole series.'
+                : sheet.event.times.length > 1 ? 'You leave all its times.' : null;
+            return {
+                title: 'Leave this event?',
+                box: el('div', 'cal-ask', line('It goes out of your calendar, and the organiser '
+                    + 'sees that you left. Only '
+                    + 'you can come back.'), more && line(more)),
+                foot: [button('btn btn-secondary', () => W.back(), 'Stay'),
+                    button('btn btn-danger', () => W.run(async () => {
+                    await desk.leave(event.id);
+                    saved(event.id);
+                    W.show({
+                        title: (sheet.words && sheet.words.title) || 'Event',
+                        box: el('div', 'cal-ask', line('You left this event.')),
+                        foot: [button('btn btn-secondary', () => W.run(async () => {
+                            await desk.comeBack(event.id);
+                            saved(event.id);
+                            await reload(W, event.id, at);
+                        }), 'Come back'), button('btn btn-primary', () => W.close(), 'Close')],
+                    });
+                }), 'Leave')],
+            };
+        }
+
+        // ---- writing it ----
+
+        // Which times of a series are changed.
+        function whichStep(W, sheet, at, times) {
+            const time = times.find((one) => one[0] === at);
+            const pick = choice(SCOPE(time, times, sheet.event, O.zone));
+            return {
+                title: 'Change this event', box: el('div', 'cal-ask', pick.box),
+                foot: [button('btn btn-secondary', () => W.back(), 'Go back'), button('btn btn-primary', () => {
+                    const which = pick.value();
+                    W.go(formStep(W, which === 'one' ? { sheet, one: time }
+                        : which === 'after' ? { sheet, after: at } : { sheet }));
+                }, 'Go on')],
+            };
+        }
+
+        /*
+         * The form as a step. `sheet`: the event it changes; `one`: that time of it gets an event of its own; `after`:
+         * the series is cut there, and a new one goes on from it. The new one is saved first, so that no time is ever
+         * in neither; where the second save fails, pressing again does only that one.
+         */
+        function formStep(W, { sheet = null, one = null, after = null, start = {} }) {
+            const base = sheet && sheet.words ? desk.draftOf(sheet) : null;
+            const entered = base && base.when[0];
+            let cut = after === null ? null : desk.split(sheet, after);
+            if (cut && !cut.before) cut = null;                    // from its first time on: that is the whole series
+            const fresh = !sheet || Boolean(one) || Boolean(cut);
+            const id = fresh ? desk.newId() : sheet.event.id;
+            const begins = base ? { ...base } : { ...start, people: sheet ? sheet.event.people.map((p) => p.id) : [],
+                ...(sheet ? { readers: sheet.event.readers, people_visible: sheet.event.people_visible } : {}) };
+            if (sheet && !base && sheet.event.times.length && !sheet.event.all_day) {
+                begins.when = [singleTime(sheet.event.times[0], O.zone)];
+            }
+            if (one) {
+                begins.when = [entered.allDay ? { allDay: true, day: T.local(one[0] * 1000, 'UTC').day,
+                    days: entered.days }
+                    : singleTime(one, entered.zone)];
+            }
+            if (cut) begins.when = [cut.after];
+            let on = sheet;                                        // the state it is saved over
+            let made = false;                                      // the new series is there already
+            const box = el('div');
+            const strange = Boolean(base) && (Boolean(base.months) || !D.workable(sheet.words));
+            const form = F.mount(box, {
+                start: begins, me, zone: O.zone, habits: O.habits, readers: O.readers, names: W.names, strange,
+                mine: sheet ? sheet.event.mine : null, single: Boolean(one), search: O.search,
+                busy: (what) => desk.busy({ ...what, without: fresh ? null : id }),
+                edited: () => { if (W.step() === step) W.edited(); }, find: () => findStep(W, form, Boolean(one)),
+            });
+            async function save() {
+                const got = form.draft();
+                if (got.says) { W.say(got.says); return; }
+                for (const person of form.people()) if (person.name) W.names.set(person.id, person.name);
+                await W.run(async () => {
+                    const about = { readers: got.draft.readers };
+                    const draft = { months: strange ? base.months : null, ...got.draft, id, base: fresh ? null : on };
+                    if (one) draft.series = { sheet: on, start: one[0] };
+                    if (!made && !await W.ask((said) => desk.save(draft, said), about)) return;
+                    if (cut) {
+                        made = true;
+                        const { before } = desk.split(on, after);
+                        if (!await W.ask((said) => desk.save(before, said), { ...about, cut: true })) {
+                            W.say(HALF);
+                            return;
+                        }
+                    }
+                    const { mine } = got;
+                    const was = sheet ? sheet.event.mine : { shows_as: 'busy', reminder_minutes: null };
+                    if (mine.shows_as !== was.shows_as || mine.reminder_minutes !== was.reminder_minutes) {
+                        // The event is saved by now; that this part is not is no reason to say it is not.
+                        await desk.keepMine(id, mine).catch(() => {});
+                    }
+                    saved(id);
+                    W.close();
+                }, async (error) => {
+                    if (made && error.reason !== 'changed') { W.say(`${failure(error)} ${HALF}`); return true; }
+                    if (error.reason !== 'changed' || !on) return false;
+                    on = await desk.readOne(on.event.id);
+                    W.learn(on.event);
+                    W.say('This event was changed on another page of yours meanwhile. Save again to put this in its '
+                        + 'place.');
+                    return true;
+                });
+            }
+            const invites = () => form.people().length > 1;
+            const send = button('btn btn-primary', save, 'Save');
+            const step = {
+                title: !sheet ? 'New event' : one ? 'Change this time' : cut ? 'Change from here on' : 'Change event',
+                wide: true, box, foot: [button('btn btn-secondary', () => W.made.close(), 'Cancel'), send],
+            };
+            const label = () => { send.textContent = !sheet && invites() ? 'Send invitations' : 'Save'; };
+            new MutationObserver(label).observe(box.querySelector('.cal-people'), { childList: true });
+            label();
+            step.focus = box.querySelector('.is-big input');
+            return step;
+        }
+        function singleTime([from, to], zone) {
+            const l = T.local(from * 1000, zone);
+            return { day: l.day, clock: l.clock, minutes: Math.round((to - from) / 60), zone };
+        }
+
+        function findStep(W, form, single) {
+            const span = form.span();
+            const box = el('div', 'cal-find-step');
+            let find = null;
+            const at = W.go({
+                title: 'Find a time', wide: true, box, back: () => { if (find) find.close(); },
+                foot: [button('btn btn-secondary', () => W.back(), 'Go back')],
+            });
+            find = window.CalendarFind.mount(box, {
+                people: form.people(), me: me.id, zone: O.zone, day: (span && span.day) || T.local(now(), O.zone).day,
+                minutes: form.minutes(), from: O.habits.from, to: O.habits.to, working: O.habits.working, now,
+                ask: (what) => desk.busy(what),
+                take: (what) => { W.back(); form.setTime(what); },
+                ...(single ? {} : { vote: (times) => { W.back(); form.setVote(times); } }),
+            });
+            return at;
+        }
+
+        function create(start = {}) {
+            const W = open();
+            const { day, clock, minutes, allDay } = start;
+            const when = !day ? undefined : [allDay ? { day, days: start.days || 1, allDay: true }
+                : { day, clock: clock || '09:00', minutes: minutes || O.habits.minutes, zone: O.zone }];
+            W.go(formStep(W, { start: { when } }));
+            return W.made;
+        }
+
+        return Object.freeze({ look, create });
+    }
+
+    // ---- what is asked before something is saved ----
+
+    // Each gives { title, box, yes, danger, take(said) }.
+    const plain = (key, title, texts, yes, danger) => (one) => ({
+        title, box: texts(one).filter(Boolean).map((text) => line(text)), yes, danger,
+        take: (said) => { said[key] = true; },
+    });
+    const LOST = {
+        older: 'You have seen a newer state of this event on this device. What was changed since is lost.',
+        no_key: 'You have no key that opens what is there now. It is lost.',
+        later: 'What is there now was written by a newer version of this page. It is lost.',
+    };
+    function out(title, texts) {
+        return (one, nameOf) => ({
+            title, box: [line(texts(listed(one.people.map(nameOf)), one.people.length === 1))],
+            yes: 'Take them out and save', take: (said) => { said.out = [...(said.out || []), ...one.people]; },
+        });
+    }
+    function keyText({ fingerprint, set_up: setUp }) {
+        const since = setUp ? `, set up ${words().dayText(setUp.slice(0, 10), DATE)}` : '';
+        return el('p', 'cal-print', el('span', null, `Key ${fingerprint}`), since);
+    }
+    const QUESTIONS = {
+        over: plain('over', 'Write over what is there?', ({ why }) => [
+            LOST[why] || 'What is there now cannot be opened here. It is lost.',
+            'Nobody can bring it back.'], 'Write over it', true),
+        fewer: plain('fewer', 'Leave the server out?', () => [
+            'The server could read this until now. Older backups may still open it.',
+            'From now on only the people in it can open what you write.'], 'Leave it out'),
+        shown: plain('seen', 'Show who is invited?', () => ['Everybody invited will see who else is invited.'],
+            'Show it'),
+        hidden: plain('seen', 'Hide who is invited?', () => [
+            'The people invited will no longer see who else is invited. '
+            + 'They may remember or have kept what they saw until now.'], 'Hide it'),
+        times: plain('times', 'The times come out differently', () => [
+            'This browser works out other times for this event than the ones that were saved: its '
+                + 'rules for summer time '
+            + 'are other ones.', 'With your change its own times are saved, for everybody.'], 'Save these times'),
+        back: (one, nameOf, about) => ({
+            title: 'Some times were changed on their own',
+            box: [line(`${some(one.count, 'time of this series has', 'times of this series have')} an event of `
+                + `${one.count === 1 ? 'its' : 'their'} own.`),
+            line(about.cut ? 'They are after this one. What was changed in them is lost, and the '
+                + 'new series has them as '
+                + 'the others.' : 'With your change they go back into the series, and what was '
+                    + 'changed in them is lost.')],
+            yes: 'Save the series', danger: true, take: (said) => { said.back = true; },
+        }),
+        out: out('Somebody cannot be invited', (who, single) => `${who} cannot be invited by you any more. `
+            + `${single ? 'They are' : 'They are all'} taken out when you save.`),
+        left: out('Somebody has left', (who, single) => (single
+            ? `${who} has left this event. Only ${who} can come back. They are taken out when you save.`
+            : `${who} have left this event. Only they can come back. They are taken out when you save.`)),
+        organiser: ({ key }, nameOf) => ({
+            title: 'The organiser has another key',
+            box: [line('This event came with another key of the organiser than the one the server names now. Whose key '
+                + 'it is, is the server\'s word: compare it with the organiser before you write to '
+                    + 'them.'), keyText(key),
+            key.flagged ? el('p', 'is-warning', FLAGGED) : null].filter(Boolean),
+            yes: 'It is theirs, send it', take: (said) => { said.organiser = key.sha384; },
+        }),
+        keys: ({ people }, nameOf, { readers }) => {
+            const without = readers === 'server' ? 'opens it through the server'
+                : 'sees when it is, and not what is written';
+            const ticks = new Map();
+            const rows = people.map((one) => {
+                const name = nameOf(one.id);
+                if (one.is === 'none') {
+                    return el('li', 'cal-key', el('b', null, name),
+                        line(`Has no key yet, and ${without}.`, 'cal-soft'));
+                }
+                const tick = el('input');
+                tick.type = 'checkbox';
+                tick.checked = one.is === 'new' && !one.flagged;
+                ticks.set(one.id, tick);
+                return el('li', 'cal-key', el('b', null, name), keyText(one),
+                    one.is === 'changed' ? el('p', 'is-warning',
+                        'This is another key than the one they had for this event.') : null,
+                    one.flagged ? el('p', 'is-warning', FLAGGED) : null,
+                    el('label', 'checkbox-label', tick, el('span', null, `${name} can open it with this key`)));
+            });
+            const some_ = people.some((one) => one.is !== 'none');
+            return {
+                title: some_ ? 'Whose key is this?' : 'Somebody has no key yet',
+                box: [some_ ? line('These keys get this event for the first time. Whose they are is '
+                    + 'the server\'s word: '
+                    + `compare each fingerprint with the person. Whoever you leave out ${without}.`) : null,
+                el('ul', 'cal-keys', ...rows)].filter(Boolean),
+                yes: some_ ? 'Save with these keys' : 'Save anyway',
+                take: (said) => {
+                    said.keys = { ...said.keys };
+                    for (const one of people) {
+                        said.keys[one.id] = ticks.has(one.id) && ticks.get(one.id).checked ? one.sha384 : null;
+                    }
+                },
+            };
+        },
+    };
+    const HALF = 'The new series is saved. The old one still has these times too: press again to end it there.';
+    const FLAGGED = 'Set up within 14 days after an administrator changed this account\'s sign-in '
+        + 'details, or while its '
+        + 'password was one an administrator chose. Whoever sets up a key first owns it: check this '
+            + 'fingerprint with the '
+        + 'person before they can open this.';
+
+    window.CalendarWindow = Object.freeze({ make });
+}());
