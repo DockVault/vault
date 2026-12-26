@@ -42,6 +42,13 @@ WAKE = """() => { window.__asleep = false; document.dispatchEvent(new Event('vis
 # The person's first press in a tab that wakes, before it has heard of anything.
 WAKE_ON_SIGN_OUT = """() => { window.__asleep = false; document.getElementById('dropdown-logout-btn').click(); }"""
 
+# A tab behind another one. The test's browser calls every tab visible, so the page is told otherwise.
+AT_THE_BACK = """(() => { window.__atTheBack = true;
+    const seen = () => (window.__atTheBack ? 'hidden' : 'visible');
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: seen });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => window.__atTheBack }); })()"""
+SHOW_IT = "() => { window.__atTheBack = false; document.dispatchEvent(new Event('visibilitychange')); }"
+
 
 def _sleep(tab: Page):
     """The tab hears nothing and asks nothing, as one a phone has put aside. Returns what wakes it."""
@@ -300,6 +307,40 @@ def _slow_upload(tab: Page, vault, mib=30):
     }""", mib)
     tab.wait_for_function("() => [...uploadManager.items.values()].some((it) => it.received && it.received.size >= 1)",
                           timeout=20000)
+
+
+def test_a_tab_at_the_back_opens_when_somebody_looks_at_it(page: Page, ana, errors):
+    """Every open tab loaded its page at the moment of the sign-in, and the tab in front waited behind them all."""
+    _sign_in(page, ana)
+    tabs = [_another(page, AT_THE_BACK) for _ in range(2)]
+    for tab in tabs:
+        _in(tab, ana)
+    # And one that is still opening when the session ends: it keeps the page it has, the others get a new one.
+    late, held = page.context.new_page(), []
+    late.add_init_script(AT_THE_BACK)
+    late.route("**/permissions/users/*", lambda route: held.append(route))
+    with late.expect_request("**/permissions/users/*"):
+        late.goto("/")
+    _sign_out(page)
+    for tab in tabs:
+        _settled(tab)
+    _out(late)
+    late.unroute("**/permissions/users/*")
+    tabs.append(late)
+    pages_asked = []
+    for tab in tabs:
+        tab.on("request", lambda request: pages_asked.append(request.url) if request.is_navigation_request() else None)
+    _out(page)
+    _submit(page, ana)
+    _in(page, ana)
+    page.wait_for_timeout(2000)
+    assert pages_asked == [], "a tab nobody looks at loaded its page"
+    for number, tab in enumerate(tabs, 1):
+        _out(tab)
+        tab.evaluate(SHOW_IT)
+        _in(tab, ana)
+        assert len(pages_asked) == number, pages_asked
+    assert errors == []
 
 
 def test_the_same_person_s_second_sign_in_takes_no_tab_and_no_upload_away(page: Page, admin, ana, errors):

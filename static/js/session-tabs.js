@@ -5,7 +5,8 @@
 // the browser. So:
 //
 // - a tab on the sign-in screen opens the session by itself, with nothing asked and whatever is typed in its form, at
-//   the place where it was when its own session ended (look, place): a new page opens it, as after a sign-in on it;
+//   the place where it was when its own session ended (look, place): a new page opens it, as after a sign-in on it. A
+//   tab nobody looks at does so when it is shown;
 // - a tab still signed in when the same person signs in again elsewhere (a second step finished late, a tab that
 //   slept) takes the new session's marker and carries on, its upload included. The sign-in has ended the session it
 //   replaced, and says so in storage (OVER_KEY), so that the tab can tell it from a sign-in made after a sign-out,
@@ -140,7 +141,9 @@
             if (stored !== authToken && window.SessionWatch) SessionWatch.takeToldRenewal(stored);
             return;
         }
-        if (asking || !opensNow(stored)) return;
+        // Ten tabs at the back that all opened at once would load ten pages over the browser's few connections, and
+        // what the person does in the tab in front would wait behind them.
+        if (asking || document.visibilityState !== 'visible' || !opensNow(stored)) return;
         if (again) { clearTimeout(again); again = null; }
         asking = true;
         let answers = false;

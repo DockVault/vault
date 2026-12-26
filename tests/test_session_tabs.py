@@ -411,3 +411,11 @@ def test_sign_out_there_ends_the_session_the_browser_holds():
 
 def test_nothing_is_said_where_the_browser_holds_no_session():
     assert _still("storage.removeItem('authToken'); SessionTabs.unanswered(null); out([box(), due()]);") == [None, []]
+
+
+def test_a_tab_nobody_looks_at_waits_until_it_is_shown():
+    """Ten of them would load ten pages at the moment the person signs in, and hold up the tab in front."""
+    got = _run(ENDED + """document.visibilityState = 'hidden'; storage.setItem('authToken', mark('ana', 'two'));
+        heard.storage({ key: 'authToken' }); await soon(); heard.online(); await soon(); const before = opened;
+        document.visibilityState = 'visible'; heard.visibilitychange(); await soon(); out([before, opened]);""")
+    assert got == [0, 1]
