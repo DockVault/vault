@@ -26,6 +26,14 @@ PICTURES = {
     ".exp-row.open .exp-toggle", ".rooms-empty-art", ".chat-call-icon", ".chat-call-btn", ".chat-empty-art",
     ".chat-tool.is-on", '.chat-tool[aria-expanded="true"][aria-haspopup]', '.chat-act[title="Reply"]:hover',
     ".chat-file-btn:hover", ".chat-banner-icon"}
+# What is filled with the accent and has nothing written on it: a bar that fills up, a dot, the mark at a menu's entry.
+BARE = {
+    ".plan-meter::-webkit-progress-value", ".plan-meter::-moz-progress-bar", ".act-progress::before", ".chat-dots i",
+    ".progress-bar-fill", ".kw-bar span", ".up-bar-fill", ".sidebar-item.active::before",
+    ".chat-item.is-active::before", ".chat-shell.rail-collapsed .chat-item.is-unread .chat-item-avatar::after",
+    ".ct-dot", ".wn-dot", ".wn-p-dot",
+    '.settings-advanced-switch[aria-checked="true"] .settings-advanced-thumb', ".wn-p-switch.is-on",
+    ".wn-entry.is-here::after"}
 # The small pictures of the app in the welcome tour, and the pages of a public link, which have the one accent.
 OTHER_SHEETS = {"welcome-tour.css", "public-page.css"}
 
@@ -45,11 +53,12 @@ def _every(look, theme):
             for heads, body in _rules(CSS[look]):
                 if asked in heads:
                     names.update(re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", body))
-        asked = {":root", own} | ({'[data-theme="dark"]', '[data-theme="dark"][data-accent]', f'[data-theme="dark"]{own}'}
-                                  if theme == "dark" else set())
+        dark = {'[data-theme="dark"]', '[data-theme="dark"][data-accent]', f'[data-theme="dark"]{own}'}
+        asked = {":root", own} | (dark if theme == "dark" else set())
         for heads, body in _rules(CSS["theme.css"]):
             if asked & set(heads):
-                names.update(re.findall(r"(--(?:brand-words|brand-on-tint|link-hover))\s*:\s*([^;]+)", body))
+                said = r"(--(?:brand-words|brand-on-tint|brand-fill|brand-fill-ink|link-hover))\s*:\s*([^;]+)"
+                names.update(re.findall(said, body))
         yield (accent, background), names
 
 
@@ -111,6 +120,39 @@ def test_no_words_are_drawn_in_the_accent_itself():
 
 @BOTH
 @THEMES
+def test_what_is_written_on_the_accent_reads_in_every_accent(look, theme):
+    """The number of unread chats was white on orange, 3.6 to 1; a room's, in the dark, white on bright teal, 1.9."""
+    low = {}
+    for at, names in _every(look, theme):
+        ink = _hex(_colour(names["--brand-fill-ink"], names))
+        for fill in ("--brand-fill",) + (("--brand-strong",) if theme == "light" else ()):      # the big buttons
+            low[(*at, fill)] = _contrast(ink, _hex(_colour(names[fill], names)))
+    assert {at: round(it, 2) for at, it in low.items() if it < 4.5} == {}
+
+
+def test_every_fill_of_the_accent_says_what_is_written_on_it():
+    """Whoever fills something with the accent takes --brand-fill and writes on it in --brand-fill-ink, or names it
+    among those that have nothing written on them."""
+    bare, wrong = set(), []
+    for sheet, css in CSS.items():
+        for heads, body in _rules(css):
+            for fill in re.findall(r"(?:^|[;\s])background(?:-color|-image)?\s*:\s*([^;]+)", body):
+                # A tint is no fill: mixed with something else, or less than half of it.
+                solid = re.sub(r"color-mix\((?:[^()]|\([^()]*\))*\)", "", fill)
+                if sheet in OTHER_SHEETS or not re.search(r"--brand-(secondary|strong|accent|fill)", solid):
+                    continue
+                if "--brand-fill" in solid or "--brand-strong" in solid:
+                    if "var(--brand-fill-ink" not in body and heads != ['[data-theme="dark"] .btn-primary']:
+                        wrong.append((sheet, heads[-1], fill))
+                elif "--chip" not in solid:
+                    bare |= set(heads)
+                    assert not re.search(r"(?:^|[;\s])color\s*:", body), (sheet, heads)
+    assert wrong == []
+    assert bare == BARE
+
+
+@BOTH
+@THEMES
 def test_the_words_of_a_notice_and_the_link_on_it_can_be_read(look, theme):
     banner = _rule("activity.css", ".notice-banner", theme)
     for at, names in _every(look, theme):
@@ -122,7 +164,7 @@ def test_the_words_of_a_notice_and_the_link_on_it_can_be_read(look, theme):
 def test_what_acts_as_a_link_takes_the_same_colour_under_the_mouse():
     """One place says the colour. Those that are pictures are left out."""
     raw = [(sheet, heads[-1], colour) for sheet, heads, colour in _under_the_mouse()
-           if "--brand" in colour and not PICTURES & set(heads)]
+           if "--brand" in colour and colour != "var(--brand-fill-ink)" and not PICTURES & set(heads)]
     assert raw == []
     using = {head for _, heads, colour in _under_the_mouse() if colour == "var(--link-hover)" for head in heads}
     assert {"a:hover", ".file-name:hover", ".tc-restrict-crumbs a:hover", ".up-btn-text:hover"} <= using

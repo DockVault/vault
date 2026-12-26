@@ -365,10 +365,9 @@ code { background: var(--surface-2); color: var(--text-primary); border-radius: 
 .profile-avatar {
     width: 26px; height: 26px; border-radius: var(--radius-md);
     display: inline-flex; align-items: center; justify-content: center;
-    background: var(--brand-secondary); color: var(--text-inverse);
+    background: var(--brand-fill); color: var(--brand-fill-ink);
     font-size: .6875rem; font-weight: 600; letter-spacing: .02em;
 }
-[data-theme="dark"] .profile-avatar { color: #0b1220; }
 
 .profile-menu { position: relative; }
 .profile-dropdown {
@@ -386,10 +385,9 @@ code { background: var(--surface-2); color: var(--text-primary); border-radius: 
 .profile-avatar-large {
     width: 34px; height: 34px; border-radius: var(--radius-md);
     display: inline-flex; align-items: center; justify-content: center;
-    background: var(--brand-secondary); color: var(--text-inverse);
+    background: var(--brand-fill); color: var(--brand-fill-ink);
     font-size: .8125rem; font-weight: 600;
 }
-[data-theme="dark"] .profile-avatar-large { color: #0b1220; }
 .profile-username { font-size: var(--text-sm); font-weight: 600; color: var(--text-primary); }
 .profile-role { font-size: var(--text-xs); color: var(--text-tertiary); }
 .profile-dropdown-divider { height: 1px; background: var(--line); margin: var(--space-xs) 0; }
@@ -490,13 +488,13 @@ code { background: var(--surface-2); color: var(--text-primary); border-radius: 
 
 /* Primary — solid accent fill, flat */
 .btn-primary {
-    background: var(--brand-strong); color: #fff;
+    background: var(--brand-strong); color: var(--brand-fill-ink);
     border-color: transparent; box-shadow: none;
 }
 .btn-primary::before { display: none !important; }   /* remove base sheen pseudo */
 .btn-primary:hover:not(:disabled) { filter: brightness(1.06); box-shadow: none; transform: none; }
 .btn-primary:active:not(:disabled) { box-shadow: none; transform: none; }
-[data-theme="dark"] .btn-primary { background: var(--brand-secondary); color: #0b1220; }
+[data-theme="dark"] .btn-primary { background: var(--brand-fill); }
 [data-theme="dark"] .btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
 
 /* Secondary — surface + hairline */

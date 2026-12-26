@@ -55,7 +55,7 @@ button.rooms-card:focus-visible { outline: 2px solid var(--focus-color); outline
 }
 .rooms-badge {
     display: inline-flex; min-width: 20px; justify-content: center; padding: 0 6px; border-radius: 999px;
-    font-size: 0.75em; font-weight: 600; background: var(--brand-secondary); color: #fff;
+    font-size: 0.75em; font-weight: 600; background: var(--brand-fill); color: var(--brand-fill-ink);
 }
 
 .rooms-tabs { margin-bottom: var(--space-md, 16px); }

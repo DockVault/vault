@@ -21,7 +21,7 @@
 }
 .group-call-card-icon {
     flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 999px;
-    background: var(--brand-secondary, #0f766e); color: #fff;
+    background: var(--brand-fill); color: var(--brand-fill-ink);
 }
 .group-call-card-icon .icon { width: 17px; height: 17px; }
 .group-call-card-words { min-width: 0; flex: 1 1 17rem; }

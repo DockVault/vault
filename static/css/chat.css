@@ -140,7 +140,7 @@
 .chat-item-preview.is-typing { color: var(--brand-words); font-style: italic; }
 .chat-item-count {
     flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
-    background: var(--brand-secondary); color: var(--text-inverse);
+    background: var(--brand-fill); color: var(--brand-fill-ink);
     font-size: 11px; font-weight: 700; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums;
 }
 .chat-item-muted { flex: none; display: inline-flex; color: var(--text-tertiary); }
@@ -534,8 +534,8 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
     background: var(--surface-2); color: var(--text-tertiary); cursor: default;
     transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
 }
-.chat-composer.is-ready .chat-send { background: var(--brand-secondary); color: var(--text-inverse); cursor: pointer; }
-.chat-composer.is-ready .chat-send:hover { background: var(--brand-strong, var(--brand-secondary)); }
+.chat-composer.is-ready .chat-send { background: var(--brand-fill); color: var(--brand-fill-ink); cursor: pointer; }
+.chat-composer.is-ready .chat-send:hover { background: color-mix(in srgb, var(--brand-fill) 86%, var(--text-primary)); }
 .chat-send:not(:disabled):active { transform: scale(.93); }
 .chat-send:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .chat-send .icon { width: 17px; height: 17px; }

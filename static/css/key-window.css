@@ -17,7 +17,7 @@
 }
 .kw-mark .icon { width: 11px; height: 11px; }
 .kw-steps li[data-state="now"] .kw-mark, .kw-steps li[data-state="done"] .kw-mark {
-    border-color: var(--brand-secondary); background: var(--brand-secondary); color: var(--surface-0);
+    border-color: var(--brand-fill); background: var(--brand-fill); color: var(--brand-fill-ink);
 }
 .kw-icon { display: inline-flex; }
 .kw-where { display: none; }

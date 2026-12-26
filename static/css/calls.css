@@ -34,7 +34,7 @@
 .call-btn:disabled { opacity: .4; cursor: default; }
 .call-btn.is-off { background: #f1f5f9; color: #0f172a; border-color: transparent; }
 .call-btn.is-off:hover:not(:disabled) { background: #e2e8f0; }
-.call-btn.is-active { background: var(--call-brand); border-color: transparent; color: #fff; }
+.call-btn.is-active { background: var(--brand-fill, #0f766e); border-color: transparent; color: var(--brand-fill-ink, #fff); }
 .call-btn.is-danger { background: var(--call-danger); border-color: transparent; color: #fff; }
 .call-btn.is-danger:hover:not(:disabled) { background: var(--call-danger-hover); }
 .call-btn.is-danger .icon { width: 22px; height: 22px; }
@@ -50,8 +50,8 @@
     --speech: 0;
     position: relative; display: grid; place-items: center;
     width: 132px; height: 132px; border-radius: 999px;
-    background: linear-gradient(145deg, color-mix(in srgb, var(--call-brand) 82%, #fff), var(--call-brand));
-    color: #fff; font-size: 2.6rem; font-weight: 600; letter-spacing: .02em;
+    background: linear-gradient(145deg, color-mix(in srgb, var(--brand-fill, #0f766e) 82%, #fff), var(--brand-fill, #0f766e));
+    color: var(--brand-fill-ink, #fff); font-size: 2.6rem; font-weight: 600; letter-spacing: .02em;
     box-shadow: 0 0 0 calc(var(--speech) * 9px) color-mix(in srgb, var(--call-brand) 45%, transparent),
                 0 0 0 calc(var(--speech) * 18px) color-mix(in srgb, var(--call-brand) 18%, transparent);
     transition: box-shadow 90ms linear;

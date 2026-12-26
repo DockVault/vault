@@ -76,14 +76,18 @@ def _ink(css, selector, theme):
 def test_the_chosen_part_of_a_switch_reads_on_every_accent_of_the_dark_look():
     """"All" or "Table", filled with the accent: white on the dark theme's bright teal was 1.86:1."""
     css = CSS["redesign.css"]
+    chosen = re.search(r"^\.seg-btn\.active\s*\{([^}]*)\}", css, re.M).group(1)
+    assert "background: var(--brand-fill);" in chosen and "color: var(--brand-fill-ink);" in chosen
+    assert not re.search(r'data-theme="dark"\][^{]*\.seg-btn\.active', css)
+    inks = re.findall(r"--brand-fill-ink:\s*(#[0-9a-f]{6})", CSS["theme.css"])       # light, then dark
     accents = {name: _colours(body)["brand-secondary"] for name, body in
                re.findall(r'^\[data-theme="dark"\]\[data-accent="(\w+)"\]\s*\{([^}]*)\}', css, re.M)}
     assert len(accents) == 6
-    ink = _ink(css, ".seg-btn.active", "dark")
+    ink = inks[1]
     assert {name: round(_contrast(ink, colour), 2) for name, colour in accents.items()
             if _contrast(ink, colour) < 4.5} == {}
     light = _backgrounds(css, "light")["slate"]["brand-secondary"]
-    assert _contrast(_ink(css, ".seg-btn.active", "light"), light) >= 4.5
+    assert len(inks) == 2 and _contrast(inks[0], light) >= 4.5
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])

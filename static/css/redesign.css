@@ -298,10 +298,9 @@ code { background: color-mix(in srgb, var(--brand-secondary) 12%, var(--surface-
 .btn:active:not(:disabled) { transform: translateY(1px); }
 .btn .icon { width: 1.05em; height: 1.05em; }
 
-.btn-primary { background: linear-gradient(180deg, var(--brand-secondary), var(--brand-strong)); color: #fff; box-shadow: 0 1px 0 rgba(255,255,255,.18) inset, var(--shadow-sm); }
+.btn-primary { background: linear-gradient(180deg, var(--brand-fill), var(--brand-strong)); color: var(--brand-fill-ink); box-shadow: 0 1px 0 rgba(255,255,255,.18) inset, var(--shadow-sm); }
 .btn-primary::before { display: none !important; }
 .btn-primary:hover:not(:disabled) { box-shadow: 0 1px 0 rgba(255,255,255,.18) inset, 0 6px 18px -6px var(--brand-glow), var(--shadow-md); filter: brightness(1.05); }
-[data-theme="dark"] .btn-primary { color: #0b1220; }
 
 .btn-secondary { background: var(--surface-0); color: var(--text-primary); border-color: var(--surface-3); box-shadow: var(--shadow-xs); }
 .btn-secondary:hover:not(:disabled) { background: var(--surface-2); border-color: var(--surface-4); }
@@ -408,8 +407,7 @@ input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type
 /* ----------------------------------------------------------------------------
    14. Profile menu + theme toggle
    ---------------------------------------------------------------------------- */
-.profile-avatar, .profile-avatar-large { background: linear-gradient(135deg, var(--brand-secondary), var(--brand-accent)); color: #fff; font-weight: 700; font-family: var(--font-mono); }
-[data-theme="dark"] .profile-avatar, [data-theme="dark"] .profile-avatar-large { color: #0b1220; }
+.profile-avatar, .profile-avatar-large { background: var(--brand-fill); color: var(--brand-fill-ink); font-weight: 700; font-family: var(--font-mono); }
 .profile-btn { border-radius: var(--radius-full); padding: 2px; border: 1px solid var(--surface-3); }
 .profile-btn:hover { border-color: var(--brand-secondary); }
 .profile-dropdown { background: var(--surface-0); border: 1px solid var(--surface-3); border-radius: var(--radius-lg); box-shadow: var(--shadow-lg); }
@@ -629,8 +627,7 @@ input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type
 .row-detail { display: flex; flex-direction: column; gap: var(--space-md); }
 
 .cell-user { display: flex; align-items: center; gap: .6rem; min-width: 0; }
-.avatar-sm { width: 30px; height: 30px; flex: 0 0 auto; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: .72rem; font-weight: 700; font-family: var(--font-mono); color: #fff; background: linear-gradient(135deg, var(--brand-secondary), var(--brand-accent)); }
-[data-theme="dark"] .avatar-sm { color: #0b1220; }
+.avatar-sm { width: 30px; height: 30px; flex: 0 0 auto; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: .72rem; font-weight: 700; font-family: var(--font-mono); color: var(--brand-fill-ink); background: var(--brand-fill); }
 .cell-user-text { display: flex; flex-direction: column; min-width: 0; }
 .cell-user-name { font-weight: 600; color: var(--text-primary); }
 .cell-user-sub { font-size: var(--text-xs); color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
@@ -847,8 +844,7 @@ button.chip:hover { filter: brightness(1.05); }
 .seg-btn + .seg-btn { border-left: 1px solid var(--surface-3); }
 .seg-btn:hover { background: var(--surface-2); color: var(--text-primary); }
 .seg-btn:focus-visible { outline: none; box-shadow: var(--focus-inset); }      /* its group cuts off what stands out */
-.seg-btn.active { background: var(--brand-secondary); color: #fff; }
-[data-theme="dark"] .seg-btn.active { color: #0b1220; }      /* the accents are bright there, as on .btn-primary */
+.seg-btn.active { background: var(--brand-fill); color: var(--brand-fill-ink); }
 .seg-btn.active svg { fill: currentColor; }
 
 /* Compact select used inline in the permissions table */

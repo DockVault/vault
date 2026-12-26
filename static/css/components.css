@@ -31,8 +31,8 @@
 
 /* Primary Button - Main Actions */
 .btn-primary {
-    background: linear-gradient(135deg, var(--brand-secondary) 0%, var(--brand-accent) 100%);
-    color: var(--text-inverse);
+    background: var(--brand-fill);
+    color: var(--brand-fill-ink);
     box-shadow: var(--shadow-sm);
     position: relative;
     overflow: hidden;
@@ -86,8 +86,8 @@
 }
 
 .btn-outline:hover:not(:disabled) {
-    background: var(--brand-secondary);
-    color: var(--text-inverse);
+    background: var(--brand-fill);
+    color: var(--brand-fill-ink);
 }
 
 /* Danger Button - Destructive Actions */
@@ -224,8 +224,8 @@
 }
 
 .card-gradient .card-header {
-    background: linear-gradient(135deg, var(--brand-secondary) 0%, var(--brand-accent) 100%);
-    color: var(--text-inverse);
+    background: var(--brand-fill);
+    color: var(--brand-fill-ink);
     border-bottom: none;
 }
 
@@ -818,11 +818,11 @@ button.vault-sort-dir {
     width: 2rem;
     height: 2rem;
     border-radius: var(--radius-full);
-    background: linear-gradient(135deg, var(--brand-secondary) 0%, var(--brand-accent) 100%);
+    background: var(--brand-fill);
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--text-inverse);
+    color: var(--brand-fill-ink);
     font-weight: 600;
 }
 
@@ -849,11 +849,11 @@ button.vault-sort-dir {
     width: 36px;
     height: 36px;
     border-radius: var(--radius-full);
-    background: linear-gradient(135deg, var(--brand-secondary) 0%, var(--brand-accent) 100%);
+    background: var(--brand-fill);
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--text-inverse);
+    color: var(--brand-fill-ink);
     font-weight: 600;
     font-size: var(--text-sm);
     box-shadow: var(--shadow-sm);
@@ -1199,11 +1199,11 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
     width: 48px;
     height: 48px;
     border-radius: var(--radius-full);
-    background: linear-gradient(135deg, var(--brand-secondary) 0%, var(--brand-accent) 100%);
+    background: var(--brand-fill);
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--text-inverse);
+    color: var(--brand-fill-ink);
     font-weight: 700;
     font-size: var(--text-lg);
     box-shadow: var(--shadow-sm);
@@ -1355,8 +1355,8 @@ body.settings-mode .sidebar.menu-held::after { content: none; }
 }
 
 .sidebar-item.active {
-    background: linear-gradient(135deg, var(--brand-secondary), var(--brand-accent));
-    color: var(--text-inverse);
+    background: var(--brand-fill);
+    color: var(--brand-fill-ink);
     box-shadow: var(--shadow-sm);
 }
 
