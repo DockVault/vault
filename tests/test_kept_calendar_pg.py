@@ -509,32 +509,94 @@ def test_a_deletion_by_another_path_during_an_approval_waits_for_its_hold_and_is
     assert _rows(w, table, id_), _kept(w, id_)
 
 
-def test_a_hold_on_a_calendar_keeps_an_earlier_release_from_starting_and_what_it_kept_needs_no_more(
-        w, monkeypatch):  # noqa: F811
-    """While the hold stands its case is not closed and asks for a calendar, so a release before the calendar refuses
-    to start (rollback_markers). Released with its case closed, what it kept waits for its purge without that row: an
-    earlier release has no calendar, so nothing of it reads, changes or deletes those rows, and this release purges
-    them when it starts again."""
-    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.43.0")
+def _unmet(w, version="0.42.0"):
+    with w.engine.connect() as c:
+        return {r.key for r in dr.unmet(dr.read_requirements(c), version)}
+
+
+def _no_case_open(w):
     with w.factory() as db:
         db.query(m.ComplianceCase).update({"status": "closed"}, synchronize_session=False)
+        rbm.mark(db, rbm.CASE_EVENTS, rbm.KEPT_EVENTS)
         db.commit()
+
+
+def test_a_hold_on_a_calendar_keeps_an_earlier_release_from_starting_until_the_last_it_kept_is_purged(
+        w, monkeypatch):  # noqa: F811
+    """While the hold stands its case is not closed and asks for a calendar, so a release before the calendar refuses
+    to start (rollback_markers). Released with its case closed, what it kept waits for its purge, which such a release
+    never does: the kept calendars' row refuses it until the last kept row is purged, and goes with that purge.
+    Mutations: the row left out of a case's status change, or its question asking one table fewer: caught."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.43.0")
+    _no_case_open(w)
     case = _case(w, w.bob)
-    id_ = core._create(w, w.ada, w.bob).id
-    core._change(w, w.ada, id_, 1, w.bob, words="Dinner")
-    assert _kept(w, id_)["held_calendar_events"] == 1
+    first, second = (core._create(w, w.ada, w.bob).id for _ in range(2))
+    for id_ in (first, second):
+        core._change(w, w.ada, id_, 1, w.bob, words="Dinner")
+        assert _kept(w, id_)["held_calendar_events"] == 1
     with w.engine.connect() as c:
         with pytest.raises(dr.NewerDataRefusal) as refused:
             dr.check(c, "0.42.0", allow=False)
         assert rbm.CASE_EVENTS in str(refused.value)
+    released = datetime.utcnow()
     with w.factory() as db:
         db.get(m.ComplianceCase, case).status = "closed"
         db.query(m.LegalHoldVault).filter_by(case_id=case).update(
-            {"released_at": datetime.utcnow(), "purge_after": datetime.utcnow() + timedelta(days=30)})
+            {"released_at": released, "purge_after": released + timedelta(days=30)})
         db.commit()
+    unmet = _unmet(w)
+    assert rbm.CASE_EVENTS not in unmet and rbm.KEPT_EVENTS in unmet
     with w.engine.connect() as c:
-        assert rbm.CASE_EVENTS not in {r.key for r in dr.unmet(dr.read_requirements(c), "0.42.0")}
+        with pytest.raises(dr.NewerDataRefusal) as refused:
+            dr.check(c, "0.42.0", allow=False)
+        assert rbm.texts(rbm.KEPT_EVENTS)[0] in str(refused.value)
+    after = released + timedelta(days=31)
+    turns = iter((True, False))
+    assert kc.purge(w.factory, now=after, time_left=lambda: next(turns, False)) == 1
+    assert rbm.KEPT_EVENTS in _unmet(w), "one event's kept rows still wait"
+    assert kc.purge(w.factory, now=after) == 1
+    assert {_kept(w, id_)["held_calendar_events"] for id_ in (first, second)} == {0}
+    assert rbm.KEPT_EVENTS not in _unmet(w), "the purge of the last kept rows takes the row away"
+
+
+def test_a_close_beside_a_save_that_kept_a_version_waits_for_it_and_leaves_the_row(w, monkeypatch):  # noqa: F811
+    """The kept rows are written by a trigger, which no listener sees. A close of the last case that asked for a
+    calendar, at the moment a save under its hold has kept a version and not yet committed, waits for that save and
+    then writes the row: the version is not left kept with nothing to stop an earlier release. Mutation: the kept
+    tables not taken in SHARE mode once no case asks for a calendar: caught (the close commits first, and no row)."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.43.0")
+    _no_case_open(w)
+    case = _case(w, w.bob)
+    id_ = core._create(w, w.ada, w.bob).id
+    assert rbm.KEPT_EVENTS not in _unmet(w)
+    save = w.engine.connect()
+    saving = save.begin()
+    save.execute(text("UPDATE calendar_events SET revision = revision + 1 WHERE id = :e"), {"e": id_})
+    done = {}
+
+    def close():
+        try:
+            with w.factory() as db:
+                db.get(m.ComplianceCase, case).status = "closed"
+                db.query(m.LegalHoldVault).filter_by(case_id=case).update({"released_at": datetime.utcnow()})
+                db.commit()
+            done["closed"] = True
+        except Exception as exc:  # noqa: BLE001
+            done["closed"] = exc
+    closing = threading.Thread(target=close)
+    try:
+        closing.start()
+        closing.join(1.5)
+        assert closing.is_alive(), f"the close did not wait for the save: {done}"
+        saving.commit()
+    finally:
+        if saving.is_active:
+            saving.rollback()
+        save.close()
+        closing.join(10)
+    assert done == {"closed": True}, done
     assert _kept(w, id_)["held_calendar_events"] == 1
+    assert rbm.KEPT_EVENTS in _unmet(w)
 
 
 # --------------------------------------------------------------------------- an approval and each write at once

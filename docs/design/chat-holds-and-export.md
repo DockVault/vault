@@ -170,8 +170,10 @@ What a case shows of what was kept, and its export: `calendars-in-cases.md`, sec
 The person whose calendar a hold covers is told as an owner is, at each step of the hold, also when the hold was placed
 on its own and reads nothing; the case is on their page, which says that a legal hold keeps what is deleted or changed
 in their calendar. The hold's card names whose calendars it covers and counts the events kept. A release before 0.43.0
-has no calendar: while a case that is not closed asks for one it does not start (`cases-asking-for-calendars`); once
-the case is closed, what its hold kept waits for the purge of this release, which nothing of an earlier one touches.
+has no calendar: while a case that is not closed asks for one it does not start (`cases-asking-for-calendars`). Once
+the case is closed, what its hold kept waits for its purge, which an earlier release never does, so it would keep those
+rows past the date the release set: it does not start until the last of them is purged either
+(`calendars-kept-by-legal-holds`, written by the close and removed by that purge).
 
 ## 4. Reading
 

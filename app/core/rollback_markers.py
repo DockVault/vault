@@ -63,6 +63,11 @@ The rows (ROWS), each with the question that says whether its state holds now (h
   from the server and none without a waiting time: its check of the audit log fails. For good, as the chain is.
 - ``cases-asking-for-calendars``: such a case asks for a person's calendar. A release before 0.43.0 knows no calendar:
   a case approved or held there records none of its events.
+- ``calendars-kept-by-legal-holds``: a legal hold kept versions of calendar events, or of their answers, that changed
+  or went while a case covered them (app/core/kept_calendar.py), and they wait for their purge. A release before 0.43.0
+  knows no calendar: it never purges them, so they outlive the date their hold's release set. The cases' row above
+  holds while their case is open; this one holds from its close until the purge, whose deletion of the last kept
+  rows the session's listener notes.
 - ``older-releases-refuse-pq-wraps``: a person's hybrid key, or a private-key envelope of version 2 or later
   exists (app/core/pq_wrap_marker.py). A release before 0.41.0 reads neither.
 - ``older-releases-refuse-pq-only-vaults``: a zero-knowledge vault keeps a file or a name under a key epoch with no
@@ -76,7 +81,7 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
 ``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
 ``people-group-choices`` and the hybrid keys, 0.42.0 for the two of addresses, 0.43.0 for the encrypted notes and
-``cases-asking-for-calendars``. A build made before that release asks for its own version instead, so it starts on its
+the two of the calendar. A build made before that release asks for its own version instead, so it starts on its
 own data (required_version). A row about records no release up to 0.42 reads (the version-3 wraps and the vaults that
 only they open) asks for 0.43.0, so that none of them starts on data a later release wrote; a release without the reader
 raises it, the one that brings the reader makes it its own version (see ROWS). A build older than the version a row
@@ -137,6 +142,7 @@ SECURE_ROOMS = "secure-rooms"
 FROM_OUTSIDE = "people-from-outside-narrowed"
 CASE_CHATS = "cases-asking-for-chats"
 CASE_EVENTS = "cases-asking-for-calendars"
+KEPT_EVENTS = "calendars-kept-by-legal-holds"
 GROUP_CHOICES = "people-group-choices"
 NO_ADDRESSES = "keeps-no-addresses"
 ADDRESSES_REMOVED = "addresses-taken-out-of-the-audit-log"
@@ -319,6 +325,30 @@ def _case_chats(db, now) -> bool:
 def _case_events(db, now) -> bool:
     from app.core import case_rules as rules
     return _case_asks_for(db, (rules.PERSON_EVENTS,))
+
+
+# What a legal hold keeps of the calendar (app/core/kept_calendar.py, KEPT).
+KEPT_EVENT_TABLES = ("held_calendar_events", "held_calendar_times", "held_calendar_people", "held_calendar_past_people",
+                     "held_calendar_answers", "held_item_key_copies")
+
+
+def _kept_events(db, now) -> bool:
+    """Whether a legal hold keeps anything of a calendar. The kept rows are written by the database's triggers, which
+    no listener sees, and only while a case that asks for a calendar is open: its cases' row holds then, and the close
+    of the last such case moves this one. A save that kept a version and has not yet committed is not seen; while a
+    case still asks for a calendar that is no matter (its own close asks again), but once none does, nothing would.
+    So then, on PostgreSQL, the kept tables are taken in SHARE mode and asked again: such a save is waited for. One
+    whose trigger found the hold just before the close, and writes after it, is seen by the next pass of the pruner,
+    the next start, or dockvault.py update (in_line)."""
+    def kept():
+        return db.execute(text(" UNION ALL ".join(f"SELECT 1 FROM {table}" for table in KEPT_EVENT_TABLES)
+                               + " LIMIT 1")).first() is not None
+    if kept():
+        return True
+    if not _postgres(db) or _case_events(db, now):
+        return False
+    db.execute(text(f"LOCK TABLE {', '.join(KEPT_EVENT_TABLES)} IN SHARE MODE"))
+    return kept()
 
 
 def _case_asks_for(db, kinds) -> bool:
@@ -544,6 +574,16 @@ ROWS = (
         "release covers none of their calendars (this version covers them again at its next start): "
         "ALLOW_START_ON_NEWER_DATA=true starts it.",
         _case_events, ("compliance_cases", "compliance_case_scopes"), "0.43.0"),
+    Row(KEPT_EVENTS,
+        "Legal holds keep versions of calendar events, and of the answers to them, that changed or went while a case "
+        "covered them, until they are purged, COMPLIANCE_HOLD_PURGE_DELAY_DAYS after the hold's release. A release "
+        "before {introduced} knows no calendar: it never purges them, so they are kept past that date, until a "
+        "release that knows them runs again.",
+        "Wait until what the holds kept of calendars is purged: every legal hold over a calendar released (closing "
+        "its case releases it), and COMPLIANCE_HOLD_PURGE_DELAY_DAYS passed since; " + _THEN_START + " Or accept "
+        "that the earlier release keeps them past their purge (this version purges them at its next pass): "
+        "ALLOW_START_ON_NEWER_DATA=true starts it.",
+        _kept_events, KEPT_EVENT_TABLES, "0.43.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
@@ -758,6 +798,7 @@ def mark(db, *keys: str) -> None:
         _note(db, keys, _any_subject(keys))
 
 
+_CASE_ROWS = (CASE_CHATS, CASE_EVENTS, KEPT_EVENTS)
 # The columns whose change moves a row's state, by table: (the rows a new object moves, the rows a deleted one moves,
 # {column: the rows its change moves}).
 _CHANGES = {
@@ -776,9 +817,12 @@ _CHANGES = {
                "admin_run_id": (RUN_ADMINISTRATORS,), "room_guest": (SECURE_ROOMS,)}),
     "rooms": ((SECURE_ROOMS,), (SECURE_ROOMS,), {"state": (SECURE_ROOMS,)}),
     "notes": ((ENCRYPTED_NOTES,), (ENCRYPTED_NOTES,), {"sealed_at": (ENCRYPTED_NOTES,)}),
-    "compliance_cases": ((), (CASE_CHATS, CASE_EVENTS), {"status": (CASE_CHATS, CASE_EVENTS)}),
-    "compliance_case_scopes": ((CASE_CHATS, CASE_EVENTS), (CASE_CHATS, CASE_EVENTS),
-                               {column: (CASE_CHATS, CASE_EVENTS) for column in ("kind", "case_id")}),
+    # A case's close or narrowing ends the cases' row and may start the kept calendars' (_kept_events).
+    "compliance_cases": ((), _CASE_ROWS, {"status": _CASE_ROWS}),
+    "compliance_case_scopes": (_CASE_ROWS, _CASE_ROWS, {column: _CASE_ROWS for column in ("kind", "case_id")}),
+    # What a hold kept, deleted (its purge, app/core/kept_calendar.py: the last one takes the row away); written only
+    # by the database's triggers.
+    **{table: ((KEPT_EVENTS,), (KEPT_EVENTS,), {}) for table in KEPT_EVENT_TABLES},
     **{table: ((LINKS,), (LINKS,), {column: (LINKS,) for column in ("revoked", "expires_at", "owner_id",
                                                                     _USES[table][1])})
        for table in LINK_TABLES},

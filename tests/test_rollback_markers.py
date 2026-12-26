@@ -778,7 +778,7 @@ LATER = {rbm.RUN_ADMINISTRATORS: "0.39.0", rbm.SECURE_ROOMS: "0.40.0", rbm.FROM_
          rbm.CASE_CHATS: "0.40.0", rbm.GROUP_CHOICES: "0.41.0", rbm.PQ_WRAPS: "0.41.0",
          rbm.PQ_ONLY_VAULTS: "0.43.0", rbm.PQ_KEY_WRAPS: "0.43.0",
          rbm.NO_ADDRESSES: "0.42.0", rbm.ADDRESSES_REMOVED: "0.42.0", rbm.ENCRYPTED_NOTES: "0.43.0",
-         rbm.CASE_EVENTS: "0.43.0"}
+         rbm.CASE_EVENTS: "0.43.0", rbm.KEPT_EVENTS: "0.43.0"}
 
 
 def _guest(db, *, room_guest=True, active=True):
@@ -871,6 +871,58 @@ def test_the_way_back_past_a_held_case_asking_for_them_does_not_start_by_closing
     assert undo.startswith(f"Narrow each such case to leave its {what} out.")
     assert "waited for until its hold ends: closing it releases the hold" in undo
     assert undo.index("releases the hold") < undo.index("A case with no hold may also be closed, withdrawn or rejected")
+
+
+def test_the_kept_calendars_row_reads_what_the_holds_keep_of_a_calendar():
+    """The row reads the tables a legal hold keeps of the calendar, all of them. Mutation: one left out: caught."""
+    from app.core import kept_calendar
+    assert rbm.KEPT_EVENT_TABLES == tuple(kept for _live, kept in kept_calendar.KEPT)
+    assert rbm.BY_KEY[rbm.KEPT_EVENTS].tables == rbm.KEPT_EVENT_TABLES
+    reason, undo = rbm.texts(rbm.KEPT_EVENTS)
+    assert "COMPLIANCE_HOLD_PURGE_DELAY_DAYS after the hold's release" in reason
+    assert undo.startswith("Wait until what the holds kept of calendars is purged")
+
+
+@pytest.mark.parametrize("table", rbm.KEPT_EVENT_TABLES)
+def test_a_calendar_a_hold_kept_keeps_an_earlier_release_from_starting_after_its_case_closed(make, monkeypatch, table):
+    """While a case asks for a calendar its own row holds; once it is closed, what its hold kept of the calendar waits
+    for its purge, and a release before 0.43.0 would keep it past that: the kept rows hold a row of their own, written
+    by the close and removed with the last of them (each kept table on its own). Mutations: the kept calendars' row
+    left out of a case's status change, one kept table out of its question, or out of the tables whose deletion
+    moves it: caught."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.43.0")
+    db = make()
+    case = _chat_case(db, status="active", kind="person_events")
+    db.commit()
+    assert rbm.KEPT_EVENTS not in _rows(make)
+    model = next(mapper.class_ for mapper in m.KeptBase.registry.mappers if mapper.class_.__tablename__ == table)
+    row = {column.name: _filler(column) for column in model.__table__.columns if not column.nullable}
+    db.connection().execute(model.__table__.insert().values(**row))     # as the trigger writes it: no listener sees it
+    db.commit()
+    case.status = "closed"
+    db.commit()
+    rows = _rows(make)
+    assert rbm.CASE_EVENTS not in rows and rows[rbm.KEPT_EVENTS] == ("0.43.0", *rbm.texts(rbm.KEPT_EVENTS))
+    with pytest.raises(dr.NewerDataRefusal):
+        dr.check(db.connection(), "0.42.0", allow=False)
+    db.query(model).delete(synchronize_session=False)       # the listener notes a deletion of kept rows
+    db.commit()
+    assert rbm.KEPT_EVENTS not in _rows(make)
+
+
+def _filler(column):
+    from sqlalchemy import Boolean, DateTime, Integer, LargeBinary
+    if isinstance(column.type, DateTime):
+        return NOW
+    if isinstance(column.type, Integer):
+        return 1
+    if isinstance(column.type, Boolean):
+        return False
+    if isinstance(column.type, LargeBinary):
+        return b"x"
+    if column.type.__class__.__name__ == "UUID":
+        return uuid.uuid4()
+    return "replaced" if column.name == "kept_reason" else "x"
 
 
 @pytest.mark.parametrize("row,kinds,running,before", [
@@ -974,7 +1026,7 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
     """Built as 0.42.0, every row asks for the release that introduced it and says so, so 0.37.0 and 0.38.1 still
     start on the first rows' state; the temporary administrators' asks for 0.39.0, the two of the rooms for 0.40.0,
     people's choice about groups and the hybrid keys for 0.41.0, the two of a vault without addresses for 0.42.0, the
-    encrypted notes, the calendars of cases, the version-3 wraps and the vaults only they open for 0.43.0, which this
+    encrypted notes, the two of the calendar, the version-3 wraps and the vaults only they open for 0.43.0, which this
     build, older than that, writes as its own version. Mutation: required_version answering one version for every row, or
     texts naming it: caught."""
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.42.0")
@@ -995,13 +1047,16 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.39.0")}
     assert unmet & set(rbm.KEYS) == {rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.CASE_CHATS, rbm.GROUP_CHOICES,
                                      rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED, rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS,
-                                     rbm.PQ_KEY_WRAPS, rbm.ENCRYPTED_NOTES, rbm.CASE_EVENTS}
+                                     rbm.PQ_KEY_WRAPS, rbm.ENCRYPTED_NOTES, rbm.CASE_EVENTS,
+                                     rbm.KEPT_EVENTS}
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.40.0")}
     assert unmet & set(rbm.KEYS) == {rbm.GROUP_CHOICES, rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED, rbm.PQ_WRAPS,
-                                     rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS, rbm.ENCRYPTED_NOTES, rbm.CASE_EVENTS}
+                                     rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS, rbm.ENCRYPTED_NOTES, rbm.CASE_EVENTS,
+                                     rbm.KEPT_EVENTS}
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.41.0")}
     assert unmet & set(rbm.KEYS) == {rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS,
-                                     rbm.ENCRYPTED_NOTES, rbm.CASE_EVENTS}
+                                     rbm.ENCRYPTED_NOTES, rbm.CASE_EVENTS,
+                                     rbm.KEPT_EVENTS}
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.38.1")
     assert rbm.required_version(rbm.RUN_ADMINISTRATORS) == "0.38.1", "a build before the release starts on its data"
     assert rbm.required_version(rbm.CREDENTIALS) == "0.37.0"
@@ -1028,6 +1083,7 @@ def _all_rows_written(make, monkeypatch):
     _narrow(db, "external_sftp", False)
     _chat_case(db)
     _chat_case(db, kind="person_events")
+    db.add(m.HeldCalendarEvent(id=uuid.uuid4(), revision=1, kept_at=NOW, kept_reason="replaced"))
     hybrid = m.UserKeyComponent(user_id=eve.id, key_suite_id=0x0102, generation=1, public_key="hybrid",
                                 fingerprint="a" * 96, status="active")
     v3_only = m.Vault(id=uuid.uuid4(), name="v3", owner_id=eve.id, type="zero_knowledge", v3_only_epoch=1)
