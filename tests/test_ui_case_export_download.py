@@ -66,8 +66,10 @@ def codes(world):
 
 
 # What the browser's own blocking of service workers reports as the page loads (its script reads the property it
-# blocks), not an error of the page's code.
-BLOCKED = "Failed to read the 'serviceWorker' property from 'Navigator'"
+# blocks), in Chromium's words and in WebKit's, and WebKit's note of a size seen in the next picture: not errors of
+# the page's code.
+BLOCKED = ("Failed to read the 'serviceWorker' property from 'Navigator'", "Service Worker is disabled because",
+           "ResizeObserver loop completed")
 
 
 def _page(browser: Browser, service_workers: str) -> Page:
