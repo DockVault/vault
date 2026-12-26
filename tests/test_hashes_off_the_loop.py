@@ -79,7 +79,7 @@ def test_no_vault_password_or_passcode_is_checked_on_the_event_loop():
         # hashes nothing.
         assert _name(call) != "_admitted" or fn == "move_receiver_files_to_main_vault", \
             f"{fn} checks its vaults at the door on the event loop"
-    assert len(checked) == 21, checked
+    assert len(checked) == 22, checked
 
 
 @pytest.mark.parametrize("route", ["_self_signup", "_accept_invite", "second_factor_login_verify"])

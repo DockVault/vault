@@ -248,9 +248,9 @@ def test_the_reading_finds_a_step_run_on_the_loop_or_handed_to_the_wrong_helper(
 
 
 def test_each_route_that_takes_files_out_of_a_vault_awaits_the_deletion_of_an_emptied_link_vault():
-    """A delete of a file or a folder, and a move to another vault, by the server or by the browser, await the helper
-    (an async function, which hands the deletion off the loop): called without await, it would answer a coroutine and
-    delete nothing; handed off the loop whole, it would ask its first question there too."""
+    """A delete of a file, of many or of a folder, and a move to another vault, by the server or by the browser, await
+    the helper (an async function, which hands the deletion off the loop): called without await, it would answer a
+    coroutine and delete nothing; handed off the loop whole, it would ask its first question there too."""
     tree = ast.parse((ROOT / API).read_text(encoding="utf-8"))
     awaited, called = set(), []
     for node in ast.walk(tree):
@@ -260,8 +260,9 @@ def test_each_route_that_takes_files_out_of_a_vault_awaits_the_deletion_of_an_em
             called.append(node)
     callers = {f.name for f in ast.walk(tree) if isinstance(f, ast.AsyncFunctionDef)
                for c in ast.walk(f) if isinstance(c, ast.Call) and ast.unparse(c.func) == "_with_emptied_link_vault"}
-    assert callers == {"delete_file", "delete_folder", "move_file_endpoint", "file_was_carried"}, callers
-    assert len(called) == 4 and all(id(c) in awaited for c in called), [ast.unparse(c) for c in called]
+    assert callers == {"delete_file", "delete_files", "delete_folder", "move_file_endpoint",
+                       "file_was_carried"}, callers
+    assert len(called) == 5 and all(id(c) in awaited for c in called), [ast.unparse(c) for c in called]
     assert not [c for c in _off_loop_calls(tree, ON_SESSION) if "_with_emptied_link_vault" in map(
         ast.unparse, c.args[:2])], "the whole helper is handed off the loop"
     helper = _async_function((ROOT / API).read_text(encoding="utf-8"), "_with_emptied_link_vault")

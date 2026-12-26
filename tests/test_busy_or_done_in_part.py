@@ -54,6 +54,7 @@ ROUTES = {
     ("api_server.py", "_complete_chunked_upload"): DONE_IN_PART,
     ("api_server.py", "_serve_file"): DONE_IN_PART,              # only where the share's count was not given back
     ("api_server.py", "delete_file"): GONE,
+    ("api_server.py", "delete_files"): GONE,                     # each that is, by its id; the others are deleted
     ("api_server.py", "rename_file"): SAFE,
     ("api_server.py", "create_folder"): THERE,
     ("api_server.py", "delete_folder"): GONE,

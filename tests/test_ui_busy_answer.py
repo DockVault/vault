@@ -349,7 +349,8 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     did the first, and the original of a move stands until it has heard one. The messages of a call that goes
     through a media server wait too (call_secret.js, says): without the new secret of the call nobody hears anybody.
     And so does a page that waits outside a call, whose view says so and which is ready to go in (group_calls.js,
-    outside): for as long as it may wait there, less than a minute.
+    outside): for as long as it may wait there, less than a minute. Deleting what is selected (app.js, ask) waits on a
+    429 only, which is answered before a file goes, for as long as it is told: the page says so, beside a Stop.
     No other 503 leads to a wait, and nothing else after one sends a request again, nor goes round a loop that does,
     unless the person asks for it. (What a function does with an error that one inside it has judged is not read
     here: for the set-up of an account's key, which looks at what is stored after any failure,
@@ -372,7 +373,8 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
                 if sends:
                     assert "showConfirm(" in after[:min(sends)], (path.name, name, after[:400])
     assert resends == {("app.js", "_pasteOne"), ("app.js", "_sendSignOut"), ("app.js", "_fetchWhenFree"),
-                       ("app.js", "_whenSignInsAreTaken"), ("app.js", "askAgainWhenTold"), ("brand.js", "ask"),
+                       ("app.js", "_whenSignInsAreTaken"), ("app.js", "askAgainWhenTold"), ("app.js", "ask"),
+                       ("brand.js", "ask"),
                        ("public-link.js", "redeemWhenFree"), ("note-link.js", "redeemWhenFree"),
                        ("upload-link.js", "putChunk"), ("group_calls.js", "outside")}, resends
     assert [s for s in seen if s[1] == "_whenSignInsAreTaken"] == [("app.js", "_whenSignInsAreTaken", "429")]
@@ -382,6 +384,7 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
              for _ in re.finditer(r"(?<!function )\b_fetchWhenFree\(", strip_comments(path.read_text(encoding="utf-8")))]
     assert users == ["app.js"] * 5 + ["between-vaults.js"], users
     assert [s for s in seen if s[1] == "_pasteOne"] == [("app.js", "_pasteOne", "429")]
+    assert [s for s in seen if s[:2] == ("app.js", "ask")] == [("app.js", "ask", "429")]
     assert any(s[2] == "503" for s in seen)          # the scan reads what it is meant to
     for name in ("public-link.js", "note-link.js"):
         link = strip_comments((ROOT / "static" / "js" / name).read_text(encoding="utf-8"))
