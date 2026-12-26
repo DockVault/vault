@@ -59,7 +59,7 @@ function load(options) {
         made[id] = el;
         return el;
     };
-    const scripts = ['transfer_gate.js', 'app.js'].concat((options && options.scripts) || []);
+    const scripts = ['transfer_gate.js', 'vault-receipts.js', 'app.js'].concat((options && options.scripts) || []);
     scripts.forEach((name) => {
         const file = path.join(__dirname, '..', '..', 'static', 'js', name);
         vm.runInThisContext(fs.readFileSync(file, 'utf8'), { filename: name });

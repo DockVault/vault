@@ -1874,6 +1874,7 @@ def test_zero_knowledge_upload_quota_fallback_completes_and_warns(page: Page, ad
                     totalChunks: Math.ceil(cipher.byteLength / chunkSize), chunkSize,
                     sessionId: null, received: new Set(),
                     status: 'queued', error: null, paused: false, cancelled: false,
+                    key: VaultReceipts.keyOf(vid),
                     zkKeyVersion: kv, isZk: true, encName, encMime, nameBi, clientFileId, blobId };
                 uploadManager.items.set(id, it);
                 try {

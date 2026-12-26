@@ -88,7 +88,7 @@ function constant(name) {
 const SHIPPED = ['ZK_MISMATCH_SENTENCE', 'ZK_AUTH_SENTENCE', 'SET_UP_TWO_FACTOR', 'zkState', 'BUSY_RETRIES',
     'BUSY_WAIT_MOST_MS', 'LISTS_ASKED_AGAIN', 'LIST_KEPT_MOST', '_listsKept'].map(constant).join('') + [
     'authHeaders', '_listKept', '_keepList', '_consoleAddress',
-    'apiRequest', '_apiRequestNow', '_fetchWhenFree', '_zkLeftBehind',
+    'apiRequest', '_apiRequestNow', '_fetchWhenFree', 'vaultHeaderNames', '_zkLeftBehind',
     '_zkSteps', 'zkResetKeys', 'zkEnsureUnlocked',
     'zkFetchPrivateEnvelope', '_zkUnlockOnce', 'zkRegisterNewKeypair', 'zkChangePassphrase', 'zkExportRecoveryKey',
     'zkRestoreFromRecoveryKey', 'zkPutPrivateEnvelope', 'zkWrapPrivateKey', 'zkIsPossessionChallengeRefusal',

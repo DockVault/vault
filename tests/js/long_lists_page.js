@@ -209,29 +209,31 @@ const S = {
     uploads_fast() { return S.uploads(40); },
     uploads_1s() { return S.uploads(1000); },
     uploads_3s() { return S.uploads(3000); },
-    // The new password is typed over a covered vault; while its list is on the way an upload of before ends.
+    // The new password is given over a covered vault; while its list is on the way an upload of before ends.
     async uncover_and_upload() {
-        openVaultPage(); state.currentVault.has_password = true; state.setVaultPassword('old');
-        routes[FILES] = (n, h) => (h['X-Vault-Password'] === 'new'
+        openVaultPage(); state.currentVault.has_password = true; state.vaultKey = VaultReceipts.keyOf(VAULT);
+        routes[FILES] = (n, h) => (h['X-Vault-Receipt'] === 'new'
             ? { status: 200, takes: 2000, json: { items: [file('a', 'a.txt')] } }
-            : { status: 403, takes: 30, json: { detail: 'Invalid vault password' } });
+            : { status: 401, takes: 30, json: { detail: 'Vault password is required' } });
         state.vaultCovered = true;
+        VaultReceipts.take(VAULT, { open: 'new', open_seconds: 3600, hours: 12 });
         let took = null;
-        loadVaultFiles({ uncovering: true, password: 'new', refused: () => true }).then((v) => { took = v; });
+        loadVaultFiles({ uncovering: true, typed: true, refused: () => true }).then((v) => { took = v; });
         // An upload of before ends, and something asks for the plain list (as an upload did before).
         await pass(1000); filesAfterUpload(VAULT); loadVaultFiles().catch(() => {}); await pass(10000);
-        return { took, shows: drawn(), password_kept: state.vaultPassword === 'new', cut_off: aborted.length };
+        return { took, shows: drawn(), still_open: state.vaultKey.value === 'new', cut_off: aborted.length };
     },
-    // A vault with a password is being listed with the password typed just now; a plain list does not give it up.
+    // A vault with a password is being listed after it was given just now; a plain list does not give that up.
     async typed_password_and_upload() {
-        openVaultPage(); state.currentVault.has_password = true; state.setVaultPassword(null);
-        routes[FILES] = (n, h) => (h['X-Vault-Password'] === 'right'
+        openVaultPage(); state.currentVault.has_password = true;
+        state.vaultKey = VaultReceipts.take(VAULT, { open: 'right', open_seconds: 3600, hours: 12 });
+        routes[FILES] = (n, h) => (h['X-Vault-Receipt'] === 'right'
             ? { status: 200, takes: 2000, json: { items: [file('a', 'a.txt')] } }
-            : { status: 403, takes: 30, json: { detail: 'Vault password is required' } });
+            : { status: 401, takes: 30, json: { detail: 'Vault password is required' } });
         let took = null;
-        loadVaultFiles({ password: 'right' }).then((v) => { took = v; });
+        loadVaultFiles({ typed: true }).then((v) => { took = v; });
         await pass(1000); loadVaultFiles().catch(() => {}); await pass(10000);
-        return { took, shows: drawn(), password_kept: state.vaultPassword === 'right', cut_off: aborted.length, said };
+        return { took, shows: drawn(), still_open: state.vaultKey.value === 'right', cut_off: aborted.length, said };
     },
     // A folder longer than the vault can ever list at once (413, too_long, no Retry-After): its sentence is shown as it
     // came, and nothing asks again but the person. A whole list so refused is not asked for a second time either.

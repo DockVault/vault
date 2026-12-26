@@ -200,12 +200,12 @@ def test_uploads_give_up_no_list_and_the_last_one_is_shown(name, takes, most, le
 
 def test_a_finished_upload_does_not_end_the_unlocking_of_a_covered_vault():
     out = _scenario("uncover_and_upload")
-    assert out == {"took": True, "shows": ["a.txt"], "password_kept": True, "cut_off": 0}
+    assert out == {"took": True, "shows": ["a.txt"], "still_open": True, "cut_off": 0}
 
 
 def test_a_plain_list_takes_the_answer_of_one_asked_with_a_password_typed_just_now():
     out = _scenario("typed_password_and_upload")
-    assert out == {"took": True, "shows": ["a.txt"], "password_kept": True, "cut_off": 0, "said": []}
+    assert out == {"took": True, "shows": ["a.txt"], "still_open": True, "cut_off": 0, "said": []}
 
 
 def test_a_list_the_vault_can_never_make_is_said_and_asked_for_again_only_by_the_person():

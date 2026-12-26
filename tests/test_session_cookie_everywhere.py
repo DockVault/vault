@@ -169,7 +169,7 @@ def test_every_script_that_names_the_session_uses_the_pages_headers():
     # its marker's id and says the request is the page's.
     assert "headers: { 'Content-Type': 'application/json', ...authHeaders(authToken) }," in scripts["calls.js"]
     assert "headers: { 'Content-Type': 'application/json', ...authHeaders(authToken) }," in scripts["group_calls.js"]
-    assert scripts["chat.js"].count("authHeaders(authToken)") == 3
+    assert scripts["chat.js"].count("authHeaders(authToken)") == 2
     assert "authToken ? authHeaders(authToken) : {};" in scripts["client_task_admin.js"]
     assert "headers: sessionHeaders(current), credentials: 'same-origin' };" in scripts["client_tasks.js"]
     assert "if (session) Object.assign(headers, authHeaders(session));" in scripts["rooms.js"]
