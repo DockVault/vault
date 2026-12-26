@@ -183,9 +183,9 @@ def _change(w, id_, words, *invited, **more):
     return lambda db: cal.change(db, core._me(db, w.ada), id_, seen, save, scope=core.SCOPE)
 
 
-def _answers(w, who, id_, **more):
+def _answers(w, who, id_, word="yes", **more):
     seen, note = core._seen(w, id_, 1), core._next_note(w, who, id_)
-    return lambda db: cal.answer(db, core._me(db, who), id_, seen, "yes", note=note, **more)
+    return lambda db: cal.answer(db, core._me(db, who), id_, seen, word, note=note, **more)
 
 
 def _deletes(w, id_):
@@ -213,6 +213,29 @@ def test_two_people_answer_at_once(w):
     assert isinstance(one, cal.Done) and isinstance(two, cal.Done)
     got = core._one(w, w.ada, id_)
     assert sum(len(p["answers"]) for p in got["people"]) == 2
+
+
+def test_the_time_is_kept_only_for_the_suggestion_that_was_seen(w):
+    """A newer suggestion that comes in meanwhile is not put aside with the one the organiser looked at. What waits is
+    asked of PostgreSQL here too."""
+    def waits(who):
+        with w.factory() as db:
+            got = calendar_read.waiting(db, core._me(db, who))
+        return {name: {uuid.UUID(one.id) for one in its.events} for name, its in got.items()}
+
+    def keeps(number):
+        return lambda db: cal.keep_time(db, core._me(db, w.ada), id_, w.bob, number)
+    id_ = core._create(w, w.ada, w.bob).id
+    series = core._create(w, w.ada, w.bob, times=core.WEEKLY).id
+    assert waits(w.bob) == {"answers": {id_, series}, "suggestions": set()}
+    core._answer(w, w.bob, id_, 1, "no", suggests=True)
+    assert waits(w.ada) == {"answers": set(), "suggestions": {id_}}
+    newer, kept = _second_waits_for_first(w, _answers(w, w.bob, id_, "maybe", suggests=True), keeps(1))
+    assert isinstance(newer, cal.Done) and kept == (409, "changed")
+    assert waits(w.ada)["suggestions"] == {id_}
+    with w.factory() as db:
+        assert isinstance(keeps(2)(db), cal.Done)
+    assert waits(w.ada)["suggestions"] == set() and waits(w.bob)["answers"] == {series}
 
 
 def test_an_answer_that_meets_the_deletion(w):
