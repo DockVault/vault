@@ -206,6 +206,13 @@ class Tab {
                 peer.tries += 1;
                 tab.mesh.offersAgain(peer, peer.tries);
             },
+            // As static/js/group_calls.js (sayAgain) counts them.
+            saysAgain(peer) {
+                peer.said = (peer.said || 0) + 1;
+                if (peer.said > 2) { peer.said = 0; this.again(peer); return; }
+                tab.again += 1;
+                tab.mesh.saysAgain(peer);
+            },
             asks: () => { tab.asked += 1; },
             changed: tells,
             listed: () => {

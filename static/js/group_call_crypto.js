@@ -90,6 +90,7 @@
      *    sending(peer)      the picture line has another track
      *    offered(peer), answered(peer)     the page watches whether it comes up
      *    again(peer)        new network addresses, now
+     *    saysAgain(peer)    the offer nobody has answered, once more; or new addresses, where it was said often enough
      *    asks()             a word to the vault now: it was not heard for a while
      *    room()             what a media room needs of the page: { where, limits, sending, keys, silent }
      *    changed()          there is something new to show
@@ -468,6 +469,25 @@
             });
         }
 
+        /** The offer that nobody has answered, once more as it is: the same number, half and addresses. Its first
+         *  answer is taken, whichever of the two it is for. A second one with the same half changes nothing, and one
+         *  with another half means that they have begun anew (takesAnswer). */
+        saysAgain(peer) {
+            const one = this.of(peer);
+            if (!one) return null;
+            return this.inTurn(one, async () => {
+                if (one.peer !== peer || !peer.offerer || peer.pc.signalingState !== 'have-local-offer') return;
+                const half = one.pair.again();
+                if (!half || half.number !== peer.gen) return;
+                peer.spokeAt = performance.now();
+                peer.asks += 1;
+                this.page.send(peer, {
+                    type: 'offer', sdp: this.ownText(peer), key: this.tab.publicKey, half: half.half,
+                    ...(peer.tried ? { try: peer.tried } : null),
+                });
+            });
+        }
+
         said(peer) {
             peer.waits = false;
             if (peer.flush) peer.flush();
@@ -581,7 +601,7 @@
             // Theirs stands: this side's half is thrown away with its connection.
             const crossed = !!was && was.offerer && was.pc.signalingState === 'have-local-offer';
             if (crossed && !was.unreachable && this.page.me > one.person) {
-                if (performance.now() - was.spokeAt > CROSS_MS) this.page.again(was);
+                if (performance.now() - was.spokeAt > CROSS_MS) this.page.saysAgain(was);
                 return;
             }
             // A connection of another number is another connection, with a certificate of its own.
@@ -772,7 +792,7 @@
                 this.moved(peer);
                 this.stood(one, now);
                 const waits = one.met && !peer.met && peer.offerer && peer.pc.signalingState === 'have-local-offer';
-                if (waits && now - peer.spokeAt >= UNANSWERED_MS) this.page.again(peer);
+                if (waits && now - peer.spokeAt >= UNANSWERED_MS) this.page.saysAgain(peer);
             });
             // The page slept: the vault was not asked meanwhile, so it is asked first.
             if (now - this.beatAt > WOKE_MS) {

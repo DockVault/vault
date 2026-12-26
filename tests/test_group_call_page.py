@@ -67,6 +67,35 @@ out([done, sent.media, sent.key === ada.mesh.tab.publicKey, ada.direct, ada.toas
     assert got == [True, {"v": 1}, True, [], [], [[True, 1, 2]] * 2, [wants, wants], [1, 1, 1], False]
 
 
+@pytest.mark.parametrize("what", ["late", "offer lost", "answer lost"])
+def test_a_first_offer_answered_late_or_lost_once_makes_one_connection(what):
+    """Late: every answer takes longer than the page waits before it offers again."""
+    got = run(f"""
+fast(20);
+const what = '{what}';
+const [ben] = await join('ben');
+const seen = {{ offer: 0, answer: 0 }};
+const offers = [];
+vault.change = (tab, ev) => {{
+    const type = ev.signal && ev.signal.type;
+    if (ev.let || !(type in seen)) return ev;
+    seen[type] += 1;
+    if (type === 'offer') offers.push([ev.signal.try || 0, ev.signal.half]);
+    if (what === `${{type}} lost` && seen[type] === 1) return null;
+    if (what !== 'late' || type !== 'answer') return ev;
+    setTimeout(() => vault.gives(tab, {{ ...ev, let: true }}), 26000);
+    return null;
+}};
+const ada = await page(vault, 'ada');
+await ada.joins();
+const done = await until(() => vault.complete);
+const {{ secret }} = ada.to('ben').link;
+await rest(3000);                                   // a minute
+out([done, vault.complete, ada.to('ben').link.secret === secret, ada.made.length, ben.made, offers.length,
+     new Set(offers.map(String)).size, ada.toasts]);""")
+    assert got == [True, True, True, 1, 1, 2, 1, []], got
+
+
 def test_who_began_the_call_answers_and_shows_everybody_on_the_list():
     got = run("""
 const ada = await page(vault, 'ada');
@@ -173,8 +202,8 @@ vault.change = (tab, ev) => (away && ev.call_event === 'signal' && [tab.id, ev.a
 
 @pytest.mark.parametrize("offers", [True, False], ids=["offers", "asks"])
 def test_somebody_nothing_comes_from_is_asked_again_until_an_answer_comes(offers):
-    """The same connection with the same keys, however often: each offer again has a number of its own. The app's
-    socket is opened anew once, also while somebody else is heard: it may only look open."""
+    """The same connection with the same keys, however often: an offer is said three times, each new one has a number of
+    its own. The app's socket is opened anew once, also while somebody else is heard: it may only look open."""
     come = ["await join('ben', 'tom');", "const ada = await page(vault, 'ada');", "await ada.joins();"]
     got = run(LOST + "\n".join(come if offers else [*come[1:], come[0]]) + f"""
 await until(() => vault.complete);
@@ -195,7 +224,7 @@ out([asked.length >= 3, new Set(asked.map(([, body]) => body.data.half || '')).s
      asked.map(([, body]) => body.data.try || 0), words('ben', type).length - after, words('tom', type).length,
      ada.to('ben') === peer, peer.link.secret === secret, vault.complete, sockets]);""")
     tries = got.pop(2)
-    assert tries == ([*range(1, len(tries) + 1)] if offers else [0] * len(tries))
+    assert tries == ([1 + n // 3 for n in range(len(tries))] if offers else [0] * len(tries))
     assert got == [True, 1, 0, 1 if offers else 0, True, True, True, 1]
 
 
@@ -220,7 +249,8 @@ out([before > 3, words('ben', 'offer').length - before, sockets, vault.complete]
 
 
 def test_an_offer_of_a_new_connection_that_is_lost_is_made_again_within_seconds():
-    """The one before was up, and its own encryption ended with a network: so may the new offer be lost with it."""
+    """The one before was up, and its own encryption ended with a network: so may the new offer be lost with it. Said
+    again twice as it is, then one with new addresses and a number of its own; three seconds lie between any two."""
     got = run(LOST + """await join('ben', 'tom');
 const ada = await page(vault, 'ada');
 await ada.joins();
@@ -232,13 +262,19 @@ away = 'ben';
 old.connectionState = 'failed';                 // and the browser says nothing of it
 old.transport = { state: 'failed' };
 await until(() => ada.made.length > made);
-await rest(1000);
+await until(() => ada.to('ben').gen);
 const { gen } = ada.to('ben');
-const lost = words('ben', 'offer').filter(([, body]) => body.data.gen === gen).map(([, body]) => body.data.try || 0);
+const first = performance.now();
+const said = () => words('ben', 'offer').filter(([, body]) => body.data.gen === gen)
+    .map(([, body]) => body.data.try || 0);
+await until(() => said().includes(2));
+const lost = said();
+const took = performance.now() - first;
 away = null;
 const done = await until(() => vault.complete, 1000);
-out([old.signalingState, lost.slice(0, 3), done, ada.made.length - made]);""")
-    assert got == ["closed", [0, 1, 2], True, 1]
+out([old.signalingState, lost, done, ada.made.length - made, took]);""")
+    assert got[:4] == ["closed", [0, 0, 0, 1, 1, 1, 2], True, 1], got
+    assert got[4] > 15000, got
 
 
 @pytest.mark.parametrize("comes", [True, False])

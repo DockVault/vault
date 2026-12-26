@@ -61,10 +61,13 @@
     const FILL_MOST = 5 / 3;
     // How long a replaced connection is given to free its relay allocations before the new one gathers its own.
     const RELEASE_MS = 1200;
-    // A connection not up this long after an offer is offered again (with new network addresses), at most this
-    // many times in a row; a connection that comes up starts the count again.
+    // A connection not up this long after an offer is offered again (the same offer while nobody has answered it, else
+    // one with new network addresses), at most this many times in a row; a connection that comes up starts the count
+    // again.
     const CONNECT_MS = 20000;
     const MAX_RETRIES = 3;
+    // How often one offer is said again as it is, before one with new addresses takes its place.
+    const SAID_AGAIN = 2;
     // A connection that dropped (the network changed: Wi-Fi to mobile, a cable pulled) and is still down after this
     // long is set up again with new network addresses by the side that offers, without waiting for the browser to
     // call it failed (about half a minute).
@@ -642,6 +645,10 @@
             answered(peer) { if (!peer.connected) watchAnswered(call, peer); },
             // Not into a network that is gone: again as the app's socket opens.
             again: (peer) => { if (!call.lost || call.line.ready()) newAddresses(call, peer); },
+            // The offer nobody has answered, as it is; a new one when it was said often enough.
+            saysAgain: (peer) => {
+                if (!sayAgain(call, peer) && (!call.lost || call.line.ready())) newAddresses(call, peer);
+            },
             asks: () => { alive(call); },
             // What a media room needs of this page (static/js/media_room.js).
             room() {
@@ -1351,7 +1358,8 @@
             connected: false, retries: 0, offerer: false, outbox: [],
             createdAt: Date.now(), gen: ++connections, remoteGen: null, unreachable: false,
             // What arrives on it (checkLinks), whether nothing does now, and the number of the last offer made again.
-            flow: null, quiet: false, unheard: false, tries: 0,
+            // ``said``: how often that offer was said again since.
+            flow: null, quiet: false, unheard: false, tries: 0, said: 0,
             // Whether it stands in the place of one that was up (follows), and the last of theirs before it.
             again: false, over: null,
             // Whether the app's socket was opened anew for this person's silence (checkLinks).
@@ -1511,6 +1519,7 @@
         stopPictures(call, cfg);
         if (type !== 'offer' || !peer.offerer || peer.offeredWithoutPicture || call.people.get(peer.userId) !== peer) return;
         peer.offeredWithoutPicture = true;
+        peer.said = 0;
         if (call.mesh) { peer.tries += 1; call.mesh.offersAgain(peer, peer.tries); return; }
         try {
             const o = await peer.pc.createOffer();
@@ -1547,8 +1556,9 @@
     }
 
     // The side that offers sees the connection through: not up within CONNECT_MS (an offer or answer lost, or no
-    // route found), or failed later (a network change), it offers again with new addresses, at most MAX_RETRIES
-    // times in a row. The answering side never offers: it answers each offer that comes.
+    // route found), or failed later (a network change), it offers again, at most MAX_RETRIES times in a row: the same
+    // offer while no answer has come (sayAgain), else one with new addresses. The answering side never offers: it
+    // answers each offer that comes.
     function watchConnect(call, peer) {
         if (peer.connectTimer) clearTimeout(peer.connectTimer);
         peer.connectTimer = setTimeout(() => {
@@ -1564,7 +1574,7 @@
                 return;
             }
             peer.waitedOnce = false;
-            retry(call, peer);
+            if (!sayAgain(call, peer)) retry(call, peer);
         }, CONNECT_MS);
     }
 
@@ -1591,6 +1601,7 @@
         }
         peer.retries += 1;
         peer.offeredAt = Date.now();
+        peer.said = 0;
         peer.tries += 1;
         const n = peer.tries;
         (async () => {
@@ -1606,6 +1617,25 @@
             await send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp, try: n });
         })().catch(() => {});
         watchConnect(call, peer);
+    }
+
+    // An offer that nobody has answered: it, or its answer, may be late as well as lost. Said again as it is, with the
+    // same number and addresses (and those found since), the first answer that comes is right, whichever of the two it
+    // was made for. A new one in its place leaves the answers to the last one unread, and where they take longer than
+    // the time between two offers, no pair ever comes up. False where that is not the thing to do: it was said
+    // SAID_AGAIN times or this was the last try, it was answered, or this device's own network went, and its addresses
+    // with it. In an encrypted call the try counts also where nothing goes out, the pair having moved on meanwhile.
+    function sayAgain(call, peer) {
+        if (!peer.offerer || call.lost || peer.said >= SAID_AGAIN || peer.retries >= MAX_RETRIES) return false;
+        if (peer.pc.signalingState !== 'have-local-offer') return false;
+        peer.said += 1;
+        peer.retries += 1;
+        peer.offeredAt = Date.now();
+        peer.chain = Promise.resolve();      // what hangs before it is not waited for
+        if (call.mesh) call.mesh.saysAgain(peer);
+        else send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp, try: peer.tries });
+        watchConnect(call, peer);
+        return true;
     }
 
     // The side that answers: a pair not connected GIVE_UP_MS after the last offer is given up (the tile says so).
@@ -2039,6 +2069,8 @@
                         // else is still heard. Opened anew, once, and asked again as it opens (watchLink).
                         Object.assign(peer, { reopened: true, anewAt: Date.now() });
                         call.line.back(now);
+                    } else if (peer.quiet && asked && sayAgain(call, peer)) {
+                        peer.anewAt = Date.now();
                     } else anew(call, peer);
                 }
                 if (!quiet) peer.reopened = false;

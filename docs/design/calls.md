@@ -180,6 +180,16 @@ answer or 8 s without a connection. In a group call each pair does the same, the
 offering again. After 45 s without the other side the call ends; a group call ends for a person whose own connection
 has been gone that long, so their microphone and camera are let go.
 
+In a group call an offer that nobody has answered is said again as it is, twice at most and with the same number,
+before one with new addresses takes its place: after 20 s for a first connection, after 3 s for one in the place of a
+connection that was up. A late answer then still fits, whichever of the two it was made for. If every offer were a new
+one, its answer would find another in its place as soon as answers take longer than the time between two offers, and no
+pair would come up. A second answer changes nothing. Each repeat counts as one of the three tries, so a pair that
+cannot be reached is said to be so as soon as before (80 s). The offer is not kept when this device's own network went,
+when the app's socket opens again, when the other side asks for new addresses or when somebody presses "Try again":
+then a new one goes. In an encrypted call the same offer has the same half of the pair's secret; an answer with another
+half means that the other side has begun anew, and so does this one.
+
 New addresses do not help when the connection itself has ended. Firefox ends a connection's own encryption about a
 second after its network, or the other side's, has gone; the other browser can go on calling it connected. In a call
 between two the page sees that (the state of a sender's transport is "failed") and replaces the connection: another
@@ -202,9 +212,9 @@ others go on. The connections are numbered (`gen`), so the other side takes the 
 for the old one is under way; and when it still tries the old one, it has not heard of the new one, which is then
 offered again.
 
-When nothing comes from one person, this side offers (or asks for) new addresses, and again every three seconds while no
-answer comes. If nobody at all is heard, the page's own socket may only look open, on the network that went: it is
-opened anew once for each such silence.
+When nothing comes from one person, this side offers (or asks for) new addresses, and says so again every three seconds
+while no answer comes. If nobody at all is heard, the page's own socket may only look open, on the network that went:
+it is opened anew once for each such silence.
 
 A lift or a tunnel can swallow everything without the device saying that it is offline. A request sent meanwhile
 hangs, waits ever longer between its own tries, and holds one of the few connections a browser keeps to one server. So

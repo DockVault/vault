@@ -405,17 +405,25 @@ out([done, vault.complete, ada.to('ben').offerer, ben.to('ada').offerer, ada.mad
 
 
 def test_an_offer_that_never_came_is_made_again_when_the_other_side_offers():
-    """The larger id's offer was lost. The other one's does not stand against it, and is no crossing any more."""
+    """The larger id's offer was lost. The other one's does not stand against it, and is no crossing any more. It is the
+    same offer: nobody answered it."""
     got = run("""
 fast(20);
 const [ada] = await join('ada');
-vault.change = (tab, ev) => (tab === ada && ev.signal ? null : ev);
+const offers = [];
+let lost = true;
+vault.change = (tab, ev) => {
+    if (tab !== ada || !ev.signal) return ev;
+    if (ev.signal.type === 'offer') offers.push(JSON.stringify(ev.signal));
+    return lost ? null : ev;
+};
 const [ben] = await join('ben');
-vault.change = (tab, ev) => ev;
+lost = false;
 await rest(150);
 ada.mesh.tryAgain(ben.id);
-out([await until(() => vault.complete), ben.again, ben.made, ben.to('ada').offerer]);""")
-    assert got == [True, 1, 1, True]
+out([await until(() => vault.complete), ben.again, ben.made, ben.to('ada').offerer, offers.length,
+     offers[0] === offers[1]]);""")
+    assert got == [True, 1, 1, True, 2, True]
 
 
 def test_an_offer_given_up_does_not_stand_against_a_new_one():
@@ -510,10 +518,12 @@ out([waits, twice, await until(() => vault.complete)]);""")
 
 
 @pytest.mark.parametrize("times", [1, 2])
-def test_an_answer_said_twice_that_comes_after_a_new_offer_is_nobodys_doing(times):
-    """The offer was made again, for no answer came at first, and so it was answered twice. The second answer comes
-    when this side has offered a new connection, and the answer to that one takes long. One more than there were offers
-    is somebody's doing."""
+@pytest.mark.parametrize("how", ["new addresses", "as it is"])
+def test_an_answer_said_twice_that_comes_after_a_new_offer_is_nobodys_doing(times, how):
+    """The offer was made again, or said again as it is, for no answer came at first, and so it was answered twice.
+    The second answer comes when this side has offered a new connection, and the answer to that one takes long. One more
+    than there were offers is somebody's doing."""
+    again = "saysAgain(ada.to('ben'))" if how == "as it is" else "offersAgain(ada.to('ben'), ada.to('ben').tries += 1)"
     got = run(f"""
 fast(20);
 const [ada, ben] = await join('ada', 'ben');
@@ -529,7 +539,7 @@ const comes = (ev) => vault.gives(ada, {{ ...ev, let: true }});
 const {{ made }} = ada;
 ada.mesh.tryAgain(ben.id);
 await until(() => ada.made > made && kept.length === 1);
-ada.mesh.offersAgain(ada.to('ben'), ada.to('ben').tries += 1);
+ada.mesh.{again};
 await until(() => kept.length === 2);
 const [first, second] = kept;
 comes(first);
@@ -585,6 +595,62 @@ const given = ada.mesh.seal.given;
 out([done, given.length, new Set(given).size, given[0] === before, ben.made]);""")
     # Three secrets at ada's: the first, one for the offer said again, and that of the connection ben then made.
     assert got == [True, 3, 3, True, 2]
+
+
+def test_an_offer_said_again_is_the_same_one_and_two_answers_to_it_make_one_connection():
+    got = run("""
+const [ada] = await join('ada');
+const held = [];
+const offers = [];
+vault.change = (tab, ev) => {
+    if (ev.signal && ev.signal.type === 'offer') offers.push(ev.signal);
+    if (ev.let || tab.who !== 'ben' || !ev.signal || ev.signal.type !== 'answer') return ev;
+    held.push(ev);
+    return null;
+};
+const [ben] = await join('ben');
+const two = ben.to('ada');
+await ben.mesh.saysAgain(two);
+await vault.quiet();
+const same = JSON.stringify(offers[0]) === JSON.stringify(offers[1]);
+const { half, gen } = held[0].signal;
+const answers = [held.length, held[1].signal.half === half, held[1].signal.gen === gen];
+held.forEach((ev) => vault.gives(ben, { ...ev, let: true }));
+const done = await until(() => vault.complete);
+await vault.quiet();
+await ben.mesh.saysAgain(two);                 // answered: it is said no more
+await vault.quiet();
+out([same, answers, done, vault.complete, ada.made, ben.made, two.link.secrets, two.pc.restarts, offers.length,
+     stands(ben)]);""")
+    assert got == [True, [2, True, True], True, True, 1, 1, 1, 0, 2, {"ada": "connected"}]
+
+
+@pytest.mark.parametrize("first", [0, 1])
+def test_two_answers_with_another_half_each_end_in_one_secret_whichever_comes_first(first):
+    """Their side of the connection was gone when the offer was said again, so they answered it with a new half. With the
+    first answer taken the two sides have no secret in common, and this one begins anew; with the second one taken the
+    other is an old one."""
+    got = run(f"""
+const [ada] = await join('ada');
+const held = [];
+let holds = true;
+vault.change = (tab, ev) => {{
+    if (!holds || ev.let || tab.who !== 'ben' || !ev.signal || ev.signal.type !== 'answer') return ev;
+    held.push(ev);
+    return null;
+}};
+const [ben] = await join('ben');
+await until(() => held.length === 1);
+ada.mesh.left(ben.id, ben.device);
+await ben.mesh.saysAgain(ben.to('ada'));
+await until(() => held.length === 2);
+const other = held[0].signal.half !== held[1].signal.half;
+holds = false;
+for (const n of [{first}, {1 - first}]) {{ vault.gives(ben, {{ ...held[n], let: true }}); await vault.quiet(); }}
+const done = await until(() => vault.complete);
+await vault.quiet();
+out([other, done, vault.complete, ben.made, stands(ben), ben.stopped]);""")
+    assert got == [True, True, True, 2 if first == 0 else 1, {"ada": "connected"}, None], got
 
 
 def test_an_old_offer_and_an_old_answer_do_nothing():
