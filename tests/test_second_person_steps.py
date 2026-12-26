@@ -188,11 +188,18 @@ def test_bob_himself_takes_it(db, people, name, monkeypatch):
     assert _takes(db, step, step.waits(db, people), people.bob, monkeypatch) is None
 
 
+def _his_password_is_his_own_again(db, people):
+    """Since yesterday: until then it was one somebody else had set."""
+    people.bob.password_set_by_other_ended_at = cc.utcnow() - DAY
+
+
+@pytest.mark.parametrize("lately", [_address_changed_by("mallory", "bob", days=1), _his_password_is_his_own_again],
+                         ids=["his address was changed", "his password was not his own"])
 @pytest.mark.parametrize("name", SORTED)
-def test_after_a_colleague_changed_how_he_signs_in(db, people, name, monkeypatch):
+def test_after_a_colleague_changed_how_he_signs_in(db, people, name, lately, monkeypatch):
     step = STEPS[name]
     waiting = step.waits(db, people)
-    _address_changed_by("mallory", "bob", days=1)(db, people)
+    lately(db, people)
     db.commit()
     refused = _takes(db, step, waiting, people.bob, monkeypatch)
     if step.kind is OPENS:

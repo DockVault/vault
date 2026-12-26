@@ -68,7 +68,8 @@ From 0.42.0, nobody who could lately have signed in as another administrator is 
 An administrator whose sign-in details someone else changed cannot approve anything until 14 days after
 that, and after they chose a password of their own. And who made such a change in the 14 days before that
 person asked for something, or set the password they still use, cannot approve what they asked for.
-Neither stops anybody from turning something down or from undoing the release of a legal hold.
+Neither stops anybody whose password is their own from turning something down or from undoing the release
+of a legal hold.
 
 ## Reporting a vulnerability
 

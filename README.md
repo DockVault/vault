@@ -615,8 +615,8 @@ the host operator or someone else's reset link set. For 14 days after they repla
 after someone else changed any of their sign-in details, they cannot approve either. Nor can whoever
 changed how the one who asked signs in, in the 14 days before they asked, or set the password they used
 then. The same goes for whoever approves an auditor's right, a compliance case, a legal hold or an
-administrator request from a directory. None of it stops anybody from turning a request down or undoing
-the release of a legal hold. A refusal says which of these applied.
+administrator request from a directory. Once their password is their own, none of it stops anybody from
+turning a request down or undoing the release of a legal hold. A refusal says which of these applied.
 When an account holding a password someone else set is made an administrator, that password stops working,
 its sessions end, and the person chooses a new one with a reset link sent to their own address (the
 promoting administrator gets the link to hand over when no email can be sent). Every administrator is
@@ -628,9 +628,9 @@ The keys keep working until someone removes them. What remains, and is accepted:
 several administrator accounts and waits 14 days can approve their own changes through them, in full
 view of those notices; and so can someone who changes the mail settings, or another administrator's email
 address, where that administrator has no second factor (see [SECURITY.md](.github/SECURITY.md#accepted-residuals)):
-every administrator is told when the mail settings are changed. On a deployment with one administrator, or when no administrator may approve
-(with two of them, for 14 days after one was given a new password and chose their own), whoever runs
-the server acts from the host instead.
+every administrator is told when the mail settings are changed. On a deployment with one administrator, or
+when no administrator may approve (with two of them, for 14 days after one was given a new password and
+chose their own), whoever runs the server acts from the host instead.
 
 **When somebody else is in an account:** lock the account first, under Users. That ends every
 sign-in to it at once, and it is no change to its sign-in details. Then use **Change Password**, or

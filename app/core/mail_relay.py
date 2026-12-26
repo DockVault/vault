@@ -276,12 +276,12 @@ def settings_relay(values: Mapping) -> tuple:
 
 
 def sends_otherwise(stored: Mapping, payload) -> bool:
-    """Whether a save of the general settings changes how the vault's emails go out: the relay (settings_change), the
-    certificate check turned on again, or the address or name they come from."""
+    """Whether a save of the general settings changes how the vault's emails go out: the relay (settings_change), or
+    the address or name they come from."""
     stored = stored or {}
     return settings_change(stored, payload) or any(
         field in payload and (payload.get(field) or None) != (stored.get(field) or None)
-        for field in (INSECURE_TLS, "from_email", "from_name"))
+        for field in ("from_email", "from_name"))
 
 
 def tell_administrators(by) -> None:
