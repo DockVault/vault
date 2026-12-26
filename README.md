@@ -21,6 +21,9 @@ Licensed under **AGPL-3.0** — self-host it freely.
   check it, is in the [hardening guide](docs/guides/hardening.md#what-zero-knowledge-covers-and-what-it-does-not).
 - **Temporary, scoped credentials** — hand out time-limited, least-privilege access to a
   vault or path.
+- **Chats, secure rooms and calls** — messages and files between people of the vault, rooms with people from
+  outside, and audio and video calls encrypted from browser to browser. Calls are experimental and off until an
+  administrator turns them on; the [design](docs/design/calls.md) says how they work.
 - **Organizational groups**, role-based access, and an audit log.
 - **Compliance access** — an auditor investigates vaults only in a case a second, independent administrator
   approves; the owner is told at once and sees every file opened; legal holds keep what is deleted. See the
@@ -1639,6 +1642,10 @@ The [hardening guide](docs/guides/hardening.md#sign-in-passkeys-and-single-sign-
   `mlkem768x25519-sha256` (ML-KEM-768 with X25519) whenever the client lists it first (the client's order
   decides, and OpenSSH 9.9 and later list it first). That is `SFTP_KEX_POLICY=default`;
   `SFTP_KEX_POLICY=pq-required` refuses clients that do not offer it (see `.env.example`).
+- **Calls:** the browsers in a call encrypt sound, pictures and a shared screen themselves, a group call through a
+  media server too. Their keys combine ML-KEM-1024 with P-384, last for one call and never reach the vault, the call
+  relay or the media server. What these can still see is who calls whom, when and how much, and network addresses:
+  [`.github/SECURITY.md`](.github/SECURITY.md), "Calls: who can see what".
 - **Container hardening:** runs as a non-root user on a read-only root filesystem with no
   new privileges; login throttling and account lockout are built in.
 - **Administration:** `ADMIN_SURFACE=on_demand` keeps it off the web address; it opens from the server for a set

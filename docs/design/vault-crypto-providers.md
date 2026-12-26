@@ -278,8 +278,8 @@ loads the registry (`static/js/crypto_suites.js`), then the providers, then `sta
 suite's one component of that role. A reserved suite, a missing or doubled component, an unknown use and a page
 without the registry all fail closed with `CRYPTO_UNAVAILABLE`. Some uses run an algorithm their suite's entry
 does not list: a SHA-256 in two (the sealed proof key's point digest and the lineage digest), and in each
-version-3 wrap the HMAC-SHA384 of HPKE's key schedule and the SHA-384 of the wrap's context, and that SHA-384
-again in the proof of possession. Each says so in `USES` with its reason, a test holds the list, and an unlisted
+version-3 wrap the HMAC-SHA384 of HPKE's key schedule and the SHA-384 of the wrap's context, that SHA-384
+again in the proof of possession, and HPKE's HMAC-SHA384 in a call's sealed half. Each says so in `USES` with its reason, a test holds the list, and an unlisted
 algorithm is only ever for a role its suite has no component of. Those entries are not changed for it: a suite
 in use never changes meaning. One component names no algorithm: the `kdf` of the version-2 private-key envelope
 (`dv-envelope-v2`), which each envelope names in its passphrase slot by an `envelope-kdf` suite. No provider
@@ -288,7 +288,8 @@ derived under `envelope.kdf`, the use of the one envelope-kdf suite the browser 
 binds only the AES-256-GCM of the slot and the body. A test holds that this is the only such component, and that
 the suite it names has a vector for each of its own. The key-update transcript's SHA-256 is a component of its
 suite, as the key-change transcript's is: that entry was completed before the registry first shipped. Every
-suite the registry gives `static/js/ecc_crypto.js` as its source has a use, and no other suite does; the use
+suite the registry gives `static/js/ecc_crypto.js` or `static/js/call_primitives.js` as its source has a use, and no
+other suite does; the use
 `proof.possession` names `dv-proof-registration-hybrid-v1`, which is allowed, and answers the hybrid key's proof of
 possession. The module exports `USES`, so the table, each entry and each list of unlisted algorithms is
 frozen: nothing on the page can send a use to another suite.
@@ -305,7 +306,7 @@ WebCrypto's alone:
   `key-wrap`: `wrap`, `unwrap`; `hash`: `digest`;
 - `kem-hybrid`: the hybrid key type `dv-key-mlkem1024-p384-cg`, next.
 
-HKDF-SHA384, HMAC-SHA384 and SHA-384, which only the version-3 formats use, are three providers of their own
+HKDF-SHA384, HMAC-SHA384 and SHA-384, which only the version-3 formats and calls use, are three providers of their own
 beside the SHA-256 ones of their families. Each has its own self-test, so a page where one fails still opens
 everything it opened before.
 
@@ -406,6 +407,16 @@ The name-index key goes through `aead('wrap.index')`, and a team private key's P
 holds it byte for byte against what the client wrote and accepted before
 (`tests/fixtures/crypto/client-outputs/`), in both directions. For the writing direction the harness
 fixes the randomness inside the test; the client has no such hook.
+
+**Calls.** `static/js/call_primitives.js` gives the scripts of calls the functions that `static/js/call_keys.js`
+describes, as `window.CallPrimitives`. It computes nothing itself: it asks the providers under `call.half`,
+`call.secret` and `call.check`, and takes HPKE's key schedule and opening from the client. It has a set of providers of
+its own, which no other script of the page can reach, so the private key of a call cannot be read off its handle; it is
+overwritten when the call ends. Nothing of it is loaded or checked before the first call. `ready()` then fetches the
+library with ML-KEM and has every provider of the three uses check itself: a library that did not arrive is asked for
+again at the next call, a provider that failed its check never comes back, and in both cases there is no call. The
+frames of a call are sealed in a worker with WebCrypto directly (`static/js/call_frames.worker.js`): it can load
+nothing, and its known answers are tested beside those of RFC 9605.
 
 **Missing crypto is not a verdict on the input.** A step whose catch turned every failure into one
 verdict on its input (a malformed point, a wrap that does not authenticate, a damaged record) now

@@ -1,7 +1,9 @@
 # Calls
 
 Status: new in 0.40.0. Calls between two people are experimental and group calls are a preview; both are off until an
-administrator turns them on. This document says how calls work, and gives each decision with its reason.
+administrator turns them on. Since 0.42.0 every call is encrypted from browser to browser, also through a media server
+(sections 5b to 5f), and there is no other kind. This document says how calls work, and gives each decision with its
+reason.
 
 ## 1. What people get
 
@@ -11,7 +13,8 @@ own picture small in the corner, and a bar of controls: mute, camera on or off, 
 window or a browser tab), the microphone, camera and speaker in use, and Leave. "Shrink the call" turns it into a
 small window in the corner that stays while the person moves to any other page of the app; "Open the call" brings it
 back. The small window can be dragged elsewhere with the mouse. On a touch screen the call is instead a small tab at
-the edge of the screen (see "A call made small on a phone" below). The top of the call says how long it has lasted and "Encrypted between your browsers". With the keyboard, the
+the edge of the screen (see "A call made small on a phone" below). The top of the call says how long it has lasted, "Encrypted between the people in this call" once that is so, and
+whether this person has checked it ("Check this call", section 5c). With the keyboard, the
 call takes the focus when it fills the window, Tab goes round its controls without leaving it, Escape shrinks it, and
 the focus goes back where it was when the call shrinks or ends; a control keeps the focus while the call redraws.
 
@@ -125,7 +128,8 @@ the connection carries what is sent. The statistics stay in the browser:
 nothing of them is sent to the server or written to the console.
 
 The call runs between the two browsers over WebRTC. The sound, the picture and a shared screen go from one browser to
-the other, encrypted by the browsers (DTLS-SRTP), and never through the vault's server. The server:
+the other, never through the vault's server, and are encrypted twice: by the pages, with keys the server never has
+(sections 5b and 5c), and by the connection between the browsers (DTLS-SRTP). The server:
 
 1. rings: `POST /chat/conversations/{id}/calls` records the call (`chat_calls`) and sends a call frame to the other
    person's sessions over the existing live socket (`ring`);
@@ -146,8 +150,8 @@ the other, encrypted by the browsers (DTLS-SRTP), and never through the vault's 
    answered but does not connect within 25 s hangs up;
 5. ends it (`end`, `decline`), writes its line in the conversation, records it in the audit log, and tells both sides.
 
-Speed: the caller's browser prepares its connection (and gathers its network candidates) while the call rings, so
-the connection is made the moment the other side answers. Both sides open one audio and one video channel from the
+Speed: the caller's page prepares its keys and its connection while the call rings. Its first offer needs the other
+side's public key, so it goes out the moment they answer. Both sides open one audio and one video channel from the
 start, so turning the camera on in an audio call and showing a screen swap what is sent (`replaceTrack`) without a
 new negotiation. Mute, camera and screen states go on a data channel between the two browsers, not through the
 server. A connection that fails before the call ever connected is tried once more by the caller (an ICE restart), and
@@ -187,21 +191,21 @@ one, its answer would find another in its place as soon as answers take longer t
 pair would come up. A second answer changes nothing. Each repeat counts as one of the three tries, so a pair that
 cannot be reached is said to be so as soon as before (80 s). The offer is not kept when this device's own network went,
 when the app's socket opens again, when the other side asks for new addresses or when somebody presses "Try again":
-then a new one goes. In an encrypted call the same offer has the same half of the pair's secret; an answer with another
-half means that the other side has begun anew, and so does this one.
+then a new one goes. The same offer has the same half of the pair's secret; an answer with another half means that the
+other side has begun anew, and so does this one.
 
 New addresses do not help when the connection itself has ended. Firefox ends a connection's own encryption about a
 second after its network, or the other side's, has gone; the other browser can go on calling it connected. In a call
 between two the page sees that (the state of a sender's transport is "failed") and replaces the connection: another
 one, with a certificate of its own, in the same call, with the same microphone, camera and screen, nothing being asked
 again. The caller offers it at once; the person called asks for it, and says which connection ended (`restart` with
-`ended`, the number of the last offer they had), so a request heard twice, or one that crosses the caller's own new
-offer, makes one new connection and not two. The person called knows a new connection by its certificate, and leaves
-an offer older than the last one heard. For every other loss, new addresses are all that is offered.
+`ended`, its number), so a request heard twice, or one that crosses the caller's own new offer, makes one new
+connection and not two. The person called knows a new connection by its number, and leaves an offer of an older one. For
+every other loss, new addresses are all that is offered. How often this is done is in section 5c.
 
 A connection that has ended is never offered new addresses, also when it never stood: Firefox says "connected" after
-them and carries nothing. Another one takes its place at once the first time, then after 1, 2, 4 seconds and so on, at
-most every 8 seconds, until one was heard for three seconds; in a group no more than ten times. So two pages that cannot
+them and carries nothing. In a group another one takes its place at once the first time, then after 1, 2, 4 seconds and
+so on, at most every 8 seconds, until one was heard for three seconds, and no more than ten times. So two pages that cannot
 agree, or one changed by its user, do not make connections without end. What the other side makes anew is taken after
 half of that time, and never refused for good, as they may have pressed "Try again". In a group, an offer that was
 meant for the connection just closed is left without an answer: two Firefox pages would pair the old connection with the
@@ -300,7 +304,7 @@ there is the price. Put plainly: on a weak link, the voice can run about 0.1 s a
 | A second call | Refused while one rings or goes on in the conversation, or while the caller is in a call or calling someone; a person in a call (or calling someone) is answered "busy" at once. Being rung is not being in a call: a person rung can be rung by someone else too (the cards stack) and can still call someone. Accepting an incoming call while in one hangs up the first in that tab; the server refuses the answer while another of the person's calls is still answered (another tab's). | So nobody can keep a person "busy" by ringing them over and over. |
 | Ringing again after a decline | The caller's next call in that conversation waits 15 s. The person who declined may call back at once. | Stops a caller ringing again the moment they are declined. |
 | Recording | None. | Nothing of a call's content ever reaches the server. |
-| Post-quantum | Not now; see section 6. | Browsers negotiate WebRTC's encryption themselves. |
+| Quantum computers | The keys of a call use ML-KEM-1024 together with P-384 (section 5b). The encryption of the connection under it, which the browsers agree themselves, does not. | To read a recorded call later, somebody has to break both. The page chooses its own keys and cannot choose the browsers'. |
 
 ## 4. Security
 
@@ -418,11 +422,14 @@ there is the price. Put plainly: on a weak link, the voice can run about 0.1 s a
   it with the container; see `docs/data-inventory.md`. With `KEEP_NO_ADDRESSES=true` in `.env` the relay's start script
   passes its output through a filter that writes `-` in the place of every address and every range, so both kinds of
   line stay, with their time, and name none.
-- **What "encrypted between your browsers" means.** The media is encrypted by keys the two browsers agree; neither
-  the vault nor the relay can read it. The browsers check each other's keys by fingerprints carried in the setup
-  messages, which pass through the vault's server: someone who controls the server (or its Redis) could put
-  themselves in the middle of a call. The identity-bound layer in section 6 closes that; until then, the server is
-  trusted not to, as it is trusted to serve the page itself.
+- **What "encrypted between the people in this call" means.** Sound, pictures and a shared screen are sealed in the
+  sender's browser and opened in the receiver's, with keys the vault, the relay and a media server never have. What
+  they can see all the same: the vault knows who calls whom, when, for how long, whether it was with video and that
+  somebody waits; the relay and the media server know the network addresses, how much is sent and when, from which it
+  can be told who speaks. The public keys pass through the vault's server. Someone who controls it (or its Redis) and
+  changes them on the way could put themselves in the middle of a call. The check by voice (section 5c) shows that:
+  two people read eight digits to each other. The page itself comes from the server too, which is trusted to serve the
+  right one, as for everything else the page encrypts.
 
 ## 5. Data
 
@@ -449,7 +456,7 @@ is ended by the sweep once 0.40.0 or later runs again.
 
 A preview in 0.40.0: the setting reads "Group calls (preview)", and the start buttons and the call's card carry a
 "Preview" mark. Off by default (`chat_group_calls_enabled`, which needs calls on), and never offered in a personal
-workspace. At most six people, in a group conversation or a room's channel. There is no media server: each person
+workspace. At most six people, in a group conversation or a room's channel. Without a media server (section 5e) each person
 sends their sound and picture to every other person in the call, so a phone on mobile data, or any slow connection,
 may struggle as the call grows. Each browser connects to each other one (a mesh): the one
 who joins offers to each person already in the call, so for each two people exactly one side offers. A person holds
@@ -501,8 +508,8 @@ Beginning is counted against the limits as a start or a join is (a refusal for t
 people in the call are told who shows a screen.
 
 Nothing records a screen shown, in a group call or between two. The picture goes over the browsers' own connection
-(WebRTC, encrypted by them; through the call relay, still encrypted, where two cannot reach each other), which the
-server never sees. No request tells a press of Share or Stop from a tab's other words that it is there: not its path,
+(WebRTC, sealed by the page like everything else in the call; through the call relay where two cannot reach each
+other), which the server never sees. No request tells a press of Share or Stop from a tab's other words that it is there: not its path,
 not its status. And the vault writes no line for any such word it answers (2xx), on its output (`docker logs`) or in
 its log-access copy, so its logs cannot show a share, nor when it began or ended; a word refused (4xx, 5xx) is written
 as any refused request is, its status saying nothing of a screen. The route is named in one place,
@@ -580,9 +587,22 @@ The vault carries the keys of calls that are sealed in the browsers themselves (
 holds no secret. What the page of a call between two does is section 5c, that of a group call section 5d, and that of
 a group call through a media server section 5f.
 
-**One version for a call.** A page that speaks the encryption says so when it starts, answers or joins (`media` `{"v":
-1}`), and the call keeps it. Pages of two kinds never meet in one call: each is told in words what to do (reload, or
-leave and start again). `call_keys.REQUIRED`, off until the pages speak it, then refuses a page that says none.
+**One version for a call.** A page says which version of the encryption it speaks when it starts, answers or joins
+(`media` `{"v": 1}`), and the call keeps it. A page that says none is from before 0.42.0: it is refused in words that
+say what to do, "This page is from before the update. Reload it, then call." (`call_keys.REQUIRED`). A call that began
+before the update has no version. It goes on until its people hang up, and nobody new comes into it: a page that wants
+to is told that everyone has to leave and start it again.
+
+**What the keys are made of.** Each half of a pair's secret is sealed to the other tab with HPKE (RFC 9180) under a key
+pair the tab made for this call only: ML-KEM-1024 together with P-384 (`MLKEM1024-P384`), HKDF with SHA-384 and
+AES-256-GCM. The two halves, both public keys and both certificates make the connection's secret; a call through a
+media server has one secret of its keeper instead, given to each tab through its pair. From a secret each line gets its
+own keys, and every frame is sealed with AES-256-GCM as SFrame (RFC 9605) writes it. The numbers of the check come from
+SHA-384 over what every page contributed. The registry has a suite for each of the four
+(`dv-call-half-mlkem1024-p384-v1`, `dv-call-secret-sha384-gcm-v1`, `dv-call-frame-sframe-gcm-v1`,
+`dv-call-check-sha384-v1`). A deployment that lists the suites it allows (`CRYPTO_ALLOWED_SUITES`) has calls only while
+all of them, and the kind of key they use, are on the list; without one, calls are off and say why, and nothing weaker
+takes their place.
 
 **What passes.** Every message is checked for its form and its size and rebuilt from its own fields; one with any
 other field is refused (`app/core/call_keys.py`). In a call between two the answer brings the caller's page the
@@ -593,7 +613,7 @@ on, since a phone the ring woke may still take it. In a group call `POST /chat/g
 one other tab, a sealed secret to each tab its own, and takes a tab's mark of the secret it holds. The vault says who
 each message is from.
 
-**The numbered list** (`app/core/call_list.py`). The people of an encrypted group call are a list: each person's id,
+**The numbered list** (`app/core/call_list.py`). The people of a group call are a list: each person's id,
 the name shown (as it was when they joined, at most 100 characters) and the name of their tab's key, a hash of it that
 the vault works out itself. Every change of it (a join, a leave, a place found silent, someone taken out, an account
 deleted, another window, another keeper) has the next number and is told once to everyone in the call (`change`);
@@ -658,9 +678,19 @@ older release, still holds. No secret, no sealed message and no result of a chec
 
 ## 5c. Encrypted calls between two: what the page does
 
-`static/js/calls.js` makes such a call when the page has the cryptography its keys need: `window.CallPrimitives`, asked
-for in one place (`primitives()` in `static/js/call_crypto.js`). **No page is given it yet**, so calls go on as in
-section 2, and say no more about themselves than they did. A page that has it makes and takes encrypted calls only.
+`static/js/calls.js` makes no other call. The cryptography its keys need is `window.CallPrimitives`
+(`static/js/call_primitives.js`), asked for in one place (`primitives()` in `static/js/call_crypto.js`). It computes
+nothing itself: it asks the providers that the vaults' own keys use
+([Crypto providers](vault-crypto-providers.md)), with a set of them that no other script of the page can reach.
+
+**Loaded at the first call**, not at sign-in: the library with ML-KEM is fetched when a person first presses Call or is
+first rung, and everything a call computes with checks itself against published answers once. A page that has not
+passed that makes no call, asks for no microphone and says why: "A part of this page could not be loaded. Check your
+connection and try again. If that does not help, reload the page.", "This does not work in this browser. ..." when a
+check failed, or "Calls cannot start: a file is missing. Tell your administrator." when a file of the page itself is not
+there. A page that is rung shows the same words in place of Accept, and the call rings on in the person's other
+windows. A library that did not arrive is asked for again at the next call; what failed its check stays off until the
+page is reloaded.
 
 **Nothing leaves before it is sealed.** The connection is made with one line of sound, one of pictures and one of data,
 in this order, all empty. Each sender and receiver gets the frame worker at once. A track goes on a sender through one
@@ -679,8 +709,8 @@ so one put in on the way opens nothing. A connection has a certificate and a num
 same connection goes on with the same keys, the same half is sent again, and the counters go on. When what arrives does
 not open for four seconds, or the browser says that the connection's own encryption has ended (Firefox does so after
 another network when Chromium called it), or the other side answers one offer twice, the caller begins a new connection
-with new keys, no more often than every four seconds. The person called asks for it and says which connection ended, as
-in a call without keys (section 2), so one new connection is enough. After five in a row that did not work the call
+with new keys, no more often than every four seconds. The person called asks for it and says which connection ended, so
+one new connection is enough. After five in a row that did not work the call
 ends as one that was changed on the way; a connection that stood for four seconds and opens what comes is no failure,
 also when nobody has a microphone, and after another network the count begins again. An offer that nobody
 answers is said again, the same one with the same half. An answer to an offer that was replaced meanwhile may still
@@ -707,8 +737,9 @@ with whatever is wanted and does not stand yet.
 
 **Which browsers.** Chrome and Edge from 141, Firefox from 142, Safari from 15.4; the page asks the browser itself for
 what it needs, not for its name (but for Firefox before 142, which could freeze a call). One without it places no call
-and offers no Accept, and says so on both sides. Between a page from before the update and a newer one there is no
-call: the press on Accept ends it on both sides, and each is told which of the two pages has to be reloaded.
+and offers no Accept, and says so on both sides. A page from before the update cannot call: its press on a call button
+rings nobody, and it reads what to do. When it presses Accept, the call ends on both sides, and each is told which of
+the two pages has to be reloaded.
 
 **What it says about itself** (`static/js/call_sign.js`). "Encrypted between the people in this call" only while the
 tracks go through the worker with a secret, and once this connection has been up: the other side has then taken this
@@ -726,14 +757,14 @@ begins. A round whose people are not exactly these two, under the names this pag
 
 ## 5d. Encrypted group calls: what the page does
 
-`static/js/group_calls.js` makes such a call under the same condition as a call between two (`window.CallPrimitives`,
-section 5c). **No page is given it yet**, so group calls go on as in section 5a. The keys' side is
-`static/js/group_call_crypto.js`; what is said about it, and the check, is `static/js/group_call_sign.js`.
+`static/js/group_calls.js` makes no other call, and asks for the same as a call between two before it takes a place or a
+microphone (section 5c). The keys' side is `static/js/group_call_crypto.js`; what is said about it, and the check, is
+`static/js/group_call_sign.js`.
 
 **One connection for each pair**, as in 5a, each with everything section 5c says of one: its own certificate, number
 and secret, the same three lines and no other, the worker on both directions before a track goes on, and texts looked
-at before the browser gets them. One worker serves all connections of a tab. A plain connection and an encrypted one
-never meet: a vault that leaves the encryption out of its answer gets "reload the page", and nothing is sent.
+at before the browser gets them. One worker serves all connections of a tab. A vault that
+leaves the encryption out of its answer gets "reload the page", and nothing is sent.
 
 **The list decides who is there** (`static/js/call_list.js`). A page takes the changes in the order of their numbers and
 reads the whole list when one is missing or does not fit. Whoever is on it is on the screen, connected or not, under the
@@ -746,8 +777,8 @@ stands; if it has not come 2 s later, it is made again. On another network the c
 where the browser says that the connection's own encryption has ended there (5c), that side offers a new one, whoever
 offered before, and offers it again every three seconds while no answer comes, as an offer may be lost with the network.
 A page looks for that once a second itself, should the browser not say it. How often is bounded as in 5c, for each
-person apart, and only the connection to them ends; a pair that was never up is made anew as in a call without keys,
-ever later and ten times at most. When nothing comes from one person, new
+person apart, and only the connection to them ends; a pair that was never up is made anew ever later, and ten times at
+most. When nothing comes from one person, new
 addresses are offered or asked for in the same way: at once, and again every three seconds until an answer comes. If
 nobody at all is heard, the page's own socket may only look open, on the network that went: it is opened anew once for
 each such silence. A text that was changed, a half that is missing or something that does not open ends or renews only
@@ -788,8 +819,7 @@ opens what five people send.
 ## 5e. Group calls through a media server: what the vault does
 
 A media server (LiveKit) takes each person's sound and picture once and passes it on, so a call can hold more than six
-people and costs each of them one upload. What the page does is section 5f; it needs an encrypted call, so no page
-takes this way before pages are given the encryption (5d). It is off by default. It runs beside
+people and costs each of them one upload. What the page does is section 5f. It is off by default. It runs beside
 the vault (`CALL_MEDIA=on`, `deploy/docker-compose.media-server.yml`), or elsewhere: named in `.env`
 (`CALL_MEDIA_URL`), or entered by an administrator under Settings, Chats and rooms.
 
@@ -812,7 +842,7 @@ one TCP port.
 loosely for an address, since an office shares one. Which of these counts is decided from the session's signature,
 before anything is asked of the database.
 
-**When a call takes this way.** Every encrypted group call that starts while the deployment has a media server and it
+**When a call takes this way.** Every group call that starts while the deployment has a media server and it
 answers; asked once, as the call starts. Any other goes between the browsers and holds six. How many people one through
 the media server holds is a setting (2 to 50, 10 by default).
 
@@ -955,14 +985,11 @@ way to put a worker on a line, so Safari was not tried.
   it stays small (320x180, 15 frames a second; a screen at most 1280 wide, 5 frames a second); larger calls need a
   media server (sections 5e and 5f). While a deployment's media server is down, calls of up to six go between the
   browsers, and larger ones cannot be held until it is back.
-- **Post-quantum protection of the call's media.** WebRTC's keys are agreed by the browsers in DTLS. Post-quantum key
-  agreement there needs DTLS 1.3 with ML-KEM in both browsers; browsers are adding it, but it is not yet on by
-  default everywhere (Firefox turned it off by default for WebRTC after handshakes stalled through relays), and a
-  page cannot choose it. The planned layer on top: the two browsers agree a key for each call with ML-KEM (the
-  post-quantum key exchange the vault adds elsewhere), over the setup messages, bound to both people's identity keys,
-  and encrypt every audio and video frame with it before it leaves the browser (encoded transforms), so the media is
-  protected even if DTLS is broken later. The setup messages and the data channel are where it goes; nothing here
-  needs to change for it.
+- **Keys that belong to a person.** A tab makes its key pair for one call and forgets it; nothing says in the
+  cryptography whose tab it is. The check by voice says it. Binding the keys to a key of the person would make the check
+  unnecessary between people who once made sure of each other.
+- **ML-KEM in the connection under it.** WebRTC's own keys are agreed by the browsers (DTLS), and a page cannot choose
+  them. The page's own encryption (section 5b) has ML-KEM-1024 and P-384 in its keys and does not depend on it.
 - **Calls from the floating chat window**: the buttons are in the Chats page's header; the call itself already floats.
 - **Calling someone in a call** waits for nothing (they are "busy"); call waiting may come later.
 - **TURN over TLS** (port 443, for networks that let only https out): browsers reach the relay over UDP and TCP

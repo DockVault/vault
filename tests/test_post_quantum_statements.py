@@ -179,13 +179,21 @@ def test_the_table_of_what_the_server_keeps_is_what_this_build_writes_for_every_
 OTHER_CLASSICAL = {"dv-push-message-aes128gcm": {"ECDH P-256"}}
 
 
-def test_nothing_this_build_writes_uses_a_post_quantum_key_exchange_and_the_text_says_what_it_reads(policy):
-    """The text says every wrap and key pair this release writes is classical, and that the web app's crypto module
-    has the hybrid wraps and no vault stores one. That holds while no suite with any other key exchange is preferred, but for the
-    classical ones listed above, which the text names."""
+# The suites in use whose keys combine ML-KEM-1024 with P-384: what the browsers in a call seal for each other. Nothing
+# stores them.
+HYBRID_IN_USE = {"dv-call-half-mlkem1024-p384-v1": {"MLKEM1024-P384"}}
+
+
+def test_nothing_the_vault_keeps_uses_a_post_quantum_key_exchange_and_the_text_says_what_it_reads(policy):
+    """The text says every wrap and key pair this release stores is classical, and that the web app's crypto module
+    has the hybrid wraps and no vault stores one. That holds while no suite with any other key exchange is preferred, but
+    for the classical ones and those of calls listed above, which the text names."""
     hybrid = []
     for suite in REGISTRY.suites:
         kems = _kem_algs(suite)
+        if suite.name in HYBRID_IN_USE:
+            assert (kems, suite.status) == (HYBRID_IN_USE[suite.name], "preferred"), suite.name
+            continue
         classical = OTHER_CLASSICAL.get(suite.name, {"ECDH P-384"})
         if kems and suite.status not in ("allowed", "reserved"):
             assert kems == classical, (suite.name, suite.status, kems)
@@ -196,8 +204,22 @@ def test_nothing_this_build_writes_uses_a_post_quantum_key_exchange_and_the_text
     said = _flat(policy)
     assert "The web app's crypto module reads and writes them from 0.41.0 on, and no vault stores one yet." in said
     assert "with a classical key exchange: ECDH on the P-256 curve" in said
-    for name in OTHER_CLASSICAL:
+    for name in (*OTHER_CLASSICAL, *HYBRID_IN_USE):
         assert "`%s` (`%s`)" % (name, REGISTRY.by_name(name).status) in said, name
+
+
+def test_what_the_text_says_of_calls_is_what_the_registry_and_the_page_do(policy):
+    said = _flat(policy)
+    assert ("encrypt its sound, its pictures and a shared screen themselves, frame by frame, with AES-256-GCM. The "
+            "secrets for it are sealed to keys that combine ML-KEM-1024 with P-384, made for that one call and dropped "
+            "when it ends") in said
+    [frame], [half] = REGISTRY.preferred("call-frame"), REGISTRY.preferred("call-half")
+    assert "AES-256-GCM" in {c.alg for c in frame.components}
+    assert half.key_suite == "dv-key-mlkem1024-p384-cg" and _kem_algs(half) == {"MLKEM1024-P384"}
+    from app.core import call_keys, crypto_stores as stores
+    assert call_keys.REQUIRED is True, "a call without keys is refused"
+    kept = {kind for store in stores.STORES for kind in store.kinds}
+    assert not kept & {"call-half", "call-secret", "call-frame", "call-check"}, "nothing stores them"
 
 
 def test_the_wraps_the_text_calls_classical_are_ecdh_p384_hkdf_sha256_and_aes_256_gcm(policy):

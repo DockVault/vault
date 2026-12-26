@@ -636,6 +636,7 @@ def test_status_says_what_a_list_of_suites_means_for_calls(monkeypatch, tmp_path
     [(colour, line)] = _status(monkeypatch, tmp_path, dv, {"CRYPTO_ALLOWED_SUITES": "dv-key-p384"})
     assert colour == "grey" and ("CRYPTO_ALLOWED_SUITES takes effect for calls: a list that leaves out what calls are "
                                  "encrypted with turns them off") in line
+    assert "For everything else it is checked only." in line and "Checked and reported only" not in line
     [(_, line)] = _status(monkeypatch, tmp_path, dv, {"CRYPTO_ALLOWED_SUITES": "default"})
     assert "for calls" not in line
 

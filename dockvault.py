@@ -1994,12 +1994,14 @@ def crypto_policy_status_lines(env):
             lines.append(("%s=%s in .env is not a value this release takes (%s): the vault refuses to start with "
                           "it." % (name, server_text(value), ", ".join(choices)), "red"))
     said = "set in .env: %s." % ", ".join("%s=%s" % (n, server_text(v)) for n, v in named)
+    in_force = {"CRYPTO_REWRAP"}
     if "CRYPTO_REWRAP" in [n for n, _v in named]:
         said += " CRYPTO_REWRAP takes effect in this release."
     if dict(named).get("CRYPTO_ALLOWED_SUITES") not in (None, "", "default"):
+        in_force.add("CRYPTO_ALLOWED_SUITES")
         said += (" CRYPTO_ALLOWED_SUITES takes effect for calls: a list that leaves out what calls are encrypted with "
-                 "turns them off, and the vault's log says so at its start.")
-    rest = [n for n, _v in named if n != "CRYPTO_REWRAP"]
+                 "turns them off, and the vault's log says so at its start. For everything else it is checked only.")
+    rest = [n for n, _v in named if n not in in_force]
     if rest:
         said += (" Checked and reported only in this release, to take effect with the post-quantum writer: %s."
                  % ", ".join(rest))

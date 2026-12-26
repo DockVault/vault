@@ -261,10 +261,13 @@ something selects it), and `reserved` holds a name that no code reads or writes.
 
 Both key exchanges are at the ML-KEM-768 level.
 
-- **Calls are not covered.** The two browsers of a call agree its keys between themselves (WebRTC, DTLS-SRTP); the
-  vault neither chooses the key exchange nor sees the keys. Take it as classical: whoever records a call's encrypted
-  packets today, on the network or at the call relay, may be able to open them with a large enough quantum computer.
-  What the vault passes between the browsers to set a call up travels over HTTPS, as above.
+- **Calls.** From 0.42.0 the browsers in a call encrypt its sound, its pictures and a shared screen themselves, frame
+  by frame, with AES-256-GCM. The secrets for it are sealed to keys that combine ML-KEM-1024 with P-384, made for that
+  one call and dropped when it ends (`dv-call-half-mlkem1024-p384-v1` (`preferred`)). Whoever records a call and wants
+  to open it later has to break both. Below that lies the browsers' own encryption of the connection (WebRTC,
+  DTLS-SRTP), whose key exchange the vault does not choose: take it as classical. It alone protects the short words the
+  browsers send each other about who is muted, whose camera is on and what is shown. "Calls: who can see what" below
+  says what stays visible. Calls of 0.41.0 and earlier had only the browsers' own encryption.
 
 **Notices through browser push services** are the exception. Where a person turns notices on for a
 device, each notice of a call or a message goes to that browser's push service encrypted as web push
@@ -367,6 +370,28 @@ writing it can be rolled back to one that reads it. The private-key envelope bel
   new SFTP host key is Ed25519, session tokens are signed with HMAC-SHA256 by default
   (`JWT_ALGORITHM`), authenticator codes use HMAC-SHA1, the server's sealed secrets are Fernet, and the
   browser's cryptography does not run in a validated module.
+
+## Calls: who can see what
+
+From 0.42.0 every call is encrypted from browser to browser, a group call through a media server too. There is no call
+without it: a browser that cannot do it, or a page that lost the part that does it, makes no call and says why. The
+design is in [docs/design/calls.md](../docs/design/calls.md).
+
+- **What nobody between the people can hear or see:** the sound, the pictures and a shared screen. Neither the vault
+  nor the call relay nor a media server has the keys, and the vault stores none.
+- **What the vault still knows:** who calls whom, when, for how long, with video or not, who waits outside a call, and
+  the network addresses the browsers tell each other.
+- **What the call relay and whoever runs the media server can still see:** the network addresses of the people in a
+  call, when each of them sends and how much; a media server also how loud each of them is. From that it can be told
+  who speaks. A media server gets no names, only random ones made for the call. It can be run on the vault's own host,
+  or elsewhere, and is off until the operator turns it on.
+- **Whether somebody is in the middle.** The browsers' public keys pass through the vault. Somebody who controls the
+  server could put keys of their own there. Up to six people in a call can find out: **Check this call** shows each of
+  them eight digits, they read them aloud, and the others compare. If a number differs, somebody may be listening.
+  Until somebody checked, the call says "Not checked". The result is shown to the people in the call and stored nowhere.
+- **The page comes from the vault's server**, with the code that encrypts. Somebody who can change that server's files
+  can hand out a page that does not encrypt. The [hardening guide](../docs/guides/hardening.md) says how a browser can
+  compare a vault's files with those of the release.
 
 ## Update check (opt-in phone-home)
 

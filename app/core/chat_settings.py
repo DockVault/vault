@@ -99,8 +99,9 @@ _spec(RETENTION_DAYS, "int", 0, "Delete messages after",
       reduction=registry.LOWER, unit="days")
 _spec(CALLS, "bool", False, "Calls (experimental)",
       "Whether people may call each other from a conversation between two people. Experimental, so off until an "
-      "administrator turns it on. The sound and picture go straight between the two browsers, encrypted, and never "
-      "through this server; only who called whom, when and for how long is kept.")
+      "administrator turns it on. The sound and picture go straight between the two browsers and never through this "
+      "server. The browsers encrypt them with keys that nobody else has, this server neither. Only who called whom, "
+      "when and for how long is kept.")
 _spec(CALL_VIDEO, "bool", True, "Video in calls",
       "Whether calls may carry the camera's picture. Off: the pages send no camera. The server refuses every "
       "picture only while showing a screen is off too; with it on, a call keeps a line for a screen shown, and the "
@@ -112,10 +113,11 @@ _spec(CALL_RELAY_ONLY, "bool", False, "Hide network addresses in calls",
       "Every call goes through the call relay, so neither side learns the other's network address. Needs the call "
       "relay (CALL_TURN_URLS); while it is not set up, this changes nothing.", level=registry.ADVANCED)
 _spec(GROUP_CALLS, "bool", False, "Group calls (preview)",
-      "A preview: whether the people of a group conversation or a room's channel may call together, at most 6 at "
-      "once. Needs calls turned on. There is no media server: each person sends their sound and picture to every "
+      "A preview: whether the people of a group conversation or a room's channel may call together. Needs calls "
+      "turned on. Without a media server at most 6 at once, and each person sends their sound and picture to every "
       "other person in the call, so a phone on mobile data, or any slow connection, may struggle as the call grows. "
-      "Off until an administrator turns it on.")
+      "A media server (CALL_MEDIA in .env, or one entered below) carries more people, and cannot open what it "
+      "passes on. Off until an administrator turns it on.")
 _spec(CALL_SERVER_PEOPLE, "int", 10, "Most people in a group call through the media server",
       "Applies while the deployment runs a media server (CALL_MEDIA in .env). Every person more costs its host "
       "network traffic and memory, so raise it with care when it runs beside the vault. Above 25, a server with "
