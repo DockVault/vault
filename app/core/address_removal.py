@@ -823,7 +823,8 @@ def _ask_for_a_removal(p, st, found: Optional[datetime] = None, ahead: Optional[
                 if found is not None:
                     changes["ahead"] = ahead
                     if _written_since(value, found):
-                        changes.update(again=int(value.get("again") or 0) + 1, again_at=_iso(found))
+                        # What such a part writes beside the log, counts and notices, is gone through again as well.
+                        changes.update(again=int(value.get("again") or 0) + 1, again_at=_iso(found), stored=False)
                         warning = _old_settings(changes)
                 _note(w.db, **changes)
     if warning:

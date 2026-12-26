@@ -991,6 +991,28 @@ def test_a_part_that_writes_rarely_is_named_and_the_administrators_are_told_once
     assert len(_server_removals_told(env)) == 1 and failures(env.verify()) == []
 
 
+@pytest.mark.parametrize("over", [False, True], ids=["before-gone", "after-gone"])
+def test_what_such_a_part_writes_beside_the_log_goes_too(env, cache, over):
+    """Its counts of failed sign-ins and the notice of a temporary credential hold the address as well, and the passes
+    had gone through these once. Mutation: not gone through again: caught."""
+    (_gone if over else _asked)(env)
+    env.passes(6, step=1) if over else _quarter_hours(env, 4)
+    assert _stored_is_over(env) and bool(status(env)["cleared_at"]) is over
+    user = uuid.uuid4()
+    env.put(env.clock(), ip_address=V4)
+    add(env, SignInLockout(id=uuid.uuid4(), user_id=user, source=V4, failed_attempts=1),
+        RateLimitRecord(id=uuid.uuid4(), identifier=V4, action="sftp_pk", attempt_count=1),
+        Notification(id=uuid.uuid4(), user_id=user, type="temp_login", title="t",
+                     body=f"Your temporary credential was used from {V4}."))
+    cache.texts.add(f"rate_limit:login_ip:{V4}")
+    env.passes(24, step=1)
+    assert len(_requests(env)) == 2 and _stored_is_over(env)
+    assert all_of(env, SignInLockout) == all_of(env, RateLimitRecord) == [] and cache.texts == set()
+    assert "Your temporary credential was used." in [r.body for r in all_of(env, Notification)]
+    assert not any(V4 in r.body for r in all_of(env, Notification))
+    assert status(env)["cleared_at"] and _holding_one(env) == []
+
+
 def test_the_later_look_is_made_once_a_day_and_a_restart_neither_repeats_nor_forgets_it(env, looks):
     """From two hours before the last one on, the first from before "gone" was said. Mutations: the time kept in the
     process, and a look with every pass: caught."""
