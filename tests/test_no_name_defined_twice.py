@@ -43,19 +43,35 @@ def _twice_in(body, where=""):
 
 
 def _functions_of_a_script(text):
-    """The functions a script declares at its outermost level, and the functions and methods directly inside each block
-    that begins there (a whole script may stand in one function, a part of the page in one object), counted for each
-    block by itself."""
-    names, block = Counter(), 0
+    """The functions a script declares, counted for each place by itself: its outermost level, and every block in it,
+    however deep, which begins with the last line that is indented less. And the methods directly inside each block
+    that begins at the outermost level (a part of the page in one object)."""
+    names, block, above = Counter(), 0, []
     for number, line in enumerate(text.splitlines(), 1):
-        found = re.match(r"(    )?(?:async )?function\*? ?([A-Za-z_$][\w$]*)\(", line)
+        if not line.strip():
+            continue
+        deep = len(line) - len(line.lstrip())
+        while above and above[-1][0] >= deep:
+            above.pop()
+        found = re.match(r"\s*(?:async )?function\*? ?([A-Za-z_$][\w$]*)\(", line)
         if found:
-            names[(block if found[1] else 0, found[2])] += 1
+            names[(above[-1][1] if above else 0, found[1])] += 1
         elif (found := _METHOD.match(line)) and found[2] not in _NO_METHOD:
-            names[(block, found[1] + found[2])] += 1
-        if line and not line[0].isspace() and line[0] not in "})]":
+            names[(-block, found[1] + found[2])] += 1
+        above.append((deep, number))
+        if deep == 0 and line[0] not in "})]":
             block = number
     return Counter({name: count for (_, name), count in names.items() if count > 1})
+
+
+def _in_two_scripts(scripts):
+    """The functions that two of a page's scripts ({name: text}) both declare at their outermost level. The page has
+    one such level for all of them, and the script that comes last has the name."""
+    where = {}
+    for script, text in scripts.items():
+        for name in set(re.findall(r"^(?:async )?function\*? ?([A-Za-z_$][\w$]*)\(", text, re.M)):
+            where.setdefault(name, []).append(script)
+    return {name: sorted(found) for name, found in where.items() if len(found) > 1}
 
 
 @pytest.mark.unit
@@ -75,6 +91,31 @@ def test_no_script_of_the_page_declares_a_function_twice():
 
 
 @pytest.mark.unit
+def test_no_two_scripts_of_one_page_declare_the_same_function():
+    pages = sorted((ROOT / "static").glob("*.html"))
+    seen = 0
+    for page in pages:
+        own = re.findall(r'<script\b[^>]*\bsrc="/static/(js/[^"?]+\.js)', page.read_text(encoding="utf-8"))
+        own = [name for name in own if "/vendor/" not in name]
+        seen += len(own)
+        assert _in_two_scripts({n: (ROOT / "static" / n).read_text(encoding="utf-8") for n in own}) == {}, page.name
+    assert seen > 60, "the pages' scripts are found"
+
+
+@pytest.mark.unit
+def test_the_reading_of_a_script_goes_as_deep_as_its_blocks():
+    """Joined, a second definition stood inside a function of a script's one function. Two branches, or two functions,
+    may each have their own of one name."""
+    deep = ("(function () {\n    function mount() {\n        const a = 1;\n        function row(x) {\n"
+            "            return x;\n        }\n\n        async function row(x, y) {\n            return y;\n        }\n"
+            "    }\n    function other() {\n        function row() {}\n        if (a) {\n            function one() {}\n"
+            "        } else {\n            function one() {}\n        }\n    }\n})();\n")
+    assert _functions_of_a_script(deep) == {"row": 2}
+    assert _in_two_scripts({"a.js": "function go() {}\n    function in_() {}\n", "b.js": "async function go() {}\n",
+                            "c.js": "    function in_() {}\n"}) == {"go": ["a.js", "b.js"]}
+
+
+@pytest.mark.unit
 def test_the_reading_finds_what_it_is_for():
     source = ("def a(x):\n    return x\n\nasync def b():\n    return a(1)\n\ndef a(request, x):\n    return x\n\n"
               "class C:\n    @property\n    def p(self):\n        return 1\n\n    @p.setter\n    def p(self, v):\n        pass\n\n"
@@ -90,4 +131,4 @@ def test_the_reading_finds_what_it_is_for():
               "const other = {\n    four() {\n    },\n};\n"
               "(function () {\n    load(1).then(function (a) {\n    });\n"
               "    load(2).then(function () {\n    });\n})();\n")
-    assert sorted(_functions_of_a_script(script)) == ["four", "one", "six", "three"]
+    assert sorted(_functions_of_a_script(script)) == ["deep", "four", "one", "six", "three"]
