@@ -233,7 +233,9 @@ try:
         server = subprocess.Popen([sys.executable, "-c", SERVER] + ([classical_group] if classical_group else []),
                                   env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True)
         try:
-            line = server.stdout.readline()
+            # Its own line is the JSON one: the vault may print start-up lines of its own first (a personal deployment
+            # names its profile).
+            line = next((line for line in server.stdout if line.startswith("{")), "")
             if not line:
                 server.wait(30)
                 log.seek(0)
