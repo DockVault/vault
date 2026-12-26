@@ -247,6 +247,7 @@ def set_server(db, text) -> dict:
         # An administrator made another profile the default one meanwhile: only one may be (its unique index).
         db.rollback()
         raise Refused("Another mail server was set at the same moment. Nothing was changed: try again.", busy=True)
+    mail_relay.tell_administrators(HOST)
     return show(db)
 
 
@@ -270,6 +271,8 @@ def clear(db) -> dict:
         db.delete(profile)
     earlier, stored = _remove_the_earlier(db)
     db.commit()
+    if profiles or earlier:
+        mail_relay.tell_administrators(HOST)
     return {"cleared": bool(profiles or earlier), "profiles": len(profiles),
             "password_reset_on": bool(stored.get(RESET))}
 

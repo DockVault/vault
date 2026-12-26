@@ -27,6 +27,7 @@ always names its server, port and username. A test send sends what it read, as i
 check.
 """
 import re
+from datetime import datetime, timedelta
 from typing import Mapping, NamedTuple, Optional, Union
 
 STEP_UP_ACTION = "admin.mail_relay.write"
@@ -44,6 +45,11 @@ CHANGED_MEANWHILE = ("The mail server settings were changed while this save was 
 
 # The audit row of a refused request.
 REFUSED_ACTION = "mail_relay_change_refused"
+
+# The notice to every administrator that the mail settings were changed, and how long one stands for what the same
+# person changes after it.
+NOTICE_TYPE = "mail_settings_change"
+NOTICE_WINDOW = timedelta(minutes=10)
 
 DEFAULT_PORT = 587
 
@@ -267,3 +273,40 @@ def settings_relay(values: Mapping) -> tuple:
     the relay and the stored password. Compared, never shown."""
     values = values or {}
     return of(values), values.get(PASSWORD) or ""
+
+
+def sends_otherwise(stored: Mapping, payload) -> bool:
+    """Whether a save of the general settings changes how the vault's emails go out: the relay (settings_change), the
+    certificate check turned on again, or the address or name they come from."""
+    stored = stored or {}
+    return settings_change(stored, payload) or any(
+        field in payload and (payload.get(field) or None) != (stored.get(field) or None)
+        for field in (INSECURE_TLS, "from_email", "from_name"))
+
+
+def tell_administrators(by) -> None:
+    """Tell every active administrator, in the app, that ``by`` (an account, or host_accounts.HOST) changed the mail
+    settings: whoever chooses the server the vault's emails go through can read the links for resetting a password.
+    Called after the commit; never raises. One notice for what the same person changes within ten minutes, which names
+    no single change and says so; another person's change is told by itself, and so is a further one to an
+    administrator who dismissed the notice."""
+    try:
+        from app.api import api_server as api
+        from app.core.database import get_db_context
+        from app.core.models import Notification
+        now = datetime.utcnow()
+        whose = f"mail-settings:{by.id or 'host'}"
+        with get_db_context() as db:
+            admins = [str(a.id) for a in api._active_admins(db)]
+            told = {str(user_id) for user_id, in db.query(Notification.user_id).filter(
+                Notification.type == NOTICE_TYPE, Notification.dedup_key.like(f"{whose}:%"),
+                Notification.created_at > now - NOTICE_WINDOW)}
+        api._notify_users(
+            [a for a in admins if a not in told], NOTICE_TYPE, title="The mail settings were changed",
+            body=("How this vault sends its emails was changed, the links for resetting a password among them. "
+                  f"By: {api._actor_text(by.username)}. If you did not expect this, look at Settings, Email, now. "
+                  "What they change in the next ten minutes brings no other notice; the audit log lists each change."),
+            # Two saves at the same moment: the second finds the key taken.
+            target="#settings/email", dedup_prefix=f"{whose}:{int(now.timestamp() // NOTICE_WINDOW.total_seconds())}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"⚠ mail settings notice skipped: {type(exc).__name__}")

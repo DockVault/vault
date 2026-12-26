@@ -320,10 +320,18 @@ async def create_profile(payload: ProfileIn, request: Request,
                             detail="Another default profile was set at the same time; please retry.")
     # Recorded before the row is read again: deleted by then (on the host, say), the profile was made all the same.
     _audit(db, request, admin, "email_profile_created", profile_id=str(profile_id), name=name)
+    mail_relay.tell_administrators(admin)
     p = db.get(EmailProfile, profile_id, populate_existing=True)
     if p is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile not found.")
     return _profile_out(p)
+
+
+def _sends_as(profile) -> tuple:
+    """What a sending profile's emails go through and come from, and whether the vault's own go with it: what the
+    administrators are told of when it changes. Its name and description are for them alone."""
+    return (profile.smtp_server, profile.smtp_port, profile.smtp_username, bool(profile.smtp_allow_insecure_tls),
+            profile.from_email, profile.from_name, bool(profile.is_default))
 
 
 @router.put("/profiles/{profile_id}")
@@ -359,6 +367,7 @@ async def update_profile(profile_id: uuid.UUID, payload: ProfileIn, request: Req
     replaces_password = not mail_relay.keeps_profile_password(payload.smtp_password)
     if replaces_password:
         relay_changes[mail_relay.PASSWORD] = {"old": "(set)" if p.smtp_password else None, "new": "(set)"}
+    was = _sends_as(p)
     p.name = payload.name.strip()
     p.description = (payload.description or "").strip() or None
     p.smtp_server = payload.smtp_server.strip()
@@ -378,6 +387,7 @@ async def update_profile(profile_id: uuid.UUID, payload: ProfileIn, request: Req
     elif payload.is_default is False and p.is_default:
         p.is_default = False
     name = p.name
+    sends_otherwise = replaces_password or _sends_as(p) != was
     try:
         db.commit()
     except IntegrityError:
@@ -386,6 +396,8 @@ async def update_profile(profile_id: uuid.UUID, payload: ProfileIn, request: Req
                             detail="Another default profile was set at the same time; please retry.")
     _audit(db, request, admin, "email_profile_updated", profile_id=str(profile_id), name=name,
            changes=relay_changes or None)
+    if sends_otherwise:
+        mail_relay.tell_administrators(admin)
     p = db.get(EmailProfile, profile_id, populate_existing=True)
     if p is None:                           # deleted right after this save, or cleared on the host while it waited
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile not found.")
@@ -428,6 +440,7 @@ async def delete_profile(profile_id: uuid.UUID, request: Request,
                             detail="The default profile changed at the same time; please retry.")
     _audit(db, request, admin, "email_profile_deleted", profile_id=str(profile_id), name=name,
            promoted_default=str(promoted.id) if promoted else None)
+    mail_relay.tell_administrators(admin)
 
 
 @router.post("/profiles/test")
@@ -723,6 +736,8 @@ async def update_template(template_id: uuid.UUID, payload: TemplateIn, request: 
     db.commit()
     db.refresh(t)
     _audit(db, request, admin, "email_template_updated", template_id=str(t.id), name=t.name, fields=fields)
+    if "profile_id" in fields:                          # its emails go through another mail server
+        mail_relay.tell_administrators(admin)
     return _template_out(t, include_body=True, values=_known_values(db))
 
 
@@ -873,6 +888,7 @@ async def update_action(key: str, payload: ActionUpdateIn, request: Request,
                                    "turned off.")
 
     before = _values(action, _ACTION_FIELDS)
+    went_through = action.template.profile_id if action.template else None
     if payload.template_id is not None:
         tpl = db.get(EmailTemplate, payload.template_id)
         if tpl is None:
@@ -900,6 +916,8 @@ async def update_action(key: str, payload: ActionUpdateIn, request: Request,
     db.commit()
     _audit(db, request, admin, "email_action_updated", action_key=key, fields=fields,
            template_id=str(action.template_id) if action.template_id else None, enabled=bool(action.enabled))
+    if (action.template.profile_id if action.template else None) != went_through:
+        mail_relay.tell_administrators(admin)
     return _action_out(action)
 
 

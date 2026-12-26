@@ -13725,6 +13725,7 @@ const _NOTIF_TARGET_SECTION = {
 const _NOTIF_TARGET_OPEN = {
     '#settings/signin': () => _openSettingsTab('signin'),
     '#settings/security': () => _openSettingsTab('security'),
+    '#settings/email': () => _openSettingsTab('email'),
 };
 // A notice about the reader's own account opens "Your account", on the tab it names (app/core/account_targets.py):
 // "#profile", "#profile/sign-in", "#profile/sftp". A tab it does not have opens its first one.

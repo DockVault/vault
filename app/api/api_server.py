@@ -6320,6 +6320,8 @@ def store_settings(db: Session, payload: dict, existing: dict, *, user, ip_addre
         db.rollback()
         raise HTTPException(status_code=503, detail="The settings were not saved: their audit record could not "
                                                     "be written. Nothing was changed.")
+    if _mail_relay.sends_otherwise(existing, payload or {}):
+        _mail_relay.tell_administrators(user)
     if (
         _api_rate_limit_policy_cache is not None
         and any(key in (payload or {}) for key in _RATE_LIMIT_API_SETTING_KEYS)
