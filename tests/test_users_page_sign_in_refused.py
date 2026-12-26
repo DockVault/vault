@@ -52,6 +52,7 @@ def test_the_edit_dialogs_address_is_read_only_with_the_sentence_under_it():
     got = dialog._node(r"""
 const field = make('input', 'edit-user-email');
 const why = make('small', 'edit-user-email-refused');
+make('small', 'edit-user-role-rooms-off');
 for (const id of ['edit-user-id', 'edit-user-username', 'edit-user-role', 'edit-user-active']) make('input', id);
 currentSettings = { deployment_profile: 'personal' };
 const open = async (extra) => {

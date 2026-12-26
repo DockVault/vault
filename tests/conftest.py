@@ -1647,6 +1647,15 @@ PERSONAL_SKIPS = {
         CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_something_new.py::test_no_more_than_three_lines_and_each_goes_by_itself": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_rooms.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_rooms_turned_off.py::test_rooms_turned_on_again_are_shown_without_a_new_sign_in":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_rooms_turned_off.py::test_who_may_use_more_than_rooms_keeps_their_menu_without_rooms":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_rooms_turned_off.py::test_turning_rooms_off_says_first_how_many_people_will_see_nothing":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_rooms_turned_off.py::test_nobody_is_asked_about_where_no_one_has_only_rooms": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_rooms_turned_off.py::test_making_somebody_external_while_rooms_are_off_says_they_will_see_nothing":
+        CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_search.py::test_a_channel_found_opens_its_room_on_it": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_chat_files.py::test_signing_out_drops_what_the_panel_held": CALLS_AND_ROOMS_PINNED,
     "tests/test_live_catch_up_live.py::test_a_redis_outage_ends_in_a_catch_up_on_every_open_page":

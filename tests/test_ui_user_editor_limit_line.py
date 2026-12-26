@@ -50,8 +50,8 @@ def _page() -> str:
     dialogs = re.search(r'<script src="/static/js/dialogs\.js[^"]*"[^>]*></script>', INDEX).group(0)
     dialog = _element(INDEX, INDEX.index('<div id="edit-user-modal"'))
     functions = "".join(_function(name) for name in (
-        "limitsFromHost", "limitsSetHere", "accountsMadeHere", "settingsKnown", "showEditUserModal",
-        "_editAddressAllowed", "renderUserQuotaField", "addQuotaChange"))
+        "limitsFromHost", "limitsSetHere", "accountsMadeHere", "settingsKnown", "saySeesNothing",
+        "showEditUserModal", "_editAddressAllowed", "renderUserQuotaField", "addQuotaChange"))
     # The dialog stands where it stands on the page: in the dashboard's screen, shown, in the dialogs' own <div>.
     return f"""<!DOCTYPE html>
 <html lang="en">

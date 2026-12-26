@@ -12,12 +12,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.route import api_router
-from app.api.user_management_api import get_current_user
+from app.api.user_management_api import get_current_user, require_interactive_admin
 from app.core import account_targets, fixed_step_up
 from app.core import room_settings as rs
 from app.core import rooms
 from app.core.database import get_db
-from app.core.endpoint_permissions import guarded_in_code
+from app.core.endpoint_permissions import check_endpoint_permission, guarded_in_code
 from app.core.models import RoleEnum, User
 
 router = api_router(tags=["Rooms"])
@@ -195,6 +195,16 @@ def rooms_administration(current_user: User = Depends(get_current_user), db: Ses
         return {"rooms": rooms.overview(db, current_user)}
     except rooms.RoomError as exc:
         _raise(exc)
+
+
+@router.get("/admin/rooms/from-outside")
+def only_in_rooms(current_user: User = Depends(require_interactive_admin), db: Session = Depends(get_db)):
+    """What an administrator is told before people from outside would find nothing in the vault: whether rooms are on
+    (``rooms_on``), whether an account made External now would have rooms only (``only_rooms``), and how many people
+    have rooms only (``people``). For whoever may list the accounts (GET /users), nobody else."""
+    check_endpoint_permission(db, current_user, "USER_VIEW")
+    return {"rooms_on": bool(rs.value(rs.ENABLED)), "only_rooms": rooms.externals_only_through_rooms(),
+            "people": rooms.people_only_in_rooms(db)}
 
 
 @router.get("/admin/rooms/{room_id}/hand-over")

@@ -3074,6 +3074,13 @@ def kept_in_rooms():
     return and_(User.role == RoleEnum.EXTERNAL, User.room_guest.is_(True))
 
 
+def people_only_in_rooms(db) -> int:
+    """How many people who can sign in reach nothing here but their rooms (kept_in_rooms): with rooms turned off they
+    find nothing in the vault."""
+    from app.core.models import User
+    return db.query(User.id).filter(kept_in_rooms(), User.is_active.is_(True)).count()
+
+
 # The permission groups that reach outside a room (a vault of one's own, temporary credentials, the vault's people or
 # record): never granted to an account from outside while the vault gives such accounts access only through rooms.
 OUTSIDE_ROOM_GROUPS = frozenset({"VAULT_CREATE", "TEMP_CREDS_MANAGE", "TEMP_CREDS_VIEW", "USER_MANAGE", "USER_VIEW",

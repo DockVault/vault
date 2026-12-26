@@ -9392,8 +9392,29 @@ function openInviteModal() {
         if (emailInput) emailInput.addEventListener('input', updateInviteSendNote);
     }
     updateInviteSendNote();
+    saySeesNothing(document.getElementById('invite-role'));
     openModal('invite-user-modal');
 }
+
+// Under the role in the three dialogs that give one (Create User, Invite User, Edit User): External, while secure
+// rooms are turned off and people from outside have nothing but rooms, is a person who will see nothing here. Said
+// before it is saved; not of somebody who is External already (`data-has`, the edit dialog).
+async function saySeesNothing(select) {
+    const line = document.getElementById(`${select.id}-rooms-off`);
+    line.hidden = true;
+    const chosen = () => select.value === 'external' && select.dataset.has !== 'external';
+    if (!chosen()) return;
+    let rooms = null;
+    try { rooms = await apiRequest('/admin/rooms/from-outside', { silent: true }); } catch (_) { return; }
+    if (!chosen() || rooms.rooms_on || !rooms.only_rooms) return;
+    line.textContent = 'People from outside can only use rooms, and will see nothing in this vault until rooms are on '
+        + 'again.';
+    line.hidden = false;
+}
+
+document.addEventListener('change', (e) => {
+    if (['new-role', 'invite-role', 'edit-user-role'].includes(e.target.id)) saySeesNothing(e.target);
+});
 
 // Before anything is sent: whether this invitation will be emailed, or must be copied and passed on.
 function updateInviteSendNote() {
@@ -11474,7 +11495,9 @@ function showEditUserModal(userId) {
             document.getElementById('edit-user-email').value = user.email || '';
             _editAddressAllowed(user);
             if (window.PersonDetails) PersonDetails.fillEdit(user);
-            document.getElementById('edit-user-role').value = user.role;
+            const role = document.getElementById('edit-user-role');
+            role.value = role.dataset.has = user.role;
+            saySeesNothing(role);
             document.getElementById('edit-user-active').checked = user.is_active;
             renderUserQuotaField(user);
 
@@ -11721,6 +11744,7 @@ async function offerDisableInstead(userId, username, refusal) {
 // Create User Modal
 function showCreateUser() {
     document.getElementById('create-user-modal').classList.add('active');
+    saySeesNothing(document.getElementById('new-role'));
     // The password rule is the deployment's, read when the dialog opens (static/js/password-policy.js).
     if (window.PasswordPolicy) PasswordPolicy.applyTo(['new-password'], 'new-password-hint').catch(() => {});
 }
@@ -13158,7 +13182,10 @@ function tellNewNotifications() {
 
 function startNotifPoll() {
     stopNotifPoll();
-    notifPollTimer = setInterval(refreshNotifUnread, 60000);  // unread-count heartbeat
+    notifPollTimer = setInterval(() => {
+        refreshNotifUnread();                       // unread-count heartbeat
+        if (window.Rooms) window.Rooms.lookAgain();   // for whoever was told that rooms are turned off
+    }, 60000);
 }
 function stopNotifPoll() {
     if (notifPollTimer) { clearInterval(notifPollTimer); notifPollTimer = null; }

@@ -418,6 +418,19 @@
         return text;
     }
 
+    // Before secure rooms are turned off: how many people have nothing else here, asked now. Where that cannot be read,
+    // the question stands without a number.
+    async function mayTurnRoomsOff() {
+        const nothing = 'will see nothing in this vault until rooms are on again.';
+        let message = `People from outside who can only use rooms ${nothing}`;
+        try {
+            const n = (await apiRequest('/admin/rooms/from-outside', { silent: true })).people;
+            if (n === 0) return true;
+            if (n > 0) message = `${n} ${n === 1 ? 'person' : 'people'} from outside can only use rooms. They ${nothing}`;
+        } catch (_) { /* said without the number */ }
+        return showConfirm(message, 'Turn secure rooms off?', null, 'Turn off');
+    }
+
     async function change(row, value) {
         if (S.busy) return;
         if (value === undefined) {
@@ -436,6 +449,7 @@
                 const ok = await showConfirm(message, 'Delete records sooner?', null, 'Ask for this change');
                 if (!ok) return;
             }
+            if (row.key === 'rooms_enabled' && row.value && !target && !await mayTurnRoomsOff()) return;
             const out = await apiRequest(`/settings/managed/${encodeURIComponent(row.key)}`, {
                 method: 'PUT', body: JSON.stringify({ value }), silent: true,
             });

@@ -448,6 +448,7 @@ tests/test_ui_rename_modal.py
 tests/test_ui_replace_link_shows_it_once.py
 tests/test_ui_retention.py
 tests/test_ui_retention_hold_unread_live.py
+tests/test_ui_rooms_turned_off.py
 tests/test_ui_search.py
 tests/test_ui_second_factor.py
 tests/test_ui_selection_copy_cut.py

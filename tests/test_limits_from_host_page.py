@@ -62,7 +62,7 @@ def _node(body: str):
     assert node, "Node is required: the page's own code must not be skipped"
     code = PRELUDE + "".join(_function(n) for n in ("limitsFromHost", "limitsSetHere", "accountsMadeHere",
                                                      "settingsKnown", "showEditUserModal", "_editAddressAllowed",
-                                                     "renderUserQuotaField", "addQuotaChange"))
+                                                     "renderUserQuotaField", "addQuotaChange", "saySeesNothing"))
     done = subprocess.run([node, "-"], input=code + "\n(async () => {\n" + body + "\n})().catch((e) => { "
                           "console.error(e && e.stack || e); process.exit(1); });",
                           capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=str(ROOT),
@@ -143,6 +143,7 @@ def test_opening_the_dialog_again_reads_the_settings_again_and_the_limit_takes_t
     got = _node("""
 for (const id of ['edit-user-id', 'edit-user-username', 'edit-user-email', 'edit-user-role']) make('input', id, modal);
 make('input', 'edit-user-active', modal);
+make('small', 'edit-user-role-rooms-off', modal);
 const errors = [];
 function showError(message) { errors.push(message); }
 const settle = async () => { for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0)); };

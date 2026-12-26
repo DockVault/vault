@@ -500,6 +500,19 @@ def test_only_the_people_an_administrator_chose_make_rooms(admin, people):
     assert r.status_code == 409 and "cannot make rooms" in r.json()["detail"], r.text
 
 
+def test_how_many_people_have_only_rooms_is_told_to_whoever_may_list_people_alone(admin, people):
+    bob, _ = people("bob")
+    eve, _ = people("eve", role="external", domain="acme.example")
+    told = _ok(admin.get("/admin/rooms/from-outside"))
+    assert set(told) == {"rooms_on", "only_rooms", "people"} and told["rooms_on"] is True
+    assert isinstance(told["people"], int)
+    assert admin.get("/users").status_code == 200
+    for who, code in ((bob, 403), (eve, 403), (ApiClient(BASE_URL), 401)):
+        assert who.get("/users").status_code == code
+        refused = who.get("/admin/rooms/from-outside")
+        assert refused.status_code == code and "people" not in refused.json(), refused.text
+
+
 def test_with_the_rules_on_people_from_outside_get_nothing_outside_their_rooms(admin, people):
     keys = ("externals_only_through_rooms", "external_temp_credentials")
     before = {k: _stored_setting(admin, k) for k in keys}

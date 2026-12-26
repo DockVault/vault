@@ -4608,6 +4608,33 @@ def test_an_account_a_rooms_invitation_made_stays_in_the_rooms_whatever_the_sett
         assert contacts.reachable_account(db, ada, uid, pol, standing=contacts.ONCE_SET) is None
         assert contacts.reachable_account(db, ada, w.eve, pol, standing=contacts.ONCE_SET) is not None
         assert db.query(m.User.id).filter(R.kept_in_rooms()).all() == [(uid,)]
+        # How many would find nothing here with rooms turned off: who can sign in, by the rule in force.
+        assert R.people_only_in_rooms(db) == 1
+        w.values[rs.EXTERNALS_ONLY] = True
+        outside = db.query(m.User).filter(m.User.role == m.RoleEnum.EXTERNAL)
+        everyone = outside.count()
+        assert everyone > 2 and R.people_only_in_rooms(db) == everyone
+        nina.is_active = False
+        db.flush()
+        assert R.people_only_in_rooms(db) == everyone - 1
+
+
+def test_how_many_people_have_only_rooms_is_counted_for_whoever_may_list_people_alone(monkeypatch):
+    """The route asks for an administrator, and whether they may list people, before anybody is counted."""
+    from fastapi import HTTPException
+    from app.api import rooms_router as RR
+    route = next(r for r in RR.router.routes if r.path == "/admin/rooms/from-outside")
+    assert RR.require_interactive_admin in [d.call for d in route.dependant.dependencies]
+    asked = []
+
+    def may_not(db, user, permission):
+        asked.append(permission)
+        raise HTTPException(status_code=403)
+    monkeypatch.setattr(RR, "check_endpoint_permission", may_not)
+    monkeypatch.setattr(R, "people_only_in_rooms", lambda db: asked.append("counted"))
+    with pytest.raises(HTTPException) as refused:
+        RR.only_in_rooms(current_user=None, db=None)
+    assert refused.value.status_code == 403 and asked == ["USER_VIEW"]
 
 
 def test_only_people_kept_in_the_rooms_get_the_rooms_only_menu(deal, monkeypatch):

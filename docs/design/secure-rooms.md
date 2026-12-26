@@ -10,7 +10,12 @@ them in, and nobody sees a room they are not in: a room, a channel or a file one
 "forbidden".
 
 An account from outside is the vault's existing **external** account. With the rules in section 8 on, it reaches the
-vault only through its rooms: its side menu shows Rooms alone, and it lands there.
+vault only through its rooms: its side menu shows Rooms alone, and it lands there. While rooms are turned off, as
+always on a personal vault, it has nothing here: Rooms stays in the menu and its page says that rooms are turned off
+and to ask the person who invited them. The page asks again when they come back to it, press Rooms, or a minute has
+passed, and shows the rooms once they are on. An administrator who turns rooms off is told first how many people that
+leaves with nothing (`GET /admin/rooms/from-outside`, for whoever may list the accounts), and one who makes somebody
+External meanwhile is told the same.
 
 ## 2. Roles
 

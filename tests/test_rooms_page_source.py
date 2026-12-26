@@ -123,7 +123,9 @@ def test_someone_from_outside_has_rooms_only():
     start = _function(rooms, "start")
     # The guest shell follows the server's guest_shell (the rule for people from outside), never the role alone:
     # an upgrade keeps an account from outside its whole menu while the rule is off.
-    assert "guestShell(!!(R.config && R.config.guest_shell))" in start and "R.config.external" not in start
+    menu = _function(rooms, "showMenu")
+    assert "guestShell(!!(R.config && R.config.guest_shell))" in menu and "showMenu()" in start
+    assert "config.external" not in menu + start + _function(rooms, "turnedOff") + _function(rooms, "lookAgain")
     assert start.index("generation !== R.generation") < start.index("R.config = config")
     reset = _function(rooms, "reset")
     assert "guestShell(false)" in reset and "R.generation += 1" in reset and "R.loading = null" in reset

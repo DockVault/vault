@@ -187,6 +187,7 @@ ROUTES = {
     "DELETE /rooms/{room_id}": USER,
     # The vault's administrators: every room's record, and handing one over to one of the vault's own people.
     "GET /admin/rooms": ADMIN,
+    "GET /admin/rooms/from-outside": ADMIN,
     "GET /admin/rooms/{room_id}/hand-over": ADMIN,
     "POST /admin/rooms/{room_id}/hand-over": ADMIN,
     "GET /rooms/{room_id}/channels": USER,

@@ -57,6 +57,7 @@
         lost: false,         // the last count of new messages no longer names the room on the page
         tries: 0,            // how often what changed could not be read, one after another
         laterTimer: null,
+        lookedAt: 0,         // when it was last asked whether rooms are on again (lookAgain)
         view: null,          // the open channel's messages (static/js/chat.js), for its search
     };
 
@@ -279,11 +280,48 @@
         document.documentElement.toggleAttribute('data-guest', !!on);
     }
 
+    // Such an account while rooms are turned off, as always on a personal vault: there is nothing here for it. Rooms
+    // stays in the menu then, and its page says so (openPage).
+    function turnedOff() {
+        const c = R.config;
+        return !!c && !!c.guest_shell && !c.available && c.enabled === false && !isScopedTemp;
+    }
+
+    // The menu as the vault's answer has it. Only the rooms in it for someone from outside while the vault gives them
+    // nothing else (externals_only_through_rooms): the server says so; the role alone does not.
+    function showMenu() {
+        const nav = document.getElementById('nav-rooms');
+        if (nav) nav.style.display = (R.config && R.config.available) || turnedOff() ? 'flex' : 'none';
+        guestShell(!!(R.config && R.config.guest_shell));
+        if (typeof reconcileNavGroupLabels === 'function') { try { reconcileNavGroupLabels(); } catch (_) {} }
+    }
+
+    // Rooms may be on again. Nothing tells a page of that, so whoever is told they are off has it asked at every look:
+    // they come back to the page or press Rooms, the live connection was gone, and once a minute with the bell's number
+    // (app.js, startNotifPoll). Then the page shows their rooms, as after a sign-in.
+    const LOOK_EVERY_MS = 1000;
+
+    async function lookAgain() {
+        if (!turnedOff() || document.visibilityState !== 'visible' || Date.now() - R.lookedAt < LOOK_EVERY_MS) return;
+        R.lookedAt = Date.now();
+        const generation = R.generation;
+        let config;
+        try { config = await api('/rooms/config'); } catch (_) { return; }       // the next look asks again
+        if (generation !== R.generation || !config || !turnedOff()) return;
+        R.config = config;
+        if (turnedOff()) return;
+        showMenu();
+        countSoon(0);
+        if (window.TopSearch) window.TopSearch.start();      // and with it the chat, which holds the rooms' channels
+        if (!sectionOpen()) return;
+        if (config.available) openPage(); else navigateToSection('dashboard');
+    }
+    window.addEventListener('dockvault:front', lookAgain);
+
     async function start() {
         if (R.loading) return R.loading;
         const generation = R.generation;
         R.loading = (async () => {
-            const nav = document.getElementById('nav-rooms');
             let config = null;
             let again = false;
             try { config = await api('/rooms/config'); } catch (e) {
@@ -292,12 +330,9 @@
             if (generation !== R.generation) return;     // signed out meanwhile: the answer was another account's
             if (again) { waitForRooms(); return; }
             R.config = config;
+            R.lookedAt = Date.now();
             const ok = !!(R.config && R.config.available);
-            if (nav) nav.style.display = ok ? 'flex' : 'none';
-            // Only the rooms in the menu for someone from outside while the vault gives them nothing else
-            // (externals_only_through_rooms): the server says so; the role alone does not.
-            guestShell(!!(R.config && R.config.guest_shell));
-            if (typeof reconcileNavGroupLabels === 'function') { try { reconcileNavGroupLabels(); } catch (_) {} }
+            showMenu();
             const waited = R.waited;
             R.waited = false;
             // More than the rooms after all: from the wait for them back to where a sign-in lands.
@@ -305,7 +340,7 @@
             // Whoever still waits in Rooms gets the page now; whoever has gone elsewhere stays there.
             if (typeof navDecided === 'function') { try { navDecided('rooms'); } catch (_) {} }
             if (ok) countSoon(0);
-            const lands = ok && R.config.guest_shell && !waited;
+            const lands = (ok ? R.config.guest_shell : turnedOff()) && !waited;
             if (lands && typeof navigateToSection === 'function') navigateToSection('rooms');
         })().finally(() => { if (generation === R.generation) R.loading = null; });
         return R.loading;
@@ -337,6 +372,7 @@
         R.loading = null;
         R.waited = false;
         R.config = null;
+        R.lookedAt = 0;
         R.room = null;
         R.wanted = null;
         R.channels = [];
@@ -1139,6 +1175,7 @@
     function countAfterAGap() {
         if (R.counts) R.away = true; else R.missed = true;
         countSoon();
+        lookAgain();
     }
     window.addEventListener('dockvault:catch-up', countAfterAGap);
     window.addEventListener('dockvault:socket', (e) => {
@@ -1153,6 +1190,12 @@
         const root = page();
         if (!root) return;
         lines();
+        if (turnedOff()) {
+            root.replaceChildren(emptyState('shield', 'Rooms are turned off in this vault at the moment.',
+                'Ask the person who invited you.'));
+            lookAgain();
+            return;
+        }
         if (!R.config || !R.config.available) {
             root.replaceChildren(el('p', 'text-secondary', (R.config && R.config.reason) || 'Secure rooms are not available.'));
             return;
@@ -2886,7 +2929,7 @@
     }
 
     window.addEventListener('dockvault:signed-in', () => { start(); });
-    window.Rooms = { start, openPage, reset, initInviteFlow, titleRestored, channelRead };
+    window.Rooms = { start, openPage, reset, initInviteFlow, titleRestored, channelRead, lookAgain };
 
     // A room asked for from outside its page (the search box, static/js/search.js; a line about something new): the
     // Rooms page, opened next, opens it on that channel. Whether the room is one of the person's is the server's to
