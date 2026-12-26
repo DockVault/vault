@@ -8,10 +8,15 @@ reported down -- and pass everything else /health can say, including a degraded 
 from __future__ import annotations
 
 import ast
-import io
+import datetime
 import json
 import re
-import urllib.error
+import socket
+import ssl
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -24,14 +29,14 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _opener(body=None, raises=None, seen=None):
-    def opener(url, context=None, timeout=None):
+def _answers(body=None, status=200, raises=None, seen=None):
+    def ask(https, port):
         if seen is not None:
-            seen.update(url=url, context=context, timeout=timeout)
+            seen.update(https=https, port=port)
         if raises is not None:
             raise raises
-        return io.BytesIO(json.dumps(body).encode("utf-8"))
-    return opener
+        return status, body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+    return ask
 
 
 @pytest.mark.parametrize("sftp, healthy", [
@@ -43,35 +48,146 @@ def _opener(body=None, raises=None, seen=None):
 ])
 def test_the_verdict_follows_the_sftp_half(sftp, healthy):
     body = {"status": "healthy", "database": "connected", "redis": "connected", "sftp": sftp}
-    assert healthcheck.main(_opener(body)) == (0 if healthy else 1)
+    assert healthcheck.main(_answers(body)) == (0 if healthy else 1)
 
 
 def test_a_degraded_database_still_passes():
     body = {"status": "degraded", "database": "disconnected", "redis": "connected", "sftp": "listening"}
-    assert healthcheck.main(_opener(body)) == 0
+    assert healthcheck.main(_answers(body)) == 0
 
 
-@pytest.mark.parametrize("error", [
-    urllib.error.HTTPError("u", 503, "schema incomplete", {}, None),
-    urllib.error.URLError("refused"),
-    TimeoutError(),
+@pytest.mark.parametrize("how", [
+    dict(status=503, body={"status": "degraded", "sftp": "listening"}),
+    dict(status=302, body={}),
+    dict(body=b"not what it says"),
+    dict(raises=ConnectionRefusedError()),
+    dict(raises=TimeoutError()),
 ])
-def test_no_2xx_answer_fails(error):
-    assert healthcheck.main(_opener(raises=error)) == 1
+def test_no_2xx_answer_fails(how):
+    assert healthcheck.main(_answers(**how)) == 1
 
 
-@pytest.mark.parametrize("https, port, url", [
-    ("true", "8000", "https://localhost:8000/health"),
-    ("false", "8000", "http://localhost:8000/health"),
-    ("false", "9001", "http://localhost:9001/health"),
-])
-def test_it_asks_where_the_container_serves(monkeypatch, https, port, url):
+@pytest.mark.parametrize("https, port", [("true", 8000), ("false", 8000), ("false", 9001)])
+def test_it_asks_where_the_container_serves(monkeypatch, https, port):
     monkeypatch.setenv("API_USE_HTTPS", https)
-    monkeypatch.setenv("API_PORT", port)
+    monkeypatch.setenv("API_PORT", str(port))
     seen = {}
-    healthcheck.main(_opener({"sftp": "listening"}, seen=seen))
-    assert seen["url"] == url
-    assert (seen["context"] is not None) == (https == "true")
+    assert healthcheck.main(_answers({"sftp": "listening"}, seen=seen)) == 0
+    assert seen == {"https": https == "true", "port": port}
+
+
+def _serves(answer, tls=None, at="127.0.0.1", pause=0.01):
+    """A server that answers one request with ``answer`` (None: with nothing at all) and says what it was asked."""
+    listener, asked = socket.create_server((at, 0), family=socket.AF_INET6 if ":" in at else socket.AF_INET), []
+
+    def serve():
+        line, _ = listener.accept()
+        with (tls.wrap_socket(line, server_side=True) if tls else line) as line:
+            asked.append(line.recv(65536))
+            try:
+                for part in answer or ():
+                    line.sendall(part)
+                    time.sleep(pause)
+            except OSError:                 # who asked has gone
+                pass
+            if answer is None:
+                line.recv(1)
+        listener.close()
+    threading.Thread(target=serve, daemon=True).start()
+    return listener.getsockname()[1], asked
+
+
+OK = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n"
+
+
+@pytest.mark.parametrize("answer, verdict", [
+    ([OK, b'{"status":"healthy",', b'"sftp":"listening"}'], 0),
+    ([OK + b'{"sftp":"unresponsive"}'], 1),
+    ([b"HTTP/1.1 503 Service Unavailable\r\n\r\n{}"], 1),
+    ([OK + b'{"status":"healthy","sftp":"list'], 1),                # cut short
+    ([OK], 1),
+    ([b"HTTP/1.1 200 OK\r\ncontent-ty"], 1),
+    ([b"what is this"], 1),
+    ([OK + b'{"status":"' + b"x" * 200_000 + b'"}'], 1),
+    ([], 1),
+])
+def test_a_real_answer_is_read_to_its_end(monkeypatch, answer, verdict):
+    """In as many parts as it comes. Mutations: one read only; the status not looked at: caught."""
+    port, asked = _serves(answer)
+    monkeypatch.setenv("API_PORT", str(port))
+    monkeypatch.setenv("API_USE_HTTPS", "false")
+    assert healthcheck.main() == verdict
+    assert asked[0].startswith(b"GET /health HTTP/1.") and f"Host: localhost:{port}\r\n".encode() in asked[0]
+
+
+@pytest.mark.parametrize("answer", [None, [OK + b'{"status":"'] + [b"x"] * 100 + [b'"}']],
+                         ids=["nothing", "a byte at a time"])
+def test_one_that_has_not_answered_in_time_is_not_healthy(monkeypatch, answer):
+    """The time is for the whole answer. Mutation: a limit for each step only: caught."""
+    port, _ = _serves(answer, pause=0.05)
+    monkeypatch.setenv("API_PORT", str(port))
+    monkeypatch.setenv("API_USE_HTTPS", "false")
+    monkeypatch.setattr(healthcheck, "ANSWERS_WITHIN", 0.4)
+    started = time.monotonic()
+    assert healthcheck.main() == 1 and time.monotonic() - started < 3
+
+
+def test_a_server_that_never_agrees_on_tls_is_not_waited_for(monkeypatch):
+    port, _ = _serves(None)
+    monkeypatch.setenv("API_PORT", str(port))
+    monkeypatch.setenv("API_USE_HTTPS", "true")
+    monkeypatch.setattr(healthcheck, "ANSWERS_WITHIN", 0.4)
+    started = time.monotonic()
+    assert healthcheck.main() == 1 and time.monotonic() - started < 3
+
+
+@pytest.mark.parametrize("at", ["127.0.0.1", "::1"])
+def test_it_is_found_on_either_address_of_localhost(monkeypatch, at):
+    """Mutation: the first address only: caught."""
+    if ":" in at:
+        try:
+            socket.create_server((at, 0), family=socket.AF_INET6).close()
+        except OSError:
+            pytest.skip("this machine has no IPv6")
+    monkeypatch.setattr(healthcheck.socket, "getaddrinfo", lambda host, port, **_: [
+        (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("::1", port, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", port))][::1 if at == "127.0.0.1" else -1])
+    port, _ = _serves([OK + b'{"sftp":"listening"}'], at=at)
+    monkeypatch.setenv("API_PORT", str(port))
+    monkeypatch.setenv("API_USE_HTTPS", "false")
+    assert healthcheck.main() == 0
+
+
+def test_over_https_the_certificate_is_not_asked_for_localhost(monkeypatch, tmp_path):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key, name = ec.generate_private_key(ec.SECP256R1()), x509.Name([])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                   .serial_number(1).not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+                   .add_extension(x509.SubjectAlternativeName([x509.DNSName("vault.example.com")]), critical=True)
+                   .sign(key, hashes.SHA256()))
+    both = tmp_path / "both.pem"
+    both.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                       serialization.NoEncryption())
+                     + certificate.public_bytes(serialization.Encoding.PEM))
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(both)
+    port, asked = _serves([OK + b'{"sftp":"listening"}'], tls)
+    monkeypatch.setenv("API_PORT", str(port))
+    monkeypatch.setenv("API_USE_HTTPS", "true")
+    assert healthcheck.main() == 0 and asked
+
+
+def test_it_loads_no_web_client_and_tls_only_where_it_is_served():
+    """They would double the memory it takes beside the vault twice a minute."""
+    loaded = subprocess.run(
+        [sys.executable, "-B", "-c", "import sys; import app.core.healthcheck, app.core.host_process; "
+                                     "print(*sorted(sys.modules))"],
+        cwd=ROOT, capture_output=True, text=True, check=True, timeout=60).stdout.split()
+    assert "app.core.healthcheck" in loaded
+    assert not {"ssl", "email", "http", "http.client", "urllib.request", "asyncio"} & set(loaded)
 
 
 def test_it_imports_only_the_standard_library_and_the_one_step_that_makes_it_end_first():
@@ -80,7 +196,7 @@ def test_it_imports_only_the_standard_library_and_the_one_step_that_makes_it_end
         names = {a.name for n in nodes(tree) if isinstance(n, ast.Import) for a in n.names}
         return names | {f"{n.module}.{a.name}" for n in nodes(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
     names = imported("healthcheck", ast.walk)
-    assert names == {"json", "os", "ssl", "sys", "urllib.request", "app.core.host_process"}, names
+    assert names == {"json", "os", "socket", "ssl", "sys", "time", "app.core.host_process"}, names
     # Loaded by it every half minute, so that one brings nothing else of the vault with it as it loads.
     names = imported("host_process", lambda tree: tree.body)
     assert names == {"__future__.annotations", "time", "typing.Optional"}, names
