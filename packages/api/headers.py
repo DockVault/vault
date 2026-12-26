@@ -90,10 +90,12 @@ class Source:
         return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
     def read(self, module, node):
-        """The vault's own headers that ``node`` takes from some ``headers``: x.headers.get(...), x.headers[...]."""
+        """The vault's own headers that ``node`` takes from some ``headers``: x.headers.get(...), x.headers[...]. Not
+        what a middleware reads of the answer on its way out, response.headers: no app sends that."""
         def headers(part):
-            return isinstance(part, ast.Attribute) and part.attr == "headers" or (
-                isinstance(part, ast.Name) and part.id == "headers")
+            if isinstance(part, ast.Attribute):
+                return part.attr == "headers" and not (isinstance(part.value, ast.Name) and part.value.id == "response")
+            return isinstance(part, ast.Name) and part.id == "headers"
         for part in ast.walk(node):
             taken = None
             if (isinstance(part, ast.Call) and isinstance(part.func, ast.Attribute) and part.func.attr == "get"
