@@ -336,11 +336,16 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
 .call-mini .call-hint, .group-call-stage.is-mini .call-hint { font-size: .75rem; padding: .3rem .55rem; }
 
 /* ---- an encrypted call: its sign, what is said about it, and the check (static/js/call_sign.js) ---- */
-/* Over the picture, at the top: it has the call's own dark ground, so it is read on any picture, on a phone too. */
-.call-seal {
-    position: absolute; top: .6rem; left: 50%; transform: translateX(-50%); z-index: 1;
+.call-seal { display: flex; flex-direction: column; align-items: center; gap: .5rem; }
+/* The sign has a line of its own above the picture, which is seen whole. What is said about it, and the check once a
+   person opens it, lie over the picture, under the sign: all in the one column there is, which nothing makes narrower. */
+.call-main:has(> .call-seal) { grid-template-rows: auto minmax(0, 1fr); }
+.call-main > .call-seal { display: contents; }
+.call-main > .call-seal > .call-strip { grid-area: 1 / 1; max-width: 100%; box-sizing: border-box; margin-bottom: .6rem; }
+.call-main:has(> .call-seal) > :is(.call-remote-video, .call-who) { grid-area: 2 / 1; }
+.call-seal-over {
+    grid-area: 2 / 1; align-self: start; z-index: 1; min-height: 0; max-width: 100%; max-height: 100%;
     display: flex; flex-direction: column; align-items: center; gap: .5rem;
-    width: max-content; max-width: calc(100% - 1rem); max-height: calc(100% - 1.2rem);
 }
 .call-strip {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .3rem .75rem;
@@ -400,8 +405,16 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
 .call-ended-why { margin-top: .35rem; font-size: var(--text-sm, .875rem); line-height: 1.4; }
 .call-ended-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .6rem; }
 @media (max-width: 640px) {
-    .call-seal { width: calc(100% - 1rem); }
+    .call-seal-over { width: 100%; }
     .call-check-numbers { grid-template-columns: 1fr; }
+}
+/* A phone held sideways: the sign's line is as low as its button can be, and what is said about the picture stays below
+   the picture. */
+@media (orientation: landscape) and (max-height: 500px) {
+    .call-stage:not(.is-mini) .call-main:has(> .call-seal) { grid-template-rows: auto minmax(0, 1fr) auto; padding-top: .25rem; }
+    .call-stage:not(.is-mini) .call-main:has(> .call-seal) > .call-badges { grid-area: 3 / 1; }
+    .call-main > .call-seal > .call-strip { padding: 0 .5rem; margin-bottom: .25rem; }
+    .call-main > .call-seal .call-strip-btn { min-height: 24px; padding: 0 .7rem; }
 }
 
 /* ---- the connection lost (static/js/call_connection.js) ---------------------------------- */

@@ -223,10 +223,7 @@
     .group-call-stage:not(.is-mini) .group-call-seal { padding: .25rem .5rem 0; }
 }
 /* In the flow, not over the tiles: a number of the check must never lie under it. */
-.group-call-seal {
-    position: static; transform: none; width: auto; max-width: none; max-height: 40dvh; overflow: auto;
-    padding: .5rem .75rem 0;
-}
+.group-call-seal { max-height: 40dvh; overflow: auto; padding: .5rem .75rem 0; }
 .group-call-seal .call-check-note { flex: none; max-width: 46rem; text-align: center; color: var(--call-text); }
 .group-call-seal .call-check-hint[hidden], .group-call-seal .call-note[hidden],
 .group-call-seal .call-note [hidden] { display: none; }

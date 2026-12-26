@@ -2250,7 +2250,8 @@
         const step = call.quality ? call.quality.step : 0;
         try {
             const p = s.getParameters();
-            const base = call.sharing ? {} : cameraLimits(s.track);
+            // The picture about to go on this line: the limits are there before its first frame.
+            const base = call.sharing ? {} : cameraLimits(shownTrack(call));
             const want = Q ? Q.lowered(call.sharing ? 'screen' : 'camera', step, base) : base;
             p.degradationPreference = call.sharing ? 'maintain-resolution' : 'balanced';
             p.encodings = (p.encodings && p.encodings.length ? p.encodings : [{}]).map((x) => {

@@ -69,6 +69,10 @@
             this.buildStrip();
             this.buildNotes();
             this.buildPanel();
+            // The strip has a line above the picture; what is said and the check lie over it (static/css/calls.css).
+            const over = el('div', 'call-seal-over');
+            over.append(this.notes, this.panel);
+            this.node.appendChild(over);
             this.draw();
         }
 
@@ -245,7 +249,6 @@
             this.earlier = withId(el('div', 'call-note is-bad'), 'call-was-wrong');
             this.problemNote = withId(el('div', 'call-note'), 'call-problem');
             this.cannotNote = withId(el('div', 'call-note'), 'call-cannot');
-            this.node.appendChild(this.notes);
         }
 
         buildPanel() {
@@ -277,7 +280,6 @@
             panel.append(top, this.wait, this.numbers, this.note, this.left, this.again);
             panel.hidden = true;
             this.panel = panel;
-            this.node.appendChild(panel);
         }
 
         // ``data-key`` keeps the focus on the button while the call is drawn again around it (calls.js).

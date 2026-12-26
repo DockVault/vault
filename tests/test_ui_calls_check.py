@@ -287,11 +287,14 @@ def test_nothing_is_cut_off_at_any_size(two, size, theme):  # noqa: F811
     call(a, b, cid, "video", "accept-video")
     a.wait_for_timeout(1500)
     looked_at(a, "sign", "#call-sign", "#call-checked", "#call-check")
+    sees = [a.locator(one).bounding_box()["width"] for one in ("#call-remote-video", "#call-sign")]
     a.locator("#call-check").click()
     _numbers(a)
     a.wait_for_timeout(3500)
     looked_at(a, "numbers", "#call-check-own", "#call-check-theirs", "#call-check-same", "#call-check-different",
-              "#call-check-close")
+              "#call-check-close", "#call-sign", "#call-checked")
+    # The check lies over the picture: neither the picture nor the sign has become narrower for it.
+    assert [a.locator(one).bounding_box()["width"] for one in ("#call-remote-video", "#call-sign")] == sees
     a.locator("#call-check-different").click()
     looked_at(a, "again", "#call-check-note")
     a.wait_for_timeout(300)
