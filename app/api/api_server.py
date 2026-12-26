@@ -345,6 +345,9 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
     (_encryption_unavailable_handler). Neither where the route says a second try would do harm (DoneInPart): a 503
     asks for one."""
     if exc.status_code == 500:
+        away = _database_away_answer(request, exc, route_said=exc.detail if isinstance(exc, DoneInPart) else None)
+        if away is not None:
+            return away
         waited_for = None if isinstance(exc, DoneInPart) else _what_ran_out_beneath(exc)
         if waited_for is not None:
             return _busy_answer(request, waited_for)
@@ -512,10 +515,14 @@ async def _lock_wait_ran_out_handler(request: StarletteRequest, exc: Exception):
     transaction ends with the request, so the answer is the busy one: 503 with the wait, which a client tries
     again. What a request had committed before that statement stays, as it stayed under the 500 (approving a
     held reset link commits the link, with the approval's record, before it tells anyone): the next try is
-    answered as the request then stands. The log has the route as its pattern, never a value of the path and never the statement. Any
-    other database error is not this handler's: raised again, it is the 500 it was."""
+    answered as the request then stands. The log has the route as its pattern, never a value of the path and never
+    the statement. A database that is away is answered as such (_database_away_answer). Any other database error is
+    not this handler's: raised again, it is the 500 it was."""
     if getattr(getattr(exc, "orig", None), "pgcode", None) != LOCK_WAIT_RAN_OUT:
-        raise exc
+        away = _database_away_answer(request, exc)
+        if away is None:
+            raise exc
+        return away
     from app.core import sign_in_lockout
     _log_busy(_which_wait_ran_out(exc.orig), f"{request.method} {_route_for_a_log(request)}")
     return JSONResponse(status_code=503, content={"detail": BUSY_TRY_AGAIN, "reason": BUSY_REASON},
@@ -578,6 +585,41 @@ def _busy_answer(request, said: str) -> JSONResponse:
                         headers={"Retry-After": str(sign_in_lockout.BUSY_RETRY_SECONDS)})
 
 
+def _database_away_answer(request, exc, *, route_said=None) -> Optional[JSONResponse]:
+    """503 for a request that found the database away (app/core/database_away.py), where ``exc`` or an error under it
+    says so; None for any other error. Nothing written: the busy reason and the wait, which a page sends again by
+    itself. A write committed before by the request (request_end.wrote_something), or a commit lost on its way: it may
+    have been kept, and the answer says so, with no wait and no busy reason. ``route_said``: what the route said it had
+    done (DoneInPart), which is always the second answer. The log has one line for an outage, not one a request."""
+    from app.core import database_away, request_end
+    if database_away.what_it_means(exc) is None:
+        return None
+    # A read changes nothing the person asked for (what it wrote is the vault's own bookkeeping), and a second one
+    # adds nothing: it is sent again whatever was kept.
+    reads = request.method in ("GET", "HEAD", "OPTIONS") and route_said is None
+    kept = not reads and (route_said is not None or request_end.wrote_something())
+    found = database_away.what_it_means(exc, kept_something=kept)
+    if found is None:
+        return None
+    meant, reason = found
+    database_away.note(reason, f"{request.method} {_route_for_a_log(request)}")
+    if meant == database_away.UNSURE:
+        return JSONResponse(status_code=503,
+                            content={"detail": route_said or database_away.UNSURE_SAID,
+                                     "reason": database_away.UNSURE_REASON})
+    return JSONResponse(status_code=503, content={"detail": database_away.AWAY_SAID, "reason": BUSY_REASON},
+                        headers={"Retry-After": str(database_away.WAIT_SECONDS)})
+
+
+async def _database_away_handler(request: StarletteRequest, exc: Exception):
+    """The driver's other words for a connection that is gone (InterfaceError: "connection already closed"; the
+    pool's DisconnectionError): 503 as _database_away_answer says. Any other such error is the 500 it was."""
+    away = _database_away_answer(request, exc)
+    if away is None:
+        raise exc
+    return away
+
+
 async def _no_turn_handler(request: StarletteRequest, exc: hash_slots.Busy):
     """A password hash that got no turn within its wait or no thread (app/core/hash_slots.py), or a sign-in that got
     no place (app/core/auth_offload.py): busy, never a wrong password and never a 500. The log line says which. For a
@@ -593,7 +635,10 @@ async def _no_connection_handler(request: StarletteRequest, exc: Exception):
 
 
 from sqlalchemy.exc import TimeoutError as _PoolTimeoutError  # noqa: E402
+from sqlalchemy.exc import DisconnectionError as _DisconnectionError, InterfaceError as _InterfaceError  # noqa: E402
 app.add_exception_handler(hash_slots.Busy, _no_turn_handler)
+app.add_exception_handler(_InterfaceError, _database_away_handler)
+app.add_exception_handler(_DisconnectionError, _database_away_handler)
 app.add_exception_handler(_PoolTimeoutError, _no_connection_handler)
 from app.core.crypto_providers import OpenFailed as _OpenFailed, ProviderError as _ProviderError  # noqa: E402
 app.add_exception_handler(_ProviderError, _encryption_unavailable_handler)
@@ -879,6 +924,21 @@ def _opener_policy_applies(request) -> bool:
             or public_url.public_base_url().startswith("https://"))
 
 
+def _away_outside_a_route(request, exc) -> Optional[JSONResponse]:
+    """503 for an error raised outside a route that says the database is away (app/core/database_away.py); None for
+    any other. No route ran, so nothing of it was written: the busy answer, unless a commit was lost on its way."""
+    from app.core import database_away
+    found = database_away.what_it_means(exc)
+    if found is None:
+        return None
+    database_away.note(found[1], f"{request.method} {_route_for_a_log(request)}")
+    if found[0] == database_away.UNSURE:
+        return JSONResponse(status_code=503, content={"detail": database_away.UNSURE_SAID,
+                                                      "reason": database_away.UNSURE_REASON})
+    return JSONResponse(status_code=503, content={"detail": database_away.AWAY_SAID, "reason": BUSY_REASON},
+                        headers={"Retry-After": str(database_away.WAIT_SECONDS)})
+
+
 class SecurityHeadersMiddleware(TrueEndMiddleware):
     """
     Security headers middleware addressing multiple OWASP findings:
@@ -907,25 +967,29 @@ class SecurityHeadersMiddleware(TrueEndMiddleware):
             # Re-raise custom exceptions that have specific handlers in endpoints
             raise
         except Exception as exc:
-            # Global exception handler - prevents 500 errors from leaking information
-            error_id = str(uuid.uuid4())
-            # The class and where it was raised, never the message: a database error's message
-            # carries the statement's values (a name typed at sign-in, an address), and so does a
-            # traceback's last line (app/core/safe_log.py).
-            from app.core.safe_log import exception_outline
-            print(f"[ERROR] Unhandled exception (ID: {error_id}): {type(exc).__name__}")
-            print(exception_outline(exc))
+            # A database that is away is answered 503 here too (an error raised outside a route: a middleware's own
+            # read). Not for a route's error: its handlers answer it, and know what it had written.
+            response = _away_outside_a_route(request, exc)
+            if response is None:
+                # Global exception handler - prevents 500 errors from leaking information
+                error_id = str(uuid.uuid4())
+                # The class and where it was raised, never the message: a database error's message
+                # carries the statement's values (a name typed at sign-in, an address), and so does a
+                # traceback's last line (app/core/safe_log.py).
+                from app.core.safe_log import exception_outline
+                print(f"[ERROR] Unhandled exception (ID: {error_id}): {type(exc).__name__}")
+                print(exception_outline(exc))
 
-            # Fall through to the header-setting code below so 500s carry the same hardening
-            # headers (nosniff / XFO / no-store / Referrer-Policy / Permissions-Policy) as any
-            # other response, rather than returning early bare-headed.
-            response = JSONResponse(
-                status_code=500,
-                content={
-                    "detail": "An internal error occurred. Please contact support if the problem persists.",
-                    "error_id": error_id
-                }
-            )
+                # Fall through to the header-setting code below so 500s carry the same hardening
+                # headers (nosniff / XFO / no-store / Referrer-Policy / Permissions-Policy) as any
+                # other response, rather than returning early bare-headed.
+                response = JSONResponse(
+                    status_code=500,
+                    content={
+                        "detail": "An internal error occurred. Please contact support if the problem persists.",
+                        "error_id": error_id
+                    }
+                )
 
         # Security Header: Prevent MIME type sniffing
         response.headers['X-Content-Type-Options'] = 'nosniff'

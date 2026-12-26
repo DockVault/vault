@@ -96,10 +96,11 @@ def test_a_lock_wait_that_ran_out_is_answered_as_busy_with_the_wait(capsys):
     assert "a-name-that-must-not-be-shown" not in logged and "pg_advisory_xact_lock" not in logged
 
 
-@pytest.mark.parametrize("pgcode", ["08006", "40P01", "57014", None, ""])
+@pytest.mark.parametrize("pgcode", ["40P01", "57014", None, ""])
 def test_any_other_error_of_the_database_is_the_error_it_was(pgcode, capsys):
-    """Only the wait for a lock is busy. A lost connection, a deadlock, a cancelled statement, an error with no
-    code: raised again, the same object, for the answer every unknown failure gets."""
+    """Only the wait for a lock is busy. A deadlock, a cancelled statement, an error with no code: raised again, the
+    same object, for the answer every unknown failure gets. (A lost connection is a database that is away: its own
+    503, tests/test_database_away.py.)"""
     S = _api()
     error = _the_databases_error(pgcode)
     with pytest.raises(OperationalError) as raised:
@@ -145,7 +146,7 @@ def _post(S, path):
     return out["status"], out["headers"], out["body"]
 
 
-@pytest.mark.parametrize("pgcode, status", [("55P03", 503), ("08006", 500)])
+@pytest.mark.parametrize("pgcode, status", [("55P03", 503), ("57014", 500)])
 def test_stay_signed_in_while_the_accounts_turn_is_held_is_busy_and_not_an_error(monkeypatch, pgcode, status):
     """Through the application: the renewal waits for the account's turn at its sessions, the wait runs out, and
     nothing in the route catches it. The answer is 503 with the wait and the hardening headers of every answer;

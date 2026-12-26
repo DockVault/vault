@@ -12,6 +12,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool
 
+from app.core import database_away  # noqa: F401  # its pool listener: the line when the database answers again
 from app.core import request_end
 from app.core.config import (
     RuntimeBootstrapError,

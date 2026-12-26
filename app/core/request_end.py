@@ -33,10 +33,15 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 _sessions: ContextVar = ContextVar("sessions_of_the_request", default=None)
+# A write committed while the request is answered (rows inserted, changed or deleted; not a lock taken), by any session
+# of its own (get_db's, one a route opens for itself), on the loop or in the route's thread, which shares the
+# request's context: a list that is appended to.
+_writes: ContextVar = ContextVar("writes_of_the_request", default=None)
 _ON = "transaction_on"          # in Session.info: the connection of the session's transaction
 _LOCKS = "may_hold_a_lock"      # in Connection.info: a statement that may lock ran in the open transaction
 _WHOSE = "session"              # there too: a weak reference to the session of the transaction
 _KEPT = "committed_a_write"     # in Session.info
+_WROTE = "wrote"                # in Connection.info: a statement that changes rows ran in the open transaction
 
 _READS = re.compile(r"\s*(SELECT|SHOW|SET|SAVEPOINT|RELEASE|ROLLBACK)\b", re.IGNORECASE)
 _LOCKING_READ = re.compile(r"\bFOR\s+(NO\s+KEY\s+)?(UPDATE|(KEY\s+)?SHARE)\b|\bpg_(try_)?advisory", re.IGNORECASE)
@@ -51,17 +56,26 @@ def may_lock(statement: str) -> bool:
 def _note_a_lock(conn, cursor, statement, parameters, context, executemany):
     if may_lock(statement):
         conn.info[_LOCKS] = True
+        if not _READS.match(statement):
+            conn.info[_WROTE] = True
 
 
 @event.listens_for(Engine, "rollback")
 def _forget_the_locks(conn):
     if not conn.invalidated:            # a lost connection took its notes with it, and asking for them raises
         conn.info.pop(_LOCKS, None)
+        conn.info.pop(_WROTE, None)
 
 
 @event.listens_for(Engine, "commit")
 def _note_what_is_kept(conn):
-    if not conn.invalidated and conn.info.pop(_LOCKS, None):
+    if conn.invalidated:
+        return
+    if conn.info.pop(_WROTE, None):
+        writes = _writes.get()
+        if writes is not None:
+            writes.append(True)
+    if conn.info.pop(_LOCKS, None):
         session = conn.info.get(_WHOSE, lambda: None)()
         if session is not None:
             session.info[_KEPT] = True
@@ -76,6 +90,7 @@ def _note_the_connection(session, transaction, connection):
 def begin():
     """Begin to note the sessions of the request being answered."""
     _sessions.set([])
+    _writes.set([])
 
 
 def of_the_request(db) -> None:
@@ -99,6 +114,13 @@ def noted() -> list:
 def has_kept_something() -> bool:
     """Whether the request being answered has committed something, on the loop or in a thread."""
     return any(_KEPT in db.info for db in noted())
+
+
+def wrote_something() -> bool:
+    """Whether the request being answered has committed a change of rows, by any session it opened (or sent the COMMIT
+    of one: the note is made as the COMMIT is sent, before the database has answered it). A lock it took and let go
+    is not one."""
+    return bool(_writes.get())
 
 
 def give_back() -> None:
