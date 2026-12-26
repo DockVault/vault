@@ -12,8 +12,8 @@ import pytest
 from test_case_export import (  # noqa: F401 -- the fixtures are used by name
     SESSION, _archive, _body, _call, _file, _manifest, _refused, _request, _rows, _vaults, codes, db, people, quiet,
     session, settings, storage)
-from test_case_calendar_read import AT, HOUR, _answer, _event
-from test_case_events import _calendars
+from test_case_calendar_read import AT, FAR, GONE_AT, HOUR, IN_MAY, _again, _answer, _event, _kept
+from test_case_events import _calendars, _gone
 
 from _case_access_helpers import case as _case
 from app.api import compliance_router as cr
@@ -77,13 +77,14 @@ def test_a_calendar_is_exported_three_ways_and_listed_with_its_hashes(db, people
     assert (prepared["files"], prepared["chats"], prepared["calendars"]) == (0, 0, 1) and codes == ["uma"]
     assert _names(archive) == [f"calendars/olga {str(people.olga.id)[:8]}.{e}" for e in ("ics", "json", "txt")]
     whole, text, ics = _three(archive)
-    assert whole["calendar"] == {"id": str(people.olga.id), "username": "olga", "changed": 0, "deleted": 0, "part": 1}
+    assert whole["calendar"] == {"id": str(people.olga.id), "username": "olga", "changed": 0, "deleted": 0,
+                                 "unknown": 0, "part": 1}
     (said,) = whole["events"]
     assert (said["title"], said["place"], said["why"]) == ("Budget", "Room 4", None) and "text_sha384" not in said
     assert [(n["username"], n["text"], bool(n["proposes"])) for n in said["notes"]] == [
         ("olga", "Late\nby an hour", True)]
     heads = [line for line in text.splitlines() if line.startswith("[")]
-    assert heads == ["[2027-05-03 09:00 to 10:00 UTC] Budget"], "what somebody wrote never passes for an event"
+    assert heads == ['[2027-05-03 09:00 to 10:00 UTC] "Budget"'], "what somebody wrote never passes for an event"
     for line in ("    where: Room 4", "    organised by: otto", "    in it: olga (maybe, suggested another time)",
                  "    in it: mallory (no)", "        [2027-01-01 09:00 UTC] Forged", "    olga wrote (maybe): Late",
                  "        by an hour (suggests 2027-05-03 09:00 to 10:00 UTC)"):
@@ -167,7 +168,7 @@ def test_a_time_left_out_and_whole_days_and_control_characters():
     event = dict(id="e", why=None, title="Trip\x00\x07", place="", text="", state="vote", all_day=True,
                  cancelled_from=None, times=[
                      [day, day + 86400, 0], [day + 86400, day + 172800, 1], [day + 172800, day + 345600, 0]])
-    one, two = text_of.ics(event, datetime(2027, 1, 1))
+    one, two = text_of.ics({**event, "left_at": None}, datetime(2027, 1, 1), "olga")
     assert "DTSTART;VALUE=DATE:20270503\r\nDTEND;VALUE=DATE:20270504\r\nSUMMARY:Trip\r\nSTATUS:TENTATIVE\r\n" in one
     assert "DTSTART;VALUE=DATE:20270505\r\nDTEND;VALUE=DATE:20270507\r\n" in two
     assert [text_of._time(t, True) for t in event["times"][1:]] == [
@@ -192,12 +193,13 @@ def test_nothing_somebody_wrote_begins_a_line_of_the_text_as_an_event_does():
     person = {"id": "p", "username": forged, "answers": []}
     event = dict(id="e", why=None, title=forged, place=forged, text=forged, state="planned", all_day=False,
                  cancelled_from=None, series=None, left_at="2027-01-01T00:00:00Z", months=[202701, 202701],
+                 changed_since=None, closed_since=None, moved=None,
                  times=[[0, 3600, 0]], organiser=person, people=[person, {**person, "id": "q"}], people_why=None,
                  answers=None, notes=[dict(id="n", username=forged, answer="yes", time=-1, text=forged, proposes=None,
                                            why=None)])
     lines = text_of.event_text(event, forged).splitlines()
     assert len([line for line in lines if not line.startswith("    ")]) == 2, "its first, and an empty one at its end"
-    head = text_of.head_text({"id": "p", "username": forged, "changed": 1, "deleted": 2})
+    head = text_of.head_text({"id": "p", "username": forged, "changed": 1, "deleted": 2, "unknown": 3})
     assert not [line for line in head.splitlines() if line.startswith("[")]
 
 
@@ -423,3 +425,133 @@ def test_an_event_deleted_under_a_hold_while_the_export_runs_comes_out_as_delete
     assert shown[3]["removed_why"] == "deleted" and not any(e["removed_why"] for e in shown[:3])
     (listed,) = _manifest(archive)["calendars"]
     assert (listed["events"], listed["gone_meanwhile"]) == (4, 0)
+
+
+# --------------------------------------------------------------------------- what became of an event since the approval
+
+def test_what_happened_to_an_event_after_the_approval_is_in_each_file_and_counted(db, people, codes):
+    moved, changed, closed, same, gone = (
+        _event(db, people.olga, at=(AT + n * HOUR,), title=f"Number {n}") for n in range(5))
+    case = _covers(db, people, people.olga, **IN_MAY)
+    _kept(db, case, moved, people.olga, (AT, AT + HOUR))
+    _again(db, moved, FAR, title="Dentist")
+    _again(db, changed, (AT + HOUR, AT + 2 * HOUR, 0), title="Rewritten")
+    _again(db, closed, (AT + 2 * HOUR, AT + 3 * HOUR, 0), readers_="nobody")
+    db.query(m.ComplianceCaseEvent).filter_by(event_id=closed.id).update({"closed_at": GONE_AT})
+    _kept(db, case, gone, people.olga, (AT, AT + HOUR))
+    db.delete(gone)
+    db.commit()
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    whole, text, ics = _three(archive)
+    out, new, shut, old = whole["events"]
+    assert [e["id"] for e in whole["events"]] == [str(e.id) for e in (moved, changed, closed, same)]
+    assert out["why"] == cca.MOVED and out["title"] is out["text"] is None and out["notes"] == []
+    assert "text_sha384" not in out, "its text is not in the case"
+    assert (new["changed_since"], shut["closed_since"]) == ("2099-06-01T12:00:00Z",) * 2
+    assert old["changed_since"] is None
+    lines = text.splitlines()
+    assert ("[2027-05-03 09:00 to 10:00 UTC] An event (moved out of the case's dates on 2099-06-01 12:00 UTC, now on "
+            "2036-01-01 09:00 to 10:00 UTC: what it says now is not in this export)") in lines
+    assert ('[2027-05-03 10:00 to 11:00 UTC] "Rewritten" (changed on 2099-06-01 12:00 UTC, after the case began)'
+            in lines)
+    assert [line for line in lines if "closed to administrators on 2099-06-01 12:00 UTC, after the case began" in line]
+    assert '[2027-05-03 12:00 to 13:00 UTC] "Number 3"' in lines
+    for name in archive.namelist():
+        assert b"Dentist" not in archive.read(name), name
+    assert ics.count("BEGIN:VEVENT") == 2, "the one moved out has no words"
+    (listed,) = _manifest(archive)["calendars"]
+    assert {k: listed[k] for k in ("events", "not_opened", "moved_out", "changed_after_approval",
+                                   "closed_after_approval", "deleted_since", "changed_since", "unknown_since",
+                                   "gone_meanwhile", "outside_dates")} == {
+        "events": 4, "not_opened": 1, "moved_out": 1, "changed_after_approval": 2, "closed_after_approval": 1,
+        "deleted_since": 1, "changed_since": 0, "unknown_since": 0, "gone_meanwhile": 0, "outside_dates": 0}
+    said = archive.read("README.txt").decode()
+    assert all(f'"{k}"' in said for k in listed if k not in (
+        "person_id", "username", "status", "events", "entries")), "the README names each count"
+    assert "4 events of your calendar" in _note(db, people.olga).body
+
+
+def test_what_is_deleted_or_changed_between_the_record_and_the_reading_is_counted(db, people, codes, monkeypatch):
+    """The page is recorded, and one of its events goes before its text is read: the export goes on without it. A text
+    written after they had left is never in it."""
+    ids = [_event(db, people.otto, people.olga, at=(AT + n * HOUR,), title=f"Number {n}") for n in range(4)]
+    _answer(db, ids[0], people.olga, text="Hello"), _answer(db, ids[3], people.olga, text="Hello too")
+    _gone(db, ids[1], people.olga, since=AT)
+    case = _covers(db, people, people.olga)
+    kept, at = ca.record, []
+
+    def record(db_, case_, user, action, **kw):
+        kept(db_, case_, user, action, **kw)
+        if action == "case_calendar_exported" and not at:
+            at.append(1)
+            _again(db, ids[1], (AT + HOUR, AT + 2 * HOUR, 0), title="Never seen")
+            db.query(m.CalendarAnswer).filter_by(event_id=ids[0].id).delete()
+            db.delete(db.get(m.CalendarEvent, ids[0].id))
+            db.commit()
+    monkeypatch.setattr(ca, "record", record)
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    whole, *_ = _three(archive)
+    assert [(e["title"], [n["text"] for n in e["notes"]]) for e in whole["events"]] == [
+        ("Number 2", []), ("Number 3", ["Hello too"])]
+    assert not [n for n in archive.namelist() if b"Never seen" in archive.read(n)]
+    (listed,) = _manifest(archive)["calendars"]
+    assert (listed["status"], listed["events"], listed["gone_meanwhile"]) == ("live", 2, 2)
+
+
+def test_an_export_that_runs_as_the_dates_are_narrowed_goes_on_with_the_new_ones(db, people, codes, monkeypatch):
+    for n in range(6):
+        _event(db, people.olga, at=(AT + n * DAY,), title=f"Day {n}")
+    case = _covers(db, people, people.olga)
+    monkeypatch.setattr(ce, "EVENTS_AT_ONCE", 2)
+    kept, reads = ca.record, []
+
+    def record(db_, case_, user, action, **kw):
+        kept(db_, case_, user, action, **kw)
+        if action == "case_calendar_exported":
+            reads.append(kw["details"]["events"])
+            if len(reads) == 1:
+                cases.narrow(db, db.get(m.ComplianceCase, case.id), by=people.uma, keep_range=False, files_from=AT,
+                             files_to=AT + 3 * DAY + HOUR)
+                db.commit()
+    monkeypatch.setattr(ca, "record", record)
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    assert reads == [2, 2, 0], "the activity log names what is read, and no more"
+    assert [e["title"] for e in _three(archive)[0]["events"]] == ["Day 0", "Day 1", "Day 2", "Day 3"]
+    (listed,) = _manifest(archive)["calendars"]
+    assert (listed["events"], listed["gone_meanwhile"]) == (4, 2)
+
+
+def test_an_event_found_outside_the_dates_once_it_is_open_is_only_counted(db, people, codes):
+    for day in (10, 20):
+        _event(db, people.olga, at=(datetime(2027, 5, day, 9),), months=[202705, 202705], title=f"The {day}")
+    case = _covers(db, people, people.olga, files_from=datetime(2027, 5, 9), files_to=datetime(2027, 5, 15))
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    assert [e["title"] for e in _three(archive)[0]["events"]] == ["The 10"]
+    (listed,) = _manifest(archive)["calendars"]
+    assert (listed["events"], listed["outside_dates"], listed["gone_meanwhile"]) == (1, 1, 0)
+    assert not [n for n in archive.namelist() if b"The 20" in archive.read(n)]
+
+
+def test_a_title_cannot_pass_for_what_the_export_says_of_an_event(db, people, codes):
+    """It stands in quotation marks, and no mark in it turns the direction of what follows."""
+    _event(db, people.olga, title='Lunch" (cancelled)\u202e', text="a\u2066b\u200f", place="\u061cHere")
+    _event(db, people.olga, at=(AT + HOUR,), title="\u200e")
+    _out, archive = _export(db, people, _covers(db, people, people.olga), whose=[people.olga])
+    whole, text, ics = _three(archive)
+    assert '[2027-05-03 09:00 to 10:00 UTC] "Lunch\\" (cancelled)"' in text.splitlines()
+    assert "[2027-05-03 10:00 to 11:00 UTC] No title" in text.splitlines()
+    assert "    where: Here" in text.splitlines() and "        ab" in text.splitlines()
+    assert 'SUMMARY:Lunch" (cancelled)' in _unfolded(ics) and "LOCATION:Here" in _unfolded(ics)
+    assert not set("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069") & set(text + ics)
+    assert whole["events"][0]["title"].endswith("\u202e"), "the .json has it as it is"
+
+
+def test_the_calendar_file_says_that_they_had_left(db, people, codes):
+    left, silent = _event(db, people.otto, people.olga), _event(db, people.otto, people.olga, at=(AT + DAY,), text="")
+    for event in (left, silent):
+        _gone(db, event, people.olga, since=AT)
+    _event(db, people.olga, at=(AT + 2 * DAY,), text="")
+    _out, archive = _export(db, people, _covers(db, people, people.olga), whose=[people.olga])
+    said = [line for line in _unfolded(_three(archive)[2]) if line.startswith("DESCRIPTION:")]
+    until = "DESCRIPTION:olga was in it until 2027-05-03 09:00 UTC"
+    assert said == [until + "\\nBring the figures", until]

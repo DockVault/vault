@@ -4,11 +4,11 @@ import json
 import os
 import uuid
 from datetime import datetime, timedelta
-from types import SimpleNamespace
 
 import pytest
 
 import calendar_reference as ref
+from _async_run import run_coroutine
 from test_case_events import _calendars, _event as _bare, _gone
 from test_cases import _approve, _ask, _rows, _user, db, people, settings, told  # noqa: F401
 
@@ -30,6 +30,9 @@ pytestmark = pytest.mark.unit
 MAY = 202705
 AT = datetime(2027, 5, 3, 9, 0)
 HOUR = timedelta(hours=1)
+GONE_AT = datetime(2099, 6, 1, 12, 0)       # after any approval here
+IN_MAY = dict(files_from=datetime(2027, 5, 1), files_to=datetime(2027, 5, 31, 23, 59, 59))
+FAR = (datetime(2036, 1, 1, 9), datetime(2036, 1, 1, 10), 0)
 WORDS = dict(title="Budget", text="Bring the figures", place="Room 4", icon="", when=[], times=[], months=None,
              all_day=False, people_visible=True, may_propose=True, state="planned", vote_ends=None, people=None,
              series=None, replaces=None, asked=1, along=None, beside=[])
@@ -83,6 +86,34 @@ def _case(db, people, *whose, **kw):  # noqa: F811
 
 def _month(db, case, people, who, month=MAY, **kw):  # noqa: F811
     return cca.page(db, case.id, people.uma, who.id, month, **kw)
+
+
+def _kept(db, case, event, who, *times, at=GONE_AT, told=True):  # noqa: F811
+    """What the database keeps of a version of ``event`` that goes: ``times`` of it, within the case's dates."""
+    db.add_all([m.ComplianceCaseEventTime(case_id=case.id, through_id=who.id, event_id=event.id, starts_at=start,
+                                          ends_at=end, told=told, gone_at=at) for start, end in times])
+    db.query(m.ComplianceCaseEvent).filter_by(case_id=case.id, through_id=who.id, event_id=event.id).update(
+        {"times_kept_at": at})
+    db.commit()
+
+
+def _again(db, event, *times, readers_="server", months=None, at=GONE_AT, **words):  # noqa: F811
+    """``event`` saved again, as its organiser's page does it: another text, revision and times."""
+    key, number = os.urandom(32), event.revision + 1
+    said = {**WORDS, "times": [[cf.seconds(a), cf.seconds(b), w] for a, b, w in times], "months": months,
+            "people_visible": event.people_visible, **words}
+    event.sealed_text = _seal("event", said, key, event.made_by, event.id, number, 1 if readers_ == "server" else 0)
+    event.revision, event.readers, event.changed_at = number, readers_, at
+    db.query(m.CalendarTime).filter_by(event_id=event.id).delete()
+    db.query(m.ItemKeyCopy).filter_by(item_id=event.id).delete()
+    if months is None:
+        db.add_all([m.CalendarTime(event_id=event.id, starts_at=a, ends_at=b, what=w) for a, b, w in times])
+        first, last = min(t[0] for t in times), max(t[1] for t in times)
+        months = (first.year * 100 + first.month, last.year * 100 + last.month)
+    event.month_from, event.month_to = months
+    if readers_ == "server":
+        _copy(db, "event", event.id, number, event.sealed_text, key)
+    db.commit()
 
 
 def _why(fn, *args, **kwargs):
@@ -193,7 +224,231 @@ def test_the_event_of_a_deleted_account_still_opens(db, people):  # noqa: F811
     assert shown["title"] == "Budget"
 
 
+# --------------------------------------------------------------------------- what became of an event since
+
+def test_an_event_moved_out_of_the_cases_dates_stays_in_the_list_without_its_text(db, people):  # noqa: F811
+    event = _event(db, people.olga, people.bob, title="Handover")
+    _answer(db, event, people.bob, "yes", text="On my way")
+    case = _case_of(db, people, people.olga, **IN_MAY)
+    _kept(db, case, event, people.olga, (AT, AT + HOUR))
+    _again(db, event, FAR, title="Dentist", text="Nothing", place="Elsewhere")
+    out = _month(db, case, people, people.olga)
+    (shown,) = out["events"]
+    assert (out["gone"], out["outside"]) == (0, 0)
+    assert shown["why"] == cca.MOVED and shown["times"] == [[cf.seconds(AT), cf.seconds(AT + HOUR), 0]]
+    assert shown["moved"] == {"at": "2099-06-01T12:00:00Z", "all_day": False, "months": [203601, 203601],
+                              "times": [[cf.seconds(FAR[0]), cf.seconds(FAR[1]), 0]]}
+    assert shown["organiser"]["username"] == "olga" and shown["people"] is shown["answers"] is shown["state"] is None
+    for word in ("Dentist", "Nothing", "Elsewhere", "bob", "yes"):
+        assert word not in json.dumps(shown), word
+    assert _rows(db, "item_copies_opened") == [], "no key is opened for it"
+    assert _rows(db, "case_calendar_viewed")[-1].details["item_ids"] == [str(event.id)]
+    (calendar,) = cca.listing(db, case.id, people.uma)["calendars"]
+    assert (calendar["events"], calendar["moved"], calendar["months"]) == (1, 1, [[MAY, 1]])
+    assert _why(cca.notes, db, case.id, people.uma, people.olga.id, event.id) == cca.NO_SUCH_EVENT
+    assert _month(db, case, people, people.olga, 203601)["events"] == []
+
+
+def test_a_series_that_lost_its_one_time_within_the_dates_stays_too(db, people):  # noqa: F811
+    june, july = (datetime(2027, n, 7, 9) for n in (6, 7))
+    series = _event(db, people.olga, at=(AT, june, july), title="Round")
+    case = _case(db, people, people.olga, **IN_MAY)
+    _kept(db, case, series, people.olga, (AT, AT + HOUR))
+    _again(db, series, *((t, t + HOUR, what) for t, what in ((AT, 1), (june, 0), (july, 0))))
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert shown["why"] == cca.MOVED and shown["times"] == [[cf.seconds(AT), cf.seconds(AT + HOUR), 0]]
+    assert [t[2] for t in shown["moved"]["times"]] == [1, 0, 0]
+
+
+def test_of_an_event_whose_times_the_vault_was_not_told_the_months_are_kept(db, people):  # noqa: F811
+    event = _event(db, people.olga, months=[MAY, 202706])
+    case = _case(db, people, people.olga, **IN_MAY)
+    _kept(db, case, event, people.olga, (datetime(2027, 5, 1), datetime(2027, 7, 1)), told=False)
+    _again(db, event, months=[202801, 202801])
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["why"], shown["times"], shown["months"]) == (cca.MOVED, [], [MAY, 202706])
+    assert shown["moved"]["times"] == [] and shown["moved"]["months"] == [202801, 202801]
+    assert cca.listing(db, case.id, people.uma)["calendars"][0]["months"] == [[MAY, 1]], "within the dates"
+
+
+def test_an_event_that_is_back_within_the_dates_is_shown_as_it_is(db, people):  # noqa: F811
+    event = _event(db, people.olga)
+    case = _case(db, people, people.olga, **IN_MAY)
+    _kept(db, case, event, people.olga, (AT, AT + HOUR))
+    later = AT + timedelta(days=9)
+    _again(db, event, (later, later + HOUR, 0), title="Again")
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["title"], shown["why"], shown["moved"]) == ("Again", None, None)
+    assert cca.listing(db, case.id, people.uma)["calendars"][0]["moved"] == 0
+
+
+def test_what_was_changed_or_closed_after_the_case_began_says_when(db, people):  # noqa: F811
+    same, changed, closed = (_event(db, people.olga, at=(AT + n * HOUR,)) for n in range(3))
+    before = _event(db, people.olga, at=(AT + 3 * HOUR,))
+    _again(db, before, (AT + 3 * HOUR, AT + 4 * HOUR, 0), at=datetime(2020, 1, 1))
+    case = _case(db, people, people.olga)
+    _again(db, changed, (AT + HOUR, AT + 2 * HOUR, 0), title="Rewritten")
+    _again(db, closed, (AT + 2 * HOUR, AT + 3 * HOUR, 0), readers_="nobody", at=GONE_AT + HOUR)
+    db.query(m.ComplianceCaseEvent).filter_by(event_id=closed.id).update({"closed_at": GONE_AT + HOUR})
+    new = _event(db, people.olga, at=(AT + 5 * HOUR,))
+    db.add(m.ComplianceCaseEvent(case_id=case.id, event_id=new.id, through_id=people.olga.id, since=GONE_AT,
+                                 first_revision=1))
+    new.changed_at = GONE_AT
+    db.commit()
+    shown = {e["id"]: e for e in _month(db, case, people, people.olga)["events"]}
+    said = {id_: (e["changed_since"], e["closed_since"], e["why"]) for id_, e in shown.items()}
+    assert said == {str(same.id): (None, None, None), str(before.id): (None, None, None),
+                    str(changed.id): ("2099-06-01T12:00:00Z", None, None),
+                    str(closed.id): ("2099-06-01T13:00:00Z", "2099-06-01T13:00:00Z", cca.PEOPLE_ONLY),
+                    str(new.id): (None, None, None)}, "one that came after the case began, as it came, is not changed"
+    _again(db, closed, (AT + 2 * HOUR, AT + 3 * HOUR, 0))
+    assert {e["id"]: e["closed_since"] for e in _month(db, case, people, people.olga)["events"]}[str(closed.id)] is None
+
+
+def test_what_cannot_be_shown_is_counted_by_the_dates_it_had(db, people):  # noqa: F811
+    """Deleted, or changed after they had left it: of those outside the case's dates nothing is said; where it is not
+    known, that is said."""
+    events = [_event(db, people.otto, people.olga, at=(AT + n * HOUR,)) for n in range(6)]
+    for event in events[3:]:
+        _gone(db, event, people.olga, since=AT)
+    case = _case(db, people, people.olga, **IN_MAY)
+    june = (AT + timedelta(days=40), AT + timedelta(days=40, hours=1))
+    _kept(db, case, events[0], people.olga, (AT, AT + HOUR), june)
+    _kept(db, case, events[1], people.olga, june)
+    _kept(db, case, events[3], people.olga, (AT, AT + HOUR))
+    _kept(db, case, events[4], people.olga, june)
+    for event in events[:3]:
+        db.delete(event)
+    for event in events[3:]:
+        event.revision += 1
+    db.commit()
+    assert cca.not_shown(db, case, people.olga.id) == cca.NotShown(changed=1, deleted=1, unknown=2)
+    (calendar,) = cca.listing(db, case.id, people.uma)["calendars"]
+    assert (calendar["events"], calendar["changed"], calendar["deleted"], calendar["unknown"]) == (0, 1, 1, 2)
+    case.files_from = case.files_to = None
+    db.commit()
+    assert cca.not_shown(db, case, people.olga.id) == cca.NotShown(changed=3, deleted=3, unknown=0), "every date counts"
+
+
+def test_a_text_its_key_does_not_open_is_never_an_empty_event(db, people):  # noqa: F811
+    """A key that is there, and a text that says it is another event's."""
+    event = _event(db, people.olga)
+    key = os.urandom(32)
+    event.sealed_text = _seal("event", {**WORDS, "times": []}, key, people.olga.id, uuid.uuid4(), 1, 1)
+    db.query(m.ItemKeyCopy).filter_by(item_id=event.id).delete()
+    _copy(db, "event", event.id, 1, event.sealed_text, key)
+    db.commit()
+    (shown,) = _month(db, _case(db, people, people.olga), people, people.olga)["events"]
+    assert shown["why"] == cca.CANNOT_OPEN and shown["title"] is shown["text"] is shown["place"] is None
+    assert shown["times"] == [[cf.seconds(AT), cf.seconds(AT + HOUR), 0]], "as the vault knows them"
+
+
+# --------------------------------------------------------------------------- between the record and the reading
+
+def _meanwhile(monkeypatch, does):
+    """``does`` happens once, as the record of a read is written and before anything of it is read."""
+    kept, done = ca.record, []
+
+    def record(db_, *args, **kw):
+        kept(db_, *args, **kw)
+        if not done:
+            done.append(1)
+            does()
+    monkeypatch.setattr(ca, "record", record)
+
+
+def test_what_is_changed_as_it_is_read_is_judged_again(db, people, monkeypatch):  # noqa: F811
+    """One is deleted, one that they had left is written anew, one is moved out of the dates, one to another month:
+    never a text they had not seen, and none passes unsaid."""
+    dates = dict(files_from=datetime(2027, 5, 1), files_to=datetime(2027, 6, 30))
+    deleted, left, out_, other, same = (
+        _event(db, people.otto, people.olga, at=(AT + n * HOUR,), title=f"Number {n}") for n in range(5))
+    _gone(db, left, people.olga, since=AT)
+    case = _case(db, people, people.olga, **dates)
+    june = datetime(2027, 6, 7, 9)
+
+    def meanwhile():
+        _kept(db, case, out_, people.olga, (AT + 2 * HOUR, AT + 3 * HOUR))
+        _again(db, out_, FAR, title="Never seen")
+        _again(db, other, (june, june + HOUR, 0), title="In June")
+        _again(db, left, (AT + HOUR, AT + 2 * HOUR, 0), title="Never seen")
+        db.delete(db.get(m.CalendarEvent, deleted.id))
+        db.commit()
+    _meanwhile(monkeypatch, meanwhile)
+    out = _month(db, case, people, people.olga)
+    assert "Never seen" not in json.dumps(out)
+    assert {e["id"]: (e["title"], e["why"]) for e in out["events"]} == {
+        str(out_.id): (None, cca.MOVED), str(same.id): ("Number 4", None)}
+    assert (out["gone"], out["outside"], out["more"]) == (3, 0, None)
+
+
+def test_a_case_narrowed_as_it_is_read_shows_what_it_covers_then(db, people, monkeypatch):  # noqa: F811
+    event = _event(db, people.olga)
+    _answer(db, event, people.olga, text="Hello")
+    case = _case(db, people, people.olga, people.otto)
+
+    def meanwhile():
+        cases.narrow(db, db.get(m.ComplianceCase, case.id), by=people.uma, calendars=_calendars(people.otto))
+        db.commit()
+    for read in (lambda: _month(db, case, people, people.olga),
+                 lambda: cca.notes(db, case.id, people.uma, people.olga.id, event.id)):
+        with monkeypatch.context() as patch:
+            _meanwhile(patch, meanwhile)
+            assert _why(read) == cca.NO_SUCH_CALENDAR
+        db.add(m.ComplianceCaseScope(case_id=case.id, kind="person_events", target_id=people.olga.id))
+        db.commit()
+    assert _rows(db, "item_copies_opened") == []
+
+
+@pytest.mark.parametrize("goes", ("deleted", "left", "moved"))
+def test_the_notes_of_an_event_that_goes_as_they_are_read_stay_closed(db, people, monkeypatch, goes):  # noqa: F811
+    event = _event(db, people.otto, people.olga)
+    _answer(db, event, people.olga, text="Hello")
+    case = _case(db, people, people.olga, **IN_MAY)
+
+    def meanwhile():
+        if goes == "deleted":
+            db.query(m.CalendarAnswer).delete()
+            db.delete(db.get(m.CalendarEvent, event.id))
+        elif goes == "left":
+            db.query(m.ComplianceCaseEvent).update({"until": GONE_AT, "last_revision": 1})
+        else:
+            _again(db, event, FAR)
+        db.commit()
+    _meanwhile(monkeypatch, meanwhile)
+    assert _why(cca.notes, db, case.id, people.uma, people.olga.id, event.id) == cca.NO_SUCH_EVENT
+    assert _rows(db, "item_copies_opened") == []
+
+
 # --------------------------------------------------------------------------- which month, and the case's dates
+
+def test_an_event_that_turns_out_to_be_outside_the_dates_is_only_counted(db, people):  # noqa: F811
+    """The vault was told the month alone, and the case covers part of it: only the text says when."""
+    late, inside = (_event(db, people.olga, at=(datetime(2027, 5, day, 9),), months=[MAY, MAY], title=f"The {day}")
+                    for day in (20, 10))
+    _answer(db, late, people.olga, text="Hello"), _answer(db, inside, people.olga, text="Hello")
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 9), files_to=datetime(2027, 5, 15))
+    out = _month(db, case, people, people.olga)
+    assert [e["title"] for e in out["events"]] == ["The 10"] and (out["gone"], out["outside"]) == (0, 1)
+    assert "The 20" not in json.dumps(out) and str(late.id) not in json.dumps(out)
+    assert _why(cca.notes, db, case.id, people.uma, people.olga.id, late.id) == cca.NO_SUCH_EVENT
+    assert len(cca.notes(db, case.id, people.uma, people.olga.id, inside.id)["notes"]) == 1
+
+
+def test_the_text_that_says_when_is_the_one_the_notes_are_of(db, people, monkeypatch):  # noqa: F811
+    """Written anew after it was looked at, it may take place outside the dates: its answers are not shown on the word
+    of the text before."""
+    event = _event(db, people.olga, at=(datetime(2027, 5, 10, 9),), months=[MAY, MAY])
+    _answer(db, event, people.olga, text="Hello")
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 9), files_to=datetime(2027, 5, 15))
+    kept = cca.read
+
+    def read(*args, **kw):
+        out, late = kept(*args, **kw), datetime(2027, 5, 20, 9)
+        _again(db, db.get(m.CalendarEvent, event.id), (late, late + HOUR, 0), months=[MAY, MAY])
+        return out
+    monkeypatch.setattr(cca, "read", read)
+    assert _why(cca.notes, db, case.id, people.uma, people.olga.id, event.id) == cca.NO_SUCH_EVENT
 
 def test_an_event_stands_in_each_month_it_takes_place_in(db, people):  # noqa: F811
     series = _event(db, people.olga, at=(AT, AT + timedelta(days=7), datetime(2027, 7, 1, 9)), title="Series")
@@ -236,15 +491,37 @@ def test_a_month_comes_in_pages(db, people, monkeypatch):  # noqa: F811
     ids = [str(_event(db, people.olga, people.bob, at=(AT + n * HOUR,)).id) for n in range(5)]
     case = _case(db, people, people.olga)
     monkeypatch.setattr(cca, "PAGE", 2)
-    pages, at = [], 0
-    while at is not None:
-        out = _month(db, case, people, people.olga, offset=at)
+    pages, more = [], None
+    while more or not pages:
+        out = _month(db, case, people, people.olga, after=cca.place_of(more))
         pages.append([e["id"] for e in out["events"]])
-        at = out["more"]
+        more = out["more"]
     assert pages == [ids[:2], ids[2:4], ids[4:]]
     monkeypatch.setattr(cca, "ROWS_AT_ONCE", 1)
     out = _month(db, case, people, people.olga)
-    assert [e["id"] for e in out["events"]] == ids[:1] and out["more"] == 1, "one always fits"
+    assert [e["id"] for e in out["events"]] == ids[:1] and out["more"].endswith(ids[0]), "one always fits"
+    monkeypatch.setattr(cca, "ROWS_AT_ONCE", 5_000)
+    monkeypatch.setattr(cca, "PAGE_BYTES", 1)
+    assert [e["id"] for e in _month(db, case, people, people.olga)["events"]] == ids[:1], "nor by its text"
+
+
+def test_a_page_goes_on_after_the_last_event_shown(db, people, monkeypatch):  # noqa: F811
+    """Whatever came or went before it meanwhile: none is left out, none comes twice. Several at one moment too, and
+    those the vault was told only the month of, which begin with it."""
+    same = sorted(str(_event(db, people.olga, at=(datetime(2027, 5, 1),)).id) for _ in range(3))
+    told_ = sorted(str(_event(db, people.olga, months=[MAY, MAY]).id) for _ in range(3))
+    later = [str(_event(db, people.olga, at=(AT + n * HOUR,)).id) for n in range(3)]
+    case = _case(db, people, people.olga)
+    monkeypatch.setattr(cca, "PAGE", 2)
+    seen, more, turns = [], None, 0
+    while more or not seen:
+        out = _month(db, case, people, people.olga, after=cca.place_of(more))
+        seen += [e["id"] for e in out["events"]]
+        more, turns = out["more"], turns + 1
+        if turns == 2:
+            db.query(m.CalendarEvent).filter_by(id=uuid.UUID(seen[0])).delete()         # one read already goes
+            db.commit()
+    assert seen == [*sorted(same + told_), *later]
 
 
 # --------------------------------------------------------------------------- the notes
@@ -275,11 +552,11 @@ def test_what_was_written_with_the_answers_is_read_event_by_event(db, people, mo
     assert after is None and sorted(seen) == ["carl", "olga"]
 
 
-def _case_of(db, people, *whose):  # noqa: F811
+def _case_of(db, people, *whose, **kw):  # noqa: F811
     """As _case, approved by somebody who is in none of the events."""
     dora = _user(db, "dora", m.RoleEnum.ADMIN)
     db.commit()
-    return _approve(db, _ask(db, people.uma, _calendars(*whose)), dora)
+    return _approve(db, _ask(db, people.uma, _calendars(*whose), **kw), dora)
 
 
 def test_a_note_that_went_along_from_the_series_opens(db, people):  # noqa: F811
@@ -390,21 +667,52 @@ def test_the_routes_answer_and_refuse(db, people):  # noqa: F811
     event = _event(db, people.olga, people.bob)
     _answer(db, event, people.olga, text="Hello")
     case = _case(db, people, people.olga)
-    answer = SimpleNamespace(headers={})
-    with_ = dict(response=answer, current_user=people.uma, db=db)
-    no_month = dict(month=202713, offset=0, **with_)
-    assert cr.case_calendar_list(case.id, **with_)["calendars"][0]["events"] == 1
-    assert len(cr.case_calendar_month(case.id, people.olga.id, month=MAY, offset=0, **with_)["events"]) == 1
-    assert cr.case_calendar_notes(case.id, people.olga.id, event.id, after=None, **with_)["notes"][0]["text"] == "Hello"
-    assert answer.headers["Cache-Control"] == "no-store"
-    for status, call in ((422, lambda: cr.case_calendar_month(case.id, people.olga.id, **no_month)),
-                         (404, lambda: cr.case_calendar_month(case.id, people.otto.id, month=MAY, offset=0, **with_)),
-                         (404, lambda: cr.case_calendar_list(uuid.uuid4(), **with_)),
-                         (404, lambda: cr.case_calendar_notes(case.id, people.olga.id, uuid.uuid4(), after=None,
-                                                              **with_))):
+    with_ = dict(current_user=people.uma, db=db)
+    may = dict(month=MAY, after=None, **with_)
+
+    def said(coroutine):
+        answer = run_coroutine(coroutine)
+        assert answer.headers["Cache-Control"] == "no-store"
+        return json.loads(answer.body)
+    assert said(cr.case_calendar_list(case.id, **with_))["calendars"][0]["events"] == 1
+    assert len(said(cr.case_calendar_month(case.id, people.olga.id, **may))["events"]) == 1
+    (note,) = said(cr.case_calendar_notes(case.id, people.olga.id, event.id, after=None, **with_))["notes"]
+    assert note["text"] == "Hello"
+    for status, call in ((422, cr.case_calendar_month(case.id, people.olga.id, **{**may, "month": 202713})),
+                         (422, cr.case_calendar_month(case.id, people.olga.id, **{**may, "after": "2"})),
+                         (404, cr.case_calendar_month(case.id, people.otto.id, **may)),
+                         (404, cr.case_calendar_list(uuid.uuid4(), **with_)),
+                         (404, cr.case_calendar_notes(case.id, people.olga.id, uuid.uuid4(), after=None, **with_))):
         with pytest.raises(HTTPException) as refused:
-            call()
+            run_coroutine(call)
         assert refused.value.status_code == status
+
+
+def test_a_case_reads_calendars_in_the_line_of_the_calendars_long_answers(db, people, monkeypatch):  # noqa: F811
+    """One at a time in a process and in the memory they share: a calendar of hundreds of thousands of times, read in
+    two windows at once, was more than a small server has."""
+    from app.core import calendar_lists
+    event, asked = _event(db, people.olga), []
+    case, kept = _case(db, people, people.olga), calendar_lists.answer
+
+    async def answers(db_, account, size, make, line=None):
+        asked.append((account, size, line))
+        return await kept(db_, account, size, make, line)
+    monkeypatch.setattr(calendar_lists, "answer", answers)
+    with_ = dict(current_user=people.uma, db=db)
+    run_coroutine(cr.case_calendar_list(case.id, **with_))
+    run_coroutine(cr.case_calendar_month(case.id, people.olga.id, month=MAY, after=None, **with_))
+    run_coroutine(cr.case_calendar_notes(case.id, people.olga.id, event.id, after=None, **with_))
+    assert asked == [(people.uma.id, size, None) for size in (cca.LISTING_BYTES, cca.PAGE_BYTES, cca.PAGE_BYTES)]
+
+
+def test_the_routes_record_what_they_refuse(db, people):  # noqa: F811
+    from fastapi import HTTPException
+    case, with_ = _case(db, people, people.olga), dict(current_user=people.uma, db=db)
+    for call in (cr.case_calendar_month(case.id, people.otto.id, month=MAY, after=None, **with_),
+                 cr.case_calendar_notes(case.id, people.olga.id, uuid.uuid4(), after=None, **with_)):
+        with pytest.raises(HTTPException):
+            run_coroutine(call)
     refusals = [(r.resource_type, r.details["reason"]) for r in _rows(db, "case_access_refused")]
     assert ("calendar", cca.NO_SUCH_CALENDAR) in refusals and ("calendar", cca.NO_SUCH_EVENT) in refusals
     assert ce.VIEWED == "case_calendar_viewed"

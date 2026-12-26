@@ -297,8 +297,12 @@ class Calendar:
     status: str = MISSING
     about: Optional[dict] = None            # whose it is, and what the case cannot show of it
     events: int = 0
-    not_opened: int = 0                     # of them, those without words
+    not_opened: int = 0                     # of them, those whose words the case cannot open
+    moved: int = 0                          # of them, those moved out of the case's dates
+    changed: int = 0                        # of them, those changed after the case began
+    closed: int = 0                         # of them, those closed to administrators after it began
     gone: int = 0                           # events there as it began, and not when their turn came
+    outside: int = 0                        # events that turned out, open, to take place outside the case's dates
     arcname: Optional[str] = None           # without its ending
     sums: Dict[str, str] = field(default_factory=dict)
 
@@ -363,8 +367,7 @@ def claim(db, case_id, export_id, user, *, unlocked_given=None, sign_in=None, no
             raise ca.Refused(cca.NO_SUCH_CHAT)
         chats.append(Chat(id=str(cid)))
     calendars = [Calendar(id=person) for person in choose_calendars(db, case, person_ids=export.calendar_ids)]
-    events = {c.id: len(calendars_of.in_order(case, calendars_of.calendar_of(db, case, uuid.UUID(c.id))))
-              for c in calendars}
+    events = {c.id: calendars_of.how_many(db, case, uuid.UUID(c.id)) for c in calendars}
     taken = db.execute(update(ComplianceExport).where(
         ComplianceExport.id == export.id, ComplianceExport.fetched_at.is_(None),
         ComplianceExport.created_by == user.id, ComplianceExport.expires_at > now)
@@ -537,8 +540,10 @@ def calendar_rows(calendars: List[Calendar]) -> List[dict]:
     for c in calendars:
         about = c.about or {}
         out.append({"person_id": c.id, "username": about.get("username"), "status": c.status, "events": c.events,
-                    "not_opened": c.not_opened, "changed_since": about.get("changed"),
-                    "deleted_since": about.get("deleted"), "gone_meanwhile": c.gone,
+                    "not_opened": c.not_opened, "moved_out": c.moved, "changed_after_approval": c.changed,
+                    "closed_after_approval": c.closed, "changed_since": about.get("changed"),
+                    "deleted_since": about.get("deleted"), "unknown_since": about.get("unknown"),
+                    "gone_meanwhile": c.gone, "outside_dates": c.outside,
                     "entries": [{"entry": name, "sha256": digest} for name, digest in c.sums.items()]})
     return out
 
@@ -644,9 +649,18 @@ What it holds
                                      sees them, with the answers and what was written with them. The .txt is the same,
                                      to read; the .ics opens in a calendar program, with each time of a series by
                                      itself. A long calendar goes on in "part 2" and so on. manifest.json lists each
-                                     calendar with how many events it has, how many of them could not be opened, and
-                                     how many the case could not show because they were changed after the person had
-                                     left, or deleted.
+                                     calendar with how many events it has, and of them how many could not be opened
+                                     ("not_opened"), how many were changed after the case was approved
+                                     ("changed_after_approval") and how many could no longer be opened by
+                                     administrators from then on ("closed_after_approval"). Those the case could not
+                                     show are counted: changed after the person had left ("changed_since"), deleted
+                                     ("deleted_since"), either of them where it is not known whether they took place
+                                     within the case's dates ("unknown_since"), changed or deleted while this export
+                                     was made ("gone_meanwhile"), or found to take place outside the case's dates once
+                                     they were open ("outside_dates").
+                                     An event that says "moved out of the case's dates" took place within them and was
+                                     moved later: when it was, when it was moved and when it is now is here
+                                     ("moved_out" in the manifest); what it says now is not.
                                      Some events say "cannot be opened by administrators": only the organiser and the
                                      people invited can read what such an event says. This export has when it is, who
                                      organised it and, where the person may see it, who was invited and what they
@@ -911,7 +925,7 @@ class ExportStream:
         """The calendar's events within the case's dates, the earliest first, a page at a time: the case and whom it
         covers checked before each, and the page recorded before a key is opened. None when the case covers it no longer
         (listed LEFT_CASE). An event deleted, or changed after they had left it, since it began is left out, and
-        counted."""
+        counted, up to the moment its text is read (case_calendar_access.whole)."""
         from app.core.models import User
         person, ids, at = uuid.UUID(calendar.id), None, 0
         while ids is None or at < len(ids):
@@ -925,20 +939,14 @@ class ExportStream:
                     calendar.status = LEFT_CASE
                     return
                 if ids is None:
-                    its = calendars_of.calendar_of(db, case, person)
-                    ids = [event.id for event in calendars_of.in_order(case, its)]
+                    ids = [id_ for _when, id_ in calendars_of.in_view(db, case, person)]
                     calendar.about = {"id": calendar.id, "username": ca._usernames(db, [person]).get(calendar.id),
-                                      "changed": its.changed, "deleted": its.deleted}
-                some = ids[at:at + EVENTS_AT_ONCE]
-                there = {event.id: event for event in calendars_of.in_order(
-                    case, calendars_of.calendar_of(db, case, person, some))}
-                standing = [i for i in some if i in there]
-                held = calendars_of.fits(db, standing)
-                if len(held) < len(standing):       # the rest of them begin the next page
-                    some = some[:some.index(standing[len(held)])]
+                                      **calendars_of.not_shown(db, case, person)._asdict()}
+                some = calendars_of.fits(db, ids[at:at + EVENTS_AT_ONCE])
+                there = calendars_of.standing(db, case, person, some)
+                held = [i for i in some if i in there]
                 at += len(some)
-                calendar.gone += len(some) - len(held)
-                user, page = db.get(User, self.user_id), []
+                user, page, outside = db.get(User, self.user_id), [], 0
                 try:
                     ca.record(db, case, user, case_events.EXPORTED, resource_type="calendar", resource_id=person,
                               details={"export_id": str(self.export_id), "events": len(held),
@@ -946,9 +954,13 @@ class ExportStream:
                                        **({"kept_version_ids": by_kept} if (by_kept := calendars_of.kept_ids(
                                            [there[i] for i in held])) else {})})
                     if held:
-                        page = calendars_of.whole(db, case, user, person, [there[i] for i in held])
+                        got = calendars_of.whole(db, self.case_id, user, person, held, now=now)
+                        page = [entry for entry, _sealed in got.shown]
+                        outside = got.outside
+                        calendar.outside += outside
+                    calendar.gone += len(some) - len(page) - outside
                 except ca.Refused as refused:
-                    raise Stopped(refused.reason)
+                    raise Stopped(LEFT_CASE if refused.reason == calendars_of.NO_SUCH_CALENDAR else refused.reason)
             finally:
                 db.close()
             yield page
@@ -988,13 +1000,16 @@ class ExportStream:
                 for ending, texts in (
                         ("json", [(",\n" if count else "\n") + json.dumps(event, ensure_ascii=False)]),
                         ("txt", [as_text.event_text(event, calendar.about["username"])]),
-                        ("ics", as_text.ics(event, self.now))):
+                        ("ics", as_text.ics(event, self.now, calendar.about["username"]))):
                     for text in texts:
                         gathered[ending].append(text)
                         size += len(text)
                 count += 1
                 calendar.events += 1
-                calendar.not_opened += event["why"] is not None
+                calendar.moved += event["why"] == calendars_of.MOVED
+                calendar.not_opened += event["why"] in (calendars_of.PEOPLE_ONLY, calendars_of.CANNOT_OPEN)
+                calendar.changed += event["changed_since"] is not None
+                calendar.closed += event["closed_since"] is not None
             yield sink.take()                       # nothing, most often: the client is found gone all the same
         if gathered is None:
             return

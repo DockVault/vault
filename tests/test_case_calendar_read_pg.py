@@ -1,0 +1,193 @@
+"""Reading a case's calendars while somebody writes into them, on a real PostgreSQL in a throwaway container (docker;
+app/core/case_calendar_access.py). The moment is held open: between the record of a read and the reading, and between
+the reading's first statement and the key, another connection deletes the event, saves it again after the person had
+left, moves it or seals it for its people only. What comes out is what stood at one moment, judged at that moment, and
+never a text the person did not have. And the database's picking of events is the second look's, as offline.
+
+tests/test_case_calendar_read.py covers the rest offline, tests/test_case_events_pg.py what the triggers write.
+"""
+import json
+from datetime import datetime, timedelta
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.orm import sessionmaker
+
+import test_case_calendar_pick as pick
+from test_calendar_pg import engine  # noqa: F401
+from test_case_calendar_read import (AT, FAR, HOUR, IN_MAY, MAY, _again, _answer, _case, _case_of, _event,
+                                     _gone, _month, _why)
+from test_cases import _rows, people, settings  # noqa: F401
+
+from app.core import case_access as ca
+from app.core import case_calendar_access as cca
+from app.core import kept_calendar as kc
+from app.core import models as m
+from app.core import readers
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(scope="module", autouse=True)
+def installed(engine):  # noqa: F811
+    with engine.begin() as c:
+        kc.install(c)
+
+
+@pytest.fixture
+def db(engine):  # noqa: F811
+    with engine.begin() as c:
+        c.execute(text("TRUNCATE users, calendar_events, compliance_cases, item_key_copies, audit_logs CASCADE"))
+    with sessionmaker(bind=engine, autoflush=False)() as session:
+        yield session
+
+
+@pytest.fixture
+def other(db):
+    """Another connection to the same database, as another request has."""
+    with sessionmaker(bind=db.get_bind(), autoflush=False)() as session:
+        yield session
+
+
+def _deletes(session, event):
+    session.delete(session.get(m.CalendarEvent, event.id))
+    session.commit()
+
+
+def _saves(session, event, *times, **words):
+    _again(session, session.get(m.CalendarEvent, event.id), *(times or ((AT, AT + HOUR, 0),)),
+           at=datetime(2099, 6, 1), **words)
+
+
+def _signs_in(session, user):
+    """The auditor's own row is written meanwhile, as every request of theirs may do."""
+    session.query(m.User).filter_by(id=user.id).update({"last_login": datetime(2027, 1, 1)})
+    session.commit()
+
+
+def _after_the_record(monkeypatch, does):
+    kept, done = ca.record, []
+
+    def record(*args, **kw):
+        kept(*args, **kw)
+        if not done:
+            done.append(1)
+            does()
+    monkeypatch.setattr(ca, "record", record)
+
+
+def _before_the_key(monkeypatch, does):
+    kept, done = readers.open_copies, []
+
+    def opens(*args, **kw):
+        if not done:
+            done.append(1)
+            does()
+        return kept(*args, **kw)
+    monkeypatch.setattr(cca.readers, "open_copies", opens)
+
+
+@pytest.mark.parametrize("meanwhile", ("deleted", "saved", "moved", "closed", "left and saved"))
+def test_between_the_record_and_the_reading_the_event_is_judged_again(db, other, people, monkeypatch,  # noqa: F811
+                                                                      meanwhile):
+    event = _event(db, people.otto, people.olga, title="As it was")
+    case = _case(db, people, people.olga, **IN_MAY)
+
+    def does():
+        if meanwhile == "deleted":
+            _deletes(other, event)
+        elif meanwhile == "saved":
+            _saves(other, event, title="Rewritten")
+        elif meanwhile == "moved":
+            _saves(other, event, FAR, title="Never shown")
+        elif meanwhile == "closed":
+            _saves(other, event, readers_="nobody", title="Never shown")
+        else:
+            other.query(m.CalendarPerson).filter_by(event_id=event.id, user_id=people.olga.id).delete()
+            other.commit()
+            _saves(other, event, title="Never shown")
+        _signs_in(other, people.uma)
+    _after_the_record(monkeypatch, does)
+    out = _month(db, case, people, people.olga)
+    assert "Never shown" not in json.dumps(out)
+    assert ([(e["title"], e["why"]) for e in out["events"]], out["gone"]) == {
+        "deleted": ([], 1), "saved": ([("Rewritten", None)], 0), "moved": ([(None, cca.MOVED)], 0),
+        "closed": ([(None, cca.PEOPLE_ONLY)], 0), "left and saved": ([], 1)}[meanwhile]
+    if meanwhile == "closed":
+        assert out["events"][0]["closed_since"] and out["events"][0]["changed_since"]
+
+
+@pytest.mark.parametrize("meanwhile", ("deleted", "saved", "closed"))
+def test_once_the_reading_has_begun_everything_is_of_that_moment(db, other, people, monkeypatch,  # noqa: F811
+                                                                 meanwhile):
+    """The event, its text and the key of it, though all three are gone by the time the key is asked for, and the
+    record of the opened key is written into the same transaction."""
+    event = _event(db, people.otto, people.olga, title="As it was")
+    case = _case(db, people, people.olga)
+
+    def does():
+        if meanwhile == "deleted":
+            _deletes(other, event)
+        else:
+            _saves(other, event, FAR, readers_="server" if meanwhile == "saved" else "nobody", title="Later")
+        _signs_in(other, people.uma)
+    _before_the_key(monkeypatch, does)
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["title"], shown["why"], shown["moved"]) == ("As it was", None, None)
+    (row,) = _rows(db, "item_copies_opened")
+    assert row.details["count"] == 1 and row.case_id == case.id
+
+
+def test_the_notes_are_judged_and_read_at_one_moment_too(db, other, people, monkeypatch):  # noqa: F811
+    event = _event(db, people.otto, people.olga)
+    _answer(db, event, people.olga, text="On my way")
+    case = _case_of(db, people, people.olga, **IN_MAY)
+    with monkeypatch.context() as patch:
+        _before_the_key(patch, lambda: (_deletes(other, event), _signs_in(other, people.uma)))
+        (note,) = cca.notes(db, case.id, people.uma, people.olga.id, event.id)["notes"]
+    assert note["text"] == "On my way"
+    second = _event(db, people.otto, people.olga)
+    _answer(db, second, people.olga, text="On my way")
+    _after_the_record(monkeypatch, lambda: _saves(other, second, FAR))
+    assert _why(cca.notes, db, case.id, people.uma, people.olga.id, second.id) == cca.NO_SUCH_EVENT
+
+
+def test_what_the_triggers_keep_is_what_the_case_shows(db, people):  # noqa: F811
+    """Moved out, deleted, and written anew after they had left it: listed by what the database wrote itself."""
+    june = AT + timedelta(days=40)
+    moved, deleted, left, never, back = (_event(db, people.otto, people.olga, at=(at,))
+                                         for at in (AT, AT, AT, june, AT))
+    case = _case(db, people, people.olga, **IN_MAY)
+    _saves(db, moved, FAR), _saves(db, back, FAR), _saves(db, back)
+    _deletes(db, deleted), _deletes(db, never)
+    _gone(db, left, people.olga, since=AT)
+    _saves(db, left, title="Never shown")
+    shown = {e["id"]: e["why"] for e in _month(db, case, people, people.olga)["events"]}
+    assert shown == {str(moved.id): cca.MOVED, str(back.id): None}
+    (calendar,) = cca.listing(db, case.id, people.uma)["calendars"]
+    assert [calendar[k] for k in ("events", "moved", "changed", "deleted", "unknown")] == [2, 1, 1, 1, 0]
+
+
+@pytest.mark.parametrize("seed", range(4, 8))
+def test_the_database_picks_as_the_rule_says(db, people, seed):  # noqa: F811
+    pick.test_the_database_and_the_second_look_say_the_same_as_the_rule(db, people, seed)
+
+
+def test_a_month_of_very_many_times_is_picked_by_the_database(db, people):  # noqa: F811
+    """What the page takes from the database is a page, whatever there is."""
+    from sqlalchemy import event as happens
+    for n in range(3):
+        _event(db, people.olga, at=tuple(AT + timedelta(hours=k) for k in range(1, 300)), title=f"Number {n}")
+    case, rows = _case(db, people, people.olga), []
+    engine_ = db.get_bind()
+
+    def counts(_conn, cursor, sql, *_a):
+        if "calendar_times" in sql and sql.lstrip().startswith("SELECT"):
+            rows.append(cursor.rowcount)
+    happens.listen(engine_, "after_cursor_execute", counts)
+    try:
+        assert len(cca.in_view(db, case, people.olga.id, MAY, limit=2)) == 2
+        assert cca.how_many(db, case, people.olga.id) == 3
+    finally:
+        happens.remove(engine_, "after_cursor_execute", counts)
+    assert rows and max(rows) <= 3, rows
