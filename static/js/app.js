@@ -2555,8 +2555,9 @@ async function initInviteFlow(token) {
 // page's buttons, and none for an administrator's invitation, which is accepted with the form). The page leaves for
 // the provider with the invitation's token, and the account is made when the provider sends the browser back to the
 // sign-in page. A start the server refuses is said here in its words, as the sign-in page says it; a refusal the
-// provider's answer brings back is said on the sign-in page, in the same words as for any sign-in. A page opened at
-// another address than the vault's own offers none (the provider would send the browser back there) and says where.
+// provider's answer brings back is said on the sign-in page, in the same words as for any sign-in. On a page opened at
+// another address than the vault's own a press starts nothing (the provider would send the browser back there): it says
+// where, with a link that opens this same invitation there.
 // What a refusal of the acceptance said, as words: a sentence, or the first of a form's list of problems (a
 // username the rules refuse), else nothing.
 function _refusalWords(data) {
@@ -2603,12 +2604,6 @@ function _inviteProviders(body, token, info, usernameInput) {
     const box = _el('div', 'invite-providers mt-lg');
     box.id = 'invite-sso';
     const elsewhere = _signInOriginElsewhere({ methods: { origin: info.origin } });
-    if (elsewhere) {
-        box.appendChild(_el('p', 'text-secondary text-sm', 'This invitation can also be accepted through your '
-            + 'organisation\'s sign-in at ' + elsewhere + '. Open your invitation link there to do that.'));
-        body.appendChild(box);
-        return false;
-    }
     box.appendChild(_el('p', 'text-secondary text-sm', 'Or accept it through your organisation\'s sign-in: you sign in '
         + 'there, and your account is made when you come back.'));
     const said = _el('div', 'alert alert-error mt-sm');
@@ -2622,6 +2617,12 @@ function _inviteProviders(body, token, info, usernameInput) {
         button.dataset.provider = provider.id;
         if (typeof provider.icon === 'string' && /^[a-z]{1,20}$/.test(provider.icon)) button.dataset.icon = provider.icon;
         button.addEventListener('click', async () => {
+            if (elsewhere) {
+                said.textContent = button.textContent + ' works at ';
+                said.append(_addressLink(elsewhere, '/?invite=' + encodeURIComponent(token)), '. Open your invitation there.');
+                said.style.display = 'block';
+                return;
+            }
             // An invitation that names no username: the person chooses it first, through a provider too.
             const chosen = _chosenUsername(usernameInput);
             if (usernameInput && chosen.length < 3) {
@@ -2665,8 +2666,7 @@ function _renderInviteForm(token, info, said) {
         sub.appendChild(document.createTextNode('You are claiming the username '));
         sub.appendChild(_el('strong', null, info.username || ''));
     }
-    const providersHere = !!window.Sso && Array.isArray(info.providers) && info.providers.length > 0
-        && !_signInOriginElsewhere({ methods: { origin: info.origin } });
+    const providersHere = !!window.Sso && Array.isArray(info.providers) && info.providers.length > 0;
     sub.appendChild(document.createTextNode(providersHere
         ? (choosable ? ' and set a password' : '. Set a password')
             + ' to finish, or accept it through your organisation\'s sign-in below.'
@@ -3313,13 +3313,18 @@ function _signInOriginElsewhere(policy) {
     return origin && /^https?:\/\//.test(origin) && origin !== location.origin ? origin : '';
 }
 
+// The vault's own address as a link: the words are the address, and it opens ``path`` there.
+function _addressLink(origin, path) {
+    const link = _el('a', null, origin);
+    link.href = origin + path;
+    return link;
+}
+
 // A way to sign in was pressed that works at the vault's own address alone (``elsewhere``, _signInOriginElsewhere): the
 // place that says what went wrong names that address, with a link there. Nothing is started, and the server is asked
 // nothing. ``works``: "Passkeys work", or a provider's name and "works".
 function _saysWhereItWorks(works, elsewhere) {
-    const link = _el('a', null, elsewhere);
-    link.href = elsewhere + '/';
-    _showLoginError(works + ' at ', link, '. Open the vault there.');
+    _showLoginError(works + ' at ', _addressLink(elsewhere, '/'), '. Open the vault there.');
 }
 
 // The view a sign-in through a provider brings the page back to: the hash this page was loaded with (a link to Your

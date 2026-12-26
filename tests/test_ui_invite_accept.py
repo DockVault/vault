@@ -100,14 +100,14 @@ def test_the_page_offers_the_providers_the_invitation_may_be_accepted_through(pa
     uname = "uisso" + str(abs(hash(page)) % 100000)
     token = _mint(admin, uname)
     provider = "00000000-0000-4000-8000-0000000000aa"
-    starts = []
+    starts, there = [], []
 
     def info(route):
         response = route.fetch()
         body = response.json()
         body["providers"] = [{"id": provider, "label": "Company sign-in", "kind": "oidc", "icon": "microsoft",
                               "order": 1}]
-        body["origin"] = page.evaluate("() => location.origin")
+        body["origin"] = there[-1] if there else page.evaluate("() => location.origin")
         route.fulfill(response=response, json=body)
     page.route(re.compile(r".*/invites/[A-Za-z0-9_-]+$"), info)
 
@@ -127,6 +127,18 @@ def test_the_page_offers_the_providers_the_invitation_may_be_accepted_through(pa
         expect(page.locator("#invite-sso-error")).to_have_text("This invitation can no longer be used.", timeout=10000)
         assert len(starts) == 1 and starts[0]["invitation"] == token and len(starts[0]["verifier_hash"]) == 64
         expect(button).to_be_enabled()
+
+        # Opened at another address than the vault's own: a press starts nothing, and the link keeps the invitation.
+        there.append("https://vault.example.test")
+        page.goto(f"/?invite={token}")
+        expect(button).to_have_text(["Company sign-in"], timeout=10000)
+        expect(page.locator("#invite-sso a")).to_have_count(0)
+        button.click()
+        expect(page.locator("#invite-sso-error")).to_have_text(
+            "Company sign-in works at https://vault.example.test. Open your invitation there.")
+        expect(page.locator("#invite-sso-error a")).to_have_attribute(
+            "href", f"https://vault.example.test/?invite={token}")
+        assert len(starts) == 1
     finally:
         page.unroute_all(behavior="ignoreErrors")
         _cleanup(admin, uname)

@@ -128,8 +128,8 @@ def test_the_start_and_the_page_hold_an_invitation_to_one_rule():
 # --------------------------------------------------------------------------- the page
 
 APP_JS = ROOT / "static" / "js" / "app.js"
-_SHIPPED = ("_el", "_inviteCard", "_signInOriginElsewhere", "_refusalWords", "_chosenUsername", "_inviteChoiceClosed",
-            "_inviteProviders", "_renderInviteForm")
+_SHIPPED = ("_el", "_inviteCard", "_signInOriginElsewhere", "_addressLink", "_refusalWords", "_chosenUsername",
+            "_inviteChoiceClosed", "_inviteProviders", "_renderInviteForm")
 _SHIPPED_CONSTANTS = ("_INVITE_CHOICE_CLOSED",)
 
 
@@ -231,17 +231,30 @@ out({ none, older: byId('invite-sso') === null, started });
     assert got["older"] is True and got["started"] == []
 
 
-def test_a_page_opened_at_another_address_says_where_the_providers_work_and_offers_none():
+def test_a_provider_pressed_at_another_address_names_the_vaults_and_keeps_the_invitation():
+    """The buttons stand there as ever and nothing is said beforehand. A press starts nothing: it says at which address
+    the provider works, and the link opens this same invitation there, or the person would come to a sign-in page
+    without it. The words show the address alone, and the invitation's token goes into no link before the press.
+    Mutations: the link without the invitation, the token as it is (unescaped), the press starts one: caught."""
     got = _node(r"""
-_renderInviteForm('the-invite-token', Object.assign({}, INFO, { origin: 'https://vault.example.org' }));
-const box = byId('invite-sso');
-out({ buttons: box.querySelectorAll('button').length, said: box.textContent,
-      href: box.querySelector('a') ? box.querySelector('a').href : null });
+_renderInviteForm('the/invite token', Object.assign({}, INFO, { origin: 'https://vault.example.org',
+                                                               username_choosable: true }));
+const box = byId('invite-sso'), said = byId('invite-sso-error'), buttons = box.querySelectorAll('button');
+const before = { buttons: buttons.map((b) => b.textContent), shown: said.style.display,
+                 links: card.querySelectorAll('a').length,
+                 named: card.textContent.includes('vault.example.org'), sub: card.children[1].textContent };
+buttons[1].click(); buttons[1].click(); await tick();
+const link = box.querySelectorAll('a');
+out({ before, said: said.textContent, shown: said.style.display, link: link.map((a) => [a.textContent, a.href]),
+      disabled: buttons.map((b) => b.disabled), started });
 """)
-    assert got["buttons"] == 0
-    assert got["said"] == ("This invitation can also be accepted through your organisation's sign-in at "
-                           "https://vault.example.org. Open your invitation link there to do that.")
-    assert got["href"] is None                            # the invitation's token goes into no link on the page
+    assert got["before"] == {
+        "buttons": ["Sign in with Contoso", "Fabrikam"], "shown": "none", "links": 0, "named": False,
+        "sub": ("Choose your username and set a password to finish, or accept it through your organisation's "
+                "sign-in below.")}
+    assert got["said"] == "Fabrikam works at https://vault.example.org. Open your invitation there."
+    assert got["shown"] == "block" and got["disabled"] == [False, False] and got["started"] == []
+    assert got["link"] == [["https://vault.example.org", "https://vault.example.org/?invite=the%2Finvite%20token"]]
 
 
 # --------------------------------------------------------------------------- a username the person chooses

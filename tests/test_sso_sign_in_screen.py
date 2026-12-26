@@ -67,7 +67,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 SSO_JS = ROOT / "static" / "js" / "sso.js"
 # The sign-in screen's single sign-on, as shipped; a name that is not in app.js is left out (and its test fails on
 # what the page does, not on a missing name).
-_SHIPPED = ("_el", "_showReasonNote", "_showLoginError", "_signInOriginElsewhere", "_saysWhereItWorks",
+_SHIPPED = ("_el", "_showReasonNote", "_showLoginError", "_signInOriginElsewhere", "_addressLink", "_saysWhereItWorks",
             "_ssoReturnTo", "_signInHold", "_signInHoldEnd", "_ssoSignInCameBack", "_ssoProviderLabel",
             "_initSsoSignIn", "_ssoStartHandOut", "_takeSsoFinishing", "_ssoReloadedNote", "_ssoOnSignInScreen",
             "_ssoSignInBackToASignedInPage", "_ssoResume", "_signInFetch", "_untilThePageGoes")
