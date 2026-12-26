@@ -834,6 +834,10 @@
             }
             if (cut) begins.when = [cut.after];
             if (moved) begins.when = [moved];
+            // What is moved here does not stand in its own way.
+            const itself = !sheet ? null : one ? { event: sheet.event.id, from: one[0], until: one[0] + 1 }
+                : cut ? { event: sheet.event.id, from: after } : { event: sheet.event.id };
+            const busy = (what) => desk.busy({ ...what, without: itself });
             let on = sheet;                                        // the state it is saved over
             let made = false;                                      // the new series is there already
             let counts = null;                                     // whom the vault told of the save
@@ -847,14 +851,14 @@
                 again: (draft) => (on && on.event.people.length > 1 ? desk.askedAgain(on, draft, about).length : 0),
                 start: begins, me, zone: O.zone, habits: O.habits, readers: O.readers, names: W.names, strange,
                 mine: sheet ? sheet.event.mine : null, single: Boolean(one), search: O.search, kind,
-                busy: (what) => desk.busy({ ...what, without: fresh ? null : id }),
+                busy,
                 // What was missing before may be there now.
                 edited: () => {
                     if (W.step() !== step) return;
                     W.edited();
                     W.say('');
                 },
-                find: () => findStep(W, form, !one && !(base && base.months)),
+                find: () => findStep(W, form, busy, !one && !(base && base.months)),
             });
             async function save() {
                 const got = form.draft();
@@ -929,8 +933,8 @@
             return { day: l.day, clock: l.clock, minutes: Math.round((to - from) / 60), zone };
         }
 
-        // `votes`: a vote can be asked for instead of taking one time.
-        function findStep(W, form, votes) {
+        // `ask`: when somebody is busy; `votes`: a vote can be asked for instead of taking one time.
+        function findStep(W, form, ask, votes) {
             const span = form.span();
             const box = el('div', 'cal-find-step');
             const foot = el('div', 'cal-foot');
@@ -942,7 +946,7 @@
             find = window.CalendarFind.mount(box, {
                 people: form.people(), me: me.id, zone: O.zone, day: (span && span.day) || T.local(now(), O.zone).day,
                 minutes: form.minutes(), from: O.habits.from, to: O.habits.to, working: O.habits.working, now, foot,
-                ask: (what) => desk.busy(what),
+                ask,
                 take: (what) => { W.back(); form.setTime(what); },
                 ...(!votes ? {} : { vote: (times, minutes) => { W.back(); form.setVote(times, minutes); } }),
             });

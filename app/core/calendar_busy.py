@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import timedelta
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from app.core import calendar as cal
 
@@ -39,12 +39,20 @@ def answer_size(people: int) -> int:
     return people * (A_PERSON + (MOST_DAYS + 1) * DAY // STEP * A_STRETCH)
 
 
+class Without(NamedTuple):
+    """What somebody moves of an event of their own, which does not stand in its own way: the event, or of a series the
+    times that begin from ``first`` on and before ``until`` (seconds; None: without end)."""
+    event: uuid.UUID
+    first: Optional[int] = None
+    until: Optional[int] = None
+
+
 def read(db, user, people: Sequence[uuid.UUID], first: int, last: int, *, scope: str,
-         without: Optional[uuid.UUID] = None) -> List[dict]:
+         without: Optional[Without] = None) -> List[dict]:
     """For each of ``people`` (``user`` may be one) between two moments (seconds): ``shown``, and where that is True the
     stretches ``busy`` and ``maybe``; ``busy_days`` and ``maybe_days`` for events of whole days, which are the days of
     whatever zone the person is in (midnight UTC of the first day and of the day after the last); and their working
-    hours. ``without``: an event of ``user``'s own that is being moved and does not stand in its own way."""
+    hours. ``without``: what ``user`` is moving."""
     from app.core.models import CalendarBook, CalendarEvent
     cal.require(user)
     people = list(dict.fromkeys(people))
@@ -54,7 +62,7 @@ def read(db, user, people: Sequence[uuid.UUID], first: int, last: int, *, scope:
         raise cal.CalendarError(422, f"Ask for at most {MOST_PEOPLE} people and {MOST_DAYS} days at once.", "too_long")
     # Only its organiser: to anybody else the difference would say who is in an event.
     if without is not None and not db.query(CalendarEvent.id).filter(
-            CalendarEvent.id == without, CalendarEvent.organiser_id == user.id).first():
+            CalendarEvent.id == without.event, CalendarEvent.organiser_id == user.id).first():
         raise cal.CalendarError(404, cal.NOT_FOUND)
     others = [id_ for id_ in people if id_ != user.id]
     may = cal.in_reach(db, user, others, scope, as_admin=False)
@@ -101,9 +109,16 @@ class _Steps:
 def _in_those_days(rows, begin, end, without):
     """``rows``, a query over CalendarPerson, of the times that lie between two moments of the events they are busy
     at."""
+    from sqlalchemy import and_, not_
     from app.core.models import CalendarEvent, CalendarTime
-    return _in_those_months(rows, begin, end, without).join(
+    rows = _in_those_months(rows, begin, end, without).join(
         CalendarTime, CalendarTime.event_id == CalendarEvent.id).filter(*_then(begin, end))
+    if without is None or without.first is None:
+        return rows
+    moved = [CalendarEvent.id == without.event, CalendarTime.starts_at >= cal.EPOCH + timedelta(seconds=without.first)]
+    if without.until is not None:
+        moved.append(CalendarTime.starts_at < cal.EPOCH + timedelta(seconds=without.until))
+    return rows.filter(not_(and_(*moved)))
 
 
 def _in_those_months(rows, begin, end, without):
@@ -111,7 +126,8 @@ def _in_those_months(rows, begin, end, without):
     rows = rows.join(CalendarEvent, CalendarEvent.id == CalendarPerson.event_id).filter(
         CalendarPerson.shows_as == "busy", CalendarEvent.state != cal.CANCELLED,
         CalendarEvent.month_from <= cal.month_of(end), CalendarEvent.month_to >= cal.month_of(begin))
-    return rows if without is None else rows.filter(CalendarEvent.id != without)
+    # Of a series single times: those are left out where times are looked at.
+    return rows if without is None or without.first is not None else rows.filter(CalendarEvent.id != without.event)
 
 
 def _then(begin, end) -> tuple:

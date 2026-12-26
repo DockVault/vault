@@ -201,11 +201,26 @@ def test_everybody_sees_themselves_and_their_own_hours(w):  # noqa: F811
 def test_an_event_that_is_being_moved_is_left_out_for_its_organiser_alone(w):  # noqa: F811
     done = _create(w, w.ada, w.bob)
     _create(w, w.bob, times=(_time(11, 12),))
-    assert _of(w, w.ada, w.bob, without=done.id) == {"busy": [[_at(11), _at(12)]]}
+    assert _of(w, w.ada, w.bob, without=busy.Without(done.id)) == {"busy": [[_at(11), _at(12)]]}
     for who in (w.bob, w.cyd):
         with w.factory() as db:
             assert _refused(busy.read, db, _me(db, who), [w.bob], _at(0), _at(24), scope=SCOPE,
-                            without=done.id)[0] == 404
+                            without=busy.Without(done.id))[0] == 404
+
+
+def test_of_a_series_only_the_times_that_are_moved_are_left_out(w):  # noqa: F811
+    """Else a meeting makes its own guests busy, or its other weeks look free. Mutations: the whole series left out,
+    nothing of it left out, the last moment counted too: each caught."""
+    id_ = _create(w, w.ada, w.bob, times=[_time(9, 10, day) for day in range(4)]).id
+    nines = [[_at(9, day), _at(10, day)] for day in range(4)]
+    last = _at(24, 13)
+
+    def of(*times):
+        return _of(w, w.ada, w.bob, last=last, without=busy.Without(id_, *times)).get("maybe", [])
+    assert of(_at(9, 1), _at(9, 1) + 1) == [nines[0], *nines[2:]]
+    assert of(_at(9, 1), _at(9, 2)) == [nines[0], *nines[2:]]
+    assert of(_at(9, 2)) == nines[:2]
+    assert of(_at(10, 3)) == nines and of() == []
 
 
 def test_who_may_not_use_the_calendar_asks_nothing(w, monkeypatch):  # noqa: F811
@@ -255,7 +270,7 @@ def test_an_event_that_is_being_moved_does_not_fill_its_organisers_days_either(w
     monkeypatch.setattr(busy, "MOST_TIMES", 2)
     id_ = _create(w, w.ada, times=[_time(9, 10, day) for day in range(3)]).id
     assert _of(w, w.ada, w.ada, last=_at(24, 13))["busy"] == THROUGHOUT
-    assert _of(w, w.ada, w.ada, last=_at(24, 13), without=id_) == {}
+    assert _of(w, w.ada, w.ada, last=_at(24, 13), without=busy.Without(id_)) == {}
 
 
 def test_nobody_makes_somebody_else_busy_by_filling_their_calendar(w, monkeypatch):  # noqa: F811
@@ -325,9 +340,13 @@ def test_the_route_says_times_and_never_what(r, monkeypatch):  # noqa: F811
     said = json.dumps(answer)
     assert str(done.id) not in said and Toy.seal("Secret") not in said
     assert set(answer["people"][1]) == {"id", "shown", "busy", "maybe", "busy_days", "maybe_days", *busy.HABITS}
-    assert r.ask(r.ada, "POST", "/calendar/busy", {**body, "without": str(done.id)})[1]["people"][0]["busy"] == []
-    assert r.ask(r.bob, "POST", "/calendar/busy", {**body, "without": str(done.id)})[0] == 404
-    for wrong in ({"people": []}, {"people": [str(uuid.uuid4())] * 51}, {"to": "x"}, {"title": 1}):
+    its = {"event": str(done.id)}
+    for without, there in ((its, 0), ({**its, "from": _at(9), "until": _at(9) + 1}, 0), ({**its, "from": _at(10)}, 1)):
+        got = r.ask(r.ada, "POST", "/calendar/busy", {**body, "without": without})
+        assert got[0] == 200 and len(got[1]["people"][0]["busy"]) == there, without
+    assert r.ask(r.bob, "POST", "/calendar/busy", {**body, "without": its})[0] == 404
+    for wrong in ({"people": []}, {"people": [str(uuid.uuid4())] * 51}, {"to": "x"}, {"title": 1},
+                  {"without": str(done.id)}, {"without": {"from": 1}}):
         assert r.ask(r.cyd, "POST", "/calendar/busy", {**body, **wrong})[0] == 422, wrong
     r.limiter = "full"
     assert r.ask(r.cyd, "POST", "/calendar/busy", body)[0] == 429

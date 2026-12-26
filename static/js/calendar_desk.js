@@ -935,6 +935,7 @@
             },
             book: () => api('GET', '/calendar/book'),
             keepHabits: (habits) => api('PUT', '/calendar/habits', habits),
+            // `without`: { event, from, until }, an event of one's own, or those of its times, that is being moved.
             busy: async ({ people, from, to, without = null }) => (
                 await api('POST', '/calendar/busy', { people, from, to, without })).people,
             newId: () => crypto.randomUUID(),

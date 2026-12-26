@@ -243,11 +243,17 @@ class Whose(Body):
     organiser: uuid.UUID
 
 
+class Moved(Body):
+    event: uuid.UUID
+    first: Optional[Seconds] = Field(None, alias="from")
+    until: Optional[Seconds] = None
+
+
 class Busy(Body):
     people: List[uuid.UUID] = Field(min_length=1, max_length=calendar_busy.MOST_PEOPLE)
     first: Seconds = Field(alias="from")
     last: Seconds = Field(alias="to")
-    without: Optional[uuid.UUID] = None
+    without: Optional[Moved] = None
 
 
 def _moment(seconds: int) -> datetime:
@@ -389,10 +395,12 @@ async def calendar_notes(event_id: uuid.UUID, after: Optional[uuid.UUID] = None,
 async def calendar_when_busy(body: Busy, current_user: User = Depends(get_current_user),
                              db: Session = Depends(get_db)):
     """When ``people`` are busy between ``from`` and ``to`` (at most 50 people, 14 days): times, never what
-    (app/core/calendar_busy.py). ``without``: an event of the caller's own that is being moved."""
+    (app/core/calendar_busy.py). ``without``: an event of the caller's own that is being moved, or of a series the
+    times ``from`` one on and before ``until``."""
+    without = calendar_busy.Without(*body.without.model_dump().values()) if body.without else None
     return await _long(db, current_user, BUSY_LIMIT, lambda: calendar_busy.answer_size(len(body.people)), lambda: {
         "people": calendar_busy.read(db, current_user, body.people, body.first, body.last, scope=_scope(db),
-                                     without=body.without)}, calendar_lists.BUSY)
+                                     without=without)}, calendar_lists.BUSY)
 
 
 @router.post("/calendar/keys")

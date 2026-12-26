@@ -133,6 +133,31 @@ def _series(people, *invited, **more):  # noqa: F811
 
 # ---- writing one ----
 
+def test_a_meeting_does_not_make_its_own_guests_busy(win, people):
+    """Who is invited to it said "Perhaps busy" because of that very meeting: for one week of a series, for the rest of
+    it, for the whole, and where a time is looked for. Its other weeks do count for the one week that is moved.
+    Mutations: nothing is left out, the whole series is left out for one week, the finding asks by itself: caught."""
+    id_ = _series(people, "bob")
+    second = at("2027-03-08", "09:00") // 1000
+    bob = win.box.locator(".cal-form .cal-person", has_text="bob")
+    for which in ("Only this one", "This one and all after it", "The whole series"):
+        win.open("ada", id_, second)
+        win.press("Edit")
+        win.box.get_by_label(which).check()
+        win.press("Go on")
+        expect(bob).to_contain_text("Free")
+    win.open("ada", id_, second)
+    win.press("Edit")
+    win.press("Go on")
+    win.press("Find a time when everybody can")
+    expect(win.box.locator(".cal-find-lane").first).to_be_visible()
+    expect(win.box.locator(".cal-find-unsure")).to_have_count(0)
+    win.press("Go back")
+    win.box.get_by_label("Day", exact=True).fill("2027-03-15")
+    expect(bob).to_contain_text("Perhaps busy")
+
+
+
 def test_what_the_browser_draws_in_a_field_is_seen_on_dark_ground(win, page):
     """The little calendar and clock were black on it."""
     win.open("ada")
