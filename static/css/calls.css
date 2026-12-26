@@ -363,9 +363,7 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
 .call-check-btn { font-size: var(--text-sm, .875rem); min-height: 36px; padding: .4rem .9rem; }
 .call-strip-btn:hover, .call-check-btn:hover:not(:disabled) { background: #2b3a4a; }
 .call-check-btn:disabled { opacity: .45; cursor: default; }
-.call-strip-btn:focus-visible, .call-check-btn:focus-visible {
-    outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--call-brand, #0f766e) 55%, transparent);
-}
+.call-strip-btn:focus-visible, .call-check-btn:focus-visible { outline: 3px solid #5eead4; outline-offset: 2px; }
 .call-notes { display: flex; flex-direction: column; align-items: center; gap: .35rem; }
 .call-notes:empty { display: none; }
 .call-note {
