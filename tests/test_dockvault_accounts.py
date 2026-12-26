@@ -106,6 +106,8 @@ def test_the_reset_link_goes_to_the_terminal_only(app, monkeypatch, capsys):
     assert tool.calls[-1] == ["reset-password", "--username", "alice", "--confirm-username", "alice"]
     assert "THE-ONE-TIME-TOKEN" not in capsys.readouterr().out
     assert len(app.shown) == 1 and SECRET in app.shown[0]
+    assert ("Until then the old password still signs in: if somebody else may know it, use --temporary-password instead, "
+            "which ends it at once.") in app.shown[0]
 
 
 def test_a_temporary_password_is_asked_for_and_shown_the_same_way(app, monkeypatch, capsys):
@@ -116,7 +118,7 @@ def test_a_temporary_password_is_asked_for_and_shown_the_same_way(app, monkeypat
                        "--temporary-password", "--non-interactive"))
     assert tool.calls[-1][-1] == "--temporary-password"
     assert "Tmp-Pw-123!x" not in capsys.readouterr().out
-    assert "Tmp-Pw-123!x" in app.shown[0] and "change it" in app.shown[0]
+    assert "Tmp-Pw-123!x" in app.shown[0] and "change it" in app.shown[0] and "old password" not in app.shown[0]
 
 
 @pytest.mark.parametrize("stay, said", [

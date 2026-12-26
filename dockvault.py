@@ -15147,7 +15147,9 @@ class DockVault:
             heading = "PASSWORD RESET LINK (shown once)"
             minutes = answer.get("expires_in_minutes")
             advice = ("Give it to %s over a trusted channel. It works once%s, and signs the account out "
-                      "everywhere when used." % (username, " and expires in %s minutes" % minutes if minutes else ""))
+                      "everywhere when used. Until then the old password still signs in: if somebody else may know "
+                      "it, use --temporary-password instead, which ends it at once."
+                      % (username, " and expires in %s minutes" % minutes if minutes else ""))
             if (answer.get("secret") or "").startswith("/"):
                 advice += " Open it on your vault's address (ALLOWED_HOSTS is not set, so it has no host)."
         print(pal.paint("  Done for %s; recorded as the host operator's change." % username, "green"))
