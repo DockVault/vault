@@ -778,6 +778,77 @@ def test_an_answer_and_its_note_are_read_by_the_organiser_and_the_writer_only(w)
     assert bobs(w.cyd) == [{"answer": "maybe", "time": -1, "revision": 1}] and _notes(w, w.cyd, done.id)["notes"] == []
 
 
+def _answers(w, who, id_):
+    """Name -> what ``who`` sees that they answered, and with which number and revision."""
+    return {p["name"]: [(a["answer"], a["time"], a.get("number"), a["revision"]) for a in p["answers"]]
+            for p in _one(w, who, id_)["people"] if p["answers"]}
+
+
+def test_what_was_said_to_a_time_goes_along_where_its_event_stays_at_that_time(w):
+    series = _create(w, w.ada, w.bob, w.cyd, w.dan, times=WEEKLY).id
+    second = WEEKLY[1][0]
+    _answer(w, w.bob, series, 1, "yes", note=_note(w, w.bob, w.ada, 1, "Gladly"))
+    _answer(w, w.cyd, series, 1, "yes")
+    _answer(w, w.cyd, series, 1, "no", time_at=second, note=_note(w, w.cyd, w.ada, 2, "Not on this day"))
+    _answer(w, w.dan, series, 1, "yes", time_at=WEEKLY[2][0])
+    everybody = [w.bob, w.cyd, w.dan]
+    one = _move(w, w.ada, series, 1, w.bob, w.cyd, w.dan, in_series=everybody).id
+    # Each with what counted for that time, and the note as it was sealed. Dan had said nothing to it.
+    assert _answers(w, w.ada, one) == {"bob": [("yes", -1, 1, 1)], "cyd": [("no", -1, 2, 1)]}
+    assert {n["person"]: n["text"] for n in _notes(w, w.ada, one)["notes"]} == {
+        str(w.bob): Toy.seal("Gladly"), str(w.cyd): Toy.seal("Not on this day")}
+    assert _answers(w, w.bob, one)["cyd"] == [("no", -1, None, 1)], "the others see it, as they did"
+    assert _answers(w, w.ada, series)["cyd"] == [("yes", -1, 1, 1), ("no", cf.seconds(second), 2, 1)], "and it stays"
+    # The number goes on from there, and another time takes these answers away like any others.
+    assert _answer(w, w.cyd, one, 1, "maybe").news == [] and _answers(w, w.ada, one)["cyd"] == [("maybe", -1, 3, 1)]
+    _change(w, w.ada, one, 1, *everybody, times=((second + timedelta(hours=1), second + timedelta(hours=2), 0),))
+    assert _one(w, w.ada, one)["asked_revision"] == 2
+
+
+@pytest.mark.parametrize("how", ["later", "longer", "vote", "asked anew", "not in it"])
+def test_what_was_said_to_another_time_does_not_go_along(w, how):
+    series = _create(w, w.ada, w.bob, w.cyd, times=WEEKLY).id
+    _answer(w, w.bob, series, 1)
+    start, end, _what = WEEKLY[1]
+    hour, both, more = timedelta(hours=1), [w.bob, w.cyd], {}
+    if how == "asked anew":
+        _change(w, w.ada, series, 1, *both, times=(*WEEKLY, (WEEKLY[-1][0] + timedelta(days=7),
+                                                             WEEKLY[-1][1] + timedelta(days=7), 0)))
+    more = {"later": {"times": ((start + hour, end + hour, 0),)}, "longer": {"times": ((start, end + hour, 0),)},
+            "vote": {"state": "vote"}}.get(how, {})
+    one = _move(w, w.ada, series, 1, *(both[1:] if how == "not in it" else both), in_series=both, **more).id
+    assert _answers(w, w.ada, one) == {} and _rows(w, "calendar_answers", event_id=one) == []
+
+
+def test_an_answer_the_others_could_not_see_goes_along_unseen(w):
+    series = _create(w, w.ada, w.bob, w.cyd, times=WEEKLY, people_visible=False).id
+    _answer(w, w.bob, series, 1)
+    one = _move(w, w.ada, series, 1, w.bob, w.cyd, in_series=[w.bob, w.cyd], people_visible=True).id
+    assert _one(w, w.cyd, one)["people_visible"] and _answers(w, w.cyd, one) == {}
+    [(word, _time, _number, revision)] = _answers(w, w.ada, one)["bob"]
+    assert word == "yes" and revision >= _one(w, w.ada, one)["asked_revision"], "and counts for the organiser"
+    # What is said from now on is seen.
+    _answer(w, w.cyd, one, 1, "maybe")
+    assert _answers(w, w.bob, one)["cyd"] == [("maybe", -1, None, 1)]
+
+
+@pytest.mark.parametrize("before, after, opens", [("server", "server", True), ("server", "nobody", False)])
+def test_the_vault_opens_a_note_that_went_along_only_where_it_may_open_the_event(w, before, after, opens):
+    w.rule("choose_server")
+    series = _create(w, w.ada, w.bob, times=WEEKLY, readers_="server", key=KEY).id
+    _answer(w, w.bob, series, 1, note=_note(w, w.bob, w.ada, 1, readers_="server", key=KEY))
+    times = _times(w, series, at_1=2)
+    whole = cal.Series(series, _seen(w, series, 1), _save(w, w.ada, w.bob, before="server", readers_="server", key=KEY,
+                                                          of=series, times=times))
+    one = _create(w, w.ada, w.bob, series=whole, replaces=times[1][0], times=(times[1][:2] + (0,),), readers_=after,
+                  **({"key": KEY} if opens else {})).id
+    [row] = _rows(w, "calendar_answers", event_id=one)
+    with w.factory() as db:
+        item = readers.Item("answer", row["id"], 1, row["sealed_note"])
+        found = readers.open_copies(db, [item], why=readers.FOR_A_PERSON_WITHOUT_A_KEY, person=_me(db, w.ada))
+    assert found == {row["id"]: KEY if opens else readers.MISSING}
+
+
 def test_notes_are_read_so_many_at_once(w, monkeypatch):
     done = _create(w, w.ada, w.bob, w.cyd, times=WEEKLY)
     for who in (w.bob, w.cyd):

@@ -5798,7 +5798,7 @@ class CalendarEvent(Base):
         CheckConstraint("vote_ends IS NULL OR state = 'vote'", name='ck_calendar_event_vote_ends'),
         CheckConstraint('(series_id IS NULL) = (replaces IS NULL)', name='ck_calendar_event_replaces'),
         CheckConstraint('month_from <= month_to', name='ck_calendar_event_months'),
-        CheckConstraint('revision >= 1 AND asked_revision >= 1 AND asked_revision <= revision '
+        CheckConstraint('revision >= 1 AND asked_revision >= 0 AND asked_revision <= revision '
                         'AND open_since >= 1 AND open_since <= revision', name='ck_calendar_event_revision'),
         CheckConstraint(' AND '.join(f'(list_text IS NULL) = ({column} IS NULL)' for column in (
             'list_sha384', 'list_key', 'list_key_sha384', 'list_sender_key')), name='ck_calendar_event_list'),
@@ -5888,7 +5888,9 @@ class CalendarAnswer(Base):
     server's word. The note is sealed in their browser (``sealed_note``) under a key wrapped for the organiser and for
     themselves (``sender_key``: with which of their public keys, as for an event); ``number`` counts this person's
     answers to this event, and the note is bound to it. ``readers`` says who can open the note, as for an event, and is
-    empty where there is none. ``suggestion``: the note suggests another time ('made'; which one, the note alone says),
+    empty where there is none. An answer to one time of a series goes along to the event that this time gets of its own
+    (app/core/calendar.py _take_along): a row there with the same note, still bound to the series, and the revision 0
+    where the others in it could not see it. ``suggestion``: the note suggests another time ('made'; which one, the note alone says),
     or the organiser took it ('taken'): then the answer is a yes to the revision that has that time, and the note is
     still the one it was suggested with. Goes with the person's place in the event."""
     __tablename__ = 'calendar_answers'
@@ -5916,7 +5918,7 @@ class CalendarAnswer(Base):
         UniqueConstraint('event_id', 'user_id', 'time_at', name='uq_calendar_answer'),
         Index('idx_calendar_answer_user', 'user_id'),
         CheckConstraint("answer IN ('yes', 'no', 'maybe')", name='ck_calendar_answer'),
-        CheckConstraint('number >= 1 AND revision >= 1', name='ck_calendar_answer_numbers'),
+        CheckConstraint('number >= 1 AND revision >= 0', name='ck_calendar_answer_numbers'),
         CheckConstraint("readers IS NULL OR readers IN ('server', 'nobody')", name='ck_calendar_answer_readers'),
         CheckConstraint("suggestion IS NULL OR (sealed_note IS NOT NULL AND (suggestion = 'made' "
                         "OR (suggestion = 'taken' AND answer = 'yes')))", name='ck_calendar_answer_suggestion'),

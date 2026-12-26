@@ -841,7 +841,7 @@
             const strange = Boolean(base) && !D.workable(sheet.words);
             const had = sheet && K.keyOf(sheet.event);
             const kind = kindField(W, had);
-            const about = one ? { one: one[0] } : cut ? { after } : {};
+            const about = one ? { one } : cut ? { after } : {};
             const form = F.mount(box, {
                 again: (draft) => (on && on.event.people.length > 1 ? desk.askedAgain(on, draft, about).length : 0),
                 start: begins, me, zone: O.zone, habits: O.habits, readers: O.readers, names: W.names, strange,

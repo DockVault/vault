@@ -225,6 +225,25 @@ def settle(db, item: Item, readers: str, key: Optional[bytes], *, opens: Callabl
                                                     number=item.number, holder=SERVER)))
 
 
+def copy_along(db, item: Item, to: uuid.UUID) -> None:
+    """Where there is a copy that opens ``item``, one for the same text under the id ``to`` as well, in the caller's
+    transaction. The key is opened and sealed again in here and handed to nobody, so no row in the log says that
+    somebody read something. A copy that does not open is not brought along."""
+    from app.core.models import ItemKeyCopy
+    kept = db.query(ItemKeyCopy.sealed_key, ItemKeyCopy.created_by).filter(
+        ItemKeyCopy.kind == _known(item.kind), ItemKeyCopy.item_id == item.id, ItemKeyCopy.number == item.number,
+        ItemKeyCopy.holder == SERVER).first()
+    if kept is None:
+        return
+    its = {"kind": item.kind, "number": item.number, "holder": SERVER}
+    try:
+        key = open_item_key(kept.sealed_key, item.text, item_id=item.id, **its)
+    except ValueError:
+        return
+    db.add(ItemKeyCopy(item_id=to, created_by=kept.created_by,
+                       sealed_key=seal_item_key(key, item.text, item_id=to, **its), **its))
+
+
 def drop_copies(db, kind: str, item_ids) -> None:
     """The copies of the items ``item_ids`` (a list, or a select of them) that nothing but its people may open any
     more, in the caller's transaction."""

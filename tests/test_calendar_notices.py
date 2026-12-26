@@ -199,7 +199,7 @@ def test_whose_answer_a_new_time_took_away_is_asked_for_another_one(told):
     _answer(told, told.bob, series, 1)
     [news] = _change(told, told.ada, series, 1, told.bob, times=WEEKLY[:2]).news
     assert (news.kind, news.again) == ("changed", frozenset())
-    # A time that gets an event of its own has no answer of theirs there.
+    # An event of its own at another time takes no answer along.
     [news] = _move(told, told.ada, series, 1, told.bob, in_series=[told.bob], times=(TEN,)).news[1:]
     assert (news.kind, _names(told, news.again)) == ("changed", {"bob"})
 

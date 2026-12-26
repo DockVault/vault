@@ -295,6 +295,25 @@ def test_a_copy_that_does_not_open_is_not_a_missing_one(w, monkeypatch):
     assert (last["count"], last["item_ids"], last["failed"]) == (0, [], 1)
 
 
+def test_a_copy_goes_along_to_the_same_text_under_another_id(w, monkeypatch):
+    kept, none, there = _thing(2), _thing(), [uuid.uuid4() for _ in range(3)]
+    _settle(w, kept, "server", KEY)
+
+    def along(*pairs):
+        with w.factory() as db:
+            for item, to in pairs:
+                readers.copy_along(db, item, to)
+            db.commit()
+    along((kept, there[0]), (none, there[1]), (_thing(1, id_=kept.id), there[1]))
+    assert _audited(w) == [], "nobody was given a key"
+    assert _open(w, _thing(2, id_=there[0]), _thing(id_=there[1])) == {there[0]: KEY, there[1]: readers.MISSING}
+    assert _open(w, kept) == {kept.id: KEY}, "and it stays where it was"
+    assert _open(w, _thing(2, NEW_TEXT, there[0])) == {there[0]: readers.CANNOT_OPEN}, "for that text alone"
+    monkeypatch.setattr(security.settings, "encryption_key", security.settings.encryption_key + "x")
+    along((kept, there[2]))
+    assert len(_kept(w)) == 2
+
+
 def test_who_asked_and_why_is_written_with_what_was_opened(w):
     one, two, none = _thing(), _thing(), _thing()
     for item in (one, two):
@@ -364,7 +383,8 @@ def test_the_copies_are_opened_from_the_places_named_here_only():
     assert _callers("open_copies") == CALLERS
     # Nobody goes round it: the seal and the table are this module's alone.
     assert _callers("open_item_key", "seal_item_key") == {
-        ("app/core/readers.py", None), ("app/core/readers.py", "settle"), ("app/core/readers.py", "open_copies")}
+        ("app/core/readers.py", None), ("app/core/readers.py", "settle"), ("app/core/readers.py", "open_copies"),
+        ("app/core/readers.py", "copy_along")}
     assert {where for where, _ in _callers("ItemKeyCopy")} == {"app/core/readers.py"}
     named = {p.relative_to(ROOT).as_posix() for p in (ROOT / "app").rglob("*.py")
              if "item_key_copies" in p.read_text(encoding="utf-8")}

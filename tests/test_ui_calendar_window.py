@@ -1050,6 +1050,73 @@ def test_the_form_says_whose_answers_another_time_takes_away(win, people):
     expect(said).to_be_hidden()
 
 
+def test_a_time_that_gets_an_event_of_its_own_and_stays_keeps_its_answers(win, people):
+    id_ = _series(people, "bob", "cyd")
+    first, week = at(DAY, "09:00") // 1000, 7 * 86400
+    people.do("bob", ANSWER, id_, {"answer": "yes", "text": "Gladly"})
+    people.do("cyd", ANSWER, id_, {"answer": "no", "text": "Not then", "time": first + week})
+    win.open("ada", id_, first + week)
+    win.press("Edit")
+    win.box.get_by_label("Only this one").check()
+    win.press("Go on")
+    win.box.get_by_label("Title").fill("With a guest")
+    expect(win.box.locator(".cal-again")).to_be_hidden()
+    win.press("Save")
+    own = win.closed()
+    assert own != id_ and win.said() is None, "nobody is asked, and nobody is told"
+    win.open("ada", own)
+    for name, said, note in (("bob", "Yes", "Gladly"), ("cyd", "No", "Not then")):
+        row = win.box.locator(".cal-person", has_text=name)
+        expect(row).to_contain_text(note)                       # its note is the person's own, and says the same
+        expect(row.locator(".cal-state")).to_have_text(said)
+        expect(row).not_to_contain_text(re.compile("vault|something else"))
+    win.open("bob", own)
+    expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
+    expect(win.box.locator(".cal-again")).to_have_count(0)
+    win.press("Maybe")                                          # and answered anew it is an answer to this event
+    expect(win.box.get_by_role("button", name="Maybe")).to_have_attribute("aria-pressed", "true")
+    win.open("ada", own)
+    expect(win.box.locator(".cal-person", has_text="bob").locator(".cal-state")).to_have_text("Maybe")
+    expect(win.box.locator(".cal-person", has_text="bob")).not_to_contain_text(re.compile("vault|something else"))
+
+
+def test_an_answer_of_a_series_counts_for_no_time_it_was_not_given_to(win, people):
+    """That an answer went along is the vault's word alone; the page takes it for the very time it was given to."""
+    id_ = _series(people, "bob")
+    first, week = at(DAY, "09:00") // 1000, 7 * 86400
+    people.do("bob", ANSWER, id_, {"answer": "yes", "text": "To all of them"})
+    people.do("bob", ANSWER, id_, {"answer": "yes", "text": "The first", "time": first})
+    _status, there = people.w.ask(people.w.ada, "GET", f"/calendar/events/{id_}/notes")
+    [of_the_first] = [note for note in there["notes"] if note["time"] == first]
+    draft = people.new("ada", "bob", when=[{"day": "2027-03-08", "clock": "09:00", "minutes": 60,
+                                            "zone": "Europe/Athens"}])
+    people.do("ada", "desk.readOne(a).then((s) => desk.save({ ...b, series: { sheet: s, start: c } }, d))",
+              id_, draft, first + week)
+    row = win.box.locator(".cal-person", has_text="bob")
+
+    def says(change, note):
+        people.change = change
+        win.open("ada", draft["id"])
+        expect(row).to_contain_text(note)
+        return row.inner_text()
+
+    def another_note(answer):
+        for one in answer.get("notes", []) if isinstance(answer, dict) else []:
+            one.update({name: of_the_first[name] for name in ("text", "key", "number", "sender_key")})
+        return answer
+
+    def still_counts(answer):
+        for one in answer.get("events", []) if isinstance(answer, dict) else []:
+            one.update(asked_revision=1)
+        return answer
+    assert "something else" not in says(None, "To all of them")
+    assert "something else" in says(another_note, "The first")
+    people.change = None
+    people.do("ada", "desk.readOne(a).then((s) => desk.save(desk.draftOf(s, { when: b }), c))", draft["id"],
+              [{**draft["when"][0], "clock": "11:00"}])
+    assert "something else" in says(still_counts, "To all of them")
+
+
 def test_the_form_of_a_series_says_whose_answers_do_not_go_along(win, people):
     id_ = _series(people, "bob", "cyd")
     first, week = at(DAY, "09:00") // 1000, 7 * 86400
@@ -1062,6 +1129,9 @@ def test_the_form_of_a_series_says_whose_answers_do_not_go_along(win, people):
         win.press("Edit")
         win.box.get_by_label(which).check()
         win.press("Go on")
+        if which == "Only this one":                            # the same time keeps them
+            expect(said).to_have_text("")
+            win.box.get_by_label("From", exact=True).fill("12:00")
         expect(said).to_have_text(f"{count} answered. They are asked again." if count else "")
 
 

@@ -715,7 +715,10 @@ def create(db, user, event_id, save: Save, *, scope: str, series: Optional[Serie
         _check_count(db, user, 1)
         done = _add(db, user, id_, book, save, scope=scope, whole=whole, replaces=replaces)
         if whole is not None:
-            done.news = _news_of_its_own(db, whole.id, replaces, save, done.news)
+            moved = _is_moved(db, whole.id, replaces, save)
+            done.news = _news_of_its_own(db, whole, replaces, moved, done.news)
+            if not moved:
+                _take_along(db, id_, whole, replaces, save)
             again = _save_again(db, user, whole, book, series.seen, series.save, scope=scope)
             done.tell |= again.tell
             done.news += again.news
@@ -803,15 +806,46 @@ def _stand_already(db, user, events) -> bool:
         there[id_] == cf.text_sha384(cf.text_of(cf.EVENT, save.text)) for id_, save, _as in events)
 
 
-def _news_of_its_own(db, series_id, replaces: datetime, save: Save, news: List[News]) -> List[News]:
-    """``news`` of a new event for one time of a series, as they are for those in the series already: no invitation, and
-    a change only where the time is another one."""
-    from app.core.models import CalendarEvent, CalendarTime
-    there = people_of(db, series_id)
-    said = _answered(db, db.get(CalendarEvent, series_id), replaces)
+def _is_moved(db, series_id, replaces: datetime, save: Save) -> bool:
+    """Whether the new event for the time ``replaces`` of a series is at another time than that one."""
+    from app.core.models import CalendarTime
     ends = db.query(CalendarTime.ends_at).filter(CalendarTime.event_id == series_id,
                                                  CalendarTime.starts_at == replaces).scalar()
-    moved = save.state != PLANNED or [time[:2] for time in save.times] != [(replaces, ends)]
+    return save.state != PLANNED or [time[:2] for time in save.times] != [(replaces, ends)]
+
+
+def _take_along(db, id_, whole, replaces: datetime, save: Save) -> None:
+    """What the people of the new event ``id_`` said to the time ``replaces`` of its series ``whole`` stands for it too:
+    it is at that very time, so nobody is asked again. Their notes go along as they are. A note stays bound to the
+    series it was written to, and a page opens it as that (docs/design/vault-calendar-encryption-v1.md, 3.2).
+
+    An answer the others in the series could not see gets a revision from before there was one that they can. So it is
+    not shown to them here either, and still counts. What this adds to the storage of whoever answered is counted, and
+    refuses the organiser nothing."""
+    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson
+    said = {row.user_id: row for row in db.query(CalendarAnswer).populate_existing().filter(
+        CalendarAnswer.event_id == whole.id, CalendarAnswer.user_id.in_(save.people),
+        CalendarAnswer.revision >= whole.asked_revision, CalendarAnswer.time_at.in_((ALL_TIMES, replaces))).order_by(
+        CalendarAnswer.time_at)}                        # one to that very time comes after one to all, and counts
+    same = [column.name for column in CalendarAnswer.__table__.columns
+            if column.name not in ("id", "event_id", "time_at", "revision")]
+    for row in said.values():
+        seen = whole.people_visible and row.revision >= whole.open_since
+        along = CalendarAnswer(id=uuid.uuid4(), event_id=id_, time_at=ALL_TIMES, revision=1 if seen else 0,
+                               **{name: getattr(row, name) for name in same})
+        db.add(along)
+        db.query(CalendarPerson).filter(CalendarPerson.event_id == id_, CalendarPerson.user_id == row.user_id).update(
+            {"answer_no": row.number}, synchronize_session=False)
+        if not seen:
+            db.get(CalendarEvent, id_).asked_revision = 0
+        if row.readers == readers.SERVER == save.shown.readers:
+            readers.copy_along(db, readers.Item(cs.ANSWER, row.id, row.number, row.sealed_note), along.id)
+
+
+def _news_of_its_own(db, whole, replaces: datetime, moved: bool, news: List[News]) -> List[News]:
+    """``news`` of a new event for one time of the series ``whole``, as they are for those in the series already: no
+    invitation, and a change only where the time is another one."""
+    there, said = people_of(db, whole.id), _answered(db, whole, replaces)
     out = []
     for one in news:
         out += [one._replace(people=one.people - there)] + (

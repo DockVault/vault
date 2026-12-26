@@ -163,6 +163,19 @@ is not asked again. There is no note that says yes, so a page looks for this in 
 with is of an earlier revision, and its `proposes` is the one time the event has now. Where that is not so, the page
 says that the note says something else.
 
+**An answer that went along.** One time of a series can get an event of its own. Where that event is at the very time
+it stands for, the answers that counted for that time go along, and nobody is asked again: the server copies the
+answer, its number and its note as they are. The note is still bound to the series and wrapped for it, so a page that
+cannot open a note as one of the event tries it as one of the event's series. It takes such a note only for the time it
+was given to: its `time` is -1 or the start the event stands for, and, as long as the answer counts, the event has that
+one time and it begins then. The note's `revision` is one of the series and is compared with nothing. Where that is
+not so, the page says that the note says something else. That the answer went along, and was the last one the person
+gave to the series, is the server's word. At another time the answers stay behind, and everybody is asked.
+
+Where the vault may open both the series and the event, it keeps its copy of such a note's key for the event too. It
+opens the copy it has and seals it again inside the server; nobody is given the key. Where only the people may open the
+event, no copy is made. An answer the others in the series could not see is not shown to them in the event either.
+
 ### 3.3 A person's own calendar
 
 | Field | | A writer |

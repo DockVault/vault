@@ -471,15 +471,20 @@
         /*
          * Whose answers do not count any more once the event of `sheet` is saved with `when`, `months` and `people` as a
          * draft has them: it gets a time it did not have, and the server asks them again (app/core/calendar.py
-         * _asks_again). `one`: that time of a series gets an event of its own; `after`: the series is cut there, and
-         * goes on as a new one. Neither takes an answer along.
+         * _asks_again). `one`: that time of a series, as [start, end], gets an event of its own, which takes the
+         * answers along where it stays at that time; `after`: the series is cut there, and goes on as a new one, which
+         * takes none.
          */
         function askedAgain(sheet, { when, months = null, people }, { one = null, after = null } = {}) {
             const { event, words } = sheet;
-            const about = (time) => time === ALL || (one !== null ? time === one : after === null || time >= after);
+            const about = (time) => time === ALL || (one !== null ? time === one[0] : after === null || time >= after);
             const answered = event.people.filter((person) => person.id !== event.organiser && people.includes(person.id)
                 && person.answers.some((its) => its.revision >= event.asked_revision && about(its.time)));
-            if (one !== null || after !== null) return answered.map((person) => person.id);
+            if (one !== null || after !== null) {
+                const stays = one !== null && !months
+                    && same(timesOf(when.map(spelt)).map((time) => time.slice(0, 2)), [one.slice(0, 2)]);
+                return stays ? [] : answered.map((person) => person.id);
+            }
             if (words && same(when, words.when) && same(months, words.months)) return [];
             const times = timesOf(when.map(spelt), new Set((event.moved || []).map(([start]) => start)));
             const had = new Set(event.times.filter(([, , what]) => what === TAKES_PLACE).map(([a, b]) => `${a} ${b}`));
@@ -666,21 +671,35 @@
             return Promise.all(found.map((note) => openNote(sheet, note, own)));
         }
         async function openNote(sheet, note, own) {
+            const { event, words: its } = sheet;
             const { person, time, answer: word } = note;
             const out = { person, time, number: note.number, answer: word, text: null, proposes: null, why: null,
                 differs: false };
             if (!own || note.key_sha384 !== own.sha384) return { ...out, why: own ? 'no_key' : 'locked' };
             try {
                 const { text, key, sender_key: sender } = note;
-                const { words, copies } = await keys.open('note', { text, key, sender },
-                    { owner: person, subject: sheet.event.id, number: note.number });
+                const as = (subject) => keys.open('note', { text, key, sender },
+                    { owner: person, subject, number: note.number });
+                // Of an event that stands for a time of a series, an answer that was given in the series went along. It
+                // is about that time, so it is none to the event once it is at another one.
+                let along = false;
+                const { words, copies } = await as(event.id).catch((error) => {
+                    if (!event.series || !error.why) throw error;
+                    along = true;
+                    return as(event.series).catch(() => { throw error; });
+                });
+                const only = its && its.times.length === 1 ? its.times[0] : null;
+                const counts = note.revision >= event.asked_revision;
+                const about = !along ? words.time === time
+                    : time === ALL && [ALL, event.replaces].includes(words.time);
                 const had = sheet.list && person !== me ? sheet.list[person] : null;
                 const taken = note.suggestion === 'taken';
-                const agrees_ = !taken ? same([words.answer, words.revision, Boolean(words.proposes)],
-                    [word, note.revision, note.suggestion === 'made'])
-                    : words.revision < note.revision && Boolean(sheet.words) && sheet.words.times.length === 1
-                        && same(sheet.words.times[0].slice(0, 2), words.proposes);
-                const differs = !agrees_ || !same([words.time, copies], [time, MARK[note.readers]])
+                const agrees_ = taken ? (along || words.revision < note.revision) && Boolean(only)
+                        && same(only.slice(0, 2), words.proposes)
+                    : same([words.answer, Boolean(words.proposes)], [word, note.suggestion === 'made'])
+                        && (!along ? words.revision === note.revision
+                            : !counts || Boolean(only) && only[0] === event.replaces);
+                const differs = !agrees_ || !about || copies !== MARK[note.readers]
                     || Boolean(note.readers !== 'server' && had
                         && had !== (await keys.look(note.sender_key)).sha384);
                 return { ...out, text: words.text, proposes: words.proposes, differs };
