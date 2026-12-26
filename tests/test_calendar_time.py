@@ -77,8 +77,14 @@ def test_the_frozen_examples_of_what_an_entry_means():
         encoding="utf-8"))["plans"]
     got = _node(r"""
         vm.runInThisContext(fs.readFileSync('static/js/calendar_desk.js', 'utf8'), { filename: 'calendar_desk.js' });
-        out(given.map((when) => CalendarDesk.timesOf(when)));""", [plan["when"] for plan in plans])
+        out(given.map((when) => {
+            try { return CalendarDesk.timesOf(when); } catch (e) { return `${e.name} ${e.message}`; }
+        }));""", [plan["when"] for plan in plans])
+    assert [times for plan, times in zip(plans, got, strict=True) if plan.get("refused")] == [
+        "RangeError end", "RangeError end", "RangeError far", "RangeError far"]
     for plan, times in zip(plans, got, strict=True):
+        if plan.get("refused"):
+            continue
         assert times == plan["times"], plan["name"]
         [entry] = plan["when"]
         rule = {"weekStart": 1, **entry["rule"]} if "rule" in entry else None

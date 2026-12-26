@@ -136,9 +136,8 @@ def open_event(key: bytes, text: bytes, beside: dict) -> None:
         "people": sorted(str(person) for person in beside["people"]) if beside["people_visible"] else None,
         "series": str(beside["series"]) if beside["series"] else None, "asked": beside["asked"],
         "replaces": None if beside["replaces"] is None else seconds(beside["replaces"])})
-    # Since when answers to the series count here is between the pages; that it is said, and only of one of a series,
-    # can be seen.
-    if (words["along"] is None) != (beside["series"] is None):
+    # Which answers to the series went along is between the pages; that none can without a series can be seen.
+    if words["along"] is not None and beside["series"] is None:
         raise DoesNotFit("along")
     if beside["all_day"]:
         _whole_days(words["times"])

@@ -113,7 +113,7 @@ def test_a_series_a_vote_and_an_event_that_tells_only_its_months():
     day = {"day": "2027-03-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}
     vote = {**WORDS, "when": [day, {**day, "day": "2027-03-08"}], "state": "vote", "vote_ends": START - 60,
             "times": [[*time[:2], 0] for time in WORDS["times"]], "series": SERIES, "replaces": START + 5,
-            "along": 1, "people_visible": False, "people": None}
+            "along": [1, 3], "people_visible": False, "people": None}
     beside = {**BESIDE, "state": "vote", "vote_ends": datetime(2027, 3, 1, 6, 59), "series": uuid.UUID(SERIES),
               "times": [(*time[:2], 0) for time in BESIDE["times"]], "replaces": datetime(2027, 3, 1, 7, 0, 5),
               "people_visible": False}
@@ -124,9 +124,9 @@ def test_a_series_a_vote_and_an_event_that_tells_only_its_months():
     assert _refused(base64.b64decode(made[0]), {**beside, "vote_ends": None}) == "vote_ends"
     assert _refused(base64.b64decode(made[0]), {**beside, "vote_ends": datetime(2027, 3, 1, 6)}) == "vote_ends"
     assert _refused(base64.b64decode(made[1]), {**BESIDE, "times": [], "months": (202703, 202704)}) is None
-    # The page writes neither of these, and the server does not take them from another one.
-    assert _refused(_block({**vote, "along": None}), beside) == "along"
-    assert _refused(_block({**WORDS, "along": 1}), BESIDE) == "along"
+    assert _refused(_block({**vote, "along": None}), beside) is None, "no answer went along"
+    # The page does not write this one, and the server does not take it from another one.
+    assert _refused(_block({**WORDS, "along": [1, 3]}), BESIDE) == "along"
     assert _refused(base64.b64decode(made[1]), {**BESIDE, "times": [], "months": (202703, 202705)}) == "months"
 
 

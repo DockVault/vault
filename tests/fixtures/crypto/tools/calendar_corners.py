@@ -12,6 +12,7 @@ import json
 import calendar_reference as ref
 
 HASH = "0" * 96
+ID = "%08x-0000-4000-8000-000000000000"
 WHO = [f"{n:08x}-0000-4000-8000-{n:012x}" for n in range(1, 4)]
 ENTRY = {"day": "2027-05-03", "clock": "10:00", "minutes": 45, "zone": "UTC"}
 DAY = {"day": "2027-05-03", "days": 1, "allDay": True}
@@ -55,8 +56,10 @@ def good(add) -> None:
             ("two times that overlap", _ruled({**daily, "count": 2}) | {"times": [[0, 100, 0], [50, 60, 0]]}),
             ("an id of another version", _event(people_visible=True, people=["00000001-0000-7000-c000-000000000001"])),
             ("answers that count from a very late revision", _event(asked=MOST)),
-            ("answers to its series that count from a very late revision", _event(
-                series=WHO[1], replaces=MONDAY, along=MOST)),
+            ("answers from one revision of its series alone went along", _event(
+                series=WHO[1], replaces=MONDAY, along=[4, 4])),
+            ("answers to very late revisions of its series went along", _event(
+                series=WHO[1], replaces=MONDAY, along=[1, MOST])),
             ("20 things beside it, the longest word", _event(beside=twenty[:20])),
             ("a vote whose entry leaves a day out", _event(state="vote", when=[{**ENTRY, "without": ["2027-05-04"]}])),
             ("only the months told, and a time left out", _event(months=[197001, 197001], times=[[0, 0, 1]])),
@@ -64,7 +67,7 @@ def good(add) -> None:
             ("a planned event none of whose times takes place", _event(times=[[0, 0, 1], [1, 1, 2]])),
             ("a cancelled event of two entries, one repeats", _event(state="cancelled", when=[
                 ENTRY, {**ENTRY, "rule": {**daily, "count": 2}}])),
-            ("an event of a series, whose time is none of its own", _event(series=WHO[1], replaces=5, along=1)),
+            ("an event of a series, whose time is none of its own", _event(series=WHO[1], replaces=5, along=[1, 1])),
             ("a vote that ends after its first time", _event(state="vote", times=[[0, 0, 0]], vote_ends=86400)),
             ("a rule for the largest number of times", _ruled({"every": "day", "step": MOST, "count": MOST})),
             ("minutes without an end", _event(when=[{**ENTRY, "minutes": MOST}])),
@@ -80,7 +83,14 @@ def good(add) -> None:
     add("21 things beside it", "event", _event(beside=twenty), reader_only=True)
     for name, words in (("what was answered to ends as it begins", {**NOTE, "to": [5, 5], "time": 5}),
                         ("an answer to one time, and another one was seen", {**NOTE, "to": [5, 5], "time": 6}),
-                        ("a yes with a suggestion", {**NOTE, "proposes": [1, 2]})):
+                        ("a yes with a suggestion", {**NOTE, "proposes": [1, 2]}),
+                        ("a note to one time that lasts more than a year", {
+                            **NOTE, "time": 5, "to": [5, 5 + 400 * 86400]}),
+                        ("a note to a time that ends at the last moment", {
+                            **NOTE, "time": ref.LAST_SECOND - 1, "to": [ref.LAST_SECOND - 1, ref.LAST_SECOND]}),
+                        ("a suggestion of the very time that was answered to", {
+                            **NOTE, "time": 5, "to": [5, 9], "proposes": [5, 9]}),
+                        ("a note to the latest revision a number can say", {**NOTE, "revision": MOST})):
         add(name, "note", words)
     add("somebody without a key", "list", {**LIST, "people": [[WHO[0], None]]})
     add("a list of a very late revision", "list", {**LIST, "revision": MOST})
@@ -103,6 +113,15 @@ def good(add) -> None:
     add("a colour of 21 letters", "own", own("a", colour="a" * 21), reader_only=True)
     add("30 kinds", "own", {**OWN, "kinds": kinds[:30]})
     add("31 kinds", "own", {**OWN, "kinds": kinds}, reader_only=True)
+    for most, name, kind, words, one in (
+            (10_000, "{} events in an own calendar", "own", {**OWN, "of": {"\u0001": ""}}, f'"{ID}":"a"'),
+            (200, "{} people in a list", "list", {**LIST, "people": ["\u0001"]}, f'["{ID}","{HASH}"]'),
+            (200, "{} people in the text of an event", "event", _event(people_visible=True, people=["\u0001"]),
+             f'"{ID}"')):
+        before, after = _spelt(words).split('"\\u0001":""' if kind == "own" else '"\\u0001"')
+        for count in (most, most + 1):
+            add(name.format(f"{count:,}"), kind, [before + one.replace("%08x", f"{1:08x}"), ["," + one, 2, count],
+                                                  after], reader_only=count > most)
 
 
 def bad(add) -> None:
@@ -129,6 +148,17 @@ def bad(add) -> None:
         add(name, "event", changed('"t"', f'"{title}"'), damaged)
     add("a name twice in an entry", "event", changed('"minutes":45', '"minutes":45,"minutes":45'), damaged)
     add("a number with a nought before it", "event", changed('"minutes":45', '"minutes":045'), damaged)
+
+    # A text without `along`, which no page has stored.
+    without = {name: value for name, value in EVENT.items() if name != "along"}
+    for name, words in (
+            ("no `along`", without), ("no `along`, in an event of a series", {
+                **without, "series": WHO[1], "replaces": 5}),
+            ("no `along`, and a later word", {**without, "state": "tentative"}),
+            ("`along` after `beside`", {**without, "along": None}),
+            ("another field in the place of `along`", {
+                "since" if name == "along" else name: value for name, value in EVENT.items()})):
+        add(name, "event", words, damaged)
 
     # A field more: its name, and what stands in it.
     half = spelt[:-1] + ',"a\\ud800":1}'
@@ -174,6 +204,10 @@ def bad(add) -> None:
             ("the month of a year in a rule by the month", _ruled({"every": "month", "step": 1, "month": 5, "on": 1,
                                                                    "count": 1})),
             ("day 0 of a week", _ruled({**weekly, "days": [0]})),
+            ("a week's rule with a last day and a number", _ruled({"every": "week", "step": 1, "days": [1],
+                                                                   "until": "2027-06-01", "count": 3})),
+            ("a day's rule with a last day and a number", _ruled({"every": "day", "step": 1, "until": "2027-06-01",
+                                                                  "count": 3})),
             ("a week that starts on day 8", _ruled({"every": "week", "step": 1, "days": [1], "weekStart": 8,
                                                     "count": 1})),
             ("weekday 0", _ruled({**monthly, "weekday": 0})),
@@ -199,7 +233,8 @@ def bad(add) -> None:
     add("a text's hash one digit short, in a list", "list", {**LIST, "text": HASH[:-1]}, damaged)
 
 
-# What an entry means, as gen_calendar.py's own: start in UTC, minutes, what it is.
+LATE = {**ENTRY, "day": "2199-12-30"}
+# What an entry means, as gen_calendar.py's own: start in UTC, minutes, what it is; None where a page finds no times.
 PLANS = [
     ("the 30th of every month", {**ENTRY, "day": "2027-01-30", "rule": {
         "every": "month", "step": 1, "on": 30, "count": 4}},
@@ -235,6 +270,13 @@ PLANS = [
     ("the clocks change at a quarter to",
      {"day": "2027-04-04", "clock": "02:50", "minutes": 60, "zone": "Pacific/Chatham"},
      [("2027-04-03T13:05", 120, 0)]),
+    ("every day up to the last day there is", {**LATE, "rule": {"every": "day", "step": 1, "until": "2199-12-31"}},
+     [("2199-12-30T10:00", 45, 0), ("2199-12-31T10:00", 45, 0)]),
+    *((name, {**LATE, "rule": {"every": "day", "step": 1, **end}}, None) for name, end in (
+        ("every day until the day after the last there is", {"until": "2200-01-01"}),
+        ("every day until five days after the last there is", {"until": "2200-01-05"}),
+        ("three times, the third on the day after the last there is", {"count": 3}),
+        ("five times, three of them after the last day there is", {"count": 5}))),
 ]
 
 
@@ -278,6 +320,9 @@ def wraps(kind: str, wrap: str, key: bytes, sealed: bytes, *, own: bytes, sender
         ("version 5 of another purpose and suite", begins("44565a3205200299"), later),
         ("version 5, eight bytes and no more", begins("44565a32050a0282", b""), later),
         ("version 5, and what follows is no base64", begins("44565a32050a0281")[:12] + "!" * 20, later),
+        ("version 5, eleven letters and nothing more", begins("44565a32050a0282", b"")[:11], later),
+        ("a later suite, eleven letters and nothing more", begins("44565a32040a0282", b"")[:11], later),
+        ("today's, eleven letters and nothing more", wrap[:11], damaged),
         ("a later suite, and what follows is no base64", begins("44565a32040a0282")[:12] + "!" * 20, later),
         ("another purpose, its own suite", begins("44565a32040b0281"), damaged),
         ("another purpose, a later suite", begins("44565a3204200299"), damaged)]
@@ -315,3 +360,15 @@ def texts(sealed: bytes) -> list:
         ("four bytes", sealed[:4], damaged), ("purpose 5", sealed[:5] + b"\5" + sealed[6:], damaged),
         ("in chunks of 4 MiB", sealed[:8] + bytes.fromhex("00400000") + sealed[12:], damaged),
         ("55 bytes", sealed[:55], damaged)]
+
+
+# (name, what ``calendar_reference.grown_text`` is told, answer) of texts of two chunks.
+CHUNK = 1_048_576 + 28
+GROWN = [
+    ("a block of two chunks", {}, "unsupported"),
+    ("the next layout in two chunks", {"first": (b"DVC2" + bytes(28)).hex()}, "unsupported"),
+    ("two chunks, a bit of the first is another", {"flip": 5000}, "damaged"),
+    ("two chunks, a bit of the last is another", {"flip": 28 + CHUNK + 28 + 4095}, "damaged"),
+    ("two chunks, the last one is not there", {"chunks": [0]}, "damaged"),
+    ("two chunks, the second before the first", {"chunks": [1, 0]}, "damaged"),
+    ("a full chunk, and an empty one after it", {"empty": True}, "damaged")]

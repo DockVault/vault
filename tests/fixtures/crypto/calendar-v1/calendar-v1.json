@@ -9,9 +9,11 @@
     "Blocks of the calendar's four texts, and one sealed text of each. A block is `first` (the text's four",
     "bytes and 28 zeros), `copies` (1 byte), `saved_at` (u64), the length of the words in bytes (u32), the",
     "words in UTF-8, and zeros up to `size`; integers are big-endian. `words` is read in parts: a string as it",
-    "stands, a pair [string, n] n times. `sha256` is of the whole block. A reader opens every one; a writer",
-    "that is given the words makes the same block, but for those marked reader_only, which no writer makes.",
-    "`plans`: what an entry of `when` means, and its times. They were written by hand."
+    "stands, a pair [string, n] n times, and [string, first, last] once for every number from first to last,",
+    "which stands in it as eight hex digits where it says %08x. `sha256` is of the whole block. A reader opens",
+    "every one; a writer that is given the words makes the same block, but for those marked reader_only, which no",
+    "writer makes. `plans`: what an entry of `when` means, and its times. They were written by hand. One that is",
+    "`refused` has none: a day it names or needs is after the last there is."
   ],
   "cases": [
     {
@@ -26,15 +28,26 @@
       "sha256": "baf5f44b60316bc29e16abb2ef6ea2bc531b05455874d65403941f522f08d6d2"
     },
     {
-      "name": "the event of one time of a series",
+      "name": "the event of one time of a series, and answers to the series went along",
       "kind": "event",
       "copies": 0,
       "saved_at": 1800000000000,
       "size": 1024,
       "words": [
-        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1805094000,\"asked\":2,\"along\":2,\"beside\":[]}"
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1805094000,\"asked\":2,\"along\":[2,5],\"beside\":[]}"
       ],
-      "sha256": "b910514f400220caa9917689814d1e7be19f4bd5918d15eacecd35a1999a0891"
+      "sha256": "e13fb1f9ab3bb97b3e5c1c700016f6335bbe1fc181db03c997160417e7575a92"
+    },
+    {
+      "name": "the event of one time of a series, and no answer went along",
+      "kind": "event",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1805094000,\"asked\":2,\"along\":null,\"beside\":[]}"
+      ],
+      "sha256": "462806ba8ea6be59cb09412ce180277c19b619c9cd637f287f716fa95c594621"
     },
     {
       "name": "no icon",
@@ -670,10 +683,10 @@
       "saved_at": 1800000000000,
       "size": 1024,
       "words": [
-        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":0,\"asked\":2,\"along\":1,\"beside\":[]}"
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":0,\"asked\":2,\"along\":[1,1],\"beside\":[]}"
       ],
       "reader_only": false,
-      "sha256": "839b400e8eec2bf2c18714a72c2217302a80d4c1f21fdd2080f094fb50cba5fd"
+      "sha256": "18c0e62c7c3667f1157042e97c3615d1533147f827c9bcbf9194d1ca78857608"
     },
     {
       "name": "only one person, who did not make it",
@@ -780,15 +793,26 @@
       "sha256": "bbabeb276a7ac1e94350f2bfbef65aec743ce5a9af06e7b84b25db8e2eec2650"
     },
     {
-      "name": "answers to its series that count from a very late revision",
+      "name": "answers from one revision of its series alone went along",
       "kind": "event",
       "copies": 0,
       "saved_at": 1800000000000,
       "size": 512,
       "words": [
-        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\"}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":\"00000002-0000-4000-8000-000000000002\",\"replaces\":1809338400,\"asked\":1,\"along\":9007199254740991,\"beside\":[]}"
+        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\"}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":\"00000002-0000-4000-8000-000000000002\",\"replaces\":1809338400,\"asked\":1,\"along\":[4,4],\"beside\":[]}"
       ],
-      "sha256": "5756e572f2f414e32e5c5c65e4905c09513b96097e7ded49802b2ef065e240eb"
+      "sha256": "ae2496e95cf771e0447199ff9e09438ce247dc288cd0ac2598cbfa1ef299da1f"
+    },
+    {
+      "name": "answers to very late revisions of its series went along",
+      "kind": "event",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\"}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":\"00000002-0000-4000-8000-000000000002\",\"replaces\":1809338400,\"asked\":1,\"along\":[1,9007199254740991],\"beside\":[]}"
+      ],
+      "sha256": "9ed3830b6d706baaddcd2cb3fc269b96e81c8f222bd6e7d5453c36abc1c542f0"
     },
     {
       "name": "20 things beside it, the longest word",
@@ -863,9 +887,9 @@
       "saved_at": 1800000000000,
       "size": 512,
       "words": [
-        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\"}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":\"00000002-0000-4000-8000-000000000002\",\"replaces\":5,\"asked\":1,\"along\":1,\"beside\":[]}"
+        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\"}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":\"00000002-0000-4000-8000-000000000002\",\"replaces\":5,\"asked\":1,\"along\":[1,1],\"beside\":[]}"
       ],
-      "sha256": "5ebfb77a12489e79ad9c3e06a735165e67bc359e3ddee8b9b24b11b8161b0c19"
+      "sha256": "324e6e9ee471cc273b1bd8cab4b8dc5142b21c4cf72e21093471403cb52528e2"
     },
     {
       "name": "a vote that ends after its first time",
@@ -999,6 +1023,50 @@
         "{\"answer\":\"yes\",\"time\":0,\"revision\":1,\"to\":[0,0],\"text\":\"\",\"proposes\":[1,2]}"
       ],
       "sha256": "4e060029f6e715dc71995787bf79f4beb1250f2b270cbe38cfdc27c7d113a6c1"
+    },
+    {
+      "name": "a note to one time that lasts more than a year",
+      "kind": "note",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"answer\":\"yes\",\"time\":5,\"revision\":1,\"to\":[5,34560005],\"text\":\"\",\"proposes\":null}"
+      ],
+      "sha256": "04a5bd33768b1236a90b2848e41c5bd6c889fc71b06f1d84773fd8bd656fb32e"
+    },
+    {
+      "name": "a note to a time that ends at the last moment",
+      "kind": "note",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"answer\":\"yes\",\"time\":7258118399,\"revision\":1,\"to\":[7258118399,7258118400],\"text\":\"\",\"proposes\":null}"
+      ],
+      "sha256": "81733a1f6030c53cbf6012d45d57ebd67909a731a82de84646903c26bc3dc1e3"
+    },
+    {
+      "name": "a suggestion of the very time that was answered to",
+      "kind": "note",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"answer\":\"yes\",\"time\":5,\"revision\":1,\"to\":[5,9],\"text\":\"\",\"proposes\":[5,9]}"
+      ],
+      "sha256": "71ed651c9bc95ea3891dadce5fcdd6b38455c4b4689500db2175662c8cd7f600"
+    },
+    {
+      "name": "a note to the latest revision a number can say",
+      "kind": "note",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"answer\":\"yes\",\"time\":0,\"revision\":9007199254740991,\"to\":[0,0],\"text\":\"\",\"proposes\":null}"
+      ],
+      "sha256": "5380f98d923493084818ee424c571b217ccba6b30b86c44e0039b4971ee6408d"
     },
     {
       "name": "somebody without a key",
@@ -1183,6 +1251,114 @@
       ],
       "reader_only": true,
       "sha256": "cd06f4a20a4786c50a4190419b1010180f2b1581d40f3e0f02c444c73e959d66"
+    },
+    {
+      "name": "10,000 events in an own calendar",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 434176,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"A\",\"colour\":\"red\"}],\"of\":{\"00000001-0000-4000-8000-000000000000\":\"a\"",
+        [
+          ",\"%08x-0000-4000-8000-000000000000\":\"a\"",
+          2,
+          10000
+        ],
+        "}}"
+      ],
+      "reader_only": false,
+      "sha256": "22a86869bf381c5a51df557e3f5d2291e4a8c54fb2813d676465dd430e6fe8ca"
+    },
+    {
+      "name": "10,001 events in an own calendar",
+      "kind": "own",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 434176,
+      "words": [
+        "{\"kinds\":[{\"id\":\"a\",\"name\":\"A\",\"colour\":\"red\"}],\"of\":{\"00000001-0000-4000-8000-000000000000\":\"a\"",
+        [
+          ",\"%08x-0000-4000-8000-000000000000\":\"a\"",
+          2,
+          10001
+        ],
+        "}}"
+      ],
+      "reader_only": true,
+      "sha256": "7cce1590ed11c8f61552b53e42411eddfc6a1c86b139ae06c654e892c9d38605"
+    },
+    {
+      "name": "200 people in a list",
+      "kind": "list",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 28672,
+      "words": [
+        "{\"revision\":1,\"text\":\"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"people\":[[\"00000001-0000-4000-8000-000000000000\",\"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"]",
+        [
+          ",[\"%08x-0000-4000-8000-000000000000\",\"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"]",
+          2,
+          200
+        ],
+        "]}"
+      ],
+      "reader_only": false,
+      "sha256": "5360052594f825df4bde1c1000fd073da7612381ee62798de30f3441137effee"
+    },
+    {
+      "name": "201 people in a list",
+      "kind": "list",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 28672,
+      "words": [
+        "{\"revision\":1,\"text\":\"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\",\"people\":[[\"00000001-0000-4000-8000-000000000000\",\"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"]",
+        [
+          ",[\"%08x-0000-4000-8000-000000000000\",\"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"]",
+          2,
+          201
+        ],
+        "]}"
+      ],
+      "reader_only": true,
+      "sha256": "eaffaa9b70cadbcedff2befc4b538b959d770e9de9d353801dc5ebaba04f4c5a"
+    },
+    {
+      "name": "200 people in the text of an event",
+      "kind": "event",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 8192,
+      "words": [
+        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\"}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"00000001-0000-4000-8000-000000000000\"",
+        [
+          ",\"%08x-0000-4000-8000-000000000000\"",
+          2,
+          200
+        ],
+        "],\"series\":null,\"replaces\":null,\"asked\":1,\"along\":null,\"beside\":[]}"
+      ],
+      "reader_only": false,
+      "sha256": "df182fb42872aa0af341e3a7aec8ad51ce111f929ea980d3bf0b2164c07e9612"
+    },
+    {
+      "name": "201 people in the text of an event",
+      "kind": "event",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 12288,
+      "words": [
+        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\"}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"00000001-0000-4000-8000-000000000000\"",
+        [
+          ",\"%08x-0000-4000-8000-000000000000\"",
+          2,
+          201
+        ],
+        "],\"series\":null,\"replaces\":null,\"asked\":1,\"along\":null,\"beside\":[]}"
+      ],
+      "reader_only": true,
+      "sha256": "1b85e12b5de410d29c4b2083accf4ad9f91f6bd183dd869ab11b1cec0c81bde9"
     },
     {
       "name": "the largest list there is",
@@ -1877,6 +2053,102 @@
           0
         ]
       ]
+    },
+    {
+      "name": "every day up to the last day there is",
+      "when": [
+        {
+          "day": "2199-12-30",
+          "clock": "10:00",
+          "minutes": 45,
+          "zone": "UTC",
+          "rule": {
+            "every": "day",
+            "step": 1,
+            "until": "2199-12-31"
+          }
+        }
+      ],
+      "times": [
+        [
+          7257981600,
+          7257984300,
+          0
+        ],
+        [
+          7258068000,
+          7258070700,
+          0
+        ]
+      ]
+    },
+    {
+      "name": "every day until the day after the last there is",
+      "when": [
+        {
+          "day": "2199-12-30",
+          "clock": "10:00",
+          "minutes": 45,
+          "zone": "UTC",
+          "rule": {
+            "every": "day",
+            "step": 1,
+            "until": "2200-01-01"
+          }
+        }
+      ],
+      "refused": true
+    },
+    {
+      "name": "every day until five days after the last there is",
+      "when": [
+        {
+          "day": "2199-12-30",
+          "clock": "10:00",
+          "minutes": 45,
+          "zone": "UTC",
+          "rule": {
+            "every": "day",
+            "step": 1,
+            "until": "2200-01-05"
+          }
+        }
+      ],
+      "refused": true
+    },
+    {
+      "name": "three times, the third on the day after the last there is",
+      "when": [
+        {
+          "day": "2199-12-30",
+          "clock": "10:00",
+          "minutes": 45,
+          "zone": "UTC",
+          "rule": {
+            "every": "day",
+            "step": 1,
+            "count": 3
+          }
+        }
+      ],
+      "refused": true
+    },
+    {
+      "name": "five times, three of them after the last day there is",
+      "when": [
+        {
+          "day": "2199-12-30",
+          "clock": "10:00",
+          "minutes": 45,
+          "zone": "UTC",
+          "rule": {
+            "every": "day",
+            "step": 1,
+            "count": 5
+          }
+        }
+      ],
+      "refused": true
     }
   ],
   "sealed": [

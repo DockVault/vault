@@ -10,7 +10,10 @@
     "damaged. Two parts are more: `length` where the block says another one than its words have, and `after`,",
     "bytes after the words. `words_hex` stands for `words` that are no text. `sealed`: changes to the sealed",
     "text of that kind in calendar-v1.json, or to what it is asked for with, and the answer. `grown`: its block",
-    "with zeros after it up to 1,052,672 bytes, sealed under its key in two chunks."
+    "with zeros after it up to 1,052,672 bytes, sealed under its key in two chunks. What more it says is done to",
+    "it: `first`, the block's first 32 bytes are these; `flip`, the lowest bit of the byte at this place of the",
+    "sealed text is another; `chunks`, which of the two stand in it, and in which order; `empty`, the block ends",
+    "with the first chunk, and one without a byte comes after it as the last."
   ],
   "cases": [
     {
@@ -1559,9 +1562,9 @@
       "saved_at": 1800000000000,
       "size": 1024,
       "words": [
-        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":null,\"asked\":2,\"along\":1,\"beside\":[]}"
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":null,\"asked\":2,\"along\":null,\"beside\":[]}"
       ],
-      "sha256": "908b550a60296cc6b2afd29adc64e67ef0294b3cbf4ffb9910eeabb8722324db",
+      "sha256": "305f7a9887160f23858c92932d96b12d103fdd8e13a42d74654921ef97703ec2",
       "answer": "damaged"
     },
     {
@@ -1583,9 +1586,9 @@
       "saved_at": 1800000000000,
       "size": 1024,
       "words": [
-        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":-1,\"asked\":2,\"along\":1,\"beside\":[]}"
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":-1,\"asked\":2,\"along\":null,\"beside\":[]}"
       ],
-      "sha256": "c1f1057d61f1f3b66bf88da82d518872bbb8f17af86e46e36579bff7788aa962",
+      "sha256": "5b08480fbe135eecf7447f7ba7a55cb00d7f003d575852026e160a2d23041e7e",
       "answer": "damaged"
     },
     {
@@ -1631,9 +1634,9 @@
       "saved_at": 1800000000000,
       "size": 1024,
       "words": [
-        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":7258118401,\"asked\":2,\"along\":1,\"beside\":[]}"
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":7258118401,\"asked\":2,\"along\":null,\"beside\":[]}"
       ],
-      "sha256": "b461b9a6c744943a08cadd860f4704172f70998a25818ec2d05caed9f5c588b0",
+      "sha256": "0e88e5f8c0d0d4e61eeb7e42488be01b4f6450476e0f81597a3bc851375b2825",
       "answer": "damaged"
     },
     {
@@ -1661,51 +1664,111 @@
       "answer": "damaged"
     },
     {
-      "name": "a series, and nothing said of the answers to it",
+      "name": "answers that went along: the second before the first",
       "kind": "event",
       "copies": 1,
       "saved_at": 1800000000000,
       "size": 1024,
       "words": [
-        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":null,\"beside\":[]}"
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":[2,1],\"beside\":[]}"
       ],
-      "sha256": "54202215365e8d0e3eb8befb1cdbe56c7c6e2fcb28f6e0321144210a6f23aa8c",
+      "sha256": "70c52f4f2119c5d4e8d5cf574d9f4974d33af913e75dafb2535704e3fdd7466c",
       "answer": "damaged"
     },
     {
-      "name": "answers to its series that count from revision 0",
+      "name": "answers that went along: from revision 0",
       "kind": "event",
       "copies": 1,
       "saved_at": 1800000000000,
       "size": 1024,
       "words": [
-        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":0,\"beside\":[]}"
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":[0,1],\"beside\":[]}"
       ],
-      "sha256": "dace5834c25c0b45f29564d22ea85708a80f61862902ef8bd69387996d8ebc81",
+      "sha256": "11e7d64b91d99b7a682a100ce426e1d6e0c466e895eff3ca19d1369d62c2aed3",
       "answer": "damaged"
     },
     {
-      "name": "answers to its series that count from a word",
+      "name": "answers that went along: one number",
       "kind": "event",
       "copies": 1,
       "saved_at": 1800000000000,
       "size": 1024,
       "words": [
-        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":\"1\",\"beside\":[]}"
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":1,\"beside\":[]}"
       ],
-      "sha256": "973d954b2494106577ab211b0ac6a0e91ea104a60a5ce33617e937bffd2a43c4",
+      "sha256": "e2087b68dd90f85d6eed422d4e35995fdbfc5879b5177780cd1ff0a4e5be20de",
       "answer": "damaged"
     },
     {
-      "name": "answers to a series, and no series",
+      "name": "answers that went along: one number in a list",
       "kind": "event",
       "copies": 1,
       "saved_at": 1800000000000,
       "size": 1024,
       "words": [
-        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null,\"asked\":2,\"along\":1,\"beside\":[]}"
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":[1],\"beside\":[]}"
       ],
-      "sha256": "9d02def2229676f4b052b7c037a664df23b5c32aebd8a9a7f9d96f5cbe4bf6fb",
+      "sha256": "5f515470b0b854ecfbabec5b2063b3d5c248fe674e2144675961d347aa4a2ec1",
+      "answer": "damaged"
+    },
+    {
+      "name": "answers that went along: three numbers",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":[1,2,3],\"beside\":[]}"
+      ],
+      "sha256": "660b179fe2759aaf1ef565d32c3ff1d5bd57fa760e2eed9a96c7f2047846bd1c",
+      "answer": "damaged"
+    },
+    {
+      "name": "answers that went along: two words",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":[\"1\",\"2\"],\"beside\":[]}"
+      ],
+      "sha256": "936a7f66c5baacb53ae11db32ae8c474564477eeefb41d7ae50a88efca1a6804",
+      "answer": "damaged"
+    },
+    {
+      "name": "answers that went along: nothing in the list",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":[],\"beside\":[]}"
+      ],
+      "sha256": "d2ef10f0a8382c3c6f9adf7d2acb25801c6dba3eee9336814144709385df2538",
+      "answer": "damaged"
+    },
+    {
+      "name": "answers that went along: no second one",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":[1,null],\"beside\":[]}"
+      ],
+      "sha256": "dcacba6b3767a73a5fdce11c2a527434a59ee62543917414700749deebe229dd",
+      "answer": "damaged"
+    },
+    {
+      "name": "answers that went along, and no series",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null,\"asked\":2,\"along\":[1,2],\"beside\":[]}"
+      ],
+      "sha256": "d1e7177446f7a96333bffd73fbecdabccc4cfd6253d3bd332d0fd5851706c396",
       "answer": "damaged"
     },
     {
@@ -2724,6 +2787,66 @@
       "answer": "damaged"
     },
     {
+      "name": "no `along`",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\"}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":null,\"replaces\":null,\"asked\":1,\"beside\":[]}"
+      ],
+      "sha256": "8c0ab7b5a9cff69950040aaf96bce7bff6119b28509251c0714ab24c855199be",
+      "answer": "damaged"
+    },
+    {
+      "name": "no `along`, in an event of a series",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\"}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":\"00000002-0000-4000-8000-000000000002\",\"replaces\":5,\"asked\":1,\"beside\":[]}"
+      ],
+      "sha256": "2d51fe64fa368b75c817507077a162ac773e31d8785b482a2d9eac64e6b90040",
+      "answer": "damaged"
+    },
+    {
+      "name": "no `along`, and a later word",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\"}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"tentative\",\"vote_ends\":null,\"people\":null,\"series\":null,\"replaces\":null,\"asked\":1,\"beside\":[]}"
+      ],
+      "sha256": "79e52e5b29f9118e1ecb9a3f5db5468638788f6023e06efd09b0b9edf0c30510",
+      "answer": "damaged"
+    },
+    {
+      "name": "`along` after `beside`",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\"}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":null,\"replaces\":null,\"asked\":1,\"beside\":[],\"along\":null}"
+      ],
+      "sha256": "32944ea79001e6ac7197e7480d9f3bc466992fab98eddb776446506c25160366",
+      "answer": "damaged"
+    },
+    {
+      "name": "another field in the place of `along`",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\"}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":null,\"replaces\":null,\"asked\":1,\"since\":null,\"beside\":[]}"
+      ],
+      "sha256": "5da74997c4be4ddd32af8d172f2b954a204115a7c061a5763fad25535f8876bd",
+      "answer": "damaged"
+    },
+    {
       "name": "a later field whose name begins with a line",
       "kind": "event",
       "copies": 1,
@@ -3009,6 +3132,30 @@
         "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[0],\"count\":1}}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":null,\"replaces\":null,\"asked\":1,\"along\":null,\"beside\":[]}"
       ],
       "sha256": "c093bac98c6bf094232b2d8f956079454956ab35ffd8b032ac56cdcdd83c7ff9",
+      "answer": "damaged"
+    },
+    {
+      "name": "a week's rule with a last day and a number",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"until\":\"2027-06-01\",\"count\":3}}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":null,\"replaces\":null,\"asked\":1,\"along\":null,\"beside\":[]}"
+      ],
+      "sha256": "e8b3a77c6d63a4f02f48ec798fa9f6525b97add185a62640b00ff4b13f8265c4",
+      "answer": "damaged"
+    },
+    {
+      "name": "a day's rule with a last day and a number",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 512,
+      "words": [
+        "{\"title\":\"t\",\"text\":\"\",\"place\":\"\",\"icon\":\"\",\"when\":[{\"day\":\"2027-05-03\",\"clock\":\"10:00\",\"minutes\":45,\"zone\":\"UTC\",\"rule\":{\"every\":\"day\",\"step\":1,\"until\":\"2027-06-01\",\"count\":3}}],\"times\":[[1809338400,1809341100,0]],\"months\":null,\"all_day\":false,\"people_visible\":false,\"may_propose\":false,\"state\":\"planned\",\"vote_ends\":null,\"people\":null,\"series\":null,\"replaces\":null,\"asked\":1,\"along\":null,\"beside\":[]}"
+      ],
+      "sha256": "06acbd493de3c1775a05255c5ea335bf39b73825e59ca9b4aed930a4bd371724",
       "answer": "damaged"
     },
     {
@@ -3621,6 +3768,113 @@
         ]
       },
       "answer": "unsupported"
+    },
+    {
+      "name": "a sealed text: the next layout in two chunks",
+      "of": "event",
+      "grown": {
+        "blob_id": "962df43402181c0b71cda5fcb83978fb",
+        "nonces": [
+          "7bc527ee22d86c2e7ae6d73a",
+          "eb3d0aece08ec90d843ff441"
+        ],
+        "first": "4456433200000000000000000000000000000000000000000000000000000000",
+        "sha384": [
+          "ea1662deb2393cfe0d358b6e66eb4d64f02a2f230531163b7d1934d82c2df034",
+          "98f67257c5e65d60f2fbbc7b02f7910c"
+        ]
+      },
+      "answer": "unsupported"
+    },
+    {
+      "name": "a sealed text: two chunks, a bit of the first is another",
+      "of": "event",
+      "grown": {
+        "blob_id": "962df43402181c0b71cda5fcb83978fb",
+        "nonces": [
+          "7bc527ee22d86c2e7ae6d73a",
+          "eb3d0aece08ec90d843ff441"
+        ],
+        "flip": 5000,
+        "sha384": [
+          "bdf98d8955f81b5159253dfa256935a432a01f0261d0b7e4191c77ed59e5950a",
+          "366fcba40dde0ffe3c8e93417df470e0"
+        ]
+      },
+      "answer": "damaged"
+    },
+    {
+      "name": "a sealed text: two chunks, a bit of the last is another",
+      "of": "event",
+      "grown": {
+        "blob_id": "962df43402181c0b71cda5fcb83978fb",
+        "nonces": [
+          "7bc527ee22d86c2e7ae6d73a",
+          "eb3d0aece08ec90d843ff441"
+        ],
+        "flip": 1052755,
+        "sha384": [
+          "d763b3371786f74ab51b6b222d3776ff2edb2c6be80e2c300ba64971cab2ebdf",
+          "f04c2114838f1d76caaf32490362b84c"
+        ]
+      },
+      "answer": "damaged"
+    },
+    {
+      "name": "a sealed text: two chunks, the last one is not there",
+      "of": "event",
+      "grown": {
+        "blob_id": "962df43402181c0b71cda5fcb83978fb",
+        "nonces": [
+          "7bc527ee22d86c2e7ae6d73a",
+          "eb3d0aece08ec90d843ff441"
+        ],
+        "chunks": [
+          0
+        ],
+        "sha384": [
+          "6db0b3d4e4fcae1cc1346ee8f5bfd6ca3b0b9edbe336ceebb18cc2fc777ae2e9",
+          "c6988815ee714048591697ff9a4b3dc1"
+        ]
+      },
+      "answer": "damaged"
+    },
+    {
+      "name": "a sealed text: two chunks, the second before the first",
+      "of": "event",
+      "grown": {
+        "blob_id": "962df43402181c0b71cda5fcb83978fb",
+        "nonces": [
+          "7bc527ee22d86c2e7ae6d73a",
+          "eb3d0aece08ec90d843ff441"
+        ],
+        "chunks": [
+          1,
+          0
+        ],
+        "sha384": [
+          "91d4eb56affea0a0869229936ea48616ccfcc16b0e1f22763289cad2468bc714",
+          "aec2b40e3a205005995efb76dc852099"
+        ]
+      },
+      "answer": "damaged"
+    },
+    {
+      "name": "a sealed text: a full chunk, and an empty one after it",
+      "of": "event",
+      "grown": {
+        "blob_id": "962df43402181c0b71cda5fcb83978fb",
+        "nonces": [
+          "7bc527ee22d86c2e7ae6d73a",
+          "eb3d0aece08ec90d843ff441"
+        ],
+        "empty": true,
+        "sha384": [
+          "aefedbe9aa8a806b75801cf25218573a7044680927b974130a13082b786f365c",
+          "5bb89a03344c89b68b99ce3373b3b8c3"
+        ]
+      },
+      "answer": "damaged"
     }
   ]
 }

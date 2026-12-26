@@ -617,6 +617,24 @@
       "answer": "unsupported"
     },
     {
+      "name": "an invited person's of an event: version 5, eleven letters and nothing more",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgUKAoI",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an invited person's of an event: a later suite, eleven letters and nothing more",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoI",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an invited person's of an event: today's, eleven letters and nothing more",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoE",
+      "answer": "damaged"
+    },
+    {
       "name": "an invited person's of an event: a later suite, and what follows is no base64",
       "case": "an invited person's of an event",
       "wrap": "RFZaMgQKAoIE!!!!!!!!!!!!!!!!!!!!",

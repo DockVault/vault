@@ -149,7 +149,10 @@
         // what this page remembers of it would then be of another event.
         const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
         const orderly = (event) => [event.id, event.organiser, ...[event.series].filter(Boolean),
-            ...event.people.map((one) => one.id)].every((id) => ID.test(id));
+            ...event.people.map((one) => one.id)].every((id) => ID.test(id))
+            // One person once, and one answer of theirs to a time: what a note is held against is what is shown.
+            && [event.people.map((one) => one.id), ...event.people.map((one) => (one.answers || []).map((its) =>
+                its.time))].every((list) => new Set(list).size === list.length);
 
         // The vault is asked for its copies once for all of them, and only of those this person has no key for: each
         // time it writes down that they asked. So this page keeps a copy as long as the event's text is the same; the
@@ -327,7 +330,13 @@
             const agree = w.months ? !e.times.length && same(w.months, e.months) : same(w.times, e.times);
             if (!agree || w.all_day !== e.all_day || (!cancelled && w.vote_ends !== e.vote_ends)) doubt('times');
             if (w.people_visible !== e.people_visible) doubt('seen');
-            if (w.series !== e.series || w.replaces !== e.replaces) doubt('series');
+            // Which time of which series it stands for is the organiser's word: a save seals it anew, and a note is
+            // opened as one of that series.
+            if (w.series !== e.series || w.replaces !== e.replaces) {
+                doubt('series');
+                e.series = w.series;
+                e.replaces = w.replaces;
+            }
             // Which answers count is the organiser's word. 0 is the server's 1 where answers went along with a time.
             if (Math.max(1, e.asked_revision) !== w.asked) {
                 doubt('asked');
@@ -562,6 +571,10 @@
             return [month(times[0][0]), month(Math.max(...times.map((time) => time[1])))];
         }
 
+        // Whether a new event for a time of a series is at that very time, as app/core/calendar.py _is_moved sees it.
+        const isThatTime = ({ state, months }, times, { sheet, start }) => state === 'planned' && !months
+            && times.length === 1 && sheet.words.times.some((time) => time[0] === start
+                && same(times[0].slice(0, 2), time.slice(0, 2)));
         // The words of a draft, and which events of its series go. The times stay as they are saved while nobody
         // changed when it is.
         function written(draft, base, said, asks) {
@@ -585,9 +598,11 @@
                 all_day: Boolean(when[0].allDay), people_visible: draft.people_visible, may_propose: draft.may_propose,
                 state: draft.state, vote_ends: draft.state === 'vote' ? draft.vote_ends : null,
                 series: part.series, replaces: part.replaces,
-                // Which answers to the series count for this one time: those that counted there when it was made. Where
-                // the text that said so cannot be opened everybody is asked anew, and no answer that went along counts.
-                along: had ? had.along : its ? its.sheet.words.asked : part.series ? 1 : null,
+                // To which revisions of the series an answer went along with this one time: from the one since which
+                // they count there to the one there is now. To none where the event is at another time, or where the
+                // text that said so cannot be opened: then everybody is asked anew.
+                along: had ? had.along : its && isThatTime(draft, times, its)
+                    ? [its.sheet.words.asked, its.sheet.event.revision] : null,
             } };
         }
 
@@ -875,9 +890,8 @@
             : words.times.find(([start]) => start === time).slice(0, 2));
         /*
          * Whether the times of an event contradict what a note says it was to, `said`. A later save that asks nobody
-         * again can only take times away, so all that are left lie within; a time of a series that has been cut is not
-         * there any more. A series that goes on may get times later, and one from which an answer went `along` may have
-         * done so: there the end says nothing.
+         * again can only take times away, so all that are left lie within, also the one of an event that the answer went
+         * `along` with; a time of a series that has been cut is not there any more.
          */
         function isOther(its, revision, said, along) {
             const { time, to } = said;
@@ -887,16 +901,14 @@
                 return now_ ? !same(now_.slice(0, 2), to) : same_;
             }
             if (same_) return !same(to, spanOf(its));
-            const goesOn = along || Boolean(its.when[0].rule && its.when[0].rule.goesOn);
-            return its.times.some(([start, end, what]) => what === TAKES_PLACE
-                && (start < to[0] || (!goesOn && end > to[1])));
+            return its.times.some(([start, end, what]) => what === TAKES_PLACE && (start < to[0] || end > to[1]));
         }
         const answerOf = ({ people }, id, time) => ((people.find((one) => one.id === id) || {}).answers || [])
             .find((one) => one.time === time);
         /*
          * Before the time `start` of a vote is taken: whose vote on it is the vault's word alone, because the note says
-         * something else, cannot be opened, or is not there although they have a key. Of somebody without a key there
-         * is never more than the vault's word.
+         * something else, cannot be opened, or is not there although they have a key. Of somebody without a key, as the
+         * organiser's own list says, there is never more than the vault's word; without that list nobody is one.
          */
         async function onlySaid(sheet, start) {
             const { event, list } = sheet;
@@ -907,7 +919,7 @@
                 if (!its) return false;
                 const note = all.find((one) => one.person === id && one.time === its.time);
                 return note ? Boolean(note.why || note.differs || note.older || note.unproved)
-                    : Boolean(list && list[id]);
+                    : !(list && list[id] === null);
             }).map(({ id }) => id);
         }
         async function openNote(sheet, note, own) {
@@ -944,14 +956,15 @@
                 const unproved = event.own
                     && (sheet.list || {})[person] !== (await keys.look(note.sender_key)).sha384;
                 const taken = note.suggestion === 'taken';
-                const agrees_ = taken ? (along || words.revision < note.revision) && Boolean(only)
+                // It was to the series as that was when the event was made, and since it had asked last.
+                const went = Boolean(along && its && its.along)
+                    && words.revision >= its.along[0] && words.revision <= its.along[1];
+                const agrees_ = taken ? (along ? went : words.revision < note.revision) && Boolean(only)
                         && same(only.slice(0, 2), words.proposes)
                     : same([words.answer, Boolean(words.proposes)], [word, isSuggested(note)])
                         && (!along ? words.revision === note.revision
-                            // It was to the series as that was when the event was made. Once everybody was asked anew,
-                            // none that went along counts.
-                            : !counts || (its && its.asked === 1 && words.revision >= its.along
-                                && Boolean(only) && only[0] === event.replaces));
+                            // Once everybody was asked anew, none that went along counts.
+                            : !counts || (went && its.asked === 1 && Boolean(only) && only[0] === event.replaces));
                 const isShown = same([shown.answer, shown.revision, shown.suggestion || null],
                     [word, note.revision, note.suggestion || null]);
                 const differs = !isShown || !agrees_ || !about || other || copies !== MARK[note.readers];

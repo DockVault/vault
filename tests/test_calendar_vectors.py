@@ -52,7 +52,8 @@ def _hex(value) -> bytes:
 def _raw(case) -> bytes:
     if "words_hex" in case:
         return _hex(case["words_hex"])
-    return "".join(p if isinstance(p, str) else p[0] * p[1] for p in case["words"]).encode("utf-8")
+    return "".join(p if isinstance(p, str) else p[0] * p[1] if len(p) == 2 else "".join(
+        p[0].replace("%08x", f"{n:08x}") for n in range(p[1], p[2] + 1)) for p in case["words"]).encode("utf-8")
 
 
 def _block(case) -> bytes:
@@ -137,14 +138,14 @@ def test_the_page_writes_the_same_bytes_and_no_block_larger_than_it_needs():
               "savedAt": c["saved_at"]} for c in written]
     for case, got in zip(written, _in_the_page(work, given), strict=True):
         assert got == base64.b64encode(_block(case)).decode(), case["name"]
-    assert {case["size"] for case in written} == {512, 1024, 2048, 4096, 8192, 12288, 16384}
+    assert {case["size"] for case in written} == {512, 1024, 2048, 4096, 8192, 12288, 16384, 28672, 434176}
     others = [case for case in GOOD if case.get("reader_only")]
     given = [{"kind": c["kind"], "words": json.loads(_raw(c)), "copies": c["copies"], "savedAt": c["saved_at"]}
              for c in others]
     made = {case["name"]: got for case, got in zip(others, _in_the_page(work, given), strict=True)}
     smaller = "a note in a larger block than it needs"
     assert len(base64.b64decode(made.pop(smaller))) == 512 < next(c["size"] for c in others if c["name"] == smaller)
-    assert len(made) == 16 and set(made.values()) == {"INVALID_INPUT"}, made
+    assert len(made) == 19 and set(made.values()) == {"INVALID_INPUT"}, made
 
 
 # --------------------------------------------------------------------------- the server
@@ -257,29 +258,34 @@ def test_a_sealed_text_that_does_not_open_is_refused_by_the_reference_and_the_se
             cf.check_text(cf.NOTE, text)                    # as every text that comes in, before it is opened
             cf.open_note(_hex(entry["key"]), text, _beside("note", words, entry) | {
                 "event": uuid.UUID(now["object_id"]), "person": uuid.UUID(now["vault_id"]), "number": now["epoch"]})
-    assert {case["answer"] for case in NOT_OPENED} == {"unsupported", "damaged"} and len(NOT_OPENED) == 21
+    assert {case["answer"] for case in NOT_OPENED} == {"unsupported", "damaged"} and len(NOT_OPENED) == 27
 
 
 def _grown(case) -> bytes:
-    entry, how = SEALED[case["of"]], case["grown"]
-    place = entry["vault_id"], entry["object_id"], entry["epoch"]
-    block = ref.open_text(_hex(entry["key"]), _hex(entry["sealed"]), *place)
-    text = ref.grown_text(_hex(entry["key"]), block, *place, blob_id=_hex(how["blob_id"]), nonces=how["nonces"])
-    assert hashlib.sha384(text).digest() == _hex(how["sha384"])
+    entry, how = SEALED[case["of"]], dict(case["grown"])
+    place, sha384 = (entry["vault_id"], entry["object_id"], entry["epoch"]), how.pop("sha384")
+    text = ref.grown_text(_hex(entry["key"]), ref.open_text(_hex(entry["key"]), _hex(entry["sealed"]), *place), *place,
+                          **how)
+    assert hashlib.sha384(text).digest() == _hex(sha384)
     return text
 
 
 def test_a_text_that_grew_into_two_chunks_is_a_later_pages_and_not_a_damaged_one():
-    """Mutation: the reference takes one chunk alone, which would be "damaged"; caught."""
-    [case] = [one for one in NOT_OPENED if "grown" in one]
-    text = _grown(case)
-    entry = SEALED["event"]
-    block = ref.open_text(_hex(entry["key"]), text, entry["vault_id"], entry["object_id"], entry["epoch"])
-    assert len(block) == 1024 * 1024 + 4096
-    with pytest.raises(ref.Unsupported):
-        ref.read_block("event", block)
-    with pytest.raises(cf.ShapeError):
-        cf.check_text(cf.EVENT, text)
+    """Unless it is one. Mutation: the reference takes one chunk alone, which would be "damaged"; caught."""
+    cases, entry = [one for one in NOT_OPENED if "grown" in one], SEALED["event"]
+    assert [case["answer"] for case in cases] == ["unsupported"] * 2 + ["damaged"] * 5
+    for case in cases:
+        text = _grown(case)
+        with pytest.raises(cf.ShapeError):
+            cf.check_text(cf.EVENT, text)
+        if case["answer"] == "damaged":
+            with pytest.raises(ref.Damaged):
+                ref.open_text(_hex(entry["key"]), text, entry["vault_id"], entry["object_id"], entry["epoch"])
+            continue
+        block = ref.open_text(_hex(entry["key"]), text, entry["vault_id"], entry["object_id"], entry["epoch"])
+        assert len(block) == 1024 * 1024 + 4096
+        with pytest.raises(ref.Unsupported):
+            ref.read_block("event", block)
 
 
 def test_the_servers_own_copy_of_a_key_is_the_one_the_document_describes(monkeypatch):

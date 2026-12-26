@@ -112,6 +112,10 @@ def is_months(value) -> bool:
     return isinstance(value, list) and len(value) == 2 and all(map(is_month, value)) and value[0] <= value[1]
 
 
+def is_along(value) -> bool:
+    return list_of(whole(1), 2)(value) and len(value) == 2 and value[0] <= value[1]
+
+
 RULE_NAMES = {"day": [[]], "week": [["days"], ["days", "weekStart"]], "month": [["on"], ["nth", "weekday"]],
               "year": [["month", "on"], ["month", "nth", "weekday"]]}
 RULE_TESTS = {"every": is_text, "step": whole(1), "days": list_of(whole(1, 7), 1), "weekStart": whole(1, 7),
@@ -149,14 +153,15 @@ def is_event(words) -> bool:
             and (words["people"] is None or (list_of(matches(UUID), 1)(words["people"]) and rising(words["people"])))
             and (words["series"] is None or matches(UUID)(words["series"]))
             and (words["replaces"] is None or is_moment(words["replaces"]))
-            and whole(1)(words["asked"]) and (words["along"] is None or whole(1)(words["along"]))
+            and whole(1)(words["asked"]) and (words["along"] is None or is_along(words["along"]))
             and is_beside(words["beside"])):
         return False
     what = {time[2] for time in words["times"]}
     vote = words["state"] == "vote"
     return all((
         (words["people"] is not None) == words["people_visible"],
-        len({words[name] is None for name in ("series", "replaces", "along")}) == 1,
+        (words["series"] is None) == (words["replaces"] is None),
+        words["series"] is not None or words["along"] is None,
         all(("allDay" in entry) == words["all_day"] for entry in words["when"]),
         not words["all_day"] or all(start % 86400 == end % 86400 == 0 and start < end
                                     for start, end, _what in words["times"]),
@@ -329,13 +334,28 @@ def seal_text(key: bytes, block: bytes, vault: str, thing: str, number: int, *, 
         "object_id": thing, "dek_epoch": number, "plaintext_b64": vectors.b64e(block), "nonces_hex": [nonce.hex()]}})
 
 
-def grown_text(key: bytes, block: bytes, vault: str, thing: str, number: int, *, blob_id: bytes,
-               nonces: list) -> bytes:
-    """The sealed text of ``block`` with zeros after it up to 1 MiB and 4 KiB: two chunks, more than a writer takes."""
-    return vectors.encode_zk_content_v2({"inputs": {
-        "dek_hex": key.hex(), "blob_id_hex": blob_id.hex(), "chunk_size": 1_048_576, "vault_id": vault,
-        "object_id": thing, "dek_epoch": number, "plaintext_b64": vectors.b64e(block.ljust(1_048_576 + 4096, b"\0")),
-        "nonces_hex": nonces}})
+def grown_text(key: bytes, block: bytes, vault: str, thing: str, number: int, *, blob_id: str, nonces: list,
+               first: str = "", flip: int = -1, chunks: tuple = (0, 1), empty: bool = False) -> bytes:
+    """The sealed text of ``block`` with zeros after it up to 1 MiB and 4 KiB: two chunks, more than a writer takes.
+    ``first``: other first 32 bytes; ``flip``: where one bit of the text is another; ``chunks``: which are there, in
+    their order; ``empty``: the block ends with the first chunk, and an empty one comes after it."""
+    chunk = 1_048_576
+    block = (bytes.fromhex(first) + block[len(first) // 2:]).ljust(chunk if empty else chunk + 4096, b"\0")
+    if empty:                                           # the content format's own writer makes no such text
+        head = vectors.V2_MAGIC + bytes([2, 4, 0, 0]) + struct.pack(">I", chunk) + bytes.fromhex(blob_id)
+        place = vectors._v2_content_context(vault, thing, number)
+        cipher = AESGCM(vectors._hkdf(key, salt=vectors.V2_SALT, info=(
+            vectors.V2_INFO_CONTENT + b"\0" + place + b"\0" + bytes.fromhex(blob_id))))
+        parts = [bytes.fromhex(nonce) + cipher.encrypt(bytes.fromhex(nonce), part, vectors._v2_content_aad(
+            head, place, i, i == 1, 2, chunk)) for i, (nonce, part) in enumerate(zip(nonces, (block, b"")))]
+        return head + b"".join(parts)
+    text = vectors.encode_zk_content_v2({"inputs": {
+        "dek_hex": key.hex(), "blob_id_hex": blob_id, "chunk_size": chunk, "vault_id": vault, "object_id": thing,
+        "dek_epoch": number, "plaintext_b64": vectors.b64e(block), "nonces_hex": nonces}})
+    if flip >= 0:
+        text = text[:flip] + bytes([text[flip] ^ 1]) + text[flip + 1:]
+    ends = 28, 28 + 12 + chunk + 16, len(text)
+    return text[:28] + b"".join(text[ends[i]:ends[i + 1]] for i in chunks)
 
 
 CONTENT = b"DVZ2" + bytes([2, 4, 0, 0]) + struct.pack(">I", 1_048_576)

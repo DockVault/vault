@@ -67,10 +67,10 @@ def _with_its_key(case):
     text = {**TEXTS[case["of"]], **case}
     sealed, key, place = _hex(text["sealed"]), _hex(text["key"]), (text["vault_id"], text["object_id"], text["epoch"])
     if "grown" in case:
-        how = case["grown"]
-        sealed = ref.grown_text(key, ref.open_text(key, sealed, *place), *place, blob_id=_hex(how["blob_id"]),
-                                nonces=how["nonces"])
-        assert hashlib.sha384(sealed).digest() == _hex(how["sha384"])
+        how = dict(case["grown"])
+        sha384 = how.pop("sha384")
+        sealed = ref.grown_text(key, ref.open_text(key, sealed, *place), *place, **how)
+        assert hashlib.sha384(sealed).digest() == _hex(sha384)
     return {"name": case["name"], "kind": case["of"], "reader": _person("bob"),
             "item": {"text": _b64(sealed), "copy": _b64(_hex(text["key"]))},
             "place": {**_place(case["of"]), "owner": text["vault_id"], "subject": text["object_id"],

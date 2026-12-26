@@ -34,16 +34,21 @@ ABOUT = {
         "Blocks of the calendar's four texts, and one sealed text of each. A block is `first` (the text's four",
         "bytes and 28 zeros), `copies` (1 byte), `saved_at` (u64), the length of the words in bytes (u32), the",
         "words in UTF-8, and zeros up to `size`; integers are big-endian. `words` is read in parts: a string as it",
-        "stands, a pair [string, n] n times. `sha256` is of the whole block. A reader opens every one; a writer",
-        "that is given the words makes the same block, but for those marked reader_only, which no writer makes.",
-        "`plans`: what an entry of `when` means, and its times. They were written by hand.",
+        "stands, a pair [string, n] n times, and [string, first, last] once for every number from first to last,",
+        "which stands in it as eight hex digits where it says %08x. `sha256` is of the whole block. A reader opens",
+        "every one; a writer that is given the words makes the same block, but for those marked reader_only, which no",
+        "writer makes. `plans`: what an entry of `when` means, and its times. They were written by hand. One that is",
+        "`refused` has none: a day it names or needs is after the last there is.",
     ],
     REFUSALS: [
         "Blocks no page writes, in the layout of calendar-v1.json, and what a reader calls each: unsupported or",
         "damaged. Two parts are more: `length` where the block says another one than its words have, and `after`,",
         "bytes after the words. `words_hex` stands for `words` that are no text. `sealed`: changes to the sealed",
         "text of that kind in calendar-v1.json, or to what it is asked for with, and the answer. `grown`: its block",
-        "with zeros after it up to 1,052,672 bytes, sealed under its key in two chunks.",
+        "with zeros after it up to 1,052,672 bytes, sealed under its key in two chunks. What more it says is done to",
+        "it: `first`, the block's first 32 bytes are these; `flip`, the lowest bit of the byte at this place of the",
+        "sealed text is another; `chunks`, which of the two stand in it, and in which order; `empty`, the block ends",
+        "with the first chunk, and one without a byte comes after it as the last.",
     ],
     WRAPS: [
         "Wraps of version 4 of the DVZ2 family for the calendar's keys, and what each is worked out from. The keys",
@@ -120,7 +125,13 @@ MONTH = {"day": "2027-03-31", "clock": "23:59", "minutes": 0, "zone": "UTC"}
 
 
 def _joined(parts) -> bytes:
-    return "".join(p if isinstance(p, str) else p[0] * p[1] for p in parts).encode("utf-8")
+    def part(p):
+        if isinstance(p, str):
+            return p
+        if len(p) == 2:
+            return p[0] * p[1]
+        return "".join(p[0].replace("%08x", f"{n:08x}") for n in range(p[1], p[2] + 1))
+    return "".join(map(part, parts)).encode("utf-8")
 
 
 def _filled(kind: str, field: str, total: int) -> list:
@@ -166,7 +177,7 @@ def _read_as_well() -> list:
         ("an accent in its other spelling", {**ONE, "title": "e\u0301"}),
         ("months that are not those of its times", {**ONE, "months": [203001, 203002]}),
         ("an event of a series that repeats and has one moved", {**LUNCH, "series": SERIES, "replaces": 0,
-                                                                        "along": 1}),
+                                                                        "along": [1, 1]}),
         ("only one person, who did not make it", {**ONE, "people": [BOB]}),
         ("a note to a very late revision", {**NOTE, "revision": 2 ** 31}),
         ("a suggestion that ends as it begins", {**NOTE, "proposes": [5, 5]}),
@@ -225,6 +236,9 @@ def _plans() -> list:
                 "every": "month", "step": 1, "nth": -1, "weekday": 5, "count": 2}),
              [("2027-07-30T17:00", 60, 0), ("2027-08-27T17:00", 60, 0)]),
             *((name, [entry], times) for name, entry, times in corners.PLANS)):
+        if times is None:
+            out.append({"name": name, "when": when, "refused": True})
+            continue
         spelt = []
         for start, minutes, what in times:
             at = int(datetime.fromisoformat(start).replace(tzinfo=timezone.utc).timestamp())
@@ -244,8 +258,10 @@ def _good() -> list:
         out.append(entry)
 
     add("a weekly event, one time left out and one with an event of its own", "event", LUNCH, copies=1)
-    add("the event of one time of a series", "event", {**ONE, "series": SERIES, "replaces": START + 2 * WEEK,
-                                                             "along": 2})
+    of_a_series = {**ONE, "series": SERIES, "replaces": START + 2 * WEEK}
+    add("the event of one time of a series, and answers to the series went along", "event", {
+        **of_a_series, "along": [2, 5]})
+    add("the event of one time of a series, and no answer went along", "event", of_a_series)
     add("no icon", "event", {**ONE, "icon": ""})
     add("an icon of a later page, as long as one can be", "event", {**ONE, "icon": "a-very-long-one-more"})
     add("a vote", "event", {**ONE, "state": "vote", "vote_ends": START - 86400,
@@ -477,21 +493,22 @@ def _bad() -> list:
     event("one person twice", "damaged", people=[ADA, ADA])
     event("an id in capitals", "damaged", people=[ADA.replace("a", "A"), BOB])
     event("an id and a letter", "damaged", people=[ADA + "a", BOB])
-    event("a series without its time", "damaged", series=SERIES, along=1)
+    event("a series without its time", "damaged", series=SERIES)
     event("a time without its series", "damaged", replaces=START)
-    event("a series whose time is before 1970", "damaged", series=SERIES, replaces=-1, along=1)
+    event("a series whose time is before 1970", "damaged", series=SERIES, replaces=-1)
     past = ref.LAST_SECOND + 1
     event("a time that ends after 2199", "damaged", times=[[START, past, 0]])
     event("a time no date has", "damaged", times=[[START, 2 ** 53 - 1, 0]])
     event("a vote that ends after 2199", "damaged", start=vote, vote_ends=past)
-    event("a series whose time is after 2199", "damaged", series=SERIES, replaces=past, along=1)
+    event("a series whose time is after 2199", "damaged", series=SERIES, replaces=past)
     event("answers that count from revision 0", "damaged", asked=0)
     event("answers that count from null", "damaged", asked=None)
     of_a_series = {**ONE, "series": SERIES, "replaces": START}
-    event("a series, and nothing said of the answers to it", "damaged", start=of_a_series, along=None)
-    event("answers to its series that count from revision 0", "damaged", start=of_a_series, along=0)
-    event("answers to its series that count from a word", "damaged", start=of_a_series, along="1")
-    event("answers to a series, and no series", "damaged", along=1)
+    for name, along in (("the second before the first", [2, 1]), ("from revision 0", [0, 1]), ("one number", 1),
+                        ("one number in a list", [1]), ("three numbers", [1, 2, 3]), ("two words", ["1", "2"]),
+                        ("nothing in the list", []), ("no second one", [1, None])):
+        event(f"answers that went along: {name}", "damaged", start=of_a_series, along=along)
+    event("answers that went along, and no series", "damaged", along=[1, 2])
     one = HASH_OF["a text"]
     for name, beside in (("nothing said of what is beside it", None), ("one word twice", [["call", one]] * 2),
                          ("two words in another order", [["files", one], ["call", one]]),
@@ -638,17 +655,24 @@ def _bad_sealed(texts) -> list:
         assert said == answer, (name, said)
         out.append({"name": f"a sealed text: {name}", "of": "note", **{
             what: io.hexval(value) if what == "sealed" else value for what, value in other.items()}, "answer": answer})
-    # It opens, and its block is larger than a writer may take.
+    # Where it opens, its block is larger than a writer may take.
     key, text = texts["event"]
-    nonces, blob_id = [_bytes(f"chunk {n}", 12).hex() for n in (1, 2)], _bytes("a block of two chunks", 16)
+    how = {"blob_id": _bytes("a block of two chunks", 16).hex(),
+           "nonces": [_bytes(f"chunk {n}", 12).hex() for n in (1, 2)]}
     block = ref.open_text(key, text, *SEALED["event"])
-    grown = ref.grown_text(key, block, *SEALED["event"], blob_id=blob_id, nonces=nonces)
-    try:
-        ref.read_block("event", ref.open_text(key, grown, *SEALED["event"]))
-    except ref.Unsupported:
-        out.append({"name": "a sealed text: a block of two chunks", "of": "event", "grown": {
-            "blob_id": blob_id.hex(), "nonces": nonces, "sha384": io.hexval(hashlib.sha384(grown).digest())},
-            "answer": "unsupported"})
+    for name, more, answer in corners.GROWN:
+        grown = ref.grown_text(key, block, *SEALED["event"], **how, **more)
+        try:
+            ref.read_block("event", ref.open_text(key, grown, *SEALED["event"]))
+        except ref.Unsupported:
+            said = "unsupported"
+        except ref.Damaged:
+            said = "damaged"
+        else:
+            said = "opened"
+        assert said == answer, (name, said)
+        out.append({"name": f"a sealed text: {name}", "of": "event", "grown": {
+            **how, **more, "sha384": io.hexval(hashlib.sha384(grown).digest())}, "answer": answer})
     return out
 
 
