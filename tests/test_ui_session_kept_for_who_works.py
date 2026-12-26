@@ -8,6 +8,8 @@ comes at once; the renewal is the server's own.
     type stands as they typed it;
   * the same page with nobody at it asks, as before;
   * a tab left open behind the one somebody works in shows no dialog either, and takes that tab's new session;
+  * a tab the browser had stopped altogether (its clocks too, as a phone does) takes it when it comes back, though its own
+    end has passed, and keeps what was being written in it;
   * near the sign-in's limit a line says when it ends, and at the end what was being written stands on the sign-in
     screen, can be copied, and goes when the person continues; nothing of it is left on the page that comes then.
 """
@@ -22,6 +24,7 @@ from _sign_out_helpers import tab_session
 from _ui_hand_over import in_the_background, mark_old, still_old, wait_replaced
 from conftest import BASE_URL
 from test_ui_session_expiry_warning import _login, _new_token, _stored_token, person  # noqa: F401
+from test_ui_tabs_sign_in_together import SLEEPER, WAKE, _sleep
 
 pytestmark = pytest.mark.ui
 
@@ -82,6 +85,61 @@ def test_a_tab_behind_the_one_worked_in_asks_nothing_and_follows(page: Page, per
     assert tab_session(behind).answer() == 200
 
 
+# While a tab is stopped none of its clocks runs; what came due meanwhile comes as soon as it goes on.
+CLOCKS_STOP = """(() => {
+    const due = [];
+    const kept = (fn) => (typeof fn !== 'function' ? fn : function (...with_) {
+        if (window.__asleep) { due.push(() => fn.apply(this, with_)); return; }
+        fn.apply(this, with_);
+    });
+    for (const what of ['setTimeout', 'setInterval']) {
+        const own = window[what].bind(window);
+        window[what] = (fn, ...rest) => own(kept(fn), ...rest);
+    }
+    window.__goesOn = () => due.splice(0).forEach((fn) => fn());
+})()"""
+GOES_ON = WAKE.replace("window.__asleep = false;", "window.__asleep = false; window.__goesOn();")
+
+
+@pytest.mark.parametrize("its_end", ["still to come", "passed"])
+def test_a_tab_that_was_stopped_follows_when_it_goes_on(page: Page, person, its_end):  # noqa: F811
+    _login(page, person)
+    old = _stored_token(page)
+    behind = page.context.new_page()
+    behind.add_init_script(SLEEPER)
+    behind.add_init_script(CLOCKS_STOP)
+    said = []
+    behind.expose_binding("__said", lambda source, what: said.append(what))
+    behind.goto(BASE_URL + "/")
+    expect(behind.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    behind.wait_for_timeout(1500)
+    _write_a_note(behind, "half a thought")
+    behind.evaluate("""(ms) => {
+        const dialog = document.getElementById('session-expiry-modal');
+        new MutationObserver(() => { if (dialog.classList.contains('active')) window.__said('the question'); })
+            .observe(dialog, { attributes: true, attributeFilter: ['class'] });
+        Live.nobody();
+        SessionWatch.armAt(Date.now() + ms);
+    }""", 3000 if its_end == "passed" else 63000)
+    wake = _sleep(behind)
+    mark_old(behind)
+
+    page.bring_to_front()
+    _write_a_note(page, "a")
+    page.evaluate(SOON)
+    page.keyboard.type("bc")
+    new = _new_token(page, old)
+    page.wait_for_timeout(4000)                             # past the stopped tab's end, or its warning point
+    assert behind.evaluate("() => authToken") == old and said == [], "the control: it did nothing meanwhile"
+    behind.bring_to_front()
+    wake(GOES_ON)
+    behind.wait_for_function("(t) => authToken === t", arg=new, timeout=15000)
+    behind.wait_for_timeout(2000)
+    assert still_old(behind) and said == [], said
+    expect(behind.locator("#vault-desc")).to_have_value("half a thought")
+    assert tab_session(behind).answer() == 200 and _stored_token(page) == new
+
+
 def _with_the_limit_in(page: Page, seconds: int):
     """The page's own marker, saying that its sign-in and its token are of an hour ago, may be kept going until then and no
     longer, and end there."""
@@ -98,8 +156,10 @@ def _with_the_limit_in(page: Page, seconds: int):
 
 
 def test_the_limit_is_said_in_time_and_what_was_written_is_not_lost(page: Page, person):  # noqa: F811
+    # What is copied is kept here: only Chromium can be asked for the clipboard by a test.
+    page.add_init_script("""window.__copied = []; Object.defineProperty(navigator, 'clipboard',
+        { configurable: true, value: { writeText: async (text) => { window.__copied.push(text); } } });""")
     _login(page, person)
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=BASE_URL)
     asked = []
     page.on("request", lambda r: asked.append(r.url) if r.url.endswith("/auth/session/extend") else None)
     _write_a_note(page, "what I am in the middle of")
@@ -128,7 +188,7 @@ def test_the_limit_is_said_in_time_and_what_was_written_is_not_lost(page: Page, 
     assert texts == ["what I am in the middle of, still"], "the text, and nothing of the password beside it"
     kept.locator("button").first.click()
     expect(kept.locator("button").first).to_have_text("Copied")
-    assert page.evaluate("() => navigator.clipboard.readText()") == texts[0]
+    assert page.evaluate("() => window.__copied") == texts[:1]
     page.wait_for_timeout(1500)
     assert still_old(page), "the page went before the text was read"
     assert asked == [], "a renewal the limit refuses was asked for"

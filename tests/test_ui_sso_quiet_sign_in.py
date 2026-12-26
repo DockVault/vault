@@ -233,6 +233,8 @@ def test_a_tab_that_stood_at_the_provider_signs_nobody_in_once_the_person_signed
     with left.expect_event("requestfailed", predicate=lambda r: "/__provider/quiet" in r.url, timeout=20000):
         left.goto("/")
     left.wait_for_timeout(500)
+    if left.url.startswith(company.base) and "/__provider/" not in left.url:
+        left.goto("about:blank")            # WebKit as it is tested has no error page: the vault's page would stay
     company.up = True
     page.goto("/")
     _sign_in_page(page)

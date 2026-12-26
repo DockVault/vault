@@ -869,7 +869,49 @@ def test_a_download_waiting_for_its_answer_when_the_session_ends_saves_nothing(p
     assert seen["downloads"] == [], f"saved after the sign-out: {seen['downloads']}"
 
 
-@pytest.mark.only_browser("chromium")            # the line is slowed down with its own tools
+def _a_slow_line(page: Page):
+    """A file comes to the page at 128 KiB a second. Returns what lets the rest of it come at once. Only Chromium can be
+    told to be slow; elsewhere the page is handed the file's bytes at that pace, from an answer that is stopped where the
+    page stops its request."""
+    if page.context.browser.browser_type.name == "chromium":
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("Network.enable")
+
+        def pace(rate):
+            cdp.send("Network.emulateNetworkConditions",
+                     {"offline": False, "latency": 0, "downloadThroughput": rate, "uploadThroughput": -1})
+        pace(128 * 1024)
+        return lambda: pace(-1)
+    page.evaluate("""() => {
+        const fetched = window.fetch;
+        window.fetch = async (address, how) => {
+            const answer = await fetched(address, how);
+            if (!/[/]files[/][^/]+[/]download/.test(String((address && address.url) || address)) || !answer.ok) return answer;
+            const all = new Uint8Array(await answer.arrayBuffer());
+            const signal = how && how.signal;
+            let at = 0;
+            const body = new ReadableStream({
+                start(to) {
+                    if (signal) signal.addEventListener('abort', () => {
+                        window.__stopped = true;
+                        to.error(new DOMException('stopped', 'AbortError'));
+                    });
+                },
+                async pull(to) {
+                    if (!window.__atOnce) await new Promise((go) => setTimeout(go, 125));
+                    if (signal && signal.aborted) return;
+                    const end = window.__atOnce ? all.length : at + 16 * 1024;
+                    to.enqueue(all.slice(at, end));
+                    at = end;
+                    if (at >= all.length) to.close();
+                },
+            });
+            return new Response(body, { status: answer.status, headers: answer.headers });
+        };
+    }""")
+    return lambda: page.evaluate("() => { window.__atOnce = true; }")
+
+
 def test_a_download_still_reading_when_the_session_ends_saves_nothing(page: Page, ana):
     """A file is half read (the download tray counts its bytes, the file saved only once whole) when she signs out:
     the read stops, and nothing is saved, however fast the rest would come."""
@@ -879,10 +921,7 @@ def test_a_download_still_reading_when_the_session_ends_saves_nothing(page: Page
     _sign_in(page, ana)
     _open_the_vault(page, vault["id"])
     page.evaluate("() => { state.downloadSink = 'buffered'; }")     # saved once whole
-    cdp = page.context.new_cdp_session(page)
-    cdp.send("Network.enable")
-    cdp.send("Network.emulateNetworkConditions",
-             {"offline": False, "latency": 0, "downloadThroughput": 128 * 1024, "uploadThroughput": -1})
+    at_once = _a_slow_line(page)
     try:
         page.locator('[data-action="download"]').first.click()
         page.wait_for_function(r"""() => { const s = document.querySelector('#download-tray .dl-sub');
@@ -892,12 +931,11 @@ def test_a_download_still_reading_when_the_session_ends_saves_nothing(page: Page
         _sign_out_by_hand(page)
         expect(page.locator("#login-screen")).to_be_visible(timeout=10000)
     finally:
-        # The rest of the file would now come at once.
-        cdp.send("Network.emulateNetworkConditions",
-                 {"offline": False, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1})
+        at_once()                                           # the rest of the file would now come at once
     page.wait_for_timeout(4000)
     assert page.evaluate("() => window.__oldPage === true"), "the page went: the read reached nothing to test"
-    assert seen["failed"], "the download's read was not stopped by the page"
+    assert seen["failed"] or page.evaluate("() => window.__stopped === true"), \
+        "the download's read was not stopped by the page"
     expect(page.locator("#download-tray")).to_have_count(0)
     assert seen["downloads"] == [], f"saved after the sign-out: {seen['downloads']}"
     assert _seen(page, [name]) == set(), "the file's name is in the page"
@@ -1039,11 +1077,10 @@ def test_a_tab_told_of_a_sign_out_while_it_is_in_front_asks_for_the_sign_in_poli
     other.goto("/")
     expect(other.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     page.bring_to_front()
-    page.add_init_script("""(() => {
-      const keep = (e) => e.stopImmediatePropagation();
-      window.addEventListener('focus', keep, true);
-      window.addEventListener('visibilitychange', keep, true);
-    })();""")
+    # The new page never hears of being shown or focused (Firefox says it of every page that loads in front): it has to
+    # ask by itself.
+    page.add_init_script("""['focus', 'visibilitychange', 'pageshow'].forEach((kind) =>
+        window.addEventListener(kind, (event) => event.stopImmediatePropagation(), true));""")
     events = []
     page.on("framenavigated", lambda f: events.append(("nav", time.time())) if f == page.main_frame else None)
     page.on("request", lambda r: events.append(("policy", time.time()))

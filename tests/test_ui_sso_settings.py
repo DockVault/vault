@@ -15,6 +15,7 @@ from playwright.sync_api import Page, expect
 
 from _sf_helpers import confirm_with_the_password
 from conftest import BASE_URL, ApiClient, personal, unique
+from test_ui_sso_sign_in import kept_in
 
 pytestmark = pytest.mark.ui
 
@@ -120,7 +121,7 @@ def _a_test_can_come_back(page: Page) -> bool:
 
 def test_an_administrator_adds_a_provider_and_finds_its_addresses(page: Page, boss, provider_name):
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", kept_in(errors))
     _open(page, boss)
     # The vault's web address, where this page is opened but for an administration with an address of its own.
     origin = BASE_URL if personal() else page.evaluate("() => location.origin")
