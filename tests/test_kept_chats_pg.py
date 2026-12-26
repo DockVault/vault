@@ -24,6 +24,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _throwaway_pg import reclaim_stale  # noqa: E402
+from app.core import case_rules  # noqa: E402
 from app.core import kept_chats as kc  # noqa: E402
 from app.core import models as m  # noqa: E402
 
@@ -335,6 +336,21 @@ def test_the_case_follows_the_person_into_conversations_and_out_of_them(db, held
     db.execute(text("UPDATE legal_hold_vaults SET released_at = now() WHERE case_id = :c"), {"c": case.id})
     db.commit()
     assert _parts(db, case, _talk(db, olga)) == []
+
+
+def test_the_case_follows_the_person_while_compliance_access_is_off(db):
+    """A case is shown as suspended then, but stays active in the database, which is what the triggers read: when access
+    is on again, nothing the person joined or left meanwhile is missing."""
+    olga, bob = _person(db, "olga"), _person(db, "bob")
+    case = _case(db, (kc.PERSON_CHATS, olga.id), hold=False)
+    for off in ({"access_enabled": False, "auditor_live": True}, {"access_enabled": True, "auditor_live": False}):
+        assert case_rules.effective_status(case.status, **off) == case_rules.SUSPENDED
+    joined = _talk(db, olga, bob)
+    assert _parts(db, case, joined) == [(0, None)]
+    last = _say(db, joined, bob, "with her").seq
+    db.query(m.ChatMember).filter_by(conversation_id=joined.id, user_id=olga.id).delete()
+    db.commit()
+    assert _parts(db, case, joined) == [(0, last)]
 
 
 def test_a_new_channel_of_a_covered_room_is_covered_from_its_start(db):
