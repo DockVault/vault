@@ -395,8 +395,8 @@ At most one render runs for each CPU the server may use: its CPU affinity, and i
 CPU limit that limit (`cpus: 2.0` in the compose files: two renders at once), in each server process.
 More renders than CPUs would share them, and ordinary files that render well within the limit alone
 would pass it. A render beyond that waits for a place, at most 5 seconds, and
-then answers the same `400`; its time limit starts with its own process, so a preview request waits at
-most 10 seconds in all. A vault's previews also hold a transfer slot while they wait and render.
+then answers `503`, that the vault is busy, with the time to come back: the page asks again by itself while the
+preview is open. Its time limit starts with its own process, so a preview request waits at most 10 seconds in all. A vault's previews also hold a transfer slot while they wait and render.
 
 ## Signing in
 

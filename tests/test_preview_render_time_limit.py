@@ -5,7 +5,8 @@ line, many images. A render ran in a worker thread, and a thread cannot be stopp
 every worker. Each render now runs in a process of its own that is killed at the time limit: the preview answers as
 one that is not available (400, "Rendered preview is not available for this file."), the worker is free again, the
 process is gone, and the event is logged once without the file's content or name. A process left alone (its server
-gone) ends itself a little after its limit. It gets none of the server's environment.
+gone) ends itself a little after its limit. It gets none of the server's environment. A render that finds no place or
+no turn in time says nothing about its file: it is answered as busy (503, with the time to come back).
 
 Ten ordinary Markdown files render byte for byte as they did before the limit, here and through the vault's route:
 tests/fixtures/preview-render/ordinary-markdown.json holds each file with the document the unchanged render made of
@@ -422,7 +423,7 @@ def test_a_render_that_waited_for_a_place_still_has_its_whole_time_limit(monkeyp
     _assert_place_given_back(places)
 
 
-def test_a_render_that_finds_no_place_within_the_wait_limit_answers_not_available_without_a_process(
+def test_a_render_that_finds_no_place_within_the_wait_limit_is_answered_as_busy_without_a_process(
         monkeypatch, caplog):
     places = _set_places(monkeypatch, 1)
     started = _record_processes(monkeypatch)
@@ -435,7 +436,7 @@ def test_a_render_that_finds_no_place_within_the_wait_limit_answers_not_availabl
         began = time.monotonic()
         try:
             pr.render_preview_document_within_limit("# secret heading", "secret-name.md", wait_limit=0.5)
-        except pr.PreviewNotAvailable as exc:
+        except Exception as exc:
             outcome["answer"] = exc
         outcome["took"] = time.monotonic() - began
 
@@ -448,15 +449,21 @@ def test_a_render_that_finds_no_place_within_the_wait_limit_answers_not_availabl
         places.release()
         worker.join(10)
         _stop_left_over(started)
-    assert isinstance(outcome.get("answer"), pr.PreviewNotAvailable)
-    assert str(outcome["answer"]) == "Rendered preview is not available for this file."
+    _assert_busy(outcome.get("answer"), short_of=pr.NO_PLACE)
     assert places.waits[:2] == [0, 0.5], places.waits                 # the test's own take, then the render's wait
     assert 0.45 <= outcome["took"] < 0.5 + MARGIN, outcome["took"]
     assert started == [], "a render process was started without a place"
-    messages = [record.getMessage() for record in caplog.records if record.name == pr.__name__]
-    assert len(messages) == 1 and "no free place within 0.5 s" in messages[0], messages
-    assert "secret" not in messages[0], messages
+    # The busy answer writes the log's line, once in a while (api_server.py _log_busy).
+    assert [record for record in caplog.records if record.name == pr.__name__] == []
     _assert_place_given_back(places)
+
+
+def _assert_busy(answer, *, short_of):
+    """The answer of whatever finds the vault busy, never one that says the file cannot be shown."""
+    from app.core import hash_slots
+    assert isinstance(answer, hash_slots.Busy), repr(answer)
+    assert answer.status_code == 503 and int(answer.headers["Retry-After"]) > 0
+    assert answer.short_of == short_of and "not available" not in str(answer.detail)
 
 
 def test_an_ordinary_render_gives_its_place_back(monkeypatch):
@@ -495,19 +502,19 @@ def test_a_render_runs_on_a_turn_of_the_password_hashes_and_gives_it_back(monkey
     _assert_place_given_back(places)
 
 
-def test_a_render_that_gets_no_turn_answers_not_available_without_a_process(monkeypatch, caplog):
+def test_a_render_that_gets_no_turn_is_answered_as_busy_without_a_process(monkeypatch, caplog):
     places, turns = _set_places(monkeypatch, 1), _set_turns(monkeypatch, 1)
     started = _record_processes(monkeypatch)
     caplog.set_level(logging.DEBUG, logger=pr.__name__)
     index = turns.try_take()                                      # a hash runs
     try:
-        with pytest.raises(pr.PreviewNotAvailable):
+        with pytest.raises(Exception) as raised:
             pr.render_preview_document_within_limit("# secret heading", "secret-name.md", wait_limit=0.3)
     finally:
         turns.give_back(index)
+    _assert_busy(raised.value, short_of=None)                     # none named: the log says that it was a turn
     assert started == []
-    messages = [record.getMessage() for record in caplog.records if record.name == pr.__name__]
-    assert len(messages) == 1 and "no free turn" in messages[0] and "secret" not in messages[0], messages
+    assert [record for record in caplog.records if record.name == pr.__name__] == []
     _assert_place_given_back(places)
 
 
@@ -671,8 +678,7 @@ def test_the_vaults_route_answers_a_slow_file_400_not_available_and_frees_its_sl
     assert ticks >= 5, f"the event loop was held while the render ran ({ticks} ticks)"
 
 
-def test_the_vaults_route_answers_400_not_available_when_no_render_place_frees_in_time(monkeypatch):
-    from fastapi import HTTPException
+def test_the_vaults_route_answers_as_a_busy_vault_when_no_render_place_frees_in_time(monkeypatch):
     places = _set_places(monkeypatch, 1)
     started = _record_processes(monkeypatch)
     monkeypatch.setattr(pr, "PREVIEW_RENDER_WAIT_LIMIT_SECONDS", 0.5)
@@ -684,8 +690,7 @@ def test_the_vaults_route_answers_400_not_available_when_no_render_place_frees_i
     finally:
         places.release()
         _stop_left_over(started)
-    assert isinstance(answer, HTTPException), answer
-    assert answer.status_code == 400 and answer.detail == "Rendered preview is not available for this file."
+    _assert_busy(answer, short_of=pr.NO_PLACE)
     assert took < 0.5 + MARGIN, took
     assert started == [] and audited == [] and stats["in_flight"] == 0
     assert places.waits[:2] == [0, 0.5], places.waits                 # the test's own take, then the render's wait

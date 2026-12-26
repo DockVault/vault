@@ -370,9 +370,9 @@ def test_the_preview_renders_an_ordinary_file_as_before_and_answers_a_slow_one_n
     assert _rows(db, "case_access_refused", "failure") == []
 
 
-def test_the_preview_answers_not_available_when_no_render_place_frees_in_time(db, people, storage, monkeypatch):
+def test_the_preview_answers_as_a_busy_vault_when_no_render_place_frees_in_time(db, people, storage, monkeypatch):
     """At most one render runs per CPU the server may use (app/core/preview_render.py); one that finds no place within
-    its wait limit is not started and answers 400, as a rendered preview that is not available."""
+    its wait limit is not started and answers 503 with the time to come back."""
     import threading
     import time
 
@@ -404,7 +404,7 @@ def test_the_preview_answers_not_available_when_no_render_place_frees_in_time(db
         places.release()
     assert 0.45 <= took < 0.5 + RENDER_MARGIN, took
     assert places.waits[:2] == [0, 0.5], places.waits             # the test's own take, then the route's wait
-    assert err.status_code == 400 and err.detail == "Rendered preview is not available for this file."
+    assert err.status_code == 503 and int(err.headers["Retry-After"]) > 0 and "not available" not in err.detail
     assert _rows(db, "case_access_refused", "failure") == []
 
 

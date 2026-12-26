@@ -23897,7 +23897,8 @@ const RENDERABLE_PREVIEW_EXTS = new Set([
 // Build a raw-text preview with a "Render" toggle. Raw shows a <pre>; "Render" fetches the SERVER's
 // sanitized, CSP-locked document and shows it in a fully sandboxed iframe. The iframe is created
 // lazily on first Render and reused; toggling only flips which of {<pre>, <iframe>} is visible.
-function _buildRenderablePreview(fileId, fileName, pre, headersNow, inVault) {
+// A busy vault is asked again while ``shown()`` says that the window still shows this preview.
+function _buildRenderablePreview(fileId, fileName, pre, headersNow, inVault, shown = () => true) {
     const container = document.createElement('div');
     container.className = 'preview-render-container';
     const toolbar = document.createElement('div');
@@ -23924,8 +23925,10 @@ function _buildRenderablePreview(fileId, fileName, pre, headersNow, inVault) {
         toggle.textContent = 'Rendering…';
         try {
             if (!frame) {
-                const r = await fetchFromVault(
-                    `${API_BASE}/vaults/${vaultId}/files/${fileId}/preview-render`, { headers: headersNow() });
+                const r = await _fetchWhenFree(
+                    `${API_BASE}/vaults/${vaultId}/files/${fileId}/preview-render`, { headers: headersNow() }, shown,
+                    () => { toggle.textContent = 'The vault is busy, still trying…'; });
+                if (!shown()) return;
                 if (!r.ok) {
                     let msg = 'This file could not be rendered.';
                     try { const e = await r.json(); if (typeof e.detail === 'string') msg = e.detail; } catch (_) {}
@@ -24095,7 +24098,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
             // The rendered document comes from the download path, so it is offered only where a download is
             // allowed (a view-only share recipient keeps the raw text).
             if (RENDERABLE_PREVIEW_EXTS.has(ext) && !isZkVault(pv) && mayDownload) {
-                bodyEl.replaceChildren(_buildRenderablePreview(fileId, fileName, pre, headersNow, pv.id));
+                bodyEl.replaceChildren(_buildRenderablePreview(fileId, fileName, pre, headersNow, pv.id, shown));
             } else {
                 bodyEl.replaceChildren(pre);
             }

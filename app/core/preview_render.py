@@ -31,7 +31,8 @@ this file, which is killed at :data:`PREVIEW_RENDER_TIME_LIMIT_SECONDS`; the pre
 not available. The process also ends itself a little after the limit, so none outlives a server that went away.
 At most one render runs for each CPU the server may use (:func:`render_places`), so a render's time limit measures
 its own work, not its share of CPUs that many renders compete for; more renders wait for a place, at most
-:data:`PREVIEW_RENDER_WAIT_LIMIT_SECONDS`, and then answer the same.
+:data:`PREVIEW_RENDER_WAIT_LIMIT_SECONDS`. One that gets none says nothing about its file: it is answered as busy
+(``hash_slots.Busy``), and the page asks again.
 
 A render's process takes 36 MiB, and so it takes one of the turns of the password hashes (app/core/hash_slots.py),
 which are counted from the memory the vault may use: on a vault of 448 MiB with an office at work, a render beside a
@@ -305,12 +306,16 @@ def render_preview_document(
 PREVIEW_RENDER_TIME_LIMIT_SECONDS: float = 5.0
 
 #: How long a render waits, in seconds, for a place among the renders that run at once (one for each CPU the server
-#: may use, :func:`render_places`) before the preview answers :data:`PREVIEW_NOT_AVAILABLE`. The wait does not count
+#: may use, :func:`render_places`) before the preview is answered as busy (``hash_slots.Busy``). The wait does not count
 #: against the render's time limit, which starts with its process: a request waits at most this and the time limit.
 PREVIEW_RENDER_WAIT_LIMIT_SECONDS: float = 5.0
 
-#: What a preview that is not rendered answers, in the words of the other rendered previews that are not available.
+#: What a preview whose file is not rendered answers, in the words of the other rendered previews that are not
+#: available.
 PREVIEW_NOT_AVAILABLE: str = "Rendered preview is not available for this file."
+
+#: What a render that found no place among those that run at once was short of, for the log of busy answers.
+NO_PLACE: str = "no place among the previews that are rendered at once was free within the wait"
 
 #: Where the system shows this process's control group, whose ``cpu.max`` (or ``cpu/cpu.cfs_quota_us`` and
 #: ``cpu/cpu.cfs_period_us`` in the first version) holds a container's CPU quota.
@@ -427,12 +432,13 @@ def render_preview_document_within_limit(
 
     Returns what :func:`render_preview_document` returns for the same arguments, byte for byte. Raises
     :class:`PreviewNotAvailable` when the render does not finish within ``time_limit`` seconds
-    (:data:`PREVIEW_RENDER_TIME_LIMIT_SECONDS` when not given), when it finds no place among the renders that run
-    at once and then no turn among the password hashes within ``wait_limit`` seconds together
-    (:data:`PREVIEW_RENDER_WAIT_LIMIT_SECONDS` when not given), or when its process cannot start or fails; that is
-    logged once, without the file's content or its name. It holds the calling thread until the answer or the limits,
-    whichever is first, waiting (not computing): an async caller runs it in a worker thread, and that thread is
-    free again within the wait limit and the time limit.
+    (:data:`PREVIEW_RENDER_TIME_LIMIT_SECONDS` when not given) or when its process cannot start or fails; that is
+    logged once, without the file's content or its name. Raises ``hash_slots.Busy`` (503 with the time to come back)
+    when it finds no place among the renders that run at once and then no turn among the password hashes within
+    ``wait_limit`` seconds together (:data:`PREVIEW_RENDER_WAIT_LIMIT_SECONDS` when not given).
+
+    It holds the calling thread until the answer or the limits, whichever is first, waiting (not computing): an async
+    caller runs it in a worker thread, and that thread is free again within the wait limit and the time limit.
     """
     limit = PREVIEW_RENDER_TIME_LIMIT_SECONDS if time_limit is None else float(time_limit)
     wait = PREVIEW_RENDER_WAIT_LIMIT_SECONDS if wait_limit is None else float(wait_limit)
@@ -443,16 +449,10 @@ def render_preview_document_within_limit(
     request = json.dumps({"text": text[:MAX_PREVIEW_CHARS + 1], "filename": filename, "kind": kind})
     places, hashes, give_up = _render_places(), _hash_turns(), time.monotonic() + wait
     if not places.acquire(timeout=wait):
-        _log.warning("A preview render found no free place within %g s: the %s preview was answered as not "
-                     "available", wait, resolved)
-        raise PreviewNotAvailable()
+        raise hashes.Busy(NO_PLACE)
     try:
         with hashes.turn(max(0.0, give_up - time.monotonic())):
             return _render_in_a_process_of_its_own(request, limit, resolved, len(text))
-    except hashes.Busy:
-        _log.warning("A preview render found no free turn among the password hashes within %g s: the %s preview was "
-                     "answered as not available", wait, resolved)
-        raise PreviewNotAvailable() from None
     finally:
         places.release()
 

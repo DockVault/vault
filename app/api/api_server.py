@@ -34929,8 +34929,9 @@ async def preview_render_file(
         Markdown/Pygments render runs in a process of its own that is killed at its time limit; the
         request waits for it in a worker thread (asyncio.to_thread), so it never blocks the event loop
         and the thread is free again at the limit. At most one render runs per CPU the server may use;
-        one beyond waits for a place, at most its own wait limit. A render stopped at its limit, or that
-        found no place, answers 400, as a preview that is not available.
+        one beyond waits for a place, at most its own wait limit. A render stopped at its limit answers
+        400, as a preview that is not available; one that found no place answers 503 with the time to
+        come back, as whatever finds the vault busy.
       * it writes a content-access audit record, so a render is not a silent, unlogged disclosure.
 
     Refused (400) for zero-knowledge vaults: the server holds only ciphertext (the client renders raw
