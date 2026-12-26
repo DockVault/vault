@@ -25,7 +25,9 @@ What was stored goes with the pruner's passes (app/core/retention.py, every 15 m
   counts. Before "gone" is said the log is looked through for one address left, and a new removal asked for when there
   is one: another process of the vault may have run on with the old .env for a while. It may still do so afterwards, and
   write rarely: so once a day the events written since the last look are looked at (``_written_after_gone``), and where
-  one holds an address "gone" is taken back and all of this goes on.
+  one holds an address "gone" is taken back and all of this goes on. Such a process follows the recording levels while
+  it runs, so its events often hold none and only its sessions, counts and failed sign-ins do: each look asks these too
+  (``_written_beside``).
 
 Each ends with PostgreSQL's own statistics on its tables (``_statistics``): a sample of the values of a column, and of
 an index over a part of one, which the server keeps apart from the rows and which would name addresses that are gone
@@ -64,9 +66,9 @@ CHAIN_STOPPED = ("the audit log's integrity chain does not check out ({kind}); t
 DATED_AHEAD = ("{rows} events of the activity log dated ahead, the latest {latest} UTC: each goes once its time has "
                "come, and the hardening guide says what to do where that is far off")
 UNDATED = "{rows} events of the activity log with no time: the hardening guide says what to do"
-# From the second such event on (_ask_for_a_removal), in Settings and in the log. Never at a start: that may be the one
+# From the second such entry on (_ask_for_a_removal), in Settings and in the log. Never at a start: that may be the one
 # it asks for.
-OLD_SETTINGS = ("An event written since this was turned on, at {at} UTC, holds an address, so a part of this vault "
+OLD_SETTINGS = ("An entry written since this was turned on, at {at} UTC, holds an address, so a part of this vault "
                 "still runs with the old settings (.env). Restart all of it (python dockvault.py restart), if you "
                 "have not done so since then.")
 AUDIT_WAITS = "the audit log's addresses are being taken out"
@@ -228,7 +230,7 @@ def status(db) -> dict:
 
 
 def _old_settings(value: dict) -> Optional[str]:
-    """What the record ``value`` says of a part of the vault that still writes addresses, or None. One such event may be
+    """What the record ``value`` says of a part of the vault that still writes addresses, or None. One such entry may be
     of the moment the vault was restarted in."""
     if int(value.get("again") or 0) < 2:
         return None
@@ -738,7 +740,8 @@ def run_recorded(p):
     with p.transaction() as db:
         value = recorded(db) or {}
         waits = [] if value.get("stored") else [(value.get("cache") or {}).get("waits") or STORED_WAITS]
-        waits += _left(db) + _alerts_left(db) + ([audit] if audit else [])
+        waits += [f"{n} {words}" for n, words, _ in _left(db, _RECORDED)] + _alerts_left(db)
+        waits += [audit] if audit else []
     if not waits:
         waits = _audit_rows_left(p)
     if not waits and not _statistics(p, _SAMPLED_RECORDED):
@@ -752,22 +755,25 @@ def run_recorded(p):
     return result
 
 
-# The columns looked at again before a job says it is over: (what they are, the model, the column, its empty value).
-_STORED = (("sessions", "ActiveSession", "ip_address", ""),
-           ("uploads under way", "ReceiverUploadSession", "client_ip", None),
-           ("sign-ins under way", "PendingLogin", "client_ip", None))
-_RECORDED = (("failed sign-ins a hold keeps as they are", "SecurityRecord", "address", None),)
+# The columns looked at again before a job says it is over: (what they are, the model, the column, its empty value, the
+# column with the time the row was written).
+_STORED = (("sessions", "ActiveSession", "ip_address", "", "started_at"),
+           ("uploads under way", "ReceiverUploadSession", "client_ip", None, "created_at"),
+           ("sign-ins under way", "PendingLogin", "client_ip", None, "created_at"))
+_RECORDED = (("failed sign-ins a hold keeps as they are", "SecurityRecord", "address", None, "at"),)
 
 
-def _left(db, columns=_STORED + _RECORDED) -> List[str]:
-    """What still holds an address among ``columns``, in words."""
+def _left(db, columns) -> List[tuple]:
+    """(how many rows still hold an address, what they are, the time of the newest) for each of ``columns`` with one."""
+    from sqlalchemy import func
     from app.core import models
     out = []
-    for words, model, name, empty in columns:
-        column = getattr(getattr(models, model), name)
-        n = db.query(column).filter(column.isnot(None) if empty is None else column != empty).count()
+    for words, model, name, empty, written in columns:
+        column, at = (getattr(getattr(models, model), n) for n in (name, written))
+        n, newest = db.query(func.count(), func.max(at)).filter(
+            column.isnot(None) if empty is None else column != empty).one()
         if n:
-            out.append(f"{n} {words}")
+            out.append((n, words, newest))
     return out
 
 
@@ -778,8 +784,8 @@ def _alerts_left(db) -> List[str]:
 
 def _audit_log(p, found: Optional[datetime] = None) -> Optional[str]:
     """Bring the removal of the audit log's addresses forward: ask for it when it was not asked for since the switch
-    went on; ``found`` is the time of an event that _written_after_gone found. What it waits for, in words, or None when
-    it is complete."""
+    went on; ``found`` is the time of what _written_after_gone found, which asks for another. What it waits for, in
+    words, or None when it is complete."""
     from app.core import audit_integrity as ai
     from app.core import audit_value_removal as removal
     from app.core.models import AuditValueRemoval
@@ -791,7 +797,7 @@ def _audit_log(p, found: Optional[datetime] = None) -> Optional[str]:
     with p.transaction() as db:
         value = recorded(db) or {}
         seq = removal.asked_for_no_addresses(st.view, value.get("asked"))
-    if seq is None:
+    if seq is None or (found is not None and seq in st.view.finals):
         return _ask_for_a_removal(p, st, found, value.get("ahead"))
     if seq in st.view.finals:
         return None
@@ -807,7 +813,7 @@ def _audit_log(p, found: Optional[datetime] = None) -> Optional[str]:
 def _ask_for_a_removal(p, st, found: Optional[datetime] = None, ahead: Optional[list] = None) -> str:
     """Ask for a removal of the audit log's addresses unless one stands that is not over, and keep in the record which
     it is, in the transaction of its request seal. While the switch is not in the chain yet nothing is asked: the next
-    pass's sealing puts it there. ``found``: the time of the event for which the look asks, ``ahead``: _dated_ahead as
+    pass's sealing puts it there. ``found``: the time of the entry for which the look asks, ``ahead``: _dated_ahead as
     it is now. The record counts those that a part of the vault wrote with the old settings; the second says so."""
     from app.core import audit_integrity as ai
     from app.core import audit_value_removal as removal
@@ -821,10 +827,9 @@ def _ask_for_a_removal(p, st, found: Optional[datetime] = None, ahead: Optional[
             if asked is not None:
                 changes = {"removal": True, "asked": asked["id"]}
                 if found is not None:
-                    changes["ahead"] = ahead
+                    changes.update(ahead=ahead, stored=False)      # what stands beside the log is gone through again
                     if _written_since(value, found):
-                        # What such a part writes beside the log, counts and notices, is gone through again as well.
-                        changes.update(again=int(value.get("again") or 0) + 1, again_at=_iso(found), stored=False)
+                        changes.update(again=int(value.get("again") or 0) + 1, again_at=_iso(found))
                         warning = _old_settings(changes)
                 _note(w.db, **changes)
     if warning:
@@ -890,20 +895,31 @@ def _audit_rows_left(p) -> List[str]:
 
     def look(db):
         left, ahead = removal.address_left(db, st.view, p.now, read_to), _dated_ahead(db, p.now)
-        if left.at is None:
+        found = left.at or _written_beside(db)
+        if found is None:
             _note(db, ahead=ahead)
-        return left, ahead
+        return left, found, ahead
     seen = _in_time(p, look)
     if seen is None:
         return [LOOK_NOT_ENDED]
-    left, ahead = seen
-    return [_ask_for_a_removal(p, st, left.at, ahead)] if left.at is not None else _unreached(left)
+    left, found, ahead = seen
+    return [_ask_for_a_removal(p, st, found, ahead)] if found is not None else _unreached(left)
+
+
+def _written_beside(db) -> Optional[datetime]:
+    """The time of the newest row outside the audit log that holds an address, or None. Asked only where the passes have
+    gone through these and none is held back: so a part of the vault with the old settings wrote it since."""
+    from app.core.models import SignInLockout as L
+    times = [newest for _, _, newest in _left(db, _STORED + _RECORDED)]
+    times += [began for source, began in db.query(L.source, L.window_start).yield_per(1000) if holds_address(source)]
+    return max((at for at in times if at is not None), default=None)
 
 
 def _written_after_gone(p) -> Optional[datetime]:
-    """Once a day after "gone": whether an event written since the last look holds an address, so that a part of the
-    vault still runs with the old settings. Its time, and "gone" is taken back; None when there is none, or no look is
-    due. The record keeps when the last one was, so that a restart neither repeats nor forgets one."""
+    """Once a day after "gone": whether an event written since the last look holds an address, or a row beside the log,
+    so that a part of the vault still runs with the old settings. Its time, and "gone" is taken back; None when there is
+    none, or no look is due. The record keeps when the last one was, so that a restart neither repeats nor forgets
+    one."""
     from app.core import audit_integrity as ai
     from app.core import audit_value_removal as removal
     if addresses.keeps_addresses():
@@ -921,7 +937,7 @@ def _written_after_gone(p) -> Optional[datetime]:
 
     def look(db):
         left = removal.address_left(db, ai.state().view, p.now, since, True)
-        found = left.at or left.latest
+        found = left.at or left.latest or _written_beside(db)
         _note(db, **({"looked": _iso(p.now)} if found is None else {"cleared_at": None, "fresh": False}))
         return found
     return _in_time(p, look)

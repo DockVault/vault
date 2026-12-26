@@ -361,7 +361,7 @@ def test_the_page_leaves_out_what_would_be_empty_and_says_so_once():
      "failed sign-ins wait: run dockvault.py audit accept-restore: not finished. No page", "within a day"),
     ({"soon": False}, "are being taken out since 12/20/2026, 8:00:00 AM.", "within a day"),
     ({"soon": False, "waits": ["the audit log"], "old_settings": address_removal.OLD_SETTINGS.format(at="x")},
-     "Still to do: the audit log. An event written since this was turned on, at x UTC, holds an address, so a part of "
+     "Still to do: the audit log. An entry written since this was turned on, at x UTC, holds an address, so a part of "
      "this vault still runs with the old settings (.env). Restart all of it (python dockvault.py restart), if you have "
      "not done so since then.", "within a day"),
 ], ids=["nothing-holds-it", "waits", "after-a-restore", "a-restore-not-finished", "cannot-tell", "old-settings"])

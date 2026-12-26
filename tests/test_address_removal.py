@@ -1013,6 +1013,59 @@ def test_what_such_a_part_writes_beside_the_log_goes_too(env, cache, over):
     assert status(env)["cleared_at"] and _holding_one(env) == []
 
 
+BESIDE = {
+    "a session": lambda at, who: ActiveSession(id=uuid.uuid4(), user_id=who, session_token=str(at), ip_address=V4,
+                                               started_at=at, expires_at=at + timedelta(days=90)),
+    "a failed sign-in": lambda at, who: SecurityRecord(id=uuid.uuid4(), at=at, kind="login_failure", address=V6),
+    "a count": lambda at, who: SignInLockout(id=uuid.uuid4(), user_id=who, source=V4, failed_attempts=1,
+                                             window_start=at),
+}
+
+
+def _writes(env, what):
+    """What a part of the vault with the old settings writes now beside the activity log."""
+    env.monkeypatch.setattr(settings, "keep_no_addresses", False)
+    add(env, BESIDE[what](env.clock(), uuid.uuid4()))
+    env.monkeypatch.setattr(settings, "keep_no_addresses", True)
+
+
+def _standing(env):
+    """The addresses beside the activity log, as they stand in the database."""
+    with env.engine.connect() as c:
+        return [value for table, column in (("active_sessions", "ip_address"), ("security_records", "address"),
+                                            ("sign_in_lockouts", "source"))
+                for value, in c.exec_driver_sql(f"SELECT {column} FROM {table}") if value in (V4, V6)]
+
+
+@pytest.mark.parametrize("what", list(BESIDE))
+def test_a_part_whose_events_hold_none_is_found_by_what_it_writes_beside_them(env, what):
+    """An SFTP server that was left running follows the recording levels, which the web server's start brought down: its
+    events hold no address, and the rest of what it writes does. Mutation: only the events looked at: caught."""
+    _gone(env)
+    for asked in (2, 3):
+        env.passes(20, step=1)
+        _writes(env, what)
+        assert status(env)["cleared_at"] and _standing(env)
+        env.passes(5, step=1)
+        state = status(env)
+        assert state["cleared_at"] is None and len(_requests(env)) == asked and _standing(env) == []
+        assert (state["old_settings"] is not None) is (asked == 3)
+        env.passes(3, step=1)
+        assert status(env)["cleared_at"]
+    warned, = [line for line in env.said if "old settings" in line]
+    assert "An entry written since this was turned on, at 2026-" in warned and len(_server_removals_told(env)) == 1
+
+
+def test_a_session_such_a_part_wrote_does_not_hold_the_vault_up_until_it_ends(env):
+    """Mutation: waited for, and never gone through again, as before: caught."""
+    _asked(env)
+    _quarter_hours(env, 4)
+    assert _stored_is_over(env)
+    _writes(env, "a session")
+    _said_gone_once_it_is(env)
+    assert _standing(env) == [] and len(_requests(env)) == 2
+
+
 def test_the_later_look_is_made_once_a_day_and_a_restart_neither_repeats_nor_forgets_it(env, looks):
     """From two hours before the last one on, the first from before "gone" was said. Mutations: the time kept in the
     process, and a look with every pass: caught."""
