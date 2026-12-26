@@ -9,6 +9,8 @@
   * in every part the session is asked after again, on a session of the database that is not the request's.
 """
 import asyncio
+import contextlib
+import gc
 import json
 import uuid
 from datetime import datetime, timedelta
@@ -73,6 +75,7 @@ def test_the_numbers_are_those_of_the_paper():
     assert (ll.WAIT_SECONDS, ll.STILL_SECONDS, ll.LARGE_THROUGH_SECONDS) == (20, 60, 60)
     assert (ll.SLOW_BYTES_A_SECOND, ll.SLOW_AFTER_SECONDS, ll.SLOW_WINDOW_SECONDS) == (64 * KiB, 30, 10)
     assert (ll.AT_ONCE_ROWS, ll.PIECE_BYTES, ll.TAKEN_BYTES, ll.LOOKS) == (100, 256 * KiB, 32 * KiB, 4)
+    assert ll.HANDED_AT_ONCE == 512 * KiB
     assert ll.LISTED == (MiB, 5, None) and ll.PART_OF_ROWS == (3000 * KiB + 24 * KiB, 5, None)
     assert (ll.ROW_TEXT, ll.ROW_MADE, ll.MAKING_TRIES) == (KiB, 4 * KiB, 3)
 
@@ -363,6 +366,119 @@ def test_a_send_that_fails_is_told_and_one_that_is_given_up_ends(monkeypatch):
     with pytest.raises(ConnectionError):
         run_coroutine(out.taken(stands, message))
     assert ended == [True] and not out._sent
+
+
+def test_a_free_line_is_handed_a_long_answer_in_few_turns_of_the_loop():
+    """500 KB are 16 bits. Counted are the turns the loop makes until all of them are sent, and the tasks. (a task and a
+    wait for every bit)"""
+    lists, _ = _lists()
+
+    async def go():
+        loop, turns, on, got = asyncio.get_running_loop(), 0, True, []
+
+        def turn():
+            nonlocal turns
+            turns += 1
+            if on:
+                loop.call_soon(turn)
+
+        async def send(message):
+            got.append(len(message.get("body", b"")))
+        made = []
+
+        def factory(loop, coro, **kw):
+            made.append(coro)
+            return asyncio.Task(coro, loop=loop, **kw)
+        loop.set_task_factory(factory)
+        out = ll.GoingOut(lists, "ada", MiB)
+        turn()
+        for size in (ll.PIECE_BYTES, 500_000 - ll.PIECE_BYTES):
+            await out.taken(send, _piece(size))
+        on = False
+        assert sum(got) == out._sent == 500_000 and len(got) == 16 and max(got) == ll.TAKEN_BYTES
+        assert len(made) == 2 and turns <= 8, (len(made), turns)
+    run_coroutine(go())
+
+
+def test_a_long_message_on_a_free_line_lets_the_others_in_between():
+    """(all of it in one turn of the loop)"""
+    lists, _ = _lists()
+
+    async def go():
+        got, seen = [], []
+
+        async def send(message):
+            got.append(len(message["body"]))
+
+        async def other():
+            while sum(got) < 4 * MiB:
+                seen.append(sum(got))
+                await asyncio.sleep(0)
+        beside = asyncio.ensure_future(other())
+        await ll.GoingOut(lists, "ada", MiB).taken(send, _piece(4 * MiB))
+        await beside
+        assert max(b - a for a, b in zip(seen, seen[1:])) <= ll.HANDED_AT_ONCE == 512 * KiB
+    run_coroutine(go())
+
+
+def test_a_line_that_takes_a_bit_a_minute_stays_and_one_that_stops_is_let_go(monkeypatch):
+    """Bits of 32 KiB, one every 59 seconds, about 0.5 KB a second: all of them come. Then nothing for 60 seconds. In
+    the test's time a second is a thousandth. (the seconds added up over the bits; a bit taken not seen)"""
+    _fast(monkeypatch, STILL_SECONDS=0.3)
+    lists, _ = _lists()
+    out, got = ll.GoingOut(lists, "ada", 1), []
+
+    async def send(message):
+        if len(got) == 6:
+            await asyncio.sleep(3600)
+        await asyncio.sleep(0.2)
+        got.append(len(message["body"]))
+
+    async def go():
+        with pytest.raises(ll.TooSlow):
+            await out.taken(send, _piece(10 * ll.TAKEN_BYTES))
+        assert out._sent == sum(got) == 6 * ll.TAKEN_BYTES and 1.4 <= out._waited <= 2.5
+    run_coroutine(go())
+
+
+@pytest.mark.parametrize("how", ("the client is gone", "given up", "both at once", "does not hear it"))
+def test_nothing_is_sent_after_the_end_and_no_failure_is_left_lying(how, caplog):
+    """The answer ends in the middle: its line is cut, or whoever waits for it is ended. (the bits that are left go on;
+    a failure nobody looked at, which stands in the log once the task is thrown away)"""
+    lists, _ = _lists()
+
+    async def go():
+        got, ending = [], asyncio.Event()
+
+        async def send(message):
+            got.append(len(message["body"]))
+            if len(got) == 3:
+                ending.set()
+                if how == "given up":
+                    await asyncio.sleep(3600)
+                if how == "does not hear it":                  # the send ends well though it was told to stop
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await asyncio.sleep(3600)
+                    return
+                raise OSError("the line is cut")
+        going = asyncio.ensure_future(ll.GoingOut(lists, "ada", 1).taken(send, _piece(10 * ll.TAKEN_BYTES)))
+        await ending.wait()
+        if how != "the client is gone":
+            going.cancel()
+        with pytest.raises(OSError if how == "the client is gone" else (asyncio.CancelledError, OSError)):
+            await going
+        await asyncio.sleep(0.05)
+        assert len(got) == 3
+    told = []
+
+    async def heard():
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: told.append(context["message"]))
+        await go()
+        gc.collect()
+        await asyncio.sleep(0)
+    run_coroutine(heard())
+    gc.collect()
+    assert told == [] and "never retrieved" not in caplog.text
 
 
 def test_the_pace_is_that_of_the_last_seconds():

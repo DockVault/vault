@@ -67,6 +67,7 @@ LISTED = forms_in_memory.Kind(1024 * KiB, 5)
 MAKING_TRIES = 3                                         # waits for a place in the middle of an answer
 PIECE_BYTES = 256 * KiB
 TAKEN_BYTES = 32 * KiB
+HANDED_AT_ONCE = 512 * KiB
 TOGETHER = 16 * 1024 * KiB
 ONE_ACCOUNT = 4 * 1024 * KiB
 OPEN_OF_ONE = 3                                          # a page asks for its three lists at once
@@ -186,32 +187,42 @@ class GoingOut:
         self._owner._wake()
 
     async def taken(self, send, message: dict) -> None:
-        """Send ``message`` and wait until the client takes it, however long it does while it goes on taking."""
-        body = message.get("body", b"")
-        for at in range(TAKEN_BYTES, len(body), TAKEN_BYTES):
-            await self._taken(send, {**message, "body": body[at - TAKEN_BYTES:at], "more_body": True})
-        await self._taken(send, {**message, "body": body[(len(body) - 1) // TAKEN_BYTES * TAKEN_BYTES:]} if body
-                          else message)
-
-    async def _taken(self, send, message: dict) -> None:
-        going, still = asyncio.ensure_future(send(message)), 0.0
+        """Send ``message``, TAKEN_BYTES at a time, and wait until the client takes it, however long it does while it
+        goes on taking. One task hands out all of it: one for each bit is a turn of the event loop more for each."""
+        starts = collections.deque(range(0, len(message.get("body", b"")), TAKEN_BYTES) or (0,))
+        going, still, had = asyncio.ensure_future(self._hand_out(send, message, starts)), 0.0, self._sent
         try:
             while not going.done():
                 since = _clock()
                 await asyncio.wait({going}, timeout=_LOOK_SECONDS)
                 seconds = min(_clock() - since, COUNTED_AT_ONCE)
                 self._waited += seconds
-                still += seconds
+                still, had = still + seconds if self._sent == had else 0.0, self._sent
                 self._mark()
                 if not going.done() and (still >= STILL_SECONDS or self._gives_way()):
                     _put_out.one()
                     raise TooSlow("a long answer was taken too slowly")
         finally:
+            starts.clear()                                 # no further bit, whatever becomes of the one under way
             if not going.done():
                 going.cancel()
                 await asyncio.wait({going}, timeout=_LOOK_SECONDS)
+            if going.done() and not going.cancelled():
+                going.exception()                          # looked at, also where something else ended the wait
         going.result()
-        self._sent += len(message.get("body", b""))
+
+    async def _hand_out(self, send, message: dict, starts) -> None:
+        body, at_once = message.get("body", b""), 0
+        while starts:
+            at = starts.popleft()
+            bit = body[at:at + TAKEN_BYTES]
+            await send({**message, "body": bit, "more_body": bool(starts) or message.get("more_body", False)} if body
+                       else message)
+            self._sent += len(bit)
+            at_once += len(bit)
+            if at_once >= HANDED_AT_ONCE:                  # a fast line takes all of it: the others get their turn
+                at_once = 0
+                await asyncio.sleep(0)
 
     def _mark(self) -> None:
         while len(self._marks) > 1 and self._marks[1][0] <= self._waited - SLOW_WINDOW_SECONDS:
