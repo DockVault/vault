@@ -69,6 +69,7 @@ SCRIPT_MAY = {
     ("people.js", "row", "box"): "a tick or a round choice, by its argument",
     ("account-pages.js", "choice", "input"): "a box or a round choice, by its argument",
     ("activity.js", "manageRow", "input"): "the name of a saved view",
+    ("calendar_window.js", "choice", "node"): "a round choice",
     ("app.js", "walk", "name"): SETTING + ": a department's name in a template",
     ("settings-decoys.js", "addPair", "reason"): SETTING,
     ("settings-decoys.js", "addPair", "value"): SETTING,
