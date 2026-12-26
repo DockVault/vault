@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from playwright.sync_api import expect
 
 from _account_change_helpers import psql
+from _call_keyed import V1
 from _ui_hand_over import replaced, sign_in_on_the_tab, sign_out
 from conftest import ApiClient, BASE_URL, unique
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
@@ -402,7 +403,8 @@ def test_a_ring_the_page_declines_or_learns_has_ended_leaves_no_ringing_notice(t
         registration = _listed_worker(page, found)
 
         def ring(kind="ring", body="Incoming call"):
-            r = caller.post(f"/chat/conversations/{cid}/calls", json={"kind": "audio", "device": "uiPushTabAAAAAAA"})
+            r = caller.post(f"/chat/conversations/{cid}/calls",
+                            json={"kind": "audio", "device": "uiPushTabAAAAAAA", "media": V1})
             assert r.status_code == 200, r.text
             call = r.json()["call"]["id"]
             expect(page.locator(".call-incoming")).to_have_count(1, timeout=10000)

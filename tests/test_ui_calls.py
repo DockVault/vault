@@ -27,6 +27,7 @@ from playwright.sync_api import Page, expect
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from conftest import ApiClient, BASE_URL, unique
+from _call_keyed import V1
 from _chat_settings_live import put_chat_setting
 from _page_wait import wait_until_true
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
@@ -565,7 +566,8 @@ def test_accept_pressed_twice_during_another_call_answers_the_call(media_browser
         b.wait_for_timeout(1500)
         b.locator("#chat-main-head .chat-call-btn[data-call=audio]").click()
         expect(a.locator(".call-incoming")).to_be_visible(timeout=10000)
-        out = caller.post(f"/chat/conversations/{with_cy}/calls", json={"kind": "audio", "device": "liveTabCCCCCCCCC"})
+        out = caller.post(f"/chat/conversations/{with_cy}/calls",
+                          json={"kind": "audio", "device": "liveTabCCCCCCCCC", "media": V1})
         assert out.status_code in (200, 201), out.text
         assert out.json()["call"]["state"] == "ringing"
         from_cy = out.json()["call"]["id"]
@@ -626,7 +628,7 @@ def test_no_connection_is_left_open_as_calls_are_placed_answered_and_ended(media
 
         def ring_from_cy():
             out = caller.post(f"/chat/conversations/{with_cy}/calls",
-                              json={"kind": "audio", "device": "liveTabCCCCCCCCC"})
+                              json={"kind": "audio", "device": "liveTabCCCCCCCCC", "media": V1})
             assert out.status_code in (200, 201), out.text
             assert out.json()["call"]["state"] == "ringing", out.text
             return out.json()["call"]["id"]

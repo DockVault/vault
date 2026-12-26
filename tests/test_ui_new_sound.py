@@ -12,6 +12,7 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from _call_keyed import V1
 from conftest import personal
 from test_api_calls import TAB_A, calls_on  # noqa: F401 -- calls are on for these tests
 from test_ui_rooms import (NUMBER, _domain, _ok, _pair, _signed_in_and_listening, _write,
@@ -165,7 +166,8 @@ def test_no_sound_while_a_call_rings_or_goes_on_in_any_tab(page: Page, people, e
     cy, _cy_u = people("cy")
     written = _direct(cy, bob_u["id"])
     _listening(page, bob_u)
-    call_id = _ok(ada.post(f"/chat/conversations/{cid}/calls", json={"kind": "audio", "device": TAB_A}))["call"]["id"]
+    call_id = _ok(ada.post(f"/chat/conversations/{cid}/calls",
+                           json={"kind": "audio", "device": TAB_A, "media": V1}))["call"]["id"]
     expect(page.locator(".call-incoming")).to_be_visible(timeout=8000)
     _write(cy, written, "while it rings")
     expect(page.locator(CHATS)).to_be_visible(timeout=5000)

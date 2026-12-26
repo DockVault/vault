@@ -10,6 +10,7 @@ in tests/test_whats_new_page.py.
 import pytest
 from playwright.sync_api import Page, expect
 
+from _call_keyed import V1
 from conftest import ApiClient, unique
 from test_api_calls import TAB_A, calls_on  # noqa: F401
 from test_ui_accessibility import _findings, _said
@@ -338,7 +339,7 @@ def _pointed_at_while_it_rings(page: Page, person, chatting):  # noqa: F811
     _show(page, "vault-groups")
     _pointed(page)
     made = chatting["client"].post(f"/chat/conversations/{chatting['id']}/calls",
-                                   json={"kind": "audio", "device": TAB_A})
+                                   json={"kind": "audio", "device": TAB_A, "media": V1})
     made.raise_for_status()
     expect(page.locator(".call-incoming")).to_be_visible(timeout=10000)
     expect(page.locator(STOP)).to_be_focused()      # it takes no focus

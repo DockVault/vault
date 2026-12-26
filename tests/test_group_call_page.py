@@ -471,7 +471,7 @@ const { stage } = ada.call;
 out([start.media, typeof start.key, ada.made.length, ada.made.every((pc) => pc.config.certificates.length === 1),
      ada.made.some((pc) => pc.config.encodedInsertableStreams), ada.direct,
      stage.querySelectorAll('.group-call-seal').length, stage.querySelectorAll('.call-top-secure').length]);""")
-    assert got == [{"v": 1}, "string", 1, True, True, [], 1, 0]
+    assert got == [{"v": 1}, "string", 1, True, True, [], 1, 1]             # the one sign is the check's own
 
 
 @pytest.mark.parametrize("answer", ["null", "{ v: 2 }"])

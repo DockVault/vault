@@ -18,6 +18,7 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
+from _call_keyed import V1, key_of
 from conftest import ApiClient, BASE_URL, unique
 from test_api_calls import TAB_A, calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_ui_push import (FAKE_PUSH, _listed_worker, _notices, _turn_on, _until, notices_browser,  # noqa: F401
@@ -105,7 +106,7 @@ def _conversation(ada, person):
 
 
 def _call(ada, cid):
-    r = ada.post(f"/chat/conversations/{cid}/calls", json={"kind": "audio", "device": TAB_A})
+    r = ada.post(f"/chat/conversations/{cid}/calls", json={"kind": "audio", "device": TAB_A, "media": V1})
     assert r.status_code == 200, r.text
     return r.json()["call"]["id"]
 
@@ -156,7 +157,9 @@ def test_a_call_rings_in_one_tab_of_each_browser_and_stops_in_all_at_once(device
         # A third device, over the API: none of these pages took it.
         other = ApiClient(BASE_URL)
         other.login(person["_username"], person["_password"])
-        assert other.post(f"/chat/calls/{call}/answer", json={"device": "answersElsewhereAA"}).status_code == 200
+        answered = other.post(f"/chat/calls/{call}/answer",
+                              json={"device": "answersElsewhereAA", "media": V1, "key": key_of("answersElsewhereAA")})
+        assert answered.status_code == 200, answered.text
     for page in everywhere:
         expect(page.locator(".call-incoming")).to_have_count(0, timeout=4000)
     assert [rings for rings, _ in _ring_state(everywhere)] == [False] * 3

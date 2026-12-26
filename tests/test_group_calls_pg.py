@@ -49,6 +49,8 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _throwaway_pg import reclaim_stale  # noqa: E402
+from _call_keyed import key_of  # noqa: E402
+from app.core import call_keys, call_list  # noqa: E402
 from app.core import calls  # noqa: E402
 from app.core import group_calls  # noqa: E402
 from app.core import models as m  # noqa: E402
@@ -124,20 +126,21 @@ def _group(c, owner, *others):
 
 
 def _call_with(c, conv, started_by, people, *, silent=False):
-    """A group call going on in ``conv`` with a place for each of ``people``. Their tabs were last heard from a few
+    """A group call of this release going on in ``conv``, between the browsers, with a place for each of ``people``. Their tabs were last heard from a few
     minutes ahead, so no place is found silent (STALE_SECONDS) however slowly the processes below start; or, with
     ``silent``, longer ago than that."""
     call = uuid.uuid4()
     now = datetime.utcnow()
     seen = now - timedelta(seconds=group_calls.STALE_SECONDS + 15) if silent else now + timedelta(minutes=5)
-    c.execute(text("INSERT INTO chat_group_calls (id, conversation_id, started_by, kind, state, created_at) "
-                   "VALUES (:id, :c, :s, 'audio', 'active', :now)"), {"id": call, "c": conv, "s": started_by,
-                                                                      "now": now})
+    c.execute(text("INSERT INTO chat_group_calls (id, conversation_id, started_by, kind, state, created_at, media, "
+                   "number, path) VALUES (:id, :c, :s, 'audio', 'active', :now, :v, 1, :path)"),
+              {"id": call, "c": conv, "s": started_by, "now": now, "v": call_keys.VERSION, "path": call_list.MESH})
     for uid in people:
-        c.execute(text("INSERT INTO chat_group_call_participants (id, call_id, user_id, device, joined_at, seen_at) "
-                       "VALUES (:id, :call, :u, :d, :now, :seen)"),
-                  {"id": uuid.uuid4(), "call": call, "u": uid, "d": "tab-" + uid.hex[:8], "now": now,
-                   "seen": seen})
+        tab = "tab-" + uid.hex[:8]
+        c.execute(text("INSERT INTO chat_group_call_participants (id, call_id, user_id, device, joined_at, inside_at, "
+                       "seen_at, key, key_name, key_at) VALUES (:id, :call, :u, :d, :now, :now, :seen, :k, :n, :now)"),
+                  {"id": uuid.uuid4(), "call": call, "u": uid, "d": tab, "now": now, "seen": seen,
+                   "k": key_of(tab), "n": call_keys.name_of(key_of(tab))})
     return call
 
 

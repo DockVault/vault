@@ -9,6 +9,7 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from _call_keyed import V1, key_of
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_group_calls import TAB_A, TAB_B, _start_call, group_calls_on  # noqa: F401 -- and group calls, besides
 from test_ui_half_written_message import (AGAIN, BOX, CHATS_BOX, TERMS, _said, _two_chats)
@@ -207,7 +208,7 @@ def test_the_card_of_a_group_call_is_put_away_as_someone_joins(page: Page, peopl
     expect(card).to_contain_text("1 of 6", timeout=8000)
     _down(page, card.get_by_role("button", name="Put away the call card"))
     with page.expect_response(re.compile(r"/group-call$")):
-        _ok(cy.post(f"/chat/group-calls/{call}/join", json={"device": TAB_B}))
+        _ok(cy.post(f"/chat/group-calls/{call}/join", json={"device": TAB_B, "media": V1, "key": key_of(TAB_B)}))
     page.wait_for_timeout(300)
     expect(card).to_contain_text("1 of 6")
     _up(page)

@@ -54,6 +54,7 @@ import pytest
 import requests
 
 from _address_search import Search
+from _call_keyed import V1, key_of
 from _sf_helpers import totp
 from _throwaway_stack import make_tls_folders, refuse_volumes_in_use, run, stack_volumes, tear_down
 from app.core import surfaces
@@ -540,10 +541,12 @@ def _a_day(vault) -> SimpleNamespace:
     while not b.get("/chat/calls/config").json().get("available"):
         assert time.time() < ends, "calls were not turned on"
         time.sleep(1)
-    call = b.post(f"/chat/conversations/{talk}/calls", {"kind": "audio", "device": "deviceBBBBBBBBBB"}).json()
+    call = b.post(f"/chat/conversations/{talk}/calls",
+                  {"kind": "audio", "device": "deviceBBBBBBBBBB", "media": V1}).json()
     assert call["ice_servers"], "the relay's permit was not given"
     call = call["call"]["id"]
-    c.post(f"/chat/calls/{call}/answer", {"device": "deviceCCCCCCCCCC"})
+    c.post(f"/chat/calls/{call}/answer",
+           {"device": "deviceCCCCCCCCCC", "media": V1, "key": key_of("deviceCCCCCCCCCC")})
     c.get(f"/chat/calls/{call}/ice")
     for who, device, address in ((b, "deviceBBBBBBBBBB", vault.direct4), (c, "deviceCCCCCCCCCC", vault.proxied6)):
         # What a browser tells the other of where it is: passed on, and kept nowhere.

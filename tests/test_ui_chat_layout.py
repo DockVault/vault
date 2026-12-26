@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import Page, expect
 
+from _call_keyed import V1, key_of
 from conftest import BASE_URL, personal, unique
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_api_group_calls import group_calls_on  # noqa: F401 -- and group calls, besides
@@ -267,7 +268,8 @@ def test_the_newest_message_stays_in_view_when_the_list_gets_shorter(page: Page,
         card = start
         if not personal():          # calls are pinned off there (conftest.CALLS_AND_ROOMS_PINNED)
             call = bob_c.post(f"/chat/conversations/{cid}/group-call",
-                              json={"kind": "audio", "device": "groupTabBBBBBBBB"})
+                              json={"kind": "audio", "device": "groupTabBBBBBBBB", "media": V1,
+                                    "key": key_of("groupTabBBBBBBBB")})
             assert call.status_code == 200, call.text
             page.wait_for_function(f"(h) => ({PLACE})().height < h - 40", arg=start["height"], timeout=15000)
             page.wait_for_timeout(300)
