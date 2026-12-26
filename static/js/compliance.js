@@ -545,7 +545,9 @@
         const init = { method: opts.method || (opts.json !== undefined ? 'POST' : 'GET'), headers };
         if (opts.json !== undefined) init.body = JSON.stringify(opts.json);
         if (opts.signal) init.signal = opts.signal;
-        const resp = await ((init.method === 'GET' && takeAhead(path)) || fetch(API_BASE + path, init));
+        // A calendar's answer waits for its turn at the server: busy, it is asked for again a few times (app.js).
+        const send = opts.waits && typeof _fetchWhenFree === 'function' ? _fetchWhenFree : fetch;
+        const resp = await ((init.method === 'GET' && takeAhead(path)) || send(API_BASE + path, init));
         if (resp.ok && opts.raw) return resp;
         let data = null;
         try { data = await resp.json(); } catch (_) { data = null; }
@@ -1130,7 +1132,7 @@
         const reads = [c.chats && chatsOfText(c.chats_of), c.calendars && calendarsOfText(c.calendars_of)].filter(Boolean);
         if (reads.length) asks.push('read ' + (c.can_export ? 'and export ' : '') + reads.join(', and '));
         let text = (c.auditor || 'The auditor') + ' asks to ' + asks.join(', and to ') + ' for ' + plural(c.access_days || 0, 'day');
-        if (c.files_from || c.files_to) text += ', ' + andList(['files', c.chats && 'messages', c.calendars && 'events'].filter(Boolean)) + ' from ' + (day(c.files_from) || 'the start') + ' to ' + (day(c.files_to) || 'now');
+        if (c.files_from || c.files_to) text += ', ' + andList(['files', c.chats && 'messages', c.calendars && 'events'].filter(Boolean)) + ' from ' + (day(c.files_from) || 'the start') + ' to ' + (day(c.files_to) || 'now') + ' (days in UTC)';
         text += '. Purpose: ' + (PURPOSES[c.purpose] || c.purpose) + '. Legal basis: ' + (BASES[c.legal_basis] || c.legal_basis)
             + (c.lia_reference ? ' (assessment ' + c.lia_reference + ')' : '') + '.';
         if (c.special_category) text += ' Special-category data, Art. 9(2)' + (ART9[c.art9_condition] ? ' ' + ART9[c.art9_condition] : '') + '.';
@@ -1433,7 +1435,7 @@
         });
         const from = input('date', { value: c.files_from ? c.files_from.slice(0, 10) : '' });
         const to = input('date', { value: c.files_to ? c.files_to.slice(0, 10) : '' });
-        s.body.append(field('Files from', from), field('Files to', to));
+        s.body.append(field('Files from', from), field('Files to', to), el('p', 'text-tertiary text-sm', 'Days in UTC.'));
         const msg = el('div');
         s.body.appendChild(msg);
         const go = button('Narrow', 'btn-primary', async () => {
@@ -1678,7 +1680,7 @@
                 'Named here, they cannot approve it, and the case is kept from them.'),
             field('Note to the owners', note), preview, pickerBox, picked);
         const grid2 = el('div', 'cmp-form-grid');
-        grid2.append(field('Files from', from, 'Messages too, and events by when they take place.'), field('Files to', to, 'Messages and events too.'), field('Days of access', days));
+        grid2.append(field('Files from', from, 'Messages too, and events by when they take place. Days in UTC.'), field('Files to', to, 'Messages and events too. Days in UTC.'), field('Days of access', days));
         s.body.append(grid2, exp.label, override.label, hold.label, sumLine, msg);
         const send = button('Ask for approval', 'btn-primary cmp-send', async () => {
             const body = {
@@ -2585,7 +2587,8 @@
     }
 
     function calendarFacts(p) {
-        return [plural(p.events, 'event'), p.changed && p.changed + ' changed since', p.deleted && p.deleted + ' deleted since']
+        return [plural(p.events, 'event'), p.moved && p.moved + ' moved since', p.changed && p.changed + ' changed since',
+            p.deleted && p.deleted + ' deleted since', p.unknown && p.unknown + ' changed or deleted, not known when they were']
             .filter(Boolean).join(' · ');
     }
 
@@ -2595,7 +2598,7 @@
         const ws = WS;
         box.replaceChildren(el('p', 'text-secondary', 'Loading the calendars…'));
         let out;
-        try { out = await cmp('/compliance/cases/' + ws.c.id + '/calendars'); } catch (e) { if (WS === ws) fail(e, box); return; }
+        try { out = await cmp('/compliance/cases/' + ws.c.id + '/calendars', { waits: true }); } catch (e) { if (WS === ws) fail(e, box); return; }
         if (WS !== ws) return;
         ws.calendars = out.calendars || [];
         const list = el('nav', 'cmp-chat-list');
@@ -2624,8 +2627,10 @@
             el('strong', null, p.username || 'a deleted account'));
         const pane = box.querySelector('.cmp-calendar-read');
         const missing = [];
-        if (p.changed) missing.push((p.changed === 1 ? 'One event was' : p.changed + ' events were') + ' changed after they left it: what it says now they never saw, so it is not shown.');
-        if (p.deleted) missing.push((p.deleted === 1 ? 'One event was' : p.deleted + ' events were') + ' deleted.');
+        const were = (n) => (n === 1 ? 'One event was' : n + ' events were');
+        if (p.changed) missing.push(were(p.changed) + ' changed after they left it, or as they were taken out: what it says now they never saw, so it is not shown.');
+        if (p.deleted) missing.push(were(p.deleted) + ' deleted.');
+        if (p.unknown) missing.push(were(p.unknown) + ' changed or deleted, and it is not known whether ' + (p.unknown === 1 ? 'it' : 'they') + ' took place within the case\'s dates.');
         const note = missing.length ? [el('p', 'text-secondary text-sm cmp-calendar-missing', missing.join(' '))] : [];
         if (!p.months.length) {
             pane.replaceChildren(head, ...note, el('p', 'text-secondary cmp-empty', 'No events that the case can show.'));
@@ -2665,19 +2670,26 @@
         const rows = el('div', 'cmp-calendar-rows');
         const more = button('More events', 'btn-secondary cmp-calendar-more', () => load());
         more.hidden = true;
-        stage.replaceChildren(rows, more);
-        let offset = 0;
+        const left = el('p', 'text-secondary text-sm cmp-calendar-left');
+        left.hidden = true;
+        stage.replaceChildren(rows, left, more);
+        let next = null, gone = 0, outside = 0;
         async function load() {
             more.disabled = true;
             let out;
-            try { out = await cmp(base + '?month=' + month + (offset ? '&offset=' + offset : '')); }
+            try { out = await cmp(base + '?month=' + month + (next ? '&after=' + encodeURIComponent(next) : ''), { waits: true }); }
             catch (e) { if (WS === ws && ws.calendarSeq === seq) { fail(e, msg); more.disabled = false; } return; }
             if (WS !== ws || ws.calendarSeq !== seq) return;
             msg.replaceChildren();
-            const first = !offset;
+            const first = !next;
             rows.append(...(out.events || []).map((e) => calendarEvent(p, e, month, base)));
-            if (!rows.children.length) rows.appendChild(el('p', 'text-secondary text-sm', 'No events in this month.'));
-            offset = out.more || 0;
+            gone += out.gone || 0;
+            outside += out.outside || 0;
+            left.textContent = [gone && plural(gone, 'event') + ' changed or went while this was read: open the calendar again to see what is there now.',
+                outside && plural(outside, 'event') + ' in this month ' + (outside === 1 ? 'takes' : 'take') + ' place outside the case\'s dates, and ' + (outside === 1 ? 'is' : 'are') + ' not shown.'].filter(Boolean).join(' ');
+            left.hidden = !left.textContent;
+            if (!rows.children.length && !out.more) rows.appendChild(el('p', 'text-secondary text-sm', 'No events in this month.'));
+            next = out.more || null;
             more.disabled = false;
             more.hidden = !out.more;
             if (first) watermark(stage);
@@ -2687,6 +2699,7 @@
 
     const NO_WORDS = {
         people_only: 'Only the people in it can read what it says. Shown is what the vault itself knows: when it is, and who is in it.',
+        moved_out: 'It took place within the case\'s dates, and was moved. What it says now is outside the case, so it is not shown.',
         cannot_open: 'What it says could not be opened. Shown is what the vault itself knows: when it is, and who is in it.',
     };
 
@@ -2706,11 +2719,14 @@
         row.dataset.eventId = e.id;
         const head = el('div', 'cmp-chat-who');
         head.appendChild(el('strong', null, e.title || (e.why === 'people_only' ? 'An event that only its people can read'
+            : e.why === 'moved_out' ? 'An event that was moved out of the case\'s dates'
             : (e.why ? 'An event that could not be opened' : 'No title'))));
         const marks = [];
         if (e.state === 'cancelled') marks.push('cancelled');
         else if (e.cancelled_from) marks.push('cancelled from ' + when(new Date(e.cancelled_from * 1000).toISOString()));
         if (e.state === 'vote') marks.push('a vote on the time');
+        if (e.changed_since) marks.push('changed on ' + when(e.changed_since) + ', after the case began');
+        if (e.closed_since) marks.push('closed to administrators on ' + when(e.closed_since) + ', after the case began');
         if (e.left_at) marks.push((p.username || 'they') + ' was in it until ' + when(e.left_at));
         if (e.removed_why) {
             marks.push('deleted' + (e.removed_at ? ' ' + when(e.removed_at) : '') + ', kept by a legal hold');
@@ -2734,6 +2750,12 @@
         if (rest) row.appendChild(el('div', 'text-tertiary text-sm', 'And ' + plural(rest, 'other time') + '.'));
         if (!times.length) row.appendChild(el('div', 'text-sm', 'Between ' + monthName(e.months[0]) + ' and ' + monthName(e.months[1]) + '. The vault was not told when.'));
         const facts = [];
+        if (e.moved) {
+            const now = e.moved.times.filter((t) => t[2] === TAKES_PLACE), its = now.length ? now : e.moved.times;
+            facts.push(['Moved', 'on ' + when(e.moved.at)], ['Now', its.length
+                ? timeText(its[0], e.moved.all_day) + (its.length > 1 ? ', and ' + plural(its.length - 1, 'other time') : '')
+                : 'between ' + monthName(e.moved.months[0]) + ' and ' + monthName(e.moved.months[1]) + ', the vault was not told when']);
+        }
         if (e.place) facts.push(['Where', e.place]);
         facts.push(['Organised by', e.organiser.username || 'a deleted account']);
         if (e.people) {
@@ -2819,7 +2841,7 @@
         async function load(after) {
             open.disabled = true;
             let out;
-            try { out = await cmp(base + '/events/' + encodeURIComponent(e.id) + '/notes' + (after ? '?after=' + after : '')); }
+            try { out = await cmp(base + '/events/' + encodeURIComponent(e.id) + '/notes' + (after ? '?after=' + after : ''), { waits: true }); }
             catch (err) { fail(err, msg); open.disabled = false; return; }
             msg.replaceChildren();
             rows.append(...(out.notes || []).map((n) => {

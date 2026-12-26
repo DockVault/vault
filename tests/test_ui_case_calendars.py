@@ -13,6 +13,7 @@ import os
 import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from playwright.sync_api import Browser, expect
@@ -230,7 +231,7 @@ def test_a_calendar_is_asked_for_approved_and_read(browser: Browser, world):
         assert not [n for n in names if n.startswith("files/")], names
         ics, whole, text = (archive.read(n).decode() for n in names if n.startswith("calendars/"))
         assert [e["title"] for e in json.loads(whole)["events"]] == ["Budget", None, "Farewell", "Away"]
-        assert "SUMMARY:Budget" in ics and "Not for you" not in ics + whole + text
+        assert '] "Budget"' in text and "SUMMARY:Budget" in ics and "Not for you" not in ics + whole + text
         assert "cannot be opened by administrators" in text and "I may be late" in text
 
         # olga sees each reading on her page.
@@ -250,6 +251,123 @@ def test_a_calendar_is_asked_for_approved_and_read(browser: Browser, world):
     finally:
         for p in (u, b, o):
             _close(p)
+
+
+CHANGES = """
+import json, uuid
+from datetime import datetime, timedelta
+from app.core import models as m
+from app.core.database import SessionLocal
+given = json.loads({given!r})
+db = SessionLocal()
+for change in given:
+    event = db.get(m.CalendarEvent, uuid.UUID(change["id"]))
+    if change["does"] == "delete":
+        db.delete(event)
+    else:
+        event.revision, event.changed_at = event.revision + 1, datetime.utcnow()
+        event.sealed_text, event.readers = b"another text", "nobody"
+        db.flush()
+        if change["days"]:
+            for row in db.query(m.CalendarTime).filter_by(event_id=event.id).all():
+                row.starts_at += timedelta(days=change["days"])
+                row.ends_at += timedelta(days=change["days"])
+            moved = datetime.utcnow() + timedelta(days=change["days"])
+            event.month_from = event.month_to = moved.year * 100 + moved.month
+db.commit()
+"""
+
+
+def _answers(page, event) -> list:
+    """The calendars of the case as the server might answer: with changes of which it is not known when the events
+    were, and a month that is busy at first and then comes in two pages. What was sent as ``after``, by request."""
+    asked = []
+
+    def answer(route):
+        url = urlparse(route.request.url)
+        month = parse_qs(url.query).get("month")
+        if month is None and not url.path.endswith("/calendars"):
+            return route.continue_()
+        if month is None:
+            got = route.fetch()
+            out = got.json()
+            out["calendars"][0]["unknown"] = 2
+            return route.fulfill(response=got, json=out)
+        asked.append(parse_qs(url.query).get("after", [None])[0])
+        if len(asked) == 1:
+            return route.fulfill(status=503, headers={"Retry-After": "1"}, json={"detail": "Busy"})
+        got = route.fetch(url=route.request.url.split("&after=")[0])
+        out = got.json()
+        events = [{**e, "changed_since": "2027-01-05T10:00:00Z"} for e in out["events"] if e["id"] == event["id"]]
+        out = ({**out, "events": [], "more": "on from here", "gone": 1, "outside": 0} if asked[-1] is None
+               else {**out, "events": events, "more": None, "gone": 1, "outside": 2})
+        return route.fulfill(response=got, json=out)
+    page.route("**/compliance/cases/*/calendars**", answer)
+    return asked
+
+
+def test_what_became_of_an_event_after_the_approval_is_said(browser: Browser, world, admin):
+    """Moved out of the case's dates: in the list still, with when it was, when it was moved and when it is now, and
+    nothing it says. Closed to administrators: with the date. Deleted: counted."""
+    otto = world["otto"]
+    anna = admin.create_user()
+    moved, closed, same, gone = (_event(otto["id"], anna["id"], at=HERE + timedelta(days=n), title=f"Number {n}")
+                                 for n in range(4))
+    in_api_container(SEED.format(given=json.dumps({"events": [moved, closed, same, gone], "answers": []})))
+    page = _page(browser, "v2", PHONE, at=BASE_URL, timezone_id="UTC")
+    try:
+        day = "%Y-%m-%dT%H:%M:%SZ"
+        case = approved_case(world["admins"], (world["uma"], world["uma_c"], world["codes"]), [], hold=False,
+                             scope=[{"kind": "person_events", "target_id": anna["id"]}],
+                             files_from=HERE.replace(day=1).strftime(day),
+                             files_to=HERE.replace(day=28).strftime(day))
+        world["cases"].append(case["id"])
+        in_api_container(CHANGES.format(given=json.dumps([
+            {"id": moved["id"], "does": "save", "days": 3650}, {"id": closed["id"], "does": "save", "days": 0},
+            {"id": gone["id"], "does": "delete"}])))
+        _login(page, world["uma"], world["codes"])
+        _compliance(page, drawer=True)
+        page.locator(f'.cmp-case-row[data-case-id="{case["id"]}"]').click()
+        expect(page.locator(".cmp-summary-line")).to_contain_text("(days in UTC)", timeout=15000)
+        page.locator(".cmp-open-ws").click()
+        item = page.locator(f'.cmp-calendar-item[data-person-id="{anna["id"]}"]')
+        expect(item).to_contain_text("3 events · 1 moved since · 1 deleted since", timeout=15000)
+        item.click()
+        row = _row(page, moved)
+        expect(row).to_contain_text("An event that was moved out of the case's dates", timeout=15000)
+        expect(row).to_contain_text(f"{HERE:%b} 10, {HERE:%Y}")
+        expect(row).to_contain_text(f"{HERE + timedelta(days=3650):%Y}")
+        expect(row).to_contain_text("What it says now is outside the case, so it is not shown.")
+        expect(row.locator(".cmp-calendar-notes-open")).to_have_count(0)
+        expect(_row(page, closed)).to_contain_text("closed to administrators on")
+        expect(_row(page, same)).to_contain_text("Number 2")
+        expect(_row(page, gone)).to_have_count(0)
+        expect(page.locator(".cmp-calendar-read")).to_contain_text("One event was deleted.")
+        for word in ("Number 0", "Number 1", "Number 3"):
+            expect(page.locator(".cmp-calendar-read")).not_to_contain_text(word)
+        _fits(page)
+
+        # What only happens while others write, or when many read: said by the server's answers here.
+        page.locator(".cmp-ws .cmp-back, .cmp-ws-head button").first.click()
+        asked = _answers(page, same)
+        page.locator(".cmp-open-ws").click()
+        expect(item).to_contain_text("2 changed or deleted, not known when they were", timeout=15000)
+        item.click()
+        left, read = page.locator(".cmp-calendar-left"), page.locator(".cmp-calendar-read")
+        expect(left).to_contain_text("1 event changed or went while this was read", timeout=15000)
+        expect(read).to_contain_text("2 events were changed or deleted, and it is not known whether they took place")
+        expect(read).not_to_contain_text("No events in this month.")          # there is more of it
+        page.locator(".cmp-calendar-more").click()
+        expect(left).to_contain_text("2 events changed or went while this was read")
+        expect(left).to_contain_text("2 events in this month take place outside the case's dates, and are not shown.")
+        expect(_row(page, same)).to_contain_text(", after the case began")
+        assert [a for a in asked if a] == ["on from here"], asked
+        assert len(asked) == 3, "a busy answer is waited for"
+        _fits(page)
+        assert _errors(page) == [], _errors(page)
+    finally:
+        _close(page)
+        admin.delete_user(anna["id"])
 
 
 @pytest.mark.parametrize("ui", ["v2", "v1"])
