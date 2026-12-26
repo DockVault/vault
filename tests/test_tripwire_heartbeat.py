@@ -477,21 +477,8 @@ def test_the_container_healthcheck_still_passes_a_vault_degraded_by_a_missing_he
     SFTP half fail the image's healthcheck, as before."""
     from app.core import healthcheck
 
-    class Answer:
-        def __init__(self, body):
-            self.body = body
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def read(self):
-            return self.body.encode("utf-8")
-
     for body in (_degraded(ALL_WELL), _degraded(ALL_WELL_SFTP)):
-        assert healthcheck.main(opener=lambda url, context=None, timeout=None, b=body: Answer(b)) == 0
+        assert healthcheck.main(lambda https, port, b=body: (200, b.encode("utf-8"))) == 0
 
 
 # --------------------------------------------------------------------------- the beat

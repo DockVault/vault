@@ -28,7 +28,6 @@ from __future__ import annotations
 import argparse
 import ast
 import importlib.util
-import urllib.error
 from pathlib import Path
 
 import pytest
@@ -119,19 +118,20 @@ def test_health_answers_503_when_the_schema_is_incomplete():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("error", [
-    urllib.error.HTTPError("http://localhost:8000/health", 503, "schema incomplete", {}, None),
-    urllib.error.URLError("connection refused"),
-    ValueError("an unreadable body"),
+@pytest.mark.parametrize("answer, verdict", [
+    ((503, b'{"status": "degraded", "schema": "incomplete"}'), 1),
+    (ConnectionRefusedError("connection refused"), 1),
+    ((200, b"an unreadable body"), 1),
+    ((200, b'{"status": "healthy", "schema": "complete"}'), 0),
 ])
-def test_the_container_healthcheck_carries_every_failure_out_to_docker(error):
+def test_the_container_healthcheck_carries_every_failure_out_to_docker(answer, verdict):
     """The second link, driven rather than described: the 503 above must reach Docker.
 
-    The image's healthcheck is app.core.healthcheck, which fetches /health with `urlopen` -- which
-    raises on a non-2xx -- and turns ANY failure into exit 1, never 0. It now also reads the body,
-    to fail when the SFTP half in the container has stopped; that is exactly the "well-meant change"
-    this link was once recorded against, so it is pinned by what it does: a 503, an unreachable app
-    and an unreadable answer each make the container unhealthy.
+    The image's healthcheck is app.core.healthcheck, which asks for /health and turns ANY failure into
+    exit 1, never 0. It also reads the body, to fail when the SFTP half in the container has stopped;
+    that is exactly the "well-meant change" this link was once recorded against, so it is pinned by
+    what it does: a 503, an unreachable app and an unreadable answer each make the container
+    unhealthy, and an answer that all is well does not.
     """
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     lines = dockerfile.splitlines()
@@ -144,11 +144,12 @@ def test_the_container_healthcheck_carries_every_failure_out_to_docker(error):
 
     from app.core import healthcheck
 
-    def opener(url, context=None, timeout=None):
-        assert url.endswith("/health")
-        raise error
+    def ask(https, port):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
-    assert healthcheck.main(opener) == 1, "a failure from /health no longer reaches Docker"
+    assert healthcheck.main(ask) == verdict, "what /health says no longer reaches Docker"
 
 
 @pytest.mark.unit

@@ -3419,7 +3419,7 @@ async def health_check():
     # and every request needing that column fails meanwhile.
     #
     # This is also what carries the signal outward for free: the container healthcheck calls this
-    # endpoint with urlopen, which raises on a non-2xx, so Docker marks the container unhealthy and
+    # endpoint and fails on a non-2xx, so Docker marks the container unhealthy and
     # the tool that waits on Docker's verdict sees it. Neither of them needed changing.
     if schema == "incomplete":
         return JSONResponse(status_code=503, content=body)

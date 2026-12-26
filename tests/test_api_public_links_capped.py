@@ -465,12 +465,12 @@ def test_a_folder_password_added_after_the_redeem_refuses_the_download(admin, ba
 
 def _download_from_the_api_container(token, file_id, grant):
     """The download sent from inside the API container to its own port, over the scheme it serves (the
-    container's own health check builds that address): the server sees it come from its loopback."""
+    container's own health check knows both): the server sees it come from its loopback."""
     script = (
         "import ssl, sys, urllib.error, urllib.request\n"
-        "from app.core.healthcheck import health_url\n"
-        "url, https = health_url()\n"
-        "request = urllib.request.Request(url[:-len('/health')] + sys.argv[1],\n"
+        "from app.core.healthcheck import where\n"
+        "https, port = where()\n"
+        "request = urllib.request.Request(f\"{'https' if https else 'http'}://localhost:{port}\" + sys.argv[1],\n"
         "                                 headers={'X-Download-Grant': sys.argv[2]})\n"
         "context = ssl._create_unverified_context() if https else None\n"
         "try:\n"
