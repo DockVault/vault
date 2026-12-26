@@ -5712,6 +5712,22 @@ let _staysAfterMine = '';
 function ownPasswordChanged(answer) {
     _staysAfterMine = myPasskeysThatStay(answer && answer.passkeys_that_stay, answer && answer.passkeys_say);
 }
+
+// What a reload of the page would take with it, in a sentence; '' when there is nothing. For a reload that comes with
+// something else the person does (static/js/theme.js staysFor). An upload in the middle goes on after a reload only
+// once its file is chosen again, so it counts.
+function goesWithThePage() {
+    const ended = ['done', 'error', 'needs-file', 'skipped'];
+    if (window.Chat && typeof window.Chat.unsent === 'function' && window.Chat.unsent()) {
+        return 'You have a message that is not sent yet.';
+    }
+    if (uploadManager.preparing.size || [...uploadManager.items.values()].some((it) => !ended.includes(it.status))) {
+        return 'An upload is not finished yet.';
+    }
+    return _downloadsOfThisSession.size ? 'A download is not finished yet.' : '';
+}
+window.goesWithThePage = goesWithThePage;
+
 function _withWhatWasLost(reason, unsent, stopped, unsaved, keys) {
     return [reason, unsent && MESSAGE_NOT_SENT, stopped && DOWNLOAD_STOPPED, unsaved && MAYBE_NOT_SAVED, keys]
         .filter(Boolean).join(' ');
@@ -17980,7 +17996,6 @@ function attachSettingsListeners() {
     if (saveBtn) {
         saveBtn.addEventListener('click', saveAllSettings);
     }
-    
     // Email Studio — sending-profile modal buttons (Cancel uses the shared close-modal-btn handler).
     const epSave = document.getElementById('ep-save');
     if (epSave) epSave.addEventListener('click', saveEmailProfile);
@@ -33289,8 +33304,9 @@ function applyAccountLook(prefs, late) {
         try { localStorage.setItem('ui', prefs.ui); stored = localStorage.getItem('ui') === prefs.ui; } catch (_) {}
         if (stored) {
             // A call taken on a page that still opens (static/js/calls.js askFirst) would be hung up by a reload, and
-            // the caller told that it was declined: the skin shows the next time the page is loaded.
-            if (late || (window.Calls && Calls.inCall())) return false;
+            // the caller told that it was declined; and a message begun meanwhile would be gone. The skin shows the
+            // next time the page is loaded.
+            if (late || (window.Calls && Calls.inCall()) || goesWithThePage()) return false;
             window.location.reload();   // ui-boot.js re-applies the skin pre-paint on reload
             return true;                // reload pending — caller stops here
         }

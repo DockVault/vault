@@ -184,8 +184,8 @@ class ThemeManager {
     // skin-specific behaviour (ui-v2.js) re-initialises cleanly. The session
     // is in a cookie and the nav state in the browser's storage, so both stay. A
     // reload loses what is only on this page: a half-written message, an upload that
-    // is running, and a call, which this tab would leave. While a call goes on or
-    // rings, the page stays and the choice is kept for its next load.
+    // is running, and a call, which this tab would leave. While there is any of these
+    // (staysFor), the page stays and the choice is kept for its next load.
     getStoredUi() {
         let stored = null;
         try { stored = localStorage.getItem('ui'); } catch (_) {}
@@ -197,6 +197,14 @@ class ThemeManager {
         const calls = window.Calls;
         const groups = window.GroupCalls;
         return !!((calls && (calls.inCall() || calls._state.incoming.size)) || (groups && groups.inCall()));
+    }
+
+    // Why the page is not loaded again now: what is said of it (nothing of a call, which is in front of them), or
+    // null when nothing would be lost. What is typed in the account's window is asked about there.
+    staysFor() {
+        if (this.inACall()) return '';
+        const goes = typeof window.goesWithThePage === 'function' ? window.goesWithThePage() : '';
+        return goes || null;
     }
 
     setUi(ui) {
@@ -214,13 +222,16 @@ class ThemeManager {
             }
         } catch (_) { /* best-effort */ }
         if (ui === this.currentUi) return;          // the one on the screen, chosen again before the page was loaded
-        const later = () => {
-            if (typeof showToast === 'function') showToast('The new look shows the next time the page is loaded.');
+        const later = (why) => {
+            const says = 'The new look shows the next time the page is loaded.';
+            if (typeof showToast === 'function') showToast(why ? `${why} ${says}` : says);
         };
-        if (this.inACall()) { later(); return; }
+        const why = this.staysFor();
+        if (why !== null) { later(why); return; }
         const reload = () => {
             if (this.chosenUi !== ui) return;       // chosen back meanwhile
-            if (this.inACall()) later();            // a call that began meanwhile
+            const now = this.staysFor();            // a call, or a message, that began meanwhile
+            if (now !== null) later(now);
             else window.location.reload();
         };
         if (saved && typeof saved.then === 'function') {

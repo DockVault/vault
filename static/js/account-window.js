@@ -933,13 +933,13 @@
     }
 
     // The other interface comes with a reload (themeManager.setUi saves the choice first), which would take what is
-    // typed on the other tabs with it. In a call the page stays, and there is nothing to ask.
+    // typed on the other tabs with it. Where the page stays (in a call, for a message not sent), there is nothing to ask.
     async function changeSkin(e) {
         const pick = e.target;
         const tm = window.themeManager;
         if (!tm || typeof tm.setUi !== 'function') return;
         const wanted = pick.value === 'v1' ? 'v1' : 'v2';
-        if (tm.inACall()) {
+        if (tm.staysFor() !== null) {
             tm.setUi(wanted);
             taken([pick]);
             return;
