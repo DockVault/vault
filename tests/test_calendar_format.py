@@ -42,7 +42,7 @@ BESIDE = {"organiser": uuid.UUID(ADA), "id": uuid.UUID(EVENT), "revision": 3, "r
                     (datetime(2027, 3, 8, 7), datetime(2027, 3, 8, 8), 2)], "vote_ends": None,
           "people_visible": True, "series": None, "replaces": None}
 BESIDE_NOTE = {"event": uuid.UUID(EVENT), "person": uuid.UUID(BOB), "number": 5, "revision": 3, "answer": "maybe",
-               "time": START, "readers": "server"}
+               "time": START, "readers": "server", "suggests": True}
 
 
 def _node(calls):
@@ -182,7 +182,7 @@ def test_an_event_that_says_something_else_than_what_was_sent_beside_it_is_refus
 
 
 @pytest.mark.parametrize("name, value, said", [("answer", "yes", "answer"), ("time", -1, "time"),
-                                               ("revision", 2, "revision")])
+                                               ("revision", 2, "revision"), ("suggests", False, "proposes")])
 def test_a_note_that_says_something_else_than_the_answer_is_refused(name, value, said):
     assert _refused(_block(NOTE, b"DVA1"), {**BESIDE_NOTE, name: value}, cf.open_note, vault=BOB, epoch=5) == said
 

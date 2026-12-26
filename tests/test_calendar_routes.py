@@ -110,7 +110,9 @@ def _said(w, who, id_, revision, number, **more):  # noqa: F811
 
 def _made(w, *invited, **more):  # noqa: F811
     body = _event(w, *invited, **more)
-    assert w.ask(w.ada, "POST", "/calendar/events", body) == (201, {"id": body["id"]})
+    # What stays the organiser's alone is told to nobody.
+    told = {"invited": len(invited)} if invited else {}
+    assert w.ask(w.ada, "POST", "/calendar/events", body) == (201, {"id": body["id"], "told": told})
     return body["id"]
 
 
@@ -136,7 +138,7 @@ def test_a_day_of_the_calendar_through_its_routes(r):
     assert r.ask(r.bob, "PUT", f"/calendar/events/{id_}/mine", {"shows_as": "free", "reminder_minutes": None})[0] == 200
     changed = _again(r, id_, 1, r.bob)
     put = (r.ada, "PUT", f"/calendar/events/{id_}")
-    assert r.ask(*put, changed) == (200, {"id": id_})
+    assert r.ask(*put, changed) == (200, {"id": id_, "told": {}})
     assert r.ask(*put, changed) == (409, {"detail": cal.CHANGED, "reason": "changed"})
     assert r.ask(*put, {**_again(r, id_, 2, r.bob), "text_sha384": "0" * 96})[1]["reason"] == "changed"
     more = {**_saw(r, id_, 2), "copies": {"shown": "nobody"}, "people": [_person(r, r.cyd)],
@@ -148,7 +150,7 @@ def test_a_day_of_the_calendar_through_its_routes(r):
     assert r.ask(r.bob, "POST", f"/calendar/events/{id_}/leave")[0] == 200
     assert [one["id"] for one in r.ask(r.bob, "GET", "/calendar/left")[1]["events"]] == [id_]
     away = (r.ada, "PUT", f"/calendar/events/{id_}/way-back")
-    assert r.ask(*away, {"person": str(r.bob), "open": False}) == (200, {"id": id_})
+    assert r.ask(*away, {"person": str(r.bob), "open": False}) == (200, {"id": id_, "told": {}})
     assert r.ask(r.bob, "POST", f"/calendar/events/{id_}/come-back") == (404, {"detail": cal.NO_WAY_BACK})
     assert r.ask(*away, {"person": str(r.bob), "open": True})[0] == 200
     assert r.ask(r.bob, "POST", f"/calendar/events/{id_}/come-back")[0] == 200

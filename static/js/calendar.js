@@ -234,6 +234,7 @@
         search: async (text) => (await api('GET', `/chat/people?q=${encodeURIComponent(text)}`)).people
             .map((one) => ({ id: one.id, name: one.username })),
         unlock, saved: () => { C.loaded = load(); }, moved,
+        says: (text) => showToast(text, 'success', 10000),
         kinds: { now: () => C.kinds, kept(sheet) { C.kinds = sheet; draw(); } },
         kept(book) {
             C.habits = habitsOf(book);

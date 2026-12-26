@@ -402,7 +402,9 @@
 .cal-window[aria-busy="true"] .btn:not(.cal-stop) { opacity: .7; }
 .cal-inside p { max-width: none; margin: 0; overflow-wrap: anywhere; }
 .cal-inside small { display: block; color: var(--text-secondary); font-size: var(--text-xs); }
-.cal-inside .is-warning { color: var(--text-primary); font-weight: 600; }
+.cal-inside .is-warning, .cal-again { color: var(--text-primary); font-weight: 600; }
+.cal-again { margin: .35rem 0 0; }
+.cal-again:empty { display: none; }
 .cal-inside [hidden] { display: none !important; }
 .cal-inside .btn .icon { margin-right: .35rem; }
 .cal-soft { color: var(--text-secondary); }

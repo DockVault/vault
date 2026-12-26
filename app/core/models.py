@@ -5888,7 +5888,9 @@ class CalendarAnswer(Base):
     server's word. The note is sealed in their browser (``sealed_note``) under a key wrapped for the organiser and for
     themselves (``sender_key``: with which of their public keys, as for an event); ``number`` counts this person's
     answers to this event, and the note is bound to it. ``readers`` says who can open the note, as for an event, and is
-    empty where there is none. Goes with the person's place in the event."""
+    empty where there is none. ``suggestion``: the note suggests another time ('made'; which one, the note alone says),
+    or the organiser took it ('taken'): then the answer is a yes to the revision that has that time, and the note is
+    still the one it was suggested with. Goes with the person's place in the event."""
     __tablename__ = 'calendar_answers'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -5905,6 +5907,7 @@ class CalendarAnswer(Base):
     sealed_own_key = Column(Text, nullable=True)
     own_key_sha384 = Column(String(96), nullable=True)
     sender_key = Column(String(132), nullable=True)
+    suggestion = Column(String(8), nullable=True)
     answered_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (
@@ -5915,6 +5918,8 @@ class CalendarAnswer(Base):
         CheckConstraint("answer IN ('yes', 'no', 'maybe')", name='ck_calendar_answer'),
         CheckConstraint('number >= 1 AND revision >= 1', name='ck_calendar_answer_numbers'),
         CheckConstraint("readers IS NULL OR readers IN ('server', 'nobody')", name='ck_calendar_answer_readers'),
+        CheckConstraint("suggestion IS NULL OR (sealed_note IS NOT NULL AND (suggestion = 'made' "
+                        "OR (suggestion = 'taken' AND answer = 'yes')))", name='ck_calendar_answer_suggestion'),
         CheckConstraint(' AND '.join(f'(sealed_note IS NULL) = ({column} IS NULL)' for column in (
             'readers', 'sealed_organiser_key', 'organiser_key_sha384', 'sealed_own_key', 'own_key_sha384',
             'sender_key')),

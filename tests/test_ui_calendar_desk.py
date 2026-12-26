@@ -212,7 +212,7 @@ def test_another_text_with_the_number_of_the_one_seen_is_said_and_asked_about(pe
     [asked] = people.run("ada", "desk.save(a, {})", people.draft("ada", id_))["asks"]
     assert (asked["what"], asked["why"]) == ("over", "older")
     # Cancelling loses nothing that is worth a question.
-    assert people.run("ada", "desk.readOne(a).then((s) => desk.cancel(s, {}))", id_) == {"id": id_}
+    assert people.run("ada", "desk.readOne(a).then((s) => desk.cancel(s, {}))", id_)["id"] == id_
 
 
 def test_an_older_state_than_the_one_saved_here_is_said(people):  # noqa: F811
@@ -390,7 +390,7 @@ def test_what_the_vault_could_open_is_asked_about_when_it_may_not_any_more(peopl
 def test_a_no_to_a_key_counts_for_this_event_until_they_are_let_in(people):  # noqa: F811
     bob = people.id["bob"]
     id_ = people.run("ada", "desk.save(a, { keys: { [b]: null } })", people.new("ada", "bob"), bob)["id"]
-    assert people.run("ada", "desk.save(a, {})", people.draft("ada", id_, title="Dinner")) == {"id": id_}
+    assert people.run("ada", "desk.save(a, {})", people.draft("ada", id_, title="Dinner"))["id"] == id_
     assert people.read("bob", id_)["why"] == "no_key"
     assert _whats(people.run("ada", "desk.save(a, {})", people.new("ada", "bob"))["asks"]) == ["keys"]
     assert _whats(people.run("ada", "desk.readOne(a).then((s) => desk.giveKeys(s, [b], {}))", id_, bob)["asks"]) == [
@@ -470,10 +470,10 @@ def test_a_save_without_an_answer_is_looked_for_before_it_is_sent_again(people, 
     said = people.yes(people.run("ada", "desk.save(a, {})", draft)["asks"])
     people.lose = when
     if when == "after":
-        assert people.run("ada", "desk.save(a, b)", draft, said) == {"id": draft["id"]}
+        assert people.run("ada", "desk.save(a, b)", draft, said)["id"] == draft["id"]
     else:
         assert _failed(people.run, "ada", "desk.save(a, b)", draft, said).status is None
-        assert people.run("ada", "desk.save(a, b)", draft, said) == {"id": draft["id"]}
+        assert people.run("ada", "desk.save(a, b)", draft, said)["id"] == draft["id"]
     assert people.read("ada", draft["id"])["event"]["revision"] == 1
     writes = [one for one in people.answers if one[2] == "/calendar/events"]
     assert len(writes) == 1
@@ -484,7 +484,7 @@ def test_the_same_save_after_one_whose_answer_was_lost_is_not_a_second_one(peopl
     said = people.yes(people.run("ada", "desk.save(a, {})", draft)["asks"])
     people.lose = "both"
     assert _failed(people.run, "ada", "desk.save(a, b)", draft, said).why == "unknown"
-    assert people.run("ada", "desk.save(a, b)", draft, said) == {"id": draft["id"]}
+    assert people.run("ada", "desk.save(a, b)", draft, said)["id"] == draft["id"]
     assert people.read("ada", draft["id"])["event"]["revision"] == 1
 
 
@@ -517,7 +517,7 @@ def test_an_answer_that_got_none_is_looked_for(people):  # noqa: F811
     id_ = people.save("ada", people.new("ada", "bob"))
     work = "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes', text: 'late' }, b))"
     people.lose = "after"
-    assert people.do("bob", work, id_) == {"id": id_}
+    assert people.do("bob", work, id_)["id"] == id_
     people.lose = "before"
     assert _failed(people.do, "bob", work, id_).status is None
     assert people.read("bob", id_)["event"]["mine"]["answers"] == 1
@@ -616,7 +616,7 @@ def test_cancelling_is_told_by_the_vault_first_and_then_in_the_organisers_own_wo
 def test_cancelling_asks_about_no_key_and_gives_none_to_a_new_one(people):  # noqa: F811
     id_ = people.save("ada", people.new("ada", "bob", "cyd"))
     people.new_key("bob")
-    assert people.run("ada", "desk.readOne(a).then((s) => desk.cancel(s, {}))", id_) == {"id": id_}
+    assert people.run("ada", "desk.readOne(a).then((s) => desk.cancel(s, {}))", id_)["id"] == id_
     assert people.read("cyd", id_)["words"]["state"] == "cancelled"
     assert people.read("bob", id_)["why"] == "no_key"
 
@@ -766,7 +766,7 @@ def test_a_key_is_asked_about_once_for_a_series_and_its_single_event(people):  #
 
 def test_showing_the_invited_is_no_question_while_nobody_is(people):  # noqa: F811
     id_ = people.save("ada", people.new("ada"))
-    assert people.run("ada", "desk.save(a, {})", people.draft("ada", id_, people_visible=False)) == {"id": id_}
+    assert people.run("ada", "desk.save(a, {})", people.draft("ada", id_, people_visible=False))["id"] == id_
 
 
 def test_an_event_read_while_the_key_was_locked_is_read_again_before_it_is_saved_over(people):  # noqa: F811
@@ -792,7 +792,7 @@ def test_other_time_zone_rules_in_this_browser_are_asked_about(people):  # noqa:
     people.page.evaluate("""() => { window.desks.ada = window.CalendarDesk.make(window.parts.ada);
         window.CalendarTime = window.trueTime; window.CalendarDesk = window.trueDesk; }""")
     # The words of an event keep its times; a change of when it is does not.
-    assert people.run("ada", "desk.save(a, {})", people.draft("ada", id_, title="Other")) == {"id": id_}
+    assert people.run("ada", "desk.save(a, {})", people.draft("ada", id_, title="Other"))["id"] == id_
     assert people.read("bob", id_)["words"]["times"][0][0] == NINE
     draft = people.draft("ada", id_)
     draft["when"] = [{**draft["when"][0], "clock": "10:00"}]

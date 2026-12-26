@@ -10,7 +10,8 @@
  * Options: start (what the form begins with: a draft, of which any part may be missing), me { id, name }, zone, habits
  * { minutes, pause }, readers { choices, proposed }, mine { shows_as, reminder_minutes }, strange (this page
  * cannot work with when it is: that part is shown and not changed), names (id -> name), search(text) -> people,
- * busy({ people, from, to }) -> answers, find() (the button "Find a time"), edited() (something was changed).
+ * busy({ people, from, to }) -> answers, find() (the button "Find a time"), edited() (something was changed),
+ * again({ when, months, people }) -> how many have answered and are asked again when it is saved so.
  */
 (function () {
     'use strict';
@@ -151,15 +152,16 @@
     }
     // The two things that are for this person alone. `told`: the server knows this person's time zone, without which it
     // cannot say when a whole day begins for them. `months`: whether it knows only the months of
-    // this event; `tell` is told when the organiser lets it know the times. `invited`: somebody else's event.
-    function mineFields(mine, told = true, { months = false, tell = null, invited = false } = {}) {
+    // this event; `tell` is told when the organiser lets it know the times. `unanswered`: somebody
+    // else's event, which this person has not answered.
+    function mineFields(mine, told = true, { months = false, tell = null, unanswered = false } = {}) {
         const now = mine || { shows_as: 'busy', reminder_minutes: null };
         const remind = select(remindOptions(now.reminder_minutes), now.reminder_minutes ?? '');
         const shows = select([['busy', 'Busy'], ['free', 'Free']], now.shows_as);
         const noDay = el('small', null, 'You are not reminded of whole days: the vault does not know your time zone. '
             + 'You can tell it in the calendar settings.');
         noDay.hidden = true;
-        const once = invited ? el('small', null, 'Until you answer, you are reminded only once.') : null;
+        const once = unanswered ? el('small', null, 'Until you answer, you are reminded only once.') : null;
         const nodes = [field('Remind me', remind, ...[once, noDay].filter(Boolean)), field('Others see me as', shows)];
         let silent = months;
         if (silent) {
@@ -185,6 +187,10 @@
                 reminder_minutes: remind.value === '' ? null : Number(remind.value) }),
         };
     }
+
+    // Those whose answers a new time takes away.
+    const askedAgain = (count) => (count === 1 ? '1 person has answered. They are asked again.'
+        : `${count} people have answered. They are asked again.`);
 
     const initials = (name) => (name || '?').split(/[\s._-]+/).filter(Boolean).slice(0, 2)
         .map((part) => [...part][0].toUpperCase()).join('');
@@ -333,7 +339,9 @@
         if (S.vote_ends) ends.value = atLocal(S.vote_ends);
         const voteEnds = field('The vote ends', ends,
             el('small', null, 'Whoever has not voted is reminded. You take the time.'));
-        const when = group('When', one, several, note);
+        const again = el('p', 'cal-again');
+        again.setAttribute('aria-live', 'polite');
+        const when = group('When', one, several, note, again);
 
         const span = () => {
             if (votes) return null;
@@ -546,9 +554,17 @@
             note.textContent = O.strange ? 'This page cannot work with when this is, so it cannot be changed here.'
                 : parts.join(' ');
         }
+        // Whose answers another time takes away is said before it is saved.
+        function drawAgain() {
+            const list = O.again ? whenNow().list : null;
+            const count = list ? O.again({ when: list, months, people: invited.map((p) => p.id) }) : 0;
+            const says = count ? askedAgain(count) : '';
+            if (again.textContent !== says) again.textContent = says;
+        }
         function changed() {
             drawWhen();
             drawRepeat();
+            drawAgain();
             drawPeople();
             askFree();
             if (O.edited) O.edited();
@@ -601,27 +617,30 @@
             many: `A series has 1 to ${T.MOST_TIMES} times.`, far: 'A series lasts 10 years at most.',
             end: 'The series ends before it begins.', none: 'This series has no times.',
         };
+        // When it is, as { list }, or what is wrong with it: { node, says }.
+        function whenNow() {
+            if (O.strange) return { list: S.when };
+            if (votes) {
+                return { list: votes.map((at) => {
+                    const l = T.local(at, zone);
+                    return { day: l.day, clock: l.clock, minutes: voted, zone };
+                }) };
+            }
+            const its = entered();
+            if (!its) {
+                return { node: T.isDay(day.value) ? from : day, says: PROBLEMS[T.isDay(day.value) ? 'clock' : 'day'] };
+            }
+            if ((its.days ?? 1) < 1 || (its.minutes ?? 0) < 0) return { node: last, says: 'It ends before it begins.' };
+            const why = T.problem(its);
+            const inRule = its.rule && T.problem({ ...its, rule: null }) === null;
+            if (!why) return { list: [its] };
+            return { node: !inRule ? day : endDay.hidden ? endCount : endDay,
+                says: PROBLEMS[why] || 'This page cannot work with these times.' };
+        }
         function draft() {
             if (!title.value.trim()) return wrong(title, 'Write a title.');
-            let list = S.when;
-            if (!O.strange) {
-                if (votes) {
-                    list = votes.map((at) => {
-                        const l = T.local(at, zone);
-                        return { day: l.day, clock: l.clock, minutes: voted, zone };
-                    });
-                } else {
-                    const its = entered();
-                    if (!its) return wrong(T.isDay(day.value) ? from : day,
-                        PROBLEMS[T.isDay(day.value) ? 'clock' : 'day']);
-                    if ((its.days ?? 1) < 1 || (its.minutes ?? 0) < 0) return wrong(last, 'It ends before it begins.');
-                    const why = T.problem(its);
-                    const inRule = its.rule && T.problem({ ...its, rule: null }) === null;
-                    if (why) return wrong(!inRule ? day : endDay.hidden ? endCount : endDay,
-                        PROBLEMS[why] || 'This page cannot work with these times.');
-                    list = [its];
-                }
-            }
+            const { list, node, says } = whenNow();
+            if (!list) return wrong(node, says);
             let voteEnd = null;
             if (votes && ends.value) {
                 const [d, c] = ends.value.split('T');
@@ -640,6 +659,7 @@
             };
         }
 
+        drawAgain();
         return {
             draft, span, people: () => [O.me, ...invited].map((p) => ({ ...p })),
             focus: () => (title.value ? day : title).focus(),
@@ -664,7 +684,7 @@
     }
 
     window.CalendarForm = Object.freeze({
-        mount, repeatText, mineFields, stateOf, face, endsEarly, shorter,
+        mount, repeatText, mineFields, askedAgain, stateOf, face, endsEarly, shorter,
         parts: Object.freeze({ el, button, input, select, field, group, minuteOf, clockOf, REMIND }),
     });
 }());

@@ -183,9 +183,10 @@ self.addEventListener('fetch', event => {
  */
 const NOTICE_ICON = '/static/assets/logo-small.png?h=3a6f13f3ee1dc5e1';
 const NOTICE_KINDS = new Set(['message', 'ring', 'missed', 'group_started', 'group_missed', 'answered', 'declined',
-    'calendar_soon', 'calendar_invited', 'calendar_changed', 'calendar_cancelled', 'calendar_vote']);
+    'calendar_soon', 'calendar_invited', 'calendar_changed', 'calendar_cancelled', 'calendar_vote',
+    'calendar_suggested', 'calendar_taken']);
 const NOTICE_TAG = new RegExp('^(?:(?:chat|call)-[0-9a-f-]{36}|room-(?:message|call)|ended-chat|ended-call-[0-9a-f]{16}'
-    + '|calendar-(?:soon|invited|changed|cancelled|vote))$');
+    + '|calendar-(?:soon|invited|changed|cancelled|vote|suggested|taken))$');
 const NOTICE_URL = /^\/(?:#chat=[0-9a-f-]{36}|#rooms|#calendar)?$/;
 const READ_TAG = /^(?:chat-[0-9a-f-]{36}|room-message)$/;
 

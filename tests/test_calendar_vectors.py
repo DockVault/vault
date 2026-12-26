@@ -146,7 +146,8 @@ def _beside(kind, words, case):
     if kind == "note":
         return {"event": uuid.UUID(entry["object_id"]), "person": uuid.UUID(entry["vault_id"]),
                 "number": entry["epoch"], "revision": words["revision"], "answer": words["answer"],
-                "time": words["time"], "readers": "server" if case["copies"] else "nobody"}
+                "time": words["time"], "suggests": words["proposes"] is not None,
+                "readers": "server" if case["copies"] else "nobody"}
     start = datetime(1970, 1, 1)
     return {"organiser": uuid.UUID(entry["vault_id"]), "id": uuid.UUID(entry["object_id"]), "revision": entry["epoch"],
             "readers": "server" if case["copies"] else "nobody",

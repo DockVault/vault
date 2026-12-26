@@ -186,7 +186,7 @@ def _whole(db, user, ids, scope: str) -> List[dict]:
     for row in db.query(CalendarTime).filter(CalendarTime.event_id.in_(ids)).order_by(CalendarTime.starts_at):
         times[row.event_id].append([cf.seconds(row.starts_at), cf.seconds(row.ends_at), row.what])
     for row in db.query(CalendarAnswer.event_id, CalendarAnswer.user_id, CalendarAnswer.time_at, CalendarAnswer.answer,
-                        CalendarAnswer.revision, CalendarAnswer.number,
+                        CalendarAnswer.revision, CalendarAnswer.number, CalendarAnswer.suggestion,
                         CalendarAnswer.sealed_note.isnot(None).label("note")).filter(
             CalendarAnswer.event_id.in_(ids), or_(CalendarAnswer.event_id.in_(all_of),
                                                   CalendarAnswer.user_id == user.id)).order_by(CalendarAnswer.time_at):
@@ -227,7 +227,8 @@ def _in_its_moved(db, series) -> Dict[tuple, int]:
 
 
 def _event(user, event, mine, people, times, answers, left, moved, names, keys, there) -> dict:
-    """One event as ``user`` sees it. The others in it and what they answered: the organiser always, the invited where
+    """One event as ``user`` sees it. That somebody suggested another time is said to them and the organiser alone.
+    The others in it and what they answered: the organiser always, the invited where
     the organiser lets them, but for answers from before that (_whole reads nobody else). The organiser alone is told
     how many there are where they are hidden, who left (``closed``: and cannot come back), who has no key that opens
     the event (``stale``: they have an encryption key, and the event was not wrapped for that one), which events stand
@@ -238,7 +239,8 @@ def _event(user, event, mine, people, times, answers, left, moved, names, keys, 
         if own or row.user_id == user.id or (event.people_visible and row.revision >= event.open_since):
             said.setdefault(row.user_id, []).append({
                 "answer": row.answer, "time": cf.seconds(row.time_at), "revision": row.revision,
-                **({"number": row.number, "note": row.note} if own or row.user_id == user.id else {})})
+                **({"number": row.number, "note": row.note, "suggestion": row.suggestion}
+                   if own or row.user_id == user.id else {})})
     return {
         "id": str(event.id), "tag": _tag(event, mine, own), "revision": event.revision,
         "text_sha384": event.text_sha384, "state": event.state, "vote_ends": _at(event.vote_ends),
@@ -305,7 +307,8 @@ def notes(db, user, event_id, after=None) -> dict:
     found = rows.all()
     return {"notes": [{
         "person": str(n.user_id), "time": cf.seconds(n.time_at), "number": n.number, "revision": n.revision,
-        "answer": n.answer, "text": _b64(n.sealed_note), "readers": n.readers, "sender_key": n.sender_key,
+        "answer": n.answer, "suggestion": n.suggestion, "text": _b64(n.sealed_note),
+        "readers": n.readers, "sender_key": n.sender_key,
         "key": n.sealed_organiser_key if own else n.sealed_own_key,
         "key_sha384": n.organiser_key_sha384 if own else n.own_key_sha384} for n in found[:NOTES_AT_ONCE]],
         "more": str(found[NOTES_AT_ONCE - 1].id) if len(found) > NOTES_AT_ONCE else None}

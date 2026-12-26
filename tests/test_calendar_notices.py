@@ -186,6 +186,48 @@ def test_the_bell_names_who_organises_it_and_has_one_line_for_each_event_and_kin
     assert _bell(told, told.cyd) == [("calendar_cancelled", "ada cancelled an event")] and _bell(told, told.ada) == []
 
 
+def test_whose_answer_a_new_time_took_away_is_asked_for_another_one(told):
+    id_ = _create(told, told.ada, told.bob, told.cyd).id
+    _answer(told, told.bob, id_, 1)
+    done = _send(told, _change(told, told.ada, id_, 1, told.bob, told.cyd, times=(TEN,)))
+    [news] = done.news
+    assert (_names(told, news.people), _names(told, news.again)) == ({"bob", "cyd"}, {"bob"})
+    assert _bell(told, told.bob) == [("calendar_changed", "ada changed the time of an event. Please answer again.")]
+    assert _bell(told, told.cyd) == [("calendar_changed", "ada changed the time of an event")]
+    # What is taken out of a series takes no answer away.
+    series = _create(told, told.ada, told.bob, times=WEEKLY[:3]).id
+    _answer(told, told.bob, series, 1)
+    [news] = _change(told, told.ada, series, 1, told.bob, times=WEEKLY[:2]).news
+    assert (news.kind, news.again) == ("changed", frozenset())
+    # A time that gets an event of its own has no answer of theirs there.
+    [news] = _move(told, told.ada, series, 1, told.bob, in_series=[told.bob], times=(TEN,)).news[1:]
+    assert (news.kind, _names(told, news.again)) == ("changed", {"bob"})
+
+
+def test_a_suggestion_is_told_to_the_organiser_and_that_it_was_taken_to_who_made_it(told):
+    id_ = _create(told, told.ada, told.bob, told.cyd).id
+    assert _answer(told, told.bob, id_, 1, "maybe").news == []
+    for who, number in ((told.bob, 2), (told.bob, 3), (told.cyd, 1)):
+        done = _send(told, _answer(told, who, id_, 1, "no", suggests=True), who)
+        assert _news(told, done) == [("suggested", id_, {"ada"})]
+    # One line for each of them, however often they suggest something; and nothing of the event or of when.
+    assert sorted(_bell(told, told.ada)) == [
+        ("calendar_suggested", "bob suggests another time for an event"),
+        ("calendar_suggested", "cyd suggests another time for an event")]
+    assert [(job.kind, job.actor_id) for job in told.jobs][-1] == ("calendar_suggested", str(told.cyd))
+    _send(told, _change(told, told.ada, id_, 1, told.bob, told.cyd, times=(TEN,)))
+    _answer(told, told.bob, id_, 2, "no", suggests=True)
+    done = _send(told, _change(told, told.ada, id_, 2, told.bob, told.cyd, times=(NINE,), takes=(told.bob, 4)))
+    assert _news(told, done) == [("changed", id_, {"cyd"}), ("taken", id_, {"bob"})]
+    assert _bell(told, told.bob) == [("calendar_taken", "ada took the time you suggested")], "and no new time as well"
+    assert _bell(told, told.cyd) == [("calendar_changed", "ada changed the time of an event")]
+
+
+def test_of_what_is_over_no_suggestion_is_told(told):
+    id_ = _create(told, told.ada, told.bob, times=(LONG_AGO,)).id
+    assert _answer(told, told.bob, id_, 1, "no", suggests=True).news == []
+
+
 def test_one_save_tells_each_person_one_thing(told):
     a, b = uuid.uuid4(), uuid.uuid4()
     bob = frozenset({str(told.bob)})
@@ -236,12 +278,13 @@ def test_the_routes_tell_what_the_organiser_did_and_nothing_else(told, monkeypat
     sent = []
     monkeypatch.setattr(calendar_notices, "send", lambda news, organiser: sent.append((news, organiser)))
     done = cal.Done(uuid.uuid4(), {"x"}, news=[cal.News(cal.OFF, uuid.uuid4(), frozenset("x"))])
-    assert calendar_router._told(done, "ada") == {"id": str(done.id)} and sent == [(done.news, "ada")]
+    assert calendar_router._told(done, "ada") == {"id": str(done.id), "told": {"cancelled": 1}}
+    assert sent == [(done.news, "ada")]
     calendar_router._told(cal.Done(uuid.uuid4()), "ada")
     assert len(sent) == 1
     source = (ROOT / "app/api/calendar_router.py").read_text(encoding="utf-8")
     routes = {name: source[source.index(f"\ndef {name}("):].split("\n\n\n")[0] for name in (
-        "create_event", "change_event", "add_event_people", "cancel_event", "delete_event")}
+        "create_event", "change_event", "add_event_people", "cancel_event", "delete_event", "answer_event")}
     assert all(body.rstrip().endswith(", current_user)") for body in routes.values()), routes
 
 

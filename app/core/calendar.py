@@ -41,7 +41,9 @@ from app.core import calendar_settings as cs
 from app.core import readers
 
 PLANNED, VOTE, CANCELLED = "planned", "vote", "cancelled"
-INVITED, NEW_TIME, OFF = "invited", "changed", "cancelled"        # what people are told of an event (News)
+# What people are told of an event (News).
+INVITED, NEW_TIME, OFF, SUGGESTED, TAKEN = "invited", "changed", "cancelled", "suggested", "taken"
+MADE = "made"                       # a time somebody suggested with their answer; TAKEN: and its organiser took it
 ANSWERS = ("yes", "no", "maybe")
 TAKES_PLACE, LEFT_OUT, ON_ITS_OWN = 0, 1, 2     # what a time of an event is (models.CalendarTime.what)
 EPOCH = datetime(1970, 1, 1)
@@ -124,7 +126,8 @@ class Save:
     ``times``: (start, end, what) in UTC, by their start. ``months``: the first and last, only where no times are
     sent. ``out``: whom this change takes out; where they left by themselves meanwhile, they cannot come back.
     Somebody who is in the event and in neither came back after the page had read it, and is not put out by a page that
-    does not know of them."""
+    does not know of them. ``takes``: whose suggestion of another time this change takes, and the number of the answer
+    it came with."""
     text: str
     sender_key: str
     shown: Shown
@@ -137,6 +140,7 @@ class Save:
     all_day: bool = False
     people_visible: bool = True
     out: FrozenSet[uuid.UUID] = frozenset()
+    takes: Optional[Tuple[uuid.UUID, int]] = None
 
 
 @dataclass(frozen=True)
@@ -160,10 +164,13 @@ class Note:
 
 class News(NamedTuple):
     """Something of an event that people are told (app/core/calendar_notices.py): that they are INVITED, that its time
-    is another one (NEW_TIME) or that it is cancelled (OFF). Never its organiser, and never of what is over."""
+    is another one (NEW_TIME; ``again``: whose answers that takes away, so they are asked anew) or that it is cancelled
+    (OFF). Never its organiser, and never of what is over. The organiser is told that somebody suggests another time
+    (SUGGESTED), and whoever did that it was taken (TAKEN): they are asked nothing."""
     kind: str
     event_id: uuid.UUID
     people: FrozenSet[str]
+    again: FrozenSet[str] = frozenset()
 
 
 @dataclass
@@ -522,7 +529,10 @@ def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[
     text = cf.text_of(cf.EVENT, save.text)
     with _within_their_space(db, user) if together is None else contextlib.nullcontext():
         before = [] if is_new else _times_of(db, event.id)
-        if _asks_again(event, before, save, months):
+        again = _asks_again(event, before, save, months)
+        asked = _answered(db, event) if again and not is_new else frozenset()
+        taken = _take(db, event, save, again) if save.takes else None
+        if again:
             event.asked_revision = event.revision
         if save.people_visible and not event.people_visible:
             event.open_since = event.revision
@@ -552,11 +562,29 @@ def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[
                    opens=lambda key, sealed: cf.open_event(key, sealed, _beside(event, save)), by=user.id)
     invited = {str(i) for i in new if i != user.id}
     return Done(event.id, {str(i) for i in (*save.people, *(row.user_id for row in gone))}, invited,
-                _news(event.id, was, before, save, months, invited, {str(i) for i in stay}))
+                _news(event.id, was, before, save, months, invited, {str(i) for i in stay}, asked, taken))
 
 
-def _news(id_, was, before, save: Save, months, invited: Set[str], stay: Set[str]) -> List[News]:
-    """What a save tells the people of the event. ``was``: its state, whether of whole days, and its months before."""
+def _take(db, event, save: Save, again: bool) -> str:
+    """The time somebody suggested is the event's now, so that person has said yes to it: they are not asked again.
+    Which time they suggested stands in their note alone, so this is the organiser's word until a page reads the note
+    (static/js/calendar_desk.js). Only what they suggested to the event as it was, and nothing they said since."""
+    from app.core.models import CalendarAnswer
+    person, number = save.takes
+    row = db.query(CalendarAnswer).populate_existing().filter(
+        CalendarAnswer.event_id == event.id, CalendarAnswer.user_id == person,
+        CalendarAnswer.time_at == ALL_TIMES).first()
+    if (row is None or (row.number, row.suggestion) != (number, MADE) or row.revision < event.asked_revision
+            or person not in save.people or save.state != PLANNED or len(save.times) != 1 or not again):
+        raise CalendarError(409, CHANGED, "changed")
+    row.answer, row.revision, row.suggestion = "yes", event.revision, TAKEN
+    return str(person)
+
+
+def _news(id_, was, before, save: Save, months, invited: Set[str], stay: Set[str],
+          again: FrozenSet[str] = frozenset(), taken: Optional[str] = None) -> List[News]:
+    """What a save tells the people of the event. ``was``: its state, whether of whole days, and its months before;
+    ``again``: those of them whose answers do not count any more, but for the one whose time was ``taken``."""
     now = datetime.utcnow()
     has = _ahead(save.times, months, now)
     had = _ahead(before, was[2], now) if was else set()
@@ -567,7 +595,10 @@ def _news(id_, was, before, save: Save, months, invited: Set[str], stay: Set[str
     own = {start for start, _end, what in save.times if what == ON_ITS_OWN}
     had = {time for time in had if time[0] not in own}
     if stay and (had != has or (has and was[:2] != (save.state, save.all_day))):
-        news.append(News(NEW_TIME, id_, frozenset(stay)))
+        told = frozenset(stay - {taken})
+        news.append(News(NEW_TIME, id_, told, told & again))
+    if taken and has:
+        news.append(News(TAKEN, id_, frozenset({taken})))
     return news
 
 
@@ -607,6 +638,16 @@ def _asks_again(event, before, save: Save, months) -> bool:
         return (event.month_from, event.month_to) != months
     had = {time[:2] for time in before if time[2] == TAKES_PLACE}
     return any(tuple(time[:2]) not in had for time in save.times if time[2] == TAKES_PLACE)
+
+
+def _answered(db, event, time_at: Optional[datetime] = None) -> FrozenSet[str]:
+    """Who has answered ``event`` as it is now, or this time of it."""
+    from app.core.models import CalendarAnswer
+    rows = db.query(CalendarAnswer.user_id).filter(
+        CalendarAnswer.event_id == event.id, CalendarAnswer.revision >= event.asked_revision)
+    if time_at is not None:
+        rows = rows.filter(CalendarAnswer.time_at.in_((time_at, ALL_TIMES)))
+    return frozenset(str(row[0]) for row in rows.distinct())
 
 
 def _keep_list(db, user, event, listed: Listed, sender: str, points: Optional[Points] = None) -> None:
@@ -765,15 +806,16 @@ def _stand_already(db, user, events) -> bool:
 def _news_of_its_own(db, series_id, replaces: datetime, save: Save, news: List[News]) -> List[News]:
     """``news`` of a new event for one time of a series, as they are for those in the series already: no invitation, and
     a change only where the time is another one."""
-    from app.core.models import CalendarTime
+    from app.core.models import CalendarEvent, CalendarTime
     there = people_of(db, series_id)
+    said = _answered(db, db.get(CalendarEvent, series_id), replaces)
     ends = db.query(CalendarTime.ends_at).filter(CalendarTime.event_id == series_id,
                                                  CalendarTime.starts_at == replaces).scalar()
     moved = save.state != PLANNED or [time[:2] for time in save.times] != [(replaces, ends)]
     out = []
     for one in news:
         out += [one._replace(people=one.people - there)] + (
-            [News(NEW_TIME, one.event_id, one.people & there)] if moved else [])
+            [News(NEW_TIME, one.event_id, one.people & there, one.people & said)] if moved else [])
     return out
 
 
@@ -924,9 +966,10 @@ def delete(db, user, event_id) -> Done:
 
 @says_who_reads
 def answer(db, user, event_id, seen: Seen, word: str, *, time_at: datetime = ALL_TIMES,
-           note: Optional[Note] = None) -> Done:
+           note: Optional[Note] = None, suggests: bool = False) -> Done:
     """``user`` answers all of the event, which replaces what they said to single times of it, or one time. Whoever has
-    an encryption key seals a note with it, so that the answer is theirs and not only the server's word."""
+    an encryption key seals a note with it, so that the answer is theirs and not only the server's word. ``suggests``:
+    the note suggests another time, which its organiser is told."""
     from app.core.models import CalendarAnswer, CalendarTime
     require(user)
     event, mine = _held(db, user, event_id, own=False)
@@ -940,6 +983,8 @@ def answer(db, user, event_id, seen: Seen, word: str, *, time_at: datetime = ALL
     if word not in ANSWERS or (time_at != ALL_TIMES and db.query(CalendarTime).filter(
             CalendarTime.event_id == event.id, CalendarTime.starts_at == time_at,
             CalendarTime.what == TAKES_PLACE).first() is None):
+        raise CalendarError(422, "This is not an answer to this event.", "not_an_answer")
+    if suggests and (note is None or word == "yes" or event.state != PLANNED or event.all_day):
         raise CalendarError(422, "This is not an answer to this event.", "not_an_answer")
     said = db.query(CalendarAnswer).filter(CalendarAnswer.event_id == event.id, CalendarAnswer.user_id == user.id)
     row = said.filter(CalendarAnswer.time_at == time_at).populate_existing().first()
@@ -960,20 +1005,23 @@ def answer(db, user, event_id, seen: Seen, word: str, *, time_at: datetime = ALL
     with _within_their_space(db, user):
         mine.answer_no += 1
         row.answer, row.revision, row.number = word, event.revision, mine.answer_no
-        row.answered_at = datetime.utcnow()
+        row.answered_at, row.suggestion = datetime.utcnow(), None
         text, key = _keep_note(db, user, event, row, note)
+        row.suggestion = MADE if suggests else None
         db.add(row)
     if note is not None and _notes_too_long(db, event.id, user.id):
         raise CalendarError(422, "Your notes to this event are too long together. Shorten them.", "too_long")
     beside = {"event": event.id, "person": user.id, "number": row.number, "revision": event.revision, "answer": word,
-              "time": cf.seconds(time_at), "readers": row.readers}
+              "time": cf.seconds(time_at), "readers": row.readers, "suggests": suggests}
     readers.settle(db, readers.Item(cs.ANSWER, row.id, row.number, text), row.readers or readers.NOBODY, key,
                    opens=lambda k, sealed: cf.open_note(k, sealed, beside), by=user.id)
     others = event.people_visible and not as_before
     _new_marks(event, everybody=others)
     _mark_mine(mine)
+    comes = suggests and _ahead(_times_of(db, event.id), (event.month_from, event.month_to), datetime.utcnow())
+    news = [News(SUGGESTED, event.id, frozenset({str(event.organiser_id)}))] if comes else []
     db.commit()
-    return Done(event.id, _told(db, event, user) if others else {str(event.organiser_id), str(user.id)})
+    return Done(event.id, _told(db, event, user) if others else {str(event.organiser_id), str(user.id)}, news=news)
 
 
 def answers(*, older: bool = False):

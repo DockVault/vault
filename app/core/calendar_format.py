@@ -154,6 +154,8 @@ def open_note(key: bytes, text: bytes, beside: dict) -> None:
     words = _words(NOTE, _unseal(key, text, beside["person"], beside["event"], beside["number"]),
                    beside["readers"], NOTE_FIELDS)
     _same(words, {"answer": beside["answer"], "time": beside["time"], "revision": beside["revision"]})
+    if (words["proposes"] is not None) != beside["suggests"]:
+        raise DoesNotFit("proposes")
 
 
 def seconds(moment: datetime) -> int:

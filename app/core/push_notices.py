@@ -154,7 +154,8 @@ EVENT_SOON = "calendar_soon"
 # What people are told of an event otherwise (app/core/calendar_notices.py), with its words. One tag for each kind, so
 # several stand as one line on the screen, and no notice says which event it is of.
 EVENT_WORDS = {"calendar_invited": "Invitation to an event", "calendar_changed": "New time for an event",
-               "calendar_cancelled": "Event cancelled", "calendar_vote": "A vote ends soon"}
+               "calendar_cancelled": "Event cancelled", "calendar_vote": "A vote ends soon",
+               "calendar_suggested": "Suggests another time", "calendar_taken": "Took the time you suggested"}
 EVENT_KINDS = (EVENT_SOON, *EVENT_WORDS)
 EVENT_TAGS = {kind: kind.replace("_", "-") for kind in EVENT_KINDS}
 REMINDER_DAYS = 30
@@ -1616,7 +1617,7 @@ def after_event_soon(says: str, until: datetime, about) -> None:
 
 def after_event(kind: str, actor_id, event_id, people) -> None:
     """``people`` are told ``kind`` (one of EVENT_WORDS) of an event that ``actor_id`` organises, or None whose account
-    is gone."""
+    is gone; of a suggestion, by whoever suggests it."""
     people = _ids(people)
     later(Job(kind, "", str(actor_id) if actor_id else None, people,
               about=tuple((person, str(event_id), 0) for person in people)))

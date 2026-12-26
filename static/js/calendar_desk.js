@@ -372,9 +372,10 @@
             if (sealSeries) Object.assign(body, {
                 series: { id: to.series.id, ...(await sealSeries()).body }, replaces: to.words.replaces,
             });
+            let told;
             try {
-                if (base) await api('PUT', `/calendar/events/${id}`, { ...body, drops: to.drops || [] });
-                else await api('POST', '/calendar/events', { ...body, id });
+                ({ told } = base ? await api('PUT', `/calendar/events/${id}`, { ...body, drops: to.drops || [],
+                    takes: to.takes || null }) : await api('POST', '/calendar/events', { ...body, id }));
             } catch (error) {
                 const asked = refused(error, said);
                 if (asked) return asked;
@@ -386,7 +387,7 @@
                 unsure.set(id, { sha384, wish });
                 if (!await stored(id, sha384)) throw error;
             }
-            return done(id, base ? base.event.revision + 1 : 1, sha384);
+            return { ...done(id, base ? base.event.revision + 1 : 1, sha384), told };
         }
         // The event, where the server has the text of a save that got no answer.
         async function stored(id, sha384) {
@@ -413,15 +414,18 @@
 
         /*
          * `draft`: { id, base, title, text, place, icon, when, state, vote_ends, people_visible, may_propose, people,
-         * readers, months, series, quiet }. `base` is the sheet it changes; `series` is { sheet, start } for an event
+         * readers, months, series, quiet, takes }. `base` is the sheet it changes; `series` is { sheet, start } for an event
          * that is to stand for one time of a series. `quiet` asks nothing about keys, and gives none where there is a
-         * question.
+         * question. `takes`: { person, number }, whose suggestion of this time is taken, and the number of the answer it
+         * came with; they are not asked again. With the answer comes who was told: { told: { invited, changed, ... } },
+         * where one came.
          */
         function save(draft, said = {}) {
-            const { id, base = null, people, readers, quiet, series } = draft;
+            const { id, base = null, people, readers, quiet, series, takes } = draft;
             const wish = JSON.stringify({ ...draft, base: null, series: series ? series.start : null });
             return put(id, base, wish, (now_, answers, asks) => ({
                 ...written(draft, now_, answers, asks), people, readers, quiet,
+                takes: takes && !(answers.out || []).includes(takes.person) ? takes : null,
                 series: series && {
                     ...asIs(series.sheet), words: withTime(series.sheet.words, series.start, ON_ITS_OWN),
                 },
@@ -462,6 +466,27 @@
                 state: draft.state, vote_ends: draft.state === 'vote' ? draft.vote_ends : null,
                 series: part.series, replaces: part.replaces,
             } };
+        }
+
+        /*
+         * Whose answers do not count any more once the event of `sheet` is saved with `when`, `months` and `people` as a
+         * draft has them: it gets a time it did not have, and the server asks them again (app/core/calendar.py
+         * _asks_again). `one`: that time of a series gets an event of its own; `after`: the series is cut there, and
+         * goes on as a new one. Neither takes an answer along.
+         */
+        function askedAgain(sheet, { when, months = null, people }, { one = null, after = null } = {}) {
+            const { event, words } = sheet;
+            const about = (time) => time === ALL || (one !== null ? time === one : after === null || time >= after);
+            const answered = event.people.filter((person) => person.id !== event.organiser && people.includes(person.id)
+                && person.answers.some((its) => its.revision >= event.asked_revision && about(its.time)));
+            if (one !== null || after !== null) return answered.map((person) => person.id);
+            if (words && same(when, words.when) && same(months, words.months)) return [];
+            const times = timesOf(when.map(spelt), new Set((event.moved || []).map(([start]) => start)));
+            const had = new Set(event.times.filter(([, , what]) => what === TAKES_PLACE).map(([a, b]) => `${a} ${b}`));
+            const other = Boolean(when[0].allDay) !== event.all_day || Boolean(months) === Boolean(event.times.length)
+                || (months ? !same(monthsOf(times), event.months)
+                    : times.some(([a, b, what]) => what === TAKES_PLACE && !had.has(`${a} ${b}`)));
+            return other ? answered.map((person) => person.id) : [];
         }
 
         // The draft that saves a sheet as it is, with `changes`.
@@ -594,17 +619,21 @@
             } else if (text || proposes) {
                 throw problem('no_note');
             }
+            // That the note suggests another time is said to the server too, which tells the organiser; which one, the
+            // note alone says.
+            let told;
             try {
-                await api('PUT', `/calendar/events/${event.id}/answer`, {
+                ({ told } = await api('PUT', `/calendar/events/${event.id}/answer`, {
                     revision: event.revision, text_sha384: sheet.sha384 || event.text_sha384, answer: word, time, note,
-                });
+                    suggests: Boolean(proposes),
+                }));
             } catch (error) {
                 // They have a key by now, and this page does not have it open.
                 if (error.reason === 'note_needed' && !own) throw problem('locked', error);
                 if (error.status || !await arrived(event, word, time)) throw error;
             }
             changed(event.id);
-            return { id: event.id };
+            return { id: event.id, told };
         }
         // Whether the server has an answer to which none came.
         async function arrived(event, word, time) {
@@ -621,8 +650,9 @@
 
         /*
          * What was written to the answers, for the organiser all of it, for anybody else their own: { person, time,
-         * answer, text, proposes, why, differs }. `differs`: the note says something else than the vault does, or was
-         * written with another key than the event was wrapped for.
+         * number, answer, text, proposes, why, differs }. `differs`: the note says something else than the vault does,
+         * or was written with another key than the event was wrapped for. Where the organiser took the time a note
+         * suggests, the answer is a yes that no note has: the event must have that time then.
          */
         async function notes(sheet) {
             const path = `/calendar/events/${sheet.event.id}/notes`;
@@ -637,15 +667,20 @@
         }
         async function openNote(sheet, note, own) {
             const { person, time, answer: word } = note;
-            const out = { person, time, answer: word, text: null, proposes: null, why: null, differs: false };
+            const out = { person, time, number: note.number, answer: word, text: null, proposes: null, why: null,
+                differs: false };
             if (!own || note.key_sha384 !== own.sha384) return { ...out, why: own ? 'no_key' : 'locked' };
             try {
                 const { text, key, sender_key: sender } = note;
                 const { words, copies } = await keys.open('note', { text, key, sender },
                     { owner: person, subject: sheet.event.id, number: note.number });
                 const had = sheet.list && person !== me ? sheet.list[person] : null;
-                const differs = !same([words.answer, words.time, words.revision, copies],
-                    [word, time, note.revision, MARK[note.readers]])
+                const taken = note.suggestion === 'taken';
+                const agrees_ = !taken ? same([words.answer, words.revision, Boolean(words.proposes)],
+                    [word, note.revision, note.suggestion === 'made'])
+                    : words.revision < note.revision && Boolean(sheet.words) && sheet.words.times.length === 1
+                        && same(sheet.words.times[0].slice(0, 2), words.proposes);
+                const differs = !agrees_ || !same([words.time, copies], [time, MARK[note.readers]])
                     || Boolean(note.readers !== 'server' && had
                         && had !== (await keys.look(note.sender_key)).sha384);
                 return { ...out, text: words.text, proposes: words.proposes, differs };
@@ -857,7 +892,7 @@
         };
 
         return Object.freeze({
-            read, readOne, open, save, draftOf, split, setTime, giveKeys, cancel, remove, answer, notes,
+            read, readOne, open, save, askedAgain, draftOf, split, setTime, giveKeys, cancel, remove, answer, notes,
             kinds, keepKinds, there, mineAll, bringIn,
             leave: tell('POST', 'leave'),
             comeBack: tell('POST', 'come-back'),

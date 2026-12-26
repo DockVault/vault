@@ -14,6 +14,7 @@ a calendar file stands there as a number (POST /calendar/events/bring-in).
 from __future__ import annotations
 
 import base64
+import dataclasses
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Dict, List, Literal, Optional, Tuple
@@ -136,9 +137,20 @@ class SavedAgain(Event):
         return self.out
 
 
+class Suggested(Body):
+    """Whose suggestion of another time a save takes, and the number of the answer it came with."""
+    person: uuid.UUID
+    number: Number
+
+
 class ChangedEvent(SavedAgain):
     """``drops``: events that stood for times of this one, a series, and are deleted with this save."""
     drops: List[uuid.UUID] = Field(default_factory=list, max_length=cal.MOST_TIMES)
+    takes: Optional[Suggested] = None
+
+    def save(self) -> cal.Save:
+        taken = self.takes and (self.takes.person, self.takes.number)
+        return dataclasses.replace(super().save(), takes=taken)
 
 
 class SavedSeries(SavedAgain):
@@ -184,6 +196,7 @@ class Answer(Body):
     text_sha384: Sha384
     answer: Literal["yes", "no", "maybe"]
     time: Annotated[StrictInt, Field(ge=-1, le=4102444800)] = -1
+    suggests: StrictBool = False
     note: Optional[AnswerNote] = None
 
 
@@ -295,13 +308,16 @@ async def _long(db, user, limits, size, make, line=None):
     return await calendar_lists.answer(db, user.id, bytes_, lambda: _run(db, user, None, make), line)
 
 
-def _told(done: cal.Done, organiser=None) -> dict:
-    """The answer of a write, once the open pages of those concerned know. With its ``organiser`` those in the event are
-    told what is new too (app/core/calendar_notices.py)."""
+def _told(done: cal.Done, by=None) -> dict:
+    """The answer of a write, once the open pages of those concerned know. With who wrote it, ``by``, those in the event
+    are told what is new too (app/core/calendar_notices.py). ``told``: how many of what."""
     cal.nudge(done.tell, done.id)
-    if done.news and organiser is not None:
-        calendar_notices.send(done.news, organiser)
-    return {"id": str(done.id)}
+    if done.news and by is not None:
+        calendar_notices.send(done.news, by)
+    told: Dict[str, int] = {}
+    for one in done.news:
+        told[one.kind] = told.get(one.kind, 0) + len(one.people)
+    return {"id": str(done.id), "told": {kind: count for kind, count in told.items() if count}}
 
 
 # --------------------------------------------------------------------------- reading
@@ -495,12 +511,12 @@ def coming_events_of(user_id: uuid.UUID, current_user: User = Depends(get_curren
 def answer_event(event_id: uuid.UUID, body: Answer, current_user: User = Depends(get_current_user),
                  db: Session = Depends(get_db)):
     """The caller's answer to all of an event (``time`` -1) or to the time of it that begins then, with a sealed note
-    wherever they and the organiser have an encryption key."""
+    wherever they and the organiser have an encryption key. ``suggests``: the note suggests another time."""
     note = body.note and cal.Note(body.note.text, body.note.number, _pair(body.note.organiser_key),
                                   _pair(body.note.own_key), _shown(body.note.copies))
     return _told(_run(db, current_user, ANSWER_LIMIT, lambda: cal.answer(
         db, current_user, event_id, cal.Seen(body.revision, body.text_sha384), body.answer, time_at=_moment(body.time),
-        note=note)))
+        note=note, suggests=body.suggests)), current_user)
 
 
 def _pair(key: Key) -> Tuple[str, str]:

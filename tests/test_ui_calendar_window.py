@@ -22,6 +22,7 @@ MORE = ("static/js/dialogs.js", "static/js/calendar_icons.js", "static/js/calend
         "static/js/calendar_window.js")
 OPEN = """async ([name, id, who, what, readers, now, habits]) => {
     window.saved = [];
+    window.corner = [];
     window.unlocked = 0;
     const events = CalendarWindow.make({
         desk: window.desks[name], me: { id, name }, zone: 'Europe/Athens', readers, now: () => now,
@@ -29,6 +30,7 @@ OPEN = """async ([name, id, who, what, readers, now, habits]) => {
         search: async (text) => Object.entries(who).filter(([one]) => one.includes(text.toLowerCase()))
             .map(([one, its]) => ({ id: its, name: one })),
         unlock: async () => { window.unlocked += 1; if (window.spare) window.has[name] = window.spare; return true; },
+        says: (text) => window.corner.push(text),
         saved: (one) => window.saved.push(one), kept: (habits) => { window.kept_habits = habits; },
     });
     window.made = 'look' in what ? await events.look(what.look, what.start)
@@ -73,6 +75,16 @@ class Window:
     def closed(self):
         expect(self.box).to_have_count(0)
         return self.page.evaluate("() => window.saved")[-1]
+
+    def said(self):
+        """The last word in the corner of the page."""
+        return self.page.evaluate("() => window.corner[window.corner.length - 1]")
+
+    def when(self, day, clock):
+        """A day and a time of it in short words, as this browser writes them."""
+        return self.page.evaluate("""([day, clock]) => { const w = CalendarViews.words;
+            return `${w.dayText(day, { weekday: 'short', day: 'numeric', month: 'short' })}, ${w.clockText(clock)}`; }""",
+                                  [day, clock])
 
     def says(self, text):
         expect(self.box.locator(".modal-body")).to_contain_text(text)
@@ -132,6 +144,7 @@ def test_an_event_is_written_and_the_invited_are_asked_about_by_their_key(win, p
     assert re.fullmatch(r"Key ([0-9A-F]{4} ){7}[0-9A-F]{4}", shown)
     win.press("Save")
     id_ = win.closed()
+    assert win.said() == "Invitations sent to 1 person."
     seen = people.read("bob", id_)
     assert (seen["words"]["title"], seen["words"]["place"], seen["by"]) == ("Release plan", "Room 2", "key")
     assert seen["event"]["times"][0][:2] == [at(DAY, "09:00") // 1000, at(DAY, "10:00") // 1000]
@@ -230,6 +243,7 @@ def test_a_form_that_is_not_filled_in_says_what_is_missing(win):
     win.says("Write a title.")
     expect(win.box.get_by_label("Title")).to_be_focused()
     win.box.get_by_label("Title").fill("Lunch")
+    expect(win.box.locator(".cal-said")).to_have_text("")
     win.box.get_by_label("Repeat", exact=True).select_option("week")
     win.box.get_by_label("Last day of the series").fill("2027-02-01")
     win.press("Save")
@@ -395,10 +409,60 @@ def test_another_time_is_suggested_and_taken(win, people):
     win.box.get_by_label("From", exact=True).fill("14:30")
     win.press("Suggest it")
     win.title("Lunch")
+    assert win.said() == "Sent to the organiser."
     win.open("ada", id_)
     win.press("Take this time")
+    # Nobody else has answered, so nothing is asked.
     expect(win.box.locator(".cal-sheet-top")).to_contain_text(re.compile("14:30|2:30"))
+    assert win.said() == f"Moved to {win.when(DAY, '14:30')}. 1 person is told."
+    row = win.box.locator(".cal-person", has_text="bob")
+    expect(row).to_contain_text("Suggested this time.")
+    expect(row.locator(".cal-state")).to_have_text("Yes")
+    expect(row).not_to_contain_text("something else")
     assert people.read("bob", id_)["event"]["times"][0][:2] == [at(DAY, "14:30") // 1000, at(DAY, "15:30") // 1000]
+    win.open("bob", id_)
+    expect(win.box.locator(".cal-answer")).to_contain_text("ada took the time you suggested.")
+    expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
+    expect(win.box.locator(".cal-again")).to_have_count(0)
+
+
+def test_taking_a_time_asks_first_where_others_have_answered(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    people.do("cyd", ANSWER, id_, {"answer": "yes"})
+    later = [at(DAY, "14:30") // 1000, at(DAY, "15:30") // 1000]
+    people.do("bob", ANSWER, id_, {"answer": "no", "proposes": later})
+    win.open("ada", id_)
+    win.press("Take this time")
+    win.title(f"Take {win.when(DAY, '14:30')}?")
+    win.says("bob suggested it and is not asked again.")
+    win.says("1 other person has answered. They are asked again.")
+    win.press("Go back")
+    assert people.read("ada", id_)["event"]["revision"] == 1
+    win.press("Take this time")
+    win.press("Take this time")
+    expect(win.box.locator(".cal-person", has_text="cyd").locator(".cal-state")).to_have_text("Not answered")
+    expect(win.box.locator(".cal-person", has_text="bob").locator(".cal-state")).to_have_text("Yes")
+    assert win.said().endswith(" 2 people are told.")
+
+
+def test_a_time_taken_that_nobody_suggested_is_named(win, people):
+    """The server says that bob's suggestion was taken; the note, which bob sealed, names another time."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.do("bob", ANSWER, id_, {"answer": "no", "proposes": [at(DAY, "12:00") // 1000, at(DAY, "13:00") // 1000]})
+    draft = people.draft("ada", id_)
+    people.save("ada", {**draft, "when": [{**draft["when"][0], "clock": "15:00"}],
+                        "takes": {"person": people.id["bob"], "number": 1}})
+    win.open("ada", id_)
+    expect(win.box.locator(".cal-person", has_text="bob")).to_contain_text("The note with it says something else.")
+
+
+def test_the_time_it_has_is_no_suggestion(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    win.press("Another time")
+    win.press("Suggest it")
+    expect(win.box.locator(".cal-said")).to_have_text("That is the time it has now.")
+    assert people.read("bob", id_)["event"]["mine"]["answers"] == 0
 
 
 def test_an_answer_is_for_one_time_of_a_series_or_for_all(win, people):
@@ -454,6 +518,7 @@ def test_a_vote_is_taken_part_in_and_ended_in_the_window(win, people):
     expect(win.box.locator(".cal-vote")).to_have_count(0)
     got = people.read("bob", id_)
     assert (got["event"]["state"], len(got["event"]["times"])) == ("planned", 1)
+    assert win.said() == f"The time is {win.when(DAY, '13:00')}. 1 person is told."
     assert got["event"]["times"][0][0] == at(DAY, "13:00") // 1000
 
 
@@ -535,10 +600,37 @@ def test_one_time_is_cancelled_and_then_the_series(win, people):
     win.press("Cancel event")
     win.box.get_by_label("The whole series").check()
     win.box.locator(".modal-footer").get_by_role("button", name="Cancel event").click()
-    expect(win.box.locator(".cal-gone")).to_have_text("Cancelled")
+    expect(win.box.locator(".cal-gone")).to_have_text("Cancelled by you")
     win.open("bob", id_)
-    expect(win.box.locator(".cal-gone")).to_have_text("Cancelled")
+    expect(win.box.locator(".cal-gone")).to_have_text("Cancelled by ada")
     expect(win.box.locator(".cal-answers")).to_have_count(0)
+
+
+def test_of_a_cancelled_event_the_day_the_people_and_the_way_out_are_left(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", text="Bring the plan", place="Room 2"))
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    people.do("ada", "desk.readOne(a).then((s) => desk.cancel(s, b))", id_)
+    for name, out in (("ada", "Take it out of the calendar"), ("bob", "Take it out of my calendar")):
+        win.open(name, id_)
+        win.title("Lunch")
+        expect(win.box.locator(".cal-gone")).to_contain_text("Cancelled by ")
+        win.says("2 invited")
+        assert win.box.locator(".cal-state").all_inner_texts() == ["Organiser", "", ""]
+        expect(win.box.locator("select, input, .cal-leave, .cal-counts:not(:empty)")).to_have_count(0)
+        for text in ("Remind me", "Who can open this", "Kind", "answered", "Room 2", "Bring the plan", "calendar file"):
+            expect(win.box.locator(".modal-body")).not_to_contain_text(text)
+        assert win.box.locator(".modal-footer button").all_inner_texts() == [out]
+    win.press("Take it out of my calendar")
+    assert win.closed() == id_ and win.said() == "Taken out of your calendar."
+    with pytest.raises(Failed):
+        people.read("bob", id_)
+    win.open("ada", id_)
+    win.press("Take it out of the calendar")
+    win.says("It goes out of everybody's calendar for good.")
+    win.press("Delete")
+    assert win.closed() == id_
+    with pytest.raises(Failed):
+        people.read("cyd", id_)
 
 
 # ---- what the vault says, and what is lost ----
@@ -727,6 +819,45 @@ def test_a_reminder_is_for_this_person_alone_and_saved_at_once(win, people):
     assert people.read("ada", id_)["event"]["mine"]["reminder_minutes"] is None
 
 
+def test_that_one_is_reminded_only_once_is_said_until_the_answer(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    once = win.box.get_by_text("Until you answer, you are reminded only once.")
+    win.open("bob", id_)
+    expect(once).to_be_visible()
+    win.press("Maybe")
+    expect(once).to_have_count(0)
+    win.open("ada", id_)
+    expect(once).to_have_count(0)
+
+
+@pytest.mark.parametrize("change, said", [
+    ({"title": "Dinner"}, None), ({"people": ("bob", "cyd")}, "Invitations sent to 1 person."),
+    ({"clock": "11:00", "people": ("bob", "cyd")},
+     "Moved to {}. 1 person is told. Invitations sent to 1 person."),
+    ({"minutes": 90}, "Saved. 1 person is told."), ({"day": "2027-03-03"}, "Moved to {}. 1 person is told.")])
+def test_who_was_told_of_a_change_is_said_in_the_corner(win, people, change, said):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("ada", id_)
+    win.press("Change")
+    if "title" in change:
+        win.box.get_by_label("Title").fill(change["title"])
+    if "clock" in change:
+        win.box.get_by_label("From", exact=True).fill(change["clock"])
+    if "minutes" in change:
+        win.box.get_by_label("To", exact=True).fill("10:30")
+    if "day" in change:
+        win.box.get_by_label("Day", exact=True).fill(change["day"])
+    if "people" in change:
+        win.invite("cyd")
+        win.press("Save")
+        win.title("Whose key is this?")
+        expect(win.box).not_to_have_attribute("aria-busy", "true")
+    win.press("Save")
+    win.closed()
+    when = win.when(change.get("day", DAY), change.get("clock", "09:00"))
+    assert win.page.evaluate("() => window.corner") == ([said.format(when)] if said else [])
+
+
 def test_an_answer_is_always_in_sight_and_leaving_is_at_the_end(win, people):
     id_ = people.save("ada", people.new("ada", "bob", "cyd", "dan", "eve", text="A line\n" * 40))
     for size in ({"width": 360, "height": 640}, {"width": 1280, "height": 760}):
@@ -852,6 +983,55 @@ def test_an_answer_to_an_earlier_time_of_the_event_is_none(win, people):
     people.save("ada", {**draft, "when": [{**draft["when"][0], "clock": "15:00"}]})
     win.open("ada", id_)
     expect(win.box.locator(".cal-person", has_text="bob")).to_contain_text("Not answered")
+    win.open("bob", id_)
+    expect(win.box.locator(".cal-again")).to_have_text("The time has changed. Please answer again.")
+    win.press("Yes")
+    expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
+    expect(win.box.locator(".cal-again")).to_have_count(0)
+
+
+def test_the_form_says_whose_answers_another_time_takes_away(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    said = win.box.locator(".cal-again")
+    win.open("ada", id_)
+    win.press("Change")
+    expect(said).to_be_hidden()
+    win.box.get_by_label("Title").fill("Dinner")
+    win.box.get_by_label("From", exact=True).fill("11:00")
+    expect(said).to_have_text("1 person has answered. They are asked again.")
+    win.box.get_by_label("From", exact=True).fill("09:00")
+    expect(said).to_be_hidden()
+    people.do("cyd", ANSWER, id_, {"answer": "no"})
+    win.open("ada", id_)
+    win.press("Change")
+    win.box.get_by_label("Day", exact=True).fill("2027-03-02")
+    expect(said).to_have_text("2 people have answered. They are asked again.")
+    win.box.get_by_role("button", name="Take cyd out").click()
+    expect(said).to_have_text("1 person has answered. They are asked again.")
+    win.press("Save")
+    win.closed()
+    assert win.said() == f"Moved to {win.when('2027-03-02', '09:00')}. 1 person is told."
+    # Bob is asked by now, so another change takes no answer away.
+    win.open("ada", id_)
+    win.press("Change")
+    win.box.get_by_label("From", exact=True).fill("11:00")
+    expect(said).to_be_hidden()
+
+
+def test_the_form_of_a_series_says_whose_answers_do_not_go_along(win, people):
+    id_ = _series(people, "bob", "cyd")
+    first, week = at(DAY, "09:00") // 1000, 7 * 86400
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    people.do("cyd", ANSWER, id_, {"answer": "no", "time": first})
+    said = win.box.locator(".cal-again")
+    for which, start, count in (("Only this one", first, "2 people have"), ("Only this one", first + week, "1 person has"),
+                                ("This one and all after it", first + week, "1 person has"), ("The whole series", first, "")):
+        win.open("ada", id_, start)
+        win.press("Change")
+        win.box.get_by_label(which).check()
+        win.press("Go on")
+        expect(said).to_have_text(f"{count} answered. They are asked again." if count else "")
 
 
 def test_a_note_that_cannot_be_read_or_says_something_else_is_named(win, people):
@@ -868,11 +1048,13 @@ def test_a_note_that_cannot_be_read_or_says_something_else_is_named(win, people)
 
     def other(answer):
         for note in answer.get("notes", []) if isinstance(answer, dict) else []:
-            note["answer"] = "maybe"
+            note.update(said)
         return answer
     people.change = other
-    win.open("ada", id_, first)
-    expect(row).to_contain_text("The note with it says something else.")
+    # Also a suggestion the note does not make, or one that was not taken.
+    for said in ({"answer": "maybe"}, {"suggestion": "made"}, {"suggestion": "taken"}):
+        win.open("ada", id_, first)
+        expect(row).to_contain_text("The note with it says something else.")
     people.change = None
     people.new_key("ada")
     win.open("ada", id_, first)
@@ -894,7 +1076,7 @@ def test_an_event_nobody_was_invited_to_or_that_is_cancelled_is_deleted(win, peo
     for id_ in (alone, shared):
         win.open("ada", id_)
         expect(win.box.get_by_role("button", name="Cancel event")).to_have_count(0)
-        win.press("Delete")
+        win.press("Delete" if id_ == alone else "Take it out of the calendar")
         win.title("Delete this event?")
         win.press("Delete")
         assert win.closed() == id_

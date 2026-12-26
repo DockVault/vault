@@ -38,6 +38,7 @@ KEY = b"k" * 32
 DAY = datetime(2027, 3, 1)
 NINE = (DAY + timedelta(hours=9), DAY + timedelta(hours=10), 0)
 WEEKLY = tuple((NINE[0] + timedelta(weeks=n), NINE[1] + timedelta(weeks=n), 0) for n in range(4))
+LATER = (DAY + timedelta(days=1, hours=10), DAY + timedelta(days=1, hours=11), 0)
 
 
 class Toy:
@@ -768,9 +769,10 @@ def test_an_answer_and_its_note_are_read_by_the_organiser_and_the_writer_only(w)
     def bobs(who):
         return next(p for p in _one(w, who, done.id)["people"] if p["name"] == "bob")["answers"]
     for who, key in ((w.ada, wrap_for(w.ada, "I am late", cf.NOTE)), (w.bob, wrap_for(w.bob, "I am late", cf.NOTE))):
-        assert bobs(who) == [{"answer": "maybe", "time": -1, "revision": 1, "number": 1, "note": True}]
+        assert bobs(who) == [{"answer": "maybe", "time": -1, "revision": 1, "number": 1, "note": True,
+                              "suggestion": None}]
         assert _notes(w, who, done.id) == {"more": None, "notes": [{
-            "person": str(w.bob), "answer": "maybe", "time": -1, "number": 1, "revision": 1,
+            "person": str(w.bob), "answer": "maybe", "time": -1, "number": 1, "revision": 1, "suggestion": None,
             "text": Toy.seal("I am late"), "readers": "nobody", "key": key, "key_sha384": w.key[who],
             "sender_key": POINT[w.key[w.bob]]}]}
     assert bobs(w.cyd) == [{"answer": "maybe", "time": -1, "revision": 1}] and _notes(w, w.cyd, done.id)["notes"] == []
@@ -817,7 +819,7 @@ def test_whoever_has_a_key_seals_their_answer(w):
         wrong = cal.Note(**{**note.__dict__, name: (wrap_for(w.bob), getattr(note, name)[1])})
         assert _refused(_answer, w, w.bob, done, 1, note=wrong) == (422, "not_sealed"), name
     said = next(p for p in _one(w, w.ada, done)["people"] if p["name"] == "eve")["answers"]
-    assert said == [{"answer": "yes", "time": -1, "revision": 1, "number": 1, "note": False}]
+    assert said == [{"answer": "yes", "time": -1, "revision": 1, "number": 1, "note": False, "suggestion": None}]
     before = _window(w, w.ada)
     assert _answer(w, w.eve, done, 1, note=None).tell == set() and _window(w, w.ada) == before, "the same again"
     assert _answer(w, w.eve, eves, 1, note=None).tell == {str(w.ada), str(w.eve)}
@@ -886,6 +888,74 @@ def test_a_change_of_the_time_asks_everybody_again_and_a_change_of_the_text_does
     assert not stands()
     _answer(w, w.bob, done.id, 3, "no")
     assert stands()
+
+
+# --------------------------------------------------------------------------- another time, suggested and taken
+
+def _bobs(w, who, id_):
+    return next(p for p in _one(w, who, id_)["people"] if p["name"] == "bob")["answers"]
+
+
+def test_whoever_suggested_the_time_that_is_taken_has_said_yes_and_the_others_are_asked_again(w):
+    id_ = _create(w, w.ada, w.bob, w.cyd).id
+    _answer(w, w.bob, id_, 1, "no", suggests=True)
+    _answer(w, w.cyd, id_, 1, "yes")
+    # That there is a suggestion is for the two it is between.
+    assert _bobs(w, w.ada, id_)[0]["suggestion"] == "made" == _bobs(w, w.bob, id_)[0]["suggestion"]
+    assert "suggestion" not in _bobs(w, w.cyd, id_)[0]
+    _change(w, w.ada, id_, 1, w.bob, w.cyd, times=(LATER,), takes=(w.bob, 1))
+    got = _one(w, w.ada, id_)
+    by = {p["name"]: p["answers"] for p in got["people"]}
+    assert [(a["answer"], a["revision"], a["suggestion"]) for a in by["bob"]] == [("yes", 2, "taken")]
+    assert got["asked_revision"] == 2 and by["cyd"][0]["revision"] == 1
+    # The yes is one to this time: with another one they are asked like everybody.
+    _change(w, w.ada, id_, 2, w.bob, w.cyd, words="Dinner", times=(LATER,))
+    assert _bobs(w, w.ada, id_)[0]["revision"] >= _one(w, w.ada, id_)["asked_revision"]
+    _change(w, w.ada, id_, 3, w.bob, w.cyd, times=(NINE,))
+    assert _bobs(w, w.ada, id_)[0]["revision"] < _one(w, w.ada, id_)["asked_revision"]
+    _answer(w, w.bob, id_, 4, "maybe")
+    assert _bobs(w, w.ada, id_)[0]["suggestion"] is None
+
+
+@pytest.mark.parametrize("what", ["another answer", "another suggestion", "somebody else", "no suggestion", "the same time", "a vote",
+                                  "two times", "not in it", "taken already", "to an earlier time"])
+def test_a_suggestion_that_is_not_there_makes_nobody_say_yes(w, what):
+    id_ = _create(w, w.ada, w.bob, w.cyd).id
+    _answer(w, w.bob, id_, 1, "no", suggests=what != "no suggestion")
+    stay, how, revision = [w.bob, w.cyd], {"times": (LATER,), "takes": (w.bob, 1)}, 1
+    if what.startswith("another"):
+        _answer(w, w.bob, id_, 1, "no", suggests=what == "another suggestion")
+    elif what == "somebody else":
+        how["takes"] = (w.cyd, 1)
+    elif what == "the same time":
+        how["times"] = (NINE,)
+    elif what == "a vote":
+        how.update(state="vote", vote_ends=None)
+    elif what == "two times":
+        how["times"] = (NINE, LATER)
+    elif what == "not in it":
+        stay = [w.cyd]
+    elif what == "taken already":
+        _change(w, w.ada, id_, 1, w.bob, w.cyd, **how)
+        how["times"], revision = (NINE,), 2
+    elif what == "to an earlier time":
+        _change(w, w.ada, id_, 1, w.bob, w.cyd, times=((NINE[0], NINE[1] + timedelta(hours=1), 0),))
+        revision = 2
+    before = [(a["answer"], a["revision"]) for a in _bobs(w, w.ada, id_)]
+    assert _refused(_change, w, w.ada, id_, revision, *stay, **how)[1] == "changed"
+    assert _row(w, id_).revision == revision and [
+        (a["answer"], a["revision"]) for a in _bobs(w, w.ada, id_)] == before
+
+
+@pytest.mark.parametrize("what", ["with a yes", "without a note", "to a vote", "to whole days"])
+def test_what_is_no_suggestion(w, what):
+    whole = (NINE[0].replace(hour=0), NINE[0].replace(hour=0) + timedelta(days=1), 0)
+    how = {"to a vote": {"state": "vote"}, "to whole days": {"times": (whole,), "all_day": True}}.get(what, {})
+    who = w.eve if what == "without a note" else w.bob
+    id_ = _create(w, w.ada, w.bob, w.eve, **how).id
+    word = "yes" if what == "with a yes" else "no"
+    assert _refused(_answer, w, who, id_, 1, word, suggests=True)[1] == "not_an_answer"
+    _answer(w, who, id_, 1, word)
 
 
 def test_a_cancelled_event_stays_and_takes_nothing_more(w):

@@ -14,8 +14,9 @@ under a new key at every save. The key words MUST, MUST NOT, SHOULD and MAY are 
 - **Of an event:** who made it; when each of its times begins and ends, which of them are left out and which have an
   event of their own; whether it is of whole days, and whether it is a vote and until when; that it is cancelled;
   whether everybody sees who is invited; who can read it; every save and its moment.
-- **Of the people in it:** who they are, since when, and who left; what they answered, to which time and when; whether
-  they are busy or free meanwhile, and how long before they are reminded; which of their keys the event is wrapped for.
+- **Of the people in it:** who they are, since when, and who left; what they answered, to which time and when, whether
+  their note suggests another time (not which one), and whether the organiser took it; whether they are busy or free
+  meanwhile, and how long before they are reminded; which of their keys the event is wrapped for.
 - **Of a person's own calendar:** their working days and hours, their time zone, how much earlier their events end,
   their reminders, and whether others see when they are busy.
 - **Of every text:** its size in the steps of section 3. The server knows the times and the people, so from many saves
@@ -33,9 +34,9 @@ its own. What a page cannot find out:
 - **An older state.** A server can hand out a whole earlier revision. A page that saw a later one says so (section 6);
   one that sees the event for the first time cannot.
 - **Two people shown two states.** Nothing tells them unless they talk.
-- **What is the server's word alone:** that somebody left or came back, an answer without a note, a cancellation the
-  organiser did not seal, and until when a cancelled event of a deleted account took place. A page says so: "says the
-  vault".
+- **What is the server's word alone:** that somebody left or came back, an answer without a note, what the others
+  answered as an invited person sees it, a cancellation the organiser did not seal, and until when a cancelled event of
+  a deleted account took place. A page says so: "says the vault".
 - **Whose key is whose.** The server names the public keys. A server that names one of its own for an invited person
   reads the event, and one that names its own for the organiser can write as them. Section 4 has what a page does
   against it.
@@ -151,6 +152,16 @@ change when it is.
 
 Whoever has a key writes a note with every answer, also one without words, so that the answer is their own and not only
 the server's word.
+
+The page that sends a note says beside it whether `proposes` is `null`, so that the server can tell the organiser that
+another time is suggested. Where the server may read the note, it refuses one that says something else; a page that
+opens the note compares the two like the rest.
+
+**A suggestion that was taken.** The organiser gives the event the suggested time and names, with that save, the
+person and the number of their answer. From then on that answer is a yes to the event as it was saved, and the person
+is not asked again. There is no note that says yes, so a page looks for this in its place: the note the answer came
+with is of an earlier revision, and its `proposes` is the one time the event has now. Where that is not so, the page
+says that the note says something else.
 
 ### 3.3 A person's own calendar
 
