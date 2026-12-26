@@ -4,12 +4,15 @@ import asyncio
 import errno
 import os
 import socket
+import struct
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from _async_run import run_coroutine
 from _guarded_server import Server, heard
 from app.core import request_guard as rg
 
@@ -112,8 +115,10 @@ def test_after_a_stop_nobody_listens_and_what_goes_on_is_answered(tls):
 
 
 @pytest.mark.parametrize("made", (0, 3))
-def test_a_listener_that_cannot_be_opened_is_said_and_the_server_starts_with_the_others(monkeypatch, capfd, made):
-    """(a server that does not start, or says nothing)"""
+def test_a_listener_that_cannot_be_opened_is_said_and_the_server_listens_once(monkeypatch, capfd, made):
+    """(a server that does not start, or says nothing; one that keeps those that were opened: where files run out, they
+    have taken the last ones, and every connection is reset)"""
+    monkeypatch.setattr(rg, "LISTENERS", 8)
     dup, calls = os.dup, []
 
     def fails(fd):
@@ -129,17 +134,76 @@ def test_a_listener_that_cannot_be_opened_is_said_and_the_server_starts_with_the
     server = Server(rg.server_options())
     with server:
         monkeypatch.undo()
-        assert b"/a 0" in server.ask(ASK)
-    said = [line for line in capfd.readouterr().out.splitlines() if "listeners" in line]
-    assert said == [f"New connections are taken more slowly while the server has much to do: {made + 1} of "
-                    f"{rg.LISTENERS} listeners could be opened (OSError)"]
+        assert b"/a 0" in server.ask(ASK) and len(_listening(server)) == 1
+    said = [line for line in capfd.readouterr().out.splitlines() if "New connections" in line]
+    assert said == ["New connections are taken more slowly while the server has much to do: it could not listen 8 times "
+                    "(OSError)"]
+
+
+def _listening(server):
+    """The queue of each socket this process listens with on the server's port (TCP_INFO of a listening socket)."""
+    port, found = server.server.servers[0].sockets[0].getsockname()[1], []
+    for name in os.listdir("/proc/self/fd"):
+        try:
+            one = socket.socket(fileno=os.dup(int(name)))
+        except OSError:
+            continue
+        with one:
+            try:
+                if one.getsockname()[1] == port and one.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+                    found.append(struct.unpack_from("I", one.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 104), 28)[0])
+            except (OSError, IndexError):
+                pass
+    return found
+
+
+def test_the_queue_of_the_port_is_as_long_as_before():
+    """A socket's queue is the one asked for last. (the second listener with asyncio's own 100: when many come at once,
+    the system turns the others away)"""
+    with Server(rg.server_options()) as server:
+        most = int(Path("/proc/sys/net/core/somaxconn").read_text())
+        assert _listening(server) == [min(2048, most)] * rg.LISTENERS
+
+
+def test_a_listener_that_the_loop_refuses_leaves_no_file_open(monkeypatch):
+    """(the copy of the socket left behind)"""
+    made = []
+
+    class Copy(socket.socket):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            made.append(self)
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        create_server = loop.create_server
+
+        async def refuses(*args, sock=None, **kwargs):
+            if sock is not None:
+                raise OSError(errno.EADDRNOTAVAIL, "no")
+            return await create_server(*args, **kwargs)
+        monkeypatch.setattr(loop, "create_server", refuses, raising=False)
+        monkeypatch.setattr(rg.socket, "socket", Copy)
+        try:
+            server = await rg._with_door(loop, 8, 2).create_server(asyncio.Protocol, "127.0.0.1", 0)
+        finally:
+            monkeypatch.undo()
+        server.close()
+        await server.wait_closed()
+    run_coroutine(go())
+    assert len(made) == 2 and {one.fileno() for one in made} == {-1}          # the server's own, and the copy of it
+
+
+def test_the_administrations_own_process_listens_once():
+    with Server({**rg.server_options(), "loop": f"{rg.__name__}:new_asyncio_loop"}) as server:
+        assert len(_listening(server)) == 1
 
 
 def test_there_are_as_many_places_as_before():
-    """(each listener with places of its own: eight times as many connections as the memory is for)"""
+    """(each listener with places of its own: twice as many connections as the memory is for)"""
     with Server(rg.server_options()) as server:
         listeners = [server.server.servers[0]._first, *server.server.servers[0]._others]
-        assert len(listeners) == rg.LISTENERS == 8
+        assert len(listeners) == rg.LISTENERS == 2
         opened = [server.connect() for _ in range(24)]
         for one in opened:
             one.sendall(ASK.replace(b"Connection: close\r\n", b""))

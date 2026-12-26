@@ -135,8 +135,9 @@ FILES_WANTED = 4 * MOST
 # uvloop takes one new connection from a listening socket each time it comes round, however many wait there. While it has
 # much to do a round takes long, and a sign-in, or the container's question whether the vault is up, would stand behind
 # all the others that came, where nothing here knows of it. So the web server listens this often on the same socket and
-# takes as many each time. asyncio's own loop takes all of them and listens once.
-LISTENERS = 8
+# takes as many each time. More than two gained nothing measurable for people at work, and each makes a round longer for
+# whoever is connected already. asyncio's own loop takes all of them and listens once.
+LISTENERS = 2
 
 JUST_NOW_SECONDS = 2.0
 BEGUN_SECONDS = 10.0              # a TLS handshake that has begun does not go for another before
@@ -863,8 +864,11 @@ def _with_door(loop, at_most: int, listeners: int = 1):
                     again.close()
                     raise
         except OSError as exc:
-            print(f"New connections are taken more slowly while the server has much to do: {len(sockets) + len(others)} of "
-                  f"{len(sockets) * listeners} listeners could be opened ({type(exc).__name__})", flush=True)
+            for other in others:                        # what they hold is what the connections need where files run out
+                other.close()
+            others.clear()
+            print("New connections are taken more slowly while the server has much to do: it could not listen "
+                  f"{listeners} times ({type(exc).__name__})", flush=True)
         return _Together(first, others)
 
     loop.create_server = guarded
