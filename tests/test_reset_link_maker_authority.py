@@ -29,7 +29,7 @@ set_bare_api_env()
 from app.api import api_server as api  # noqa: E402
 from app.core import account_authority as aa  # noqa: E402
 from app.core import password_reset  # noqa: E402
-from app.core.models import (AdminGrant, AuditLog, PasswordResetToken, RoleEnum, User,  # noqa: E402
+from app.core.models import (AdminGrant, AuditLog, CredentialChange, PasswordResetToken, RoleEnum, User,  # noqa: E402
                              UserEndpointPermission)
 
 pytestmark = pytest.mark.unit
@@ -72,7 +72,7 @@ def test_a_link_stands_only_while_its_maker_could_make_it_for_the_account_as_it_
 def db():
     with tempfile.TemporaryDirectory() as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'reset_links.db'}")
-        for model in (User, AuditLog, UserEndpointPermission, PasswordResetToken, AdminGrant):
+        for model in (User, AuditLog, UserEndpointPermission, PasswordResetToken, AdminGrant, CredentialChange):
             model.__table__.create(engine)
         session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
         yield session
@@ -430,8 +430,6 @@ def held_link(db, monkeypatch):
     it; approving it mints the link and hands it to the approver."""
     from app.core import credential_changes as cc
     from app.core import email_actions
-    from app.core.models import CredentialChange
-    CredentialChange.__table__.create(db.get_bind())
     monkeypatch.setattr(email_actions, "public_base_url", lambda: "https://vault.example.com")
     monkeypatch.setattr(api, "_announce_decided_change", lambda *a, **k: None)
     alice, bob = _user(db, "alice", RoleEnum.ADMIN), _user(db, "bob", RoleEnum.ADMIN)
