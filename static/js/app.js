@@ -556,7 +556,10 @@ async function loadSessionAccess(late = false) {
         updateActionButtonPermissions();
         // A temporary login's pages are not told: upload links are none of them, the others stay as they are.
         if (!again && isScopedTemp) ['uploadlinks', 'session'].forEach(navDecided);
-        if (window.AccountPages) AccountPages.sessionKnown(null);   // the person's own pages stay hidden
+        // The person's own pages stay hidden. While it is asked again that is no answer: an open account menu keeps
+        // their rows, and a "no" would leave none to come into (static/js/account-menu.js).
+        if (again) return;
+        if (window.AccountPages) AccountPages.sessionKnown(null);
         if (window.ProfilePhoto) ProfilePhoto.sessionKnown(null);
         return;
     }
