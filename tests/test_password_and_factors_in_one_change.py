@@ -252,6 +252,19 @@ def test_a_link_the_person_asks_for_does_what_the_open_one_it_replaces_did(db, e
     assert _left(db, anna)["keys"] == (1 if expired else 0)
 
 
+def test_a_link_that_was_used_hands_nothing_on(db):
+    """It did what the administrator asked for. What the person sets up after it is theirs, and a link they ask for
+    later takes none of it. Mutation: a used link that has not run out counted as open."""
+    ada, anna = _user(db, "ada", RoleEnum.ADMIN), _broken_into(db)
+    _use(db, _link(db, ada, anna))
+    assert db.query(PasswordResetToken).filter_by(removes_factors=True).one().consumed_at is not None
+    _key(db, anna, "her new one", asked=True)
+    link = api._mint_reset_link(db, anna, "https://vault.example.test", created_by_id=None)
+    assert db.query(PasswordResetToken).filter_by(consumed_at=None).one().removes_factors is False
+    _use(db, {"reset_link": link})
+    assert _left(db, anna)["keys"] == 1
+
+
 def test_only_who_may_reset_a_second_factor_may_ask_for_it(db):
     """The rules on who changes whose sign-in details are the ones of a password, a link and a reset: a user who manages
     users makes a link and resets no factor. Mutations: the link not asked who makes it; one's own not refused."""
@@ -264,6 +277,11 @@ def test_only_who_may_reset_a_second_factor_may_ask_for_it(db):
         with pytest.raises(HTTPException) as own:
             _link(db, ada, ada, route=route)
         assert own.value.status_code == 400
+    # Nor a temporary credential of an administrator, which every route here turns away before this too.
+    lent = SimpleNamespace(id=ada.id, role=RoleEnum.ADMIN, _is_temp_session=True)
+    with pytest.raises(HTTPException) as by_a_credential:
+        api._refuse_the_factors_too(lent, anna)
+    assert by_a_credential.value.status_code == 403 and api._refuse_the_factors_too(ada, anna) is None
     with pytest.raises(HTTPException) as alone:
         run_coroutine(_bare(api.update_user)(user_id=anna.id, user_update=api.UserUpdate(remove_second_factors=True),
                                              current_user=ada, db=db, request=_request()))

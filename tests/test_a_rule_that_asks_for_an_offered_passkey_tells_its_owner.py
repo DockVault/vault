@@ -125,6 +125,23 @@ def test_each_passkey_is_said_once_and_a_later_one_names_itself(db, told, rule):
     assert _tell(db, anna) is True and '1 passkey: "Another"' in told.app[-1][2] and '"Mac"' not in told.app[-1][2]
 
 
+@pytest.mark.parametrize("state", [{"rp_id": "old.example.test"}, {"cose_alg": -65535}, {"uv_initialized": False}],
+                         ids=["made at another address", "of a kind no longer accepted", "never checked the person"])
+def test_a_passkey_that_signs_in_no_more_is_not_said_to_be_asked_for(db, told, rule, state):
+    """The sign-in does not ask for it, so its owner is neither warned of it nor told that it is theirs to keep. The one
+    beside it that counts is named alone. Mutation: such a passkey named with it."""
+    _account(db, "ada", RoleEnum.ADMIN)
+    anna = _account(db)
+    dead = _key(db, anna, "Of the old vault", 2, **state)
+    rule.add("user")
+    assert _tell(db, anna) is False and told.app == []
+    _key(db, anna)
+    assert _tell(db, anna) is True
+    assert told.app == [(str(anna.id), TITLE, RULE + MAC + ONE)]
+    db.refresh(dead)
+    assert dead.asked_told_at is None
+
+
 def test_beside_an_authenticator_app_nothing_stops_and_nothing_is_said_until_it_is_gone(db, told, rule):
     """The app's code answers the sign-in. Mutation: said all the same."""
     anna = _account(db)
