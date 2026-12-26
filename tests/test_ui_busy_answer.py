@@ -335,10 +335,10 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     keys wait too, all in one place (afterTheWait), and so does what the page asks as it opens, on a 429 or a busy
     answer, and what it asks once after a sign-in, on a busy answer alone, but for the person's own choices, which are
     asked for again whatever kept them away (askAgainWhenTold, the fifth, and askAgainForSession; brand.js, ask, for
-    the vault's name and colours), ten times at most. The page of a link (public-link.js,
-    redeemWhenFree) and that of a note's link (note-link.js) ask again too, three times at most, each later than the
-    last, and not where they are told to wait over 30 seconds: a busy answer there has spent no use of the link, and
-    whoever opened it has no account and no other page to go to. The page of an upload link sends a part of a file again (upload-link.js,
+    the vault's name and colours), ten times at most. The page of a link (public-link.js, redeemWhenFree) and that of
+    a note's link (note-link.js) ask again too, three times at most, each later than the last, and not where they are
+    told to wait over 30 seconds: a busy answer there has spent no use of the link, and whoever opened it has no
+    account and no other page to go to. The page of an upload link sends a part of a file again (upload-link.js,
     putChunk), four times at most and after no wait over 15 seconds, as _fetchWhenFree does for the signed-in: a part
     answered busy was not stored. The chat (chat.js) asks again how a conversation or the list stands, and says again
     what was read, after a wait that doubles each time, five times at most: a busy vault would else leave the page
