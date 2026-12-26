@@ -376,10 +376,11 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
                        ("public-link.js", "redeemWhenFree"), ("note-link.js", "redeemWhenFree"),
                        ("upload-link.js", "putChunk"), ("group_calls.js", "outside")}, resends
     assert [s for s in seen if s[1] == "_whenSignInsAreTaken"] == [("app.js", "_whenSignInsAreTaken", "429")]
-    # Who asks through it: the two previews, the reads of apiRequest, and the uploads' one way out (_send).
+    # Who asks through it: a file's preview at its three places, the reads of apiRequest, and the uploads' one way out
+    # (_send).
     users = [path.name for path in sorted((ROOT / "static" / "js").glob("*.js"))
              for _ in re.finditer(r"(?<!function )\b_fetchWhenFree\(", strip_comments(path.read_text(encoding="utf-8")))]
-    assert users == ["app.js"] * 4 + ["between-vaults.js"], users
+    assert users == ["app.js"] * 5 + ["between-vaults.js"], users
     assert [s for s in seen if s[1] == "_pasteOne"] == [("app.js", "_pasteOne", "429")]
     assert any(s[2] == "503" for s in seen)          # the scan reads what it is meant to
     for name in ("public-link.js", "note-link.js"):
