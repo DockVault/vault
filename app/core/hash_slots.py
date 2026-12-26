@@ -94,8 +94,9 @@ BESIDE_A_HASH_BYTES = 16 * 1024 * 1024
 ROOM_BYTES = 128 * 1024 * 1024
 LEAST = 1
 MOST = 8
-# What has to be free beside a hash's own memory as it begins: what the others take while it runs.
-SPARE_BYTES = 8 * 1024 * 1024
+# What has to be free beside a hash's own memory as it begins: what the others take while it runs. More of it keeps more
+# people waiting on a busy vault.
+SPARE_BYTES = 12 * 1024 * 1024
 FULL_FOR_SECONDS = 0.1                  # how long the answer that there is no room is kept
 FULL_NOTICED_SECONDS = 1.0              # the log says it once somebody has waited so long for room,
 FULL_SAID_EVERY_SECONDS = 600.0         # and not again for so long
@@ -255,12 +256,12 @@ class _Turns:
         return others
 
     def _room(self, mine: int) -> bool:
-        """Whether a hash fits into what is free now. The others that run are counted as if they had not taken theirs
-        yet, as one that has just begun has not. Under self._lock."""
+        """Whether a hash fits into what is free now: it takes its memory at once. The others that run are counted as
+        if they had not taken theirs yet, as one that has just begun has not. Under self._lock."""
         if not self.own or self.limit is None \
                 or self.limit < at_rest(administration=False) + ROOM_BYTES + PER_HASH_BYTES:
             return True                            # no limit of its own, or one that may never leave room
-        free = memory_limit.free_now()
+        free = memory_limit.free_now(at_once=True)
         if free is None or free >= self.count * PER_HASH_BYTES + SPARE_BYTES:
             return True
         return free >= (1 + self._others_run(mine)) * PER_HASH_BYTES + SPARE_BYTES

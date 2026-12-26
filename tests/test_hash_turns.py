@@ -181,6 +181,29 @@ def test_a_file_in_a_tmpfs_is_memory_in_use_and_no_cache(tmp_path):
     assert M.vault_in_use(root) == 300 * MiB and M.free_now(root) == 212 * MiB
 
 
+@pytest.mark.parametrize("files", [
+    dict(max=f"{512 * MiB}\n", current=f"{400 * MiB}\n",
+         stat=f"file {150 * MiB}\nshmem {60 * MiB}\nfile_dirty {7 * MiB}\nfile_writeback {5 * MiB}\n"),
+    dict(v1=f"{512 * MiB}\n", v1_usage=f"{400 * MiB}\n",
+         v1_stat=f"cache {9 * MiB}\ndirty {8 * MiB}\nwriteback {1 * MiB}\ntotal_cache {150 * MiB}\n"
+                 f"total_shmem {60 * MiB}\ntotal_dirty {7 * MiB}\ntotal_writeback {5 * MiB}\n"),
+    dict(v1=f"{512 * MiB}\n", v1_usage=f"{400 * MiB}\n",
+         v1_stat=f"cache {150 * MiB}\nshmem {60 * MiB}\ndirty {7 * MiB}\nwriteback {5 * MiB}\n"),
+], ids=["v2", "v1", "v1 without totals"])
+def test_a_file_that_is_yet_to_be_written_cannot_be_dropped_at_once(tmp_path, files):
+    """Whoever takes much at once asks for it that way; for everyone else the system drops it a moment later.
+    Mutations: either of the two not counted; both counted for everyone: caught."""
+    root = _system(tmp_path, meminfo=_meminfo(32 * 1024, 30 * 1024), **files)
+    assert M.vault_in_use(root) == 310 * MiB and M.free_now(root) == 202 * MiB
+    assert M.vault_in_use(root, at_once=True) == 322 * MiB and M.free_now(root, at_once=True) == 190 * MiB
+
+
+def test_where_the_system_does_not_say_what_is_yet_to_be_written_nothing_is_added(tmp_path):
+    root = _system(tmp_path, max=f"{512 * MiB}\n", current=f"{400 * MiB}\n", stat=f"file {150 * MiB}\n",
+                   meminfo=_meminfo(32 * 1024, 30 * 1024))
+    assert M.free_now(root, at_once=True) == M.free_now(root) == 262 * MiB
+
+
 def test_what_is_free_now_is_never_more_than_the_host_has(tmp_path):
     root = _system(tmp_path, max=f"{4096 * MiB}\n", meminfo=_meminfo(512, 90), current=f"{200 * MiB}\n", stat="file 0\n")
     assert M.free_now(root) == 90 * MiB
@@ -445,7 +468,7 @@ def test_a_thread_gets_the_turn_given_back_while_it_waits(one_turn):
 
 # ---- and only where its memory is free -------------------------------------------------------------------------------
 
-NEEDED = 72 * MiB           # a hash's 64 and 8 to spare, as docs/resource-budgets.md says
+NEEDED = 76 * MiB           # a hash's 64 and 12 to spare, as docs/resource-budgets.md says
 
 
 class _Memory:
@@ -454,7 +477,8 @@ class _Memory:
     def __init__(self, free):
         self.free, self.asked = free, 0
 
-    def __call__(self):
+    def __call__(self, *, at_once=False):
+        assert at_once, "a hash takes its memory at once"
         self.asked += 1
         return self.free
 

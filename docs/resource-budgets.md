@@ -381,12 +381,16 @@ hashes: 1 at once for the 336 MiB this vault may use, counted from its container
 The memory counted is the container's own limit, or what was free and the vault's own use as above.
 
 **A password hash also waits until its memory is free.** The turns are counted for a vault that has 128 MiB of other
-work, and one may have more just then. So before a hash runs, the vault reads what its container uses, without the file
-cache, and the hash waits while less than 72 MiB are left for it. It waits at most 10 seconds, for its turn and its
-memory together, and is then refused as busy: the sign-in page says so, and one tries again. While somebody has waited for a second, downloads over a public link that have taken nothing for a minute give
-their place up, and the log says, at most every ten minutes, that the container is full. This holds where the container
-has a limit of its own of at least 396 MiB, or 510 MiB with the SFTP server in it. In a smaller one a busy vault might
-never have that much free, and nobody could sign in, so there a hash runs as soon as it has its turn.
+work, and one may have more just then. So before a hash runs, the vault reads what its container uses, and the hash
+waits while less than 76 MiB are left for it: its own 64, and 12 for what others take while it runs. The file cache
+does not count as used, as the system drops it when memory is needed, except for parts of files that have yet to be
+written to the disk or are being written: at the container's limit the system does not wait for those. A hash waits at
+most 10 seconds, for its turn and its memory together, and is then refused as busy: the sign-in page says so, and asks
+again by itself a few times. While somebody has waited for a second, downloads over a public link that have taken
+nothing for a minute give their place up, and the log says, at most every ten minutes, that the container is full. This
+holds where the container has a limit of its own of at least 396 MiB, or 510 MiB with the SFTP server in it. In a
+smaller one a busy vault might never have that much free, and nobody could sign in, so there a hash runs as soon as it
+has its turn.
 
 **A vault needs about 284 MiB to sign people in, and about 398 MiB with the SFTP server in its container**: itself at
 rest, one hash, and 16 MiB for what a sign-in takes beside it. In less, signing in may get its web server ended. People
