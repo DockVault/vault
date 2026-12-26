@@ -5106,8 +5106,10 @@ class ComplianceCaseEvent(Base):
     ``first_revision``: the event's revision when they came into it, where the database saw it; ``last_revision``: the
     last one that stood while they were in it, 0 where it is not known, NULL for an event deleted with them in it.
     Somebody who had left before the case has a row whose two times are the same, when they left: when they came is not
-    known. Written by the approval and by the triggers of app/core/kept_calendar.py. No foreign key to the event or the
-    person: the record outlives both.
+    known. ``times_kept_at``: when a version they were in last went, a new one saved or the event deleted, and its times
+    were kept (ComplianceCaseEventTime). ``closed_at``: when the event, with them in it, was last closed to
+    administrators, who could open it until then. Written by the approval and by the triggers of
+    app/core/kept_calendar.py. No foreign key to the event or the person: the record outlives both.
 
     A NEW table: created by create_all(), no lightweight-migration entry; an earlier release does not know it."""
     __tablename__ = 'compliance_case_events'
@@ -5119,8 +5121,31 @@ class ComplianceCaseEvent(Base):
     until = Column(DateTime, nullable=True)
     first_revision = Column(Integer, nullable=True)
     last_revision = Column(Integer, nullable=True)
+    times_kept_at = Column(DateTime, nullable=True)
+    closed_at = Column(DateTime, nullable=True)
 
-    __table_args__ = (Index('idx_compliance_case_event_event', 'event_id'),)
+    __table_args__ = (Index('idx_compliance_case_event_event', 'event_id'),
+                      Index('idx_compliance_case_event_through', 'through_id'))
+
+
+class ComplianceCaseEventTime(Base):
+    """When an event of a case took place before it was changed or deleted, as far as that lay within the case's dates
+    then: the times of each version that somebody the case is about (``through_id``) was in, each once. ``told``:
+    whether the vault was told the time itself, or only the months, which this is then; ``all_day``: whether it was of
+    whole days. ``gone_at``: when the last version with it went. So an event moved out of the case's dates does not
+    leave the case unseen. Never what the event says. Written by a trigger of app/core/kept_calendar.py.
+
+    A NEW table: created by create_all(), no lightweight-migration entry; an earlier release does not know it."""
+    __tablename__ = 'compliance_case_event_times'
+
+    case_id = Column(UUID(as_uuid=True), ForeignKey('compliance_cases.id', ondelete='CASCADE'), primary_key=True)
+    through_id = Column(UUID(as_uuid=True), primary_key=True)
+    event_id = Column(UUID(as_uuid=True), primary_key=True)
+    starts_at = Column(DateTime, primary_key=True)
+    ends_at = Column(DateTime, primary_key=True)
+    told = Column(Boolean, nullable=False, default=True)
+    all_day = Column(Boolean, nullable=False, default=False)
+    gone_at = Column(DateTime, nullable=False)
 
 
 class ComplianceCaseRoom(Base):

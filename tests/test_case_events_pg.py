@@ -8,6 +8,7 @@ tests/test_case_events.py covers the rest offline.
 import threading
 import time
 import uuid
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import text
@@ -269,6 +270,147 @@ def test_a_series_is_locked_before_what_stands_for_its_times(w, monkeypatch):  #
     assert _parts(w, case, w.bob, series) == _parts(w, case, w.bob, one) == [(None, None, False)]
 
 
+# --------------------------------------------------------------------------- what is kept of a version that goes
+
+def _dated(w, case, first, last):  # noqa: F811
+    with w.factory() as db:
+        db.query(m.ComplianceCase).filter_by(id=case).update({"files_from": first, "files_to": last})
+        db.commit()
+
+
+def _kept(w, case, who, event):  # noqa: F811
+    """([(start, end, whether the vault was told it)] kept of ``event``, whether it was noted that it was looked at,
+    whether it was closed)."""
+    with w.factory() as db:
+        T, C = m.ComplianceCaseEventTime, m.ComplianceCaseEvent
+        times = db.query(T).filter_by(case_id=case, through_id=who, event_id=event).order_by(T.starts_at)
+        part = db.query(C).filter_by(case_id=case, through_id=who, event_id=event).order_by(C.since).first()
+        return ([(t.starts_at, t.ends_at, t.told) for t in times], part.times_kept_at is not None,
+                part.closed_at is not None)
+
+
+NINE, LATER = core.NINE[:2], core.LATER[:2]
+THE_DAY = (core.DAY, core.DAY + timedelta(days=1) - timedelta(seconds=1))
+
+
+def test_the_times_of_a_version_that_goes_are_kept_as_far_as_the_case_goes(w):  # noqa: F811
+    """Saved again: those it had, not those it gets. A case without dates keeps them all."""
+    dated, whole = _case(w, w.bob), _case(w, w.bob)
+    _dated(w, dated, *THE_DAY)
+    id_ = core._create(w, w.ada, w.bob, times=(core.NINE, core.LATER)).id
+    assert _kept(w, dated, w.bob, id_) == ([], False, False), "nothing of one that nobody touched"
+    with w.factory() as db:                    # its row written once more, and no new version
+        db.execute(text("UPDATE calendar_events SET revision = revision WHERE id = :id"), {"id": id_})
+        db.commit()
+    assert _kept(w, dated, w.bob, id_) == ([], False, False), "the version is still there"
+    core._change(w, w.ada, id_, 1, w.bob, times=(core.LATER,))
+    assert _kept(w, dated, w.bob, id_) == ([(*NINE, True)], True, False)
+    assert _kept(w, whole, w.bob, id_) == ([(*NINE, True), (*LATER, True)], True, False)
+
+
+def test_of_a_version_outside_the_dates_it_is_noted_that_it_was(w):  # noqa: F811
+    """Else it could not be told from one that went before anything was kept."""
+    case = _case(w, w.bob)
+    _dated(w, case, core.DAY + timedelta(days=20), None)
+    id_ = core._create(w, w.ada, w.bob).id
+    core._change(w, w.ada, id_, 1, w.bob, words="Dinner")
+    assert _kept(w, case, w.bob, id_) == ([], True, False)
+
+
+@pytest.mark.parametrize("ends,first,counts", [
+    (timedelta(hours=15), timedelta(days=1), False), (timedelta(hours=15, seconds=1), timedelta(days=1), True),
+    (timedelta(0), timedelta(hours=9), True), (timedelta(0), timedelta(hours=9, seconds=1), False)])
+def test_a_time_is_over_as_its_end_begins(w, ends, first, counts):  # noqa: F811
+    """As the case reads it (case_calendar_access._within): until midnight is not in the next day, and what has no
+    length is in the moment it has."""
+    from app.core import case_calendar_access as cca
+    case, start = _case(w, w.bob), core.DAY + timedelta(hours=9)
+    _dated(w, case, core.DAY + first, None)
+    id_ = core._create(w, w.ada, w.bob).id
+    with w.factory() as db:
+        db.query(m.CalendarTime).filter_by(event_id=id_).update({"ends_at": start + ends})
+        db.commit()
+    core._change(w, w.ada, id_, 1, w.bob, times=(core.LATER,))
+    kept, *_ = _kept(w, case, w.bob, id_)
+    assert bool(kept) is counts is cca._within(start, start + ends, core.DAY + first, core.LATER[1])
+
+
+def test_a_time_left_out_is_kept_only_where_there_is_no_other(w):  # noqa: F811
+    case = _case(w, w.bob)
+    two, one = (core.NINE, (*LATER, 1)), ((*NINE, 1),)
+    for times, kept in ((two, [(*NINE, True)]), (one, [(*NINE, True)])):
+        id_ = core._create(w, w.ada, w.bob).id
+        core._change(w, w.ada, id_, 1, w.bob, times=times)
+        with w.factory() as db:
+            db.query(m.ComplianceCaseEventTime).delete()
+            db.commit()
+        core._change(w, w.ada, id_, 2, w.bob, times=(core.LATER,))
+        assert _kept(w, case, w.bob, id_)[0] == kept
+
+
+def test_of_an_event_whose_times_the_vault_was_not_told_its_months_are_kept(w):  # noqa: F811
+    case = _case(w, w.bob)
+    id_ = core._create(w, w.ada, w.bob, times=(), months=(202711, 202712)).id
+    core._change(w, w.ada, id_, 1, w.bob, times=(), months=(202801, 202801))
+    assert _kept(w, case, w.bob, id_)[0] == [(datetime(2027, 11, 1), datetime(2028, 1, 1), False)]
+
+
+def test_a_deletion_keeps_the_times_too_and_an_answer_keeps_nothing(w):  # noqa: F811
+    case = _case(w, w.ada, w.bob)
+    id_ = core._create(w, w.ada, w.bob).id
+    core._answer(w, w.bob, id_, 1)
+    assert _kept(w, case, w.bob, id_) == ([], False, False)
+    with w.factory() as db:
+        cal.delete(db, core._me(db, w.ada), id_)
+    for who in (w.ada, w.bob):
+        assert _kept(w, case, who, id_) == ([(*NINE, True)], True, False)
+
+
+def test_who_has_left_has_the_version_they_left_kept_and_no_later_one(w):  # noqa: F811
+    case = _case(w, w.bob)
+    id_ = core._create(w, w.ada, w.bob).id
+    with w.factory() as db:
+        cal.leave(db, core._me(db, w.bob), id_)
+    core._change(w, w.ada, id_, 1, times=(core.LATER,))
+    assert _kept(w, case, w.bob, id_)[0] == [(*NINE, True)]
+    core._change(w, w.ada, id_, 2)
+    assert _kept(w, case, w.bob, id_)[0] == [(*NINE, True)], "of the later one they never knew"
+
+
+def test_when_an_event_is_closed_to_administrators_is_kept(w):  # noqa: F811
+    case = _case(w, w.bob)
+    w_open = dict(readers_="server", key=core.KEY)
+    id_ = core._create(w, w.ada, w.bob, **w_open).id
+    core._change(w, w.ada, id_, 1, w.bob, before="server", words="Dinner", **w_open)
+    assert _kept(w, case, w.bob, id_)[2] is False
+    core._change(w, w.ada, id_, 2, w.bob, before="server")
+    assert _kept(w, case, w.bob, id_)[2] is True
+
+
+@pytest.mark.parametrize("status,hold,keeps", [
+    ("pending", False, False), ("suspended", False, True), ("closed", False, False), ("closed", True, True)])
+def test_times_are_kept_while_the_case_is_open_or_its_hold_stands(w, status, hold, keeps):  # noqa: F811
+    case = _case(w, w.bob, hold=hold)
+    id_ = core._create(w, w.ada, w.bob).id
+    with w.factory() as db:
+        db.query(m.ComplianceCase).filter_by(id=case).update({"status": status})
+        db.commit()
+    core._change(w, w.ada, id_, 1, w.bob, times=(core.LATER,))
+    assert _kept(w, case, w.bob, id_) == ([(*NINE, True)] if keeps else [], keeps, False)
+
+
+@pytest.mark.parametrize("hold", [True, False])
+def test_a_save_during_an_approval_waits_and_its_version_is_kept(w, hold):  # noqa: F811
+    """Else an event moved away in that moment would be in the case's record and in no list of it."""
+    id_ = core._create(w, w.ada, w.bob).id
+    case, seen = _case(w, w.bob, status="pending"), core._seen(w, id_, 1)
+    save = core._save(w, w.ada, w.bob, before="nobody", of=id_, times=(core.LATER,))
+    approved, changed = _at_once(w, _approves(w, case, hold=hold), lambda db: cal.change(
+        db, core._me(db, w.ada), id_, seen, save, scope=core.SCOPE), 0.3)
+    assert approved is True and isinstance(changed, cal.Done)
+    assert _kept(w, case, w.bob, id_) == ([(*NINE, True)], True, False)
+
+
 # --------------------------------------------------------------------------- the start's check
 
 @pytest.mark.parametrize("change,says", [
@@ -278,6 +420,9 @@ def test_a_series_is_locked_before_what_stands_for_its_times(w, monkeypatch):  #
     ("CREATE OR REPLACE FUNCTION dv_case_event_left() RETURNS trigger LANGUAGE plpgsql AS "
      "$$ BEGIN RETURN OLD; END $$", "dv_case_event_left"),
     ("ALTER TABLE compliance_case_events RENAME TO elsewhere", "compliance_case_events is missing"),
+    ("ALTER TABLE compliance_case_event_times RENAME TO elsewhere", "compliance_case_event_times is missing"),
+    ("DROP TRIGGER trg_calendar_events_times ON calendar_events", "trg_calendar_events_times is missing"),
+    ("DROP TRIGGER trg_calendar_events_times_end ON calendar_events", "trg_calendar_events_times_end is missing"),
 ])
 def test_the_starts_check_refuses_what_is_missing_or_changed(w, change, says):  # noqa: F811
     with w.factory() as db:

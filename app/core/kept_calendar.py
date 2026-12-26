@@ -17,6 +17,11 @@ times, people and wraps, so the trigger on the event's row copies the whole of w
 no event and keeps nothing more: the event's own trigger copied it all. Each trigger takes the event's row FOR KEY SHARE
 before it asks whether a hold stands, so it waits for an approval that holds the row, then sees its hold.
 
+Before a version of an event goes, a new one saved or the event deleted, its times are kept for each case that has it
+through somebody who was in that version, as far as they lie within the case's dates, while the case is one whose cover
+follows what happens: it goes on showing that there was an event then (app/core/case_calendar_access.py). So is the
+moment when administrators, who could open an event, no longer can. Neither says a word of what the event says.
+
 Every trigger is ENABLE ALWAYS and checked at the start. PostgreSQL only.
 """
 from __future__ import annotations
@@ -27,7 +32,9 @@ from app.core import kept_chats as kc
 from app.core import kept_tables as kt
 
 COVERED = "compliance_case_events"
+EVENT_TIMES = "compliance_case_event_times"
 PEOPLE = "calendar_people"
+EVENTS = "calendar_events"
 PERSON_EVENTS = "person_events"         # the scope kind (app/core/case_rules.py)
 
 # Who is in which event, and what a case covers of them, change in turn: whoever comes into one or goes takes this lock
@@ -44,6 +51,9 @@ _FOLLOWS = ("(c.status IN ('active', 'suspended') OR EXISTS (SELECT 1 FROM legal
 TRIGGERS = (
     kc.Trigger("trg_calendar_people_cover", PEOPLE, "dv_case_event_came", kc._ROW | kc._INSERT),
     kc.Trigger("trg_calendar_people_cover_end", PEOPLE, "dv_case_event_left", kc._ROW | kc._BEFORE | kc._DELETE),
+    kc.Trigger("trg_calendar_events_times", EVENTS, "dv_case_event_times", kc._ROW | kc._BEFORE | kc._UPDATE,
+               column="revision"),
+    kc.Trigger("trg_calendar_events_times_end", EVENTS, "dv_case_event_times", kc._ROW | kc._BEFORE | kc._DELETE),
 )
 
 CAME_BODY = (
@@ -66,6 +76,30 @@ LEFT_BODY = (
     "        FROM calendar_events e WHERE e.id = OLD.event_id)\n"
     "    WHERE cc.event_id = OLD.event_id AND cc.through_id = OLD.user_id AND cc.until IS NULL;\n"
     "    RETURN OLD;\nEND\n")
+
+# The version that goes, its times not yet written anew: every write of the calendar saves the event's row before its
+# times (calendar._write). Which of its times count, and that one is over as its end begins, as
+# case_calendar_access.within has it. The months of an event whose times the vault was not told stand as one time.
+TIMES_BODY = (
+    f"\nBEGIN\n    IF TG_OP = 'UPDATE' AND NEW.revision = OLD.revision THEN RETURN NEW; END IF;\n{_TAKE_TURN}"
+    f"    INSERT INTO {EVENT_TIMES} (case_id, through_id, event_id, starts_at, ends_at, told, all_day, gone_at)\n"
+    f"    SELECT DISTINCT cc.case_id, cc.through_id, OLD.id, t.starts_at, t.ends_at, t.told, OLD.all_day, {_NOW}\n"
+    f"    FROM {COVERED} cc JOIN compliance_cases c ON c.id = cc.case_id CROSS JOIN (\n"
+    "        SELECT starts_at, ends_at, true AS told FROM calendar_times WHERE event_id = OLD.id AND (what = 0 OR "
+    "NOT EXISTS (SELECT 1 FROM calendar_times o WHERE o.event_id = OLD.id AND o.what = 0))\n"
+    "        UNION ALL SELECT make_date(OLD.month_from / 100, OLD.month_from % 100, 1)::timestamp, "
+    "make_date(OLD.month_to / 100, OLD.month_to % 100, 1) + interval '1 month', false\n"
+    "        WHERE NOT EXISTS (SELECT 1 FROM calendar_times o WHERE o.event_id = OLD.id)) t\n"
+    f"    WHERE cc.event_id = OLD.id AND (cc.until IS NULL OR cc.last_revision = OLD.revision) AND {_FOLLOWS}\n"
+    "        AND (c.files_to IS NULL OR t.starts_at <= c.files_to) AND (c.files_from IS NULL OR "
+    "GREATEST(t.starts_at, t.ends_at - interval '1 second') >= c.files_from)\n"
+    "    ON CONFLICT (case_id, through_id, event_id, starts_at, ends_at) DO UPDATE SET gone_at = EXCLUDED.gone_at, "
+    f"told = {EVENT_TIMES}.told OR EXCLUDED.told, all_day = EXCLUDED.all_day;\n"
+    f"    UPDATE {COVERED} cc SET times_kept_at = {_NOW}, closed_at = CASE WHEN TG_OP = 'UPDATE' "
+    "AND OLD.readers = 'server' AND NEW.readers <> 'server' THEN {now} ELSE cc.closed_at END\n"
+    f"    FROM compliance_cases c WHERE c.id = cc.case_id AND {_FOLLOWS}\n"
+    "        AND cc.event_id = OLD.id AND (cc.until IS NULL OR cc.last_revision = OLD.revision);\n"
+    "    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;\n    RETURN NEW;\nEND\n").replace("{now}", _NOW)
 
 
 # --------------------------------------------------------------------------- what a hold keeps
@@ -219,7 +253,7 @@ TRUNCATE_BODY = (
 def function_bodies(live_columns: dict = None) -> dict:
     """{function name: body} for every trigger function; those that keep only with ``live_columns``, {live table:
     [columns]}."""
-    bodies = {"dv_case_event_came": CAME_BODY, "dv_case_event_left": LEFT_BODY}
+    bodies = {"dv_case_event_came": CAME_BODY, "dv_case_event_left": LEFT_BODY, "dv_case_event_times": TIMES_BODY}
     if live_columns:
         bodies.update(dv_keep_calendar_event=_event_body(live_columns),
                       dv_keep_calendar_person=_person_body(live_columns),
@@ -260,7 +294,7 @@ def install(db) -> None:
 def problems(db) -> list:
     """What is wrong with the triggers, the table they write or the kept tables, in plain words; empty when nothing
     is."""
-    found = [] if kt.columns_of(db, COVERED) else [f"the table {COVERED} is missing"]
+    found = [f"the table {table} is missing" for table in (COVERED, EVENT_TIMES) if not kt.columns_of(db, table)]
     live_columns = {}
     for live, kept in KEPT:
         live_cols = kt.columns_of(db, live)
