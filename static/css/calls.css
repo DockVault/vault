@@ -30,7 +30,8 @@
 .call-btn .icon { width: 20px; height: 20px; }
 .call-btn:hover:not(:disabled) { background: #26323f; }
 .call-btn:active:not(:disabled) { transform: scale(.95); }
-.call-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+/* The page's own ring follows its light or dark look; a call is always dark. */
+.call-btn:focus-visible { outline: 3px solid #5eead4; outline-offset: 2px; }
 .call-btn:disabled { opacity: .4; cursor: default; }
 .call-btn.is-off { background: #f1f5f9; color: #0f172a; border-color: transparent; }
 .call-btn.is-off:hover:not(:disabled) { background: #e2e8f0; }

@@ -114,3 +114,13 @@ def test_the_chats_open_files_do_not_wear_the_look_of_a_button():
     dressed = [sheet.name for sheet in sorted(CSS.glob("*.css")) for selector, _ in _rules(sheet.name)
                if ".files-open" in selector]
     assert set(dressed) == {"chat.css"}
+
+
+def test_the_round_buttons_of_a_call_are_seen_on_its_dark_ground_in_the_light_look_too():
+    """A call is dark whatever the look is, and the page's ring is a dark colour in the light one. Mutation: the
+    buttons wear the page's ring: caught."""
+    [ring] = [body for selector, body in _rules("calls.css") if selector == ".call-btn:focus-visible"]
+    [colour] = re.findall(r"outline:\s*3px solid (#[0-9a-f]{6})", ring)
+    grounds = {value for its in (".call-root", ".call-incoming") for key, value in _values("calls.css", its).items()
+               if key in ("--call-bg", "--call-panel", "--call-panel-2")} | {"#121a23"}       # the card that rings
+    assert len(grounds) == 4 and all(_contrast(colour, ground) >= 3 for ground in grounds), grounds
