@@ -8,11 +8,13 @@ removes it. So whatever stops in between, the file is in one of the two vaults o
 """
 import threading
 import uuid
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import text
+from sqlalchemy.orm import Query
 
 from _async_run import run_coroutine
 from test_a_hold_keeps_the_files_its_messages_point_at_pg import (  # noqa: F401
@@ -150,7 +152,7 @@ def _carried(w, vault, fid, dest, new, size, action="move", who=None, session=No
 
 
 def _named(w, fid, session=None, **values):
-    """The name columns of the file's row set to ``values``."""
+    """The file's row with these ``values``."""
     if session is not None:
         session.query(m.File).filter(m.File.id == fid).update(values)
         return
@@ -378,7 +380,44 @@ def test_only_this_persons_own_copy_in_that_vault_counts(w):
     elsewhere, _blob = _put(w, _sealed_vault(w, w.otto, "Another"), w.otto, _sealed_bytes(64))
     for not_it in (hers, elsewhere, uuid.uuid4(), w.file):
         assert _carried(w, w.plain, w.file, w.sealed, not_it, 64) == (409, "copy_gone")
+    # Nor is a file a copy of itself.
+    assert _carried(w, w.sealed, w.secret, w.sealed, w.secret, 10000, "copy") == (409, "copy_gone")
     assert _live(w, w.file) == 1
+
+
+def test_a_copy_or_an_original_past_its_end_date_is_not_there(w):
+    """The next sweep takes such a copy away. Mutations: either looked for without its date: the original goes for a
+    copy that is about to go too, caught."""
+    past = datetime.utcnow() - timedelta(hours=1)
+    copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    _named(w, copy, expires_at=past)
+    assert _carried(w, w.plain, w.file, w.sealed, copy, 64) == (409, "copy_gone")
+    assert _live(w, w.file) == 1
+    _named(w, copy, expires_at=None)
+    _named(w, w.file, expires_at=past)
+    assert _carry(w, w.plain, w.file, w.sealed)[0] == 404
+    assert _carried(w, w.plain, w.file, w.sealed, copy, 64)["already_gone"] is True
+    assert _live(w, w.file) == 1, "removed by the move, though it was not there for it"
+
+
+def test_what_ends_with_a_file_is_said_before_it_is_moved(w):
+    """Mutations: a link that was revoked, or has ended, counted; the file's own end date not looked at: caught."""
+    def ends():
+        return _carry(w, w.plain, w.file, w.sealed, "move")["ends_with_it"]
+    assert ends() == [] and "ends_with_it" not in _carry(w, w.plain, w.file, w.sealed)
+    with w.factory() as db:
+        for n, over in enumerate(({"revoked": True}, {"expires_at": datetime.utcnow() - timedelta(hours=1)})):
+            db.add(m.PublicLink(owner_id=w.otto, token_hash=f"{n}" * 64, token_len=22, vault_id=w.plain,
+                                target_type="file", target_file_id=w.file, **over))
+        db.commit()
+    assert ends() == []
+    with w.factory() as db:
+        db.add(m.PublicLink(owner_id=w.otto, token_hash="f" * 64, token_len=22, vault_id=w.plain, target_type="file",
+                            target_file_id=w.file))
+        db.commit()
+    assert ends() == ["shared"]
+    _named(w, w.file, expires_at=datetime.utcnow() + timedelta(days=1))
+    assert ends() == ["shared", "end_date"]
 
 
 @pytest.mark.parametrize("damage", ["original cut", "copy cut", "original missing", "copy missing"])
@@ -528,6 +567,27 @@ def test_two_moves_of_one_file_at_once_leave_both_copies_and_remove_it_once(w):
     assert [("already_gone" in answer) for answer in said] == [False, True], said
     assert (_live(w, w.file), _live(w, first), _live(w, second)) == (0, 1, 1)
     assert len(_actions(w, "file_move")) == 1
+
+
+def test_two_moves_that_each_name_the_others_file_leave_one_and_ask_to_try_again(w):
+    """Each holds its own original and waits for the other's: the database ends one of them. Mutation: that passed on as
+    an error of the server: caught."""
+    one, _blob = _put(w, w.plain, w.otto, b"x" * 64)
+    other, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    both = threading.Barrier(2, timeout=20)
+    lock = Query.with_for_update
+
+    def waits(self, *args, **kwargs):
+        if kwargs.get("read") and kwargs.get("key_share"):           # its own original is locked, the copy is next
+            both.wait()
+        return lock(self, *args, **kwargs)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Query, "with_for_update", waits)
+        moves = [_Run(lambda: _carried(w, w.plain, one, w.sealed, other, 64)),
+                 _Run(lambda: _carried(w, w.sealed, other, w.plain, one, 64))]
+        said = [move.done() for move in moves]
+    assert (503, api.BUSY_REASON) in said, said
+    assert any(isinstance(answer, dict) for answer in said) and _live(w, one) + _live(w, other) == 1
 
 
 def test_a_copy_deleted_as_the_original_goes_keeps_the_original(w, monkeypatch):

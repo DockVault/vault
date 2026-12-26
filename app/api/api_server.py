@@ -105,7 +105,7 @@ from app.core import account_limits
 from app.core import key_notice
 from app.core import settings_store
 from app.core import rooms as rooms_core
-from app.core import carried_files
+from app.core import carried_files, deadlock_retry
 from app.core import contacts
 from app.core import file_expiry
 from app.core import item_names
@@ -35663,6 +35663,12 @@ async def file_was_carried(
             # It stands, moved out of what a limited credential reaches.
             raise HTTPException(status_code=404, detail="File not found in this vault") from None
         return _gone_already()
+    except _OperationalError as e:
+        # Two moves that each name the other's file as their copy wait for each other, and the database ends one.
+        db.rollback()
+        if not deadlock_retry.is_deadlock(e):
+            raise
+        raise _busy_try_again() from None
     except RenamedMeanwhileError:
         raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.RENAMED, {"reason": "renamed"}) from None
     except DestinationGoneError:
