@@ -1,5 +1,5 @@
 """UI: an encrypted group call among real browsers, Chromium and Firefox in one call (static/js/group_calls.js,
-static/js/group_call_crypto.js). The pages are given the cryptography their keys need, which no page has yet.
+static/js/group_call_crypto.js). The pages are the vault's own, with nothing of the test in what they encrypt with.
 
   * whoever keeps every frame on the way between any two of them finds none of what was said or shown, from the first
     one on, whichever browser offered;

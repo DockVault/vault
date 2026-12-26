@@ -3,6 +3,7 @@ of the tests in what they encrypt with; what went over the connection as it was 
 changes what it passes on.
 
 - ``BEFORE`` makes of a page one from before the update: what it asks says nothing of a version and brings no key.
+- ``of_release`` gives a page the web files as an earlier release shipped them, from its tag.
 - ``without_functions`` keeps the file from a page that its calls are encrypted with.
 - ``TAPS`` keeps, on each page, a copy of every frame before the frame worker had it and after: what the microphone and
   the camera gave, what left the page, what came off the network. The copies are taken inside the browser's own stream
@@ -13,7 +14,10 @@ changes what it passes on.
   ``every_pair`` on the test also with Firefox calling Chromium and Chromium calling Firefox.
 """
 import base64
+import mimetypes
+import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -50,6 +54,28 @@ BEFORE = """(() => {
         return real(url, options);
     };
 })();"""
+
+
+def of_release(context, tag: str):
+    """The page and every web file of it as ``tag`` shipped them, on this vault: what a window still runs that was open
+    while the vault was updated. A file that release did not have is not there."""
+    def file(path):
+        done = subprocess.run(["git", "-C", str(ROOT), "show", f"{tag}:{path}"], capture_output=True, check=False)
+        return done.stdout if done.returncode == 0 else None
+    front = file("static/index.html")
+    if front is None:
+        pytest.fail(f"cannot read the web files of {tag}: these tests need the release tags")
+
+    def answer(route):
+        path = urlsplit(route.request.url).path
+        body = front if path == "/" else file(path.lstrip("/"))
+        if body is None:
+            route.fulfill(status=404, body="")
+        else:
+            route.fulfill(body=body, content_type="text/html" if path == "/"
+                          else mimetypes.guess_type(path)[0] or "application/octet-stream")
+    context.route("**/static/**", answer)
+    context.route(lambda url: urlsplit(url).path == "/", answer)
 
 
 def without_functions(context):
@@ -140,11 +166,15 @@ MEDDLE = """(() => {
 PHONE = {"viewport": {"width": 390, "height": 844}}
 
 
-def open_page(browser, user, errors, *, functions=True, init=(), engine="chromium", worker=None, **context) -> Page:
-    """A page signed in as ``user``. ``worker`` is the text of the frame worker it gets (the app's, tapped)."""
+def open_page(browser, user, errors, *, functions=True, init=(), engine="chromium", worker=None, release=None,
+              **context) -> Page:
+    """A page signed in as ``user``. ``worker`` is the text of the frame worker it gets (the app's, tapped);
+    ``release``: the tag its web files are taken from, in place of this vault's own."""
     options = {"base_url": BASE_URL, **context}
     if engine == "chromium":
         options["permissions"] = ["microphone", "camera"]
+        if release:         # a page the test answers for counts as one from elsewhere, and this vault as a local address
+            options["permissions"].append("local-network-access")
     ctx = browser.new_context(**options)
     if not functions:
         without_functions(ctx)
@@ -153,6 +183,8 @@ def open_page(browser, user, errors, *, functions=True, init=(), engine="chromiu
     text = worker if worker is not None else WORKER.read_text(encoding="utf-8") + TAPPED
     ctx.route("**/call_frames.worker.js", lambda route: route.fulfill(
         body=text, content_type="text/javascript", headers={"Content-Security-Policy": "default-src 'none'"}))
+    if release:
+        of_release(ctx, release)
     page = ctx.new_page()
     who = user["_username"]
     # Chromium says ERR_NETWORK_CHANGED when the machine itself gets or loses a network (a container beside the tests):
@@ -161,6 +193,11 @@ def open_page(browser, user, errors, *, functions=True, init=(), engine="chromiu
             if m.type == "error" and "ERR_NETWORK_CHANGED" not in m.text
             and (functions or "Failed to load resource" not in m.text) else None)
     page.on("pageerror", lambda e: errors.append(f"{who}: {e}"))
+    sign_in(page, user)
+    return page
+
+
+def sign_in(page: Page, user):
     page.goto("/")
     page.fill("#username", user["_username"])
     page.fill("#password", user["_password"])
@@ -168,7 +205,6 @@ def open_page(browser, user, errors, *, functions=True, init=(), engine="chromiu
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=30000)
     page.wait_for_function("() => window.dockvaultSocketState === 'open'", timeout=15000)
     page.wait_for_timeout(1000)
-    return page
 
 
 def ring(page: Page, conversation: str, kind="audio"):

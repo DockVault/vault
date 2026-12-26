@@ -1,5 +1,5 @@
 """UI: encrypted calls between two real browsers (static/js/calls.js, static/js/call_crypto.js), in Chromium and in
-Firefox where the machine has it. The pages are given the cryptography their keys need by the test (_call_page.py).
+Firefox where the machine has it. The pages are the vault's own, with nothing of the test in what they encrypt with.
 
   * whoever keeps every frame on the way finds none that can be read: from the first one on, with a camera and a screen
     too, and when the keys come late;
@@ -16,7 +16,8 @@ Firefox where the machine has it. The pages are given the cryptography their key
   * no header says how loud a person speaks, also after another network;
   * the page says "Encrypted between the people in this call" only once that is so;
   * a browser that cannot do it places no such call and offers no Accept, and the caller is told; a page from before
-    the update is told to reload; without the cryptography a call goes on as before and says nothing more than before.
+    the update is told to reload (test_ui_calls_page_of_before.py has a real one); a page that did not get what
+    encrypts a call, or finds it wrong, makes none and says why.
 """
 import re
 import time
@@ -175,6 +176,18 @@ def test_chromium_itself_sends_nothing_on_a_line_without_a_transform(two, engine
         # Which the page finds by the counts, and ends.
         _ended(a, "alarm", "The call ended: something could have left this device without encryption. Call again.",
                timeout=20000)
+
+
+def test_a_browser_makes_no_connection_without_the_certificate(browser_of):  # noqa: F811
+    """Should a call's page ever have no certificate at that point, there is no connection rather than one whose
+    certificate the keys do not know (tests/test_call_reconnect_steps.py: the page always names it)."""
+    page = browser_of[0][0].new_page()
+    made = "(one) => { try { new RTCPeerConnection({ certificates: one }).close(); return 'made'; } " \
+           "catch (e) { return e.name; } }"
+    assert page.evaluate(f"() => ({made})([undefined])") == "TypeError"
+    assert page.evaluate(f"""async () => ({made})([await RTCPeerConnection.generateCertificate(
+        {{ name: 'ECDSA', namedCurve: 'P-256' }})])""") == "made"
+    page.close()
 
 
 # The worker has the secret more than a second after it was handed over.
