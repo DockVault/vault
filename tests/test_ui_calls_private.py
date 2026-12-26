@@ -87,10 +87,10 @@ def _what_left(people, bench, a, b):
 def _open_worker() -> str:
     whole = WORKER.read_text(encoding="utf-8")
     for name, instead in (("seal", "return data;"), ("open", """
-            const source = stream.media === 'audio' ? 0 : 1;
-            if (stream.shows !== source) {
-                stream.shows = source;
-                this.post({ op: 'opened', stream: stream.id, source: SOURCE_NAMES[source] });
+            const shown = stream.media === 'audio' ? 0 : 1;
+            if (stream.shows !== shown) {
+                stream.shows = shown;
+                this.post({ op: 'opened', stream: stream.id, source: SOURCE_NAMES[shown] });
             }
             return data;""")):
         head = f"        async {name}(stream, data, ask) {{"

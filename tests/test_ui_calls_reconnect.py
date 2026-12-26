@@ -262,8 +262,9 @@ def test_a_connection_that_ended_is_replaced_and_everything_in_the_call_goes_on(
         page.wait_for_function("""() => { const c = window.Calls._state.call;
             return c && !c.reconnecting && c.pc !== window.__ended && c.pc.connectionState === 'connected'; }""",
                                timeout=15000)
-        page.wait_for_function("() => window.Calls._state.call.madeWith > 1 || window.Calls._state.call.heard > 1",
-                               timeout=5000)
+        # Each side's second connection of the call, with halves of its secret of its own.
+        page.wait_for_function("""() => { const { wire } = window.Calls._state.call;
+            return wire.mine > 1 && wire.theirs > 1; }""", timeout=5000)
         expect(page.locator(LOST)).to_be_hidden(timeout=5000)
         _wait_flowing(page, "audio")
         _wait_flowing(page, "video")
