@@ -163,12 +163,13 @@ def _kem_algs(suite) -> set:
 
 def test_the_table_of_what_the_server_keeps_is_what_this_build_writes_for_every_wrap_a_key_exchange_makes(policy):
     """One row for the key pairs, and one for the suite this build writes for each stored kind that a key exchange
-    makes (crypto_stores lists the stored kinds), so a new kind of wrap cannot be left out of the table."""
+    makes (crypto_stores lists the stored kinds), so a new kind of wrap cannot be left out of the table. The calendar's
+    three have their columns and no writer yet: their rows are asked for with the suites it is to write."""
     rows = TABLE_ROW.findall(policy)
     exchanged = {kind for store in crypto_stores.STORES if store.made_by == crypto_stores.CLIENT
                  for kind in store.kinds if any(_kem_algs(s) for s in REGISTRY.of_kind(kind))}
     assert exchanged == {"wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken", "wrap-note",
-                         "wrap-notelink"}
+                         "wrap-notelink", "wrap-event", "wrap-answer", "wrap-book"}
     expected = {s.name for kind in sorted(exchanged | {"key"}) for s in REGISTRY.preferred(kind)}
     assert {name for name, _status in rows} == expected
     assert len(rows) == len(expected)
