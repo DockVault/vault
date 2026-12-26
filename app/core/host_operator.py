@@ -365,6 +365,14 @@ def _refuse(message):
     return _answer({"ok": False, "error": message}, 2)
 
 
+# A password hash needs memory of its own beside this command's: in a small container the two do not fit beside the
+# vault, and then no other moment is better (app/core/hash_slots.py).
+NO_MEMORY_FOR_A_PASSWORD = ("The vault's container has too little memory free for this: setting a temporary password "
+                            "needs more than there is beside the running vault. Nothing was changed. {instead}")
+A_LINK_INSTEAD = "Make a password reset link instead (without --temporary-password), or give the container more memory."
+MORE_MEMORY = ("Give the container more memory, or turn its SFTP server off (RUN_SFTP) while you do this.")
+
+
 def temporary_password(length=20) -> str:
     """A random password with every character class, for when reset links are not configured."""
     alphabet = string.ascii_letters + string.digits + "-_.!@#%+="
@@ -1523,7 +1531,9 @@ def _run(args, api) -> int:
             if getattr(user, "sso_only", False):
                 from app.core import sso_only
                 return _refuse(PROVIDER_ONLY.format(name=user.username, remedy=sso_only.password_remedy(db, user)))
-            if args.temporary_password or not pepper_ok(api._reset_pepper()):
+            links = pepper_ok(api._reset_pepper())
+            if args.temporary_password or not links:
+                from app.core import hash_slots
                 from app.core.security import hash_password
                 secret = temporary_password()
                 try:
@@ -1532,6 +1542,8 @@ def _run(args, api) -> int:
                                                      payload={"password_hash": hash_password(secret)})
                 except HTTPException as exc:
                     db.rollback()
+                    if isinstance(exc, hash_slots.Busy) and exc.short_of == hash_slots.NO_ROOM:
+                        return _refuse(NO_MEMORY_FOR_A_PASSWORD.format(instead=A_LINK_INSTEAD if links else MORE_MEMORY))
                     return _refuse(_refusal_text(exc))
                 db.commit()
                 api._notify_credential_change(db, cc.PASSWORD, user, outcome.result, by_name=cc.HOST_OPERATOR)

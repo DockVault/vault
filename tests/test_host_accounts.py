@@ -1222,3 +1222,28 @@ def test_a_case_covering_a_vault_is_found_whoever_else_a_case_is_about(world):
         found = host_accounts.open_case_covering(db, [p.shared])
         assert found is not None and found.id == covering
         assert host_accounts.open_case_covering(db, []) is None
+
+
+def test_a_temporary_password_that_no_memory_is_free_for_says_so_and_what_to_do(world, capsys, monkeypatch):
+    """In a small container this command and a hash do not fit beside the vault at any moment: "try again in a moment"
+    would never help. A vault that is only busy keeps those words."""
+    from app.core import hash_slots, password_reset, security
+    w = world
+    ada = _person(w, "ada")
+    before = _rows(w, "users", id=ada)
+
+    def reset(short_of, links, *extra):
+        def no_hash(_secret):
+            raise hash_slots.Busy(short_of)
+        monkeypatch.setattr(security, "hash_password", no_hash)
+        monkeypatch.setattr(password_reset, "pepper_ok", lambda _pepper: links)
+        answer, code, _err = _host(capsys, "reset-password", *_named("ada"), *extra)
+        assert code == 2 and answer["ok"] is False
+        return answer["error"]
+
+    said = reset(hash_slots.NO_ROOM, True, "--temporary-password")
+    assert "too little memory" in said and "reset link instead" in said and "Nothing was changed." in said
+    said = reset(hash_slots.NO_ROOM, False)                         # no links here: one is not offered
+    assert "too little memory" in said and "link" not in said and "RUN_SFTP" in said
+    assert reset(None, True, "--temporary-password") == hash_slots.BUSY_WORDS
+    assert _rows(w, "users", id=ada) == before and not _rows(w, "credential_changes", target_user_id=ada)
