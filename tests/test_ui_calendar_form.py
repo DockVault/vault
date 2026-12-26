@@ -183,8 +183,11 @@ def test_who_can_open_it_is_what_the_event_says_and_not_what_a_new_one_starts_wi
 def test_what_the_invited_may_do_is_asked_once_somebody_is(form):
     page = form()
     ticks = [page.get_by_label("Show everybody who is invited"), page.get_by_label("People may suggest another time")]
-    assert [tick.is_visible() for tick in ticks] == [False, False]
+    find = page.get_by_role("button", name="Find a time when everybody can")
+    page.get_by_role("button", name="More options").click()
+    assert [one.is_visible() for one in (*ticks, find)] == [False, False, False]
     page = form({"people": [BOB]})
+    assert find.is_visible()
     page.get_by_role("button", name="More options").click()
     assert [tick.is_visible() for tick in ticks] == [True, True]
 
@@ -228,6 +231,7 @@ def test_the_rest_opens_where_a_whole_day_has_no_reminder(form):
         assert not page.get_by_text(zone).is_visible()
         page.get_by_label("Whole days").check()
         assert page.get_by_text(zone).is_visible() is not told
+        assert page.get_by_label("Description", exact=True).is_visible() is not told    # else nothing opens by itself
 
 
 def test_a_long_list_of_people_is_opened_by_a_press(form):

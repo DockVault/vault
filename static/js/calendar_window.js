@@ -1022,13 +1022,12 @@
             const asks = !others ? '' : `${some(others, 'person is', 'people are')} told${
                 !again ? '.' : again === others ? ' and asked again.'
                     : `. ${some(again, 'of them has answered and is', 'of them have answered and are')} asked again.`}`;
-            const goBack = button('btn btn-secondary', () => W.close(), 'Go back');
             return {
                 title: pulled ? `Let it end at ${clock(to[1])}?` : `Move to ${shortText(to, allDay)}?`,
                 box: el('div', 'cal-ask', line(says), series ? line('The other times of the series stay.') : null,
                     asks ? line(asks) : null),
-                focus: goBack,
-                foot: [goBack,
+                // The first of them has the focus: one press more sends nothing.
+                foot: [button('btn btn-secondary', () => W.close(), 'Go back'),
                     button('btn btn-secondary', () => W.go(formStep(W, { sheet, one: series ? time : null, moved })),
                         'More changes'),
                     button('btn btn-primary', () => W.run(async () => {

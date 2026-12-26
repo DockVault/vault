@@ -561,6 +561,7 @@ def test_one_time_of_a_series_gets_an_event_of_its_own(win, people):
     win.press("Go on")
     win.title("Edit this time")
     expect(win.box.get_by_label("Day", exact=True)).to_have_value("2027-03-08")
+    expect(win.box.get_by_label("Repeat", exact=True)).to_be_hidden()               # one time does not repeat
     win.box.get_by_label("From", exact=True).fill("11:00")
     expect(win.box.get_by_label("To", exact=True)).to_have_value("12:00")
     win.press("Save")
@@ -1246,6 +1247,15 @@ def test_one_time_of_a_series_is_moved_and_the_others_stay(win, people, others):
     assert own != id_ and (seen["series"], seen["replaces"]) == (id_, second)
     assert seen["times"][0][0] == at("2027-03-09", "09:00") // 1000
     assert [time[2] for time in people.read("ada", id_)["words"]["times"]] == [0, 2, 0, 0]
+
+
+def test_only_who_answered_for_the_time_that_is_moved_is_asked_again(win, people):
+    id_ = _series(people, "bob", "cyd")
+    first, week = at(DAY, "09:00") // 1000, 7 * 86400
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    people.do("cyd", ANSWER, id_, {"answer": "no", "time": first})
+    win.move("ada", id_, first + week, day="2027-03-09", clock="09:00", minutes=60)
+    win.says("2 people are told. 1 of them has answered and is asked again.")
 
 
 def test_an_end_that_was_pulled_is_asked_about_as_one(win, people):

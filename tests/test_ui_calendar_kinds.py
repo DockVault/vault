@@ -200,6 +200,7 @@ def test_one_time_of_a_series_goes_by_the_series(people):  # noqa: F811
         people.page.keyboard.press(key)
     page.window.get_by_role("button", name="More changes").click()
     expect(page.window.get_by_label("Category", exact=True)).to_have_value("a")
+    expect(page.window.get_by_label("Category", exact=True)).to_be_visible()       # what is set is not hidden
     page.window.get_by_role("button", name="Save", exact=True).click()
     expect(page.event("Every week")).to_have_attribute("aria-label", re.compile("Tuesday 2 March"))
     _is(page, "Every week", "plum")
