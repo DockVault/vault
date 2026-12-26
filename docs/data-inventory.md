@@ -1676,55 +1676,6 @@ A session kept going for whoever works in the vault:
   a key. It is in that page's memory only, not in the browser's storage and not on the server, and goes when the person
   continues or leaves the page, after two minutes without use, and after ten minutes in any case.
 
-### A vault that keeps no addresses
-
-With `KEEP_NO_ADDRESSES=true` in `.env` (off as shipped) the vault writes down no address anybody connected from and no
-part of one. What that changes:
-
-- **Tables.** `active_sessions`, `pending_logins`, `receiver_upload_sessions`, `security_alerts`, `security_records` and
-  `audit_logs` hold no address (empty, or an empty text). `sign_in_lockouts.source`, `sign_in_phantoms.key` and
-  `rate_limit_records.identifier` hold a **stand-in** where they held one, and so do the cache's counts: `place-` and 32
-  hexadecimal digits, 128 bits of an HMAC-SHA256 of the address (of an IPv6 address, its /64) under a random key. The
-  stand-in is a pseudonym for as long as its key exists: a day, and one more hour for what was locked under it. The key
-  is only in the memory of the vault's processes and never stored: whoever can read that memory, or run a command in the
-  container as the vault's account, can tie a stand-in to an address until then, and nobody after. Rows of locks under a
-  key that is gone are deleted with the pruner's passes, and at a start.
-- **`sso_sessions.id_token_enc`** and the sign-ins under way in the cache hold no ID token that names an address, which a
-  provider can be set up to put there: an encrypted mark takes its place, and a sign-out at the provider goes without it.
-- **PostgreSQL's statistics** (`pg_statistic`) hold samples of the values of a column. The removal of what was stored
-  before ends with those of its tables made again.
-- **The cache's copy on the disk**, where it keeps one, is written again after its keys were cleaned: until the cache
-  reports that such a copy ended well, the removal is not over.
-- **Notices and emails** leave out the address they named. A saved Activity search keeps none, and a detection cannot be
-  marked expected by one.
-- **What stays**: the browser's description, at its own recording level; the networks an administrator listed for the
-  administration (`admin_access_networks`), which are a setting; and what people type.
-- **In memory, for the length of a request or a connection**, the vault still reads the live address: for
-  `TRUSTED_PROXIES`, the administration's networks, the limits on open connections and the call relay's permits. The
-  page where an administrator sets those networks shows that administrator the address they ask from. The
-  setup messages of a call carry the browsers' own addresses from one browser to the other through the vault and its
-  cache, which stores them nowhere.
-- `system_settings` holds the row `address_keeping`: whether addresses are kept, since when, and how far the removal
-  of those stored before has come: which removal the server asked for, what holds it up, how many more it asked for
-  because of an entry written since, with the time of the last such entry, the first and the last time of the events
-  dated ahead, and when it last looked for an address that a part of the vault with the old settings wrote. No
-  person's data.
-- `audit_logs` holds a row for each change of the setting (`address_keeping_changed`), and
-  `audit_value_removals` one for the removal of the addresses recorded before, asked for by the server itself.
-
-A vault that kept addresses before removes them once the setting is on: from the tables above, the cache, the notices,
-the saved searches and the log-access file with the first passes of the pruner, and from the audit log through its
-integrity chain, within a day of the start where nothing holds them. From then on it looks once a day whether an event
-written since holds one, and takes that out too. Rows a legal hold or an open case keeps wait until they are let go.
-After a restore of a backup, `audit_logs`, `security_alerts` and `security_records` keep theirs until it is accepted
-(`python dockvault.py audit accept-restore`) and for `RETENTION_REDUCTION_DELAY_DAYS` (seven as shipped) after that,
-in which the vault deletes and changes nothing recorded. No page or export shows them meanwhile; a search for an
-address can still find the events that hold it, until it is taken out. Old backups, downloaded exports, the database's
-write-ahead log and the output Docker keeps are out of its reach:
-[the hardening guide](guides/hardening.md#a-vault-that-keeps-no-addresses) says what to do about each.
-
-With `false`, the default, nothing of this applies.
-
 Signing in automatically through a provider (**Sign people in automatically when they open the vault**, for each
 provider, off as shipped):
 
@@ -1804,3 +1755,52 @@ Who could have acted in whose name, so that nobody is the second person of their
   right are.
 - `users.password_set_by` is no longer emptied when the person sets a password of their own: whoever set the one before
   counts for 14 days more.
+
+### A vault that keeps no addresses
+
+With `KEEP_NO_ADDRESSES=true` in `.env` (off as shipped) the vault writes down no address anybody connected from and no
+part of one. What that changes:
+
+- **Tables.** `active_sessions`, `pending_logins`, `receiver_upload_sessions`, `security_alerts`, `security_records` and
+  `audit_logs` hold no address (empty, or an empty text). `sign_in_lockouts.source`, `sign_in_phantoms.key` and
+  `rate_limit_records.identifier` hold a **stand-in** where they held one, and so do the cache's counts: `place-` and 32
+  hexadecimal digits, 128 bits of an HMAC-SHA256 of the address (of an IPv6 address, its /64) under a random key. The
+  stand-in is a pseudonym for as long as its key exists: a day, and one more hour for what was locked under it. The key
+  is only in the memory of the vault's processes and never stored: whoever can read that memory, or run a command in the
+  container as the vault's account, can tie a stand-in to an address until then, and nobody after. Rows of locks under a
+  key that is gone are deleted with the pruner's passes, and at a start.
+- **`sso_sessions.id_token_enc`** and the sign-ins under way in the cache hold no ID token that names an address, which a
+  provider can be set up to put there: an encrypted mark takes its place, and a sign-out at the provider goes without it.
+- **PostgreSQL's statistics** (`pg_statistic`) hold samples of the values of a column. The removal of what was stored
+  before ends with those of its tables made again.
+- **The cache's copy on the disk**, where it keeps one, is written again after its keys were cleaned: until the cache
+  reports that such a copy ended well, the removal is not over.
+- **Notices and emails** leave out the address they named. A saved Activity search keeps none, and a detection cannot be
+  marked expected by one.
+- **What stays**: the browser's description, at its own recording level; the networks an administrator listed for the
+  administration (`admin_access_networks`), which are a setting; and what people type.
+- **In memory, for the length of a request or a connection**, the vault still reads the live address: for
+  `TRUSTED_PROXIES`, the administration's networks, the limits on open connections and the call relay's permits. The
+  page where an administrator sets those networks shows that administrator the address they ask from. The
+  setup messages of a call carry the browsers' own addresses from one browser to the other through the vault and its
+  cache, which stores them nowhere.
+- `system_settings` holds the row `address_keeping`: whether addresses are kept, since when, and how far the removal
+  of those stored before has come: which removal the server asked for, what holds it up, how many more it asked for
+  because of an entry written since, with the time of the last such entry, the first and the last time of the events
+  dated ahead, and when it last looked for an address that a part of the vault with the old settings wrote. No
+  person's data.
+- `audit_logs` holds a row for each change of the setting (`address_keeping_changed`), and
+  `audit_value_removals` one for the removal of the addresses recorded before, asked for by the server itself.
+
+A vault that kept addresses before removes them once the setting is on: from the tables above, the cache, the notices,
+the saved searches and the log-access file with the first passes of the pruner, and from the audit log through its
+integrity chain, within a day of the start where nothing holds them. From then on it looks once a day whether an event
+written since holds one, and takes that out too. Rows a legal hold or an open case keeps wait until they are let go.
+After a restore of a backup, `audit_logs`, `security_alerts` and `security_records` keep theirs until it is accepted
+(`python dockvault.py audit accept-restore`) and for `RETENTION_REDUCTION_DELAY_DAYS` (seven as shipped) after that,
+in which the vault deletes and changes nothing recorded. No page or export shows them meanwhile; a search for an
+address can still find the events that hold it, until it is taken out. Old backups, downloaded exports, the database's
+write-ahead log and the output Docker keeps are out of its reach:
+[the hardening guide](guides/hardening.md#a-vault-that-keeps-no-addresses) says what to do about each.
+
+With `false`, the default, nothing of this applies.
