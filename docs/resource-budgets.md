@@ -658,8 +658,12 @@ the moment its part was read.
 
 One part is made at a time, and of one account one alone stands in the line for it. A part is mostly work, and the
 server's threads share one processor, so several at once would bring no more lists and keep everybody's short questions
-waiting. How long a list is is asked first, in a line of its own for two such questions at once (one in a vault that may
-use less than 512 MiB), so that nobody waits for lists that are made only to have theirs counted.
+waiting. The next ones stand ready with their place in memory: with the part that is made two in a vault that may use
+512 MiB, four from 1 GiB on, and none beside it in a smaller vault. One of them is begun when the event loop has come
+round once since the last part was made, so whatever waited for it has had its turn, or after three seconds. One that
+stands ready holds no database connection. How long a list is is asked first, in a line of its own for two such
+questions at once (one in a vault that may use less than 512 MiB), so that nobody waits for lists that are made only to
+have theirs counted.
 
 What is made and not yet taken is counted as for the lists of notes: of the answers above 4 MB one at a time is made
 and sent, beside smaller ones up to 16 MB together. Who waits 20 seconds for that room, for the turn to have a part

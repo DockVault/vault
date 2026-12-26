@@ -422,6 +422,7 @@ def test_the_making_of_parts_takes_visitors_as_one_account(monkeypatch, counts):
     """And the counting. (visitors in the line of the counting each on their own: many links keep it from everybody)"""
     order = []
     monkeypatch.setattr(ll, "COUNTED_TOGETHER", 1)
+    monkeypatch.setattr(ll, "READY", ((0, 1),))
 
     async def go():
         lists, begun = ll.Lists(_Places), asyncio.Event()

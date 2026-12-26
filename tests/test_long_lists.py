@@ -41,9 +41,12 @@ class _Places:
         self.held -= 1
 
 
-def _lists(**kw):
+def _lists(ready=1, **kw):
+    """Lists of a test's own, of which ``ready`` parts have their turn at once."""
     places = _Places(**kw)
-    return ll.Lists(lambda: places), places
+    lists = ll.Lists(lambda: places)
+    lists._making = asyncio.Semaphore(ready)
+    return lists, places
 
 
 async def _never():

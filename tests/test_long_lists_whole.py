@@ -51,6 +51,7 @@ def places(monkeypatch):
     """The long lists of each test's own, and their places in memory."""
     places = _Places()
     monkeypatch.setattr(ll, "_lists", ll.Lists(lambda: places))
+    ll._lists._making = asyncio.Semaphore(1)
     return places
 
 

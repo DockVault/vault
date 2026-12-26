@@ -33,7 +33,7 @@ from test_long_lists import _lists, _long, _rows, _sent  # noqa: E402
 from test_long_lists_whole import _got, _list, _raw, _request, folder, places, signed_in  # noqa: E402,F401
 
 from app.api import api_server as api, chat_router  # noqa: E402
-from app.core import database, forms_in_memory as fm, hash_slots, live_session  # noqa: E402
+from app.core import database, forms_in_memory as fm, hash_slots, live_session, off_loop  # noqa: E402
 from app.core import long_lists as ll, models as m, response_hash_utils as R  # noqa: E402
 from app.core.paging import Page  # noqa: E402
 
@@ -83,6 +83,7 @@ def test_the_numbers_are_those_of_the_paper():
     assert ll.LISTED == (MiB, 5, None) and ll.PART_OF_ROWS == (3000 * KiB + 24 * KiB, 5, None)
     assert (ll.ROW_TEXT, ll.ROW_MADE, ll.MAKING_TRIES) == (KiB, 4 * KiB, 3)
     assert (ll.COUNTED_TOGETHER, ll.COUNTED_TOGETHER_FROM, chat_router.PERSON_TEXT) == (2, 512 * MiB, 256)
+    assert (ll.READY, ll.ROUND_SECONDS) == (((1024 * MiB, 4), (512 * MiB, 2)), 3)
 
 
 # ---- nothing is missing, or the answer breaks off ----------------------------------------------------------------
@@ -765,20 +766,25 @@ def test_who_waits_for_the_turn_to_make_a_part_keeps_no_place_in_memory():
     assert most[0] == 1 and not places.held and not lists._makers
 
 
-@pytest.mark.parametrize("limit, many", (
-    (336 * MiB, 1), (512 * MiB - 1, 1), (512 * MiB, 2), (4096 * MiB, 2), (None, 2)))
-def test_one_part_is_made_at_a_time_and_a_list_is_counted_meanwhile(no_database, monkeypatch, limit, many):
-    """In every vault, however large. (several at once: their threads keep the event loop from everybody else; counted
-    in the line of the parts: somebody whose list is short waits for all the long ones to have it counted)"""
+@pytest.mark.parametrize("limit, ready, many", (
+    (336 * MiB, 1, 1), (512 * MiB - 1, 1, 1), (512 * MiB, 2, 2), (1024 * MiB - 1, 2, 2), (1024 * MiB, 4, 2),
+    (4096 * MiB, 4, 2), (None, 4, 2)))
+def test_one_part_is_made_at_a_time_and_a_list_is_counted_meanwhile(no_database, monkeypatch, limit, ready, many):
+    """In every vault, however large; as many as its memory is for stand ready, one of an account, each with its place.
+    (several made at once: their threads keep the event loop from everybody else; counted in the line of the parts:
+    somebody whose list is short waits for all the long ones to have it counted; one account takes all the turns)"""
     with monkeypatch.context() as at_the_start:
         at_the_start.setattr(hash_slots, "turns", lambda: SimpleNamespace(limit=limit))
-        lists, places = _lists()
-    now, most, lock = collections.Counter(), collections.Counter(), threading.Lock()
+        places = _lists()[1]
+        lists = ll.Lists(lambda: places)
+    now, most, order, lock = collections.Counter(), collections.Counter(), [], threading.Lock()
 
-    def works(what, *_session):
+    def works(what, who, *_session):
         with lock:
             now[what] += 1
             most[what] = max(most[what], now[what])
+            most["held"] = max(most["held"], places.held)
+            order.append(who)
         time.sleep(0.02)
         with lock:
             now[what] -= 1
@@ -786,20 +792,136 @@ def test_one_part_is_made_at_a_time_and_a_list_is_counted_meanwhile(no_database,
 
     def counted(who):
         one = _whole(_rows(1, 1), dict.fromkeys, account=who, lists=lists)
-        one._size = functools.partial(works, "counted")
+        one._size = functools.partial(works, "counted", who)
         return one._how_much(None)
 
     async def go():
-        assert await asyncio.gather(*(lists.made(functools.partial(works, "made"), str(n), 1) for n in range(8)))
-        assert most["made"] == 1
-        async with lists._making:
+        await asyncio.gather(*(lists.made(functools.partial(works, "made", who), who, 1)
+                               for who in ["ada"] * 5 + [f"person {n}" for n in range(12)]))
+        assert most["made"] == 1 and most["held"] == ready and len(order) == 17
+        assert order.index("person 1") < [at for at, who in enumerate(order) if who == "ada"][1]
+        async with contextlib.AsyncExitStack() as all_of_them:
+            for _ in range(ready):
+                await all_of_them.enter_async_context(lists._making)
             assert await asyncio.wait_for(asyncio.gather(*(counted(str(n)) for n in range(8))), 5) == [7] * 8
             assert most["counted"] == many
             most.clear()
             await asyncio.wait_for(asyncio.gather(*(counted("ada") for _ in range(4))), 5)
             assert most["counted"] == 1, "one of an account"
     run_coroutine(go())
-    assert not places.held and not lists._makers and not lists._counting.locked()
+    assert not places.held and not lists._makers and not lists._counting.locked() and not lists._at_work.locked()
+
+
+async def _until(there, seconds=10):
+    """Wait for ``there()``, no longer than ``seconds``."""
+    end = time.monotonic() + seconds
+    while not there():
+        assert time.monotonic() < end, "it did not come"
+        await asyncio.sleep(0.005)
+
+
+@pytest.mark.parametrize("comes_round", (True, False))
+def test_the_next_part_waits_for_the_event_loop_to_come_round(monkeypatch, comes_round):
+    """Once, and what waited for the loop when the last part ended has had its turn by then; where the loop does not
+    come round, no longer than its time. (no wait for the loop: with a list always ready the making never pauses, and a
+    sign-in waits for the interpreter at each of its steps; a wait without an end: one step that holds the loop for long
+    ends the making of lists for good)"""
+    monkeypatch.setattr(ll, "ROUND_SECONDS", 30 if comes_round else 0.1)
+    lists, places = _lists(ready=2)
+    begun, order, first_began, first_ends = [], [], threading.Event(), threading.Event()
+
+    def first():
+        first_began.set()
+        assert first_ends.wait(10)
+
+    async def go():
+        one = asyncio.ensure_future(lists.made(first, "ada", 1))
+        await _until(first_began.is_set)             # each waits in a thread of its own: which came first is not said
+        two = asyncio.ensure_future(lists.made(lambda: begun.append(time.monotonic()), "ben", 1))
+        await _until(lambda: places.held == 2)
+        asyncio.get_running_loop().call_soon(lambda: order.append(len(begun)))
+        first_ends.set()
+        held = time.monotonic()
+        while time.monotonic() < held + (0.4 if comes_round else 10) and not begun:
+            time.sleep(0.01)                     # the loop is held, as by a long step
+        assert bool(begun) != comes_round
+        await asyncio.wait_for(asyncio.gather(one, two), 5)
+        assert order == [0 if comes_round else 1]
+    run_coroutine(go())
+    assert len(begun) == 1 and not places.held and not lists._at_work.locked()
+
+
+@pytest.mark.parametrize("what", ("fails", "its client leaves", "its request is given up"))
+def test_a_part_that_waits_in_its_thread_has_opened_nothing_and_lets_the_next_go(monkeypatch, what):
+    """(the session opened before the wait: a connection held by each that waits, and a moment that began too early;
+    made for nobody; a lock that is not given back: no list is made any more until the vault is started again)"""
+    monkeypatch.setattr(ll, "ROUND_SECONDS", 30)         # so that who is not told of the loop's round is seen to wait
+    lists, places = _lists(ready=2)
+    opened, go_on = [], threading.Event()
+
+    class Session:
+        def __init__(self):
+            opened.append(threading.current_thread())
+
+        def close(self):
+            pass
+    monkeypatch.setattr(database, "SessionLocal", Session)
+
+    def first(_session):
+        assert go_on.wait(10)
+        if what == "fails":
+            raise ValueError("no such part")
+        return 1
+
+    async def go():
+        gone = asyncio.get_running_loop().create_future()
+        on_its_own = [functools.partial(ll._on_its_own_session, work) for work in (first, lambda s: 2, lambda s: 3)]
+        one = asyncio.ensure_future(lists.made(on_its_own[0], "ada", 1))
+        await _until(lambda: opened)
+        two = asyncio.ensure_future(lists.made(on_its_own[1], "ben", 1, gone=gone))
+        await _until(lambda: places.held == 2)
+        await asyncio.sleep(0.05)
+        assert len(opened) == 1, "who waits holds no session"
+        if what == "its client leaves":
+            gone.set_result(None)
+        elif what == "its request is given up":
+            two.cancel()
+        go_on.set()
+        ended = await asyncio.wait_for(asyncio.gather(one, two, return_exceptions=True), 5)
+        assert await asyncio.wait_for(lists.made(on_its_own[2], "cy", 1), 2) == 3
+        return ended
+    one, two = run_coroutine(go())
+    assert isinstance(one, ValueError) if what == "fails" else one == 1
+    assert two == 2 if what == "fails" else isinstance(
+        two, ll._Gone if what == "its client leaves" else asyncio.CancelledError)
+    assert len(opened) == (2 if what == "its client leaves" else 3), "nothing is read for who has left"
+    assert not places.held and not lists._makers and not lists._at_work.locked()
+
+
+def test_the_lists_leave_threads_and_connections_for_the_others(monkeypatch):
+    """With all their turns taken, by lists that wait in their threads. (as many as there are of those kept beside the
+    transfers for everything else: then a sign-in, an upload's end or the check of the vault's health is told "busy")"""
+    lists, places = _lists(ready=ll.READY[0][1])
+    now, most, lock, go_on = [0], [0], threading.Lock(), threading.Event()
+
+    def holds():
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        assert go_on.wait(10)
+        with lock:
+            now[0] -= 1
+
+    async def go():
+        asked = [asyncio.ensure_future(lists.made(holds, f"{counts} {n}", 1, counts=counts))
+                 for counts in (True, False) for n in range(10)]
+        await _until(lambda: places.held == 6 and now[0] == 3)
+        assert await asyncio.wait_for(asyncio.gather(*(off_loop.run_to_end(lambda: 7) for _ in range(20))), 5)
+        go_on.set()
+        await asyncio.gather(*asked)
+    run_coroutine(go())
+    assert most[0] == 1 + ll.COUNTED_TOGETHER <= database.LOOP_RESERVE // 2
+    assert ll.READY[0][1] + ll.COUNTED_TOGETHER < off_loop.HEADROOM and not places.held
 
 
 @pytest.mark.parametrize("line", ("_making", "_counting"))

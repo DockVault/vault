@@ -21,7 +21,9 @@ What it takes, and what keeps anybody from taking it all:
   at a time in a process, and the place is given back once the part is written: a moment, however slowly the client
   reads. So nobody who reads slowly keeps the places from others, nor from a note or a file that comes in. A part is
   mostly work, and the threads of a process share one interpreter: several at once would bring no more lists and keep
-  the event loop from everybody else, and the next one is begun only when the loop has come round to it;
+  the event loop from everybody else. The next ones stand ready in their threads (``ready_for``), each with its place,
+  one for an account, and one of them is begun when the event loop has come round once since the last was made: all that
+  waited for the loop has had its turn then, and the next list does not wait for the many rounds a request takes;
 - how long a list is is asked in a line of its own (``counted_together``), as that is short and makes no text: nobody
   waits for all the lists that are made to have theirs counted;
 - what was made and waits for its client is counted apart (``Lists.going_out``): all together TOGETHER bytes, one
@@ -50,6 +52,7 @@ import contextlib
 import functools
 import json
 import logging
+import threading
 import time
 from typing import Callable, List, Optional, Sequence, Tuple
 
@@ -81,6 +84,10 @@ MOST_WAITING_OF_ONE = 16
 MOST_VISITORS_WAITING = 32                               # in the line for room: of all links, from however many places
 WAIT_SECONDS = 20.0
 KEPT_AFTER_SECONDS = 5.0                                 # so long small ones may pass a longer one (Lists._next)
+# How many parts have their turn at once in a vault that may use so much memory, the one that is made among them; in a
+# smaller one it is one. And how long the next one waits at most for the event loop to come round.
+READY = ((1024 * 1024 * KiB, 4), (512 * 1024 * KiB, 2))
+ROUND_SECONDS = 3.0
 # How many lists are asked at once how long they are, in a vault that may use COUNTED_TOGETHER_FROM bytes; in a smaller
 # one it is one. Such a question is one short statement, on a connection of its own.
 COUNTED_TOGETHER = 2
@@ -123,6 +130,13 @@ def parts_of(rows: Sized) -> List[Tuple[list, int]]:
 def _json(value) -> bytes:
     """As the server's other answers are written (starlette's JSONResponse)."""
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+def ready_for(limit: Optional[int]) -> int:
+    """How many parts have their turn at once with ``limit`` bytes for the vault (None: unknown, the most)."""
+    if limit is None:
+        return READY[0][1]
+    return next((many for least, many in READY if limit >= least), 1)
 
 
 def counted_together(limit: Optional[int]) -> int:
@@ -271,8 +285,12 @@ class Lists:
 
     def __init__(self, places: Optional[Callable[[], forms_in_memory.FormsInMemory]] = None):
         self._places = places or forms_in_memory.forms
-        self._making = asyncio.Lock()
-        self._counting = asyncio.Semaphore(counted_together(hash_slots.turns().limit))
+        limit = hash_slots.turns().limit
+        self._making = asyncio.Semaphore(ready_for(limit))
+        self._counting = asyncio.Semaphore(counted_together(limit))
+        self._at_work = threading.Lock()                 # held in the thread that makes a part, and nowhere else
+        self._came_round = threading.Event()             # the event loop, since the last part was made
+        self._came_round.set()
         self._visitors = asyncio.Lock()                  # one of them alone stands in the line for it
         self._makers = {}                                # account -> [its own turn, how many wait for it or have it]
         self._out: List[GoingOut] = []
@@ -413,9 +431,9 @@ class Lists:
 
     @contextlib.asynccontextmanager
     async def _turn(self, account: str, counts: bool = False):
-        """Around the making of one part, one at a time in the process. Of one account one alone stands in the line for
-        it, so many lists of one person come between two of another as one would. So do those of all visitors.
-        ``counts``: it only asks how long a list is, in the line for that."""
+        """Around the making of one part. A few have their turn at once (``ready_for``). Of one account one alone stands
+        in the line for it, so many lists of one person come between two of another as one would. So do those of all
+        visitors. ``counts``: it only asks how long a list is, in the line for that."""
         its = self._makers.setdefault(account, [asyncio.Lock(), 0])
         if its[1] > MOST_WAITING_OF_ONE:
             raise hash_slots.Busy("too many long lists of one account waited to be made")
@@ -452,9 +470,25 @@ class Lists:
                 raise its("no memory was free for a long list") from None
             place.whole()
             try:
-                return await off_loop.run_to_end(make)
+                if counts:
+                    return await off_loop.run_to_end(make)
+                return await off_loop.run_to_end(self._after_the_other, make, gone, asyncio.get_running_loop())
             finally:
                 place.let_go()
+
+    def _after_the_other(self, make: Callable, gone, loop):
+        """What ``make`` returns, once the part before it is made and ``loop`` has come round since. Both waits are in a
+        thread of off_loop's pool, in no more of them than READY says, and before ``make`` opens its session: they hold
+        no connection. A loop that does not come round is not waited for longer than ROUND_SECONDS."""
+        with self._at_work:
+            self._came_round.wait(ROUND_SECONDS)
+            if gone is not None:
+                _go_on(gone)
+            self._came_round.clear()
+            try:
+                return make()
+            finally:
+                loop.call_soon_threadsafe(self._came_round.set)
 
 
 _lists: Optional[Lists] = None
