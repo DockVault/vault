@@ -12,6 +12,8 @@
  *                                           vault for an ordinary one; answers {going, failures}.
  *   BetweenVaults.bring(going, into, settled) -> brings those; answers {begun, failures}. ``settled(entry, file)`` is
  *                                           called for each once it is stored and, for a move, gone where it was.
+ *   BetweenVaults.locked()               -> the zero-knowledge vaults were locked: a question that names a file of one
+ *                                           goes off the screen, answered with no.
  *   BetweenVaults.RemoteFile             -> a file of another vault, read as the uploader reads one from the computer.
  *
  * What holds whatever happens in between: the original stays until the server has the whole copy and says that both are
@@ -395,6 +397,13 @@
         return rule;
     }
 
+    // The server refused somebody something the page thought was allowed: what it knew may be a minute old.
+    async function learnAgain() {
+        rule = { ...rule, at: 0 };
+        await learn();
+        if (_ciPanelOpen()) renderCopiedItems();
+    }
+
     const leaves = (entry, vault) => isZk(entry.sourceVault) && !isZk(vault);
 
     function needed(entry, vault) {
@@ -560,6 +569,7 @@
             try {
                 files.push(await begin(entry, into, settled, typed));
             } catch (e) {
+                if (e && e.status === 403) await learnAgain();
                 failures.push({ name: entry.name, why: (e && e.message) || 'failed' });
             }
         }
@@ -589,20 +599,38 @@
         const message = one ? `${names} is ${what.join(' and ')}. That ends with the move.`
             : `${names}${ending.length > 3 ? ` and ${ending.length - 3} more` : ''} are ${what.join(' or ')}. `
                 + 'That ends with the move.';
+        naming = ending.some((f) => isZk(f.of.vault));
         const go = await showConfirm(message, one ? 'Move this file?' : `Move these ${ending.length} files?`, null,
             one ? 'Move it' : 'Move them');
-        return go ? files : others;
+        naming = false;
+        if (!go) return others;
+        // Only now is it recorded that they are read: the server waited for this answer.
+        const agreed = new Set();
+        for (const f of ending) {
+            try {
+                await f.agree();
+                agreed.add(f);
+            } catch (e) {
+                failures.push({ name: f.name, why: (e && e.message) || 'failed' });
+            }
+        }
+        return files.filter((f) => agreed.has(f) || !ending.includes(f));
     }
+
+    let naming = false;                 // that question is open, and names a file of a zero-knowledge vault
+
+    function locked() { if (naming) settleConfirmModal(); }
 
     async function begin(entry, into, settled, typed) {
         const move = entry.action === 'move';
         let from = null;
-        const answer = await withPasswords(entry, into, typed, (held) => {
+        const asking = (agreed) => withPasswords(entry, into, typed, (held) => {
             from = held.from;
             return _pasteOne(entry.name, `/vaults/${entry.sourceVaultId}/files/${entry.id}/carry`,
-                { dest_vault_id: into.vault.id, dest_folder_id: into.folderId || null, action: entry.action },
+                { dest_vault_id: into.vault.id, dest_folder_id: into.folderId || null, action: entry.action, agreed },
                 held.headers);
         });
+        const answer = await asking(false);
         if (!answer.size && !isZk(into.vault)) {        // an upload of nothing is refused there, in program words
             throw final('the file is empty, and an ordinary vault takes no empty files.');
         }
@@ -627,10 +655,14 @@
         file.asked = 0;
         file.unsure = false;
         file.ends = move ? answer.ends_with_it || [] : [];
+        file.agree = () => asking(true);
         // Its own limit counts both files until the original is gone.
         const mine = !entry.sourceVault.owner_id || String(entry.sourceVault.owner_id) === String(currentUser.id);
         file.said = (sentence) => (move && mine && /^Your storage limit /.test(sentence)
-            ? `${sentence} A move keeps both until it is through, so it needs room for the file twice.` : sentence);
+            ? `${sentence} A move keeps both until it is through, so it needs room for the file twice.`
+            : /^File would exceed the vault size limit/.test(sentence)
+                ? `There is no room for it in ${quoted(vaultDisplayName(into.vault))}, so it was not ${
+                    move ? 'moved' : 'copied'}. The file is still where it was.` : sentence);
         // Called by the uploader once the copy is stored. Answers null when all is done, or what is left to say
         // ({left, again}): ``again`` when removing the original may be tried once more. ``cancelled``: the person took
         // it back while the copy was being stored, so that a move leaves the original where it is.
@@ -725,7 +757,11 @@
                     return kept(move ? 'The password of a vault is needed again. Press Remove the original, and you '
                         + 'are asked for it.' : 'The password of a vault was changed meanwhile.', true, refused);
                 }
-                return kept((e && !e.unanswered && e.message) || 'The connection was lost.', status !== 409, refused);
+                if (status === 403) await learnAgain();
+                // Files may not go there any more: no second press would remove it.
+                const never = status === 403 && leaves(entry, into.vault) && !rule.mayLeave;
+                return kept((e && !e.unanswered && e.message) || 'The connection was lost.',
+                    status !== 409 && !never, refused);
             }
         }
     }
@@ -735,5 +771,5 @@
         told = 0;
     }
 
-    window.BetweenVaults = { needed, refusal, learn, ask, bring, warning, RemoteFile, reset };
+    window.BetweenVaults = { needed, refusal, learn, ask, bring, warning, locked, RemoteFile, reset };
 })();

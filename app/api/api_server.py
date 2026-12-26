@@ -35448,6 +35448,8 @@ class CarriedFile(BaseModel):
     dest_vault_id: uuid.UUID
     dest_folder_id: Optional[uuid.UUID] = None
     action: Literal["copy", "move"]
+    # The person was asked about what ends with the move (carry_file, ends_with_it) and said yes.
+    agreed: bool = False
 
 
 class CarriedOver(BaseModel):
@@ -35525,7 +35527,8 @@ async def carry_file(
     is as a person knows it and as it is stored, under which of the vault's keys, and what it is called now. The
     bytes are then read by the download route and stored by an upload, each with its own checks. A file that leaves
     for an ordinary vault is recorded here, before its first byte is read, so that the people of its vault see it
-    whatever becomes of the copy. So is, for any, that it is read."""
+    whatever becomes of the copy. So is, for any, that it is read. Where something ends with a move the person is asked
+    first, so nothing is recorded until the request comes again with ``agreed``: whoever says no read nothing."""
     vault_service = VaultService(db, PermissionService(db))
 
     def _admitted(user):
@@ -35553,6 +35556,8 @@ async def carry_file(
         return answer, closed and not carried_files.zero_knowledge(dest)
 
     answer, leaves = await _admitted_off_the_loop(db, _admitted, current_user)
+    if answer.get("ends_with_it") and not body.agreed:
+        return answer
     # The reading, once for all its pieces (carried_files.reading_is_said), and first, where it leaves, that it does.
     for action in (["file_leaving_zero_knowledge"] if leaves else []) + ["file_download"]:
         AuditLogger(db).log_action(
@@ -35591,19 +35596,38 @@ async def file_was_carried(
     client_ip = get_client_ip(request)
     move = body.action == "move"
 
-    def _admitted(user):
-        source, dest, file = _may_carry(db, vault_service, user, vault_id, file_id, body, x_vault_password,
-                                        x_dest_vault_password)
+    def _copy_in(user, dest):
+        """The copy, or None. Stored by the same account and where this credential reaches, or it is not this browser's
+        copy: said as one that is not there."""
         copy = db.query(File).filter(File.id == body.new_file_id, File.vault_id == dest.id,
                                      file_expiry.live_clause()).first()
-        # Stored by the same account and where this credential reaches, or it is not this browser's copy: said as one
-        # that is not there.
-        if copy is not None:
-            try:
-                require_item_scope(db, user, dest.id, copy.id)
-            except (HTTPException, PermissionDeniedError):
-                copy = None
         if copy is None or str(copy.uploaded_by) != str(user.id) or copy.id == file_id:
+            return None
+        try:
+            require_item_scope(db, user, dest.id, copy.id)
+        except (HTTPException, PermissionDeniedError):
+            return None
+        return copy
+
+    def _copy_went_too(user):
+        try:
+            dest = vault_service.get_vault(body.dest_vault_id, user, x_dest_vault_password, require_password=True)
+        except VaultNotFoundError:
+            return True
+        except Exception:  # noqa: BLE001 -- they may not look there: nothing is said of it
+            return False
+        return _copy_in(user, dest) is None
+
+    def _admitted(user):
+        try:
+            source, dest, file = _may_carry(db, vault_service, user, vault_id, file_id, body, x_vault_password,
+                                            x_dest_vault_password)
+        except VaultNotFoundError:              # the vault the original was in
+            if _copy_went_too(user):
+                raise _no_copy_any_more(False) from None
+            raise
+        copy = _copy_in(user, dest)
+        if copy is None:
             raise _no_copy_any_more(file is not None)
         if file is not None:
             here = carried_files.lengths(file, source, vault_service.storage_path)

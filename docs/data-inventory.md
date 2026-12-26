@@ -1819,7 +1819,8 @@ Files copied and moved between two vaults of which one is zero-knowledge:
   the same file again within those twelve hours, with a program that says it is reading parts of the copy, and
   leave no second row. It covers that one account, with the same temporary credential or none, that one file, and
   requests from the address the row names: where addresses are kept shortened, from the same network; where they are
-  not kept, from anywhere.
+  not kept, from anywhere. Before a move that ends a share or an end date of the file the person is asked, and a no
+  leaves no row: nothing was read.
 - **A file taken from a zero-knowledge vault to an ordinary one** is from then on a file of an ordinary vault: the
   server can read it, and so can an administrator. The web app says so before each such copy or move. A copy of the
   database or the files made earlier, such as a backup, holds what it held.

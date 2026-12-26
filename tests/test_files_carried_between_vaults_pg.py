@@ -438,6 +438,21 @@ def test_what_ends_with_a_file_is_said_before_it_is_moved(w):
     assert ends() == ["shared", "end_date"]
 
 
+def test_nothing_is_recorded_as_read_before_the_person_agreed_to_what_ends(w):
+    """Whoever is asked and says no read nothing. Mutations: the row written with the question; the second request
+    writing none either: caught."""
+    rows = ("file_download", "file_leaving_zero_knowledge")
+    _named(w, w.secret, expires_at=datetime.utcnow() + timedelta(days=1))
+    assert _carry(w, w.sealed, w.secret, w.plain, "move")["ends_with_it"] == ["end_date"]
+    assert _actions(w, *rows) == []
+    body = api.CarriedFile(dest_vault_id=w.plain, action="move", agreed=True)
+    assert _ask(w, api.carry_file, w.sealed, w.secret, body)["ends_with_it"] == ["end_date"]
+    assert [action for action, _status, _details in _actions(w, *rows)] == list(rows)[::-1]
+    # A copy ends nothing, so nobody is asked.
+    _carry(w, w.sealed, w.secret, w.plain)
+    assert len(_actions(w, *rows)) == 4
+
+
 @pytest.mark.parametrize("damage", ["original cut", "copy cut", "original missing", "copy missing"])
 @pytest.mark.parametrize("out", [True, False])
 def test_an_original_stays_where_the_bytes_of_either_are_not_what_its_row_says(w, damage, out):
@@ -533,6 +548,28 @@ def test_the_answer_tells_which_of_the_two_vaults_was_deleted(w):
     with pytest.raises(vs.VaultNotFoundError) as gone:
         _carried(w, w.plain, w.file, other, copy, 64, mark="any")
     assert api._what_is_gone(gone.value) == {"reason": "vault_gone"} and _live(w, copy) == 1
+
+
+@pytest.mark.parametrize("what", ["its vault", "the copy"])
+def test_a_copy_that_went_with_the_original_is_not_called_copied(w, what):
+    """The vault the file came from was deleted, and the copy went as well, alone or with its own. Mutation: only the
+    first looked at: "Copied.", and there is no copy: caught."""
+    copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    _vault_deleted(w, w.plain)
+    if what == "its vault":
+        _vault_deleted(w, w.sealed)
+    else:
+        with w.engine.begin() as c:
+            c.execute(text("DELETE FROM files WHERE id = :f"), {"f": copy})
+    for action in ("move", "copy"):
+        assert _carried(w, w.plain, w.file, w.sealed, copy, 64, action, mark="any") == (409, "both_gone")
+
+
+def test_somebody_who_may_not_look_there_is_told_nothing_of_the_other_vault(w):
+    """A vault that is not there, and one that is not theirs. Mutation: the second answered as one that went: caught."""
+    copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    with pytest.raises(vs.VaultNotFoundError):
+        _carried(w, uuid.uuid4(), w.file, w.sealed, copy, 64, who=w.uma, mark="any")
 
 
 def test_an_original_put_out_of_a_credentials_reach_meanwhile_is_not_called_gone(w, monkeypatch):

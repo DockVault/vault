@@ -94,10 +94,10 @@ def test_a_file_renamed_while_it_is_copied_stays_with_its_new_name(w):
     assert [(r["id"], r["name"]) for r in w.rows(src)] == [(fid, new)] and len(w.rows(dst)) == 1
 
 
-@pytest.mark.parametrize("which", ["source", "destination"])
+@pytest.mark.parametrize("which", ["source", "destination", "both"])
 def test_a_vault_deleted_at_the_last_moment_is_said_as_it_is(w, which):
-    """Mutation: both said as "not removed": where the copy went with its vault, a person is told that the only file
-    left is a leftover: caught."""
+    """Mutations: both said as "not removed": where the copy went with its vault, a person is told that the only file
+    left is a leftover; only the first looked at where both went: "Copied.", caught."""
     src, src_name = w.ordinary()
     dst = w.sealed()
     page = w.page
@@ -107,16 +107,48 @@ def test_a_vault_deleted_at_the_last_moment_is_said_as_it_is(w, which):
     held = _held(page, r"/carried$")
     w.staged(src, fid, "move", dst)
     w.until(lambda: held, "the copy stored", tries=120)
-    w.client.delete_vault(src if which == "source" else dst)
+    for vault in {"source": [src], "destination": [dst], "both": [src, dst]}[which]:
+        w.client.delete_vault(vault)
     held[0].continue_()
     row = _row(page, name)
     expect(row).to_contain_text(
         f'Copied. "{src_name}" was deleted meanwhile, and the original with it.' if which == "source" else
+        "Neither the original nor the copy is there any more." if which == "both" else
         "The copy is not in the vault it went to any more, so nothing was removed. The file is still where it was.",
         timeout=20000)
     expect(row).not_to_contain_text("not removed from")
     expect(row.get_by_role("button", name="Remove the original")).to_have_count(0)
-    assert len(w.rows(dst if which == "source" else src)) == 1
+    if which != "both":
+        assert len(w.rows(dst if which == "source" else src)) == 1
+
+
+def test_a_move_that_is_forbidden_meanwhile_offers_no_second_press_and_no_other_move(w, admin):
+    """Mutations: "Remove the original" offered, which can only be refused again; the list going on for a minute as if
+    files might still leave: caught."""
+    src = w.sealed()
+    dst, _name = w.ordinary()
+    page = w.page
+    _open_vault(page, src)
+    first, second = unique("first") + ".txt", unique("second") + ".txt"
+    fid, other = w.put(src, first, b"on its way"), w.put(src, second, b"not yet")
+    held = _held(page, r"/uploads/[^/]+/complete$")
+    w.staged(src, fid, "move", dst)
+    _go_on(page)
+    w.until(lambda: held, "the end of the copy", tries=120)
+    _open_vault(page, src)
+    _pick(page, other, "move-file")
+    _open_vault(page, dst)
+    w.choose()
+    move = page.locator("#ci-action-buttons button", has_text="Move")
+    expect(move).to_be_enabled()
+    with changed(admin, "zero_knowledge_files_may_leave", False):
+        held[0].continue_()
+        row = _row(page, first)
+        expect(row).to_contain_text("Copied, but not removed from", timeout=20000)
+        expect(row).to_contain_text("An administrator decided this.")
+        expect(row.get_by_role("button", name="Remove the original")).to_have_count(0)
+        expect(move).to_be_disabled()
+    assert {r["id"] for r in w.rows(src)} == {fid, other}
 
 
 def test_a_copy_whose_last_step_is_refused_says_where_it_is(w, admin):
@@ -161,13 +193,15 @@ def test_what_ends_with_a_move_is_asked_about_before_it(w):
     expect(modal).to_contain_text(f'"{dated}" is set to be deleted on a date. That ends with the move.')
     modal.get_by_role("button", name="Cancel").click()
     w.until(lambda: [r["id"] for r in w.rows(src)] == [first], "the other one moved", tries=120)
+    read = f"SELECT count(*) FROM audit_logs WHERE resource_id = '{first}' AND action = 'file_download'"
+    assert _psql(read) == "1", "the copy before; nobody read it for the move"
     page.wait_for_timeout(1500)
     assert len(w.rows(dst)) == 1 and w.said(first)[-1] == "file_copy:success"
 
     w.press("move")
     modal.get_by_role("button", name="Move it").click(timeout=20000)
     w.until(lambda: w.rows(src) == [], "it moved", tries=120)
-    assert len(w.rows(dst)) == 2
+    assert len(w.rows(dst)) == 2 and _psql(read) == "2"
 
 
 @pytest.mark.parametrize("how", ["lock", "left alone"])
@@ -195,6 +229,73 @@ def test_names_go_from_copied_items_when_the_vaults_are_locked_and_the_paste_sti
     w.arrived(dst)
     (shown,) = _shown(w, dst)
     assert name in shown
+
+
+@pytest.mark.parametrize("window", ["none", "Paste and Move", "Move this file?"])
+def test_no_window_and_no_closed_list_keeps_a_name_after_a_lock(w, window):
+    """What stood open over the lock goes, as a no, and what is out of sight is empty too. Mutations: the list drawn
+    only where it is open; either window left: caught."""
+    src, dst = w.sealed(), w.sealed()
+    page = w.page
+    _open_vault(page, src)
+    names = [unique("private-one") + ".txt", unique("private-two") + ".txt"]
+    fids = [w.put(src, name, b"x") for name in names]
+    _pick(page, fids[0], "move-file")
+    if window == "Move this file?":
+        _psql(f"UPDATE files SET expires_at = now() + interval '1 day' WHERE id = '{fids[0]}'")
+    else:
+        _pick(page, fids[1], "copy-file")
+    _open_vault(page, dst)
+    w.choose()
+    if window == "none":
+        page.evaluate("() => closeCopiedItems()")
+    elif window == "Paste and Move":
+        page.locator("#ci-action-buttons button", has_text="Paste/Move").click()
+        expect(page.locator("#ci-mixed-modal")).to_contain_text(names[0])
+    else:
+        w.go("move")
+        expect(page.locator("#confirm-modal")).to_contain_text(names[0], timeout=20000)
+    page.evaluate("() => zkLockAllVaults()")
+    expect(page.locator("#ci-mixed-modal")).to_be_hidden()
+    expect(page.locator("#confirm-modal")).to_be_hidden()
+    held = page.evaluate("""() => ['ci-list', 'ci-mixed-body', 'file-context-menu'].map((id) =>
+        document.getElementById(id)).map((el) => el.outerHTML).join(' ')""")
+    assert "Encrypted name" in held and not any(name in held for name in names)
+    page.wait_for_timeout(1000)
+    assert {r["id"] for r in w.rows(src)} == set(fids) and w.rows(dst) == []
+
+
+def test_a_file_there_is_no_room_for_is_said_to_be_where_it_was(w):
+    """Mutation: "File would exceed the vault size limit" alone: nothing says that a move left the original: caught."""
+    src = w.sealed()
+    dst, dst_name = w.ordinary()
+    page = w.page
+    _open_vault(page, src)
+    name = unique("large") + ".bin"
+    fid = w.put(src, name, os.urandom(2 * MIB))
+    _psql(f"UPDATE vaults SET size_limit = {MIB} WHERE id = '{dst}'")
+    w.staged(src, fid, "move", dst)
+    _go_on(page)
+    expect(_row(page, name)).to_contain_text(
+        f'There is no room for it in "{dst_name}", so it was not moved. The file is still where it was.', timeout=30000)
+    assert [r["id"] for r in w.rows(src)] == [fid] and w.rows(dst) == []
+
+
+def test_the_parts_of_a_copied_file_say_that_they_are(w):
+    """So the activity has one row for its reading. Mutation: the page not saying so: a row for each part, caught."""
+    src, dst = _vaults(w, WAYS[0])
+    page = w.page
+    _open_vault(page, src)
+    fid = w.put(src, unique("parts") + ".bin", os.urandom(20 * MIB))
+    said = []
+    page.on("request", lambda r: said.append(r.headers.get("x-carried-file"))
+            if f"/files/{fid}/download" in r.url else None)
+    w.staged(src, fid, "copy", dst)
+    w.arrived(dst)
+    assert len(said) >= 3 and set(said) == {"1"}
+    rows = f"SELECT count(*) FROM audit_logs WHERE resource_id = '{fid}' AND action LIKE 'file_download%'"
+    page.wait_for_timeout(1000)
+    assert _psql(rows) == "1"
 
 
 def test_a_file_damaged_on_the_disk_is_called_that_and_not_a_lost_connection(w):

@@ -248,7 +248,7 @@ def test_between_two_zero_knowledge_vaults_and_a_copy_inside_one(w):
     asks = w.page.locator("#upload-conflict-modal")
     expect(asks).to_be_visible(timeout=20000)
     asks.locator('input[value="autorename"]').check()
-    asks.locator("#uc-confirm").click()
+    asks.get_by_role("button", name="Go on").click()
     second = w.arrived(two, [new])
     assert w.read(two, second) == w.read(two, new) == _sum(body)
     assert w.said(new) == ["file_copy:success"]
@@ -707,6 +707,31 @@ def test_a_password_that_is_not_given_leaves_the_files_and_a_wrong_one_is_asked_
         w.until(lambda: len(w.rows(dst)) == 2, "both moved", tries=120)
         w.until(lambda: _psql(f"SELECT count(*) FROM files WHERE vault_id = '{src}'") == "0", "both originals gone")
         expect(page.locator(ASKS)).to_be_hidden()
+
+
+def test_no_password_is_asked_for_over_another_window(w):
+    """The person began something else meanwhile. Mutation: the question opened all the same, over what they were
+    writing: caught."""
+    page = w.page
+    src, src_name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(page, src)
+    fid = w.put(src, unique("busy") + ".txt", b"here")
+    _stage(w, src, [fid], "copy")
+    _open_vault(page, dst)
+    held = []
+    page.route(re.compile(rf"/files/{fid}/carry$"), lambda route: held.append(route))
+    w.choose()
+    with _passwords(w, {src: "the-first-word-1"}):
+        w.go("copy")
+        w.until(lambda: held, "the first step")
+        page.evaluate("() => document.getElementById('create-vault-modal').classList.add('active')")
+        held[0].continue_()
+        expect(page.get_by_text("Could not paste 1").first).to_contain_text(
+            f'Another window was open when the password of "{src_name}" was needed. Try again.', timeout=10000)
+        expect(page.locator(ASKS)).to_be_hidden()
+        expect(page.locator("#create-vault-modal")).to_be_visible()
+    assert w.rows(dst) == []
 
 
 def test_three_wrong_passwords_are_enough(w):
