@@ -90,11 +90,32 @@
     const HOURS12 = format({ hour: 'numeric' }).resolvedOptions().hour12;
     const CLOCK = { hour: HOURS12 ? 'numeric' : '2-digit', minute: '2-digit' };
     const clockText = (minute) => format(CLOCK).format((minute % DAY) * 60000);
-    function rangeText(a, b) {
+    // From one minute to another, from the longest way to write it to the shortest: whole; without minutes that are
+    // nought; without AM and PM as well; when it begins, alone. A tile takes the first that fits (fitTimes).
+    function timeForms(a, b) {
+        if (a === b) return startForms(a);
+        const one = (minute, source) => format(CLOCK).formatToParts((minute % DAY) * 60000)
+            .map((p) => ({ ...p, source }));
         const from = (a % DAY) * 60000;
         const to = from + (b - a) * 60000;
         // Past midnight a range would name the dates as well.
-        return to >= DAY * 60000 ? `${clockText(a)} – ${clockText(b)}` : format(CLOCK).formatRange(from, to);
+        const whole = to < DAY * 60000 ? format(CLOCK).formatRangeToParts(from, to)
+            : [...one(a, 'startRange'), { type: 'literal', value: ' – ' }, ...one(b, 'endRange')];
+        const write = (parts, half) => {
+            const nought = (p) => p && p.type === 'minute' && (p.source === 'endRange' ? b : a) % 60 === 0;
+            const ofHalf = (p) => p && p.type === 'dayPeriod';
+            return parts.filter((p, i) => {
+                if (nought(p) || (p.type === 'literal' && nought(parts[i + 1]))) return false;
+                return half || !(ofHalf(p) || (!p.value.trim() && (ofHalf(parts[i - 1]) || ofHalf(parts[i + 1]))));
+            }).map((p) => p.value).join('').trim();
+        };
+        return [...new Set([whole.map((p) => p.value).join(''), write(whole, true), write(whole, false),
+            ...startForms(a)])];
+    }
+    // When it begins: 9:00 AM, else 9 AM. A lone 9 would not be read as a time.
+    function startForms(a) {
+        const bare = HOURS12 && a % 60 === 0 && format({ hour: 'numeric' }).format((a % DAY) * 60000);
+        return [clockText(a), bare].filter(Boolean);
     }
     const some = (n, one, many) => `${n} ${n === 1 ? one : many}`;
     const countText = (n) => (n ? some(n, 'event', 'events') : 'nothing planned');
@@ -410,6 +431,7 @@
         function eventButton(t, cls) {
             const b = button(`${cls} ${kindOf(t)} ${stateOf(t)}`.trim(), '', () => open(t, b), label(t));
             b.dataset.key = `event ${t.item.id}`;
+            b.title = b.getAttribute('aria-label');         // what a narrow one has no room for
             thing.set(b, t);
             return b;
         }
@@ -417,6 +439,23 @@
             S.focus = t.item.id;
             call('open', t.item, node);
         }
+        // The line below the title: from when to when, as far as there is room for it.
+        const formsOf = new WeakMap();
+        function timeLine(forms) {
+            const line = el('small', 'cal-when');
+            formsOf.set(line, forms);
+            return line;
+        }
+        // Gives each line the longest of its forms that it shows whole, or none: a time that is cut is read wrong. All
+        // are measured together, then written together, so the page is laid out once for a form and not for an event.
+        function fitTimes(lines) {
+            let left = [...lines].filter((n) => n.clientWidth);
+            for (let k = 0; left.length; k += 1) {
+                for (const n of left) n.textContent = formsOf.get(n)[k] || '';
+                left = left.filter((n) => n.scrollWidth > n.clientWidth);
+            }
+        }
+        const fitAllTimes = () => fitTimes(main.querySelectorAll('.cal-when'));
         // The line below the title and the time: where it is.
         function whereOf(i) {
             const w = el('small', 'cal-where');
@@ -563,8 +602,9 @@
             name.append(...titled(t));
             b.append(name);
             const joins = i.join && known(t) && !i.gone;
-            const narrow = p.wide < p.of || (joins && view() !== 'day');
-            if (tall >= 34) b.append(el('small', '', narrow ? clockText(t.a) : rangeText(t.a, t.a + t.length)));
+            // Beside "Join" there is room for the start alone.
+            const forms = joins && view() !== 'day' ? startForms(t.a) : timeForms(t.a, t.a + t.length);
+            if (tall >= 34) b.append(timeLine(forms));
             const where = tall > 46 && !joins && known(t) ? whereOf(i) : null;
             if (where) b.append(where);
             if (movable(t)) b.classList.add('is-own');
@@ -747,6 +787,7 @@
             main.replaceChildren(...parts);
             stops();
             fit();
+            fitAllTimes();
             drawHeld();
             if (key) {
                 const again = [...root.querySelectorAll('[data-key]')]
@@ -962,7 +1003,7 @@
             const box = (parent, cls) => {
                 const b = button(`cal-held ${cls} ${h.t ? kindOf(h.t) : 'cal-k-teal'}`, '', null, heldText(h));
                 b.append(el('b', '', h.t ? nameOf(h.t) : 'New event'));
-                if (!(h.t && h.t.band)) b.append(el('small', '', rangeText(h.a, h.a + h.length)));
+                if (!(h.t && h.t.band)) b.append(timeLine(timeForms(h.a, h.a + h.length)));
                 parent.append(b);
                 first = first || b;
                 return b;
@@ -986,6 +1027,7 @@
                     a = 0;
                 }
             }
+            fitTimes(main.querySelectorAll('.cal-held .cal-when'));
             if (h.keys && first) {
                 first.focus({ preventScroll: true });
                 if (!h.t.band) first.scrollIntoView({ block: 'nearest' });
@@ -1115,12 +1157,18 @@
             cancelAnimationFrame(refitting);
             refitting = requestAnimationFrame(() => { if (!S.held) fit(); });
         };
+        // The menu beside it opens and closes, the page is shown after it was drawn, or its letters arrive late.
+        const wide = new ResizeObserver(fitAllTimes);
+        wide.observe(main);
+        document.fonts.addEventListener('loadingdone', fitAllTimes);
         const crossed = () => draw();
         const swallow = (e) => { if (S.swallow) { e.stopPropagation(); e.preventDefault(); } };
         const pressed = () => { S.swallow = false; };
         const timer = setInterval(tick, 30000);
         function stopAll() {
             clearInterval(timer);
+            wide.disconnect();
+            document.fonts.removeEventListener('loadingdone', fitAllTimes);
             window.removeEventListener('resize', refit);
             NARROW.removeEventListener('change', crossed);
             root.removeEventListener('click', swallow, true);

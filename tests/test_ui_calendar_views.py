@@ -533,6 +533,105 @@ def test_a_twelve_hour_clock_has_room(opened):
             assert em["x"] + em["width"] < b["x"]
 
 
+# ---- the time in a tile ----
+
+TIMED = [event("2027-01-18", "09:00", "10:00", "Plan", own=True),
+         event("2027-01-19", "10:00", "11:30", "Contract"),
+         event("2027-01-20", "09:30", "10:30", "Interview"), event("2027-01-21", "10:00", "12:00", "Release"),
+         event("2027-01-21", "14:00", "15:30", "Servers"),
+         event("2027-01-22", "23:00", "01:30", "Late", until="2027-01-23"),
+         event("2027-01-22", "14:00", "15:00", "Call", join=True)]
+CROWD = [event("2027-01-20", "15:00", "17:00", f"Beside {n}") for n in range(9)] + [
+    event("2027-01-19", "15:00", "17:00", f"Fourth {n}") for n in range(4)] + [
+    event("2027-01-18", "15:00", "17:00", f"Half {n}") for n in range(2)]
+
+# Each tile's time, with what is cut of it, what stands in the tooltip, and what the tile says to a screen reader.
+TIMES = """() => document.fonts.ready.then(() => new Promise(requestAnimationFrame))
+    .then(() => [...document.querySelectorAll('.cal-ev:not(.cal-held)')].map((n) => {
+    const line = n.querySelector('.cal-when');
+    const words = document.createRange();
+    words.selectNodeContents(line);
+    const [text, box] = [words.getBoundingClientRect(), line.getBoundingClientRect()];
+    return { name: n.querySelector('b').textContent, says: line.textContent, cut: line.scrollWidth - line.clientWidth,
+        out: line.textContent ? text.right - box.right : 0, room: box.width,
+        title: n.title, label: n.getAttribute('aria-label') };
+}))"""
+
+
+def _plain(text):
+    return re.sub(r"\s+", " ", text)                  # browsers write thin and unbreakable spaces around a dash
+
+
+@pytest.mark.parametrize("locale", ["en-US", "en-GB", "el-GR", "de-DE"])
+@pytest.mark.parametrize("width,height", [(360, 640), (390, 844), (1280, 860), (1360, 860), (1920, 1080)])
+def test_a_time_is_never_cut(opened, locale, width, height):
+    """However narrow the tile is: what does not fit whole is written shorter, or left out.
+    Mutation: the longest form without measuring: caught."""
+    page = opened(width, height, locale=locale)
+    for view in ("day", "work", "week"):
+        show(page, TIMED + CROWD, view=view)
+        times = page.evaluate(TIMES)
+        assert times, view
+        for t in times:
+            assert t["cut"] <= 0 and t["out"] < 1, (view, t)
+            assert t["title"] == t["label"] and t["name"] in t["title"]
+        assert any(t["says"] for t in times)
+
+
+def test_the_longest_way_to_write_a_time_that_fits_is_taken(opened):
+    page = opened(1360, 860, locale="en-US")
+
+    def said():
+        return {t["name"]: _plain(t["says"]) for t in page.evaluate(TIMES)}
+    show(page, TIMED + CROWD, view="week")
+    week_ = said()
+    assert {k: week_[k] for k in ("Plan", "Contract", "Interview", "Release", "Servers", "Late", "Call")} == {
+        "Plan": "9 – 10 AM", "Contract": "10 – 11:30 AM", "Interview": "9:30 – 10:30", "Release": "10 AM – 12 PM",
+        "Servers": "2 – 3:30 PM", "Late": "11 – 1:30", "Call": "2:00 PM"}
+    assert {week_[f"Half {n}"] for n in range(2)} == {"3 – 5"}
+    # Four beside each other have a few pixels, nine have none: no time fits.
+    assert {week_[f"Fourth {n}"] for n in range(4)} == {week_[f"Beside {n}"] for n in range(9)} == {""}
+    assert 0 < min(t["room"] for t in page.evaluate(TIMES) if t["name"].startswith("Fourth")) < 20
+    label = "Release, Thursday, January 21, 10:00 AM to 12:00 PM"
+    expect(_ev(page, "Release")).to_have_attribute("title", label)        # the whole of it, for a mouse and a reader
+    expect(_ev(page, "Release")).to_have_attribute("aria-label", label)
+    page.set_viewport_size({"width": 1920, "height": 1080})
+    expect(_ev(page, "Release").locator(".cal-when")).to_have_text(re.compile(r"10:00\sAM\s–\s12:00\sPM"))
+    show(page, TIMED, view="day", day="2027-01-21")
+    assert said() == {"Release": "10:00 AM – 12:00 PM", "Servers": "2:00 – 3:30 PM"}
+
+
+def test_the_times_follow_the_width_also_when_the_window_stays_as_it_is(opened):
+    """The menu beside the calendar opens and closes; a page is drawn before it is shown; an event is held."""
+    page = opened(1920, 1080, locale="en-US")
+    show(page, TIMED, view="week")
+    release = _ev(page, "Release").locator(".cal-when")
+    expect(release).to_have_text(re.compile("^10:00"))
+    main = page.locator(".cal-main")
+    main.evaluate("(n) => { n.style.width = '900px'; }")
+    expect(release).to_have_text(re.compile(r"^10\sAM"))
+    main.evaluate("(n) => { n.style.width = ''; }")
+    expect(release).to_have_text(re.compile("^10:00"))
+    whole_page = page.locator("#calendar-section")
+    whole_page.evaluate("""async (n) => {
+        n.style.display = 'none';
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        views.show('week', '2027-01-21');
+    }""")
+    expect(release).to_have_text("")
+    whole_page.evaluate("(n) => { n.style.display = ''; }")
+    expect(release).to_have_text(re.compile("^10:00"))
+    # Held, it is drawn anew at each step, narrower than the column.
+    main.evaluate("(n) => { n.style.width = '900px'; }")
+    _ev(page, "Plan").focus()
+    page.keyboard.press("m")
+    held = page.locator(".cal-held .cal-when")
+    for hour in ("9:15 – 10:15", "9:30 – 10:30"):
+        page.keyboard.press("ArrowDown")
+        expect(held).to_have_text(re.compile("^" + hour.replace(" ", r"\s") + "$"))
+        assert held.evaluate("(n) => n.scrollWidth <= n.clientWidth")
+
+
 PALE = """() => {
     const g = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
     const rgba = (c) => {
