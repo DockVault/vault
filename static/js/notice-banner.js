@@ -41,7 +41,6 @@
     function show(opts) {
         const box = host();
         if (!box) return null;
-        hide(opts.id);
         const banner = el('div', 'notice-banner');
         banner.dataset.notice = opts.id;
         banner.setAttribute('role', 'status');
@@ -63,20 +62,28 @@
             read.disabled = true;
             try {
                 if (opts.onRead) await opts.onRead();
-                hide(opts.id);
+                takeDown(opts.id);
             } catch (e) {
                 read.disabled = false;
             }
         });
         banner.appendChild(read);
-        box.appendChild(banner);
-        shown.set(opts.id, banner);
+        // It pushes the page down, the side menu with it: not while the pointer is on that (static/js/side-menu.js).
+        SideMenu.above(opts.id, () => {
+            takeDown(opts.id);
+            box.appendChild(banner);
+            shown.set(opts.id, banner);
+        });
         return banner;
     }
 
-    function hide(id) {
+    function takeDown(id) {
         const banner = shown.get(id);
         if (banner) { banner.remove(); shown.delete(id); }
+    }
+
+    function hide(id) {
+        SideMenu.above(id, () => takeDown(id));
     }
 
     window.NoticeBanner = { show, hide };

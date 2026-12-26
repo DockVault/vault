@@ -18,7 +18,10 @@
  * menu, otherwise when they have left it: the mouse, the finger, the keyboard, or the open drawer. An entry that waits
  * to go is refused already (hidden), so a press on it does not open its page.
  *
- * show(name, on) is the one way an entry comes or goes.
+ * What comes above the menu (a notice to read, the line about the encryption key) pushes the whole menu down. It waits
+ * for the pointer too. Not for the keyboard: nothing goes from under that, and the notice has to be read.
+ *
+ * show(name, on) is the one way an entry comes or goes; above(name, change) the one for what stands above the menu.
  */
 (function () {
     'use strict';
@@ -32,6 +35,7 @@
     let lateTimer = null;
     let late = false;
     const waiting = new Map();   // name -> shown or not: a change that waits until nobody is in the menu
+    const waitingAbove = new Map();      // name -> the change above the menu that waits for the pointer
     let mouseOver = false;
     let finger = false;
     let fingerTimer = null;
@@ -56,6 +60,11 @@
         if (menu && at && menu.contains(at) && at.matches(':focus-visible')) return true;
         if (document.hidden) return false;
         return PHONE.matches ? drawerOpen() : mouseOver || finger;
+    }
+
+    // Whether the pointer is on the menu beside the page. The phone's drawer lies over the page: nothing pushes it.
+    function pointed() {
+        return state === 'stands' && !document.hidden && !PHONE.matches && (mouseOver || finger);
     }
 
     function nobodyCanPress() {
@@ -99,9 +108,22 @@
         return item.hasAttribute('data-row') || getComputedStyle(item).display === 'none';
     }
 
+    // `change()` puts something above the menu or takes it away: when the pointer has left the menu, or `now`, for what
+    // the person did themselves and for a sign-out. Of two under one name the later one counts.
+    function above(name, change, now = false) {
+        waitingAbove.delete(name);
+        if (!now && pointed()) waitingAbove.set(name, change);
+        else change();
+    }
+
     // What waited for the menu to be left, once it is; and the empty rows, once nobody can be pressing.
     function left() {
         if (state !== 'stands') return;
+        if (waitingAbove.size && !pointed()) {
+            const changes = Array.from(waitingAbove.values());
+            waitingAbove.clear();
+            changes.forEach((change) => change());
+        }
         if (waiting.size && !inUse()) {
             const changes = Array.from(waiting);
             waiting.clear();
@@ -176,6 +198,7 @@
         late = false;
         waiting.forEach((_on, name) => { const item = itemOf(name); if (item) put(item, false); });
         waiting.clear();
+        waitingAbove.clear();       // of the person who is gone
         rows().forEach((item) => put(item, false));
         clearTimeout(fingerTimer);
         mouseOver = false;          // the menu goes from under the pointer, which need not say that it has left
@@ -215,5 +238,5 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire);
     else wire();
 
-    window.SideMenu = { show, hidden, hold, pageShown, decided, reset };
+    window.SideMenu = { show, hidden, above, hold, pageShown, decided, reset };
 })();

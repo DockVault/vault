@@ -26,6 +26,14 @@ LATE = {
     "compliance": ("**/compliance/me", None, None),      # an administrator has it whatever the answer says
 }
 
+# What can come above the menu, which pushes the whole of it down: the question, an answer that brings it, where it is,
+# and the person's own button that takes it away.
+ABOVE = {
+    "notice": ("**/privacy/recording/status", {"show": True, "text": "What is recorded has changed.", "version": 7},
+               '.notice-banner[data-notice="recording-levels"]', ".notice-banner-read"),
+    "key-line": ("**/zk-enabled", {"encryption_key": "missing"}, "#key-line", "#key-line-not-now"),
+}
+
 # Every menu the page showed, one line each: the entries one could see, with their height on the page.
 WATCH = """() => {
   const seen = window.__menus = [];
@@ -360,6 +368,68 @@ def test_a_right_that_changes_waits_until_the_pointer_has_left_the_menu(page: Pa
     # Given back while nobody is in the menu: at once.
     page.evaluate("() => navShow('groups', true)")
     assert _tops(page) == before
+
+
+@pytest.mark.parametrize("name", list(ABOVE))
+def test_what_comes_above_the_menu_waits_until_the_pointer_has_left_it(page: Page, boss, name):
+    """The vault was busy, and the answer comes while the mouse button is down on Settings."""
+    glob, brings, where, _button = ABOVE[name]
+    vault = {"busy": True, "told": 0}
+
+    def ask(route):
+        if vault["busy"]:
+            _answer(route, {"detail": "busy", "reason": "busy"}, 503, {"Retry-After": "1"})
+        else:
+            _answer(route, brings)
+            vault["told"] += 1
+
+    page.route(glob, ask)
+    _sign_in(page, boss)
+    _menu_is_there(page)
+    _all_decided(page)
+    expect(page.locator(where)).to_be_hidden()
+    before = _tops(page)
+    _item(page, "settings").hover()
+    page.mouse.down()
+    vault["busy"] = False
+    for _ in range(600):
+        if vault["told"]:
+            break
+        page.wait_for_timeout(50)
+    assert vault["told"], "the vault was not asked again"
+    page.wait_for_timeout(200)      # a few frames: the page draws what the answer brought
+    assert _tops(page) == before, "the menu moved under the pointer"
+    page.mouse.up()
+    expect(page.locator("#settings-section")).to_have_class(ACTIVE)
+    expect(page.locator(where)).to_be_hidden()
+    page.mouse.move(700, 400)
+    expect(page.locator(where)).to_be_visible()
+
+
+@pytest.mark.parametrize("name", list(ABOVE))
+def test_what_the_person_takes_away_above_the_menu_goes_at_once(page: Page, boss, name):
+    """With the keyboard, while the mouse rests on the menu."""
+    glob, brings, where, button = ABOVE[name]
+    page.route(glob, lambda route: _answer(route, brings))
+    page.route("**/privacy/recording/seen", lambda route: _answer(route, {}))
+    _sign_in(page, boss)
+    _menu_is_there(page)
+    expect(page.locator(where)).to_be_visible()
+    _item(page, "settings").hover()
+    page.locator(where).locator(button).press("Enter")
+    expect(page.locator(where)).to_be_hidden()
+
+
+def test_the_line_above_the_menu_goes_with_the_session(page: Page, boss):
+    """The session ends while the pointer is on the menu: nothing of the person waits for the pointer."""
+    glob, brings, where, _button = ABOVE["key-line"]
+    page.route(glob, lambda route: _answer(route, brings))
+    _sign_in(page, boss)
+    _menu_is_there(page)
+    expect(page.locator(where)).to_be_visible()
+    _item(page, "settings").hover()
+    page.evaluate("() => KeyReminder.reset()")      # what a sign-out calls (static/js/app.js)
+    assert page.locator(where).is_hidden()
 
 
 def test_a_right_that_changes_waits_until_the_keyboard_has_left_the_menu(page: Page, boss):

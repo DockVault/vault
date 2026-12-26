@@ -47,7 +47,7 @@ window.KeyReminder = (function () {
             .some((node) => node.getClientRects().length > 0);
     }
 
-    function draw() {
+    function draw(now = false) {
         clearTimeout(waiting);
         waiting = null;
         const missing = state === 'missing';
@@ -60,11 +60,11 @@ window.KeyReminder = (function () {
         if (!line) return;
         const wanted = missing && !putAside();
         if (wanted && line.hidden && somethingOpen()) {
-            waiting = setTimeout(draw, 1000);
+            waiting = setTimeout(() => draw(), 1000);
             return;
         }
-        line.hidden = !wanted;
-        measure();
+        // It pushes the page down, the side menu with it: not while the pointer is on that (static/js/side-menu.js).
+        SideMenu.above('key-line', () => { line.hidden = !wanted; measure(); }, now);
     }
 
     // A page that fills the window (the chat) leaves the line its height.
@@ -89,7 +89,7 @@ window.KeyReminder = (function () {
         const mine = signIn();
         hiddenHere = true;
         try { if (mine) localStorage.setItem(HIDDEN_KEY, mine); } catch (_) { /* this page only */ }
-        draw();
+        draw(true);
         // The line is gone with the button that had the focus: the account button has the mark, and the menu.
         if ($('profile-btn')) $('profile-btn').focus({ preventScroll: true });
     }
@@ -115,7 +115,7 @@ window.KeyReminder = (function () {
         session = '';
         state = null;
         hiddenHere = false;
-        draw();
+        draw(true);
     }
 
     if ($('key-line-set-up')) $('key-line-set-up').addEventListener('click', setUp);
