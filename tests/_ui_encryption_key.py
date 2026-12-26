@@ -32,7 +32,8 @@ def open_the_accounts_key(page: Page):
 def open_the_set_up(page: Page):
     """From the account menu."""
     open_the_accounts_key(page)
-    page.click("#encryption-key-setup-btn")
+    expect(page.locator(STATUS)).not_to_be_empty()
+    page.locator("#encryption-key-setup-btn").press("Enter")
     at(page, "passphrase")
 
 

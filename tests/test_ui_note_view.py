@@ -91,7 +91,8 @@ def test_no_console_errors_opening_a_note(page: Page, admin):
     c.post("/notes", json={"title": unique("Solo"), "body": "solo"}).raise_for_status()
     errors = []
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-    page.on("pageerror", lambda e: errors.append(str(e)))
+    # A layout notice that WebKit calls an error; nothing is wrong and nothing is lost.
+    page.on("pageerror", lambda e: None if "ResizeObserver loop" in str(e) else errors.append(str(e)))
     try:
         _login(page, user["_username"], user["_password"])
         _open_notes(page)
