@@ -87,7 +87,7 @@
      *    open(peer, sdp)    the lines of one it answers, open the ways this page uses
      *    outgoing()         { audio, video, shows }: the tracks to send, and what the picture shows
      *    isOn(track)        whether the person has this one on (not muted, the camera not turned off)
-     *    sending(peer)      the picture line has another track
+     *    sending(peer)      the picture line is about to send, or has another track: what it may carry is set
      *    offered(peer), answered(peer)     the page watches whether it comes up
      *    again(peer)        new network addresses, now
      *    saysAgain(peer)    the offer nobody has answered, once more; or new addresses, where it was said often enough
@@ -690,6 +690,8 @@
             if (!this.on(one, peer)) return;
             const held = one.held.splice(0);
             held.forEach((data) => { this.candidates(one, data); });
+            // Wanted before there was a line to put it on: what the picture may carry is set before its first frame.
+            this.page.sending(peer);
             await peer.link.flow();
             this.page.changed();
         }

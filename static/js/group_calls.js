@@ -643,7 +643,7 @@
                 : call.camOn || !call.local.getVideoTracks().includes(track)),
             sending(peer) {
                 const t = own(peer) && pictureLine(peer);
-                if (t && t.sender.track) limitPicture(call, t.sender, peer);
+                if (t && outgoingPicture(call)) limitPicture(call, t.sender, peer);
             },
             offered(peer) { peer.offeredAt = Date.now(); watchConnect(call, peer); },
             answered(peer) { if (!peer.connected) watchAnswered(call, peer); },

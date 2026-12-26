@@ -30,15 +30,25 @@ from test_ui_group_calls_setup import _connected_within, _join_button, _team
 
 pytestmark = pytest.mark.ui
 
+# The readings the test gives, as a report. How much this browser sent stays its own number: the page holds that against
+# what was sealed (static/js/call_crypto.js), and ends the call when more left than that.
+REPORT = """const own = async (pc, real, fake) => {
+        const sent = {};
+        (await real.call(pc)).forEach((s) => { if (s.type === 'outbound-rtp') sent[s.kind] = s; });
+        return new Map(fake.map((s) => [s.id, s.type !== 'outbound-rtp' ? s
+            : { ...s, framesSent: (sent[s.kind] || {}).framesSent || 0, bytesSent: (sent[s.kind] || {}).bytesSent || 0 }]));
+    };"""
+
 # The page's own readings, replaced by the test's once it gives some (window.__stats: readings, or a function giving
 # the next readings each time, as IN_TURN makes).
 STATS = """(() => {
     const real = RTCPeerConnection.prototype.getStats;
+    """ + REPORT + """
     RTCPeerConnection.prototype.getStats = function (...args) {
         let fake = window.__stats;
         if (typeof fake === 'function') fake = fake();
         if (!fake || args.length) return real.apply(this, args);
-        return Promise.resolve(new Map(fake.map((s) => [s.id, s])));
+        return own(this, real, fake);
     };
 })();"""
 
@@ -46,6 +56,7 @@ STATS = """(() => {
 # group call; the others' connections give window.__stats.
 STATS_BY = """(() => {
     const real = RTCPeerConnection.prototype.getStats;
+    """ + REPORT + """
     RTCPeerConnection.prototype.getStats = function (...args) {
         if (args.length) return real.apply(this, args);
         const by = window.__statsBy || {};
@@ -54,7 +65,7 @@ STATS_BY = """(() => {
         if (c) c.people.forEach((peer, id) => { if (peer.pc === this && by[id]) fake = by[id]; });
         if (typeof fake === 'function') fake = fake();
         if (!fake) return real.apply(this, args);
-        return Promise.resolve(new Map(fake.map((s) => [s.id, s])));
+        return own(this, real, fake);
     };
 })();"""
 

@@ -321,6 +321,17 @@ out([JSON.parse(before), wants()]);""")
     assert got == [[one, one], [two, two]]
 
 
+def test_a_picture_has_its_limits_before_its_first_frame_with_whoever_offered_and_whoever_answered():
+    """The lines of whoever answers are made by the browser out of the offer, without the limits the page gives its own."""
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const first = (tab, to) => tab.limited.filter(([who]) => who === to.id).map(([, flows]) => flows);
+out([await until(() => stands(ada).ben === 'connected'), first(ada, ben), first(ben, ada)]);""")
+    assert got[0] is True
+    for flowed in got[1:]:
+        assert flowed and flowed[0] is False, got
+
+
 def test_a_track_is_played_once_a_frame_of_it_opened():
     got = run("""
 const [ada, ben] = await join('ada', 'ben');

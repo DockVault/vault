@@ -76,6 +76,9 @@ class Connection {
     }
     async setRemoteDescription(d) {
         if (this.signalingState === 'closed') throw new Error('closed');
+        // The lines of an offer are there once the browser has read it, not at once.
+        if (!this.lines.length) await rest(1);
+        if (this.signalingState === 'closed') throw new Error('closed');
         this.remoteDescription = d;
         this.signalingState = d.type === 'offer' ? 'have-remote-offer' : 'stable';
         if (!this.lines.length) this.addLines();
@@ -155,7 +158,7 @@ class Tab {
         Object.assign(this, {
             vault, who, id, device: `${who}-${++vault.windows}`, books: new Map(), made: 0, stopped: null, asked: 0,
             sound: `${who}'s voice`, picture: null, shows: 'camera', again: 0, line: Promise.resolve(),
-            tiles: new Map(), log: [], sign: new window.GroupCallSign.People((data) => vault.checks(this, data)),
+            tiles: new Map(), log: [], limited: [], sign: new window.GroupCallSign.People((data) => vault.checks(this, data)),
         });
     }
     page() {
@@ -197,7 +200,10 @@ class Tab {
             lines: (peer) => peer.pc.addLines(),
             open: () => {},
             outgoing: () => ({ audio: tab.sound, video: tab.picture, shows: tab.shows }),
-            sending: () => {},
+            // What a picture may carry is set on its line, where there is one: whether it was on its way already.
+            sending: (peer) => {
+                if (peer.pc.getTransceivers().length) tab.limited.push([peer.userId, peer.link.flows]);
+            },
             offered: () => {},
             answered: () => {},
             again(peer) {
