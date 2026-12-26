@@ -2036,6 +2036,8 @@ def test_of_what_is_over_nobody_is_told_and_nothing_says_so(win, people):
 
 def _beside(win):
     """A press beside the window, where the page has the app's own listener for it."""
+    # It slides in from a little below: until it stands, a press at the edge of the page still meets the page itself.
+    win.box.evaluate("(n) => Promise.all(n.getAnimations().map((a) => a.finished)).then(() => true)")
     win.page.mouse.click(180, 8)
 
 

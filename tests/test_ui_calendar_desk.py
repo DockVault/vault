@@ -1432,10 +1432,11 @@ FORGE = """async ({ kind = 'event', owner, subject, number, copies, words, to })
     const pem = `-----BEGIN PRIVATE KEY-----\\n${url(new Uint8Array(await crypto.subtle.exportKey('pkcs8',
         pair.privateKey)))}\\n-----END PRIVATE KEY-----`;
     const mine = await window.lib.importPrivateKeyPEM(pem, false);
-    const keys = CalendarKeys.make({ lib: window.lib, me: owner === to.id ? 'x' : owner, privateKey: () => mine,
+    const sender = owner === to.id ? '00000000-0000-4000-8000-000000000001' : owner;       // whoever, but not them
+    const keys = CalendarKeys.make({ lib: window.lib, me: sender, privateKey: () => mine,
         fingerprint: async () => 'none' });
     const point = Uint8Array.from(atob(to.point), (c) => c.charCodeAt(0));
-    const people = [{ id: owner === to.id ? 'x' : owner }, { id: to.id, point }];
+    const people = [{ id: sender }, { id: to.id, point }];
     const made = await keys.seal(kind, words, { owner, subject, number, copies, savedAt: 1700000000000, people });
     return { text: made.text, text_sha384: made.sha384, key: made.keys[to.id].key,
         key_sha384: made.keys[to.id].key_sha384, sender_key: url(raw) };
