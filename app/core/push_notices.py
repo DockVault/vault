@@ -155,7 +155,8 @@ EVENT_SOON = "calendar_soon"
 # several stand as one line on the screen, and no notice says which event it is of.
 EVENT_WORDS = {"calendar_invited": "Invitation to an event", "calendar_changed": "New time for an event",
                "calendar_cancelled": "Event cancelled", "calendar_vote": "A vote ends soon",
-               "calendar_suggested": "Suggests another time", "calendar_taken": "Took the time you suggested"}
+               "calendar_suggested": "Suggests another time", "calendar_taken": "Took the time you suggested",
+               "calendar_kept": "Keeps the time"}
 EVENT_KINDS = (EVENT_SOON, *EVENT_WORDS)
 EVENT_TAGS = {kind: kind.replace("_", "-") for kind in EVENT_KINDS}
 REMINDER_DAYS = 30

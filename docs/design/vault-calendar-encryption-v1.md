@@ -163,6 +163,13 @@ is not asked again. There is no note that says yes, so a page looks for this in 
 with is of an earlier revision, and its `proposes` is the one time the event has now. Where that is not so, the page
 says that the note says something else.
 
+**A suggestion the organiser put aside.** The organiser keeps the time as it is and tells the server so, with the person
+and the number of their answer; the server refuses it where that is not the answer it has by now. The answer and its
+note stay as they are: the note still names a time, as with a suggestion nobody has decided about, and the organiser
+can still take it. That the time was kept is the server's word alone, and nothing in the note says it: a page shows it
+as what the organiser did, beside the time of the event as the event's own text gives it, and reads no other answer
+from it. Whoever then suggests a time again gives a new answer with a new number, which is a new suggestion.
+
 **An answer that went along.** One time of a series can get an event of its own. Where that event is at the very time
 it stands for, the answers that counted for that time go along, and nobody is asked again: the server copies the
 answer, its number and its note as they are. The note is still bound to the series and wrapped for it, so a page that

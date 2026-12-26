@@ -43,7 +43,8 @@ from app.core import readers
 PLANNED, VOTE, CANCELLED = "planned", "vote", "cancelled"
 # What people are told of an event (News).
 INVITED, NEW_TIME, OFF, SUGGESTED, TAKEN = "invited", "changed", "cancelled", "suggested", "taken"
-MADE = "made"                       # a time somebody suggested with their answer; TAKEN: and its organiser took it
+# A time somebody suggested with their answer. Its organiser took it (TAKEN), or keeps the time as it is (KEPT).
+MADE, KEPT = "made", "kept"
 ANSWERS = ("yes", "no", "maybe")
 TAKES_PLACE, LEFT_OUT, ON_ITS_OWN = 0, 1, 2     # what a time of an event is (models.CalendarTime.what)
 EPOCH = datetime(1970, 1, 1)
@@ -166,11 +167,13 @@ class News(NamedTuple):
     """Something of an event that people are told (app/core/calendar_notices.py): that they are INVITED, that its time
     is another one (NEW_TIME; ``again``: whose answers that takes away, so they are asked anew) or that it is cancelled
     (OFF). Never its organiser, and never of what is over. The organiser is told that somebody suggests another time
-    (SUGGESTED), and whoever did that it was taken (TAKEN): they are asked nothing."""
+    (SUGGESTED), and whoever did that it was taken (TAKEN) or that the time stays (KEPT; ``starts``: when, where it is
+    one time): they are asked nothing."""
     kind: str
     event_id: uuid.UUID
     people: FrozenSet[str]
     again: FrozenSet[str] = frozenset()
+    starts: Optional[datetime] = None
 
 
 @dataclass
@@ -568,13 +571,14 @@ def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[
 def _take(db, event, save: Save, again: bool) -> str:
     """The time somebody suggested is the event's now, so that person has said yes to it: they are not asked again.
     Which time they suggested stands in their note alone, so this is the organiser's word until a page reads the note
-    (static/js/calendar_desk.js). Only what they suggested to the event as it was, and nothing they said since."""
+    (static/js/calendar_desk.js). Only what they suggested to the event as it was, and nothing they said since. One
+    that the organiser had put aside (KEPT) can still be taken."""
     from app.core.models import CalendarAnswer
     person, number = save.takes
     row = db.query(CalendarAnswer).populate_existing().filter(
         CalendarAnswer.event_id == event.id, CalendarAnswer.user_id == person,
         CalendarAnswer.time_at == ALL_TIMES).first()
-    if (row is None or (row.number, row.suggestion) != (number, MADE) or row.revision < event.asked_revision
+    if (row is None or row.number != number or row.suggestion not in (MADE, KEPT) or row.revision < event.asked_revision
             or person not in save.people or save.state != PLANNED or len(save.times) != 1 or not again):
         raise CalendarError(409, CHANGED, "changed")
     row.answer, row.revision, row.suggestion = "yes", event.revision, TAKEN
@@ -1056,6 +1060,36 @@ def answer(db, user, event_id, seen: Seen, word: str, *, time_at: datetime = ALL
     news = [News(SUGGESTED, event.id, frozenset({str(event.organiser_id)}))] if comes else []
     db.commit()
     return Done(event.id, _told(db, event, user) if others else {str(event.organiser_id), str(user.id)}, news=news)
+
+
+def keep_time(db, user, event_id, person, number: int) -> Done:
+    """``user`` keeps the time of their event as it is. ``person``, whose answer ``number`` suggests another one, is
+    told so, and their answer stays. Only that very suggestion: with one they made since, nothing is done."""
+    from app.core.models import CalendarAnswer, CalendarPerson, CalendarTime
+    require(user)
+    event, _mine = _held(db, user, event_id, own=True)
+    row = db.query(CalendarAnswer).populate_existing().filter(
+        CalendarAnswer.event_id == event.id, CalendarAnswer.user_id == as_id(person),
+        CalendarAnswer.number == number).first()
+    if row is None or row.suggestion not in (MADE, KEPT) or row.revision < event.asked_revision \
+            or event.state != PLANNED:
+        raise CalendarError(409, CHANGED, "changed")
+    if row.suggestion == KEPT:              # nobody is told a second time
+        db.commit()
+        return Done(event.id)
+    row.suggestion = KEPT
+    _new_marks(event, everybody=False)
+    _mark_mine(db.query(CalendarPerson).filter(CalendarPerson.event_id == event.id,
+                                               CalendarPerson.user_id == row.user_id).one())
+    news = []
+    if _ahead(_times_of(db, event.id), (event.month_from, event.month_to), datetime.utcnow()):
+        times = [row.time_at] if row.time_at != ALL_TIMES else [starts for (starts,) in db.query(
+            CalendarTime.starts_at).filter(CalendarTime.event_id == event.id,
+                                           CalendarTime.what == TAKES_PLACE).limit(2)]
+        news.append(News(KEPT, event.id, frozenset({str(row.user_id)}), starts=times[0] if len(times) == 1 else None))
+    tell = {str(user.id), str(row.user_id)}
+    db.commit()
+    return Done(event.id, tell, news=news)
 
 
 def answers(*, older: bool = False):

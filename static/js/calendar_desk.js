@@ -514,6 +514,8 @@
             if (after !== null ? !has.length : same(had, has) && !(other && has.length)) return 0;
             return others;
         }
+        // Another time stands in the note of this answer, and it can be taken: also where the organiser kept the time.
+        const isSuggested = ({ suggestion }) => suggestion === 'made' || suggestion === 'kept';
         /*
          * Whose suggestion the draft of an event takes, with the number of the answer it came with: { person, number },
          * or null. `notes`: what notes() found.
@@ -524,12 +526,12 @@
             const its = notes.find((note) => note.proposes && !note.differs && people.includes(note.person)
                 && same(note.proposes, times[0].slice(0, 2)) && sheet.event.people.some(({ id, answers }) =>
                 id === note.person && answers.some((one) => one.time === ALL && one.number === note.number
-                    && one.suggestion === 'made' && one.revision >= sheet.event.asked_revision)));
+                    && isSuggested(one) && one.revision >= sheet.event.asked_revision)));
             return its ? { person: its.person, number: its.number } : null;
         }
         // What was suggested to an event, read only where the vault says that something was.
         const suggested = async (sheet) => (sheet.event.own && sheet.event.people.some(({ answers }) =>
-            answers.some((one) => one.suggestion === 'made')) ? notes(sheet).catch(() => []) : []);
+            answers.some(isSuggested)) ? notes(sheet).catch(() => []) : []);
 
         // The draft that saves a sheet as it is, with `changes`.
         function draftOf(sheet, changes = {}) {
@@ -733,7 +735,7 @@
                 const taken = note.suggestion === 'taken';
                 const agrees_ = taken ? (along || words.revision < note.revision) && Boolean(only)
                         && same(only.slice(0, 2), words.proposes)
-                    : same([words.answer, Boolean(words.proposes)], [word, note.suggestion === 'made'])
+                    : same([words.answer, Boolean(words.proposes)], [word, isSuggested(note)])
                         && (!along ? words.revision === note.revision
                             : !counts || Boolean(only) && only[0] === event.replaces);
                 const differs = !agrees_ || !about || copies !== MARK[note.readers]
@@ -954,6 +956,7 @@
             leave: tell('POST', 'leave'),
             comeBack: tell('POST', 'come-back'),
             wayBack: tell('PUT', 'way-back'),                           // { person, open }: somebody who left
+            keepTime: tell('PUT', 'keep-time'),         // { person, number }: whose answer suggests another time
             // Every event of one person is left, some at a time; how many they were.
             leaveAll: async (organiser) => {
                 for (let count = 0; ;) {

@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 from test_calendar_core import (  # noqa: F401
-    DAY, NINE, SCOPE, WEEKLY, _answer, _change, _create, _listed, _me, _move, _row, _save, _seen, _times, _wraps, w)
+    DAY, NINE, SCOPE, WEEKLY, _answer, _change, _create, _listed, _me, _move, _refused, _row, _save,
+    _seen, _times, _wraps, w)
 from test_calendar_reminders import _browsers_host, _phone, _saved, told  # noqa: F401
 from test_host_accounts import _rows, world  # noqa: F401
 from test_push_notices import _at, _to
@@ -223,9 +224,48 @@ def test_a_suggestion_is_told_to_the_organiser_and_that_it_was_taken_to_who_made
     assert _bell(told, told.cyd) == [("calendar_changed", "ada changed the time of an event")]
 
 
+def _keep(told, id_, person, number, who=None):  # noqa: F811
+    with told.factory() as db:
+        return cal.keep_time(db, _me(db, who or told.ada), id_, person, number)
+
+
+def test_the_organiser_keeps_the_time_and_whoever_suggested_another_one_is_told_when_it_is(told):
+    """Mutations: the number is not looked at, told a second time, the time in UTC, the answer goes: caught."""
+    id_ = _create(told, told.ada, told.bob, told.cyd).id
+    _answer(told, told.bob, id_, 1, "maybe", suggests=True)
+    _answer(told, told.bob, id_, 1, "no", suggests=True)
+    _answer(told, told.cyd, id_, 1, "no")
+    for wrong in ((told.bob, 1), (told.cyd, 1), (told.dan, 1)):
+        assert _refused(_keep, told, id_, *wrong) == (409, "changed"), "not the suggestion they have made last, or none"
+    assert _refused(_keep, told, id_, told.bob, 2, told.bob)[0] == 404, "only its organiser does"
+    with told.factory() as db:
+        db.merge(m.CalendarBook(user_id=told.bob, zone="Europe/Athens"))
+        db.commit()
+    done = _send(told, _keep(told, id_, told.bob, 2))
+    assert _news(told, done) == [("kept", id_, {"bob"})] and done.tell == {str(told.ada), str(told.bob)}
+    there = (NINE[0] + timedelta(hours=2)).strftime("%a %d %B, %H:%M").replace(" 0", " ")
+    assert _bell(told, told.bob) == [("calendar_kept", f"ada keeps the time: {there}.")], "Athens is two hours ahead"
+    # A device is told by whom, and not when.
+    assert (told.jobs[-1].kind, told.jobs[-1].actor_id) == ("calendar_kept", str(told.ada))
+    [row] = [one for one in _rows(told, "calendar_answers", user_id=told.bob)]
+    assert (row["answer"], row["number"], row["suggestion"]) == ("no", 2, "kept")
+    assert _keep(told, id_, told.bob, 2).news == [], "nobody is told a second time"
+    # They suggest a time again: that is a new one. The organiser may also take what they had put aside.
+    assert _news(told, _answer(told, told.bob, id_, 1, "no", suggests=True)) == [("suggested", id_, {"ada"})]
+    assert _refused(_keep, told, id_, told.bob, 2) == (409, "changed")
+    _keep(told, id_, told.bob, 3)
+    taken = _change(told, told.ada, id_, 1, told.bob, told.cyd, times=(TEN,), takes=(told.bob, 3))
+    assert ("taken", id_, {"bob"}) in _news(told, taken)
+    # Without a time zone of theirs it does not say when: that would be a wrong time.
+    _answer(told, told.cyd, id_, 2, "no", suggests=True)
+    _send(told, _keep(told, id_, told.cyd, 2))
+    assert _bell(told, told.cyd) == [("calendar_kept", "ada keeps the time.")]
+
+
 def test_of_what_is_over_no_suggestion_is_told(told):
     id_ = _create(told, told.ada, told.bob, times=(LONG_AGO,)).id
     assert _answer(told, told.bob, id_, 1, "no", suggests=True).news == []
+    assert _keep(told, id_, told.bob, 1).news == [], "nor that it is kept"
 
 
 def test_one_save_tells_each_person_one_thing(told):

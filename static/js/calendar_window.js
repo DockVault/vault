@@ -421,6 +421,9 @@
                 else if (same(starts(old), starts(times))) out.push(`${who} changed single times of it.`);
                 else out.push(`${who} changed when it is.`);
             }
+            const keeps = ({ event: one }) => !one.own && one.people.some((its) => its.id === me.id
+                && its.answers.some((answer) => answer.suggestion === 'kept'));
+            if (keeps(is) && !keeps(was)) out.push(`${who} keeps the time.`);
             const other = !w || !w0 ? [] : [['title', 'the title'], ['place', 'the place'], ['icon', 'the icon'],
                 ['text', 'what is said about it']].filter(([name]) => w[name] !== w0[name]).map(([, text]) => text);
             if (e.readers !== e0.readers) other.push('who can read it');
@@ -542,6 +545,14 @@
                         button('btn btn-primary', save, 'Take this time')],
                 });
             }
+            // The time stays, and whoever suggested another one is told. Where they have suggested yet another one
+            // meanwhile, that one is shown and nothing is done (anew).
+            const keep = (person, number) => W.run(async () => {
+                await desk.keepTime(event.id, { person, number });
+                saved(event.id);
+                corner(`The time stays. ${W.nameOf(person)} is told.`);
+                await reload(W, event.id, at);
+            }, anew(W, at));
             if (event.state === 'vote' && w && !cancelled) {
                 const inside = el('div');
                 box.append(inside);
@@ -602,7 +613,7 @@
                 box.append(says('info', line(`${all} ${left.length === 1 ? 'has' : 'have'} left this event. Only they `
                     + 'can come back, as long as you let them.'), leftPeople(W, event, left)));
             }
-            drawPeople(W, sheet, at, people, null, take, cancelled);
+            drawPeople(W, sheet, at, people, null, { take, keep }, cancelled);
             const follow = (next) => W.swap(step, sheetStep(W, next, at, answered ? answered.typed() : typed));
             if (cancelled) {
                 return Object.assign(step, goneSheet(W, sheet, { box, foot, top, others, does }), { follow });
@@ -666,7 +677,7 @@
                     button('cal-quiet', () => W.go(leaveStep(W, sheet, at)), 'Leave this event'))));
             }
             if (others.length) {
-                desk.notes(sheet).then((notes) => drawPeople(W, sheet, at, people, notes, take), () => {
+                desk.notes(sheet).then((notes) => drawPeople(W, sheet, at, people, notes, { take, keep }), () => {
                     people.after(el('small', null, 'What was written with the answers could not be read.'));
                 });
             }
@@ -721,7 +732,7 @@
 
         // Each person's row. `notes` are there a moment later: until then nothing is said of whose word an answer is.
         // Of an event that is `cancelled` it says who was in it, and nothing more.
-        function drawPeople(W, sheet, at, list, notes, take, cancelled = false) {
+        function drawPeople(W, sheet, at, list, notes, does, cancelled = false) {
             const { event, words: w } = sheet;
             const named = (person) => (person.id === me.id ? `${W.nameOf(me.id)} (you)` : W.nameOf(person.id));
             const invited = event.people.filter((person) => person.id !== event.organiser);
@@ -753,11 +764,18 @@
                 else if (note && note.proposes) {
                     about.push(el('small', null, `Suggests ${whenText(note.proposes, event.all_day, O.zone)}`));
                     const single = w && !event.all_day && w.when.length === 1 && !w.when[0].rule;
+                    const its_ = el('div', 'cal-both');
                     if (event.own && single && its.time === ALL && !note.differs) {
-                        about.push(button('btn btn-secondary btn-sm',
-                            () => take(note.proposes, person.id, note.number), 'Take this time'));
+                        its_.append(button('btn btn-secondary btn-sm',
+                            () => does.take(note.proposes, person.id, note.number), 'Take this time'));
                     }
+                    if (event.own && event.state === 'planned' && suggested === 'made') {
+                        its_.append(button('btn btn-secondary btn-sm', () => does.keep(person.id, note.number),
+                            'Keep the time'));
+                    }
+                    if (its_.childElementCount) about.push(its_);
                 } else if (suggested) about.push(el('small', null, 'Suggests another time.'));
+                if (suggested === 'kept') about.push(el('small', null, 'You keep the time.'));
                 return el('li', 'cal-person', F.face(W.nameOf(person.id), its ? `is-${its.answer}` : ''),
                     el('div', null, named(person), ...about),
                     el('small', 'cal-state', its ? SAID[its.answer] : 'Not answered'));
@@ -810,7 +828,8 @@
                 : event.series && event.times.length && event.times[0][0] !== event.replaces
                     ? 'The time has changed. Please answer.' : null;
             const says_ = asked || (its && its.suggestion === 'taken'
-                ? `${W.nameOf(event.organiser)} took the time you suggested.` : null);
+                ? `${W.nameOf(event.organiser)} took the time you suggested.` : its && its.suggestion === 'kept'
+                    ? `${W.nameOf(event.organiser)} keeps the time: ${shortText([at], event.all_day)}.` : null);
             const canWrite = sheet.by === 'key';
             if (canWrite && sheet.words.may_propose && !event.all_day) {
                 row.append(button('btn btn-secondary', () => W.go(anotherStep(W, sheet, at, time, does, typed)),

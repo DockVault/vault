@@ -138,7 +138,7 @@ class SavedAgain(Event):
 
 
 class Suggested(Body):
-    """Whose suggestion of another time a save takes, and the number of the answer it came with."""
+    """Whose suggestion of another time is taken or put aside, and the number of the answer it came with."""
     person: uuid.UUID
     number: Number
 
@@ -505,6 +505,14 @@ def way_back_to_event(event_id: uuid.UUID, body: WayBack, current_user: User = D
     """Whether ``person``, who left the caller's event by themselves, can come back to it (``open``)."""
     return _told(_run(db, current_user, OWN_LIMIT, lambda: cal.way_back(
         db, current_user, event_id, body.person, open_=body.open)))
+
+
+@router.put("/calendar/events/{event_id}/keep-time")
+def keep_the_time(event_id: uuid.UUID, body: Suggested, current_user: User = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
+    """The caller's event stays when it is, for the ``person`` whose answer ``number`` suggests another time."""
+    return _told(_run(db, current_user, OWN_LIMIT, lambda: cal.keep_time(
+        db, current_user, event_id, body.person, body.number)), current_user)
 
 
 @router.delete("/calendar/events/{event_id}")

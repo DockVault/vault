@@ -322,6 +322,7 @@ def test_without_a_calendar_every_route_refuses(r):
              ("POST", f"/calendar/events/{id_}/come-back", None), ("GET", "/calendar/left", None),
              ("GET", "/calendar/waiting", None),
              ("PUT", f"/calendar/events/{id_}/way-back", {"person": str(r.bob), "open": False}),
+             ("PUT", f"/calendar/events/{id_}/keep-time", {"person": str(r.bob), "number": 1}),
              ("POST", "/calendar/leave-all", {"organiser": str(r.bob)}),
              ("POST", "/calendar/public-keys", {"people": [str(r.bob)]}),
              ("PUT", f"/calendar/events/{id_}/mine", {"shows_as": "busy", "reminder_minutes": 5}),

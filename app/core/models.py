@@ -5890,9 +5890,10 @@ class CalendarAnswer(Base):
     answers to this event, and the note is bound to it. ``readers`` says who can open the note, as for an event, and is
     empty where there is none. An answer to one time of a series goes along to the event that this time gets of its own
     (app/core/calendar.py _take_along): a row there with the same note, still bound to the series, and the revision 0
-    where the others in it could not see it. ``suggestion``: the note suggests another time ('made'; which one, the note alone says),
-    or the organiser took it ('taken'): then the answer is a yes to the revision that has that time, and the note is
-    still the one it was suggested with. Goes with the person's place in the event."""
+    where the others in it could not see it. ``suggestion``: the note suggests another time ('made'; which one, the note
+    alone says), and the organiser keeps the time as it is ('kept'; the answer stays) or took it ('taken'): then the
+    answer is a yes to the revision that has that time, and the note is still the one it was suggested with. Goes with
+    the person's place in the event."""
     __tablename__ = 'calendar_answers'
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -5920,7 +5921,7 @@ class CalendarAnswer(Base):
         CheckConstraint("answer IN ('yes', 'no', 'maybe')", name='ck_calendar_answer'),
         CheckConstraint('number >= 1 AND revision >= 0', name='ck_calendar_answer_numbers'),
         CheckConstraint("readers IS NULL OR readers IN ('server', 'nobody')", name='ck_calendar_answer_readers'),
-        CheckConstraint("suggestion IS NULL OR (sealed_note IS NOT NULL AND (suggestion = 'made' "
+        CheckConstraint("suggestion IS NULL OR (sealed_note IS NOT NULL AND (suggestion IN ('made', 'kept') "
                         "OR (suggestion = 'taken' AND answer = 'yes')))", name='ck_calendar_answer_suggestion'),
         CheckConstraint(' AND '.join(f'(sealed_note IS NULL) = ({column} IS NULL)' for column in (
             'readers', 'sealed_organiser_key', 'organiser_key_sha384', 'sealed_own_key', 'own_key_sha384',

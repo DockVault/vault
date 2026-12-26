@@ -3,7 +3,8 @@ them, the time is another one, it is cancelled, or a vote they have no answer to
 and a notice on their devices (app/core/push_notices.py); no email.
 
 - Who organises the event is named, as the server knows it; what the event is, or when, is in no notice: the server
-  does not know the one, and the page shows both.
+  does not know the one, and the page shows both. One line in the bell says when: that an organiser keeps the time,
+  for whoever suggested another one. No device is told it.
 - Nobody is told of what is over, of what they did themselves, or twice of one save: whoever is invited is not also
   told that the time is another one. Somebody taken out is not told: their page shows the event no more.
 - The bell has one line for each event and kind, the newest; a cancellation takes the others of its event away.
@@ -12,6 +13,7 @@ and a notice on their devices (app/core/push_notices.py); no email.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from typing import Iterable, List, Optional, Set, Tuple
 
 from app.core import calendar as cal
@@ -25,9 +27,11 @@ _WORDS = {
     cal.OFF: "{name} cancelled an event",
     cal.SUGGESTED: "{name} suggests another time for an event",
     cal.TAKEN: "{name} took the time you suggested",
+    cal.KEPT: "{name} keeps the time",
     VOTE: "A vote about the time of an event of {name} ends soon",
 }
 AGAIN = ". Please answer again."                 # to those whose answers a new time took away
+_OF_THE_TIME = (cal.NEW_TIME, cal.TAKEN, cal.KEPT)          # the newest of these takes the place of the others
 ORGANISER_GONE = ("Events in your calendar were cancelled", "The account of whoever organised them was deleted.")
 
 
@@ -42,28 +46,49 @@ def send(news: Iterable[cal.News], by_whom=None) -> None:
     by = by_whom and (by_whom.id, by_whom.username)
     told: Set[str] = set()
     news = list(news)
-    for kind in (cal.INVITED, cal.TAKEN, cal.NEW_TIME, cal.OFF, cal.SUGGESTED):
+    for kind in (cal.INVITED, cal.TAKEN, cal.KEPT, cal.NEW_TIME, cal.OFF, cal.SUGGESTED):
         for one in news:
             people = sorted(one.people - told) if one.kind == kind else ()
             if people:
                 told.update(people)
                 for some, again in ((set(people) - one.again, False), (set(people) & one.again, True)):
                     if some:
-                        _tell(kind, one.event_id, sorted(some), by, again)
+                        _tell(kind, one.event_id, sorted(some), by, again, one.starts)
 
 
-def _tell(kind: str, event_id, people: List[str], by: Optional[tuple], again: bool) -> None:
+def _tell(kind: str, event_id, people: List[str], by: Optional[tuple], again: bool,
+          starts: Optional[datetime] = None) -> None:
     from app.api.api_server import _notify_users
     from app.core import push_notices
     title, body = (_WORDS[kind].format(name=by[1]), None) if by else ORGANISER_GONE
     if again:
         title += AGAIN
+    if kind == cal.KEPT:                            # said to one person
+        title += _when(starts, people[0])
     # Several people's suggestions for one event stand beside each other; everything else has one line for each event.
     prefix = _prefix(kind, event_id) + (f":{by[0]}" if kind == cal.SUGGESTED else "")
-    gone = _WORDS if kind == cal.OFF else (cal.NEW_TIME, cal.TAKEN) if kind in (cal.NEW_TIME, cal.TAKEN) else ()
+    gone = _WORDS if kind == cal.OFF else _OF_THE_TIME if kind in _OF_THE_TIME else ()
     people = _make_way(people, [prefix, *(_prefix(one, event_id) for one in gone)])
     _notify_users(people, kind_of(kind), title, body, target=TARGET, dedup_prefix=prefix)
     push_notices.after_event(kind_of(kind), by and by[0], event_id, people)
+
+
+def _when(starts: Optional[datetime], person: str) -> str:
+    """": Tue 9 March, 10:00." in the time zone ``person`` gave their calendar; "." where it is not one time or they
+    gave none: a time in another zone than theirs would be a wrong one."""
+    from zoneinfo import ZoneInfo
+    from app.core.database import get_db_context
+    from app.core.models import CalendarBook
+    try:
+        with get_db_context() as db:
+            zone = db.query(CalendarBook.zone).filter(CalendarBook.user_id == uuid.UUID(person)).scalar()
+        if starts is None or not zone:
+            return "."
+        there = starts.replace(tzinfo=timezone.utc).astimezone(ZoneInfo(zone))
+        return f": {there:%a} {there.day} {there:%B}, {there:%H:%M}."
+    except Exception as exc:  # noqa: BLE001 -- the line says who keeps the time, and the page when that is
+        print(f"⚠ calendar notice without its time: {type(exc).__name__}")
+        return "."
 
 
 def tell_of_vote(event_id, ends: int, people: Iterable[str], organiser_id, name: str) -> List[str]:

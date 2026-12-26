@@ -143,6 +143,7 @@ ROUTES = {
     "POST /calendar/events/{event_id}/leave": USER,
     "POST /calendar/events/{event_id}/come-back": USER,
     "PUT /calendar/events/{event_id}/way-back": USER,
+    "PUT /calendar/events/{event_id}/keep-time": USER,
     "POST /calendar/leave-all": USER,
     "GET /calendar/left": USER,
     "GET /calendar/waiting": USER,

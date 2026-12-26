@@ -688,6 +688,36 @@ def test_another_time_is_suggested_and_taken(win, people):
     expect(win.box.locator(".cal-again")).to_have_count(0)
 
 
+def test_the_organiser_keeps_the_time_and_the_suggestion_is_put_aside(win, people):
+    """Beside "Take this time" there was nothing for a no. Mutations: the row still offers it, a newer suggestion is put
+    aside unseen, the person's own answer goes: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    half_two, three = ([at(DAY, "14:30") // 1000, at(DAY, "15:30") // 1000], [at(DAY, "15:00") // 1000,
+                                                                          at(DAY, "16:00") // 1000])
+    people.do("bob", ANSWER, id_, {"answer": "maybe", "proposes": half_two})
+    win.open("ada", id_)
+    row = win.box.locator(".cal-person", has_text="bob")
+    expect(row.get_by_role("button")).to_have_text(["Take this time", "Keep the time"])
+    # Meanwhile bob suggests yet another time. That one is shown, and nothing is put aside.
+    people.do("bob", ANSWER, id_, {"answer": "no", "proposes": three})
+    win.press("Keep the time")
+    expect(row).to_contain_text(re.compile("15:00|3:00"))
+    expect(win.box.locator(".cal-news")).to_have_text(re.compile("just now.*suggests another time.*Nothing was done"))
+    assert people.read("bob", id_)["event"]["people"][1]["answers"][0]["suggestion"] == "made"
+    win.press("Keep the time")
+    expect(row).to_contain_text("You keep the time.")
+    expect(row.get_by_role("button")).to_have_text(["Take this time"])
+    assert win.said() == "The time stays. bob is told."
+    win.open("bob", id_)
+    expect(win.box.locator(".cal-answer")).to_contain_text(f"ada keeps the time: {win.when(DAY, '09:00')}.")
+    expect(win.box.get_by_role("button", name="No", exact=True)).to_have_attribute("aria-pressed", "true")
+    # It can still be taken.
+    win.open("ada", id_)
+    win.press("Take this time")
+    expect(row).to_contain_text("Suggested this time.")
+    expect(row).not_to_contain_text("something else")
+
+
 def test_taking_a_time_asks_first_where_others_have_answered(win, people):
     id_ = people.save("ada", people.new("ada", "bob", "cyd"))
     people.do("cyd", ANSWER, id_, {"answer": "yes"})
