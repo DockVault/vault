@@ -84,7 +84,7 @@ input[type="password"], input[type="text"] {
 }
 input[type="password"]:hover, input[type="text"]:hover { border-color: var(--line-strong); }
 input[type="password"]:focus, input[type="text"]:focus {
-    outline: none; border-color: var(--brand-secondary); box-shadow: var(--focus-ring);
+    outline: none; border-color: var(--focus-color); box-shadow: var(--focus-edge);
 }
 button {
     width: 100%; min-height: 38px; margin: 0; padding: .6rem 1rem;
@@ -150,7 +150,7 @@ button.quiet:hover:not(:disabled), .files .remove:hover:not(:disabled), .row but
 .drop:focus-within { border-color: var(--brand-secondary); box-shadow: var(--focus-ring); }
 /* The file input inside is invisible, so the keyboard's focus shows on the zone: a solid outline in the link
    colour, which reads on the light ground and the dark one. */
-.drop:has(input[type="file"]:focus-visible) { outline: 3px solid var(--brand-secondary); outline-offset: 2px; }
+.drop:has(input[type="file"]:focus-visible) { outline: 3px solid var(--focus-color); outline-offset: 2px; }
 .drop strong { color: var(--text-primary); }
 .drop input[type="file"] { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
 .files { list-style: none; margin: 0 0 1rem; padding: 0; }

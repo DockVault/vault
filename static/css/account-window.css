@@ -37,7 +37,7 @@
 .us-tab:hover { color: var(--text-primary); }
 .us-tab[aria-selected="true"] { color: var(--text-primary); border-bottom-color: var(--brand-secondary); }
 .us-tab:focus-visible {
-    outline: 2px solid var(--brand-secondary);
+    outline: 2px solid var(--focus-color);
     outline-offset: -4px;
     border-radius: var(--radius-sm);
 }

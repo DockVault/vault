@@ -47,7 +47,7 @@
     /* Interactive States */
     --hover-overlay: rgba(0, 0, 0, 0.04);
     --active-overlay: rgba(0, 0, 0, 0.08);
-    --focus-ring: 0 0 0 3px rgba(59, 130, 246, 0.2);
+    --focus-ring: 0 0 0 1px var(--surface-0), 0 0 0 3px var(--brand-secondary);
     
     /* Elevation System - Shadows */
     --shadow-xs: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
@@ -340,6 +340,11 @@ html[data-sign-in-hold="out"] .sign-in-hold-back { display: none; }
 /* The vault did not answer as the page started: said above the fields, with its two buttons (session-tabs.js). */
 #login-still { display: block; }
 #login-still[hidden] { display: none; }
+
+/* The browser draws the sign in a field for a date or a time, and what opens from it, itself: light ones in the dark. */
+[data-theme="dark"] input:is([type="date"], [type="time"], [type="datetime-local"], [type="month"], [type="week"]) {
+    color-scheme: dark;
+}
 
 /* ============================================================================
    CONTINUED IN NEXT MESSAGE...

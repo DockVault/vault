@@ -30,7 +30,7 @@
 .call-btn .icon { width: 20px; height: 20px; }
 .call-btn:hover:not(:disabled) { background: #26323f; }
 .call-btn:active:not(:disabled) { transform: scale(.95); }
-.call-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--call-brand) 55%, transparent); }
+.call-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .call-btn:disabled { opacity: .4; cursor: default; }
 .call-btn.is-off { background: #f1f5f9; color: #0f172a; border-color: transparent; }
 .call-btn.is-off:hover:not(:disabled) { background: #e2e8f0; }

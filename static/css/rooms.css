@@ -25,7 +25,7 @@ html[data-guest] #contacts-btn { display: none !important; }
 }
 button.rooms-card { cursor: pointer; }
 button.rooms-card:hover { border-color: var(--brand-secondary); }
-button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 2px; }
+button.rooms-card:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 2px; }
 .rooms-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rooms-card-name { font-weight: 600; overflow-wrap: anywhere; }
 .rooms-card-meta { line-height: 1.4; overflow-wrap: anywhere; }
@@ -100,7 +100,7 @@ button.rooms-card:focus-visible { outline: 2px solid var(--brand-secondary); out
 .btn.rooms-danger { color: var(--error-strong, var(--error)); }
 .btn.rooms-danger:hover { background: color-mix(in srgb, var(--error) 10%, transparent); color: var(--error-strong, var(--error)); }
 /* Add files, where the browser would no longer open the picker by itself: Upload is shown ready (static/js/rooms.js). */
-#upload-file-btn.rooms-upload-ready { box-shadow: var(--focus-ring, 0 0 0 3px rgba(59, 130, 246, .45)); }
+#upload-file-btn.rooms-upload-ready { box-shadow: var(--focus-ring); }
 
 /* An empty page or list (static/js/rooms.js emptyState), as the Chats page has them. */
 .rooms-empty {

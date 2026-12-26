@@ -105,7 +105,7 @@ html[data-ui="v2"] .act-who .person-avatar { border-radius: 5px; }
 [data-card-name][tabindex]:hover .person-name, [data-card-name][tabindex]:not(.person-chip):hover {
     text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px;
 }
-[data-card-name][tabindex]:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 2px; }
+[data-card-name][tabindex]:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 2px; }
 
 .person-card {
     position: fixed; z-index: 1290; box-sizing: border-box; width: min(320px, calc(100vw - 16px));
@@ -115,7 +115,7 @@ html[data-ui="v2"] .act-who .person-avatar { border-radius: 5px; }
     animation: person-card-in .12s ease-out;
 }
 .person-card:focus { outline: none; }
-.person-card:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 2px; }
+.person-card:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 2px; }
 @keyframes person-card-in { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .person-card { animation: none; } }
 
@@ -145,7 +145,7 @@ html[data-ui="v2"] .person-card-head .person-avatar { border-radius: 14px; }
     background: var(--hover-overlay, var(--surface-2)); color: var(--text-primary);
 }
 .person-card-close:focus-visible, .person-card-copy:focus-visible {
-    outline: 2px solid var(--brand-secondary); outline-offset: 0;
+    outline: 2px solid var(--focus-color); outline-offset: 0;
 }
 .person-card-lines { margin-top: .75rem; padding-top: .5rem; border-top: 1px solid var(--line, var(--surface-3)); }
 .person-card-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 2px 0; }
@@ -173,7 +173,7 @@ html[data-ui="v2"] .person-card-head .person-avatar { border-radius: 14px; }
     width: min(256px, 100%); aspect-ratio: 1; border-radius: 50%; cursor: move; touch-action: none;
     border: 1px solid var(--border-color, var(--line));
 }
-.my-photo-square:focus-visible { outline: 3px solid var(--brand-secondary); outline-offset: 3px; }
+.my-photo-square:focus-visible { outline: 3px solid var(--focus-color); outline-offset: 3px; }
 .my-photo-zoom { display: flex; align-items: center; gap: var(--space-sm); width: min(256px, 100%); }
 .my-photo-zoom input { flex: 1 1 auto; min-width: 0; }
 .my-photo-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-sm); }

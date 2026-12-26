@@ -214,8 +214,8 @@ button.chat-head-title:focus-visible { outline: none; box-shadow: var(--focus-ri
 .chat-head-edit {
     font: inherit; font-size: var(--text-lg); font-weight: 600; color: var(--text-primary);
     padding: 1px 6px; margin-left: -6px; width: min(100%, 360px);
-    border: 1px solid color-mix(in srgb, var(--brand-secondary) 60%, transparent); border-radius: 6px;
-    background: var(--chat-panel); outline: none; box-shadow: 0 0 0 3px var(--brand-glow);
+    border: 1px solid var(--focus-color); border-radius: 6px;
+    background: var(--chat-panel); outline: none; box-shadow: var(--focus-edge);
 }
 .chat-head-sub { font-size: 12px; color: var(--chat-label); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.chat-head-sub { border: 0; background: none; padding: 0; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
@@ -503,7 +503,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
     box-shadow: 0 1px 2px rgba(16, 24, 40, .05);
     transition: border-color 140ms ease, box-shadow 140ms ease;
 }
-.chat-composer-row:focus-within { border-color: color-mix(in srgb, var(--brand-secondary) 55%, transparent); box-shadow: 0 0 0 3px var(--brand-glow); }
+.chat-composer-row:focus-within { border-color: var(--focus-color); box-shadow: var(--focus-edge); }
 .chat-closed {
     max-width: none; margin: 0; padding: 12px 16px; text-align: center; color: var(--text-secondary);
     border-top: 1px solid var(--chat-line);
@@ -563,7 +563,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 }
 .chat-menu-item .icon { color: var(--text-secondary); width: 16px; height: 16px; }
 .chat-menu-item:hover, .chat-menu-item:focus { background: var(--chat-hover); outline: none; }
-.chat-menu-item:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--brand-secondary) 55%, transparent); }
+.chat-menu-item:focus-visible { box-shadow: var(--focus-inset); }
 .chat-menu-item.is-danger, .chat-menu-item.is-danger .icon { color: var(--error-strong, var(--error)); }
 .chat-menu-item.is-danger { margin-top: 4px; position: relative; }
 .chat-menu-item:not(.is-danger) + .chat-menu-item.is-danger::before {

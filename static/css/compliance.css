@@ -26,6 +26,7 @@
 .compliance .cmp-table td, .compliance .cmp-table th { padding: 6px 8px; vertical-align: top; }
 .compliance .cmp-case-row { cursor: pointer; }
 .compliance .cmp-case-row:hover, .compliance .cmp-case-row:focus { background: var(--hover-overlay); outline: none; }
+.compliance .cmp-case-row:focus-visible { box-shadow: var(--focus-inset); }
 .compliance .cmp-yours { margin-left: 4px; }
 .compliance .cmp-row-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 

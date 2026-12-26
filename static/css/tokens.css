@@ -60,7 +60,13 @@
 
     --hover-overlay: rgba(22,25,31,.05);
     --active-overlay: rgba(22,25,31,.09);
-    --focus-ring: 0 0 0 1px var(--surface-0), 0 0 0 3px rgba(13,148,136,.45);
+    /* What has the focus: solid, 3 to 1 or better on every surface in every accent. --focus-edge is a field's own
+       border made twice as wide; --focus-inset for what has no room around it, with a thin line inside the colour, so
+       that it is seen on the accent itself. */
+    --focus-color: var(--brand-strong);
+    --focus-ring: 0 0 0 1px var(--surface-0), 0 0 0 3px var(--focus-color);
+    --focus-edge: 0 0 0 1px var(--focus-color);
+    --focus-inset: inset 0 0 0 2px var(--focus-color), inset 0 0 0 3px var(--surface-0);
 
     /* Flat design: shadows only for overlays */
     --shadow-xs: none;
@@ -137,7 +143,7 @@
 
     --hover-overlay: rgba(255,255,255,.05);
     --active-overlay: rgba(255,255,255,.09);
-    --focus-ring: 0 0 0 1px var(--surface-0), 0 0 0 3px rgba(45,212,191,.50);
+    --focus-color: var(--brand-secondary);
 
     --shadow-xs: none;
     --shadow-sm: none;

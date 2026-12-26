@@ -227,7 +227,7 @@ button.act-now-row:hover .act-now-label { color: var(--text-secondary); text-dec
 .act-chart.has-sel .act-col.is-hover { opacity: 1; }
 .act-hits { position: absolute; inset: 0; }
 .act-hit { position: absolute; top: 0; bottom: 0; margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer; }
-.act-hit:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: -2px; border-radius: var(--radius-sm); }
+.act-hit:focus-visible { outline: 2px solid var(--focus-color); outline-offset: -2px; border-radius: var(--radius-sm); }
 .act-tip {
     position: absolute; z-index: 30; pointer-events: none; min-width: 140px; padding: 6px 9px;
     font-size: 12px; line-height: 1.45; text-transform: none; letter-spacing: 0; white-space: nowrap;
@@ -427,7 +427,7 @@ button.act-now-row:hover .act-now-label { color: var(--text-secondary); text-dec
 .activity-table td .badge { padding-top: 0; padding-bottom: 0; line-height: 16px; }
 .activity-table tbody tr.act-row:hover { background: var(--hover-overlay); }
 .activity-table tbody tr.act-row.is-selected { background: var(--act-row-sel); }
-.act-row:focus-visible, .act-card:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: -2px; }
+.act-row:focus-visible, .act-card:focus-visible { outline: 2px solid var(--focus-color); outline-offset: -2px; }
 .act-row.is-bad > td:first-child, .act-card.is-bad { box-shadow: inset 3px 0 0 var(--act-bad); }
 .act-row.is-warn > td:first-child, .act-card.is-warn { box-shadow: inset 3px 0 0 var(--warning); }
 .activity-table tbody tr.act-row.is-new, .act-card.is-new { background: var(--act-new); }

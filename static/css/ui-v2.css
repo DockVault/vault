@@ -72,7 +72,13 @@
 
     --hover-overlay: rgba(22,25,31,.05);
     --active-overlay: rgba(22,25,31,.09);
-    --focus-ring: 0 0 0 1px var(--surface-0), 0 0 0 3px rgba(13,148,136,.45);
+    /* What has the focus: solid, 3 to 1 or better on every surface in every accent. --focus-edge is a field's own
+       border made twice as wide; --focus-inset for what has no room around it, with a thin line inside the colour, so
+       that it is seen on the accent itself. */
+    --focus-color: var(--brand-strong);
+    --focus-ring: 0 0 0 1px var(--surface-0), 0 0 0 3px var(--focus-color);
+    --focus-edge: 0 0 0 1px var(--focus-color);
+    --focus-inset: inset 0 0 0 2px var(--focus-color), inset 0 0 0 3px var(--surface-0);
 
     /* Flat design: shadows only for overlays */
     --shadow-xs: none;
@@ -149,7 +155,7 @@
 
     --hover-overlay: rgba(255,255,255,.05);
     --active-overlay: rgba(255,255,255,.09);
-    --focus-ring: 0 0 0 1px var(--surface-0), 0 0 0 3px rgba(45,212,191,.50);
+    --focus-color: var(--brand-secondary);
 
     --shadow-xs: none;
     --shadow-sm: none;
@@ -436,7 +442,7 @@ code { background: var(--surface-2); color: var(--text-primary); border-radius: 
 .accent-swatch:hover, .bg-swatch:hover { transform: scale(1.1); }
 .accent-swatch:focus-visible, .bg-swatch:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .accent-swatch.selected, .bg-swatch.selected { box-shadow: 0 0 0 1px var(--surface-0), 0 0 0 3px var(--text-primary); }
-.accent-swatch.selected:focus-visible, .bg-swatch.selected:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 4px; }
+.accent-swatch.selected:focus-visible, .bg-swatch.selected:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 4px; }
 .color-custom { width: 22px; height: 22px; padding: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); background: none; cursor: pointer; overflow: hidden; }
 .color-custom::-webkit-color-swatch-wrapper { padding: 0; }
 .color-custom::-webkit-color-swatch { border: none; border-radius: var(--radius-sm); }
@@ -598,9 +604,10 @@ input[type="search"], input[type="datetime-local"], select, textarea {
 input:hover, select:hover, textarea:hover { border-color: var(--line-strong); }
 .form-control:focus, .form-input:focus, .form-textarea:focus, .form-select:focus,
 input:focus, select:focus, textarea:focus {
-    outline: none; border-color: var(--brand-secondary); box-shadow: var(--focus-ring);
+    outline: none; border-color: var(--focus-color); box-shadow: var(--focus-edge);
     background: var(--surface-0);
 }
+input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]):focus { box-shadow: var(--focus-ring); }
 .form-control::placeholder, .form-input::placeholder, input::placeholder, textarea::placeholder { color: var(--text-disabled); }
 /* Dark --text-disabled sits too close to the field bg — placeholders step up
    one rung so hint text stays legible. */
@@ -1030,6 +1037,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand-secondar
 }
 .seg-btn + .seg-btn { border-left: 1px solid var(--line); }
 .seg-btn:hover { background: var(--surface-2); color: var(--text-primary); }
+.seg-btn:focus-visible { outline: none; box-shadow: var(--focus-inset); }      /* its group cuts off what stands out */
 .seg-btn.active { background: var(--surface-2); color: var(--brand-strong); }
 [data-theme="dark"] .seg-btn.active { color: var(--brand-secondary); }
 /* Keep stroke-style view icons from being flood-filled when the button is active */
@@ -1163,7 +1171,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand-secondar
     background: var(--surface-0); box-shadow: none; transition: border-color var(--transition-fast);
 }
 .file-tile:hover { box-shadow: none; border-color: var(--line-strong); }
-.file-tile.is-selected { border-color: var(--brand-secondary); box-shadow: var(--focus-ring); }
+.file-tile.is-selected { border-color: var(--brand-secondary); box-shadow: 0 0 0 3px var(--brand-glow); }
 .file-tile .tile-icon { color: var(--brand-secondary); }
 .file-tile .tile-icon .icon { width: 30px; height: 30px; }
 .file-tile.is-folder .tile-icon { color: var(--warning); }
@@ -1250,7 +1258,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand-secondar
 [data-theme="dark"] .up-btn-text:hover { color: var(--brand-secondary); }
 
 /* Focus-visible parity across all interactive hooks in these sections */
-.seg-btn:focus-visible, .vault-fav:focus-visible, .vault-del:focus-visible,
+.vault-fav:focus-visible, .vault-del:focus-visible,
 .files-table .action-btn:focus-visible, .file-tile .action-btn:focus-visible,
 .up-btn:focus-visible, .up-btn-text:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 
@@ -1326,7 +1334,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand-secondar
     transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 .toolbar-search input::placeholder { color: var(--text-tertiary); }
-.toolbar-search input:focus { outline: none; border-color: var(--brand-secondary); box-shadow: var(--focus-ring); }
+.toolbar-search input:focus { outline: none; border-color: var(--focus-color); box-shadow: var(--focus-edge); }
 /* Filter selects: auto width, dense (override base full-width form-control). */
 .toolbar-select { width: auto; min-width: 140px; flex: 0 0 auto; min-height: 32px; padding: .35rem .55rem; font-size: var(--text-sm); border-width: 1px; }
 .toolbar-count { margin-left: auto; color: var(--text-tertiary); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
@@ -1437,7 +1445,7 @@ button.chip:hover { filter: brightness(1.06); }
     background: var(--surface-1); color: var(--text-primary);
 }
 .cred-code { display: block; white-space: nowrap; overflow-x: auto; user-select: all; line-height: 1.6; }
-.cred-field-input:focus { outline: none; border-color: var(--brand-secondary); box-shadow: var(--focus-ring); }
+.cred-field-input:focus { outline: none; border-color: var(--focus-color); box-shadow: var(--focus-edge); }
 .cred-copy-btn { flex: 0 0 auto; white-space: nowrap; }
 .cred-copy-btn.is-copied { color: var(--success); border-color: var(--success); }
 .cred-note { padding: .45rem .55rem; background: var(--surface-1); border: 1px solid var(--line); border-left: 3px solid var(--brand-secondary); border-radius: var(--radius-sm); font-size: var(--text-sm); color: var(--text-primary); }
@@ -1598,19 +1606,19 @@ button.chip:hover { filter: brightness(1.06); }
        over; only the brand tokens change, everything neutral is shared.
        Default (no attribute) = teal, matching :root. Dark blocks follow.
    ---------------------------------------------------------------------------- */
-[data-accent="teal"]   { --brand-secondary:#0f766e; --brand-accent:#0891b2; --brand-strong:#115e59; --brand-glow:rgba(13,148,136,.10); --focus-ring:0 0 0 1px var(--surface-0), 0 0 0 3px rgba(13,148,136,.45); }
-[data-accent="indigo"] { --brand-secondary:#4f46e5; --brand-accent:#6366f1; --brand-strong:#4338ca; --brand-glow:rgba(79,70,229,.11);  --focus-ring:0 0 0 1px var(--surface-0), 0 0 0 3px rgba(79,70,229,.45); }
-[data-accent="violet"] { --brand-secondary:#7c3aed; --brand-accent:#9333ea; --brand-strong:#6d28d9; --brand-glow:rgba(124,58,237,.11); --focus-ring:0 0 0 1px var(--surface-0), 0 0 0 3px rgba(124,58,237,.45); }
-[data-accent="rose"]   { --brand-secondary:#e11d48; --brand-accent:#f43f5e; --brand-strong:#be123c; --brand-glow:rgba(225,29,72,.10);  --focus-ring:0 0 0 1px var(--surface-0), 0 0 0 3px rgba(225,29,72,.45); }
-[data-accent="orange"] { --brand-secondary:#ea580c; --brand-accent:#f97316; --brand-strong:#c2410c; --brand-glow:rgba(234,88,12,.10);  --focus-ring:0 0 0 1px var(--surface-0), 0 0 0 3px rgba(234,88,12,.45); }
-[data-accent="sky"]    { --brand-secondary:#0284c7; --brand-accent:#0ea5e9; --brand-strong:#0369a1; --brand-glow:rgba(2,132,199,.10);  --focus-ring:0 0 0 1px var(--surface-0), 0 0 0 3px rgba(2,132,199,.45); }
+[data-accent="teal"]   { --brand-secondary:#0f766e; --brand-accent:#0891b2; --brand-strong:#115e59; --brand-glow:rgba(13,148,136,.10); }
+[data-accent="indigo"] { --brand-secondary:#4f46e5; --brand-accent:#6366f1; --brand-strong:#4338ca; --brand-glow:rgba(79,70,229,.11); }
+[data-accent="violet"] { --brand-secondary:#7c3aed; --brand-accent:#9333ea; --brand-strong:#6d28d9; --brand-glow:rgba(124,58,237,.11); }
+[data-accent="rose"]   { --brand-secondary:#e11d48; --brand-accent:#f43f5e; --brand-strong:#be123c; --brand-glow:rgba(225,29,72,.10); }
+[data-accent="orange"] { --brand-secondary:#ea580c; --brand-accent:#f97316; --brand-strong:#c2410c; --brand-glow:rgba(234,88,12,.10); }
+[data-accent="sky"]    { --brand-secondary:#0284c7; --brand-accent:#0ea5e9; --brand-strong:#0369a1; --brand-glow:rgba(2,132,199,.10); }
 
-[data-theme="dark"][data-accent="teal"]   { --brand-secondary:#2dd4bf; --brand-accent:#22d3ee; --brand-strong:#0d9488; --brand-glow:rgba(45,212,191,.14);  --focus-ring:0 0 0 1px var(--surface-0), 0 0 0 3px rgba(45,212,191,.50); }
-[data-theme="dark"][data-accent="indigo"] { --brand-secondary:#818cf8; --brand-accent:#a5b4fc; --brand-strong:#6366f1; --brand-glow:rgba(129,140,248,.16); --focus-ring:0 0 0 1px var(--surface-0), 0 0 0 3px rgba(129,140,248,.50); }
-[data-theme="dark"][data-accent="violet"] { --brand-secondary:#a78bfa; --brand-accent:#c084fc; --brand-strong:#8b5cf6; --brand-glow:rgba(167,139,250,.16); --focus-ring:0 0 0 1px var(--surface-0), 0 0 0 3px rgba(167,139,250,.50); }
-[data-theme="dark"][data-accent="rose"]   { --brand-secondary:#fb7185; --brand-accent:#fda4af; --brand-strong:#f43f5e; --brand-glow:rgba(251,113,133,.16); --focus-ring:0 0 0 1px var(--surface-0), 0 0 0 3px rgba(251,113,133,.50); }
-[data-theme="dark"][data-accent="orange"] { --brand-secondary:#fb923c; --brand-accent:#fdba74; --brand-strong:#f97316; --brand-glow:rgba(251,146,60,.15);  --focus-ring:0 0 0 1px var(--surface-0), 0 0 0 3px rgba(251,146,60,.50); }
-[data-theme="dark"][data-accent="sky"]    { --brand-secondary:#38bdf8; --brand-accent:#7dd3fc; --brand-strong:#0ea5e9; --brand-glow:rgba(56,189,248,.15);  --focus-ring:0 0 0 1px var(--surface-0), 0 0 0 3px rgba(56,189,248,.50); }
+[data-theme="dark"][data-accent="teal"]   { --brand-secondary:#2dd4bf; --brand-accent:#22d3ee; --brand-strong:#0d9488; --brand-glow:rgba(45,212,191,.14); }
+[data-theme="dark"][data-accent="indigo"] { --brand-secondary:#818cf8; --brand-accent:#a5b4fc; --brand-strong:#6366f1; --brand-glow:rgba(129,140,248,.16); }
+[data-theme="dark"][data-accent="violet"] { --brand-secondary:#a78bfa; --brand-accent:#c084fc; --brand-strong:#8b5cf6; --brand-glow:rgba(167,139,250,.16); }
+[data-theme="dark"][data-accent="rose"]   { --brand-secondary:#fb7185; --brand-accent:#fda4af; --brand-strong:#f43f5e; --brand-glow:rgba(251,113,133,.16); }
+[data-theme="dark"][data-accent="orange"] { --brand-secondary:#fb923c; --brand-accent:#fdba74; --brand-strong:#f97316; --brand-glow:rgba(251,146,60,.15); }
+[data-theme="dark"][data-accent="sky"]    { --brand-secondary:#38bdf8; --brand-accent:#7dd3fc; --brand-strong:#0ea5e9; --brand-glow:rgba(56,189,248,.15); }
 
 /* ----------------------------------------------------------------------------
    26. Background palettes — selectable via [data-bg] on <html> (theme.js).

@@ -54,7 +54,13 @@
 
     --hover-overlay: rgba(13,18,32,.045);
     --active-overlay: rgba(13,18,32,.08);
-    --focus-ring: 0 0 0 3px rgba(13,148,136,.20);
+    /* What has the focus: solid, 3 to 1 or better on every surface in every accent. --focus-edge is a field's own
+       border made twice as wide; --focus-inset for what has no room around it, with a thin line inside the colour, so
+       that it is seen on the accent itself. */
+    --focus-color: var(--brand-strong);
+    --focus-ring: 0 0 0 1px var(--surface-0), 0 0 0 3px var(--focus-color);
+    --focus-edge: 0 0 0 1px var(--focus-color);
+    --focus-inset: inset 0 0 0 2px var(--focus-color), inset 0 0 0 3px var(--surface-0);
 
     --shadow-xs: 0 1px 2px rgba(16,24,40,.06);
     --shadow-sm: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.10);
@@ -108,7 +114,7 @@
 
     --hover-overlay: rgba(255,255,255,.045);
     --active-overlay: rgba(255,255,255,.09);
-    --focus-ring: 0 0 0 3px rgba(45,212,191,.26);
+    --focus-color: var(--brand-secondary);
 
     --shadow-xs: 0 1px 2px rgba(0,0,0,.40);
     --shadow-sm: 0 1px 3px rgba(0,0,0,.45), 0 1px 2px rgba(0,0,0,.40);
@@ -342,8 +348,9 @@ label.checkbox-label,
 }
 [data-theme="dark"] .form-control, [data-theme="dark"] input, [data-theme="dark"] select, [data-theme="dark"] textarea { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
 .form-control:focus, .form-input:focus, .form-textarea:focus, .form-select:focus, input:focus, select:focus, textarea:focus {
-    outline: none; border-color: var(--brand-secondary); box-shadow: var(--focus-ring);
+    outline: none; border-color: var(--focus-color); box-shadow: var(--focus-edge);
 }
+input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]):focus { box-shadow: var(--focus-ring); }
 .form-control::placeholder, input::placeholder, textarea::placeholder { color: var(--text-disabled); }
 .form-help, .form-text, small.form-help { color: var(--text-tertiary); font-size: var(--text-xs); }
 /* mono for credential/code-ish inputs */
@@ -474,19 +481,19 @@ label.checkbox-label,
        brand tokens; everything else (surfaces, text) is shared, so light & dark
        both stay coherent. A matching dark block follows each light one.
    ---------------------------------------------------------------------------- */
-[data-accent="teal"]   { --brand-secondary:#0f766e; --brand-accent:#0891b2; --brand-strong:#115e59; --brand-glow:rgba(13,148,136,.16); --focus-ring:0 0 0 3px rgba(13,148,136,.20); }
-[data-accent="indigo"] { --brand-secondary:#4f46e5; --brand-accent:#6366f1; --brand-strong:#4338ca; --brand-glow:rgba(79,70,229,.18);  --focus-ring:0 0 0 3px rgba(79,70,229,.22); }
-[data-accent="violet"] { --brand-secondary:#7c3aed; --brand-accent:#9333ea; --brand-strong:#6d28d9; --brand-glow:rgba(124,58,237,.18); --focus-ring:0 0 0 3px rgba(124,58,237,.22); }
-[data-accent="rose"]   { --brand-secondary:#e11d48; --brand-accent:#f43f5e; --brand-strong:#be123c; --brand-glow:rgba(225,29,72,.16);  --focus-ring:0 0 0 3px rgba(225,29,72,.22); }
-[data-accent="orange"] { --brand-secondary:#ea580c; --brand-accent:#f97316; --brand-strong:#c2410c; --brand-glow:rgba(234,88,12,.16);  --focus-ring:0 0 0 3px rgba(234,88,12,.22); }
-[data-accent="sky"]    { --brand-secondary:#0284c7; --brand-accent:#0ea5e9; --brand-strong:#0369a1; --brand-glow:rgba(2,132,199,.16);   --focus-ring:0 0 0 3px rgba(2,132,199,.22); }
+[data-accent="teal"]   { --brand-secondary:#0f766e; --brand-accent:#0891b2; --brand-strong:#115e59; --brand-glow:rgba(13,148,136,.16); }
+[data-accent="indigo"] { --brand-secondary:#4f46e5; --brand-accent:#6366f1; --brand-strong:#4338ca; --brand-glow:rgba(79,70,229,.18); }
+[data-accent="violet"] { --brand-secondary:#7c3aed; --brand-accent:#9333ea; --brand-strong:#6d28d9; --brand-glow:rgba(124,58,237,.18); }
+[data-accent="rose"]   { --brand-secondary:#e11d48; --brand-accent:#f43f5e; --brand-strong:#be123c; --brand-glow:rgba(225,29,72,.16); }
+[data-accent="orange"] { --brand-secondary:#ea580c; --brand-accent:#f97316; --brand-strong:#c2410c; --brand-glow:rgba(234,88,12,.16); }
+[data-accent="sky"]    { --brand-secondary:#0284c7; --brand-accent:#0ea5e9; --brand-strong:#0369a1; --brand-glow:rgba(2,132,199,.16); }
 
-[data-theme="dark"][data-accent="teal"]   { --brand-secondary:#2dd4bf; --brand-accent:#22d3ee; --brand-strong:#0d9488; --brand-glow:rgba(45,212,191,.20);  --focus-ring:0 0 0 3px rgba(45,212,191,.26); }
-[data-theme="dark"][data-accent="indigo"] { --brand-secondary:#818cf8; --brand-accent:#a5b4fc; --brand-strong:#6366f1; --brand-glow:rgba(129,140,248,.24); --focus-ring:0 0 0 3px rgba(129,140,248,.30); }
-[data-theme="dark"][data-accent="violet"] { --brand-secondary:#a78bfa; --brand-accent:#c084fc; --brand-strong:#8b5cf6; --brand-glow:rgba(167,139,250,.24); --focus-ring:0 0 0 3px rgba(167,139,250,.30); }
-[data-theme="dark"][data-accent="rose"]   { --brand-secondary:#fb7185; --brand-accent:#fda4af; --brand-strong:#f43f5e; --brand-glow:rgba(251,113,133,.24); --focus-ring:0 0 0 3px rgba(251,113,133,.30); }
-[data-theme="dark"][data-accent="orange"] { --brand-secondary:#fb923c; --brand-accent:#fdba74; --brand-strong:#f97316; --brand-glow:rgba(251,146,60,.22);  --focus-ring:0 0 0 3px rgba(251,146,60,.28); }
-[data-theme="dark"][data-accent="sky"]    { --brand-secondary:#38bdf8; --brand-accent:#7dd3fc; --brand-strong:#0ea5e9; --brand-glow:rgba(56,189,248,.22);  --focus-ring:0 0 0 3px rgba(56,189,248,.28); }
+[data-theme="dark"][data-accent="teal"]   { --brand-secondary:#2dd4bf; --brand-accent:#22d3ee; --brand-strong:#0d9488; --brand-glow:rgba(45,212,191,.20); }
+[data-theme="dark"][data-accent="indigo"] { --brand-secondary:#818cf8; --brand-accent:#a5b4fc; --brand-strong:#6366f1; --brand-glow:rgba(129,140,248,.24); }
+[data-theme="dark"][data-accent="violet"] { --brand-secondary:#a78bfa; --brand-accent:#c084fc; --brand-strong:#8b5cf6; --brand-glow:rgba(167,139,250,.24); }
+[data-theme="dark"][data-accent="rose"]   { --brand-secondary:#fb7185; --brand-accent:#fda4af; --brand-strong:#f43f5e; --brand-glow:rgba(251,113,133,.24); }
+[data-theme="dark"][data-accent="orange"] { --brand-secondary:#fb923c; --brand-accent:#fdba74; --brand-strong:#f97316; --brand-glow:rgba(251,146,60,.22); }
+[data-theme="dark"][data-accent="sky"]    { --brand-secondary:#38bdf8; --brand-accent:#7dd3fc; --brand-strong:#0ea5e9; --brand-glow:rgba(56,189,248,.22); }
 
 /* ----------------------------------------------------------------------------
    18b. Background palettes — selectable via [data-bg] on <html> (theme.js).
@@ -527,7 +534,7 @@ label.checkbox-label,
 .accent-swatch:hover, .bg-swatch:hover { transform: scale(1.14); }
 .accent-swatch:focus-visible, .bg-swatch:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .accent-swatch.selected, .bg-swatch.selected { box-shadow: 0 0 0 2px var(--surface-0), 0 0 0 4px var(--text-primary); }
-.accent-swatch.selected:focus-visible, .bg-swatch.selected:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 4px; }
+.accent-swatch.selected:focus-visible, .bg-swatch.selected:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 4px; }
 .color-custom { width: 26px; height: 26px; padding: 0; border: 1px solid var(--surface-3); border-radius: 50%; background: none; cursor: pointer; overflow: hidden; }
 .color-custom::-webkit-color-swatch-wrapper { padding: 0; }
 .color-custom::-webkit-color-swatch { border: none; border-radius: 50%; }
@@ -840,6 +847,7 @@ button.chip:hover { filter: brightness(1.05); }
 }
 .seg-btn + .seg-btn { border-left: 1px solid var(--surface-3); }
 .seg-btn:hover { background: var(--surface-2); color: var(--text-primary); }
+.seg-btn:focus-visible { outline: none; box-shadow: var(--focus-inset); }      /* its group cuts off what stands out */
 .seg-btn.active { background: var(--brand-secondary); color: #fff; }
 [data-theme="dark"] .seg-btn.active { color: #0b1220; }      /* the accents are bright there, as on .btn-primary */
 .seg-btn.active svg { fill: currentColor; }
@@ -904,7 +912,7 @@ button.chip:hover { filter: brightness(1.05); }
     padding: 1rem .75rem .65rem; border: 1px solid var(--surface-3); border-radius: var(--radius-lg);
     background: var(--surface-0); box-shadow: var(--shadow-xs); transition: box-shadow .12s, border-color .12s; }
 .file-tile:hover { box-shadow: var(--shadow-md); border-color: var(--surface-4); }
-.file-tile.is-selected { border-color: var(--brand-accent); box-shadow: var(--focus-ring); }
+.file-tile.is-selected { border-color: var(--brand-accent); box-shadow: 0 0 0 3px var(--brand-glow); }
 .file-tile .tile-icon { color: var(--brand-secondary); }
 .file-tile .tile-icon .icon { width: 34px; height: 34px; }
 .file-tile.is-folder .tile-icon { color: var(--warning); }
@@ -1033,7 +1041,7 @@ button.chip:hover { filter: brightness(1.05); }
     background: var(--surface-1); color: var(--text-primary);
 }
 .cred-code { display: block; white-space: nowrap; overflow-x: auto; user-select: all; line-height: 1.6; }
-.cred-field-input:focus { outline: none; border-color: var(--brand-secondary); box-shadow: var(--focus-ring); }
+.cred-field-input:focus { outline: none; border-color: var(--focus-color); box-shadow: var(--focus-edge); }
 .cred-copy-btn { flex: 0 0 auto; white-space: nowrap; }
 .cred-copy-btn.is-copied { color: var(--success); border-color: var(--success); }
 .cred-note { padding: .5rem .65rem; background: var(--surface-1); border-left: 3px solid var(--brand-secondary);

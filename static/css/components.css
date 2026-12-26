@@ -279,8 +279,8 @@
 .form-textarea:focus,
 .form-select:focus {
     outline: none;
-    border-color: var(--brand-secondary);
-    box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.1); /* Soft glow */
+    border-color: var(--focus-color);
+    box-shadow: var(--focus-edge);
     background: var(--surface-0);
 }
 
@@ -468,7 +468,7 @@
 .dv-switch input:checked + .dv-switch-track::after { border-color: transparent; }
 .dv-switch input:checked + .dv-switch-track { background: var(--success, #16a34a); }
 .dv-switch input:checked + .dv-switch-track::after { transform: translateX(16px); }
-.dv-switch input:focus-visible + .dv-switch-track { outline: 2px solid var(--primary, #6366f1); outline-offset: 2px; }
+.dv-switch input:focus-visible + .dv-switch-track { outline: 2px solid var(--focus-color); outline-offset: 2px; }
 .dv-switch input:disabled + .dv-switch-track { opacity: .45; }
 .ear-notify { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
 .ear-notify-state { font-size: var(--text-xs); color: var(--text-secondary); white-space: nowrap; }
@@ -503,7 +503,7 @@
     font-size: 1.25rem; line-height: 1; cursor: pointer;
 }
 .gone-line-close:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
-.gone-line-close:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 1px; }
+.gone-line-close:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 1px; }
 .modal-content > .gone-line { flex: none; margin: var(--space-md) var(--space-lg) 0; }
 
 /* In the last minute before the open vault asks for its password again: a line with a field for it, which stays in
@@ -1071,7 +1071,7 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
 .quick-actions .quick-action { display: inline-flex; align-items: center; gap: .35rem; }
 .stat-card[data-go] { cursor: pointer; }
 .stat-card[data-go]:hover { border-color: var(--brand-accent, var(--border)); }
-.stat-card[data-go]:focus-visible { outline: 2px solid var(--brand-accent); outline-offset: 2px; }
+.stat-card[data-go]:focus-visible { outline: 2px solid var(--focus-color); outline-offset: 2px; }
 .get-started { margin-bottom: var(--space-xl); }
 .get-started[hidden] { display: none; }
 .get-started-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-sm); }
@@ -2182,7 +2182,7 @@ details summary:hover {
    ============================================================================ */
 .data-table thead th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 .data-table thead th.sortable:hover { color: var(--text-primary); }
-.data-table thead th.sortable:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: -2px; }
+.data-table thead th.sortable:focus-visible { outline: 2px solid var(--focus-color); outline-offset: -2px; }
 .sort-ind { font-size: .8em; color: var(--text-secondary); }
 
 .file-info-dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 var(--space-md) 0; }
@@ -2235,6 +2235,7 @@ details summary:hover {
     cursor: pointer;
 }
 .context-menu-item:hover, .context-menu-item:focus-visible { background: var(--surface-2); outline: none; }
+.context-menu-item:focus-visible { box-shadow: var(--focus-inset); }
 .context-menu-item.danger { color: var(--error); }
 .context-menu-item .icon { flex: 0 0 auto; }
 
@@ -2409,6 +2410,7 @@ details summary:hover {
     cursor: pointer;
 }
 .split-btn-item:hover, .split-btn-item:focus-visible { background: var(--surface-2); }
+.split-btn-item:focus-visible { outline: none; box-shadow: var(--focus-inset); }
 
 .tpl-card-grid {
     display: grid;
@@ -2426,6 +2428,7 @@ details summary:hover {
     color: inherit;
 }
 .tpl-card:hover, .tpl-card:focus-visible { border-color: var(--primary); }
+.tpl-card:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .tpl-card h4 { margin: 0 0 var(--space-xs); font-size: var(--text-base); }
 .tpl-card p { margin: 0 0 var(--space-sm); color: var(--text-2); font-size: var(--text-sm); }
 .tpl-card .tpl-card-preview { color: var(--text-3); font-size: var(--text-sm); }
@@ -2443,7 +2446,7 @@ details summary:hover {
     font: inherit;
 }
 .tpl-node input[type="text"]:hover { border-color: var(--surface-3); }
-.tpl-node input[type="text"]:focus { border-color: var(--primary); background: var(--surface-1); outline: none; }
+.tpl-node input[type="text"]:focus { border-color: var(--focus-color); background: var(--surface-1); outline: none; }
 /* An unticked row stays legible — it is a choice, not an error — but reads as excluded. */
 .tpl-node.is-off input[type="text"] { color: var(--text-3); text-decoration: line-through; }
 .tpl-node-actions { display: flex; gap: 2px; opacity: 0; transition: opacity .1s ease; }
@@ -2467,7 +2470,7 @@ details summary:hover {
          max-width: 100%; line-height: 0; }
 .sf-qr img { display: block; width: 280px; max-width: 100%; height: auto; aspect-ratio: 1 / 1; background: #fff;
              padding: 10px; }
-.sf-qr:focus-visible { outline: 3px solid var(--primary, var(--brand-secondary, #2563eb)); outline-offset: 2px; }
+.sf-qr:focus-visible { outline: 3px solid var(--focus-color); outline-offset: 2px; }
 .sf-qr-hint { text-align: center; }
 .sf-qr-large { position: fixed; inset: 0; z-index: 10100; display: flex; flex-direction: column; align-items: center;
                justify-content: center; gap: var(--space-md); padding: var(--space-md); background: rgba(0, 0, 0, .75);
