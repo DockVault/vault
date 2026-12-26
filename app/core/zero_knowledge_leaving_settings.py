@@ -24,7 +24,7 @@ KEYS = (KEY,)
 
 registry.register(registry.SettingSpec(
     key=KEY, kind="bool", default=True, env=KEY, group=GROUP, page=PAGE, since=SINCE, level=registry.ESSENTIAL,
-    label="Copy and move files into ordinary vaults",
+    label="Let files leave zero-knowledge vaults",
     help=("Administrators can open files in an ordinary vault. People are told so before each copy or move. Off: "
           "refused. That closes this way only: a person who may download a file and upload to "
           "another vault can still do both by hand."),
