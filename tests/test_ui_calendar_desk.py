@@ -615,6 +615,29 @@ def test_an_answer_from_before_the_series_asked_anew_does_not_go_along_unseen(pe
     assert (note["text"], note["differs"]) == ("Both", True)
 
 
+def test_an_answer_only_the_organiser_saw_goes_along_and_goes_on_counting(people):  # noqa: F811
+    """Such an answer stands before the event's first revision, and the vault says that the event counts from there. One
+    that says it counts from the first leaves the answer out, and the organiser's text says the same as it. Mutations:
+    that is not looked at; it is said and the answer left out all the same; it is said of every event whose answers
+    went along: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[WEEKLY], people_visible=False))
+    _says(people, id_)
+    own = _one_time(people, id_, NINE + WEEK, people_visible=False)
+    [bob] = [one for one in people.read("ada", own)["event"]["people"] if one["id"] == people.id["bob"]]
+    assert [one["revision"] for one in bob["answers"]] == [0]
+    assert _counting(people, "ada", own) == _counting(people, "bob", own) == (["yes"], [])
+    people.change = _lies(asked_revision=1)
+    assert _counting(people, "ada", own) == _counting(people, "bob", own) == (["yes"], ["asked"])
+
+
+def test_an_answer_everybody_saw_goes_along_with_nothing_to_say(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob", when=[WEEKLY]))
+    _says(people, id_)
+    own = _one_time(people, id_, NINE + WEEK)
+    assert people.read("ada", own)["event"]["asked_revision"] == 1
+    assert _counting(people, "ada", own) == _counting(people, "bob", own) == (["yes"], [])
+
+
 def test_an_answer_that_went_along_does_not_count_once_everybody_was_asked_anew(people):  # noqa: F811
     """The event was moved, and back. The vault says that the old yes is to this. Mutation: that the event asked again
     is not looked at: caught."""

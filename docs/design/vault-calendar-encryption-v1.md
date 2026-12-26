@@ -309,7 +309,9 @@ the person gave to the series, is the server's word. At another time the answers
 
 Where the vault may open both the series and the event, it keeps its copy of such a note's key for the event too. It
 opens the copy it has and seals it again inside the server; nobody is given the key. Where only the people may open the
-event, no copy is made. An answer the others in the series could not see is not shown to them in the event either.
+event, no copy is made. An answer the others in the series could not see is not shown to them in the event either: it
+has the revision 0 here, and the server gives the event's `asked` as 0 too until everybody is asked anew. A page that
+is given such an answer beside a 1 says that the two do not agree, and counts it.
 
 ### 3.3 A person's own calendar
 

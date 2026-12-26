@@ -342,6 +342,11 @@
             if (Math.max(1, e.asked_revision) !== w.asked) {
                 doubt('asked');
                 e.asked_revision = w.asked;
+            } else if (w.asked === 1 && e.asked_revision
+                && e.people.some((one) => (one.answers || []).some((its) => !its.revision))) {
+                // One that went along and is of before 1 counts here until everybody is asked anew.
+                doubt('asked');
+                e.asked_revision = 0;
             }
             if (w.beside.length) doubt('more');
             const later = w.people && !e.own ? there.filter((id) => !w.people.includes(id)) : [];
