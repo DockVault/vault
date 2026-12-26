@@ -441,7 +441,7 @@ class ApiClient:
         )
         r.raise_for_status()
         data = r.json()
-        held = authenticator_of_the_suites(username)
+        held = self._authenticator_of_the_suites(username)
         if held is not None and data.get("second_factor_required") and not data.get("enrollment_required"):
             data = self._with_the_suites_code(username, data)
             data["user"] = self.signed_in_with(data)
@@ -502,7 +502,7 @@ class ApiClient:
         """``body`` of a step-up that gives the password alone, with a code of the authenticator the suite set up for
         this client's account beside it: the account holds one, so the step-up asks for both."""
         from urllib.parse import urlsplit
-        held = authenticator_of_the_suites((self._credentials or ("",))[0])
+        held = self._authenticator_of_the_suites((self._credentials or ("",))[0])
         if held is None or urlsplit(path).path != "/auth/second-factor/step-up" or not isinstance(body, dict):
             return body
         password = body.get("password") or (body.get("code") if body.get("method") == "password" else None)
@@ -620,7 +620,16 @@ class ApiClient:
     # -- a deployment whose web address serves people alone (see that section below) ----------------
     def _serves_the_administration_elsewhere(self) -> bool:
         """Whether this client is of the web address of a deployment whose administration has its own address."""
-        return deployment_kind() == PERSONAL and bool(self.admin_url) and self.base_url.rstrip("/") != self.admin_url
+        return self._is_personal() and bool(self.admin_url) and self.base_url.rstrip("/") != self.admin_url
+
+    def _is_personal(self) -> bool:
+        """Whether the stack this client is of is a personal deployment: the stack under test, but see
+        OtherStackClient."""
+        return deployment_kind() == PERSONAL
+
+    def _authenticator_of_the_suites(self, username):
+        """authenticator_of_the_suites, for an account of the stack this client is of."""
+        return authenticator_of_the_suites(username)
 
     def _administration_side(self, verb, path, kw):
         """The client that sends this request at the administration's address, or None to send it here. Only on
@@ -896,7 +905,7 @@ class ApiClient:
         Where the administration is served on demand, an administrator made here has signed in there, and so holds the
         authenticator the suite set up for it: administrator_without_an_authenticator makes one that holds none.
         """
-        if deployment_kind() == PERSONAL:
+        if self._is_personal():
             return invite_person(self, username, email, password, role)
         username = username or unique("user")
         body = {
@@ -919,11 +928,28 @@ class ApiClient:
         return out
 
     def delete_user(self, user_id):
-        if deployment_kind() == PERSONAL:
+        if self._is_personal():
             return delete_person(self, user_id)            # crosses the account off itself
         answer = self.post(f"/users/{user_id}/delete")
         _forget_made_account(self, user_id, answer)
         return answer
+
+
+class OtherStackClient(ApiClient):
+    """A client of a stack a test sets up for itself, one whose web address serves everything (ADMIN_SURFACE=combined).
+    Whatever the stack under test is, this one is asked at its own address alone: a request for the administration
+    goes there, its accounts are made and deleted there and not by the host command of the stack under test, and an
+    authenticator the suite set up belongs to an account of the stack under test, also where the names are the same
+    (every stack has an ``admin``)."""
+
+    def _is_personal(self) -> bool:
+        return False
+
+    def _authenticator_of_the_suites(self, username):
+        return None
+
+    def clone_anonymous(self) -> "ApiClient":
+        return OtherStackClient(self.base_url)
 
 
 # ---------------------------------------------------------------------------

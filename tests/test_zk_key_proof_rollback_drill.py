@@ -38,7 +38,7 @@ import zk_proof_harness as harness
 from _throwaway_stack import (compose_command, make_tls_folders, refuse_volumes_in_use, run, stack_volumes,
                               tear_down)
 from conftest import (
-    ApiClient, ZK_ENC_NAME_STUB, ZK_EPHEMERAL_STUB, ZK_WRAPPED_DEK_STUB, ensure_ecc_keypair,
+    OtherStackClient, ZK_ENC_NAME_STUB, ZK_EPHEMERAL_STUB, ZK_WRAPPED_DEK_STUB, ensure_ecc_keypair,
     host_cannot_take_a_stack, post_zk, put_zk, zk_chunked_upload,
 )
 
@@ -164,7 +164,7 @@ def _boot_on_the_candidate(tmp_path_factory):
 
 
 def _admin(state):
-    client = ApiClient(base_url=state["base"])
+    client = OtherStackClient(base_url=state["base"])
     client.login(state["env"]["ADMIN_USERNAME"], state["env"]["ADMIN_PASSWORD"])
     return client
 
@@ -199,7 +199,7 @@ def test_a_rollback_strands_nothing_and_the_proofs_take_up_again(stack):
     people = []
     for _ in range(2 * len(ROLLBACK_TAGS)):
         made = admin.create_user(username=f"zkrb_{uuid.uuid4().hex[:8]}")
-        client = ApiClient(base_url=stack["base"])
+        client = OtherStackClient(base_url=stack["base"])
         client.login(made["_username"], made["_password"])
         ensure_ecc_keypair(client)
         people.append(made["id"])

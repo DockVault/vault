@@ -62,7 +62,7 @@ import _release_conditions_0_37 as conditions  # noqa: E402
 from _throwaway_stack import make_tls_folders, refuse_volumes_in_use, run, stack_volumes, tear_down  # noqa: E402
 from app.core import recording_marker  # noqa: E402
 from app.core import rollback_markers as rbm  # noqa: E402
-from conftest import ApiClient, host_cannot_take_a_stack  # noqa: E402
+from conftest import OtherStackClient, host_cannot_take_a_stack  # noqa: E402
 
 # Eight starts of a stack: past the suite's ten minutes a test (pytest.ini). The deadline bounds the walk alone
 # (func_only), so it never cuts the teardown short; the stack's own commands each have a timeout of their own.
@@ -280,7 +280,7 @@ class Drill:
         return answer
 
     def client(self, username, password):
-        client = ApiClient(base_url=self.base)
+        client = OtherStackClient(base_url=self.base)
         client.login(username, password)
         return client
 
