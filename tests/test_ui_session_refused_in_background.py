@@ -54,7 +54,8 @@ class _Sent:
                 and not row[2].startswith("auth/sign-out")]
 
 
-# Before the page loads: when the app's socket opened, and how many of the page's requests are on their way.
+# Before the page loads: when the app's socket opened, and how many of the page's requests are on their way. And a
+# socket whose end the page does not hear of once __socketSaysNothing is set (_end_on_the_server).
 WATCH_START_UP = """(() => {
     window.__socketOpenAt = 0;
     window.__inFlight = 0;
@@ -67,6 +68,13 @@ WATCH_START_UP = """(() => {
     window.addEventListener('dockvault:socket', (e) => {
         if (e.detail && e.detail.state === 'open') window.__socketOpenAt = Date.now();
     });
+    const Socket = window.WebSocket;
+    window.WebSocket = class extends Socket {
+        constructor(...args) {
+            super(...args);
+            this.addEventListener('close', (e) => { if (window.__socketSaysNothing) e.stopImmediatePropagation(); });
+        }
+    };
 })();"""
 
 # The chat, the calls and the group calls each ask the server again 1.5 s after the socket opens (what reached no
@@ -95,7 +103,9 @@ def _login(page: Page, user) -> str:
 
 def _end_on_the_server(page: Page):
     """End the session the tab holds on the server, from outside the tab (with its cookie, read from the browser): the
-    tab is not told."""
+    tab is not told. The server looks at the sessions of all open sockets every few seconds and closes those that have
+    ended, and a look that fell just then signed the tab out before the test's request."""
+    page.evaluate("() => { window.__socketSaysNothing = true; }")
     session = tab_session(page)
     r = requests.post(f"{BASE_URL}/auth/sign-out", headers=session.headers(), timeout=15)
     assert r.status_code in (200, 204), r.text
