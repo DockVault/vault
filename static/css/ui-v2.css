@@ -1574,12 +1574,12 @@ button.chip:hover { filter: brightness(1.06); }
     .groups-layout { grid-template-columns: 1fr; }
 }
 
-/* ---- Reduced motion: kill all animation/transition ---- */
+/* ---- Reduced motion: kill all animation/transition (0s and not nearly 0: see redesign.css) ---- */
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
-        animation-duration: .001ms !important;
+        animation-duration: 0s !important;
         animation-iteration-count: 1 !important;
-        transition-duration: .001ms !important;
+        transition-duration: 0s !important;
         scroll-behavior: auto !important;
     }
     .status-dot { animation: none !important; }

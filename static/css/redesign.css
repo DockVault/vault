@@ -451,8 +451,10 @@ label.checkbox-label,
 #dashboard-section.active .grid > .card:nth-child(3) { animation-delay: .16s; }
 #dashboard-section.active .grid > .card:nth-child(4) { animation-delay: .22s; }
 
+/* Nothing at all, not a thousandth of a millisecond: Safari and Firefox draw the first moment of anything longer, the
+   old look, for one picture, and a page that measures right after a change is told the old sizes. */
 @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+    *, *::before, *::after { animation-duration: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; }
 }
 
 /* ----------------------------------------------------------------------------

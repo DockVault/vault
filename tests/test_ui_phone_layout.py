@@ -340,7 +340,7 @@ def test_the_drawer_does_not_slide_when_motion_is_reduced(page: Page, phone_admi
     _login(page, phone_admin, "v2")
     page.click("#mobile-nav-toggle")
     durations = page.evaluate("() => getComputedStyle(document.getElementById('sidebar')).transitionDuration")
-    # Both skins already cap every transition at .001ms under reduced motion; the drawer must not undo it.
+    # Both skins already end every transition at once under reduced motion; the drawer must not undo it.
     assert all(float(d.strip().rstrip("s") or 0) <= 0.001 for d in durations.split(",")), durations
 
 
