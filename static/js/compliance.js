@@ -2772,38 +2772,46 @@
         const shown = check('The files listed now (' + WS.items.length + ')', !!WS.items.length);
         all.box.name = shown.box.name = 'cmp-export-what';
         all.box.type = shown.box.type = 'radio';
-        s.body.append(el('p', 'text-secondary text-sm', 'An archive with the files, a manifest, their checksums and the case\'s facts. Exporting asks for your password and a code; each owner is told. It can be fetched once, now.'),
+        s.body.append(el('p', 'text-secondary text-sm', 'An archive with what you choose, a manifest, checksums and the case\'s facts. Exporting asks for your password and a code; each owner, and each person whose chats or calendar are in it, is told. It can be fetched once, now.'),
             all.label, shown.label);
         const noFiles = check('No files', false);
         noFiles.box.name = 'cmp-export-what';
         noFiles.box.type = 'radio';
-        const open = WS.c.chats ? document.querySelector('.cmp-ws-chats').dataset.reading || '' : '';
-        const allChats = check('Every conversation of the case, as text', false);
-        const oneChat = check('The conversation open now, as text', WS.tab === 'chats' && !!open);
-        if (WS.c.chats) {
-            [allChats, oneChat].forEach((x) => x.box.addEventListener('change', () => {
-                if (x.box.checked) (x === allChats ? oneChat : allChats).box.checked = false;
+        // Beside files: the conversations and the calendars, all of the case's or the one open now.
+        const beside = [
+            { tab: 'chats', there: WS.c.chats, every: 'Every conversation of the case, as text', one: 'The conversation open now, as text',
+                body: (id) => (id ? { chat_ids: [id] } : { all_chats: true }) },
+            { tab: 'calendars', there: WS.c.calendars, every: 'Every calendar of the case, as text and as a calendar file',
+                one: 'The calendar open now, as text and as a calendar file', body: (id) => (id ? { calendar_ids: [id] } : { all_calendars: true }) },
+        ].filter((x) => x.there);
+        if (beside.length) s.body.appendChild(noFiles.label);
+        beside.forEach((x) => {
+            x.open = document.querySelector('.cmp-ws-' + x.tab).dataset.reading || '';
+            x.all = check(x.every, WS.tab === x.tab && !x.open);
+            x.now = check(x.one, WS.tab === x.tab && !!x.open);
+            [x.all, x.now].forEach((b) => b.box.addEventListener('change', () => {
+                if (b.box.checked) (b === x.all ? x.now : x.all).box.checked = false;
             }));
-            s.body.append(noFiles.label, allChats.label);
-            if (open) s.body.appendChild(oneChat.label);
-            if (WS.tab === 'chats') {
-                noFiles.box.checked = true;
-                allChats.box.checked = !oneChat.box.checked;
-            }
-            if (!WS.vaults.length) [all, shown, noFiles].forEach((x) => { x.label.hidden = true; });
+            s.body.appendChild(x.all.label);
+            if (x.open) s.body.appendChild(x.now.label);
+            if (WS.tab === x.tab) noFiles.box.checked = true;
+        });
+        if (beside.length && !WS.vaults.length) {
+            noFiles.box.checked = true;
+            [all, shown, noFiles].forEach((x) => { x.label.hidden = true; });
         }
         const msg = el('div');
         s.body.appendChild(msg);
         const go = button('Export', 'btn-primary cmp-export-go', async () => {
-            if (noFiles.box.checked && !allChats.box.checked && !oneChat.box.checked) {
+            const chosen = beside.filter((x) => x.all.box.checked || x.now.box.checked);
+            if (noFiles.box.checked && !chosen.length) {
                 fail(problem(0, null, 'Choose what to export.'), msg);
                 return;
             }
             go.disabled = true;
             const asked = signIns;
             const body = all.box.checked ? { all: true } : (noFiles.box.checked ? {} : { file_ids: WS.items.map((f) => f.id) });
-            if (allChats.box.checked) body.all_chats = true;
-            else if (oneChat.box.checked) body.chat_ids = [open];
+            chosen.forEach((x) => Object.assign(body, x.body(x.now.box.checked ? x.open : '')));
             // The size of the files listed, when they are the ones chosen (every file of the case is counted by the
             // server only).
             const listed = all.box.checked || noFiles.box.checked ? null : WS.items.reduce((n, f) => n + (Number(f.size) || 0), 0);
@@ -2880,8 +2888,8 @@
 
     async function fetchInto(prepared, caseId, name, mine, asked) {
         const ctl = mine.ctl;
-        const what = (prepared.files || !prepared.chats ? [plural(prepared.files, 'file')] : [])
-            .concat(prepared.chats ? [plural(prepared.chats, 'conversation')] : []).join(' and ');
+        const what = andList([(prepared.files || !(prepared.chats || prepared.calendars)) && plural(prepared.files, 'file'),
+            prepared.chats && plural(prepared.chats, 'conversation'), prepared.calendars && plural(prepared.calendars, 'calendar')].filter(Boolean));
         const large = !(Number(prepared.bytes) <= readWholeMost());
         if (large) {
             mine.sink = typeof dvOpenDownloadSink === 'function'

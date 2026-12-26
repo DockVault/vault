@@ -1,15 +1,17 @@
 """Calendars in a compliance case, in a real browser (static/js/compliance.js): the auditor finds a person's calendar
 beside their vaults and asks for it; the approver reads whose calendar it is; the auditor reads a month of it in the
-workspace, an event that only its people can open too, and what was written with an answer; the person sees on Access to
-my vaults that it was read. Then a phone, one screen at a time, and a narrowing.
+workspace, an event that only its people can open too, and what was written with an answer, and exports the calendar;
+the person sees on Access to my vaults that it was read and exported. Then a phone, one screen at a time, and a narrowing.
 
 The events are written into the stack's database as a page and the server would leave them, their texts sealed here.
 Waits are on state, never on time (the timing rules of the browser tests).
 """
 import base64
+import io
 import json
 import os
 import uuid
+import zipfile
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -151,6 +153,7 @@ def test_a_calendar_is_asked_for_approved_and_read(browser: Browser, world):
         expect(calendar).not_to_be_checked()
         calendar.check()
         sheet.locator(f'.cmp-vault-picker input[data-vault-id="{world["vid"]}"]').check()
+        sheet.locator(".cmp-check", has_text="Allow exports").locator("input").check()
         expect(sheet.locator(".cmp-preview")).to_contain_text("Every file opened, and each time a calendar is read,")
         sheet.locator(".cmp-send").scroll_into_view_if_needed()
         sheet.locator(".cmp-send").click()
@@ -202,6 +205,33 @@ def test_a_calendar_is_asked_for_approved_and_read(browser: Browser, world):
         expect(budget).to_have_count(0)
         expect(u.locator(".cmp-calendar-after")).to_be_disabled()
 
+        # The calendar open now is what the export takes, unless all are chosen.
+        u.locator(".cmp-ws-export").click()
+        sheet = u.locator("#cmp-export-sheet.active")
+        now = sheet.locator(".cmp-check", has_text="The calendar open now").locator("input")
+        every = sheet.locator(".cmp-check", has_text="Every calendar of the case").locator("input")
+        nothing = sheet.locator(".cmp-check", has_text="No files").locator("input")
+        expect(now).to_be_checked()
+        expect(nothing).to_be_checked()
+        every.check()
+        expect(now).not_to_be_checked()
+        every.uncheck()
+        sheet.locator(".cmp-export-go").click()
+        expect(sheet).to_contain_text("Choose what to export.")
+        now.check()
+        sheet.locator(".cmp-export-go").click()
+        with u.expect_download(timeout=60000) as got:
+            _step_up(u, uma, codes)
+        with open(got.value.path(), "rb") as fh:
+            archive = zipfile.ZipFile(io.BytesIO(fh.read()))
+        names = sorted(archive.namelist())
+        assert [n.rpartition(".")[2] for n in names if n.startswith("calendars/")] == ["ics", "json", "txt"], names
+        assert not [n for n in names if n.startswith("files/")], names
+        ics, whole, text = (archive.read(n).decode() for n in names if n.startswith("calendars/"))
+        assert [e["title"] for e in json.loads(whole)["events"]] == ["Budget", None, "Farewell", "Away"]
+        assert "SUMMARY:Budget" in ics and "Not for you" not in ics + whole + text
+        assert "cannot be opened by administrators" in text and "I may be late" in text
+
         # olga sees each reading on her page.
         _login(o, olga)
         o.evaluate("() => openMyAccess()")
@@ -209,10 +239,11 @@ def test_a_calendar_is_asked_for_approved_and_read(browser: Browser, world):
         expect(card.locator(".my-access-calendar-covers")).to_contain_text("It covers the events you are in",
                                                                             timeout=15000)
         reads = card.locator(".my-access-calendar-read")
-        expect(reads).to_have_count(3)
-        expect(reads.nth(0)).to_contain_text("1 event read")
-        expect(reads.nth(1)).to_contain_text("what was written with the answers to 1 event read")
-        expect(reads.nth(2)).to_contain_text("3 events read")
+        expect(reads).to_have_count(4)
+        expect(reads.nth(0)).to_contain_text("4 events exported")
+        expect(reads.nth(1)).to_contain_text("1 event read")
+        expect(reads.nth(2)).to_contain_text("what was written with the answers to 1 event read")
+        expect(reads.nth(3)).to_contain_text("3 events read")
         for p in (u, b, o):
             assert _errors(p) == [], _errors(p)
     finally:
