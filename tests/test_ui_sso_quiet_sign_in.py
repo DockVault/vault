@@ -13,6 +13,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _account_window import open_account
+from _ui_hand_over import replaced
 from conftest import page_sign_in
 from test_ui_sso_sign_in import OTHER, PROVIDER, Stand, _login, _no_route_outlives_its_test, fresh_user, kept_in  # noqa: F401
 
@@ -211,8 +212,9 @@ def test_sign_out_with_the_network_off_ends_it_at_the_press(page: Page, company)
 
 def test_sign_out_asks_for_a_press_from_then_on(page: Page, company):
     _press(page)
-    page.click("#profile-btn")
-    page.click("#dropdown-logout-btn")
+    with replaced(page):                    # the new page is there: a reload before it would be crossed by its load
+        page.click("#profile-btn")
+        page.click("#dropdown-logout-btn")
     _sign_in_page(page)
     expect(page.locator(f".sso-sign-in-btn[data-provider='{PROVIDER}']")).to_have_text(NAME, timeout=15000)
     page.reload()
