@@ -271,36 +271,57 @@ def open_copies(db, items: Iterable[Item], *, why: str, person) -> Mapping[uuid.
     items a key was opened, and is committed BEFORE any key is handed out: where it cannot be written, nothing is
     opened. The commit ends the caller's transaction. For a case it is called inside case_context.acting_for, whose
     case the row then carries. tests/test_readers.py holds the callers to a list."""
+    return {id_: key for (id_, _number), key in _opened(db, list(items), why=why, person=person, kept=False).items()}
+
+
+def open_kept_copies(db, items: Iterable[Item], *, person) -> Mapping[Tuple[uuid.UUID, int], Union[bytes, NoKey]]:
+    """As open_copies, for a case alone (inside case_context.acting_for), and by item and number: one item may come in
+    several numbers, each as it was. Where there is no live copy of an item in that number, the one a legal hold kept
+    (``held_item_key_copies``, the row as it was when it went) is taken. It opens only for the text it was made for, as
+    a live one does, and is never kept readable either. The same row in the activity log is written first, and says how
+    many of the keys came from what the hold kept."""
+    return _opened(db, list(items), why=FOR_A_CASE, person=person, kept=True)
+
+
+def _opened(db, items: List[Item], *, why: str, person, kept: bool) -> Dict[Tuple[uuid.UUID, int], Union[bytes, NoKey]]:
     if why not in REASONS or (why == FOR_A_CASE) != (case_context.current() is not None):
         raise ValueError(f"a copy is opened for one reason, and for a case only while acting for it: {why!r}")
-    items = list(items)
     if not items:
         return {}
     if len({item.kind for item in items}) != 1:
         raise ValueError("copies of one kind at a time")
     from app.core.models import ItemKeyCopy
     kind = _known(items[0].kind)
-    kept = {(row.item_id, row.number): row.sealed_key
-            for row in db.query(ItemKeyCopy.item_id, ItemKeyCopy.number, ItemKeyCopy.sealed_key).filter(
-                ItemKeyCopy.kind == kind, ItemKeyCopy.holder == SERVER,
-                ItemKeyCopy.item_id.in_([item.id for item in items]))}
-    answer: Dict[uuid.UUID, Union[bytes, NoKey]] = {}
+    ids = list({item.id for item in items})
+    copies = {(row.item_id, row.number): row.sealed_key
+              for row in db.query(ItemKeyCopy.item_id, ItemKeyCopy.number, ItemKeyCopy.sealed_key).filter(
+                  ItemKeyCopy.kind == kind, ItemKeyCopy.holder == SERVER, ItemKeyCopy.item_id.in_(ids))}
+    held: Dict[Tuple[uuid.UUID, int], str] = {}
+    if kept:
+        from app.core.models import HeldItemKeyCopy as Held
+        for row in db.query(Held.item_id, Held.number, Held.sealed_key).filter(
+                Held.kind == kind, Held.holder == SERVER, Held.item_id.in_(ids)).order_by(Held.kept_at):
+            if (row.item_id, row.number) not in copies:
+                held.setdefault((row.item_id, row.number), row.sealed_key)
+    answer: Dict[Tuple[uuid.UUID, int], Union[bytes, NoKey]] = {}
     for item in items:
-        sealed = kept.get((item.id, item.number))
+        sealed = copies.get((item.id, item.number)) or held.get((item.id, item.number))
         if sealed is None:
-            answer[item.id] = MISSING
+            answer[(item.id, item.number)] = MISSING
             continue
         try:
-            answer[item.id] = open_item_key(sealed, item.text, kind=kind, item_id=item.id, number=item.number,
-                                            holder=SERVER)
+            answer[(item.id, item.number)] = open_item_key(sealed, item.text, kind=kind, item_id=item.id,
+                                                           number=item.number, holder=SERVER)
         except ValueError:
-            answer[item.id] = CANNOT_OPEN
-    opened: List[str] = [str(id_) for id_, key in answer.items() if isinstance(key, bytes)]
+            answer[(item.id, item.number)] = CANNOT_OPEN
+    opened: List[str] = [str(id_) for (id_, _number), key in answer.items() if isinstance(key, bytes)]
+    from_hold = sum(isinstance(key, bytes) and where in held for where, key in answer.items())
     from app.services.audit_logger import AuditLogger
     AuditLogger(db).log_action(
         action="item_copies_opened", status="success", user=person, resource_type=kind,
-        resource_id=opened[0] if len(opened) == 1 else None,
-        details={"reason": why, "kind": kind, "count": len(opened), "item_ids": opened,
+        resource_id=opened[0] if len(set(opened)) == 1 else None,
+        details={"reason": why, "kind": kind, "count": len(opened), "item_ids": list(dict.fromkeys(opened)),
                  **({"failed": sum(key is CANNOT_OPEN for key in answer.values())}
-                    if CANNOT_OPEN in answer.values() else {})})
+                    if CANNOT_OPEN in answer.values() else {}),
+                 **({"kept": from_hold} if from_hold else {})})
     return answer

@@ -358,6 +358,48 @@ def test_a_case_opens_only_while_acting_for_it_and_its_row_carries_it(w):
         _open(w, item, _thing(kind="paper"))
 
 
+def _held(w, item, key, *, text=None, at=None):
+    """The copy of ``item``'s key that a legal hold kept when it went (as its trigger writes it)."""
+    from datetime import datetime
+    with w.factory() as db:
+        m.HeldItemKeyCopy.__table__.create(db.get_bind(), checkfirst=True)
+        db.add(m.HeldItemKeyCopy(
+            id=uuid.uuid4(), kind=item.kind, item_id=item.id, number=item.number, holder="server",
+            sealed_key=security.seal_item_key(key, text or item.text, kind=item.kind, item_id=item.id,
+                                              number=item.number, holder="server"),
+            kept_at=at or datetime(2027, 5, 1), kept_reason="replaced"))
+        db.commit()
+
+
+def _open_kept(w, *items):
+    with w.factory() as db:
+        return readers.open_kept_copies(db, items, person=db.get(m.User, w.ada))
+
+
+def test_a_case_opens_what_a_hold_kept_each_number_by_itself_and_says_so(w):
+    """An item that came in several numbers: the live copy opens its own, the copies a hold kept open theirs, each for
+    its own text. Nothing else opens one: a live reader, or anybody outside a case. Mutations: the kept copies not
+    looked at, or put before the live one, or the record without how many came from them: caught."""
+    now = _thing(number=2, text=NEW_TEXT)
+    then, gone = _thing(number=1, id_=now.id), _thing(number=1)
+    _settle(w, now, "server", KEY)
+    _held(w, then, OTHER_KEY)
+    _held(w, now, OTHER_KEY)                    # the live one is the one: a hold kept nothing of it
+    _held(w, gone, KEY, text=b"another text")   # it opens only for the text it was made for
+    with pytest.raises(ValueError):
+        _open_kept(w, then)
+    case = uuid.uuid4()
+    with case_context.acting_for(case):
+        got = _open_kept(w, now, then, gone, _thing())
+        assert _open(w, then, why=readers.FOR_A_CASE) == {then.id: readers.MISSING}
+    assert got[(now.id, 2)] == KEY and got[(then.id, 1)] == OTHER_KEY
+    assert got[(gone.id, 1)] is readers.CANNOT_OPEN and len(got) == 4
+    row = next(r for r in _audited(w) if r["details"]["count"] == 2)
+    assert row["case_id"] == case and row["details"]["reason"] == "case"
+    assert (row["details"]["count"], row["details"]["kept"], row["details"]["failed"]) == (2, 1, 1)
+    assert row["details"]["item_ids"] == [str(now.id)] and not row["recorded"]
+
+
 def _callers(*names):
     found = set()
     for path in sorted((ROOT / "app").rglob("*.py")):
@@ -384,12 +426,12 @@ def test_the_copies_are_opened_from_the_places_named_here_only():
     assert _callers("open_copies") == CALLERS
     # Nobody goes round it: the seal and the table are this module's alone.
     assert _callers("open_item_key", "seal_item_key") == {
-        ("app/core/readers.py", None), ("app/core/readers.py", "settle"), ("app/core/readers.py", "open_copies"),
+        ("app/core/readers.py", None), ("app/core/readers.py", "settle"), ("app/core/readers.py", "_opened"),
         ("app/core/readers.py", "copy_along")}
     assert {where for where, _ in _callers("ItemKeyCopy")} == {"app/core/readers.py"}
     # What a legal hold keeps of them: its triggers copy a row as it was and its purge deletes it, and nothing there
     # opens one (the seal is named above by this module alone).
-    assert _callers("HeldItemKeyCopy") <= {("app/core/readers.py", None), ("app/core/kept_calendar.py", "_models")}
+    assert _callers("HeldItemKeyCopy") <= {("app/core/readers.py", "_opened"), ("app/core/kept_calendar.py", "_models")}
     named = {p.relative_to(ROOT).as_posix() for p in (ROOT / "app").rglob("*.py")
              if "item_key_copies" in p.read_text(encoding="utf-8")}
     assert named == {"app/core/readers.py", "app/core/models.py", "app/core/crypto_stores.py",
