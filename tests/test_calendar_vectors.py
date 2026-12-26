@@ -41,6 +41,7 @@ def _load(name):
 
 
 GOOD, REFUSED, WRAPS = _load("")["cases"], _load("-refusals")["cases"], _load("-wraps")
+NOT_OPENED = _load("-refusals")["sealed"]
 SEALED = {entry["kind"]: entry for entry in _load("")["sealed"]}
 
 
@@ -100,7 +101,8 @@ def test_the_vectors_are_the_ones_that_were_frozen():
     assert {entry["path"] for entry in manifest["vectors"]} == {p.name for p in FOLDER.iterdir()} - {"manifest.json"}
     for entry in manifest["vectors"]:
         assert hashlib.sha256((FOLDER / entry["path"]).read_bytes()).hexdigest() == entry["sha256"], entry["path"]
-    names = [case["name"] for case in (*GOOD, *REFUSED, *WRAPS["cases"], *WRAPS["refusals"])]
+    names = [case["name"] for case in (*GOOD, *REFUSED, *_load("")["plans"], *NOT_OPENED, *WRAPS["cases"],
+                                       *WRAPS["refusals"], *WRAPS["copies"])]
     assert len(set(names)) == len(names)
 
 
@@ -155,7 +157,7 @@ def _beside(kind, words, case):
             "times": [] if words["months"] else [
                 (start + timedelta(seconds=a), start + timedelta(seconds=b), what) for a, b, what in words["times"]],
             "months": words["months"] and tuple(words["months"]), "state": words["state"],
-            "vote_ends": words["vote_ends"] and start + timedelta(seconds=words["vote_ends"]),
+            "vote_ends": None if words["vote_ends"] is None else start + timedelta(seconds=words["vote_ends"]),
             "people_visible": words["people_visible"], "series": words["series"] and uuid.UUID(words["series"]),
             "asked": words["asked"],
             "replaces": None if words["replaces"] is None else start + timedelta(seconds=words["replaces"])}
@@ -174,9 +176,8 @@ def _refused_by_the_server(case, beside):
 
 
 def test_the_server_opens_every_good_text_and_finds_what_was_sent_beside_it():
-    far = "the first moment and the largest number"             # beyond any date the server can hold
     for case in GOOD:
-        if case["kind"] in ("event", "note") and case["name"] != far:
+        if case["kind"] in ("event", "note"):
             assert _refused_by_the_server(case, _beside(case["kind"], json.loads(_raw(case)), case)) is None, case[
                 "name"]
 
@@ -200,7 +201,14 @@ NOT_LOOKED_AT = {
     "beside it: nothing said of what is beside it", "beside it: one word twice",
     "beside it: two words in another order", "beside it: a word with a capital", "beside it: no word",
     "beside it: a word of 21 letters", "beside it: a word with a new line after it",
-    "beside it: a hash one digit short", "beside it: a word alone", "beside it: a third value"}
+    "beside it: a hash one digit short", "beside it: a word alone", "beside it: a third value",
+    "a day with a new line after it", "a clock with a new line after it", "a day in Arabic digits",
+    "a clock in Arabic digits", "a word for a day", "a word for a day left out", "a zone that is a number",
+    "a zone that is null", "a name of a rule in an entry", "a name of an entry in a rule",
+    "goesOn as null, where the rule is wrong as well", "goesOn after count", "a word for the last day",
+    "a year without its month", "the 0th of a month", "a month by its date and by its weekday",
+    "days of a week in a rule by the month", "a text that is null", "a place that is a list",
+    "a note whose words are null"}
 
 
 def test_the_server_refuses_every_other_one_but_for_what_it_was_never_told():
@@ -211,7 +219,8 @@ def test_the_server_refuses_every_other_one_but_for_what_it_was_never_told():
         beside = _beside(case["kind"], json.loads(SEALED[case["kind"]]["words"][0]), {"copies": 1})
         why = _refused_by_the_server(case, beside)
         seen |= {case["name"]} if why is None else set()
-    assert seen == NOT_LOOKED_AT
+    assert not seen - NOT_LOOKED_AT, seen - NOT_LOOKED_AT
+    assert not NOT_LOOKED_AT - seen, NOT_LOOKED_AT - seen
 
 
 def test_the_sealed_texts_are_the_content_format_with_the_documents_slots():
@@ -224,6 +233,38 @@ def test_the_sealed_texts_are_the_content_format_with_the_documents_slots():
         block = ref.open_text(_hex(entry["key"]), sealed, entry["vault_id"], entry["object_id"], entry["epoch"])
         assert ref.read_block(kind, block)["words"] == json.loads(_raw(entry)) and len(sealed) == len(block) + 56
         cf.check_text(kinds[kind], sealed)
+
+
+def test_a_sealed_text_that_does_not_open_is_refused_by_the_reference_and_the_server():
+    """The page's answers are in tests/test_calendar_keys_js.py."""
+    entry = SEALED["note"]
+    words = json.loads(_raw(entry))
+    for case in NOT_OPENED:
+        now = {**entry, **case}
+        text = _hex(now["sealed"])
+        with pytest.raises(ref.Unsupported if case["answer"] == "unsupported" else ref.Damaged):
+            ref.open_text(_hex(entry["key"]), text, now["vault_id"], now["object_id"], now["epoch"])
+        with pytest.raises((cf.ShapeError, cf.DoesNotFit)):
+            cf.check_text(cf.NOTE, text)                    # as every text that comes in, before it is opened
+            cf.open_note(_hex(entry["key"]), text, _beside("note", words, entry) | {
+                "event": uuid.UUID(now["object_id"]), "person": uuid.UUID(now["vault_id"]), "number": now["epoch"]})
+    assert {case["answer"] for case in NOT_OPENED} == {"unsupported", "damaged"} and len(NOT_OPENED) == 12
+
+
+def test_the_servers_own_copy_of_a_key_is_the_one_the_document_describes(monkeypatch):
+    from app.core import calendar_settings, readers, security
+    assert {case["kind"] for case in WRAPS["copies"]} == {calendar_settings.EVENT, calendar_settings.ANSWER}
+    for case in WRAPS["copies"]:
+        entry = SEALED[case["sealed_text"]]
+        key, sealed = _hex(entry["key"]), _hex(entry["sealed"])
+        assert ref.open_copy(case["deployment_key"].encode(), case["copy"], sealed, kind=case["kind"],
+                             item=case["item_id"], number=case["revision"]) == key
+        monkeypatch.setattr(security.settings, "encryption_key", case["deployment_key"])
+        monkeypatch.setattr(security.secrets, "token_bytes", lambda n, case=case: bytes.fromhex(case["nonce"]))
+        its = {"kind": case["kind"], "item_id": uuid.UUID(case["item_id"]), "number": case["revision"],
+               "holder": readers.SERVER}
+        assert security.seal_item_key(key, sealed, **its) == case["copy"]
+        assert security.open_item_key(case["copy"], sealed, **its) == key
 
 
 # --------------------------------------------------------------------------- the wraps
@@ -239,8 +280,12 @@ def test_the_wraps_open_as_the_document_says_and_no_other_way():
     for case in cases.values():
         assert opened(case) == _hex(case["key"]) == _hex(SEALED[case["sealed_text"]]["key"]), case["name"]
     for other in WRAPS["refusals"]:
-        with pytest.raises(ValueError):
-            opened({**cases[other["case"]], **{k: v for k, v in other.items() if k not in ("name", "case")}})
+        with pytest.raises(ref.Unsupported if other["answer"] == "unsupported" else ref.Damaged):
+            opened({**cases[other["case"]], **{k: v for k, v in other.items() if k not in ("name", "case", "answer")}})
+        if "wrap" in other and not other["name"].endswith("the last bit"):
+            with pytest.raises(cf.ShapeError):              # the server takes the eight bytes and the length of today
+                cf.wrap_of({"wrap-event": cf.EVENT, "wrap-answer": cf.NOTE, "wrap-book": cf.BOOK,
+                            "wrap-roster": cf.LIST}[cases[other["case"]]["kind"]], other["wrap"])
     swapped = [other["name"] for other in WRAPS["refusals"] if other["name"].endswith("the other one of the two")]
     assert len(swapped) == 2
 

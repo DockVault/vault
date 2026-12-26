@@ -6,15 +6,15 @@
   "vectors": [
     {
       "path": "calendar-v1.json",
-      "sha256": "cb2dcb14b67d06beb5ebb8ac1dc10d30a75a9ebe3dbb8597dbb2aacdc083a9d9"
+      "sha256": "5bf566cbec8e56d7caae68aea580ee024dcae64557f0dd4b399db3443cd48992"
     },
     {
       "path": "calendar-v1-refusals.json",
-      "sha256": "a87e6c9ac219be5a6990f263ef94ef68333cedc6bc3aa48a9be92e0dbb5f8867"
+      "sha256": "fdcae9942fbacd7ba9519dc45a48dd2c5510de86301856c09dfbe0f0a98d7b5b"
     },
     {
       "path": "calendar-v1-wraps.json",
-      "sha256": "778f2a6fe3b26a7f9e50a7a58a6fd868de30c5e012232aee908ea7d9f19dcf1b"
+      "sha256": "e8e646b04afb9cf1772fe1ae531e5c6dfcabf32064f7ae75d81c98db6b0f13fe"
     }
   ]
 }

@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from datetime import datetime, timezone
 
 import fixture_io as io                 # first: it makes the references in tests/ importable
 import calendar_reference as ref
@@ -33,18 +34,20 @@ ABOUT = {
         "bytes and 28 zeros), `copies` (1 byte), `saved_at` (u64), the length of the words in bytes (u32), the",
         "words in UTF-8, and zeros up to `size`; integers are big-endian. `words` is read in parts: a string as it",
         "stands, a pair [string, n] n times. `sha256` is of the whole block. A reader opens every one; a writer",
-        "that is given the words makes the same block, but for those marked reader_only, which are larger than a",
-        "writer makes.",
+        "that is given the words makes the same block, but for those marked reader_only, which no writer makes.",
+        "`plans`: what an entry of `when` means, and its times. They were written by hand.",
     ],
     REFUSALS: [
         "Blocks no page writes, in the layout of calendar-v1.json, and what a reader calls each: unsupported or",
         "damaged. Two parts are more: `length` where the block says another one than its words have, and `after`,",
-        "bytes after the words. `words_hex` stands for `words` that are no text.",
+        "bytes after the words. `words_hex` stands for `words` that are no text. `sealed`: changes to the sealed",
+        "text of that kind in calendar-v1.json, or to what it is asked for with, and the answer.",
     ],
     WRAPS: [
         "Wraps of version 4 of the DVZ2 family for the calendar's keys, and what each is worked out from. The keys",
         "of the two people are P-384 private scalars derived from their names. sealed_text is the text of that",
-        "name in calendar-v1.json. A refusal names what is asked for differently; it does not open.",
+        "name in calendar-v1.json. A refusal names what is asked for differently, and what a reader calls it.",
+        "`copies`: the server's own copy of a text's key, under the deployment key named there.",
     ],
 }
 
@@ -60,7 +63,8 @@ WEEK = 604_800
 WEEKLY = {"day": "2027-03-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens",
           "rule": {"every": "week", "step": 1, "days": [1], "weekStart": 1, "count": 3}}
 LUNCH = {
-    "title": "Lunch \u2028 \U0001f35c \u007f\t\"\\", "text": "line\nline", "place": "", "icon": "lunch", "when": [WEEKLY],
+    "title": "Lunch \u2028 \U0001f35c \u007f\t\"\\", "text": "line\nline", "place": "", "icon": "lunch",
+    "when": [WEEKLY],
     "times": [[START, START + 3600, 0], [START + WEEK, START + WEEK + 3600, 1],
               [START + 2 * WEEK, START + 2 * WEEK + 3600, 2]],
     "months": None, "all_day": False, "people_visible": True, "may_propose": True, "state": "planned",
@@ -132,6 +136,97 @@ def _entry(name, kind, parts, *, copies=0, saved_at=SAVED, size=None, length=Non
             **({"first": first.hex()} if first else {}), **more, "sha256": hashlib.sha256(block).hexdigest()}, block
 
 
+# More than a writer takes.
+NOT_WRITTEN = {"401 times", "11 times in a vote", "201 people in an event", "a kind with a long id and no colour"}
+
+
+def _read_as_well() -> list:
+    """Texts that another reader could take for damaged ones."""
+    entry = ONE["when"][0]
+    everything = "".join(map(chr, range(32))) + "\x7f\x80\u2028\ufeff\uffff"
+    return [
+        ("a vote without an end", {**ONE, "state": "vote"}),
+        ("a cancelled event that was a vote: two entries", {**ONE, "state": "cancelled", "when": [entry, entry]}),
+        ("a vote that ends at the first moment", {**ONE, "state": "vote", "vote_ends": 0}),
+        ("a time that ends as it begins", {**ONE, "times": [[START, START, 0]], "when": [{**entry, "minutes": 0}]}),
+        ("401 times", {**ONE, "times": [[i * 3600, i * 3600 + 60, 0] for i in range(401)]}),
+        ("11 times in a vote", {**ONE, "state": "vote", "when": [entry] * 11,
+                                "times": [[i * 3600, i * 3600 + 60, 0] for i in range(11)]}),
+        ("201 people in an event", {**ONE, "people": [_uuid(n) for n in range(1, 202)]}),
+        ("a rule for 401 times", {**ONE, "when": [{**entry, "rule": {"every": "day", "step": 100, "count": 401}}]}),
+        ("32 whole days", {**TOLD, "months": None, "when": [{**TOLD["when"][0], "days": 32}]}),
+        ("a day left out where nothing repeats", {**ONE, "when": [{**entry, "without": ["2027-03-01"]}]}),
+        ("every control character, and the marks of a text's order", {**ONE, "text": everything}),
+        ("a title that turns its letters around", {**ONE, "title": "\u202egnirts\u2066"}),
+        ("an accent in its other spelling", {**ONE, "title": "e\u0301"}),
+        ("months that are not those of its times", {**ONE, "months": [203001, 203002]}),
+        ("an event of a series that repeats and has one moved", {**LUNCH, "series": SERIES, "replaces": 0}),
+        ("only one person, who did not make it", {**ONE, "people": [BOB]}),
+        ("a note to a very late revision", {**NOTE, "revision": 2 ** 31}),
+        ("a suggestion that ends as it begins", {**NOTE, "proposes": [5, 5]}),
+        ("a note to the first moment there is", {**NOTE, "time": 0}),
+        ("a kind with a long id and no colour", {"kinds": [{"id": "Work 1", "name": "", "colour": ""}], "of": {}}),
+    ]
+
+
+def _plans() -> list:
+    """What an entry of ``when`` means: section 3.1, "What an entry means". Each time as it was worked out by hand: its
+    start in UTC, how many minutes it lasts, and what it is."""
+    athens, york = "Europe/Athens", "America/New_York"
+
+    def hours(day, clock, minutes, zone, **more):
+        return [{"day": day, "clock": clock, "minutes": minutes, "zone": zone, **more}]
+
+    def days(day, count, **more):
+        return [{"day": day, "days": count, "allDay": True, **more}]
+    out = []
+    for name, when, times in (
+            ("a week that crosses the change to summer time", hours("2027-03-22", "09:00", 60, athens, rule={
+                "every": "week", "step": 1, "days": [1], "count": 2}),
+             [("2027-03-22T07:00", 60, 0), ("2027-03-29T06:00", 60, 0)]),
+            ("an hour that never comes moves on, and so does its end", hours("2027-03-14", "02:30", 30, york),
+             [("2027-03-14T07:30", 30, 0)]),
+            ("an hour that never comes, and an end after it that does", hours("2027-03-14", "02:30", 120, york),
+             [("2027-03-14T07:30", 60, 0)]),
+            ("an hour that comes twice is the first", hours("2027-11-07", "01:30", 15, york),
+             [("2027-11-07T05:30", 15, 0)]),
+            ("minutes are counted on the wall: a night of 23 hours", hours("2027-03-27", "22:00", 480, athens),
+             [("2027-03-27T20:00", 420, 0)]),
+            ("minutes are counted on the wall: a night of 25 hours", hours("2027-10-30", "22:00", 480, athens),
+             [("2027-10-30T19:00", 540, 0)]),
+            ("a day left out counts", hours("2027-05-03", "10:00", 45, "UTC", rule={
+                "every": "day", "step": 1, "count": 3}, without=["2027-05-04"]),
+             [("2027-05-03T10:00", 45, 0), ("2027-05-04T10:00", 45, 1), ("2027-05-05T10:00", 45, 0)]),
+            ("every second week, and a week begins on Monday", hours("2027-05-05", "10:00", 45, "UTC", rule={
+                "every": "week", "step": 2, "days": [3, 7], "count": 4}),
+             [("2027-05-05T10:00", 45, 0), ("2027-05-09T10:00", 45, 0), ("2027-05-19T10:00", 45, 0),
+              ("2027-05-23T10:00", 45, 0)]),
+            ("every second week, and a week begins on Sunday", hours("2027-05-05", "10:00", 45, "UTC", rule={
+                "every": "week", "step": 2, "days": [3, 7], "weekStart": 7, "count": 4}),
+             [("2027-05-05T10:00", 45, 0), ("2027-05-16T10:00", 45, 0), ("2027-05-19T10:00", 45, 0),
+              ("2027-05-30T10:00", 45, 0)]),
+            ("a first day that the rule does not mean", hours("2027-05-03", "10:00", 45, "UTC", rule={
+                "every": "week", "step": 1, "days": [5], "until": "2027-05-14"}),
+             [("2027-05-07T10:00", 45, 0), ("2027-05-14T10:00", 45, 0)]),
+            ("the 31st of shorter months", days("2027-01-31", 1, rule={
+                "every": "month", "step": 1, "on": 31, "count": 4}),
+             [("2027-01-31T00:00", 1440, 0), ("2027-02-28T00:00", 1440, 0), ("2027-03-31T00:00", 1440, 0),
+              ("2027-04-30T00:00", 1440, 0)]),
+            ("29 February, and two whole days", days("2028-02-29", 2, rule={
+                "every": "year", "step": 2, "month": 2, "on": 29, "until": "2032-03-01"}, without=["2030-02-28"]),
+             [("2028-02-29T00:00", 2880, 0), ("2030-02-28T00:00", 2880, 1), ("2032-02-29T00:00", 2880, 0)]),
+            ("the last Friday of a month", hours("2027-07-01", "17:00", 60, "UTC", rule={
+                "every": "month", "step": 1, "nth": -1, "weekday": 5, "count": 2}),
+             [("2027-07-30T17:00", 60, 0), ("2027-08-27T17:00", 60, 0)])):
+        spelt = []
+        for start, minutes, what in times:
+            at = int(datetime.fromisoformat(start).replace(tzinfo=timezone.utc).timestamp())
+            spelt.append([at, at + minutes * 60, what])
+        assert ref.is_entry(when[0]), name
+        out.append({"name": name, "when": when, "times": spelt})
+    return out
+
+
 def _good() -> list:
     out = []
 
@@ -195,6 +290,9 @@ def _good() -> list:
     add("a note in a larger block than it needs", "note", NOTE, size=2048, reader_only=True)
     many = [[_uuid(n), LIST["people"][0][1]] for n in range(1, 251)]
     add("a list of 250 people", "list", {**LIST, "people": many}, reader_only=True)
+    for name, fields in _read_as_well():
+        kind = "own" if "of" in fields else "note" if "answer" in fields else "event"
+        add(name, kind, fields, reader_only=name in NOT_WRITTEN)
     lists = [_spelt({**LIST, "people": [[_uuid(n), LIST["text"] if n < 292 else None] for n in range(1, most)]})
              for most in range(280, 330)]
     add("the largest list there is", "list", [[one for one in lists if len(one) <= 40960 - ref.WORDS_AT][-1]],
@@ -390,8 +488,47 @@ def _bad() -> list:
                          ("a third value", [["call", one, 1]])):
         event(f"beside it: {name}", "damaged", beside=beside)
 
+    # What one reader could take and another one not.
+    def ruled(name, answer, its):
+        event(name, answer, when=[{**entry, "rule": its}])
+    for name, fields in (("a day with a new line after it", {"day": "2027-03-01\n"}),
+                         ("a clock with a new line after it", {"clock": "09:00\n"}),
+                         ("a day in Arabic digits",
+                          {"day": "\u0662\u0660\u0662\u0667-\u0660\u0663-\u0660\u0661"}),
+                         ("a clock in Arabic digits", {"clock": "1\u0661:3\u0660"}),
+                         ("a word for a day", {"day": "today"}),
+                         ("a word for a day left out", {"without": ["tomorrow"]}),
+                         ("a zone that is a number", {"zone": 0}),
+                         ("a zone that is null", {"zone": None})):
+        event(name, "damaged", when=[{**entry, **fields}])
+    event("a name of a rule in an entry", "unsupported", when=[{**entry, "step": 1}])
+    ruled("a name of an entry in a rule", "unsupported", {"every": "day", "step": 1, "zone": "UTC", "count": 2})
+    ruled("goesOn as null, where the rule is wrong as well", "unsupported", {
+        "every": "month", "step": 0, "until": "2027-04-01", "goesOn": None})
+    for name, its in (("goesOn after count", {"every": "day", "step": 1, "count": 2, "goesOn": True}),
+                      ("a word for the last day", {"every": "day", "step": 1, "until": "soon"}),
+                      ("a year without its month", {"every": "year", "step": 1, "on": 1, "count": 1}),
+                      ("the 0th of a month", {"every": "month", "step": 1, "on": 0, "count": 1}),
+                      ("a month by its date and by its weekday", {"every": "month", "step": 1, "on": 1, "nth": 1,
+                                                                  "weekday": 1, "count": 1}),
+                      ("days of a week in a rule by the month", {"every": "month", "step": 1, "days": [1], "on": 1,
+                                                                 "count": 1}),
+                      ("a step of 2^53", {"every": "day", "step": 2 ** 53, "count": 1})):
+        ruled(name, "damaged", its)
+    event("a state it does not know, and a title that is a number", "unsupported", state="held", title=1)
+    event("a cancelled event with the end of a vote", "damaged", start=ONE, state="cancelled", vote_ends=5)
+    event("whole days that say false", "damaged", start=TOLD, when=[{**TOLD["when"][0], "allDay": False}])
+    event("a text that is null", "damaged", text=None)
+    event("a place that is a list", "damaged", place=[])
+    event("an id with a new line after it", "damaged", people=[ADA, BOB + "\n"])
+    add("a name twice within a later field", "event", lunch[:-1] + ',"later":{"a":1,"a":2}}', "damaged")
+    add("larger than a writer may take, and a byte among the 28 zeros", "event", LUNCH, "damaged", size=45056,
+        first=fixed[:31] + b"\1")
+
     def note(name, answer, /, **fields):
         add(name, "note", {**NOTE, **fields}, answer)
+
+    note("a note whose words are null", "damaged", text=None)
 
     note("an answer it does not know", "unsupported", answer="follow")
     note("an answer that is no text", "damaged", answer=None)
@@ -419,6 +556,8 @@ def _bad() -> list:
     own("an event that is no id, and one field more", of={"x": "a"}, reminders=None)
     own("an event that is a number, and one field more", of={"1": "a"}, reminders=None)
     own("events in another order", of={SERIES: "b", EVENT: "a"})
+    own("a kind whose name is a number", kinds=[{**OWN["kinds"][0], "name": 1}, OWN["kinds"][1]])
+    own("events in a list", kinds=[], of=[])
 
     def listed(name, **fields):
         add(name, "list", {**LIST, **fields}, "damaged")
@@ -428,6 +567,9 @@ def _bad() -> list:
     listed("a key's hash one digit short", people=[[ADA, LIST["text"][:-1]]])
     listed("a text's hash in capitals", text=LIST["text"].upper())
     listed("a list of revision 0", revision=0)
+    listed("a text's hash with a new line after it", text=LIST["text"] + "\n")
+    listed("a key's hash with a new line after it", people=[[ADA, LIST["text"] + "\n"]])
+    listed("a key's hash in capitals", people=[[ADA, LIST["text"].upper()]])
     return out
 
 
@@ -440,6 +582,65 @@ def _sealed() -> tuple:
         texts[kind] = (key, text)
         entries.append(entry)
     return entries, texts
+
+
+def _bad_sealed(texts) -> list:
+    """Sealed texts that do not open: section 4, "The order"."""
+    key, text = texts["note"]
+    vault, thing, number = SEALED["note"]
+    block = ref.open_text(key, text, vault, thing, number)
+
+    def chunks(size):
+        return ref.vectors.encode_zk_content_v2({"inputs": {
+            "dek_hex": key.hex(), "blob_id_hex": text[12:28].hex(), "chunk_size": size, "vault_id": vault,
+            "object_id": thing, "dek_epoch": number, "plaintext_b64": ref.vectors.b64e(block),
+            "nonces_hex": [text[28:40].hex()]}})
+
+    def byte(at, value):
+        return text[:at] + bytes([value]) + text[at + 1:]
+    out = []
+    for name, answer, other in (
+            ("in chunks of 4,096 bytes", "damaged", {"sealed": chunks(4096)}),
+            ("in chunks of 8 MiB", "damaged", {"sealed": chunks(2 ** 23)}),
+            ("a later version of the content format", "unsupported", {"sealed": byte(4, 3)}),
+            ("an earlier version of the content format", "damaged", {"sealed": byte(4, 1)}),
+            ("another purpose", "damaged", {"sealed": byte(5, 8)}),
+            ("a reserved byte that is not zero", "damaged", {"sealed": byte(6, 1)}),
+            ("a byte short", "damaged", {"sealed": text[:-1]}), ("a byte more", "damaged", {"sealed": text + b"\0"}),
+            ("the last bit", "damaged", {"sealed": text[:-1] + bytes([text[-1] ^ 1])}),
+            ("somebody else's", "damaged", {"vault_id": ADA}), ("to another event", "damaged", {"object_id": SERIES}),
+            ("of another number", "damaged", {"epoch": number + 1})):
+        now = {"sealed": text, "vault_id": vault, "object_id": thing, "epoch": number, **other}
+        try:
+            ref.open_text(key, now["sealed"], now["vault_id"], now["object_id"], now["epoch"])
+        except ref.Unsupported:
+            said = "unsupported"
+        except ref.Damaged:
+            said = "damaged"
+        else:
+            said = "opened"
+        assert said == answer, (name, said)
+        out.append({"name": f"a sealed text: {name}", "of": "note", **{
+            what: io.hexval(value) if what == "sealed" else value for what, value in other.items()}, "answer": answer})
+    return out
+
+
+DEPLOYMENT = "calendar-v1 a deployment key that no vault has"
+
+
+def _copies(texts) -> list:
+    """The server's own copy of the keys of an event and of a note. The note's stands under the id of the answer's own
+    row with the server."""
+    out = []
+    for name, kind, text, item in (("of an event's key", "event", "event", EVENT),
+                                   ("of a note's key", "answer", "note", _uuid(0x21))):
+        (key, sealed), number = texts[text], SEALED[text][2]
+        nonce = _bytes(f"copy {name}", 12)
+        copied = ref.seal_copy(DEPLOYMENT.encode(), key, sealed, kind=kind, item=item, number=number, nonce=nonce)
+        assert ref.open_copy(DEPLOYMENT.encode(), copied, sealed, kind=kind, item=item, number=number) == key
+        out.append({"name": f"a copy {name}", "kind": kind, "sealed_text": text, "item_id": item, "revision": number,
+                    "deployment_key": DEPLOYMENT, "nonce": nonce.hex(), "copy": copied})
+    return out
 
 
 def _wraps(texts) -> dict:
@@ -471,9 +672,18 @@ def _wraps(texts) -> dict:
                       "nonce": nonce.hex(), **{k: io.hexval(v) for k, v in made.items()}, "wrap": wrap})
         raw = bytearray(ref.base64.b64decode(wrap))
         other_text = next(t for t in texts if t != text)
+
+        def begins(*head, tail=bytes(raw[8:])):
+            return {"wrap": ref.vectors.b64e(b"DVZ2" + bytes(head) + tail)}
+        another = next(one for one in ref.WRAPS.values() if one.name != ref.WRAPS[kind].name)
         others = {
-            "another suite": {"wrap": ref.vectors.b64e(bytes(raw[:7]) + b"\x82" + bytes(raw[8:]))},
-            "a note's purpose and suite": {"wrap": ref.vectors.b64e(b"DVZ2\x04\x08\x02\x61" + bytes(raw[8:]))},
+            "a later version": begins(5, *raw[5:8]), "a later version, longer": begins(5, *raw[5:8], tail=bytes(1713)),
+            "an earlier version": begins(3, *raw[5:8]),
+            "a suite of a later page": begins(4, *raw[5:7], raw[7] + 1),
+            "a suite of a later page, longer": begins(4, *raw[5:7], raw[7] + 1, tail=bytes(1713)),
+            "the suite of another kind": begins(4, raw[5], *another.suite.to_bytes(2, "big")),
+            "a byte more": begins(*raw[4:8], tail=bytes(raw[8:]) + b"\0"),
+            "a note's purpose and suite": begins(4, 0x08, 0x02, 0x61),
             "another text": {"sealed_text": other_text}, "another revision": {"revision": number + 1},
             "another subject": {"subject_id": SERIES}, "from somebody else": {
                 "sender": "bob" if sender == "ada" else "ada"},
@@ -485,22 +695,27 @@ def _wraps(texts) -> dict:
         for what, other in others.items():
             try:
                 opened(**other)
-            except ValueError:
-                refusals.append({"name": f"{name}: {what}", "case": name, **other})
+            except ref.Unsupported:
+                said = "unsupported"
+            except ref.Damaged:
+                said = "damaged"
             else:
                 raise AssertionError((name, what))
+            assert said == ("unsupported" if what.startswith(("a later", "a suite of a later")) else "damaged"), what
+            refusals.append({"name": f"{name}: {what}", "case": name, **other, "answer": said})
     return {"keys": {name: {"id": PEOPLE[name], "private_scalar": io.hexval(scalars[name]),
                             "public_point": io.hexval(points[name]),
                             "sha384": hashlib.sha384(points[name]).hexdigest()} for name in PEOPLE},
             "suites": {kind: {"purpose": f"0x{w.purpose:02x}", "suite": f"0x{w.suite:04x}", "name": w.name,
                               "label": w.label.decode(), "header": ref.header(kind).hex()} for kind, w in
                        ref.WRAPS.items()},
-            "cases": cases, "refusals": refusals}
+            "cases": cases, "refusals": refusals, "copies": _copies(texts)}
 
 
 def documents() -> dict:
     sealed, texts = _sealed()
-    bodies = {VECTORS: {"cases": _good(), "sealed": sealed}, REFUSALS: {"cases": _bad()}, WRAPS: _wraps(texts)}
+    bodies = {VECTORS: {"cases": _good(), "plans": _plans(), "sealed": sealed},
+              REFUSALS: {"cases": _bad(), "sealed": _bad_sealed(texts)}, WRAPS: _wraps(texts)}
     return {name: {"schema": SCHEMA, "test_only": True, "notice": NOTICE, "format": FORMAT, "spec": SPEC,
                    "fixture_id": FIXTURE, "description": ABOUT[name], **body} for name, body in bodies.items()}
 

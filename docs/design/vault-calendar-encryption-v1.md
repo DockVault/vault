@@ -20,6 +20,8 @@ under a new key at every save. The key words MUST, MUST NOT, SHOULD and MAY are 
   meanwhile, and how long before they are reminded; which of their keys the event is wrapped for.
 - **Of a person's own calendar:** their working days and hours, their time zone, how much earlier their events end,
   their reminders, and whether others see when they are busy.
+- **Which events a person has given a kind of their own**, not which kind: before their own calendar is saved, the page
+  asks which of those events are still there. A server that says one is gone makes the page forget its kind.
 - **Of every text:** its size in the steps of section 3. The server knows the times and the people, so from many saves
   it can work out about how long the words are, not what they are.
 
@@ -78,6 +80,9 @@ The size is one of 512, 1,024, 2,048 and 4,096 bytes or a larger multiple of 4,0
 holds the words, and at most 40,960 for an event, 4,096 for a note, 524,288 for a person's own calendar and 40,960 for a
 list. A reader takes a block larger than its words need.
 
+**The numbers** of a sealed text (a revision, the number of an answer, of a list) go from 1 to 2,147,483,647, which is
+as far as a wrap can say. A field that names one is looked at for its least value alone.
+
 **Copies**: `00`, nobody but the people the text is for has a copy of its key; `01`, the server has one ("Vault"). A
 page MUST compare it with what the server says of the item, and MUST NOT write over an item where the two differ. In a
 person's own calendar and in a list it is always `00`. A copy for the server is never made of a text that says `00`:
@@ -93,6 +98,11 @@ own calendar's `of` are ids. At most eight lists and objects stand within each o
 reader writes what it read again and compares the bytes. So two readers never see two things in one text.
 
 **What a writer keeps to** is less than what a reader takes, so that everything allowed fits; it is in the last column.
+Where a row below names several fields, they stand in the text in that order too.
+
+**A reader compares fields with one another only where the tables say so.** It opens an event whose `months` are not
+those of its `times`, whose `when` begins on another day, or whose `people` do not name the organiser. No honest page
+writes one.
 
 ### 3.1 An event
 
@@ -101,11 +111,11 @@ reader writes what it read again and compares the bytes. So two readers never se
 | `title`, `text`, `place` | text | at most 12,000 bytes together, as JSON spells them with their quotes |
 | `icon` | text: empty for none, else 1 to 20 letters `a` to `z` and `-` (below) | |
 | `when` | a list of what the organiser entered (below), at least one; exactly one where `state` is `"planned"`, and in a vote one for each of `times` and without `rule` | |
-| `times` | every time of the event, at least one: `[start, end, what]`, in ascending order of `start` and no two with the same. `start` and `end` are moments (below), `end` not before `start`; for whole days midnight UTC of the first day and of the day after the last: multiples of 86,400, `end` after `start`. `what`: `0` it takes place, `1` it is left out, `2` it has an event of its own. In a vote always `0` | at most 400, in a vote 10 |
-| `months` | `null`, or a list of two where the server is told no times: the first and the last month, each as year times 100 plus month, 190001 to 219912. `null` in a vote. Where it is not `null`, no time has an event of its own | |
+| `times` | every time of the event, at least one: `[start, end, what]`, in ascending order of `start` and no two with the same. `start` and `end` are moments (below), `end` not before `start` (the two may be one: a time without a length); for whole days midnight UTC of the first day and of the day after the last: multiples of 86,400, `end` after `start`. `what`: `0` it takes place, `1` it is left out, `2` it has an event of its own. In a vote always `0` | at most 400, in a vote 10 |
+| `months` | `null`, or a list of two where the server is told no times: the first and the last month, each as year times 100 plus month, 190001 to 219912, the first not after the last. A writer takes the month of the first `start` and that of the latest `end`, both in UTC. `null` in a vote. Where it is not `null`, no time has an event of its own | |
 | `all_day`, `people_visible`, `may_propose` | `true` or `false`: whole days (then every entry of `when` is of whole days, else none is); everybody sees who is invited; the invited may propose another time | |
 | `state` | `"planned"`, `"vote"` or `"cancelled"` | |
-| `vote_ends` | `null`, or in a vote the moment at which it ends | |
+| `vote_ends` | `null`, also in a vote that has no end yet, or in a vote the moment at which it ends | |
 | `people` | the ids of everybody in it at this revision, the organiser too, in ascending order, none twice. `null` where `people_visible` is `false`, and only there: whoever is invited opens this text, and would read who else is | at most 200 |
 | `series`, `replaces` | `null` both, or the id of the series and the `start` of the one of its times this event stands for | |
 | `asked` | the revision, from 1, since which an answer counts (below) | |
@@ -142,6 +152,20 @@ shorter month) or `nth` (1 to 4, or -1 for the last) and `weekday` (1 to 7); for
 same as for a month. Last comes `until` (a day), then [`goesOn`], `true`, or `count` (from 1).
 `static/js/calendar_time.js` works with them.
 
+**What an entry means**, so that two pages work out the same `times` from it (the vectors have thirteen examples):
+
+- *The first time* is on `day` where the rule means that day, else on the next day it means. `day` itself says where the
+  steps begin: `step` counts from the day, the week, the month or the year that `day` is in.
+- *A week* begins on `weekStart`. "Every second week" leaves out whole weeks counted that way, so `weekStart` can decide
+  which Sunday is meant.
+- *A clock that never comes*, because the clocks go forward that day, is as many minutes later as they jump: 02:30 is
+  03:30 on the new clock.
+- *A clock that comes twice* is the first of the two.
+- *`minutes`* are counted on the wall: a night from 22:00 with 480 minutes ends at 06:00 also where it lasts seven
+  hours or nine. Both rules above hold for the end too. Where the end would then not be after the start, which moved,
+  the time lasts `minutes` from its start.
+- *`count`* counts every day the rule means, those in `without` too. They stand in `times`, with a `1`.
+
 **A series that goes on** has `goesOn`, and its `until` is the last day its times have been planned for so far: `times`
 holds them up to there, as always, and whoever plans further saves the series anew with a later `until`. A page shows
 "Every Wednesday, goes on" and the last time it knows. No page sets it yet. One that saves such an event for another
@@ -149,7 +173,8 @@ reason keeps it, and it goes only where the organiser chooses another end or tha
 is told the times alone, and not that there are more to come. It holds no other value than `true`: one that a page does
 not know is of a later page, and the whole text is not opened (3.5, step 7).
 
-A reader looks at the form of a day, of `zone` and of `without` only: it opens the 30th of February, a zone it does not
+A reader looks at the form of a day, of `zone` and of `without` only. A day is four digits, two and two, each `0` to
+`9`, with `-` between and nothing after; a zone is any text. So it opens the 30th of February, a zone it does not
 know, an empty one, and days left out where there is no rule. The days of a week's rule and those of `without` stand in
 any order, also twice. A page that cannot work with an entry shows the event from `times`, and does not let anybody
 change when it is.
@@ -232,7 +257,7 @@ An entry of an event that is gone goes with the next save.
 |---|---|---|
 | `revision` | of the event, from 1 | |
 | `text` | the SHA-384 of the event's sealed text, 96 lowercase hex digits | |
-| `people` | `[id, key]` for everybody in the event, the organiser too, in ascending order of the ids, none twice. `key`: the SHA-384, in 96 lowercase hex digits, of the 97 bytes of the public key the event's key was wrapped for, as the page used it; `null` for somebody who has none | at most 200 |
+| `people` | `[id, key]` for everybody in the event, the organiser too, in ascending order of the ids, none twice. `key`: the SHA-384, in 96 lowercase hex digits, of the bytes of the public key the event's key was wrapped for, as the page used it (97 bytes for a P-384 key); `null` for somebody who has none | at most 200 |
 
 It is there for every event. With it the organiser's page finds out whom the server added or left out where the list is
 hidden from the invited, and whose key was exchanged.
@@ -249,9 +274,13 @@ hidden from the invited, and whose key was exchanged.
 6. All the fields of the text and at least one more, in any order and whatever stands in them: *unsupported*. Any other
    difference in the fields or their order: *damaged*.
 7. A text in `state`, in `answer`, or in the `every` of a rule that is none of the words above; a name in an entry of
-   `when` or in its rule that is none of those above; anything but `true` in `goesOn`: *unsupported*.
+   `when` that no entry has, or in its rule that no rule has (a name of the one in the other is such a name); anything
+   but `true` in `goesOn`: *unsupported*.
 8. Anything that is not as the tables above say, but for the writer's column: *damaged*. That is also a moment after
    the last one, so that no page is handed a time that its language has no day for.
+
+The server, where it may read an event or a note, looks at what stands beside the text and at nothing else: it keeps one
+with a title that is a number, which no page opens. A page reads back what it wrote, so an honest one stores none.
 
 *Unsupported* is `CONTENT_UNSUPPORTED` and *damaged* is `CONTENT_INVALID`. A page says of the second that the text "is
 damaged or was changed", since one byte changed on the way makes either.
@@ -291,6 +320,17 @@ bound to the SHA-384 of the whole sealed text and to both public keys. The two w
 recipient tells them apart. What the wraps of a person for themselves say of the sender (the organiser's own of an
 event, the second of an answer, of an own calendar, of a list) is what section 4.1 there says of a note.
 
+**The order of whoever opens one.** First the wrap, then the text, then its block (3.5). The first that is wrong gives
+the answer.
+
+1. The wrap's first eight bytes, read as section 7 of the notes' document says. A version above 4: *unsupported*,
+   whatever its length. Another purpose, or a version below 4: *damaged*.
+2. A suite that the kind does not have: *unsupported* at any length where no kind has it today, since a later page
+   wrote it, and the person is told to load the page again. A suite of another kind: *damaged*.
+3. Any other length, a wrap that is not base64 in its one spelling, or one that does not open: *damaged*.
+4. The text's first twelve bytes are `DVZ2`, `02`, `04`, two zeros and the chunk size. A version above 2: *unsupported*.
+   Anything else, another chunk size included: *damaged*. So is a text that does not open.
+
 **The sender.** The server keeps with each wrap which public key it was made with, and names it to whoever opens it. It
 can be older than the one the sender has now. An invited person can believe who sent an event, and cannot prove it to
 somebody else: whoever has an invited person's private key can make a wrap for that person from anybody.
@@ -310,6 +350,20 @@ before the key was made. A key that went out cannot be called back.
 something else than what was sent beside it. Somebody who has no key that fits can get the event's key from that copy.
 Nothing then says who made the text: the page says "opened by the vault", and the server could have written it.
 
+That copy is the text `ikey1:` and the base64 of a nonce (12 bytes), the sealed key (32) and the tag (16):
+
+```
+root     HKDF-SHA256(the deployment key's text, salt "dockvault-item-key-enc-key-v1", info "item-key", 32 bytes)
+key      HKDF-SHA256(root, salt "dockvault-item-key-obj-v1", info: the item's id, 16 bytes; 32 bytes)
+sealed   AES-256-GCM under `key`; bound to "dockvault-item-key:", the kind, ":server:", the item's id (16 bytes),
+         the text's number (u64, big-endian) and the SHA-384 of the whole sealed text
+```
+
+The kind is `event`, with the event's id and its revision, or `answer`, with the id of the answer's own row with the
+server and the answer's number. It is suite `0x0807` `dv-seal-item-key-v1` of the registry, and serves every feature
+where the vault may read what a browser sealed. No page ever sees it: only the server reads it, so it can seal its
+copies in another way without a change of any text.
+
 **A note takes its *copies* from the event's text**, never from what the server says of the event. Where the two
 differ, no note is written.
 
@@ -319,6 +373,8 @@ differ, no note is written.
 |---|---|
 | Somebody is taken out, or leaves | the server gives them nothing more. A copy they kept opens for good; their key opens no later revision |
 | Somebody who left comes back | they do so by themselves, and only while the organiser may still reach them and has not closed the way back. If the event was saved since, they have no key for it until the organiser's page gives them one, or, with "Vault", until they get it from the server's copy. The organiser sees who left and who can come back, on the server's word |
+| The organiser loses their key and has no recovery sheet | their events with "Nobody else" are lost for them for good, while the invited still open them. Events with "Vault" the server opens for them. Their lists and their own calendar, with the names of their kinds, are lost in both cases: the server never has a copy of those |
+| Somebody invited loses their key | the same for their own calendar. Events with "Vault" the server opens for them. One with "Nobody else" opens again when the organiser's page has wrapped its key for a new key of theirs; the server gives an account no second key yet |
 | The organiser deletes the event | it is gone from the server. Backups have it, and whoever kept text and key |
 | The organiser's account is deleted | what is to come is cancelled, what has passed stays; the invited still open both. The server's copy of an event with "Vault" stays with it, since somebody without a key has no other. The organiser's list goes |
 | The account of somebody invited is deleted | their answers and notes go with it |
@@ -346,5 +402,6 @@ differ, no note is written.
 
 ## 7. Vectors
 
-`tests/fixtures/crypto/calendar-v1/` has blocks, sealed texts and wraps, and what each reader answers. The reference in
+`tests/fixtures/crypto/calendar-v1/` has blocks, sealed texts, wraps and the server's copies, what each reader answers
+to those that are none, and what an entry of `when` means. The reference in
 `tests/calendar_reference.py` was written from this document and imports nothing of the application.

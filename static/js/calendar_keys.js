@@ -23,6 +23,8 @@
 
     const WRAP = { event: 'wrap-event', note: 'wrap-answer', own: 'wrap-book', list: 'wrap-roster' };
     const KEY_BYTES = 32;
+    // How a sealed text begins: content format version 2, in chunks of 1 MiB, so that each text is one.
+    const CONTENT = [0x44, 0x56, 0x5a, 0x32, 2, 4, 0, 0, 0, 0x10, 0, 0];
 
     function base64(bytes) {
         let text = '';
@@ -77,6 +79,8 @@
             item.sender ? fromBase64(item.sender) : undefined);
 
         async function read(kind, raw, sealed, place) {
+            const other = CONTENT.findIndex((byte, i) => sealed[i] !== byte);
+            if (other >= 0) throw problem(other === 4 && sealed[4] > CONTENT[4] ? 'later' : 'damaged');
             const block = new Uint8Array(await lib.decryptFileV2(sealed, await contentKey(raw), slots(place)));
             try {
                 return { ...window.CalendarText.read(kind, block), sha384: await sha384(sealed) };

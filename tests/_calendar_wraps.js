@@ -45,9 +45,16 @@ function calendarWraps(lib) {
             { name: 'AES-GCM', iv, additionalData: join(head(kind), context(given)) }, key, raw));
         return btoa(String.fromCharCode(...head(kind), ...point, ...iv, ...body));
     };
+    // A later version, or a suite that nothing has today, is a wrap of a later page, at any length.
+    const later = (bytes, own) => bytes[4] > 4 || (bytes[4] === 4 && bytes[5] === own[5]
+        && !Object.keys(HEADER).some((kind) => head(kind).slice(6).every((b, i) => bytes[6 + i] === b)));
     lib.openCalendarKey = async (kind, wrap, sealed, given, own, sender) => {
         const bytes = Uint8Array.from(atob(wrap), (c) => c.charCodeAt(0));
-        if (bytes.length !== 165 || head(kind).some((b, i) => bytes[i] !== b)) throw new Error('no wrap of this kind');
+        const code = utf8('DVZ2').every((b, i) => bytes[i] === b) && later(bytes, head(kind))
+            ? 'WRAP_UNSUPPORTED' : 'WRAP_INVALID';
+        if (bytes.length !== 165 || head(kind).some((b, i) => bytes[i] !== b)) {
+            throw Object.assign(new Error('no wrap of this kind'), { code });
+        }
         const mine = await ownPoint(own);
         const from = sender || mine;
         const point = bytes.slice(8, 105);

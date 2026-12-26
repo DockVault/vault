@@ -70,6 +70,27 @@ def _zones_both_know_alike() -> list:
     return alike
 
 
+@needs_zones
+def test_the_frozen_examples_of_what_an_entry_means():
+    """The vectors' `plans`, whose times were worked out by hand: the page's, and the second reading's below."""
+    plans = json.loads((ROOT / "tests" / "fixtures" / "crypto" / "calendar-v1" / "calendar-v1.json").read_text(
+        encoding="utf-8"))["plans"]
+    got = _node(r"""
+        vm.runInThisContext(fs.readFileSync('static/js/calendar_desk.js', 'utf8'), { filename: 'calendar_desk.js' });
+        out(given.map((when) => CalendarDesk.timesOf(when)));""", [plan["when"] for plan in plans])
+    for plan, times in zip(plans, got, strict=True):
+        assert times == plan["times"], plan["name"]
+        [entry] = plan["when"]
+        rule = {"weekStart": 1, **entry["rule"]} if "rule" in entry else None
+        days = _expected(rule, date.fromisoformat(entry["day"])) if rule else [entry["day"]]
+        left = entry.get("without", [])
+        assert [what for *_time, what in times] == [int(day in left) for day in days], plan["name"]
+        if "zone" in entry:
+            assert [start for start, *_rest in times] == [
+                int(_moment(day, entry["clock"], entry["zone"]).replace(tzinfo=timezone.utc).timestamp())
+                for day in days], plan["name"]
+
+
 # ---- the second reading ----
 
 def _ten_years_on(first: date) -> date:

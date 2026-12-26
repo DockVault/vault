@@ -8,6 +8,7 @@ gen_calendar.py`` makes with it.
   and ``Damaged``.
 - ``seal_text`` and ``open_text``: section 2, over the content format's own reference (crypto_reference_vectors.py).
 - ``seal_wrap`` and ``open_wrap``: section 4, the P-384 wrap of version 4.
+- ``seal_copy`` and ``open_copy``: section 4, the server's own copy of a key.
 """
 
 from __future__ import annotations
@@ -20,8 +21,10 @@ import struct
 from dataclasses import dataclass
 
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 import crypto_reference_vectors as vectors
 import hybrid_wrap_v3_reference as v3
@@ -324,8 +327,19 @@ def seal_text(key: bytes, block: bytes, vault: str, thing: str, number: int, *, 
         "object_id": thing, "dek_epoch": number, "plaintext_b64": vectors.b64e(block), "nonces_hex": [nonce.hex()]}})
 
 
+CONTENT = b"DVZ2" + bytes([2, 4, 0, 0]) + struct.pack(">I", 1_048_576)
+
+
 def open_text(key: bytes, sealed: bytes, vault: str, thing: str, number: int) -> bytes:
-    return vectors.decode_zk_content_v2(sealed, dek_hex=key.hex(), vault_id=vault, object_id=thing, dek_epoch=number)
+    if sealed[:4] == b"DVZ2" and sealed[4:5] > b"\2":
+        raise Unsupported("a later content format")
+    if sealed[:12] != CONTENT:
+        raise Damaged("not a sealed text of a calendar")
+    try:
+        return vectors.decode_zk_content_v2(sealed, dek_hex=key.hex(), vault_id=vault, object_id=thing,
+                                            dek_epoch=number)
+    except (InvalidTag, ValueError):
+        raise Damaged("it does not open") from None
 
 
 # --------------------------------------------------------------------------- the wraps
@@ -383,11 +397,27 @@ def seal_wrap(kind: str, key: bytes, sealed: bytes, *, subject: str, recipient_i
 
 def open_wrap(kind: str, wrap: str, sealed: bytes, *, subject: str, recipient_id: str, number: int, own: bytes,
               sender: bytes) -> bytes:
-    """The key, for the holder of the private key ``own``, from the holder of the public key ``sender``. ValueError for
-    a wrap that is none of ``kind``, or does not open."""
-    raw = base64.b64decode(wrap, validate=True)
-    if vectors.b64e(raw) != wrap or len(raw) != 165 or raw[:8] != header(kind):
-        raise ValueError("not a wrap of this kind")
+    """The key, for the holder of the private key ``own``, from the holder of the public key ``sender``. Section 4,
+    "The order": a wrap of a later page is one of a later version, or of a suite that no wrap of today has."""
+    try:
+        head = base64.b64decode(wrap[:11] + "=", validate=True)
+    except ValueError:
+        raise Damaged("no wrap") from None
+    if head[:4] != b"DVZ2" or head[4] < 4:
+        raise Damaged("no wrap of version 4")
+    if head[4] > 4:
+        raise Unsupported("a wrap of a later version")
+    suite = int.from_bytes(head[6:8], "big")
+    if head[5] != WRAPS[kind].purpose or suite in {one.suite for one in WRAPS.values()} - {WRAPS[kind].suite}:
+        raise Damaged("a wrap for something else")
+    if suite != WRAPS[kind].suite:
+        raise Unsupported("a suite of a later page")
+    try:
+        raw = base64.b64decode(wrap, validate=True)
+    except ValueError:
+        raise Damaged("not base64") from None
+    if vectors.b64e(raw) != wrap or len(raw) != 165:
+        raise Damaged("not a wrap of this kind")
     point, nonce, body = raw[8:105], raw[105:117], raw[117:]
     bound = context(subject, recipient_id, number)
     _info, wrap_key = _derived(kind, bound, point, public_point(own), sender, sealed, _agree(own, point),
@@ -395,4 +425,31 @@ def open_wrap(kind: str, wrap: str, sealed: bytes, *, subject: str, recipient_id
     try:
         return AESGCM(wrap_key).decrypt(nonce, body, raw[:8] + bound)
     except InvalidTag:
-        raise ValueError("it does not open") from None
+        raise Damaged("it does not open") from None
+
+
+# --------------------------------------------------------------------------- the server's copy of a key
+
+def _copy_key(deployment: bytes, item: str) -> bytes:
+    def derive(ikm, salt, info):
+        return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=info).derive(ikm)
+    root = derive(deployment, b"dockvault-item-key-enc-key-v1", b"item-key")
+    return derive(root, b"dockvault-item-key-obj-v1", bytes.fromhex(item.replace("-", "")))
+
+
+def _copy_bound(kind: str, item: str, number: int, sealed: bytes) -> bytes:
+    return (f"dockvault-item-key:{kind}:server:".encode() + bytes.fromhex(item.replace("-", ""))
+            + struct.pack(">Q", number) + hashlib.sha384(sealed).digest())
+
+
+def seal_copy(deployment: bytes, key: bytes, sealed: bytes, *, kind: str, item: str, number: int, nonce: bytes) -> str:
+    """The server's own copy of the ``key`` of a ``sealed`` text, under the ``deployment`` key."""
+    body = AESGCM(_copy_key(deployment, item)).encrypt(nonce, key, _copy_bound(kind, item, number, sealed))
+    return "ikey1:" + vectors.b64e(nonce + body)
+
+
+def open_copy(deployment: bytes, copy: str, sealed: bytes, *, kind: str, item: str, number: int) -> bytes:
+    if not copy.startswith("ikey1:"):
+        raise Unsupported("another marker")
+    raw = base64.b64decode(copy[6:], validate=True)
+    return AESGCM(_copy_key(deployment, item)).decrypt(raw[:12], raw[12:], _copy_bound(kind, item, number, sealed))

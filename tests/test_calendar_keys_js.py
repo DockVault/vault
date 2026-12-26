@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FOLDER = ROOT / "tests" / "fixtures" / "crypto" / "calendar-v1"
 TEXTS = {one["kind"]: one for one in vectors.load_unreleased_vector(FOLDER / "calendar-v1.json")["sealed"]}
 WRAPS = vectors.load_unreleased_vector(FOLDER / "calendar-v1-wraps.json")
+NOT_OPENED = vectors.load_unreleased_vector(FOLDER / "calendar-v1-refusals.json")["sealed"]
+SAID = {"unsupported": {"why": "later"}, "damaged": {"why": "damaged"}}
 KEYS = WRAPS["keys"]
 OF = {"wrap-event": "event", "wrap-answer": "note", "wrap-book": "own", "wrap-roster": "list"}
 WRITTEN_BY = {"event": "ada", "note": "bob", "own": "ada", "list": "ada"}
@@ -60,6 +62,15 @@ def _to_open(case, **changed):
             "place": _place(OF[case["kind"]], subject=case["subject_id"], number=case["revision"])}
 
 
+def _with_its_key(case):
+    """A sealed text to open with its own key, as where the vault hands one out: no wrap stands before it."""
+    text = {**TEXTS[case["of"]], **case}
+    return {"name": case["name"], "kind": case["of"], "reader": _person("bob"),
+            "item": {"text": _b64(_hex(text["sealed"])), "copy": _b64(_hex(text["key"]))},
+            "place": {**_place(case["of"]), "owner": text["vault_id"], "subject": text["object_id"],
+                      "number": text["epoch"]}}
+
+
 @pytest.fixture(scope="module")
 def seen() -> dict:
     node = shutil.which("node")
@@ -69,7 +80,7 @@ def seen() -> dict:
         "people": {name: _person(name) for name in ("ada", "bob")},
         "wraps": [_to_open(case) for case in cases.values()],
         "refusals": [_to_open(cases[one["case"]], **{k: v for k, v in one.items() if k != "case"})
-                     for one in WRAPS["refusals"]],
+                     for one in WRAPS["refusals"]] + [_with_its_key(one) for one in NOT_OPENED],
         "seal": {kind: {"by": WRITTEN_BY[kind], "people": READ_BY[kind], "words": _words(kind), "place": _place(kind)}
                  for kind in TEXTS}}
     done = subprocess.run([node, str(ROOT / "tests" / "js" / "calendar_keys.js")], input=json.dumps(given),
@@ -85,9 +96,11 @@ def test_the_page_opens_every_frozen_wrap_and_text(seen):
                                                 _hex(text["sha384"]).hex()], case["name"]
 
 
-def test_what_was_changed_or_made_for_something_else_is_damaged(seen):
-    assert len(seen["refused"]) == len(WRAPS["refusals"])
-    assert {json.dumps(answer) for answer in seen["refused"].values()} == {'{"why": "damaged"}'}
+def test_what_does_not_open_is_damaged_or_of_a_later_page_as_the_document_says(seen):
+    """Mutations: the page takes chunks of another size, and calls a later content format damaged; both caught."""
+    refused = [*WRAPS["refusals"], *NOT_OPENED]
+    assert seen["refused"] == {one["name"]: SAID[one["answer"]] for one in refused}
+    assert len(seen["refused"]) == len(refused)
 
 
 @pytest.mark.parametrize("kind", TEXTS)
