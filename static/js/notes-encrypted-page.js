@@ -18,14 +18,14 @@
 'use strict';
 
 const NotesPage = (() => {
-    const FOR_NOTES = 'Enter your encryption passphrase to open your encrypted notes.';
-    const FOR_ALL = 'Enter your encryption passphrase to encrypt your notes.';
-    const FOR_LINK = 'Enter your encryption passphrase to share this note encrypted.';
-    const FOR_SAVING = 'Enter your encryption passphrase to save this note encrypted.';
+    const FOR_NOTES = 'Enter your encryption passphrase to open your notes.';
+    const FOR_ALL = 'Enter your encryption passphrase to keep your notes for yourself.';
+    const FOR_LINK = 'Enter your encryption passphrase to share this note.';
+    const FOR_SAVING = 'Enter your encryption passphrase to save this note.';
     const FIRST = 5;                // titles that a question shows at once
-    const COUNTS = 'Once encrypted, a note counts as written by you.';
-    const NOT_THESE = 'The server can still read copies you sent to somebody, public links you made before, and '
-        + 'backups made before.';
+    const COUNTS = 'From then on, a note counts as written by you.';
+    const NOT_THESE = 'Administrators can still read copies you sent to somebody, public links you made before, '
+        + 'and backups made before.';
     // What is typed for a link, and its address.
     const LINK_FIELDS = ['note-public-message', 'note-public-pin', 'note-public-password', 'note-public-link-value'];
     const NOTHING = Object.freeze({ offered: false, choice: null, max_chars: 0, readable: 0, encrypted: 0 });
@@ -73,14 +73,14 @@ const NotesPage = (() => {
             try {
                 await choosing;
             } catch (_) {
-                if (!sealsNew()) throw new Error(`Your answer about encryption could not be saved. ${nothing}`);
+                if (!sealsNew()) throw new Error(`Your answer about your notes could not be saved. ${nothing}`);
             }
         }
         if (sealsNew()) return;
         try {
             await readPolicy();
         } catch (_) {
-            throw new Error(`The server did not say whether your notes are encrypted. ${nothing}`);
+            throw new Error(`The vault did not say who can read your notes. ${nothing}`);
         }
     }
 
@@ -99,7 +99,9 @@ const NotesPage = (() => {
     // The private key, asked for where it is not open. Throws where the person thought better of it.
     async function key(why) {
         const mine = await zkEnsureUnlocked(why);
-        if (!EncryptedNotes.canSeal()) throw new Error('Notes cannot be encrypted in this browser.');
+        if (!EncryptedNotes.canSeal()) {
+            throw new Error('This browser cannot open or save notes that only you can read.');
+        }
         return mine;
     }
 
@@ -146,8 +148,8 @@ const NotesPage = (() => {
         /^/.test('');                               // the browser keeps the last text that a pattern was tried on
     }
 
-    // The notes among `list` that became encrypted since the server was asked for it, in this tab or another: they stand
-    // there readable, and lose their words. Answers their ids. What an editor has of one is saved encrypted from now on.
+    // The notes among `list` that became encrypted since the server was asked for it, in this tab or another: they
+    // stand there readable, and lose their words. Answers their ids. What an editor has of one is saved encrypted.
     function forgetLate(list = state.notes || []) {
         const these = EncryptedNotes.late(list);
         these.forEach((n) => Object.assign(n, { encrypted: true, sealed: null, title: '', body: '' }));
@@ -260,7 +262,7 @@ const NotesPage = (() => {
         button.hidden = ![].concat(rows(), links()).some((n) => n.encrypted) && !toDo().length;
         const open = unlocked();
         button.replaceChildren(_svgIcon(open ? 'unlock' : 'lock', 'icon-sm'), open ? ' Lock' : ' Unlock');
-        button.title = open ? 'Lock your encrypted notes and vaults' : 'Open your encrypted notes';
+        button.title = open ? 'Lock your notes and zero-knowledge vaults' : 'Open your notes';
         if (!button.dataset.wired) {
             button.dataset.wired = '1';
             button.addEventListener('click', () => {
@@ -306,12 +308,12 @@ const NotesPage = (() => {
             return button;
         };
         const it = count(many, 'it', 'them');
-        box.replaceChildren(paragraph(`${count(many, '1 note was', `${many} notes were`)} encrypted before, and the `
-            + `server sent ${it} unencrypted. That is right if you made ${it} readable on another device, or if the `
-            + `server was put back to an older backup. If neither is so, do not trust what is in ${it}.`),
-        ...(policy.offered ? [press(count(many, 'I looked at it, encrypt it again',
-            `I looked at them, encrypt these ${many} again`), () => encryptAgain(these())), ' '] : []),
-        press(`Leave ${it} readable`, () => {
+        box.replaceChildren(paragraph(`Administrators can read ${count(many, '1 note', `${many} notes`)} that only you `
+            + 'could read before. That is right if you changed this on another device, or if the vault was put back to '
+            + `an older backup. If neither is so, do not trust what is in ${it}.`),
+        ...(policy.offered ? [press(count(many, 'I looked at it, keep it for myself again',
+            `I looked at them, keep these ${many} for myself again`), () => encryptAgain(these())), ' '] : []),
+        press(count(many, 'Leave it as it is', 'Leave them as they are'), () => {
             these().forEach(EncryptedNotes.accept);
             renderNotes();
         }));
@@ -325,7 +327,7 @@ const NotesPage = (() => {
         try {
             await startAgain();
         } catch (error) {
-            told(error, 'The server could not be reached. Try again.');
+            told(error, 'The vault could not be reached. Try again.');
         }
         renderNotes();
     }
@@ -348,8 +350,8 @@ const NotesPage = (() => {
                 button.addEventListener('click', goOn);
             }
         }
-        return !many ? '' : `${count(many, '1 note is', `${many} notes are`)} still to be encrypted.${stands ? ''
-            : unlocked() ? ' This goes on by itself while the page is open.' : ' Unlock to go on.'}`;
+        return !many ? '' : `Administrators can still read ${count(many, '1 note', `${many} notes`)}.${stands ? ''
+            : unlocked() ? ' This changes by itself while the page is open.' : ' Unlock to change that.'}`;
     }
 
     // The person pressed for the rest, after it stopped.
@@ -357,7 +359,7 @@ const NotesPage = (() => {
         try {
             if (await mayWrite(FOR_ALL)) await encryptRest(true);
         } catch (error) {
-            told(error, 'The server could not be reached. Try again.');
+            told(error, 'The vault could not be reached. Try again.');
         }
     }
 
@@ -381,8 +383,8 @@ const NotesPage = (() => {
         // A search looks at the titles there are: one that is not open yet is not found.
         const text = !closed ? '' : opening ? 'Opening your notes\u2026'
             : unlocked() ? 'Some notes could not be opened in this browser.'
-                : closed === 1 ? '1 note is encrypted. Unlock it to read and search it.'
-                    : `${closed} notes are encrypted. Unlock them to read and search them.`;
+                : closed === 1 ? '1 note is locked. Unlock it to read and search it.'
+                    : `${closed} notes are locked. Unlock them to read and search them.`;
         const all = [text, sayToDo(), sayLeftOut()].filter(Boolean).join(' ');
         if (said.textContent !== all) said.textContent = all;
         said.hidden = !all;
@@ -396,10 +398,10 @@ const NotesPage = (() => {
         const names = still.filter((n) => why.get(n.id) !== 'unreadable')
             .map((n) => `\u201c${n.title || 'Untitled note'}\u201d`);
         const which = names.slice(0, 5).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '');
-        return [!names.length ? '' : `${count(names.length, '1 note', `${names.length} notes`)} could not be `
-            + `encrypted, so the server can still read ${count(names.length, 'it', 'them')}: ${which}.`,
-        !closed ? '' : `${count(closed, '1 note was left as it is', `${closed} notes were left as they are`)}: the `
-            + `server cannot open ${count(closed, 'it', 'them')} itself. Tell your administrator.`,
+        return [!names.length ? '' : `${count(names.length, '1 note', `${names.length} notes`)} could not be changed, `
+            + `so administrators can still read ${count(names.length, 'it', 'them')}: ${which}.`,
+        !closed ? '' : `${count(closed, '1 note does not open and was left as it is',
+            `${closed} notes do not open and were left as they are`)}. Tell your administrator.`,
         ].filter(Boolean).join(' ');
     }
 
@@ -428,7 +430,7 @@ const NotesPage = (() => {
             } while (again && unlocked());
         } catch (error) {
             trouble = true;
-            told(error, 'Your encrypted notes could not be opened.');
+            told(error, 'Your notes could not be opened.');
         } finally {
             opening = false;
             sayState();
@@ -495,7 +497,7 @@ const NotesPage = (() => {
     const wordsForLink = (shown) => (shown.sealedState !== 'failed' ? ''
         : /_UNSUPPORTED$/.test(shown.failed) ? 'This link was made by a newer version of DockVault than this page. '
             + 'Reload the page or update the DockVault desktop app.'
-            : 'This link does not open here. It was made with another encryption key, or changed on the server.');
+            : 'This link does not open any more. Make a new one.');
 
     // Whether a link to `note` is made encrypted: where the note is, and where the person wants their notes to be.
     const sealsLink = (note) => !!(note && note.encrypted) || sealsNew();
@@ -503,9 +505,9 @@ const NotesPage = (() => {
     // Under the form for a link, and on the card of one: who can read the copy. '' where nobody was ever offered
     // anything else.
     const whoReadsLink = (encrypted) => (encrypted
-        ? 'Encrypted in your browser. Whoever has the whole link can read it. The server cannot. The browser that '
-            + 'opens it keeps the link in its history: for a shared computer, set a PIN, an end date or a number of views.'
-        : whoReads(false) ? 'Not encrypted. The server can read this copy.' : '');
+        ? 'Only people who have the whole link can read this copy. The browser that opens it keeps the link in its '
+            + 'history: for a shared computer, set a PIN, an end date or a number of views.'
+        : whoReads(false) ? 'Administrators can read this copy.' : '');
 
     // What goes into the request that shares note `id` encrypted, and `key`, for the address. Null where the person was
     // told why not, or thought better of it. The note is read again: the copy is of what it is now.
@@ -531,24 +533,23 @@ const NotesPage = (() => {
         }
         // Damage shows at the note's key first. Which key it was made for only the server says.
         if (shown.otherKey) {
-            return 'This note does not open. The server says that it was encrypted with an earlier encryption key of '
-                + 'yours.';
+            return 'This note does not open. The vault says that it was saved before you set up your passphrase anew.';
         }
-        return shown.keyNamed ? 'This note is damaged or was changed on the server, so it does not open.'
-            : 'This note does not open. It was encrypted with another key, or it is damaged.';
+        return shown.keyNamed ? 'This note is damaged or somebody changed it, so it does not open.'
+            : 'This note does not open. It is damaged, or it was saved before you set up your passphrase anew.';
     }
 
     function wordsForOlder(shown) {
         if (!shown.older) return '';
-        if (shown.older === 'readable') return 'The server sent this note unencrypted. It was encrypted before.';
+        if (shown.older === 'readable') return 'Administrators can read this note. Only you could read it before.';
         const when = shown.savedAt ? ` This one was saved on ${new Date(shown.savedAt).toLocaleString()}.` : '';
-        return `${shown.older === 'older' ? 'The server sent an older version of this note.'
-            : 'The server sent another version of this note than the one you last opened here.'}${when}`;
+        return `${shown.older === 'older' ? 'This is an older version of this note than the one you last opened here.'
+            : 'This is another version of this note than the one you last opened here.'}${when}`;
     }
 
     // Asked before the person edits a version that is not the one this browser knows.
     const wordsBeforeEdit = (shown) => `${wordsForOlder(shown)} ${shown.older === 'readable'
-        ? 'If you change and save it, you go on from what the server sent.'
+        ? 'If you change and save it, you go on from what stands here.'
         : 'If you change and save it, this version replaces the later one.'}`;
 
     // The person was told that this version is an older or another one, and goes on with it.
@@ -562,7 +563,7 @@ const NotesPage = (() => {
             await key(why);
             return true;
         } catch (error) {
-            told(error, 'Your encryption key could not be unlocked.');
+            told(error, 'Your notes could not be unlocked.');
             return false;
         }
     }
@@ -574,9 +575,9 @@ const NotesPage = (() => {
 
     // Under an editor's text: who will be able to read it. Nothing where nobody was ever offered anything else.
     function whoReads(sealed) {
-        if (sealed || sealsNew()) return 'Encrypted in your browser. The server cannot read this note.';
+        if (sealed || sealsNew()) return 'Only you can read this note.';
         return policy.offered || policy.encrypted > 0 || EncryptedNotes.saidYes()
-            ? 'Not encrypted. The server can read this note.' : '';
+            ? 'Administrators can read this note.' : '';
     }
 
     // Said again when the choice changes: a save goes by what holds then, not by what held when the editor opened.
@@ -590,10 +591,10 @@ const NotesPage = (() => {
     // The person chose in this browser to encrypt their notes, and the server says something else: before the first
     // note goes out readable, it is their word that counts.
     async function readableAfterAll() {
-        const sure = await showConfirm(`You chose to encrypt your notes. ${policy.offered
-            ? 'The server says that this was turned off for you, which is right if you did so on another device.'
-            : 'This server does not offer it at the moment.'} Saved now, the server can read this note.`,
-        'Save this note unencrypted?', null, 'Save it unencrypted');
+        const sure = await showConfirm(`You chose that only you can read your notes. ${policy.offered
+            ? 'This was turned off, which is right if you did so on another device.'
+            : 'That is not possible here at the moment.'} Saved now, administrators can read this note.`,
+        'Save this note so that administrators can read it?', null, 'Save it');
         if (!sure) throw new Error('Nothing was saved. What you typed is still in the editor.');
         EncryptedNotes.sayNo();
     }
@@ -640,7 +641,7 @@ const NotesPage = (() => {
             // one that names the note in another way.
             if (!answer || !EncryptedNotes.orderly([answer])
                 || (made && !(answer.id === id && answer.revision === next))) {
-                throw new Error('The server gave no clear answer. Save again: what it has is looked up first.');
+                throw new Error('No clear answer came. Save again: the page looks first whether the note is saved.');
             }
         } catch (error) {
             if (id && unsaid(error)) edited.lost = { id, revision: next, made, text: text || asStored(typed), typed };
@@ -783,13 +784,13 @@ const NotesPage = (() => {
     async function ask(old) {
         const many = old.length;
         const answer = await asked(old, {
-            id: 'notes-encrypt-modal', title: 'Encrypt your notes?',
-            before: [paragraph('Your browser encrypts them before they are saved. The server then cannot read them.'),
-                ...(many ? [paragraph(`${count(many, 'The note you have is', `The ${many} notes you have are`)} `
-                    + 'encrypted too:')] : [])],
+            id: 'notes-encrypt-modal', title: 'Keep your notes for yourself?',
+            before: [paragraph('Administrators can then no longer read them.'),
+                ...(many ? [paragraph(`This also goes for ${count(many, 'the note', `the ${many} notes`)} you `
+                    + 'have:')] : [])],
             after: [paragraph('If you lose your passphrase and your recovery file, your notes are lost.')],
             actions: [{ label: 'Not now', value: 'later' }, { label: 'Save a recovery file first', value: 'recovery' },
-                { label: 'Encrypt my notes', value: 'on', primary: true }],
+                { label: 'Keep my notes for myself', value: 'on', primary: true }],
         });
         if (answer === 'recovery') {
             askedToEncrypt = false;         // asked again at the next visit to Notes
@@ -811,7 +812,7 @@ const NotesPage = (() => {
         }
         if (choice !== 'on') return;
         await EncryptedNotes.sayYes(old);
-        showSuccess('Your notes will be encrypted');
+        showSuccess('From now on only you can read the notes you write');
         askedForOld = true;             // the answer itself started it
         if (await mayWrite(FOR_ALL)) encryptThem();
     }
@@ -865,8 +866,8 @@ const NotesPage = (() => {
         if (agreed.length) await startAgain();
         if (!others.length) {
             if (anyway && !agreed.length) {
-                showWarning('What is left was encrypted before. On the Notes page you can look at it and encrypt it '
-                    + 'again.');
+                showWarning('What is left was yours alone before. On the Notes page you can look at it and keep it for '
+                    + 'yourself again.');
             }
             return true;
         }
@@ -887,12 +888,12 @@ const NotesPage = (() => {
         const many = notes.length;
         return asked(notes, {
             id: 'notes-encrypt-more-modal',
-            title: count(many, 'Encrypt 1 more note?', `Encrypt ${many} more notes?`),
-            before: [paragraph(count(many, 'This note is not encrypted, so the server can read it:',
-                'These notes are not encrypted, so the server can read them:'))],
+            title: count(many, 'Keep 1 more note for yourself?', `Keep ${many} more notes for yourself?`),
+            before: [paragraph(`Administrators can read ${count(many, 'this note', 'these notes')}:`)],
             after: [],
             actions: [{ label: 'Not now', value: 'later' },
-                { label: count(many, 'Encrypt it', `Encrypt ${many} notes`), value: 'on', primary: true }],
+                { label: count(many, 'Keep it for myself', `Keep ${many} notes for myself`), value: 'on',
+                    primary: true }],
         });
     }
 
@@ -931,10 +932,12 @@ const NotesPage = (() => {
         const some = policy.encrypted > 0;
         if (!policy.offered && !on && !some) return;
         const left = policy.readable;
-        const sealed = count(policy.encrypted, '1 note is encrypted.', `${policy.encrypted} notes are encrypted.`);
-        const words = !on ? (some ? `New notes are not encrypted. ${sealed}` : 'Your notes are not encrypted.')
-            : left > 0 ? `New notes are encrypted in your browser. ${sealed} ${count(left, '1 note is not.',
-                `${left} notes are not.`)}` : `Your notes are encrypted in your browser. ${sealed}`;
+        const own = count(policy.encrypted, '1 note', `${policy.encrypted} notes`);
+        const words = !on ? (some ? `Only you can read ${own}. Administrators can read the notes you write from now on.`
+            : 'Administrators can read your notes.')
+            : left > 0 ? `Only you can read the notes you write from now on${some ? `, and ${own} you have` : ''}. `
+                + `Administrators can still read ${count(left, '1 note', `${left} notes`)}.`
+                : 'Only you can read your notes.';
         const row = _el('div', 'key-notes mt-md');
         row.appendChild(_el('p', 'text-sm', words));
         const press = (label, run) => {
@@ -947,15 +950,16 @@ const NotesPage = (() => {
             row.append(button, ' ');
         };
         const tried = (run) => async () => {
-            try { await run(); } catch (error) { told(error, 'The server could not be reached. Try again.'); }
+            try { await run(); } catch (error) { told(error, 'The vault could not be reached. Try again.'); }
         };
-        if (!on && policy.offered) press('Encrypt my notes', tried(async () => ask(await readableNow())));
+        if (!on && policy.offered) press('Keep my notes for myself', tried(async () => ask(await readableNow())));
         if (sealsNew() && left > 0) {
-            press(count(left, 'Encrypt the other note', `Encrypt the other ${left} notes`), tried(async () => {
+            const others = count(left, 'note', `${left} notes`);
+            press(`Keep the other ${others} for myself`, tried(async () => {
                 if (await mayWrite(FOR_ALL)) await encryptRest(true);
             }));
         }
-        if (on || some) press(on ? 'Stop encrypting my notes' : 'Make them readable again', makeReadable);
+        if (on || some) press(on ? 'Let administrators read my notes' : 'Let administrators read them', makeReadable);
         box.replaceChildren(row);
     }
 
@@ -966,8 +970,8 @@ const NotesPage = (() => {
     // Every encrypted note of the person's own is opened and saved readable, one after the other. Stopped in the
     // middle it does not go on by itself: the key's page says how many are left, and has the button.
     async function makeReadable() {
-        const sure = await showConfirm('The server will be able to read your notes again.',
-            'Stop encrypting your notes?', null, 'Make my notes readable');
+        const sure = await showConfirm('Administrators will be able to read your notes again.',
+            'Let administrators read your notes?', null, 'Let them read my notes');
         if (!sure) return;
         try {
             const mine = await key(FOR_NOTES);
@@ -979,13 +983,13 @@ const NotesPage = (() => {
                 if (!await oneReadable(note, mine)) left += 1;
             }
             if (left) {
-                showWarning(left === 1 ? '1 note stays encrypted: it could not be opened or was changed meanwhile.'
-                    : `${left} notes stay encrypted: they could not be opened or were changed meanwhile.`);
+                showWarning(left === 1 ? '1 note stays as it is: it could not be opened or was changed meanwhile.'
+                    : `${left} notes stay as they are: they could not be opened or were changed meanwhile.`);
             } else {
-                showSuccess('Your notes are readable again');
+                showSuccess('Administrators can read your notes again');
             }
         } catch (error) {
-            told(error, 'Your notes could not be made readable.');
+            told(error, 'Your notes could not be changed.');
         }
         if (state.notes && onPage()) await loadNotes();
     }
@@ -993,7 +997,7 @@ const NotesPage = (() => {
     async function oneReadable(note, mine) {
         await EncryptedNotes.open([note], mine);
         const shown = EncryptedNotes.view(note);
-        if (shown.sealedState === 'closed') throw new Error('Your encryption key was locked. Unlock it to go on.');
+        if (shown.sealedState === 'closed') throw new Error('Your notes were locked. Unlock them to go on.');
         if (shown.sealedState || shown.older) return false;     // an older version never replaces a later one
         try {
             await apiRequest(`/notes/${note.id}`, { method: 'PATCH', silent: true, body: JSON.stringify(

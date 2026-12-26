@@ -20,12 +20,11 @@ NOTHING = ["", "", ""]
 READ = {"first": "reveal", "seen": "content", "note": NOTE, "words": "", "views": 1}
 CUT = ("The address of this link is not complete, or something was added to it. Copy the whole address from the "
        "message you got, and open it again.")
-CANNOT = ("This browser cannot open an encrypted note here. Use a current browser, and an address that begins with "
-          "https.")
-OTHER = ("This link was made for an encrypted note, and the server sent something else. It is not shown. Tell the "
-         "person who sent you the link.")
-CHANGED = ("This note does not open. The link is not the one you were sent, or the note was changed on the server. Ask "
-           "for a new link.")
+CANNOT = "This browser cannot open this note. Use a current browser, and an address that begins with https."
+OTHER = ("This link was made for a note that only people with the whole link can read, and what came is another one. "
+         "It is not shown. Tell the person who sent you the link.")
+CHANGED = ("This note does not open. The link is not the one you were sent, or somebody changed the note. Ask for a "
+           "new link.")
 
 
 @pytest.fixture(scope="module")

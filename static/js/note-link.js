@@ -59,8 +59,8 @@
   // What the server says of the copy, against what the address says. True where the page may go on.
   function mayOpen(encrypted) {
     if (hasKey() && !encrypted) {
-      notice("This link was made for an encrypted note, and the server sent something else. It is not shown. Tell "
-        + "the person who sent you the link.");
+      notice("This link was made for a note that only people with the whole link can read, and what came is another "
+        + "one. It is not shown. Tell the person who sent you the link.");
       return false;
     }
     if (encrypted && !hasKey()) {
@@ -75,8 +75,7 @@
     return true;
   }
 
-  var CANNOT = "This browser cannot open an encrypted note here. Use a current browser, and an address that begins "
-    + "with https.";
+  var CANNOT = "This browser cannot open this note. Use a current browser, and an address that begins with https.";
 
   function bytesOf(base64) {
     var text = window.atob(base64);
@@ -96,8 +95,8 @@
       notice(/^CRYPTO_/.test(code) ? CANNOT : /_UNSUPPORTED$/.test(code)
         ? "This note was shared by a newer version of DockVault than this page. Reload the page and open the whole "
           + "link again."
-        : "This note does not open. The link is not the one you were sent, or the note was changed on the server. Ask "
-          + "for a new link.");
+        : "This note does not open. The link is not the one you were sent, or somebody changed the note. Ask for a new "
+          + "link.");
     });
   }
 

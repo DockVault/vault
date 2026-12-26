@@ -13,14 +13,14 @@ import pytest
 pytestmark = [pytest.mark.unit]
 
 HARNESS = Path(__file__).parent / "js" / "notes_encrypted_page.js"
-FOR_NOTES = "Enter your encryption passphrase to open your encrypted notes."
-FOR_SAVING = "Enter your encryption passphrase to save this note encrypted."
-FOR_ALL = "Enter your encryption passphrase to encrypt your notes."
-NOT_THESE = ("The server can still read copies you sent to somebody, public links you made before, and backups made "
-             "before.")
-LEFT_OUT = " 1 note could not be encrypted, so the server can still read it: \u201cnote 2\u201d."
-QUESTION = "Encrypt your notes?"
-ONLY_YOU = "Encrypted in your browser. The server cannot read this note."
+FOR_NOTES = "Enter your encryption passphrase to open your notes."
+FOR_SAVING = "Enter your encryption passphrase to save this note."
+FOR_ALL = "Enter your encryption passphrase to keep your notes for yourself."
+NOT_THESE = ("Administrators can still read copies you sent to somebody, public links you made before, and backups "
+             "made before.")
+LEFT_OUT = " 1 note could not be changed, so administrators can still read it: \u201cnote 2\u201d."
+QUESTION = "Keep your notes for yourself?"
+ONLY_YOU = "Only you can read this note."
 
 
 @pytest.fixture(scope="module")
@@ -64,7 +64,7 @@ def test_the_passphrase_is_asked_for_once(did):
     """Closed, that dialog does not come again by itself in this tab; the button brings it, and locks again."""
     got = did["the_passphrase_is_asked_for_once"]
     assert got["closed"] == {"cards": ["closed: |"] * 2, "lock": "lock Unlock",
-                             "state": "2 notes are encrypted. Unlock them to read and search them."}
+                             "state": "2 notes are locked. Unlock them to read and search them."}
     assert got["times"] == 1 and got["said"] == []
     assert got["open"] == {"cards": ["open: one|x", "open: two|y"], "hidden": True, "lock": "unlock Lock"}
     assert got["locked"] == ["closed: |"] * 2
@@ -98,8 +98,8 @@ def test_another_text_under_the_same_number_is_not_saved_over(did):
     """Mutations: the hash left out of the save, the number alone compared."""
     assert did["another_text_under_the_same_number_is_not_saved_over"] == {
         "error": "note_changed", "kept": ["one of another device", "x", 1],
-        "shown": "open: one of another device|xThe server sent another version of this note than the one you last "
-                 "opened here.",
+        "shown": "open: one of another device|xThis is another version of this note than the one you last opened "
+                 "here.",
         "after": ["open: one of another device|x"]}
 
 
@@ -150,12 +150,14 @@ def test_a_note_encrypted_while_its_editor_was_open(did):
 def test_an_older_version_is_told(did):
     assert did["an_older_version_is_told"] == {
         "latest": ["open: two|second"],
-        "card": "open: one|firstThe server sent an older version of this note. This one was saved on ..."}
+        "card": "open: one|firstThis is an older version of this note than the one you last opened here. This one was "
+                "saved on ..."}
 
 
 def test_a_note_that_does_not_open_says_why(did):
     assert did["a_note_that_does_not_open"] == {"cards": [
-        "failed: |This note does not open. It was encrypted with another key, or it is damaged.", "open: two|y",
+        "failed: |This note does not open. It is damaged, or it was saved before you set up your passphrase anew.",
+        "open: two|y",
         "failed: |This note was saved by a newer version of DockVault than this page. Reload the page or update the "
         "DockVault desktop app."], "state": True, "said": []}
 
@@ -168,9 +170,9 @@ def test_who_locked_it_is_not_asked_at_once(did):
 def test_why_a_note_does_not_open_is_not_guessed(did):
     """Only the server says which key a note was made for."""
     assert did["why_a_note_does_not_open_is_not_guessed"] == [
-        "This note does not open. The server says that it was encrypted with an earlier encryption key of yours.",
-        "This note is damaged or was changed on the server, so it does not open.",
-        "This note does not open. It was encrypted with another key, or it is damaged."]
+        "This note does not open. The vault says that it was saved before you set up your passphrase anew.",
+        "This note is damaged or somebody changed it, so it does not open.",
+        "This note does not open. It is damaged, or it was saved before you set up your passphrase anew."]
 
 
 def test_a_browser_that_cannot_is_told_once(did):
@@ -202,11 +204,10 @@ def test_a_recovery_key_comes_first_where_wanted(did):
 def test_yes_starts_with_the_notes_there_are(did):
     assert did["yes_starts_with_the_notes_there_are"] == {
         "choice": "on", "passphrases": [FOR_ALL], "asked": [QUESTION],
-        "said": [["success", "Your notes will be encrypted"], ["tasks", "unlock"]],
-        "words": "Your browser encrypts them before they are saved. The server then cannot read them. The note you "
-                 "have is encrypted too: plain Something here you did not write? Look at it before you go on. Once "
-                 f"encrypted, a note counts as written by you. {NOT_THESE} If you lose your passphrase and your "
-                 "recovery file, your notes are lost.",
+        "said": [["success", "From now on only you can read the notes you write"], ["tasks", "unlock"]],
+        "words": "Administrators can then no longer read them. This also goes for the note you have: plain Something "
+                 "here you did not write? Look at it before you go on. From then on, a note counts as written by you. "
+                 f"{NOT_THESE} If you lose your passphrase and your recovery file, your notes are lost.",
         "agreed": ["11111111-0000-4000-8000-000000000000"]}
 
 
@@ -227,7 +228,7 @@ def test_a_yes_is_for_the_list_that_was_shown(did):
     """A note the server adds while the question stands would come out as written by the person. Mutations: the list
     asked for again after the answer, the yes noted only after the start: each caught."""
     got = did["a_yes_is_for_the_list_that_was_shown"]
-    assert "The note you have is encrypted too: mine" in got["first"].pop("words")
+    assert "This also goes for the note you have: mine" in got["first"].pop("words")
     assert got["first"] == {"yes": ["11111111-0000-4000-8000-000000000000"], "atStart": 1}
     assert got["second"] == {"yes": [0, 1], "atStart": 2}
 
@@ -236,7 +237,7 @@ def test_a_question_that_cannot_be_asked_now_is_asked_later(did):
     """Mutations: the lists looked at while the key is locked, asked over another dialog, not asked again in this tab:
     each caught."""
     assert did["a_question_that_cannot_be_asked_now_is_asked_later"] == {
-        "locked": {"asked": 0, "lists": 1}, "under": 0, "after": ["Encrypt 1 more note?"]}
+        "locked": {"asked": 0, "lists": 1}, "under": 0, "after": ["Keep 1 more note for yourself?"]}
 
 
 def test_a_note_found_later_waits_for_a_yes_of_its_own(did):
@@ -244,10 +245,10 @@ def test_a_note_found_later_waits_for_a_yes_of_its_own(did):
     in each visit, put off for ever though its words changed: each caught."""
     got = did["a_note_found_later_waits_for_a_yes_of_its_own"]
     assert got["first"] == 1 and got["left"] == {"asked": 1, "tasks": 2}
-    assert got["closed"]["asked"] == ["Encrypt 1 more note?"] and got["closed"]["agreed"] == 1
+    assert got["closed"]["asked"] == ["Keep 1 more note for yourself?"] and got["closed"]["agreed"] == 1
     assert got["closed"]["words"] == (
-        "This note is not encrypted, so the server can read it: found Something here you did not write? Look at it "
-        f"before you go on. Once encrypted, a note counts as written by you. {NOT_THESE}")
+        "Administrators can read this note: found Something here you did not write? Look at it before you go on. From "
+        f"then on, a note counts as written by you. {NOT_THESE}")
     assert got["later"] == {"asked": 3, "agreed": 1}
     assert got["yes"] == {"asked": 4, "agreed": 2, "tasks": 2}
     assert got["signedOut"] == [], "a yes, and no hash of a readable note"
@@ -255,7 +256,9 @@ def test_a_note_found_later_waits_for_a_yes_of_its_own(did):
 
 def test_the_key_page_encrypts_the_rest_by_name(did):
     got = did["the_key_page_encrypts_the_rest_by_name"]
-    assert got["before"] == "New notes are encrypted in your browser. 1 note is encrypted. 7 notes are not."
+    assert got["before"] == (
+        "Only you can read the notes you write from now on, and 1 note you have. Administrators can still read 7 "
+        "notes.")
     first, every = ["note 1", "note 2", "note 3", "note 4", "note 5"], [f"note {i}" for i in range(1, 8)]
     assert got["words"].count("|".join(first)) == 1 and "note 6" not in got["words"]
     assert got["all"] == {"label": "Show all 7 titles", "titles": every}
@@ -270,16 +273,16 @@ def test_the_key_page_asks_the_same_question(did):
 def test_an_encrypted_note_that_comes_back_readable_is_told_and_left(did):
     """Mutations: shown without a word, told only while the key is open, encrypted again from the key page."""
     got = did["an_encrypted_note_that_comes_back_readable_is_told"]
-    told = "The server sent this note unencrypted. It was encrypted before."
+    told = "Administrators can read this note. Only you could read it before."
     assert got["shown"] == {
         "card": f"open: the account is|XX99{told}", "hidden": False, "asked": [], "older": "readable",
-        "box": "1 note was encrypted before, and the server sent it unencrypted. That is right if you made it "
-               "readable on another device, or if the server was put back to an older backup. If neither is so, do "
-               "not trust what is in it.I looked at it, encrypt it again Leave it readable",
-        "edit": f"{told} If you change and save it, you go on from what the server sent."}
+        "box": "Administrators can read 1 note that only you could read before. That is right if you changed this on "
+               "another device, or if the vault was put back to an older backup. If neither is so, do not trust what "
+               "is in it.I looked at it, keep it for myself again Leave it as it is",
+        "edit": f"{told} If you change and save it, you go on from what stands here."}
     assert got["again"] == "readable" and got["tasks"] == 0
-    assert got["said"] == [["warning", "What is left was encrypted before. On the Notes page you can look at it "
-                                        "and encrypt it again."]]
+    assert got["said"] == [["warning", "What is left was yours alone before. On the Notes page you can look at it "
+                                        "and keep it for yourself again."]]
     assert got["after"] == ["open: the account is|XX99"] and got["hidden"] is True
 
 
@@ -287,11 +290,11 @@ def test_notes_of_a_restored_backup_are_encrypted_again_once_looked_at(did):
     """Mutations: a yes kept though the key stayed locked, the memory of the notes left as it was, the choice not made
     again, the button shown where the server offers it no more: each caught."""
     got = did["notes_that_came_back_readable_are_encrypted_again"]
-    assert got["both"].startswith("2 notes were encrypted before, and the server sent them unencrypted. ")
+    assert got["both"].startswith("Administrators can read 2 notes that only you could read before. ")
     assert got["refused"] == {"yes": [], "hidden": False, "choice": "later"}
     assert got["yes"] == {"agreed": True, "hidden": True, "choice": "on", "asked": [], "tasks": [["tasks", "unlock"]]}
-    assert got["offered"] == ["I looked at it, encrypt it again", "Leave it readable"]
-    assert got["labels"] == ["Leave it readable"], "also for the very same note, once it is offered no more"
+    assert got["offered"] == ["I looked at it, keep it for myself again", "Leave it as it is"]
+    assert got["labels"] == ["Leave it as it is"], "also for the very same note, once it is offered no more"
 
 
 def test_a_list_from_before_a_note_was_encrypted_is_no_alarm(did):
@@ -301,7 +304,8 @@ def test_a_list_from_before_a_note_was_encrypted_is_no_alarm(did):
     got = did["a_list_asked_for_before_a_note_was_encrypted_is_no_alarm"]
     quiet = [True, ["", ""]]
     assert got["own"] == {"same": True, "told": quiet, "cards": ["open: one|x", "open: two|y"], "open": True,
-                          "state": "1 note is still to be encrypted. This goes on by itself while the page is open."}
+                          "state": "Administrators can still read 1 note. This changes by itself while the page is "
+                                   "open."}
     assert got["lateOne"] == {"told": quiet, "yes": [True], "late": [True, False],
                               "rows": [True]}, "not encrypted a second time"
     assert got["after"] == [False, ["readable", ""], 0] and got["unknown"] == "readable"
@@ -310,22 +314,21 @@ def test_a_list_from_before_a_note_was_encrypted_is_no_alarm(did):
 
 def test_the_page_says_how_many_are_left(did):
     """Mutations: what could not be encrypted counted, the line kept after encryption was turned off: each caught."""
-    by_itself = "still to be encrypted. This goes on by itself while the page is open."
+    still, by_itself = "Administrators can still read", " This changes by itself while the page is open."
     assert did["how_many_are_still_to_be_encrypted_is_said"] == {
-        "none": "", "open": f"3 notes are {by_itself}", "lock": False, "one": f"2 notes are {by_itself}",
-        "without": f"1 note is {by_itself}" + LEFT_OUT,
-        "stopped": "1 note is encrypted. Unlock it to read and search it.",
-        "locked": "1 note is encrypted. Unlock it to read and search it. 2 notes are still to be encrypted. Unlock to "
-                  "go on."}
+        "none": "", "open": f"{still} 3 notes.{by_itself}", "lock": False, "one": f"{still} 2 notes.{by_itself}",
+        "without": f"{still} 1 note.{by_itself}" + LEFT_OUT,
+        "stopped": "1 note is locked. Unlock it to read and search it.",
+        "locked": f"1 note is locked. Unlock it to read and search it. {still} 2 notes. Unlock to change that."}
 
 
 def test_what_is_said_of_the_work_follows_it(did):
     """It goes on by itself only where it does; where it stands, there is a button. Mutations: said all the same, the
     page not told when it stops, the button shown while the key is locked or left at sign-out: each caught."""
-    left = "2 notes are still to be encrypted."
+    left = "Administrators can still read 2 notes."
+    by_itself = left + " This changes by itself while the page is open."
     assert did["what_is_said_of_the_work_follows_it"] == {
-        "seen": [[left + " This goes on by itself while the page is open.", True], [left, False],
-                 [left + " This goes on by itself while the page is open.", True], [left + " Unlock to go on.", True],
+        "seen": [[by_itself, True], [left, False], [by_itself, True], [left + " Unlock to change that.", True],
                  ["", True]],
         "pressed": [[["tasks", "unlock"]], ["PUT /notes/encryption-choice"]]}
 
@@ -341,12 +344,12 @@ def test_a_person_can_look_at_the_notes_before_they_say_yes(did):
     """Both questions name the notes. Who looks first has said nothing yet. Mutations: taken for a yes or for "Not now",
     not asked again, asked over the list they were brought to: each caught."""
     got = did["a_person_can_look_at_the_notes_before_they_say_yes"]
-    assert "The 7 notes you have are encrypted too: note 1|note 2|note 3|note 4|note 5 Show all 7 titles Something" \
+    assert "This also goes for the 7 notes you have: note 1|note 2|note 3|note 4|note 5 Show all 7 titles Something" \
         in got["words"]
     assert got["first"] == {"said": [], "choice": None, "yes": None, "asked": 1} and got["again"] == 2
     there = [["closed"], ["to", "notes"]]
     assert got["elsewhere"] == {"said": there, "asked": 3, "others": there}
-    assert got["more"] == ["Encrypt 7 more notes?"] and got["yes"] == [] and got["last"] == 0
+    assert got["more"] == ["Keep 7 more notes for yourself?"] and got["yes"] == [] and got["last"] == 0
 
 
 def test_asked_again_the_answer_counts_again(did):
@@ -357,29 +360,30 @@ def test_asked_again_the_answer_counts_again(did):
 
 def test_what_was_made_readable_here_is_no_surprise(did):
     assert did["made_readable_here_is_no_surprise"] == {
-        "cards": ["open: one|x"], "hidden": True, "asked": ["Stop encrypting your notes?"], "yes": None}
+        "cards": ["open: one|x"], "hidden": True, "asked": ["Let administrators read your notes?"], "yes": None}
 
 
 def test_a_note_goes_out_readable_only_with_the_persons_word(did):
     """Whatever the server says of their choice. Asked once. Mutation: the server's word taken: caught."""
-    for name, why in (("later", "The server says that this was turned off for you, which is right if you did so on "
-                                "another device."), ("off", "This server does not offer it at the moment.")):
+    for name, why in (("later", "This was turned off, which is right if you did so on another device."),
+                      ("off", "That is not possible here at the moment.")):
         assert did["a_note_goes_out_readable_only_with_their_word"][name] == {
-            "before": "Encrypted in your browser. The server cannot read this note.",
-            "now": "Not encrypted. The server can read this note.",
+            "before": ONLY_YOU,
+            "now": "Administrators can read this note.",
             "error": "Nothing was saved. What you typed is still in the editor.", "sent": 0,
-            "asked": ["Save this note unencrypted?"] * 2, "notes": 2,
-            "words": f"You chose to encrypt your notes. {why} Saved now, the server can read this note."}
+            "asked": ["Save this note so that administrators can read it?"] * 2, "notes": 2,
+            "words": f"You chose that only you can read your notes. {why} Saved now, administrators can read this "
+                     "note."}
 
 
 def test_an_answer_about_something_else_is_none(did):
     """The number an answer names does not lower what this browser remembers."""
-    unclear = "The server gave no clear answer. Save again: what it has is looked up first."
+    unclear = "No clear answer came. Save again: the page looks first whether the note is saved."
     assert did["an_answer_about_something_else_is_none"] == {
         "number": unclear, "other": unclear, "revision": 4, "older": "older"}
 
 
-UNCLEAR = "The server gave no clear answer. Save again: what it has is looked up first."
+UNCLEAR = "No clear answer came. Save again: the page looks first whether the note is saved."
 
 
 def test_an_id_in_capitals_is_not_remembered(did):
@@ -391,11 +395,11 @@ def test_an_id_in_capitals_is_not_remembered(did):
 
 def test_what_could_not_be_encrypted_is_named(did):
     got = did["what_could_not_be_encrypted_is_named"]
-    closed = "1 note was left as it is: the server cannot open it itself. Tell your administrator."
+    closed = "1 note does not open and was left as it is. Tell your administrator."
     names = ", ".join(f"\u201cplan {i}\u201d" for i in range(1, 6))
-    assert got == {"none": True, "two": "1 note could not be encrypted, so the server can still read it: "
+    assert got == {"none": True, "two": "1 note could not be changed, so administrators can still read it: "
                                         f"\u201cplan 1\u201d. {closed}",
-                   "all": f"7 notes could not be encrypted, so the server can still read them: {names} and 2 more. "
+                   "all": f"7 notes could not be changed, so administrators can still read them: {names} and 2 more. "
                           + closed}
 
 
@@ -406,12 +410,13 @@ def test_the_question_waits_for_an_open_dialog_and_for_notes(did):
 
 def test_notes_are_made_readable_again_and_what_is_left_is_said(did):
     got = did["made_readable_again"]
-    assert got["before"].startswith("Your notes are encrypted in your browser. 3 notes are encrypted.")
+    assert got["before"].startswith("Only you can read your notes.")
     assert got["without"] == 0                          # not before the person said yes
     assert got["choice"] == "later" and got["one"] == ["one", "x", False, 2] and got["bad"] is True
-    assert got["after"].startswith("New notes are not encrypted. 1 note is encrypted.")
+    assert got["after"].startswith(
+        "Only you can read 1 note. Administrators can read the notes you write from now on.")
     assert got["said"] == [["warning",
-                            "1 note stays encrypted: it could not be opened or was changed meanwhile."]]
+                            "1 note stays as it is: it could not be opened or was changed meanwhile."]]
 
 
 def test_an_older_version_is_never_made_readable(did):
@@ -422,7 +427,7 @@ def test_an_older_version_is_never_made_readable(did):
 def test_a_browser_that_cannot_work_out_the_key_still_unlocks(did):
     assert did["a_browser_that_cannot_work_out_the_key_still_unlocks"] == {
         "unlocked": True, "cards": ["closed: |"], "said": "Some notes could not be opened in this browser.",
-        "may": False, "error": "Notes cannot be encrypted in this browser.", "sent": 0}
+        "may": False, "error": "This browser cannot open or save notes that only you can read.", "sent": 0}
 
 
 def test_a_text_too_long_is_told_before_it_is_sent(did):
@@ -436,14 +441,15 @@ def test_a_save_goes_by_the_answer_not_by_when_it_arrives(did):
     got = did["a_save_goes_by_the_answer_not_by_when_it_arrives"]
     nothing = "Nothing was saved. What you typed is still in the editor."
     assert got["slow"] == {"waited": True, "error": None, "readable": False, "kept": [True]}
-    assert got["lost"] == {"waited": True, "error": f"Your answer about encryption could not be saved. {nothing}",
+    assert got["lost"] == {"waited": True, "error": f"Your answer about your notes could not be saved. {nothing}",
                            "readable": False, "kept": []}
     assert got["unheard"] == {"error": None, "readable": False, "kept": [True]}
-    assert got["unsaid"] == {"error": f"The server did not say whether your notes are encrypted. {nothing}",
+    assert got["unsaid"] == {"error": f"The vault did not say who can read your notes. {nothing}",
                              "readable": False, "kept": []}
     assert got["elsewhere"] == {"error": None, "readable": False, "kept": [True]}
-    assert got["off"] == ["notes_encryption_off", [], nothing, ["Save this note unencrypted?"], False, 1]
-    assert got["link"] == [None, "The server did not say whether your notes are encrypted. No link was made."]
+    question = "Save this note so that administrators can read it?"
+    assert got["off"] == ["notes_encryption_off", [], nothing, [question], False, 1]
+    assert got["link"] == [None, "The vault did not say who can read your notes. No link was made."]
 
 
 def test_a_note_that_another_tab_encrypted_leaves_no_words_here(did):
@@ -465,12 +471,13 @@ def test_a_link_is_made_of_what_the_note_is_now(did):
     got = did["a_link_is_a_copy_of_what_the_note_is_now"]
     assert got["seals"] == [True, True] and got["off"] == [False, True] and got["sent"] == 0
     assert got["made"] == ["secret two", "secret later", "for you"] and got["plain"] == ["plain", "words", ""]
-    assert got["older"] == [None, ["Encrypt 1 more note?", "Share this version?"], ["secret one", "secret text", ""]]
+    assert got["older"] == [None, ["Keep 1 more note for yourself?", "Share this version?"],
+                            ["secret one", "secret text", ""]]
     assert "This note does not open." in got["broken"] and got["gone"] == "This note was deleted."
-    assert got["words"] == ["Encrypted in your browser. Whoever has the whole link can read it. The server cannot. The "
-                            "browser that opens it keeps the link in its history: for a shared computer, set a PIN, an "
-                            "end date or a number of views.",
-                            "Not encrypted. The server can read this copy."]
+    assert got["words"] == ["Only people who have the whole link can read this copy. The browser that opens it keeps "
+                            "the link in its history: for a shared computer, set a PIN, an end date or a number of "
+                            "views.",
+                            "Administrators can read this copy."]
 
 
 def test_a_lock_takes_the_links_away_too(did):
@@ -479,5 +486,5 @@ def test_a_lock_takes_the_links_away_too(did):
     assert got["cancelled"] == [None, []]                           # they closed the prompt themselves
     assert got["before"][:3] == ["secret"] * 3 and "#" in got["before"][3] and got["before"][5] == 2
     assert got["after"] == ["", "", "", "", "", 0]
-    assert got["wrong"][0] is None and "This link does not open here." in got["wrong"][1][-1][1]
+    assert got["wrong"][0] is None and "This link does not open any more." in got["wrong"][1][-1][1]
     assert got["button"][0] is False

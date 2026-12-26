@@ -655,7 +655,7 @@ const SCENARIOS = {
         await loadNotes();
         const closed = { asked: t.asked.length, sent: server.sent.length };
         P.signedOut();
-        t.answers['Encrypt your notes?'] = 'Not now';
+        t.answers['Keep your notes for yourself?'] = 'Not now';
         await loadNotes();
         P.signedOut();
         await loadNotes();
@@ -664,10 +664,10 @@ const SCENARIOS = {
 
     async a_recovery_key_comes_first_where_wanted() {
         server.policy.choice = null;
-        t.answers['Encrypt your notes?'] = 'Save a recovery file first';
+        t.answers['Keep your notes for yourself?'] = 'Save a recovery file first';
         await loadNotes();
         const said = t.said.slice();
-        t.answers['Encrypt your notes?'] = null;
+        t.answers['Keep your notes for yourself?'] = null;
         await loadNotes();
         return { said, sent: server.sent.length, asked: t.asked.length };
     },
@@ -675,7 +675,7 @@ const SCENARIOS = {
     async yes_starts_with_the_notes_there_are() {
         server.policy.choice = null;
         note('plain', '');
-        t.answers['Encrypt your notes?'] = 'Encrypt my notes';
+        t.answers['Keep your notes for yourself?'] = 'Keep my notes for myself';
         await loadNotes();
         return { choice: server.policy.choice, passphrases: t.passphrases, said: t.said, asked: t.asked,
             words: t.words, agreed: agreed() };
@@ -686,15 +686,15 @@ const SCENARIOS = {
         server.policy.choice = null;
         const late = [randomUUID(), randomUUID()];
         note('mine', '');
-        t.answers['Encrypt your notes?'] = 'Encrypt my notes';
+        t.answers['Keep your notes for yourself?'] = 'Keep my notes for myself';
         t.before = (method, route) => { if (route === '/notes/encryption-choice') note('late', '', late[0]); };
         await loadNotes();
         await rest();
         const first = { words: t.words, yes: agreed(), atStart: t.yesAtStart };
-        t.answers['Encrypt 1 more note?'] = 'Encrypt it';
+        t.answers['Keep 1 more note for yourself?'] = 'Keep it for myself';
         t.before = (method, route) => { if (route === '/notes/encryption-choice') note('later', '', late[1]); };
         const box = await keyPage();
-        button(box, 'Encrypt the other 2 notes').click();
+        button(box, 'Keep the other 2 notes for myself').click();
         await rest();
         await rest();
         box.remove();
@@ -705,7 +705,7 @@ const SCENARIOS = {
     async a_question_that_cannot_be_asked_now_is_asked_later() {
         note('found', '');
         t.refuse = true;
-        t.answers['Encrypt 1 more note?'] = 'Not now';
+        t.answers['Keep 1 more note for yourself?'] = 'Not now';
         let lists = 0;
         t.before = (method, route) => { if (route === '/notes') lists += 1; };
         await loadNotes();
@@ -724,7 +724,7 @@ const SCENARIOS = {
     async a_note_found_later_waits_for_a_yes_of_its_own() {
         server.policy.choice = null;
         note('mine', '');
-        t.answers['Encrypt your notes?'] = 'Encrypt my notes';
+        t.answers['Keep your notes for yourself?'] = 'Keep my notes for myself';
         await loadNotes();
         let signedOut = null;
         const tasks = () => t.said.filter(([kind]) => kind === 'tasks').length;
@@ -747,13 +747,13 @@ const SCENARIOS = {
         note('found', 'words', late);
         await tab();
         const closed = { asked: t.asked.slice(1), words: t.words, agreed: agreed().length };
-        t.answers['Encrypt 1 more note?'] = 'Not now';
+        t.answers['Keep 1 more note for yourself?'] = 'Not now';
         await tab();
         await tab();
         const later = { asked: t.asked.length, agreed: agreed().length };
         // Its words are other ones now, so what was put off is another question.
         note('found', 'other words', late, 2);
-        t.answers['Encrypt 1 more note?'] = 'Encrypt it';
+        t.answers['Keep 1 more note for yourself?'] = 'Keep it for myself';
         const before = tasks();
         await tab();
         return { first, left, closed, later, yes: { asked: t.asked.length, agreed: agreed().length,
@@ -766,8 +766,8 @@ const SCENARIOS = {
         await loadNotes();
         const box = await keyPage();
         const before = box.children[0].children[0].textContent;
-        t.answers['Encrypt 7 more notes?'] = 'Encrypt 7 notes';
-        button(box, 'Encrypt the other 7 notes').click();
+        t.answers['Keep 7 more notes for yourself?'] = 'Keep 7 notes for myself';
+        button(box, 'Keep the other 7 notes for myself').click();
         await rest();
         await rest();
         box.remove();
@@ -781,8 +781,8 @@ const SCENARIOS = {
         await loadNotes();
         const none = agreed();
         const box = await keyPage();
-        t.answers['Encrypt your notes?'] = 'Encrypt my notes';
-        button(box, 'Encrypt my notes').click();
+        t.answers['Keep your notes for yourself?'] = 'Keep my notes for myself';
+        button(box, 'Keep my notes for myself').click();
         await rest();
         await rest();
         box.remove();
@@ -802,11 +802,11 @@ const SCENARIOS = {
         await loadNotes();
         const again = N.view(state.notes[0]).older;
         const page = await keyPage();
-        button(page, 'Encrypt the other note').click();
+        button(page, 'Keep the other note for myself').click();
         await rest();
         page.remove();
         const tasks = t.said.filter(([kind]) => kind === 'tasks').length;
-        button(box, 'Leave it readable').click();
+        button(box, 'Leave it as it is').click();
         return { shown, again, tasks, said: t.said, after: cards(), hidden: box.hidden };
     },
 
@@ -822,7 +822,7 @@ const SCENARIOS = {
         t.refuse = true;
         lock();
         t.asked = [];
-        const again = () => button(box, 'I looked at them, encrypt these 2 again');
+        const again = () => button(box, 'I looked at them, keep these 2 for myself again');
         again().click();                                        // the passphrase is not given: nothing is said yes to
         await rest();
         const refused = { yes: agreed(), hidden: box.hidden, choice: server.policy.choice };
@@ -852,7 +852,7 @@ const SCENARIOS = {
         note('one', 'x');
         note('two', 'y', randomUUID());
         const two = [...server.notes.keys()][1];
-        t.answers['Encrypt 2 more notes?'] = 'Encrypt 2 notes';
+        t.answers['Keep 2 more notes for yourself?'] = 'Keep 2 notes for myself';
         await loadNotes();
         await zkEnsureUnlocked('x');
         await rest();
@@ -888,7 +888,7 @@ const SCENARIOS = {
     async how_many_are_still_to_be_encrypted_is_said() {
         for (let i = 1; i <= 3; i++) note('note ' + i, '', randomUUID());
         const ids = [...server.notes.keys()];
-        t.answers['Encrypt 3 more notes?'] = 'Encrypt 3 notes';
+        t.answers['Keep 3 more notes for yourself?'] = 'Keep 3 notes for myself';
         const line = () => by('notes-state').textContent;
         await loadNotes();
         const none = line();
@@ -915,7 +915,7 @@ const SCENARIOS = {
 
     async what_is_said_of_the_work_follows_it() {
         for (let i = 1; i <= 2; i++) note('note ' + i, '', randomUUID());
-        t.answers['Encrypt 2 more notes?'] = 'Encrypt 2 notes';
+        t.answers['Keep 2 more notes for yourself?'] = 'Keep 2 notes for myself';
         await loadNotes();
         await zkEnsureUnlocked('x');
         await rest();
@@ -1031,7 +1031,7 @@ const SCENARIOS = {
         const LOOK = 'Something here you did not write? Look at it before you go on.';
         server.policy.choice = null;
         for (let i = 1; i <= 7; i++) note('note ' + i, '', randomUUID());
-        t.answers['Encrypt your notes?'] = LOOK;
+        t.answers['Keep your notes for yourself?'] = LOOK;
         await loadNotes();
         const words = t.words;
         const first = { said: t.said.slice(), choice: server.policy.choice, yes: agreed(), asked: t.asked.length };
@@ -1039,7 +1039,7 @@ const SCENARIOS = {
         const again = t.asked.length;
         const box = await keyPage();
         by('notes-section').classList.remove('active');
-        button(box, 'Encrypt my notes').click();                // from elsewhere: brought there, and not asked over it
+        button(box, 'Keep my notes for myself').click();        // from elsewhere: brought there, and not asked over it
         await rest();
         await rest();
         by('notes-section').classList.add('active');
@@ -1047,7 +1047,7 @@ const SCENARIOS = {
         box.remove();
         const elsewhere = { said: t.said.slice(), asked: t.asked.length };
         server.policy.choice = 'on';
-        t.answers['Encrypt 7 more notes?'] = LOOK;
+        t.answers['Keep 7 more notes for yourself?'] = LOOK;
         await loadNotes();
         await zkEnsureUnlocked('x');
         await rest();
@@ -1055,7 +1055,7 @@ const SCENARIOS = {
         t.said = [];
         const other = await keyPage();
         by('notes-section').classList.remove('active');
-        button(other, 'Encrypt the other 7 notes').click();
+        button(other, 'Keep the other 7 notes for myself').click();
         await rest();
         await rest();
         by('notes-section').classList.add('active');
@@ -1075,7 +1075,7 @@ const SCENARIOS = {
         t.before = (method, route) => {
             if (method === 'GET' && route === '/notes' && ++gets === 2) throw new Error('busy');
         };
-        t.answers['Encrypt your notes?'] = 'Not now';
+        t.answers['Keep your notes for yourself?'] = 'Not now';
         await loadNotes();
         await rest();
         const failed = t.asked.slice();
@@ -1089,8 +1089,8 @@ const SCENARIOS = {
         await elsewhere('one', 'x');
         await loadNotes();
         const box = await keyPage();
-        t.answers['Stop encrypting your notes?'] = true;
-        button(box, 'Stop encrypting my notes').click();
+        t.answers['Let administrators read your notes?'] = true;
+        button(box, 'Let administrators read my notes').click();
         await rest();
         await rest();
         box.remove();
@@ -1116,7 +1116,7 @@ const SCENARIOS = {
             await loadNotes();
             const error = await refused(() => P.send(editorOf(null), { title: 'secret', body: '' }));
             const sent = server.sent.length;
-            t.answers['Save this note unencrypted?'] = true;
+            t.answers['Save this note so that administrators can read it?'] = true;
             const now = by('note-editor-who').textContent;         // nobody opened it again
             state.noteEdited = null;
             await P.send(editorOf(null), { title: 'plain', body: '' });
@@ -1172,7 +1172,7 @@ const SCENARIOS = {
             P.signedOut();
             state.notes = [];
             Object.assign(server.policy, { offered: true, choice: null });
-            t.answers = { 'Encrypt your notes?': 'Encrypt my notes' };
+            t.answers = { 'Keep your notes for yourself?': 'Keep my notes for myself' };
             let arrive;
             const way = new Promise(done => { arrive = done; });
             t.slow = async (method, route) => {
@@ -1286,7 +1286,7 @@ const SCENARIOS = {
         const press = async () => { box.querySelectorAll('button').pop().click(); await rest(); await rest(); };
         await press();
         const without = server.sent.length;
-        t.answers['Stop encrypting your notes?'] = true;
+        t.answers['Let administrators read your notes?'] = true;
         t.before = (method, route) => { if (method === 'PATCH' && route.endsWith(gone)) server.notes.delete(gone); };
         await press();
         const n = server.notes.get(one);
@@ -1305,7 +1305,7 @@ const SCENARIOS = {
         const box = document.createElement('div');
         document.body.appendChild(box);
         await P.drawChoice(box);
-        t.answers['Stop encrypting your notes?'] = true;
+        t.answers['Let administrators read your notes?'] = true;
         box.querySelectorAll('button').pop().click();
         await rest();
         box.remove();

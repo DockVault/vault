@@ -311,7 +311,8 @@ def test_a_page_that_does_not_know_writes_nothing_over_an_encrypted_note(w, ann,
     one = encrypted(w, ann)
     before = row(w, one)
     got = ask(w, ann, "PATCH", f"/notes/{one}", **change)
-    assert reason(got) == "note_encrypted" and got[1]["detail"] == "This note is encrypted. Reload the page."
+    assert reason(got) == "note_encrypted" and got[1]["detail"] == (
+        "This note was changed so that only you can read it. Reload the page.")
     assert row(w, one) == before
 
 

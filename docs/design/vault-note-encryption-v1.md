@@ -481,10 +481,13 @@ the question names them.
 A person who chose encryption in this browser is asked before a note goes out readable, also where the server says that
 they changed their mind or that it no longer offers it.
 
+The page says all this by who can read a note: only its owner, people who have the whole link, or administrators too.
+That is short for whoever runs the server or reads its database, whom this format is meant to keep out.
+
 ### 8.4 Links
 
 - A link to an encrypted note is always made encrypted. One to a readable note is, where the person chose to have their
-  notes encrypted. Links made before stay as they are, and the owner's list says that the server can read them.
+  notes encrypted. Links made before stay as they are, and the owner's list says that administrators can read them.
 - The copy is of the note as it is when the link is made: the page reads the note again and opens it first. An older or
   another version of it (8.2) is shared only after the person was told.
 - The page that opens a link says so when the address is not whole or the browser cannot decrypt, before it asks for a

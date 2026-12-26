@@ -30830,7 +30830,7 @@ function _notesState() {
 function _inOrder(path, rows, before) {
     if (!before) return rows;
     if (!EncryptedNotes.orderly(rows)) {
-        const pageSays = 'The server sent ids of notes that are not in order. Nothing of them was used.';
+        const pageSays = 'Your notes came in disorder, so none of them is shown.';
         throw Object.assign(new Error(pageSays), { pageSays });
     }
     // The whole list of one's own: no hash stays of a note that is encrypted by now, or gone.
@@ -30933,7 +30933,7 @@ function _noteShown(n) {
 }
 
 function _noteName(shown) {
-    return shown.title || (shown.sealedState ? 'Encrypted note' : 'Untitled note');
+    return shown.title || (shown.sealedState ? 'Locked note' : 'Untitled note');
 }
 
 function renderNotes() {
@@ -31054,9 +31054,9 @@ function _noteCard(n, received) {
     const titleH = _el('h3', 'text-lg font-bold note-title');
     if (n.encrypted) {
         const mark = _el('span', 'note-encrypted-mark');
-        mark.title = 'Encrypted';
+        mark.title = 'Only you can read this note';
         mark.setAttribute('role', 'img');
-        mark.setAttribute('aria-label', 'Encrypted');
+        mark.setAttribute('aria-label', mark.title);
         mark.appendChild(_svgIcon('lock', 'icon-sm'));
         titleH.appendChild(mark);
     }
@@ -31183,7 +31183,7 @@ function _noteLinkCard(l) {
     lead.appendChild(_el('span', 'text-secondary text-sm', l.tag_name || 'Link'));
     if (l.encrypted) {
         const mark = _el('span', 'note-encrypted-mark');
-        mark.title = 'Encrypted in your browser';
+        mark.title = 'Only people who have the whole link can read it';
         mark.appendChild(_svgIcon('lock', 'icon-sm'));
         lead.appendChild(mark);
     }
@@ -32045,7 +32045,9 @@ async function submitNotePublicLink() {
             Object.assign(asked, { id: made.id, sealed: made.sealed });
         }
         const link = await apiRequest('/note-links', { method: 'POST', body: JSON.stringify(asked) });
-        if (made && (link.id !== made.id || !_isLinkToken(link.token))) throw new Error('The server gave no clear answer. Look under Shared first.');
+        if (made && (link.id !== made.id || !_isLinkToken(link.token))) {
+            throw new Error('No clear answer came. Look under Shared first.');
+        }
         if (!here()) {
             const { saved } = await _saveLinkReCopy('note', link);
             _sayLinkMadeLate(which(), LINK_SEEN_AGAIN.note, saved);

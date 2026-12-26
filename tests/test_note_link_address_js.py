@@ -57,7 +57,7 @@ def test_a_token_no_vault_makes_goes_into_no_address(token):
                "await openNotePublicLink('one'); await make(); out.shown = shown(); closeModal();"
                "out.again = await again(); out.copied = copied; out.open = open();")
     assert got["shown"]["link"] is None and got["shown"]["error"] == (
-        "The server gave no clear answer. Look under Shared first.")
+        "No clear answer came. Look under Shared first.")
     assert got["again"] == [
         "error: The saved copy of this link does not open with your encryption key. Create a new link."]
     assert got["copied"] == [] and got["open"] == ""

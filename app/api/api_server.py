@@ -20964,7 +20964,7 @@ async def create_note_link(
                                more=_LINK_MESSAGE_MAX, header=note_encryption.LINK_WRAP_HEADER)
         title, text = note_encryption.PLACEHOLDER_TITLE, note_encryption.PLACEHOLDER_LINK_BODY
     elif is_encrypted:
-        raise _note_refused("note_encrypted", "This note is encrypted. Reload the page to share it by a link.")
+        raise _note_refused("note_encrypted", "Only you can read this note. Reload the page to share it by a link.")
 
     tag = db.query(NoteLinkTag).filter(NoteLinkTag.id == payload.tag_id).first()
     if not tag or not tag.is_active:
@@ -26539,12 +26539,13 @@ def _refuse_encrypting_a_note(db, user) -> None:
     person can open it again and asked for it. A note already encrypted needs none of the three."""
     from app.core import note_encryption_settings
     if not note_encryption_settings.offered():
-        raise _note_refused("notes_encryption_off", "Encrypted notes are turned off here.", status.HTTP_403_FORBIDDEN)
+        raise _note_refused("notes_encryption_off", "Notes that only you can read are turned off here.",
+                            status.HTTP_403_FORBIDDEN)
     if not _has_key_pair(db, user):
         raise _note_refused("no_encryption_key", "Set up your encryption key first.")
     row = db.query(UserPreference).filter(UserPreference.user_id == user.id).first()
     if _sanitize_preferences(row.preferences if row else {}).get(NOTES_ENCRYPTION_CHOICE) != "on":
-        raise _note_refused("notes_encryption_not_chosen", "Turn on encryption for your notes first.")
+        raise _note_refused("notes_encryption_not_chosen", "Choose first that only you can read your notes.")
 
 
 def _refuse_another_key(db, user, key_sha384: str, **more) -> None:
@@ -26837,7 +26838,7 @@ async def update_note(
     encrypted = n.sealed_at is not None
     done = "note_updated" if edited or sealed is not None else None         # starring a note is not recorded
     if edited and encrypted and not body.readable:
-        raise _note_refused("note_encrypted", "This note is encrypted. Reload the page.")
+        raise _note_refused("note_encrypted", "This note was changed so that only you can read it. Reload the page.")
     if done and body.revision is not None and body.revision != n.revision:
         raise _note_changed(n)
     if done and body.was_sha256 is not None and not (encrypted and _is_text_of(n, body.was_sha256)):
@@ -26902,11 +26903,11 @@ async def keep_note_beside(
     sealed = _checked_sealed(db, body.sealed, _NOTE_BODY_MAX_CEILING)
     n = _get_owned_note(db, current_user, note_id, to_change=True)
     if n.sealed_at is not None:
-        raise _note_refused("note_already_encrypted", "This note is encrypted already.", revision=n.revision)
+        raise _note_refused("note_already_encrypted", "Only you can read this note already.", revision=n.revision)
     if n.revision != body.revision or not note_takeover.are_words_of(n, body.words_sha256):
         raise _note_changed(n)
     if is_note_sealed(n.title) or is_note_sealed(n.body):
-        raise _note_refused("note_unreadable", "The server cannot open this note itself. It was left as it is.",
+        raise _note_refused("note_unreadable", "This note does not open. It was left as it is.",
                             revision=n.revision)
     _refuse_encrypting_a_note(db, current_user)
     _refuse_another_key(db, current_user, body.sealed.key_sha384, revision=n.revision)
@@ -26936,7 +26937,7 @@ async def get_note_beside(
     if row is None:
         raise HTTPException(status_code=404, detail="Note not found")
     if row.sealed_at is not None:
-        raise _note_refused("note_already_encrypted", "This note is encrypted already.", revision=row.revision)
+        raise _note_refused("note_already_encrypted", "Only you can read this note already.", revision=row.revision)
     if row.sealed_text is None:
         raise _note_refused("nothing_beside", "There is no encrypted version of this note.",
                             status.HTTP_404_NOT_FOUND)
@@ -26965,7 +26966,7 @@ async def confirm_note_beside(
     if n.sealed_at is not None:
         if same:
             return answer
-        raise _note_refused("note_already_encrypted", "This note is encrypted already.", revision=revision)
+        raise _note_refused("note_already_encrypted", "Only you can read this note already.", revision=revision)
     if n.sealed_text is None:
         raise _note_refused("nothing_beside", "There is no encrypted version of this note.")
     if not same:
@@ -26997,7 +26998,7 @@ async def choose_notes_encryption(
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     if body.choice == "on":
         if not note_encryption_settings.offered():
-            raise _note_refused("notes_encryption_off", "Encrypted notes are turned off here.",
+            raise _note_refused("notes_encryption_off", "Notes that only you can read are turned off here.",
                                 status.HTTP_403_FORBIDDEN)
         if not _has_key_pair(db, current_user):
             raise _note_refused("no_encryption_key", "Set up your encryption key first.")
@@ -27073,7 +27074,7 @@ async def send_note(
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     src = _get_owned_note(db, current_user, note_id)
     if src.sealed_at is not None:
-        raise _note_refused("note_encrypted", "An encrypted note cannot be sent. Make it readable again first.")
+        raise _note_refused("note_encrypted", "Only you can read this note, so it cannot be sent.")
     title, text = src.title, src.body           # as they were read with that: later they may be the words that stand in
     if str(body.recipient_user_id) == str(current_user.id):
         raise HTTPException(status_code=400, detail="You cannot send a note to yourself")

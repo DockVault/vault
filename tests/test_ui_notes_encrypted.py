@@ -178,8 +178,8 @@ def before_it(client, how_many):
 
 def more(one, how_many):
     """The question about notes this browser never heard a yes for, answered with yes."""
-    expect(one.page.locator(MORE)).to_contain_text("Encrypt 1 more note?" if how_many == 1 else
-                                                   f"Encrypt {how_many} more notes?", timeout=20000)
+    expect(one.page.locator(MORE)).to_contain_text("Keep 1 more note for yourself?" if how_many == 1 else
+                                                   f"Keep {how_many} more notes for yourself?", timeout=20000)
     one.page.locator(f"{MORE} button.btn-primary").click()
 
 
@@ -187,8 +187,8 @@ def chosen(one):
     """The question, answered with yes on the notes page."""
     one.notes()
     expect(one.page.locator(ASK)).to_be_visible(timeout=15000)
-    expect(one.page.locator(ASK)).to_contain_text("The server then cannot read them.")
-    one.page.click(f"{ASK} button:has-text('Encrypt my notes')")
+    expect(one.page.locator(ASK)).to_contain_text("Administrators can then no longer read them.")
+    one.page.click(f"{ASK} button:has-text('Keep my notes for myself')")
 
 
 def test_the_notes_there_were_are_encrypted_and_read_again_after_a_sign_in(ann, device):
@@ -464,7 +464,7 @@ def test_an_encrypted_note_sent_readable_is_said_and_left_alone(ann, device):
     chosen(one)
     one.page.mouse.move(2, 400)
     one.page.evaluate("() => openNoteEditor()")                     # at once, while the choice is on its way
-    expect(one.page.locator("#note-editor-who")).to_contain_text("The server cannot read this note.", timeout=10000)
+    expect(one.page.locator("#note-editor-who")).to_contain_text("Only you can read this note.", timeout=10000)
     one.saved(title=(title := unique("mine")), body=WORDS)
     expect(one.card(title)).to_be_visible(timeout=10000)
 
@@ -478,8 +478,9 @@ def test_an_encrypted_note_sent_readable_is_said_and_left_alone(ann, device):
     one.page.route(re.compile(r"/notes(\?.*)?$"), forged)
     one.page.click('.sidebar-item[data-section="dashboard"]')
     one.notes()
-    expect(one.card("the account is")).to_contain_text("It was encrypted before.", timeout=20000)
-    expect(one.page.locator("#notes-readable-again")).to_contain_text("1 note was encrypted before", timeout=10000)
+    expect(one.card("the account is")).to_contain_text("Only you could read it before.", timeout=20000)
+    expect(one.page.locator("#notes-readable-again")).to_contain_text(
+        "Administrators can read 1 note that only you could read before", timeout=10000)
     one.page.evaluate("() => clientTasksAt('unlock')")
     one.page.wait_for_timeout(1500)
     assert not [sent for sent in one.sent if "/beside" in sent[1]]
@@ -499,10 +500,10 @@ def test_a_note_made_readable_elsewhere_is_encrypted_again_by_whoever_looked_at_
     one.page.click('.sidebar-item[data-section="dashboard"]')
     one.notes()
     said = one.page.locator("#notes-readable-again")
-    expect(said).to_contain_text("1 note was encrypted before", timeout=20000)
+    expect(said).to_contain_text("Administrators can read 1 note that only you could read before", timeout=20000)
     one.page.wait_for_timeout(1500)
     assert not any(n["encrypted"] for n in kept(client).values())
-    one.press(said.get_by_role("button", name="I looked at it, encrypt it again"))
+    one.press(said.get_by_role("button", name="I looked at it, keep it for myself again"))
     all_encrypted(client, 1)
     expect(said).to_be_hidden(timeout=20000)
     expect(one.card(title)).to_contain_text(f"{WORDS}, elsewhere", timeout=20000)
@@ -519,8 +520,8 @@ def test_turning_back_makes_them_readable_again(ann, device):
     page = one.page
     page.click("#profile-btn")
     page.click("#encryption-key-btn")
-    page.click("button:has-text('Stop encrypting my notes')")
-    expect(page.locator("#confirm-modal")).to_contain_text("The server will be able to read your notes again.")
+    page.click("button:has-text('Let administrators read my notes')")
+    expect(page.locator("#confirm-modal")).to_contain_text("Administrators will be able to read your notes again.")
     page.click("#confirm-modal-confirm-btn")
     until(lambda: not any(n["encrypted"] for n in kept(client).values()) or page.wait_for_timeout(200), "readable")
     assert {(n["title"], n["body"]) for n in kept(client).values()} == {(t, f"{WORDS} {t}") for t in titles}
@@ -547,8 +548,8 @@ def test_a_link_to_an_encrypted_note_opens_only_with_its_whole_address(ann, devi
     one.press(one.card(title).get_by_role("button", name="Share", exact=True))
     page.click("#note-share-public")
     expect(page.locator("#note-public-who")).to_have_text(
-        "Encrypted in your browser. Whoever has the whole link can read it. The server cannot. The browser that opens it "
-        "keeps the link in its history: for a shared computer, set a PIN, an end date or a number of views.")
+        "Only people who have the whole link can read this copy. The browser that opens it keeps the link in its "
+        "history: for a shared computer, set a PIN, an end date or a number of views.")
     page.select_option("#note-public-tag", label="Open")
     page.fill("#note-public-message", message)
     page.click("#note-public-create")

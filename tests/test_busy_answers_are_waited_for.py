@@ -217,8 +217,8 @@ def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_
         assert tries == 2 and shown == ["/notes"] and "as they were before" in said, how
     assert "could not be loaded" in out["first"][0], "never an empty list"
     assert out["paused"] and min(out["paused"]) >= 2000, "the second question after a cut list waits a moment"
-    assert "ids of notes that are not in order" in out["disorderly"][0]
-    assert "ids of notes that are not in order" in out["disorderlyAgain"] and "before" in out["disorderlyAgain"]
+    assert "came in disorder" in out["disorderly"][0]
+    assert "came in disorder" in out["disorderlyAgain"] and "before" in out["disorderlyAgain"]
     # What was known is asked before the request; what is readable is said of the whole list of one's own alone.
     came = ["came", 2, "a"]
     assert out["log"] == {"/notes": ["known", "/notes", ["readable", "a"], came],

@@ -192,8 +192,8 @@ NOTES_ENCRYPT = ClientTask(
            TaskStep("keep-beside", ("PUT /notes/{note_id}/beside", "GET /notes/{note_id}/beside")),
            TaskStep("confirm", ("POST /notes/{note_id}/beside/confirm",))),
     audit=("note_encrypted",), derive_done=note_takeover.is_done, keeps_old_until_done=note_takeover.keeps_old,
-    says="Your browser is encrypting your notes.",
-    why="You chose that the server cannot read them.",
+    says="Your notes are being changed so that only you can read them.",
+    why="You chose to keep your notes for yourself.",
     meanwhile="You can read and change your notes as before.")
 
 # The tasks the server hands to clients.
