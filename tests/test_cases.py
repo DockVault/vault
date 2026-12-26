@@ -701,7 +701,8 @@ def test_both_host_steps_are_registered():
 def test_turning_down_takes_a_reason_the_auditor_reads(db, people, told):
     case = _ask(db, people.uma, _vaults(people.v1))
     assert _refused(cases.reject, db, case, by=people.bob, reason=" ").reason == cases.NO_REASON
-    assert _refused(cases.reject, db, case, by=people.ada, reason="No.").reason == ind.PROPOSED
+    assert cases.decision_refusal(db, case, people.ada) == ind.PROPOSED
+    assert cases.turn_down_refusal(db, case, people.ada) is None, "turning down gives nobody anything"
     cases.reject(db, case, by=people.bob, reason="Not enough grounds.")
     db.commit()
     assert case.status == "rejected" and case.closed_at is not None and case.records_kept_until is not None
@@ -810,7 +811,7 @@ def test_who_may_narrow(db, people):
     assert cases.narrow_refusal(db, case, people.uma) is None
     assert cases.narrow_refusal(db, case, people.bob) is None
     assert cases.narrow_refusal(db, case, people.olga) == cases.NOT_ALLOWED
-    assert cases.narrow_refusal(db, case, people.ada) == ind.PROPOSED
+    assert cases.narrow_refusal(db, case, people.ada) is None, "it takes away: whoever proposed the right may, too"
 
 
 @pytest.mark.parametrize("scope,reason,code", [
@@ -1191,8 +1192,8 @@ def creators(db, people):
 
 
 @pytest.mark.parametrize("who,reason", [("bea", ind.MADE_BY_CREATOR), ("zed", ind.MADE_CREATOR)])
-def test_an_administrator_in_the_lineage_of_the_auditors_creator_decides_no_step_of_the_case(db, people, creators,
-                                                                                            no_codes, who, reason):
+def test_an_administrator_in_the_lineage_of_the_auditors_creator_opens_nothing_of_the_case(db, people, creators,
+                                                                                           no_codes, who, reason):
     approver = getattr(creators, who)
     case = _ask(db, people.uma, _vaults(people.v1))
     assert cases.decision_refusal(db, case, approver) == reason
@@ -1202,17 +1203,17 @@ def test_an_administrator_in_the_lineage_of_the_auditors_creator_decides_no_step
     assert err.status_code == 403 and err.detail["reason"] == reason and no_codes == []
     assert _rows(db, "case_approved", "failure")[-1].details["reason"] == reason
     assert err.detail["text"] == cases.text(reason) != reason
-    _, err = _call(cr.reject_case, case.id, cr.Reason(reason="No grounds."), request=None, current_user=approver,
-                   db=db)
-    assert err.status_code == 403 and err.detail["reason"] == reason and no_codes == []
-    # Every other step the rule decides: extending, narrowing, closing, releasing and undoing a release, confirming.
+    assert cases.turn_down_refusal(db, case, approver) is None
+    # Every other step: extending, closing while a hold stands, releasing and confirming ask for the whole rule;
+    # narrowing, saying that the hold is still needed, undoing its release and closing without one do not.
     _approve(db, case, people.bob)
-    for refusal in (cases.extend_refusal, cases.narrow_refusal, cases.close_refusal, holds.release_refusal):
+    for refusal in (cases.extend_refusal, cases.close_refusal, holds.release_refusal):
         assert refusal(db, case, approver) == reason, refusal.__name__
         assert refusal(db, case, people.carl) is None, refusal.__name__
+    assert cases.narrow_refusal(db, case, approver) is None and holds.review_refusal(db, case, approver) is None
     holds.release(db, case, by=people.carl, reason="Not needed.")
     db.commit()
-    assert holds.undo_refusal(db, case, approver) == reason
+    assert holds.undo_refusal(db, case, approver) is None and cases.close_refusal(db, case, approver) is None
     assert holds.undo_refusal(db, case, people.carl) is None
     held = holds.place_hold_only(db, people.uma, [people.v2.id], **TEXT)
     db.commit()
@@ -1257,8 +1258,8 @@ def proposers(db, people):
 
 
 @pytest.mark.parametrize("who,reason", [("bea", ind.MADE_BY_PROPOSER), ("zed", ind.MADE_PROPOSER)])
-def test_an_administrator_in_the_lineage_of_the_grants_proposer_decides_no_step_of_the_case(db, people, proposers,
-                                                                                           no_codes, who, reason):
+def test_an_administrator_in_the_lineage_of_the_grants_proposer_opens_nothing_of_the_case(db, people, proposers,
+                                                                                          no_codes, who, reason):
     approver = getattr(proposers, who)
     case = _ask(db, people.uma, _vaults(people.v1))
     assert cases.decision_refusal(db, case, approver) == reason
@@ -1267,17 +1268,16 @@ def test_an_administrator_in_the_lineage_of_the_grants_proposer_decides_no_step_
     assert err.status_code == 403 and err.detail["reason"] == reason and no_codes == []
     assert _rows(db, "case_approved", "failure")[-1].details["reason"] == reason
     assert err.detail["text"] == cases.text(reason) != reason
-    _, err = _call(cr.reject_case, case.id, cr.Reason(reason="No grounds."), request=None, current_user=approver,
-                   db=db)
-    assert err.status_code == 403 and err.detail["reason"] == reason and no_codes == []
+    assert cases.turn_down_refusal(db, case, approver) is None
     assert case.status == "pending"
     _approve(db, case, people.bob)
-    for refusal in (cases.extend_refusal, cases.narrow_refusal, cases.close_refusal, holds.release_refusal):
+    for refusal in (cases.extend_refusal, cases.close_refusal, holds.release_refusal):
         assert refusal(db, case, approver) == reason, refusal.__name__
         assert refusal(db, case, people.carl) is None, refusal.__name__
+    assert cases.narrow_refusal(db, case, approver) is None and holds.review_refusal(db, case, approver) is None
     holds.release(db, case, by=people.carl, reason="Not needed.")
     db.commit()
-    assert holds.undo_refusal(db, case, approver) == reason
+    assert holds.undo_refusal(db, case, approver) is None and cases.close_refusal(db, case, approver) is None
     held = holds.place_hold_only(db, people.uma, [people.v2.id], **TEXT)
     db.commit()
     assert held.grant_id == people.grant.id

@@ -99,19 +99,27 @@ def concerning(db, person_id) -> set:
     return {row[0] for rows in found for row in rows}
 
 
-def starter_changers(db, case, now: datetime, *, stops: bool) -> set:
+def starter_changers(db, case, now: datetime) -> set:
     """Who may not decide ``case`` because of what they changed of the account that started it: who changed its sign-in
     details from 14 days before the start on, and who could have started it in that account's name, as kept with the
-    case (``asked_as``). Nobody, for a step that only ``stops`` something."""
-    if stops:
-        return set()
+    case (``asked_as``)."""
     return (cc.changers(db, case.auditor_id, min(case.requested_at or now, now) - cc.WINDOW)
             | set(case.asked_as or []))
 
 
-def approver_refusal(db, case, approver, now: Optional[datetime] = None, *, stops: bool = False) -> Optional[str]:
-    """Why ``approver`` (an account) may not decide ``case`` or its hold, or None when they may. ``stops``: the step
-    only keeps, narrows, closes or turns down (app/core/independence.py)."""
+def stopper_refusal(db, case, person) -> Optional[str]:
+    """Why the administrator ``person`` may not take a step on ``case`` or its hold that only keeps, narrows, closes or
+    turns down (app/core/independence.py), or None: one the case concerns never does, as they are not shown it."""
+    if not cc.can_approve(person):
+        return NOT_ABLE
+    if str(person.id) in {str(p) for p in concerned(db, case)}:
+        return ind.CONCERNED
+    return ind.stopping_refusal(person)
+
+
+def approver_refusal(db, case, approver, now: Optional[datetime] = None) -> Optional[str]:
+    """Why ``approver`` (an account) may not decide ``case`` or its hold as the independent second person, or None when
+    they may."""
     from app.core import admin_grants
     from app.core.models import AuditorGrant, User
     now = now or utcnow()
@@ -130,8 +138,8 @@ def approver_refusal(db, case, approver, now: Optional[datetime] = None, *, stop
         approver.id, requester_id=case.auditor_id, subject_id=case.auditor_id,
         approver_grant=records.get(approver.id), requester_grant=records.get(case.auditor_id),
         subject_grant=records.get(case.auditor_id),
-        changed=starter_changers(db, case, now, stops=stops), requested_at=requested_at,
-        approver_sign_in=ind.sign_in_refusals(db, [approver], now, stops=stops)[approver.id],
+        changed=starter_changers(db, case, now), requested_at=requested_at,
+        approver_sign_in=ind.sign_in_refusals(db, [approver], now)[approver.id],
         subject_created_by=creator, creator_grant=creator_grant, kept_creator=kept.get("creator"),
         kept_creator_lineage=kept.get("creator_lineage") or [],
         credential_changers=grant.credential_changers or [], concerned=concerned(db, case),

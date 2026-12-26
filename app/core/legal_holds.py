@@ -144,6 +144,7 @@ TEXTS = {
     ind.BECAME_ADMIN_AFTER: "you became an administrator after the case started",
     ind.NEW_ADMIN: "you had been an administrator for less than 14 days when the case started",
     ind.PASSWORD_NOT_OWN: ind.PASSWORD_NOT_OWN_SAID,
+    ind.OWN_PASSWORD_FIRST: ind.OWN_PASSWORD_FIRST_SAID,
     ind.MADE_BY_SUBJECT: "the person who started the case made you an administrator",
     ind.MADE_SUBJECT: "you made the person who started the case an administrator",
     ind.CREATED_SUBJECT: "you created the account of the person who started the case",
@@ -222,17 +223,16 @@ def concerned(db, case) -> set:
 
 # --------------------------------------------------------------------------- who may decide
 
-def decider_refusal(db, case, person, now: Optional[datetime] = None, *, stops: bool = False) -> Optional[str]:
-    """Why the administrator ``person`` may not confirm, release, review or undo the release of ``case``'s holds as
-    the independent second person, or None. The one rule (app/core/independence.py) with whoever started the case
-    (its auditor, or the administrator who placed a hold-only case) as the one who asked and the account it is
-    about; for a case of an auditor's grant, the grant's exclusions too (case_eligibility). ``stops``: the step only
-    keeps what a hold keeps."""
+def decider_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
+    """Why the administrator ``person`` may not confirm or release ``case``'s holds as the independent second person, or
+    None. The one rule (app/core/independence.py) with whoever started the case (its auditor, or the administrator who
+    placed a hold-only case) as the one who asked and the account it is about; for a case of an auditor's grant, the
+    grant's exclusions too (case_eligibility)."""
     from app.core import admin_grants, case_eligibility, credential_changes as cc
     from app.core.models import User
     now = now or utcnow()
     if case.grant_id is not None:
-        return case_eligibility.approver_refusal(db, case, person, now, stops=stops)
+        return case_eligibility.approver_refusal(db, case, person, now)
     if not cc.can_approve(person):
         return "not_able"
     from app.core.auditor_rights import creator_of
@@ -244,8 +244,8 @@ def decider_refusal(db, case, person, now: Optional[datetime] = None, *, stops: 
         person.id, requester_id=case.auditor_id, subject_id=case.auditor_id,
         approver_grant=records.get(person.id), requester_grant=records.get(case.auditor_id),
         subject_grant=records.get(case.auditor_id),
-        changed=case_eligibility.starter_changers(db, case, now, stops=stops), requested_at=requested_at,
-        approver_sign_in=ind.sign_in_refusals(db, [person], now, stops=stops)[person.id],
+        changed=case_eligibility.starter_changers(db, case, now), requested_at=requested_at,
+        approver_sign_in=ind.sign_in_refusals(db, [person], now)[person.id],
         subject_created_by=creator, creator_grant=creator_grant,
         credential_changers=[], concerned=concerned(db, case), proposer_id=None)
 
@@ -256,12 +256,12 @@ def is_case_auditor(case, person) -> bool:
 
 def starter_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
     """Why ``person``, who started ``case`` (its auditor, or the administrator who placed a hold-only case), may
-    not review or release its holds on their own now, or None. They may while they still stand as they did: an
-    auditor whose right is in force (auditor_rights.auditor_live), or, for a case an administrator started, an
-    administrator able to act (credential_changes.can_approve) whose password is their own and whose sign-in
-    details nobody else has changed since the case started. A case started as an auditor (it records the grant)
-    counts only the auditor right: being an administrator as well does not stand in for a right that is no longer
-    in force. A change by someone else is kept on the case (after_starter_change), so it counts for as long as the
+    not release its holds on their own now, nor review them as an auditor (review_refusal), or None. They may while
+    they still stand as they did: an auditor whose right is in force (auditor_rights.auditor_live), or, for a case an
+    administrator started, an administrator able to act (credential_changes.can_approve) whose password is their own
+    and whose sign-in details nobody else has changed since the case started. A case started as an auditor (it records
+    the grant) counts only the auditor right: being an administrator as well does not stand in for a right that is no
+    longer in force. A change by someone else is kept on the case (after_starter_change), so it counts for as long as the
     case is kept, not only while the change's own record lives. A starter who lost that standing, or whoever took
     over their account, does not end a hold alone: an independent administrator does (decider_refusal)."""
     from app.core import auditor_rights, credential_changes as cc, password_origin
@@ -941,12 +941,15 @@ def confirm(db, case, *, by=None, now: Optional[datetime] = None) -> int:
 # --------------------------------------------------------------------------- reviewing
 
 def review_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
-    """Why ``person`` may not say that ``case``'s hold is still needed, or None: as for a release, but it only keeps."""
+    """Why ``person`` may not say that ``case``'s hold is still needed, or None. It only keeps, so any administrator may
+    whose password is their own, whoever placed the hold among them (case_eligibility.stopper_refusal); an auditor who
+    is none, as for a release (starter_refusal)."""
     if not standing(db, case.id):
         return NOTHING_TO_REVIEW
-    if is_case_auditor(case, person):
+    if is_case_auditor(case, person) and not acts_as_admin(person):
         return starter_refusal(db, case, person, now)
-    return decider_refusal(db, case, person, now, stops=True)
+    from app.core import case_eligibility
+    return case_eligibility.stopper_refusal(db, case, person)
 
 
 def review(db, case, *, by, now: Optional[datetime] = None) -> int:
@@ -1103,6 +1106,8 @@ def last_release(db, case_id) -> list:
 
 
 def undo_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
+    """Why the administrator ``person`` may not undo the last release of ``case``'s holds, or None."""
+    from app.core import case_eligibility
     now = now or utcnow()
     holds = last_release(db, case.id)
     if not holds or standing(db, case.id):
@@ -1110,8 +1115,8 @@ def undo_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[s
     if any(h.purge_after is None or h.purge_after <= now for h in holds):
         return UNDO_TOO_LATE
     # It only keeps: whoever changed a colleague's sign-in details and released the hold alone would otherwise keep
-    # them from undoing it until after the purge.
-    return decider_refusal(db, case, person, now, stops=True)
+    # them from undoing it until after the purge, as would the one who made them an administrator.
+    return case_eligibility.stopper_refusal(db, case, person)
 
 
 def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:

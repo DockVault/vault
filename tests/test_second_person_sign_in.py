@@ -553,10 +553,10 @@ def test_every_approval_asks_the_one_place():
                 calls.setdefault(path.name, set()).add(ast.unparse(handed))
     assert calls == {
         "auditor_rights.py": {"ind.sign_in_refusals(db, [approver], now)[approver.id]"},
-        "case_eligibility.py": {"ind.sign_in_refusals(db, [approver], now, stops=stops)[approver.id]"},
+        "case_eligibility.py": {"ind.sign_in_refusals(db, [approver], now)[approver.id]"},
         "credential_changes.py": {"sign_in[a.id]", "approver_sign_in"},
-        "legal_holds.py": {"ind.sign_in_refusals(db, [person], now, stops=stops)[person.id]"},
-        "sso_groups.py": {"independence.sign_in_refusals(db, [approver], now, stops=stops)[approver.id]"},
+        "legal_holds.py": {"ind.sign_in_refusals(db, [person], now)[person.id]"},
+        "sso_groups.py": {"independence.sign_in_refusals(db, [approver], now)[approver.id]"},
     }
     source = (APP / "core" / "credential_changes.py").read_text(encoding="utf-8")
     assert source.count("sign_in = sign_in_refusals(db, ") == 3

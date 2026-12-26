@@ -52,6 +52,8 @@ REFUSAL_TEXTS = {
     "new": "You have been an administrator for less than 14 days.",
     "password": ("Your current password was set by someone else. Set one of your own: you can deny such requests then, "
                  "and approve them 14 days after that."),
+    "own_password_first": ("Your current password was set by someone else. Set one of your own, then you can deny this "
+                           "request."),
     "sign_in": (f"You cannot approve this: {SIGN_IN_CHANGED_TEXT}. It ends once 14 days have passed. Another "
                 "administrator can approve it."),
 }
@@ -572,18 +574,21 @@ def expire_due(db, *, now: Optional[datetime] = None) -> int:
 
 def approver_refusal(db, approver, request, now: Optional[datetime] = None, *, stops: bool = False) -> Optional[str]:
     """Why ``approver`` may not decide ``request``, as a reason code, or None: the approver rules of the credential
-    changes with no requester (a sign-in asked), and the account must be able to act. ``stops``: denying it."""
+    changes with no requester (a sign-in asked), and the account must be able to act. ``stops``: denying it, which
+    asks for less (independence.stopping_refusal)."""
     from app.core import admin_grants, independence
     from app.core import credential_changes as cc
     if not cc.can_approve(approver):
         return "cannot_act"
+    if stops:
+        return independence.stopping_refusal(approver)
     grants = admin_grants.of(db, [approver.id])
-    changed = set() if stops else cc.changers(db, request.user_id, request.requested_at - cc.WINDOW)
+    changed = cc.changers(db, request.user_id, request.requested_at - cc.WINDOW)
     return independence.refusal_reason(approver.id, requester_id=None, approver_grant=grants.get(approver.id),
                                        requester_grant=None, changed=changed, requested_at=request.requested_at,
                                        target_id=request.user_id,
                                        approver_sign_in=independence.sign_in_refusals(
-                                           db, [approver], now, stops=stops)[approver.id])
+                                           db, [approver], now)[approver.id])
 
 
 def decision_refusal(db, request, approver, *, now: Optional[datetime] = None,

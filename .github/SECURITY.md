@@ -50,10 +50,13 @@ images and tags: nothing is removed, and no new release is made from it.
 
 ### Accepted residuals
 
-Three ways remain in which one administrator can be both people of an approval by two:
+Four ways remain in which one administrator can be both people of an approval by two:
 
 - Someone who creates several administrator accounts and waits 14 days can approve their own
   changes through them.
+- Someone who changes how another administrator signs in, keeps that account for 14 days and then
+  acts as both. That administrator is told of each change at once, and can no longer sign in with their
+  own password once it was replaced.
 - Someone who changes the vault's mail settings decides through which server the vault's emails go,
   the links for resetting a password among them.
 - Someone who changes another administrator's email address receives, 14 days later, what the vault
@@ -67,9 +70,15 @@ of every new password. Require a second factor of every administrator.
 From 0.42.0, nobody who could lately have signed in as another administrator is a second person to them.
 An administrator whose sign-in details someone else changed cannot approve anything until 14 days after
 that, and after they chose a password of their own. And who made such a change in the 14 days before that
-person asked for something, or set the password they still use, cannot approve what they asked for.
-Neither stops anybody whose password is their own from turning something down or from undoing the release
-of a legal hold.
+person asked for something, made their account or made them an administrator in that time, or set the
+password they used then, cannot approve what they asked for; nor can anybody who could have signed in as
+one of those, also when the account in between has been deleted since. (What was done before the update to
+0.42.0 is counted only as long as that account is there.)
+
+None of it keeps an administrator whose password is their own from a step that only stops or keeps
+something: turning a colleague's request down, narrowing a case or closing one without a hold, saying
+that a legal hold is still needed, or undoing the release of one. (A case that concerns them is not shown
+to them.)
 
 ## Reporting a vulnerability
 

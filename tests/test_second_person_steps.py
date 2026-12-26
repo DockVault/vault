@@ -3,9 +3,10 @@ routes, on a real (SQLite) database.
 
 A step that opens something (it gives access or a right, changes how someone signs in, makes a hold stand, or lets what
 a hold kept be deleted) asks for the whole rule of app/core/independence.py. One that only keeps, narrows, closes or
-turns down is stopped by nothing that is about the last 14 days of sign-in details: whoever changes a colleague's, or
-asks for something after a colleague changed theirs, would otherwise keep the colleague from it. STEPS has them all. A
-new route beside them, or a new place in the app that asks the rule, fails here until it is sorted too.
+turns down is refused only to an administrator whose password is still one somebody else set: whoever changed a
+colleague's sign-in details, made them an administrator, or asks for something after a colleague changed theirs, would
+otherwise keep the colleague from it. STEPS has them all. A new route beside them, or a new place in the app that asks
+for less than the whole rule, fails here until it is sorted too.
 """
 import ast
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ from test_second_person_sign_in import (  # noqa: F401
 from app.api import api_server as api
 from app.api import compliance_router as cr
 from app.api import sso_admin_router as sso_routes
-from app.core import cases
+from app.core import admin_grants, cases
 from app.core import credential_changes as cc
 from app.core import independence as ind
 from app.core import legal_holds as holds
@@ -33,7 +34,7 @@ from app.services import sso_groups
 pytestmark = pytest.mark.unit
 
 OPENS = "opens"         # the whole rule
-STOPS = "stops"         # nothing about the last 14 days of sign-in details; a password somebody else set, still
+STOPS = "stops"         # nothing but a password that is still somebody else's
 ANYONE = "anyone"       # any administrator but the one who asked: not even the password counts
 ALONE = "alone"         # no second person is asked for
 
@@ -129,37 +130,37 @@ def test_every_route_beside_them_is_sorted():
     assert found == {name.removesuffix(" with a hold") for name in STEPS}
 
 
-def _let_off():
-    """{file: {function: what it hands over as ``stops``}}: each place that lets a step off the 14 days."""
+LESS = ("stopping_refusal", "stopper_refusal")      # what a step that only stops something asks
+
+
+def _ask_for_less():
+    """{file: the functions in it that ask for less than the whole rule}."""
     found = {}
     for path in sorted(APP.rglob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if "stops=" not in source:
+        if not any(f"{name}(" in source for name in LESS):
             continue
         for fn in ast.walk(ast.parse(source)):
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for call in ast.walk(fn):
-                if isinstance(call, ast.Call):
-                    for given in call.keywords:
-                        if given.arg == "stops" and ast.unparse(given.value) != "stops":
-                            found.setdefault(path.name, {})[fn.name] = ast.unparse(given.value)
+            if (isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and any(isinstance(c, ast.Call) and ast.unparse(c.func).split(".")[-1] in LESS for c in ast.walk(fn))):
+                found.setdefault(path.name, set()).add(fn.name)
     return found
 
 
-def test_what_is_let_off_is_written_down():
-    """The whole rule is what a step gets that says nothing: a new one is refused too often, never too little."""
-    assert _let_off() == {
-        "cases.py": {"turn_down_refusal": "True", "narrow_refusal": "True", "close_refusal": "not held"},
-        "legal_holds.py": {"review_refusal": "True", "undo_refusal": "True"},
-        "sso_groups.py": {"denial_refusal": "True"},
+def test_what_asks_for_less_is_written_down():
+    """The whole rule is what a new step asks by the names there were: it is refused too often, never too little."""
+    assert _ask_for_less() == {
+        "case_eligibility.py": {"stopper_refusal"},
+        "cases.py": {"stopper_refusal", "turn_down_refusal", "narrow_refusal", "close_refusal"},
+        "legal_holds.py": {"review_refusal", "undo_refusal"},
+        "sso_groups.py": {"approver_refusal"},
     }
 
 
 # --------------------------------------------------------------------------- and each does as it is sorted
 
 def _asker(step):
-    """In whose name what bob decides was asked, or whose own sign-in asked for it."""
+    """Who asked for what bob decides, or whose own sign-in asked for it."""
     if step.waits is AQuietDirectoryRequest:
         return "carol"
     return "mallory" if step.waits in (ASignInChange, AnAuditorsRight, AHold, _a_released_hold) else "uma"
@@ -233,8 +234,91 @@ def test_while_his_password_is_one_a_colleague_set(db, people, name, monkeypatch
     refused = _takes(db, step, waiting, people.bob, monkeypatch)
     if step.kind is ANYONE:
         assert refused is None
-    else:
+    elif step.kind is OPENS:
         assert _reason(refused) == ind.PASSWORD_NOT_OWN or "was set by someone else" in _reason(refused)
         if isinstance(refused.detail, dict) and "text" in refused.detail:
             assert "Set one of your own: you can do this 14 days after that." in refused.detail["text"]
             assert ind.WHO_ELSE in refused.detail["text"]
+    else:
+        assert _reason(refused) == ind.OWN_PASSWORD_FIRST
+        said = refused.detail.get("text") or refused.detail["message"]
+        assert "password was set by someone else. Set one of your own, then you can " in said and "14 days" not in said
+        # And it is so: at once, with one of his own.
+        po.set_by_self(people.bob)
+        db.commit()
+        assert _takes(db, step, waiting, people.bob, monkeypatch) is None
+
+
+# What README.md and SECURITY.md say of the steps that only stop something: which they are, and, one situation each,
+# that none of it keeps bob from them.
+
+_SAID = {"turning a colleague's request down": (f"POST {CREDENTIAL}/deny", f"POST {GRANT}/reject", f"POST {CASE}/reject",
+                                               f"POST {DIRECTORY}/deny"),
+         "narrowing a case": (f"PATCH {CASE}/scope",), "closing one without a hold": (f"POST {CASE}/close",),
+         "saying that a legal hold is still needed": (f"POST {CASE}/hold/review",),
+         "undoing the release of one": (f"POST {CASE}/hold/undo-release",)}
+
+
+@pytest.mark.parametrize("doc", ["README.md", ".github/SECURITY.md"])
+def test_the_documents_name_each_step_that_only_stops_something(doc):
+    text = " ".join((APP.parent / doc).read_text(encoding="utf-8").split())
+    said = text.split("None of it keeps an administrator whose password is their own from a step that only stops or "
+                      "keeps something: ", 1)[1].split(".", 1)[0]
+    assert said == "{}, {} or {}, {}, or {}".format(*_SAID)
+    assert sorted(name for names in _SAID.values() for name in names) == sorted(
+        name for name in SORTED if STEPS[name].kind is not OPENS)
+
+
+def _made_one_by(who, whom):
+    def did(db, people):
+        admin_grants.record(db, getattr(people, whom).id, granted_by_id=getattr(people, who).id, granted_by_name=who,
+                            now=cc.utcnow() - 400 * DAY)
+    return did
+
+
+def _an_administrator_since_yesterday(db, people):
+    admin_grants.record(db, people.bob.id, granted_by_id=None, granted_by_name=cc.HOST_OPERATOR, now=cc.utcnow() - DAY)
+
+
+@pytest.mark.parametrize("name", SORTED)
+@pytest.mark.parametrize("before", [
+    _made_one_by("mallory", "bob"), _made_one_by("bob", "mallory"), _an_administrator_since_yesterday],
+    ids=["mallory made him an administrator", "he made mallory one", "he is one since yesterday"])
+def test_who_made_whom_an_administrator_and_when_keeps_nobody_from_stopping_anything(db, people, name, before,
+                                                                                     monkeypatch):
+    step = STEPS[name]
+    waiting = step.waits(db, people)
+    before(db, people)
+    db.commit()
+    refused = _takes(db, step, waiting, people.bob, monkeypatch)
+    if step.kind is OPENS and not (step.waits is AQuietDirectoryRequest and before is not _an_administrator_since_yesterday):
+        assert refused.status_code in (403, 409)      # nobody asked for carol's but her own sign-in
+    else:
+        assert refused is None
+
+
+@pytest.mark.parametrize("name,taken", [(name, step.kind is STOPS) for name, step in STEPS.items()
+                                        if step is not ALONE and step.waits in (AHold, _a_released_hold)])
+def test_whoever_placed_the_hold_may_keep_it_and_no_more(db, people, name, taken, monkeypatch):
+    """mallory placed it. That she may release a hold only she stands behind is the placer's own rule, asked first."""
+    waiting = STEPS[name].waits(db, people)
+    if name.endswith("/hold/release"):
+        people.mallory.password_set_by_other_at = cc.utcnow()       # her own standing is gone: then the whole rule
+        db.commit()
+    assert (_takes(db, STEPS[name], waiting, people.mallory, monkeypatch) is None) is taken
+
+
+@pytest.mark.parametrize("name", [n for n, step in STEPS.items()
+                                  if step is not ALONE and step.kind is STOPS and "/cases/" in n])
+def test_a_step_that_stops_something_is_still_for_administrators_who_can_act_and_whom_the_case_does_not_concern(
+        db, people, monkeypatch, name):
+    """What stays of the rule: olga's vault is in each case. As an administrator she is still not shown it."""
+    waiting = STEPS[name].waits(db, people)
+    people.olga.role = m.RoleEnum.ADMIN
+    people.bob.is_locked = True
+    db.commit()
+    assert _takes(db, STEPS[name], waiting, people.olga, monkeypatch).status_code == 404
+    assert _takes(db, STEPS[name], waiting, people.bob, monkeypatch) is not None
+    people.bob.is_locked = False
+    db.commit()
+    assert _takes(db, STEPS[name], waiting, people.bob, monkeypatch) is None

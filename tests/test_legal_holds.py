@@ -446,8 +446,8 @@ def test_an_administrator_whose_password_another_set_decides_nothing(db, people)
     at = NOW + timedelta(hours=3)
     assert holds.confirm_refusal(db, case2, people.bob, at) == ind.PASSWORD_NOT_OWN
     assert holds.release_refusal(db, case2, people.bob, at) == ind.PASSWORD_NOT_OWN
-    assert holds.review_refusal(db, case2, people.bob, at) == ind.PASSWORD_NOT_OWN
-    assert holds.undo_refusal(db, case, people.bob, at) == ind.PASSWORD_NOT_OWN
+    assert holds.review_refusal(db, case2, people.bob, at) == ind.OWN_PASSWORD_FIRST
+    assert holds.undo_refusal(db, case, people.bob, at) == ind.OWN_PASSWORD_FIRST
 
 
 def test_an_administrator_who_changed_the_starters_sign_in_details_decides_nothing(db, people):
@@ -478,13 +478,11 @@ def test_for_an_auditors_case_the_grants_exclusions_decide(db, people, monkeypat
     from app.core import case_eligibility
     asked = []
     monkeypatch.setattr(case_eligibility, "approver_refusal",
-                        lambda db_, case, person, now=None, *, stops: asked.append((person.username, stops))
-                        or ind.PROPOSED)
+                        lambda db_, case, person, now=None: asked.append(person.username) or ind.PROPOSED)
     case = _place(db, people.ada, [people.v1])
     case.grant_id = uuid.uuid4()
     assert holds.decider_refusal(db, case, people.bob, NOW) == ind.PROPOSED
-    assert holds.decider_refusal(db, case, people.bob, NOW, stops=True) == ind.PROPOSED
-    assert asked == [("bob", False), ("bob", True)]
+    assert asked == ["bob"]
 
 
 def test_the_host_confirms_as_the_operator_when_no_administrator_could(db, people, clock_after_placing):
@@ -833,7 +831,9 @@ def test_an_administrator_who_placed_a_hold_ends_it_alone_only_while_they_stand_
     db.commit()
     at = after + timedelta(minutes=1)
     assert holds.release_refusal(db, case, ada, at) == expected
-    assert holds.review_refusal(db, case, ada, at) == expected
+    # That it is still needed only keeps: refused only where ada cannot act, or with a password somebody else set.
+    assert holds.review_refusal(db, case, ada, at) == {
+        ind.PASSWORD_NOT_OWN: ind.OWN_PASSWORD_FIRST, holds.STARTER_CHANGED: None}.get(expected, expected)
     carl = _user(db, "carl", m.RoleEnum.ADMIN)
     assert holds.release_refusal(db, case, carl, at) is None, "an independent administrator still may"
 
@@ -869,8 +869,13 @@ def test_a_case_started_as_an_auditor_counts_only_the_auditor_right(db, people, 
     assert holds.release_refusal(db, case, people.ada, at) is None
     for why in (auditor_rights.NO_GRANT, auditor_rights.SUSPENDED, auditor_rights.EXPIRED):
         state.update(live=False, why=why)
-        for refusal in (holds.release_refusal, holds.review_refusal, cr._release_refusal, cr._review_refusal):
+        for refusal in (holds.release_refusal, cr._release_refusal):
             assert refusal(db, case, people.ada, at) == why
+        for refusal in (holds.review_refusal, cr._review_refusal):
+            assert refusal(db, case, people.ada, at) is None, "that it is still needed, any administrator may say"
+            people.ada.role = m.RoleEnum.USER
+            assert refusal(db, case, people.ada, at) == why, "an auditor who is none may only while the right stands"
+            people.ada.role = m.RoleEnum.ADMIN
 
 
 # --------------------------------------------------------------------------- a change kept on the case
@@ -929,8 +934,9 @@ def test_a_change_by_someone_else_still_refuses_the_starter_after_its_record_is_
     cc.prune_done(db, later)
     db.commit()
     assert db.query(m.CredentialChange).filter(m.CredentialChange.target_user_id == ada.id).count() == 0
-    for refusal in (holds.release_refusal, holds.review_refusal, cr._release_refusal, cr._review_refusal):
+    for refusal in (holds.release_refusal, cr._release_refusal):
         assert refusal(db, case, ada, later) == holds.STARTER_CHANGED, refusal
+    assert holds.review_refusal(db, case, ada, later) is None, "saying that it is still needed only keeps"
     from app.core import cases
     assert cases.close_refusal(db, case, ada, later) == holds.STARTER_CHANGED
     # An independent administrator still ends it.
@@ -1036,8 +1042,8 @@ def test_an_independent_administrator_undoes_a_release_before_the_purge(db, peop
     released = NOW + timedelta(days=1)
     holds.release(db, case, by=people.ada, reason="r", now=released)
     db.commit()
-    assert holds.undo_refusal(db, case, people.ada, released) == ind.ASKED
-    assert holds.undo_refusal(db, case, people.bob, released) is None
+    for who in (people.ada, people.bob):        # it only keeps: whoever placed the hold, and released it, too
+        assert holds.undo_refusal(db, case, who, released) is None
     assert holds.undo_release(db, case, by=people.bob, now=released + timedelta(days=6)) == 1
     db.commit()
     (row,) = holds.standing(db, case.id)

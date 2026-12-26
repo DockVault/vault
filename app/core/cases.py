@@ -238,13 +238,17 @@ def effective_status(db, case, now: Optional[datetime] = None) -> str:
     return rules.effective_status(case.status, access_enabled=access_enabled(), auditor_live=live)
 
 
-def approver_refusal(db, case, person, now: Optional[datetime] = None, *, stops: bool = False) -> Optional[str]:
-    """Why the administrator ``person`` may not approve or extend ``case`` (``stops``: turn it down, narrow or close
-    it) as the independent second person, or None (app/core/case_eligibility.py)."""
+def approver_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
+    """Why the administrator ``person`` may not approve or extend ``case``, or close it while a hold stands, as the
+    independent second person, or None (app/core/case_eligibility.py)."""
     from app.core import case_eligibility
-    if not acts_as_admin(person):
-        return NOT_ALLOWED
-    return case_eligibility.approver_refusal(db, case, person, now, stops=stops)
+    return case_eligibility.approver_refusal(db, case, person, now) if acts_as_admin(person) else NOT_ALLOWED
+
+
+def stopper_refusal(db, case, person) -> Optional[str]:
+    """Why the administrator ``person`` may not turn ``case`` down, narrow it or close it without a hold, or None."""
+    from app.core import case_eligibility
+    return case_eligibility.stopper_refusal(db, case, person) if acts_as_admin(person) else NOT_ALLOWED
 
 
 def independent_approvers(db, case, now: Optional[datetime] = None) -> list:
@@ -483,20 +487,31 @@ def check_version(case, if_match) -> None:
         raise CaseRefused(VERSION_MISMATCH, code=412)
 
 
-def decision_refusal(db, case, person, now: Optional[datetime] = None, *, stops: bool = False) -> Optional[str]:
-    """Why ``person`` (None: the server's operator) may not approve (``stops``: turn down) ``case`` now, or None."""
-    now = now or utcnow()
+def _waiting_refusal(db, case, person, now) -> Optional[str]:
+    """Why ``case`` cannot be decided at all now, or not by the server's operator (``person`` None), or None."""
     if rules.step_refusal(case.status, rules.APPROVE):
         return rules.NOT_NOW
     if rules.pending_expired(case.requested_at, now):
         return EXPIRED
     if person is None:
         return NOT_INDEPENDENT_HOST if independent_approvers(db, case, now) else None
-    return approver_refusal(db, case, person, now, stops=stops)
+    return None
+
+
+def decision_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
+    """Why ``person`` (None: the server's operator) may not approve ``case`` now, or None."""
+    now = now or utcnow()
+    why = _waiting_refusal(db, case, person, now)
+    return why if why or person is None else approver_refusal(db, case, person, now)
 
 
 def turn_down_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
-    return decision_refusal(db, case, person, now, stops=True)
+    """Why ``person`` (None: the server's operator) may not turn ``case`` down now, or None. Whoever asked for it takes
+    it back instead (withdraw)."""
+    why = _waiting_refusal(db, case, person, now or utcnow())
+    if why or person is None:
+        return why
+    return ind.ASKED if is_auditor_of(case, person) else stopper_refusal(db, case, person)
 
 
 def _refresh_owners(db, case) -> None:
@@ -750,7 +765,7 @@ def narrow_refusal(db, case, person, now: Optional[datetime] = None) -> Optional
         return rules.NOT_NOW
     if is_auditor_of(case, person):
         return None
-    return approver_refusal(db, case, person, now, stops=True)
+    return stopper_refusal(db, case, person)
 
 
 def narrow(db, case, *, by, scope=None, chats=None, files_from=None, files_to=None, keep_range: bool = True,
@@ -901,7 +916,7 @@ def close_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[
     held = bool(legal_holds.standing(db, case.id))
     if is_auditor_of(case, person):
         return legal_holds.starter_refusal(db, case, person, now) if held else None
-    return approver_refusal(db, case, person, now, stops=not held)
+    return approver_refusal(db, case, person, now) if held else stopper_refusal(db, case, person)
 
 
 def _counts_since_approval(db, case) -> tuple:
