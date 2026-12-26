@@ -1488,6 +1488,7 @@ PERSONAL_SKIPS = {
     "tests/test_api_vault_groups.py::test_a_temporary_credential_is_told_none_and_changes_none":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_email_triggers.py::test_temp_credential_issued_delivered_to_owner": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_temp_creds_rights.py": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_call_quality.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_call_quality_pages.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls.py": CALLS_AND_ROOMS_PINNED,
@@ -1495,7 +1496,45 @@ PERSONAL_SKIPS = {
     "tests/test_ui_calls_keep_signed_in.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_phone_and_laptop.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_reconnect.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_look_in_a_call.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_case_picker_channels_note.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_missed_calls.py::test_a_missed_call_is_in_the_number_until_its_conversation_is_opened":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_missed_calls.py::test_a_declined_call_is_in_no_number": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_missed_calls.py::test_the_page_a_calls_notice_opens_shows_the_call_first": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_missed_calls.py::test_a_call_answered_while_the_page_still_opens_connects": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_missed_calls.py::test_a_call_answered_while_the_page_still_opens_is_not_hung_up_by_a_changed_look":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_access_list_of_the_open_vault.py::test_what_is_chosen_beside_a_name_goes_to_its_own_vault_or_nowhere"
+    "[chromium-its vault is open-department's level]": NO_DEPARTMENT_ACCESS,
+    "tests/test_ui_access_list_of_the_open_vault.py::test_what_is_chosen_beside_a_name_goes_to_its_own_vault_or_nowhere"
+    "[chromium-its vault is open-remove department]": NO_DEPARTMENT_ACCESS,
+    "tests/test_ui_access_list_of_the_open_vault.py::test_what_is_chosen_beside_a_name_goes_to_its_own_vault_or_nowhere"
+    "[chromium-its vault is open-add department]": NO_DEPARTMENT_ACCESS,
+    "tests/test_ui_access_list_of_the_open_vault.py::test_what_is_chosen_beside_a_name_goes_to_its_own_vault_or_nowhere"
+    "[chromium-another vault is open-department's level]": NO_DEPARTMENT_ACCESS,
+    "tests/test_ui_access_list_of_the_open_vault.py::test_what_is_chosen_beside_a_name_goes_to_its_own_vault_or_nowhere"
+    "[chromium-another vault is open-remove department]": NO_DEPARTMENT_ACCESS,
+    "tests/test_ui_access_list_of_the_open_vault.py::test_what_is_chosen_beside_a_name_goes_to_its_own_vault_or_nowhere"
+    "[chromium-another vault is open-add department]": NO_DEPARTMENT_ACCESS,
+    "tests/test_ui_access_list_of_the_open_vault.py::test_without_the_list_of_departments_those_with_access_are_shown":
+        NO_DEPARTMENT_ACCESS,
+    "tests/test_ui_busy_once_costs_nothing.py::test_a_question_answered_busy_once_brings_its_entries_with_the_answer"
+    "[chromium-/rooms/config]": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_busy_once_costs_nothing.py::test_a_page_that_waits_for_a_busy_vault_after_a_reload_says_so"
+    "[chromium-rooms-/rooms/config]": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_busy_once_costs_nothing.py::test_a_guest_lands_in_rooms_and_is_shown_nothing_else_meanwhile":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_busy_once_costs_nothing.py::test_who_has_more_than_rooms_is_back_on_the_dashboard":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_two_tabs_two_devices.py::test_a_call_rings_in_one_tab_of_each_browser_and_stops_in_all_at_once":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_two_tabs_two_devices.py::test_the_ring_goes_on_in_the_next_tab_when_the_ringing_one_is_closed":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_two_tabs_two_devices.py::test_an_accept_that_does_not_reach_the_vault_puts_the_call_back_in_every_"
+    "tab": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_two_tabs_two_devices.py::test_a_call_nobody_answered_is_not_read_by_the_conversation_left_open":
+        CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_every_dialog_has_room.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_email_change.py::test_direct_email_change_when_unrestricted": EMAIL_CHANGE_PINNED,
     "tests/test_ui_chat_layout.py::test_messages_go_under_a_line_below_the_group_call_buttons":
@@ -1641,6 +1680,12 @@ PERSONAL_SKIPS = {
     "sign_in": NO_TEMPORARY_CREDENTIALS,
     "tests/test_activity_signal_live.py::test_nobody_but_an_administrators_own_session_hears_it":
         NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_a_folder_that_is_gone.py::test_a_temporary_credential_cannot_tell_a_folder_it_may_not_see_from_"
+    "one_that_is_not_there": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_a_folder_that_is_gone.py::test_no_other_route_tells_such_a_credential_either":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_an_upload_into_a_folder_that_is_gone.py::test_a_temporary_credential_does_not_learn_that_a_folder_"
+    "outside_its_scope_is_gone": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_access_hardening.py::test_web_session_rejected_when_temp_cred_deactivated":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_account_policy.py::test_login_identifier_readiness_is_admin_only": NOT_SERVED_HERE,
@@ -2037,6 +2082,7 @@ PERSONAL_SKIPS = {
         NO_ADMINISTRATORS_INVITATION,
     "tests/test_invites.py": INVITES_PINNED,
     "tests/test_invites_resend.py": INVITES_PINNED,
+    "tests/test_host_operator_live.py::test_the_host_turns_on_the_sftp_an_administrator_turned_off": NO_SFTP,
     "tests/test_legal_holds_live.py::test_a_hold_is_refused_while_an_sftp_server_of_another_version_runs": NO_SFTP,
     "tests/test_managed_settings_live.py::test_a_user_and_no_session_are_refused": PERSON_NOT_ADMITTED,
     "tests/test_name_reveal_live.py::test_a_vault_with_a_password_is_refused_and_only_an_auditor_reveals":
@@ -2441,6 +2487,22 @@ def _listed(table, item):
 # PERSONAL_SKIPS is (by file, by test or by one parameter of a test), each with the page it is about; a test of a
 # listed file whose own entry is None is about what a person sees, and opens the web address.
 ADMINISTRATION_PAGES = {
+    "tests/test_ui_a_click_beside_keeps_what_was_typed.py::test_a_click_beside_a_dialog_with_something_in_it_does_"
+    "nothing[chromium-a new case, a vault picked]": "Compliance",
+    "tests/test_ui_a_click_beside_keeps_what_was_typed.py::test_a_click_beside_a_dialog_with_something_in_it_does_"
+    "nothing[chromium-a legal hold, its reason]": "Compliance",
+    "tests/test_ui_a_click_beside_keeps_what_was_typed.py::test_a_click_beside_a_dialog_with_something_in_it_does_"
+    "nothing[chromium-a legal hold, a vault picked]": "Compliance",
+    "tests/test_ui_a_click_beside_keeps_what_was_typed.py::test_a_click_beside_a_dialog_with_something_in_it_does_"
+    "nothing[chromium-an auditor proposed]": "Compliance",
+    "tests/test_ui_a_click_beside_keeps_what_was_typed.py::test_a_click_beside_a_dialog_with_something_in_it_does_"
+    "nothing[chromium-people for a department]": "Users, Departments",
+    "tests/test_ui_a_click_beside_keeps_what_was_typed.py::test_a_click_beside_a_dialog_with_something_in_it_does_"
+    "nothing[chromium-a department's colour]": "Users, Departments",
+    "tests/test_ui_a_click_beside_keeps_what_was_typed.py::test_a_click_beside_a_dialog_with_something_in_it_does_"
+    "nothing[chromium-departments from a template]": "Users, Departments",
+    "tests/test_ui_a_chosen_entry_closes_the_menu.py::test_every_entry_of_a_phones_side_menu_closes_it":
+        "the administrators' sidebar items",
     "tests/test_ui_accounts_policy.py": "Settings, Accounts and access",
     "tests/test_ui_activity.py": "Activity",
     "tests/test_ui_activity.py::test_the_activity_page_is_for_administrators_only": None,
@@ -2530,6 +2592,7 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_dashboard_system_status.py::test_admin_sees_whether_leak_detection_runs_and_why_not":
         "the administrator's dashboard",
     "tests/test_ui_department_mappings_live.py": "Users, Departments",
+    "tests/test_ui_department_members.py": "Users, Departments",
     "tests/test_ui_e2e.py::test_settings_sftp_temp_cred_group_picker": "Settings, SFTP and encryption",
     "tests/test_ui_e2e.py::test_settings_sftp_group_picker_remove_persists": "Settings, SFTP and encryption",
     "tests/test_ui_e2e.py::test_settings_sftp_policy_survives_groups_fetch_failure": "Settings, SFTP and encryption",
@@ -2550,6 +2613,15 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_method_fixes.py::test_user_edit_saves": "Users",
     "tests/test_ui_nav_group_labels.py::test_admin_keeps_all_nav_group_labels": "the administrators' sidebar items",
     "tests/test_ui_nav_while_deciding.py": "Compliance and Activity",
+    "tests/test_ui_not_known_is_not_none.py::test_a_list_that_did_not_come_says_so_and_is_asked_again":
+        "Users, Departments, and Settings",
+    "tests/test_ui_not_known_is_not_none.py::test_a_busy_list_says_it_is_still_coming_and_comes": "Settings, Sharing",
+    "tests/test_ui_not_known_is_not_none.py::test_an_auditors_open_cases_that_did_not_come_are_not_none": "Compliance",
+    "tests/test_ui_the_keyboard_after_a_dialog.py::test_a_dialog_opened_from_a_row_gives_the_keyboard_to_that_button_"
+    "of_the_row_drawn_anew": "Users",
+    "tests/test_ui_the_keyboard_after_a_dialog.py::test_the_list_drawn_anew_before_the_dialog_is_there": "Users",
+    "tests/test_ui_the_keyboard_after_a_dialog.py::test_a_dialog_whose_row_is_gone_leaves_the_keyboard_on_the_list":
+        "Users",
     "tests/test_ui_note_link_admin.py": "Settings, Note links",
     "tests/test_ui_note_link_tag_picker.py": "Settings, Note links",
     "tests/test_ui_note_shared_section.py::test_admin_all_links_table_revokes_any_users_link": "Settings, Note links",
@@ -2946,6 +3018,7 @@ RECENT_PEOPLE = 4
 # A test that shares with more people at once than RECENT_PEOPLE: how many of the people made last are made contacts
 # of the next one while it runs.
 MORE_CONTACTS = {
+    "tests/test_ui_chat_one_question.py": 10,
     "tests/test_ui_zk_background.py::test_a_locked_bulk_share_of_ten_zero_knowledge_asks_once_with_at_most_four_"
     "in_flight": 11,
     "tests/test_ui_zk_key_proof.py::test_a_locked_share_to_five_asks_for_the_passphrase_once_and_sets_up_an_old_"
