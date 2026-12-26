@@ -117,17 +117,25 @@ def vault_in_use(root: str = "/", *, at_once: bool = False) -> Optional[int]:
     return None
 
 
-def free_now(root: str = "/", *, at_once: bool = False) -> Optional[int]:
+def free_now(root: str = "/") -> Optional[int]:
     """What the vault can still take now: what its container's limit leaves it, and never more than the host has free.
-    None when neither can be read. ``at_once``: without waiting for parts of files to be written (vault_in_use)."""
+    None when neither can be read."""
     left = []
-    own, used = container_limit(root), vault_in_use(root, at_once=at_once)
+    own, used = container_limit(root), vault_in_use(root)
     if own is not None and used is not None:
         left.append(own - used)
     host = host_available(root)
     if host is not None:
         left.append(host)
     return max(0, min(left)) if left else None
+
+
+def left_at_once(root: str = "/") -> Optional[int]:
+    """What its container's own limit leaves the vault for something that takes its memory at once, without waiting for
+    parts of files to be written (vault_in_use). None when that cannot be read. What the host has free is not asked: a
+    host that is short makes room (its caches, its swap), a container at its limit is ended."""
+    own, used = container_limit(root), vault_in_use(root, at_once=True)
+    return None if own is None or used is None else max(0, own - used)
 
 
 def own_use(root: str = "/") -> int:

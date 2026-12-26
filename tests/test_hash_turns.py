@@ -24,6 +24,7 @@ import sys
 import textwrap
 import threading
 import time
+import types
 import uuid
 from pathlib import Path
 
@@ -195,17 +196,31 @@ def test_a_file_that_is_yet_to_be_written_cannot_be_dropped_at_once(tmp_path, fi
     Mutations: either of the two not counted; both counted for everyone: caught."""
     root = _system(tmp_path, meminfo=_meminfo(32 * 1024, 30 * 1024), **files)
     assert M.vault_in_use(root) == 310 * MiB and M.free_now(root) == 202 * MiB
-    assert M.vault_in_use(root, at_once=True) == 322 * MiB and M.free_now(root, at_once=True) == 190 * MiB
+    assert M.vault_in_use(root, at_once=True) == 322 * MiB and M.left_at_once(root) == 190 * MiB
 
 
 def test_where_the_system_does_not_say_what_is_yet_to_be_written_nothing_is_added(tmp_path):
     root = _system(tmp_path, max=f"{512 * MiB}\n", current=f"{400 * MiB}\n", stat=f"file {150 * MiB}\n",
                    meminfo=_meminfo(32 * 1024, 30 * 1024))
-    assert M.free_now(root, at_once=True) == M.free_now(root) == 262 * MiB
+    assert M.left_at_once(root) == M.free_now(root) == 262 * MiB
+
+
+def test_what_the_limit_leaves_at_once_is_not_what_the_host_has_free(tmp_path):
+    """Beside a database on a small server the host has little free most of the time, and copes: a hash begins there.
+    Mutation: the smaller of the two: caught."""
+    root = _system(tmp_path, max=f"{512 * MiB}\n", current=f"{310 * MiB}\n", stat="file 0\n",
+                   meminfo=_meminfo(1024, 10))
+    assert M.left_at_once(root) == 202 * MiB and M.free_now(root) == 10 * MiB
+    full = _system(tmp_path / "full", max=f"{512 * MiB}\n", current=f"{520 * MiB}\n", stat="file 0\n")
+    assert M.left_at_once(full) == 0
+    no_limit = _system(tmp_path / "none", max="max\n", current=f"{310 * MiB}\n", stat="file 0\n",
+                       meminfo=_meminfo(1024, 10))
+    assert M.left_at_once(no_limit) is None and M.left_at_once(str(tmp_path / "nothing")) is None
 
 
 def test_what_is_free_now_is_never_more_than_the_host_has(tmp_path):
-    root = _system(tmp_path, max=f"{4096 * MiB}\n", meminfo=_meminfo(512, 90), current=f"{200 * MiB}\n", stat="file 0\n")
+    root = _system(tmp_path, max=f"{4096 * MiB}\n",
+                   meminfo=_meminfo(512, 90), current=f"{200 * MiB}\n", stat="file 0\n")
     assert M.free_now(root) == 90 * MiB
     assert M.free_now(str(tmp_path / "nothing")) is None
 
@@ -477,8 +492,7 @@ class _Memory:
     def __init__(self, free):
         self.free, self.asked = free, 0
 
-    def __call__(self, *, at_once=False):
-        assert at_once, "a hash takes its memory at once"
+    def __call__(self):
         self.asked += 1
         return self.free
 
@@ -490,7 +504,7 @@ def memory(monkeypatch):
     monkeypatch.setattr(H, "_turns", H._Turns(1, None, 512 * MiB, True))
     monkeypatch.setattr(H, "FULL_NOTICED_SECONDS", 0.2)
     stands_in = _Memory(NEEDED - 1)
-    monkeypatch.setattr(M, "free_now", stands_in)
+    monkeypatch.setattr(M, "left_at_once", stands_in)
     return stands_in
 
 
@@ -637,6 +651,61 @@ def test_the_log_says_once_that_sign_ins_wait_for_memory(memory, monkeypatch, ca
     with pytest.raises(H.Busy):
         H.turns().take(0.5)
     assert "Sign-ins wait" in capsys.readouterr().out
+
+
+@pytest.fixture
+def clock(memory, monkeypatch):
+    """The turns' own clock, which stands still: ``asks(seconds)`` lets it go on, somebody asking for a turn all the
+    while, and says after how many seconds one began (None: none did)."""
+    now = types.SimpleNamespace(is_=10_000.0)
+    monkeypatch.setattr(H, "time", types.SimpleNamespace(monotonic=lambda: now.is_))
+    monkeypatch.setattr(H, "FULL_NOTICED_SECONDS", 1.0)
+
+    def asks(seconds, asking=True):
+        for tenth in range(int(seconds * 10) + 1):
+            if asking and H.turns().try_take() is not None:
+                H.turns().give_back(0)
+                return tenth / 10
+            now.is_ += 0.1
+        return None
+    return asks
+
+
+def test_a_container_that_stays_full_does_not_keep_people_out_for_good(memory, clock, capsys):
+    """After five minutes in which none began one does, the log says so, and the next one after five more. Mutations:
+    never; the minutes not counted anew; not said: caught."""
+    assert clock(299) is None
+    assert "No password check has begun" not in capsys.readouterr().out
+    assert 0 <= clock(2) <= 1.1
+    said = capsys.readouterr().out
+    assert said.count("No password check has begun for 5 minutes") == 1 and "512 MiB" in said and "restarts" in said
+    assert clock(299) is None
+    assert 0 <= clock(2) <= 1.1
+
+
+def test_one_that_begins_with_room_begins_the_five_minutes_anew(memory, clock):
+    """Mutation: only one let in without room does: caught."""
+    assert clock(200) is None
+    memory.free = NEEDED
+    assert clock(1) == 0
+    memory.free = NEEDED - 1
+    assert clock(299) is None
+    assert 0 <= clock(2) <= 1.1
+
+
+def test_a_wait_of_long_ago_lets_nobody_into_a_container_that_is_full_for_a_moment(memory, clock):
+    """Whoever begins without room found none for some seconds. Mutation: at the first look: caught."""
+    assert clock(3) is None
+    clock(1000, asking=False)
+    assert 4.9 <= clock(10) <= 5.2
+
+
+def test_a_turn_that_others_have_is_no_full_container(memory, clock):
+    """Mutation: every wait counts: caught."""
+    memory.free = NEEDED
+    held = H.turns().try_take()
+    assert H.turns()._none_since is None and clock(400) is None and H.turns()._none_since is None
+    H.turns().give_back(held)
 
 
 def test_while_one_waits_for_memory_idle_link_downloads_are_asked_to_end(memory, monkeypatch):

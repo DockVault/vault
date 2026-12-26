@@ -60,8 +60,9 @@ password nobody knows of an account that has none is made without hashing (app/c
 a turn is taken only while a hash's memory is free, and some to spare (_Turns._room): the turns are counted for a
 vault with ROOM_BYTES of other work, and one may have more just then. So a hash waits for room as it waits for a turn,
 both together no longer than for a turn alone. This is asked only where the container has a limit of its own that leaves
-room for a hash beside that work: in a smaller one there might never be any, and nobody could sign in. The hashes a
-server's start makes for itself never wait for it;
+room for a hash beside that work: in a smaller one there might never be any, and nobody could sign in. For the same
+reason a container that stays full does not keep people out for good: once KEPT_OUT_SECONDS have passed in which none
+began, one begins all the same (_Turns._kept_out). The hashes a server's start makes for itself never wait for it;
 
 and a hash that gets no turn raises Busy: a 503 with Retry-After, in the vault's words (the sign-in's on a sign-in).
 """
@@ -100,6 +101,11 @@ SPARE_BYTES = 12 * 1024 * 1024
 FULL_FOR_SECONDS = 0.1                  # how long the answer that there is no room is kept
 FULL_NOTICED_SECONDS = 1.0              # the log says it once somebody has waited so long for room,
 FULL_SAID_EVERY_SECONDS = 600.0         # and not again for so long
+# Where the container stays full, one hash begins without room after so long without any: otherwise nobody could sign in
+# until somebody restarts the vault. The one that begins found no room itself for some seconds, so that a wait of long
+# ago lets nobody into a container that is full for a moment.
+KEPT_OUT_SECONDS = 300.0
+KEPT_OUT_ITSELF_SECONDS = 5.0
 
 REQUEST_WAIT_SECONDS = 10.0
 THREAD_WAIT_SECONDS = 10.0
@@ -219,6 +225,7 @@ class _Turns:
         self._full_until = float("-inf")           # until when the answer that there is no room holds
         self._full_since = None                    # since when hashes wait for room, None: they do not
         self._full_said = float("-inf")
+        self._none_since = None                    # since when hashes found no room and none began, None: one began
 
     def _file(self, index: int) -> Optional[int]:
         fd = self._files.get(index)
@@ -261,13 +268,26 @@ class _Turns:
         if not self.own or self.limit is None \
                 or self.limit < at_rest(administration=False) + ROOM_BYTES + PER_HASH_BYTES:
             return True                            # no limit of its own, or one that may never leave room
-        free = memory_limit.free_now(at_once=True)
+        free = memory_limit.left_at_once()
         if free is None or free >= self.count * PER_HASH_BYTES + SPARE_BYTES:
             return True
         return free >= (1 + self._others_run(mine)) * PER_HASH_BYTES + SPARE_BYTES
 
+    def _kept_out(self, now: float) -> bool:
+        """Whether one begins although there is no room: none has for KEPT_OUT_SECONDS, and somebody has waited for it
+        until now. Each process of the container counts its own: what begins in the other one resets nothing here.
+        Under self._lock."""
+        if now - self._none_since < KEPT_OUT_SECONDS or now - self._full_since < KEPT_OUT_ITSELF_SECONDS:
+            return False
+        print(f"No password check has begun for {(now - self._none_since) / 60:.0f} minutes, as the vault's container "
+              "stayed full, so one begins without the memory it needs. If the vault restarts now, this is why. "
+              f"Give the container more memory than its {memory_limit.describe(self.limit)}", flush=True)
+        return True
+
     def _is_full(self, now: float) -> None:
         """There is no room for a hash. Under self._lock."""
+        if self._none_since is None:
+            self._none_since = now
         if self._full_since is None or now - self._full_until > FULL_NOTICED_SECONDS:
             self._full_since = now                 # none has asked for a while: a new wait
         self._full_until = now + FULL_FOR_SECONDS
@@ -298,12 +318,14 @@ class _Turns:
         index = self._try_one()
         if index is None or not needs_room:
             return index
-        if self._room(index):
-            self._full_since = None
+        room = self._room(index)
+        if not room:
+            self._is_full(now)
+        if room or self._kept_out(now):
+            self._full_since = self._none_since = None
             return index
         self._unlock(index)
         self._held.discard(index)
-        self._is_full(now)
         return None
 
     def _try_one(self) -> Optional[int]:
