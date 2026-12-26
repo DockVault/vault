@@ -18,7 +18,7 @@ import pytest
 from playwright.sync_api import Browser, expect
 
 import calendar_reference as ref
-from _account_change_helpers import in_api_container
+from _account_change_helpers import in_api_container, psql
 from _auditor_helpers import forget_grants, grant_right, new_auditor_account, two_admins
 from _owner_notice_helpers import approved_case, forget_cases, owner_with_vault
 from conftest import BASE_URL
@@ -70,10 +70,10 @@ db.commit()
 """
 
 
-def _sealed(kind, words, by, thing, copies):
+def _sealed(kind, words, by, thing, copies, number=1):
     key = os.urandom(32)
     block = ref.make_block(kind, ref.spell(words), copies=copies, saved_at=0)
-    text = ref.seal_text(key, block, by, thing, 1, blob_id=os.urandom(16), nonce=os.urandom(12))
+    text = ref.seal_text(key, block, by, thing, number, blob_id=os.urandom(16), nonce=os.urandom(12))
     return {"text": base64.b64encode(text).decode(), "key": base64.b64encode(key).decode()}
 
 
@@ -329,3 +329,110 @@ def test_a_hold_placed_on_its_own_can_keep_a_calendar(browser: Browser, world):
     finally:
         for p in (page, o):
             _close(p)
+
+
+# Each event saved again, deleted or moved as the vault does it: the row's revision goes up before its times are
+# written anew and its key's copy replaced, so the triggers that keep what a legal hold covers see what stood.
+AFTER = """
+import base64, json, uuid
+from datetime import datetime, timedelta
+from app.core import models as m
+from app.core.database import SessionLocal
+from app.core.security import seal_item_key
+given = json.loads({given!r})
+db = SessionLocal()
+moment = lambda s: datetime(1970, 1, 1) + timedelta(seconds=s)
+for e in given["saved"]:
+    id_, text = uuid.UUID(e["id"]), base64.b64decode(e["text"])
+    event = db.get(m.CalendarEvent, id_)
+    event.revision, event.sealed_text, event.changed_at = 2, text, datetime.utcnow()
+    start, end = moment(e["times"][0][0]), moment(e["times"][-1][1])
+    event.month_from, event.month_to = start.year * 100 + start.month, end.year * 100 + end.month
+    db.flush()
+    db.query(m.CalendarTime).filter_by(event_id=id_).delete()
+    db.add_all([m.CalendarTime(event_id=id_, starts_at=moment(a), ends_at=moment(b), what=w) for a, b, w in e["times"]])
+    db.query(m.ItemKeyCopy).filter_by(kind="event", item_id=id_).delete()
+    db.add(m.ItemKeyCopy(kind="event", item_id=id_, number=2, holder="server", sealed_key=seal_item_key(
+        base64.b64decode(e["key"]), text, kind="event", item_id=id_, number=2, holder="server")))
+    db.flush()
+for id_ in given["deleted"]:
+    db.query(m.CalendarEvent).filter_by(id=uuid.UUID(id_)).delete()
+db.commit()
+"""
+
+
+def _again(event, *, at=None, **words):
+    """``event`` as saved a second time: its words and times, its text sealed as revision 2."""
+    start = int(at.timestamp()) if at else event["times"][0][0]
+    times = [[start, start + 3600, 0]]
+    said = {**WORDS, "times": times, "people_visible": event["visible"], **words}
+    return {"id": event["id"], "times": times, **_sealed("event", said, event["by"], event["id"], 1, number=2)}
+
+
+def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Browser, world):
+    """Under the case's hold an event saved again shows its earlier version on request, one deleted is shown as it
+    was with when it went, and one moved out of the case's dates is shown as it was within them with only where it
+    went; none of the last two offers today's notes."""
+    olga, otto, uma, codes = world["olga"], world["otto"], world["uma"], world["codes"]
+    soon = HERE + timedelta(days=3)
+    plans = _event(otto["id"], olga["id"], at=soon, title="Plans", place="Room 1")
+    gone = _event(otto["id"], olga["id"], at=soon + timedelta(hours=2), title="Offsite")
+    trip = _event(otto["id"], olga["id"], at=soon + timedelta(hours=4), title="Trip", text="Bring the tickets")
+    mine, said = [plans, gone, trip], _answer(gone, olga["id"], "yes", "Count me in")
+    in_api_container(SEED.format(given=json.dumps({"events": mine, "answers": [said]})))
+    first = HERE.replace(day=1, hour=0)
+    last = (first + timedelta(days=32)).replace(day=1) - timedelta(seconds=1)
+    case = approved_case(world["admins"], (uma, world["uma_c"], codes), [], hold=True,
+                         files_from=first.replace(tzinfo=None).isoformat(),
+                         files_to=last.replace(tzinfo=None).isoformat(),
+                         scope=[{"kind": "person_events", "target_id": olga["id"]},
+                                {"kind": "vault", "target_id": world["vid"]}])
+    world["cases"].append(case["id"])
+    page = _page(browser, "v2", at=BASE_URL)
+    try:
+        in_api_container(AFTER.format(given=json.dumps({
+            "saved": [_again(plans, title="Plans, moved rooms", place="Room 2"),
+                      _again(trip, at=NEXT + timedelta(days=5, hours=9), title="Trip, later", text="Somewhere else")],
+            "deleted": [gone["id"]]})))
+        _login(page, uma, codes)
+        _compliance(page)
+        page.locator(f'.cmp-case-row[data-case-id="{case["id"]}"]').click()
+        page.locator(".cmp-open-ws").click()
+        page.locator('.cmp-ws-tab[data-tab="calendars"]').click()
+        page.locator(f'.cmp-calendar-item[data-person-id="{olga["id"]}"]').click()
+
+        changed = _row(page, plans)
+        expect(changed).to_contain_text("Plans, moved rooms", timeout=15000)
+        expect(changed).not_to_contain_text("Room 1")
+        changed.locator(".cmp-calendar-earlier-open").click()
+        version = changed.locator('.cmp-calendar-version[data-revision="1"]')
+        expect(version).to_contain_text("Plans", timeout=15000)
+        expect(version).to_contain_text("Room 1")
+        expect(changed.locator(".cmp-calendar-earlier-open")).to_be_hidden()
+
+        deleted = _row(page, gone)
+        expect(deleted).to_contain_text("Offsite")
+        expect(deleted.locator(".cmp-chat-mark")).to_contain_text("kept by a legal hold")
+        expect(deleted).to_contain_text(olga["_username"] + " (yes)")
+        expect(deleted.locator(".cmp-calendar-notes-open")).to_have_count(0)
+        deleted.locator(".cmp-calendar-earlier-open").click()
+        expect(deleted.locator(".cmp-calendar-kept-note")).to_contain_text("Count me in", timeout=15000)
+
+        moved = _row(page, trip)
+        expect(moved).to_contain_text("Bring the tickets")
+        expect(moved.locator(".cmp-calendar-moved")).to_contain_text("It was moved since, to")
+        expect(moved.locator(".cmp-calendar-moved")).to_contain_text("and changed.")
+        expect(moved).not_to_contain_text("Somewhere else")
+        expect(moved).not_to_contain_text("Trip, later")
+        expect(moved.locator(".cmp-calendar-notes-open")).to_have_count(0)
+        assert _errors(page) == [], _errors(page)
+    finally:
+        _close(page)
+        ids = ", ".join(f"'{e['id']}'" for e in mine)
+        psql(f"UPDATE legal_hold_vaults SET released_at = now() WHERE case_id = '{case['id']}' AND released_at IS NULL")
+        psql(f"DELETE FROM calendar_events WHERE id IN ({ids})")
+        psql(f"DELETE FROM item_key_copies WHERE item_id IN ({ids}, '{said['id']}')")
+        psql(f"DELETE FROM held_calendar_events WHERE id IN ({ids})")
+        for table in ("held_calendar_times", "held_calendar_people", "held_calendar_past_people",
+                      "held_calendar_answers", "held_item_key_copies"):
+            psql(f"DELETE FROM {table} WHERE event_id IN ({ids})")
