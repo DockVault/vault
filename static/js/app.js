@@ -3783,7 +3783,9 @@ function _signInReady() {
     if (root.hasAttribute('data-sign-in-ready')) return;
     root.setAttribute('data-sign-in-ready', '1');
     const label = document.getElementById('login-submit-label');
-    if (label) label.textContent = 'Sign in';
+    // The words change in the text that is there: with another text in its place, Safari forgets a press that began on
+    // the old one, and nothing happens as the button is let go.
+    if (label) (label.firstChild || label).textContent = 'Sign in';
     const form = document.getElementById('login-form');
     if (!form || !form.hasAttribute('data-sign-in-queued')) return;
     form.removeAttribute('data-sign-in-queued');

@@ -151,6 +151,26 @@ def test_a_sign_in_sent_while_the_page_loads_is_held_said_so_and_sent_once(page:
     assert page.url.split("#")[0] == s.home
 
 
+def test_a_press_that_began_while_the_page_loaded_signs_in_as_the_button_is_let_go(page: Page, slow, admin_creds):
+    """The button's words change under the pointer: with a new text in the button WebKit dropped the press, and the
+    person stood before a filled form in which nothing happened."""
+    s = slow("v2", DESKTOP)
+    # What the vault offers beside a password comes later: a passkey's button would make this one narrower.
+    offers = []
+    page.route("**/auth/policy", lambda route: offers.append(route))
+    page.fill("#username", admin_creds["username"])
+    page.fill("#password", admin_creds["password"])
+    page.locator("#login-submit-label").hover()
+    page.mouse.down()
+    s.release()
+    expect(page.locator("#login-submit")).to_have_text("Sign in", timeout=30000)
+    page.mouse.up()
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    assert len(s.logins) == 1, s.logins
+    for route in offers:
+        route.continue_()
+
+
 def test_a_held_sign_in_is_sent_with_what_the_fields_hold_when_the_page_is_ready(page: Page, slow, admin_creds):
     """Typed wrong, sent, then put right before the page was ready: the corrected one is sent, once."""
     s = slow("v2", DESKTOP)
