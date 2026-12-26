@@ -140,10 +140,10 @@ TEXTS = {
     ind.MADE_BY_REQUESTER: "the person who started the case made you an administrator",
     ind.MADE_REQUESTER: "you made the person who started the case an administrator",
     ind.CHANGED_ACCOUNT: ("you could have signed in as the person who started the case when they started it, or "
-                          "changed how they sign in since"),
+                          f"changed how they sign in since. {ind.WHO_ELSE}"),
     ind.BECAME_ADMIN_AFTER: "you became an administrator after the case started",
     ind.NEW_ADMIN: "you had been an administrator for less than 14 days when the case started",
-    ind.PASSWORD_NOT_OWN: "your own password was set by someone else",
+    ind.PASSWORD_NOT_OWN: ind.PASSWORD_NOT_OWN_SAID,
     ind.MADE_BY_SUBJECT: "the person who started the case made you an administrator",
     ind.MADE_SUBJECT: "you made the person who started the case an administrator",
     ind.CREATED_SUBJECT: "you created the account of the person who started the case",

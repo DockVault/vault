@@ -153,9 +153,10 @@ class OptionalReason(BaseModel):
 def _refuse(db, actor, step, reason, *, code, user=None, grant=None, reasons=None):
     """Record the refused step and raise its answer: the first reason, and every reason, in plain words."""
     rights.record_refusal(db, actor=actor, step=step, reason=reason, user=user, grant=grant, reasons=reasons)
+    said = rights.approver_text if code == 403 else rights.text     # 403: about the person who asks
     raise HTTPException(status_code=code, detail={
-        "reason": reason, "text": rights.text(reason),
-        "reasons": [{"reason": r, "text": rights.text(r)} for r in (reasons or [reason])]})
+        "reason": reason, "text": said(reason),
+        "reasons": [{"reason": r, "text": said(r)} for r in (reasons or [reason])]})
 
 
 def _grant_or_404(db, grant_id, *, lock=False):

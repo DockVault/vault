@@ -125,14 +125,18 @@ def test_the_tool_offers_every_host_action():
     assert host_operator.build_parser().parse_args(["downgrade-blockers", "--target", "0.33.2"]).target == "0.33.2"
 
 
-def test_a_case_is_named_by_its_reference_typed_again():
-    case_id = uuid.UUID("3f2a9c1b-0000-4000-8000-000000000001")
-    assert hc.reference(case_id) == "3f2a9c1b"
-    assert hc.case_confirmation_problem(case_id, "3f2a9c1b") is None
-    assert hc.case_confirmation_problem(case_id, " 3F2A9C1B ") is None
-    assert "does not match" in hc.case_confirmation_problem(case_id, "3f2a9c1c")
-    assert "again" in hc.case_confirmation_problem(case_id, "")
-    assert "again" in hc.case_confirmation_problem(case_id, None)
+def test_a_case_is_named_by_its_number_or_its_reference_typed_again():
+    case = SimpleNamespace(id=uuid.UUID("3f2a9c1b-0000-4000-8000-000000000001"), number="C-2026-0027")
+    assert hc.reference(case.id) == "3f2a9c1b"
+    for typed in ("3f2a9c1b", " 3F2A9C1B ", "C-2026-0027", " c-2026-0027 "):
+        assert hc.case_confirmation_problem(case, typed) is None, typed
+    for typed in ("3f2a9c1c", "C-2026-0028", "2026-0027", "C-2026-0027 (3f2a9c1b)", "none"):
+        assert "neither" in hc.case_confirmation_problem(case, typed), typed
+    case.number = None      # not approved yet
+    assert hc.case_confirmation_problem(case, "3f2a9c1b") is None
+    for nothing in ("", " ", None):
+        assert "again" in hc.case_confirmation_problem(case, nothing)
+    assert "neither" in hc.case_confirmation_problem(case, "C-2026-0027")
 
 
 # The case steps the host takes are run by the modules that own them, which register here. Those not written

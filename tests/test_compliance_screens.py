@@ -7,6 +7,7 @@ own reads only of an administrator, and sends the selected case and its receipts
 """
 import json
 import os
+import json
 import re
 import shutil
 import subprocess
@@ -125,3 +126,52 @@ def test_signing_out_forgets_every_receipt_the_page_kept():
     forget = forget[:forget.index("\n    }\n")]
     assert "CASE_RECEIPTS.clear();" in forget and "receipts.clear();" in forget
     assert source.count("const receipts = new Map();") == 1 and source.count("const CASE_RECEIPTS = new Map();") == 1
+
+
+def test_a_step_that_waits_says_why_not_beside_the_buttons_for_what_one_may():
+    """An administrator who may turn a case down and not approve it, or say a hold is still needed and not confirm it,
+    reads why, and who can. The rest, and a person who is no administrator, reads nothing of it."""
+    source = _read("js", "compliance.js")
+
+    def function(name):
+        start = source.index(f"    function {name}(")
+        return source[start:source.index("\n    }\n", start) + 7]
+    not_told = source[source.index("    const NOT_TOLD = ["):]
+    script = """
+const el = (tag, cls, text) => ({ tag, cls, text, children: [], dataset: {}, appendChild(c) { this.children.push(c); } });
+const button = (text, cls) => el('button', cls, text);
+const [badge, lines] = [() => el('i'), () => el('i')];
+const [day, when, sizeText, plural, chatsOfText, signedInUser] = Array(6).fill(() => null);
+const CP = { admin: true };
+""" + not_told[:not_told.index("];\n") + 3] + function("cannot") + function("caseActions") + function("holdCard") + """
+const [yes, no] = [{ may: true, why_not: null }, (reason) => ({ may: false, why_not: { reason, text: 'the ' + reason } })];
+const said = (bar) => (bar ? bar.children : []).map((c) => c.text);
+const aCase = (status, you_may) => said(caseActions({ id: 'c', version: 1, status, you_may }, el('div')));
+const aHold = (you_may) => said(holdCard({ id: 'h', holds: [], kept: {}, you_may }).children
+    .find((c) => c.cls === 'cmp-actions'));
+const out = {
+    approve: aCase('pending', { approve: no('sign_in'), reject: yes }),
+    close: aCase('active', { approve: no('not_now'), close: no('sign_in'), narrow: yes }),
+    may: aCase('pending', { approve: yes, reject: yes }),
+    over: aCase('closed', { approve: no('not_now'), close: no('not_now') }),
+    confirm: aHold({ confirm: no('sign_in'), review: yes, release: no('sign_in'), undo_release: no('nothing_to_undo') }),
+    release: aHold({ confirm: no('nothing_to_confirm'), review: yes, release: no('changed') }),
+    undo: aHold({ confirm: no('nothing_to_confirm'), release: no('nothing_to_release'), undo_release: yes }),
+    placer: aHold({ confirm: no('placer'), review: yes, release: yes }),
+};
+CP.admin = false;
+out.auditor = aCase('pending', { approve: no('not_allowed'), reject: no('sign_in'), withdraw: yes });
+console.log(JSON.stringify(out));
+"""
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {
+        "approve": ["Turn down", "You cannot approve it: the sign_in."],
+        "close": ["Narrow", "You cannot close it: the sign_in."],
+        "may": ["Approve", "Turn down"], "over": [],
+        "confirm": ["Still needed", "You cannot confirm it: the sign_in."],
+        "release": ["Still needed", "You cannot release it: the changed."],
+        "undo": ["Undo the release"], "placer": ["Still needed", "Release"], "auditor": ["Withdraw"],
+    }

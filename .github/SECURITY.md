@@ -50,13 +50,25 @@ images and tags: nothing is removed, and no new release is made from it.
 
 ### Accepted residuals
 
-A way round the rule that another administrator's credential change needs an independent
-approver remains, and each step of it is announced to every administrator or to the account's
-user: someone who creates several administrator accounts and waits 14 days can approve their own
-changes through them.
+Three ways remain in which one administrator can be both people of an approval by two:
 
-An administrator whose sign-in details someone else changed cannot be the second person of any
-approval until 14 days after that, and after they chose a password of their own (from 0.41.0).
+- Someone who creates several administrator accounts and waits 14 days can approve their own
+  changes through them.
+- Someone who changes the vault's mail settings decides through which server the vault's emails go,
+  the links for resetting a password among them.
+- Someone who changes another administrator's email address receives, 14 days later, what the vault
+  sends to that address, a link for resetting the password among it.
+
+The last two need the other administrator to have no second factor. Every administrator is told when
+an administrator is created or promoted, and when the mail settings are changed. The account's user is
+told of every change to their sign-in details, a changed address at the old address too. Require a
+second factor of every administrator.
+
+From 0.42.0, nobody who could lately have signed in as another administrator is a second person to them.
+An administrator whose sign-in details someone else changed cannot approve anything until 14 days after
+that, and after they chose a password of their own. And who made such a change in the 14 days before that
+person asked for something, or set the password they still use, cannot approve what they asked for.
+Neither stops anybody from turning something down or from undoing the release of a legal hold.
 
 ## Reporting a vulnerability
 

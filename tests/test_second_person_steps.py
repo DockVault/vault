@@ -228,3 +228,6 @@ def test_while_his_password_is_one_a_colleague_set(db, people, name, monkeypatch
         assert refused is None
     else:
         assert _reason(refused) == ind.PASSWORD_NOT_OWN or "was set by someone else" in _reason(refused)
+        if isinstance(refused.detail, dict) and "text" in refused.detail:
+            assert "Set one of your own: you can do this 14 days after that." in refused.detail["text"]
+            assert ind.WHO_ELSE in refused.detail["text"]

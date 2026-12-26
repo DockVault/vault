@@ -78,10 +78,12 @@ SIGN_IN_CHANGED = "sign_in"      # it was until less than TENURE ago, or someone
 # That reason in words, for every place that shows one. "May have been": an update from before 0.40.0 cannot always tell.
 SIGN_IN_CHANGED_TEXT = ("in the last 14 days your password was, or may have been, one you had not chosen yourself, or "
                         "someone else changed how you sign in")
-# And when that ends and who else can, for compliance access. The host decides only where no administrator can.
-SIGN_IN_CHANGED_ENDS = ("It ends once 14 days have passed. Another administrator can do this now; where none can, "
-                        "the person who runs the server approves a right or a case, or confirms a hold (python "
-                        "dockvault.py cases)")
+# The refusals of compliance access: when each ends, and who else can. The host decides only where no administrator can.
+WHO_ELSE = ("Another administrator who is independent can do this; where there is none, the person who runs the server "
+            "can approve a right or a case and confirm a hold (python dockvault.py cases)")
+SIGN_IN_CHANGED_SAID = f"{SIGN_IN_CHANGED_TEXT}. It ends once 14 days have passed. {WHO_ELSE}"
+PASSWORD_NOT_OWN_SAID = ("your own password was set by someone else. Set one of your own: you can do this 14 days after "
+                         f"that. {WHO_ELSE}")
 
 # The refusals compliance access adds.
 MADE_BY_SUBJECT = "made_by_subject"      # the auditor made them an administrator

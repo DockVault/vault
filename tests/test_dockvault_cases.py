@@ -99,11 +99,12 @@ def test_a_case_step_needs_its_reference_typed_again_before_the_container_change
     assert [c[0] for c in tool.calls] == ["show"]
 
 
-def test_approving_a_case_passes_the_reference(app, monkeypatch, capsys):
+@pytest.mark.parametrize("typed", ["3f2a9c1b", "C-2026-0027"])
+def test_approving_a_case_passes_what_was_typed_again(app, monkeypatch, capsys, typed):
     tool = _Tool({"show": {"ok": True, "case": CASE}, "approve": {"ok": True, "case": dict(CASE, status="active")}})
     monkeypatch.setattr(app, "_run_case_tool", tool)
-    app.cases(_args("--action", "approve", "--case", "c-1", "--confirm-case", "3f2a9c1b", "--non-interactive"))
-    assert tool.calls[-1] == ["approve", "--case", "c-1", "--confirm-case", "3f2a9c1b"]
+    app.cases(_args("--action", "approve", "--case", "c-1", "--confirm-case", typed, "--non-interactive"))
+    assert tool.calls[-1] == ["approve", "--case", "c-1", "--confirm-case", typed]
     assert "recorded as the host operator's" in capsys.readouterr().out
 
 

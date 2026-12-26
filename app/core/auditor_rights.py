@@ -92,11 +92,10 @@ TEXTS = {
     ind.CHANGED_ACCOUNT: "you changed the account's sign-in details in the 14 days before the proposal, or since",
     ind.BECAME_ADMIN_AFTER: "you became an administrator after it was proposed",
     ind.NEW_ADMIN: "you had been an administrator for less than 14 days when it was proposed",
-    ind.PASSWORD_NOT_OWN: "your own password was set by someone else",
-    ind.SIGN_IN_CHANGED: f"{ind.SIGN_IN_CHANGED_TEXT}. {ind.SIGN_IN_CHANGED_ENDS}",
+    ind.SIGN_IN_CHANGED: ind.SIGN_IN_CHANGED_SAID,
     ind.CHANGED_REQUESTER: ("you could have signed in as the administrator who proposed it: in the 14 days before, you "
                             "had changed how they sign in, directly or through another administrator, or they used a "
-                            "password you had set"),
+                            f"password you had set. {ind.WHO_ELSE}"),
     ind.MADE_BY_SUBJECT: "the account made you an administrator",
     ind.MADE_SUBJECT: "you made the account an administrator",
     ind.CREATED_SUBJECT: "you created the account, so you knew its first password",
@@ -113,6 +112,11 @@ TEXTS = {
 def text(reason: Optional[str]) -> str:
     """A reason in plain words."""
     return TEXTS.get(reason, reason or "")
+
+
+def approver_text(reason: Optional[str]) -> str:
+    """Why somebody may not approve, in plain words. A password's reason has the code of a change to the account."""
+    return ind.PASSWORD_NOT_OWN_SAID if reason == ind.PASSWORD_NOT_OWN else text(reason)
 
 
 def utcnow() -> datetime:
@@ -447,7 +451,7 @@ def grant_dict(db, grant, *, viewer=None, now: Optional[datetime] = None, detail
         if viewer is not None:
             why = approver_refusal(db, grant, viewer, now)
             out["you_may_approve"] = why is None
-            out["why_not"] = {"reason": why, "text": text(why)} if why is not None else None
+            out["why_not"] = {"reason": why, "text": approver_text(why)} if why is not None else None
             out["you_may_reject"] = rejecter_refusal(grant, viewer) is None
         out["host_approval"] = not independent_approvers(db, grant, now)
     return out

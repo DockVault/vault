@@ -187,6 +187,10 @@ class AnAuditorsRight:
 
     def said(self, refused):
         assert refused.status_code == 403 and refused.detail["reason"] == ind.SIGN_IN_CHANGED
+        assert refused.detail["text"].endswith(
+            "It ends once 14 days have passed. Another administrator who is independent can do this; where there is "
+            "none, the person who runs the server can approve a right or a case and confirm a hold (python "
+            "dockvault.py cases)")
         return refused.detail["text"]
 
 
@@ -260,6 +264,7 @@ class ADirectoryRequest:
 
     def said(self, refused):
         assert refused.status_code == 409 and refused.detail["reason"] == ind.SIGN_IN_CHANGED
+        assert refused.detail["message"].endswith("It ends once 14 days have passed. Another administrator can approve it.")
         return refused.detail["message"]
 
 
@@ -439,6 +444,8 @@ def test_who_could_have_asked_in_the_askers_name_does_not_approve(db, people, ki
         with pytest.raises(HTTPException) as refused:
             waiting.approve(db, people.bob)
         assert refused.value.status_code == 403
+        if kind is not ASignInChange:
+            assert ind.WHO_ELSE in refused.value.detail["text"]
         assert waiting.refusal(db, people.bob, cc.utcnow()) == reason
         db.query(m.CredentialChange).filter(m.CredentialChange.status == cc.MADE).delete()
         po.set_by_self(people.mallory, now=cc.utcnow())

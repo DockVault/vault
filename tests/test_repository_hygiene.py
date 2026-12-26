@@ -311,9 +311,22 @@ def test_the_security_policy_and_readme_publish_the_accepted_approval_residual()
     for text in (policy, readme):
         assert "creates several administrator accounts and waits 14 days can approve their own changes through them" in text
         assert "current password someone else set can still approve" not in text, "refused since 0.34.0"
-    # And what is no residual: an approver whose sign-in someone else changed lately.
-    assert ("An administrator whose sign-in details someone else changed cannot be the second person of any approval "
-            "until 14 days after that") in policy
+    # The two other ways round, both named, with what stops them and who is told.
+    for said in ("Three ways remain in which one administrator can be both people of an approval by two",
+                 "Someone who changes the vault's mail settings decides through which server the vault's emails go",
+                 "Someone who changes another administrator's email address receives, 14 days later, what the vault sends",
+                 "The last two need the other administrator to have no second factor.",
+                 "when an administrator is created or promoted, and when the mail settings are changed"):
+        assert said in policy, said
+    assert ("so can someone who changes the mail settings, or another administrator's email address, where that "
+            "administrator has no second factor") in readme
+    # And what is no residual: an approver whose sign-in someone else changed lately, or who changed the asker's.
+    assert ("An administrator whose sign-in details someone else changed cannot approve anything until 14 days after "
+            "that") in policy
+    assert ("who made such a change in the 14 days before that person asked for something, or set the password they "
+            "still use, cannot approve what they asked for") in policy
+    assert ("Nor can whoever changed how the one who asked signs in, in the 14 days before they asked, or set the "
+            "password they used then.") in readme
     assert ("For 14 days after they replaced such a password, or after someone else changed any of their sign-in "
             "details, they cannot approve either.") in readme
 

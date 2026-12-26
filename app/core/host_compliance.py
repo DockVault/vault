@@ -21,7 +21,7 @@ host may (``host_may_approve``, ``host_may_confirm``) and who else can. Revoking
 allowed.
 
 Safety: a change names its subject twice (the account's username, or the case's reference, the first eight
-characters of its id as ``list`` and ``show`` print it: a case has no number until it is approved), and nothing
+characters of its id as ``list`` and ``show`` print it, or its number once it has one), and nothing
 happens unless the two match. Answers are one JSON object on standard output; the exit status is 0 when it
 succeeded, 2 when it was refused (the answer's ``error`` says why; ``starting`` is true when a change was asked
 before the vault's start was done for this version, as the account tool answers it, app/core/host_operator.py),
@@ -75,7 +75,8 @@ def build_parser():
     p.add_argument("--grant", help="show, grant-approve: the auditor grant's id")
     p.add_argument("--case", help="show, approve, reject, confirm-hold: the case's id")
     p.add_argument("--confirm-case", dest="confirm_case",
-                   help="the case's reference typed again (list shows it); nothing changes unless it matches")
+                   help="the case's number or reference typed again (list shows both); nothing changes unless it "
+                        "matches")
     p.add_argument("--username", help="revoke-auditor: the account whose auditor right is revoked")
     p.add_argument("--confirm-username", dest="confirm_username",
                    help="the account's username typed again; nothing changes unless it matches")
@@ -86,12 +87,13 @@ def build_parser():
     return p
 
 
-def case_confirmation_problem(case_id, typed):
-    """Why a case step must not go ahead, or None: the case's reference must be typed again, exactly."""
-    if not (typed or "").strip():
-        return "Type the case's reference again with --confirm-case (list shows it). Nothing was changed."
-    if typed.strip().lower() != reference(case_id):
-        return "The case's reference typed again does not match. Nothing was changed."
+def case_confirmation_problem(case, typed):
+    """Why a case step must not go ahead, or None: the case's number or its reference must be typed again, exactly."""
+    typed = (typed or "").strip().lower()
+    if not typed:
+        return "Type the case's number or reference again with --confirm-case (list shows both). Nothing was changed."
+    if typed not in (reference(case.id), (case.number or "").lower()):
+        return "What was typed again is neither the case's number nor its reference. Nothing was changed."
     return None
 
 
@@ -327,7 +329,7 @@ def _act(db, args) -> None:
             .populate_existing().with_for_update(key_share=True).first()) if args.case else None
     if case is None:
         return _refuse("There is no such case." if args.case else "Name the case with --case (see: list).")
-    problem = case_confirmation_problem(case.id, args.confirm_case)
+    problem = case_confirmation_problem(case, args.confirm_case)
     if problem:
         return _refuse(problem)
     if args.action == "reject" and not (args.reason or "").strip():

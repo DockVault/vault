@@ -1305,10 +1305,19 @@
                 ok('Closed. The owners have been told.');
             })));
         }
-        const why = ['approve', 'close'].map((k) => may[k] && !may[k].may && may[k].why_not ? may[k].why_not.text : null)
-            .filter((t) => t && !/not allowed/i.test(t));
-        if (!bar.children.length && why.length) bar.appendChild(el('p', 'text-secondary text-sm cmp-why', why[0]));
+        const why = c.status === 'pending' ? cannot('approve it', may.approve) : cannot('close it', may.close);
+        if (why) bar.appendChild(why);
         return bar;
+    }
+
+    // Why an administrator may not take the step that waits, beside the buttons for what they may: nothing where the
+    // step does not apply now, or was never this person's to take.
+    const NOT_TOLD = ['not_now', 'not_allowed', 'expired_unapproved', 'nothing_to_confirm', 'confirm_too_late',
+        'nothing_to_release', 'placer', 'asked', 'own'];
+    function cannot(what, step) {
+        const why = CP.admin && step && !step.may && step.why_not;
+        if (!why || NOT_TOLD.includes(why.reason)) return null;
+        return el('p', 'text-secondary text-sm cmp-why', 'You cannot ' + what + ': ' + why.text + '.');
     }
 
     async function askText(message, title, value, type) {
@@ -1636,6 +1645,8 @@
             await cmp(base + 'release', { json: { reason } });
         }, 'Released.')));
         if (may.undo_release && may.undo_release.may) bar.appendChild(button('Undo the release', 'btn-secondary cmp-hold-undo', () => run(() => cmp(base + 'undo-release', { method: 'POST' }), 'The hold stands again.')));
+        const why = cannot('confirm it', may.confirm) || cannot('release it', may.release);
+        if (why) bar.appendChild(why);
         if (bar.children.length) card.appendChild(bar);
         return card;
     }
@@ -1815,7 +1826,7 @@
         if (Array.isArray(g.problems) && g.problems.length) {
             s.body.appendChild(el('div', 'alert alert-warning', 'It cannot be approved now: ' + g.problems.map((p) => p.text).join(' ')));
         }
-        if (g.why_not && !g.you_may_approve) s.body.appendChild(el('p', 'text-secondary text-sm cmp-why', 'You cannot approve it: ' + g.why_not.text));
+        if (g.why_not && !g.you_may_approve) s.body.appendChild(el('p', 'text-secondary text-sm cmp-why', 'You cannot approve it: ' + g.why_not.text + '.'));
         if (g.host_approval) s.body.appendChild(el('p', 'text-secondary text-sm', 'No independent administrator can approve it: only the server\'s operator can, on the host.'));
         s.body.appendChild(msg);
         const after = () => { s.close(); if (CP.tab === 'auditors' && CP.screen === 'list') renderShell(); };

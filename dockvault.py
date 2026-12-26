@@ -7900,10 +7900,10 @@ CASE_ACTIONS = (
 
 
 def case_reference_problem(typed):
-    """Why a case step must not go ahead: no reference typed back. None when one was. The container checks
-    that it matches the case."""
+    """Why a case step must not go ahead: no number and no reference typed back. None when one was. The container
+    checks that it is the case's."""
     if not (typed or "").strip():
-        return "type the case's reference again with --confirm-case (list shows it)"
+        return "type the case's number or reference again with --confirm-case (list shows both)"
     return None
 
 
@@ -15742,7 +15742,7 @@ class DockVault:
         """Compliance access from the host: approve an auditor right or a case when no administrator is
         independent enough to (the approval is recorded as the host operator's), revoke a right, or list what is
         open. Approving is refused while an administrator who can approve exists. An auditor right is approved
-        by typing the account's username again, a case by typing its reference again."""
+        by typing the account's username again, a case by typing its number or its reference again."""
         self._refuse_beside_another("cases")
         pal = self.pal
         interactive = not (args and getattr(args, "non_interactive", False))
@@ -15864,7 +15864,7 @@ class DockVault:
         if not case:
             self._fail("name the case with --case")
         self._show_case(answered("show", "--case", case)["case"])
-        typed = given("confirm_case", "Type the case's reference again to confirm")
+        typed = given("confirm_case", "Type the case's number or its reference again to confirm")
         problem = case_reference_problem(typed)
         if problem:
             self._fail(problem)
@@ -16284,7 +16284,8 @@ def build_parser():
     cs.add_argument("--grant", dest="grant", help="show, grant-approve: the auditor right's id (see --action list)")
     cs.add_argument("--case", dest="case", help="show, approve, reject, confirm-hold: the case's id")
     cs.add_argument("--confirm-case", dest="confirm_case",
-                    help="the case's reference typed again (list shows it); nothing changes unless it matches")
+                    help="the case's number or reference typed again (list shows both); nothing changes unless it "
+                         "matches")
     cs.add_argument("--username", dest="username", help="revoke-auditor: the account")
     cs.add_argument("--confirm-username", dest="confirm_username",
                     help="the account's username typed again; nothing changes unless it matches")
