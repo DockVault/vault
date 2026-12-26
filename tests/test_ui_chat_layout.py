@@ -91,7 +91,8 @@ def test_the_day_at_the_top_never_hides_part_of_a_line_or_meets_another_day(page
     _three_days(page, bob_c, cid)
     _login(page, ada["_username"], ada["_password"])
     if size[0] < 760:
-        page.goto(f"/#chat={cid}")
+        # As a link in the page: of an address typed into the open tab WebKit does not say that it is no step back.
+        page.evaluate("(to) => { location.hash = to; }", f"#chat={cid}")
         expect(page.locator(".chat-main .chat-day")).to_have_count(3, timeout=15000)
     else:
         _open(page, bob["_username"])
@@ -128,9 +129,10 @@ RED_ROWS = """async (png) => {
     const picture = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
     const canvas = new OffscreenCanvas(picture.width, picture.height).getContext('2d');
     canvas.drawImage(picture, 0, 0);
-    let red = 0;
+    // In the middle: where the place is no whole pixel of the screen, WebKit's picture begins one before it.
+    let red = 0, x = Math.floor(picture.width / 2);
     for (let y = 0; y < picture.height; y += 1) {
-        const [r, g, b] = canvas.getImageData(0, y, 1, 1).data;
+        const [r, g, b] = canvas.getImageData(x, y, 1, 1).data;
         if (r > 200 && g < 200 && b < 200) red += 1;
     }
     return red;

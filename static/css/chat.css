@@ -269,6 +269,9 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
     border-top: 1px solid var(--chat-canvas);   /* unseen; see .chat-day */
     clip-path: inset(2px 0 0 0);                /* nor is the edge itself drawn; see .chat-day */
 }
+/* Safari (it alone knows this property) cuts at whole pixels of the screen without the clip, and with it lets a fine
+   line of a message through at the clip's edge when the page is zoomed. */
+@supports (-webkit-hyphens: none) { .chat-scroll { clip-path: none; } }
 /* The space above the first message. Not the list's padding: the day at the top (.chat-day) sticks to its very edge. */
 .chat-scroll::before { content: ''; display: block; height: 12px; }
 .chat-older { display: block; margin: 4px auto 12px; }
