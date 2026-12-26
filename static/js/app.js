@@ -2959,7 +2959,12 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
                 username: username,
                 password: password
             })
-        }), () => mine === _passwordTries, (seconds, busy) => {
+        }), () => {
+            const still = mine === _passwordTries;
+            if (still) _passwordWaits = false;
+            return still;
+        }, (seconds, busy) => {
+            _passwordWaits = true;
             errorDiv.textContent = (busy ? 'The vault is busy at the moment. '
                 : 'Many people are signing in from your network at the moment. ')
                 + `This page tries again by itself in about ${seconds} seconds.`;
@@ -3089,6 +3094,7 @@ let _passwordStage = null;         // {token, username} while a passkey's sign-i
 let _passkeyFlow = 0;              // the latest passkey sign-in: only it may change the page (an offer the browser
                                    // completes on its own must not race the button or a password being typed)
 let _passwordSending = false;      // a password sign-in is on its way: no passkey sign-in starts meanwhile
+let _passwordWaits = false;        // it was not taken, and the page waits before it sends it again
 let _passkeyRenewal = null;        // renews the field's offer before its challenge lapses
 let _passkeyHolds = false;         // a passkey sign-in is what keeps the page from being replaced (_signingIn)
 
@@ -3466,7 +3472,7 @@ async function _initPasskeySignIn(policy) {
     if (button && _passwordStage) { button.dataset.wasShown = '1'; button.style.display = 'none'; }    // as above
     if (button && !button.dataset.wired) {
         button.dataset.wired = '1';
-        button.addEventListener('click', () => { _passkeySignIn({ conditional: false }); });
+        button.addEventListener('click', _passkeyPressed);
     }
     const input = document.getElementById('username');
     if (input && !/\bwebauthn\b/.test(input.getAttribute('autocomplete') || '')) {
@@ -3542,6 +3548,15 @@ function _signInRefusal(resp, data, given, otherwise) {
     if (data && resp.status < 500 && resp.status !== 401 && resp.status !== 429) return otherwise;
     const why = resp && resp.status === 429 ? 'is busy' : 'did not answer';
     return `The vault ${why}. This says nothing about ${_SIGN_IN_AGAIN[given]}`;
+}
+
+// The button. A password sign-in that only waits to be sent again gives way to it: nothing of it is on its way.
+function _passkeyPressed() {
+    if (_passwordWaits) {
+        _passwordTries++;
+        _passwordWaits = _passwordSending = false;
+    }
+    _passkeySignIn({ conditional: false });
 }
 
 // conditional: the offer on the username field (silent: a cancelled or aborted offer shows nothing).

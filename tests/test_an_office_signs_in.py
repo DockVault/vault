@@ -318,5 +318,5 @@ def test_the_sign_in_form_uses_it():
     form = js[js.index("document.getElementById('login-form').addEventListener('submit'"):]
     form = form[:form.index("\n});\n")]
     assert re.search(r"await _whenSignInsAreTaken\(\(\) => _signInFetch\(`\$\{API_BASE\}/auth/login`", form)
-    assert "const mine = ++_passwordTries;" in form and "() => mine === _passwordTries" in form
+    assert "const mine = ++_passwordTries;" in form and "const still = mine === _passwordTries;" in form
     assert "if (mine === _passwordTries) _passwordSending = false;" in form
