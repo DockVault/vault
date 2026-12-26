@@ -23,7 +23,9 @@ What was stored goes with the pruner's passes (app/core/retention.py, every 15 m
   asked in is sealed, so it is done within about two hours and a half where nothing is held. The record names it, and
   each change of the switch begins the record anew: only a removal asked for since the switch was last turned on
   counts. Before "gone" is said the log is looked through for one address left, and a new removal asked for when there
-  is one: another process of the vault may have run on with the old .env for a while.
+  is one: another process of the vault may have run on with the old .env for a while. It may still do so afterwards, and
+  write rarely: so once a day the events written since the last look are looked at (``_written_after_gone``), and where
+  one holds an address "gone" is taken back and all of this goes on.
 
 Each ends with PostgreSQL's own statistics on its tables (``_statistics``): a sample of the values of a column, and of
 an index over a part of one, which the server keeps apart from the rows and which would name addresses that are gone
@@ -37,7 +39,7 @@ a container kept, a proxy, the host.
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from app.core import addresses
@@ -720,17 +722,19 @@ def _alerts(p) -> int:
 
 
 def run_recorded(p):
-    """The pruner's ``recorded_addresses`` job, which the hold switch stops: nothing in a vault that keeps addresses, or
-    once it is over. Says when everything stored before is gone."""
+    """The pruner's ``recorded_addresses`` job, which the hold switch stops: nothing in a vault that keeps addresses,
+    and once it is over a look once a day. Says when everything stored before is gone."""
     from app.core import retention
     from app.core.models import SecurityRecord
-    result = retention.JobResult()
+    result, found = retention.JobResult(), None
     if _done(p, "cleared_at"):
-        return result
+        found = _written_after_gone(p)
+        if found is None:
+            return result
     result.cleared += _alerts(p)
     result.cleared += _in_batches(p, SecurityRecord, retention.deletable(
         SecurityRecord, p.now, SecurityRecord.address.isnot(None)), _empty("address"))
-    audit = _audit_log(p)
+    audit = _audit_log(p, found)
     with p.transaction() as db:
         value = recorded(db) or {}
         waits = [] if value.get("stored") else [(value.get("cache") or {}).get("waits") or STORED_WAITS]
@@ -739,8 +743,10 @@ def run_recorded(p):
         waits = _audit_rows_left(p)
     if not waits and not _statistics(p, _SAMPLED_RECORDED):
         waits = [STATISTICS_WAIT]
+    # Once they are gone no event dated ahead holds one: what is found later was written since, whatever its time.
+    over = {"cleared_at": None} if waits else {"cleared_at": _iso(p.now), "looked": _iso(p.now), "ahead": None}
     with p.transaction() as db:
-        _note(db, waits=waits, cleared_at=None if waits else _iso(p.now))
+        _note(db, waits=waits, **over)
     if not waits:
         retention._say("KEEP_NO_ADDRESSES: the addresses this vault stored before are gone")
     return result
@@ -770,9 +776,10 @@ def _alerts_left(db) -> List[str]:
     return [f"{n} security alerts a hold keeps as they are"] if n else []
 
 
-def _audit_log(p) -> Optional[str]:
+def _audit_log(p, found: Optional[datetime] = None) -> Optional[str]:
     """Bring the removal of the audit log's addresses forward: ask for it when it was not asked for since the switch
-    went on. What it waits for, in words, or None when it is complete."""
+    went on; ``found`` is the time of an event that _written_after_gone found. What it waits for, in words, or None when
+    it is complete."""
     from app.core import audit_integrity as ai
     from app.core import audit_value_removal as removal
     from app.core.models import AuditValueRemoval
@@ -782,9 +789,10 @@ def _audit_log(p) -> Optional[str]:
     if not st.view_read or not st.view.position or st.view.newest_policy() is None:
         return "the audit log's chain is not being sealed"
     with p.transaction() as db:
-        seq = removal.asked_for_no_addresses(st.view, (recorded(db) or {}).get("asked"))
+        value = recorded(db) or {}
+        seq = removal.asked_for_no_addresses(st.view, value.get("asked"))
     if seq is None:
-        return _ask_for_a_removal(p, st)
+        return _ask_for_a_removal(p, st, found, value.get("ahead"))
     if seq in st.view.finals:
         return None
     with p.transaction() as db:
@@ -841,36 +849,81 @@ def _written_since(value: dict, at: datetime) -> bool:
 
 
 _LOOK_SECONDS = 300                               # as long as an ANALYZE of the same table may take
+# How often the events written since are looked at once the addresses are gone, and from how long before the last look
+# on: one may reach the database some time after the time it is dated.
+_LOOK_EVERY, _LOOK_BACK = timedelta(days=1), timedelta(hours=2)
+
+
+def _in_time(p, look):
+    """What ``look(db)`` returns, in a transaction with the time a look through the audit log may take; None where that
+    ran out, which the log then says."""
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+    from app.core import retention
+    try:
+        with p.transaction() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text(f"SET LOCAL statement_timeout = {_LOOK_SECONDS * 1000}"))
+            return look(db)
+    except DBAPIError as exc:
+        if _pgcode(exc) != "57014":                                                # statement_timeout ran out
+            raise
+        retention._say(f"Warning: KEEP_NO_ADDRESSES: {LOOK_NOT_ENDED}")
+        return None
 
 
 def _audit_rows_left(p) -> List[str]:
     """Look, once nothing else is waited for, whether a row of the audit log holds an address all the same, and ask for
     a new removal when it does. What is waited for, in words."""
-    from sqlalchemy import text
-    from sqlalchemy.exc import DBAPIError
     from app.core import audit_integrity as ai
     from app.core import audit_value_removal as removal
-    from app.core import retention
     from app.core.audit_rewrite import removal_scope
     st = ai.state()
-    try:
-        with p.transaction() as db:
-            value = recorded(db) or {}
-            seq = removal.asked_for_no_addresses(st.view, value.get("asked"))
-            if seq is None:
-                return [AUDIT_WAITS]
-            if db.get_bind().dialect.name == "postgresql":
-                db.execute(text(f"SET LOCAL statement_timeout = {_LOOK_SECONDS * 1000}"))
-            left = removal.address_left(db, st.view, p.now, removal_scope(st.view.requests[seq])[1])
-            ahead = _dated_ahead(db, p.now)
-            if left.at is None and value.get("ahead") != ahead:
-                _note(db, ahead=ahead)
-    except DBAPIError as exc:
-        if _pgcode(exc) != "57014":                                                # statement_timeout ran out
-            raise
-        retention._say(f"Warning: KEEP_NO_ADDRESSES: {LOOK_NOT_ENDED}")
+    with p.transaction() as db:
+        value = recorded(db) or {}
+    seq = removal.asked_for_no_addresses(st.view, value.get("asked"))
+    if seq is None:
+        return [AUDIT_WAITS]
+    # The details from as far back as _written_after_gone reads them: what that finds, this finds.
+    read_to = removal_scope(st.view.requests[seq])[1] - _LOOK_BACK
+
+    def look(db):
+        left, ahead = removal.address_left(db, st.view, p.now, read_to), _dated_ahead(db, p.now)
+        if left.at is None:
+            _note(db, ahead=ahead)
+        return left, ahead
+    seen = _in_time(p, look)
+    if seen is None:
         return [LOOK_NOT_ENDED]
+    left, ahead = seen
     return [_ask_for_a_removal(p, st, left.at, ahead)] if left.at is not None else _unreached(left)
+
+
+def _written_after_gone(p) -> Optional[datetime]:
+    """Once a day after "gone": whether an event written since the last look holds an address, so that a part of the
+    vault still runs with the old settings. Its time, and "gone" is taken back; None when there is none, or no look is
+    due. The record keeps when the last one was, so that a restart neither repeats nor forgets one."""
+    from app.core import audit_integrity as ai
+    from app.core import audit_value_removal as removal
+    if addresses.keeps_addresses():
+        return None
+    with p.transaction() as db:
+        value = recorded(db) or {}
+    last = value.get("looked") or value.get("cleared_at")
+    if value.get("keeps", True) or not last:
+        return None
+    last = datetime.fromisoformat(last.rstrip("Z"))
+    if last <= p.now < last + _LOOK_EVERY:
+        return None
+    # A last look dated after now was made by a clock that was ahead, less than a day of running time ago.
+    since = min(last, p.now - _LOOK_EVERY) - _LOOK_BACK
+
+    def look(db):
+        left = removal.address_left(db, ai.state().view, p.now, since, True)
+        found = left.at or left.latest
+        _note(db, **({"looked": _iso(p.now)} if found is None else {"cleared_at": None, "fresh": False}))
+        return found
+    return _in_time(p, look)
 
 
 def _unreached(left) -> List[str]:

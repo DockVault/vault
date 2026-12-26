@@ -919,6 +919,198 @@ def test_a_look_that_does_not_end_in_its_time_is_said_and_tried_again(env, monke
     assert len(_requests(env)) == 1
 
 
+# --------------------------------------------------------------------------- after "gone", once a day
+
+def _gone(env, days=1):
+    """A vault that has said that the addresses are gone, and when it did."""
+    _with_history(env, days=days)
+    switch(env, True)
+    start(env)
+    _said_gone_once_it_is(env)
+    return datetime.fromisoformat(status(env)["cleared_at"].rstrip("Z"))
+
+
+@pytest.fixture
+def looks(env, monkeypatch):
+    """[(when, from which time on), ...] of each look of a later day, which reads no event from before that time."""
+    made, real = [], vr.address_left
+
+    def look(db, view, now, read_to, *later):
+        if any(later):
+            made.append((now, read_to))
+        return real(db, view, now, read_to, *later)
+    monkeypatch.setattr(vr, "address_left", look)
+    return made
+
+
+@pytest.mark.parametrize("values", [
+    {"ip_address": V6}, {"ip_address": None, "recorded": {"ip": "203.0.113.0/24"}},
+    {"ip_address": None, "details": {"n": 1, "client_ip": V4}},
+    {"ip_address": None, "recorded": {"details": {"client_ip": "203.0.113.0/24"}}},
+], ids=["in-full", "shortened", "in-the-details", "shortened-in-the-details"])
+def test_an_event_written_after_gone_is_found_the_next_day(env, values):
+    """By a part of the vault that kept its old .env and writes rarely. Mutation: "gone" said once and for all, as
+    before: caught."""
+    said = _gone(env)
+    _quarter_hours(env, 4 * 5)
+    late = env.put(env.clock(), **values)
+    while env.clock() < said + timedelta(hours=23):
+        _quarter_hours(env, 1)
+        assert status(env)["cleared_at"] and late in _holding_one(env)
+    _quarter_hours(env, 5)
+    state = status(env)
+    assert state["cleared_at"] is None and len(_requests(env)) == 2 and len(state["waits"]) == 1
+    assert state["waits"][0].startswith(gone.AUDIT_WAITS)
+    assert state["old_settings"] is None, "one may be of the moment of the restart"
+    _said_gone_once_it_is(env, hours=4)
+    assert late not in _holding_one(env) and failures(env.verify()) == []
+
+
+def test_a_part_that_writes_rarely_is_named_and_the_administrators_are_told_once(env):
+    """An SFTP server with the old settings that somebody signs in to every twelve hours. Mutations: the count begun
+    anew with each "gone", and a notice for each removal: caught."""
+    _gone(env)
+    said, held = [], []
+    for hour in range(24 * 5):
+        if hour % 12 == 10:
+            env.put(env.clock(), ip_address=V4)
+        env.passes(1, step=1)
+        state = status(env)
+        held.append(state["cleared_at"] is not None)
+        said.append(state["old_settings"])
+    asked = len(_requests(env)) - 1                                       # the first is the switch's own
+    assert 4 <= asked <= 5 and True in held and False in held
+    warned = [line for line in env.said if "old settings" in line]
+    assert len(warned) == asked - 1
+    assert {f"Warning: KEEP_NO_ADDRESSES: {words}" for words in said if words} == set(warned)
+    assert all(words is None for words, over in zip(said, held) if over), "not beside the sentence that they are gone"
+    env.passes(30, step=1)                                                # restarted: no such event any more
+    done = len(_requests(env))
+    env.passes(24 * 3, step=1)
+    assert status(env)["cleared_at"] and _holding_one(env) == [] and len(_requests(env)) == done
+    assert len(_server_removals_told(env)) == 1 and failures(env.verify()) == []
+
+
+def test_the_later_look_is_made_once_a_day_and_a_restart_neither_repeats_nor_forgets_it(env, looks):
+    """From two hours before the last one on, the first from before "gone" was said. Mutations: the time kept in the
+    process, and a look with every pass: caught."""
+    said = _gone(env)
+    assert looks == []
+    for hour in range(24 * 3 + 1):
+        if hour % 7 == 0:
+            env.fresh_process()
+            assert start(env) is None
+        env.passes(1, step=1)
+    assert [at for at, _ in looks] == [said + timedelta(days=n) for n in (1, 2, 3)]
+    assert [since for _, since in looks] == [said + timedelta(days=n, hours=-2) for n in (0, 1, 2)]
+    # The vault was off for four days: one look, over all of them.
+    env.clock.advance(days=4)
+    env.fresh_process()
+    _quarter_hours(env, 8)
+    assert len(looks) == 4 and looks[-1][1] == said + timedelta(days=3, hours=-2)
+    assert status(env)["cleared_at"] and len(_requests(env)) == 1
+
+
+def test_an_event_that_came_late_into_the_database_is_found_up_to_two_hours_back(env):
+    """In its details alone, where the look through the whole log that follows must find it too, or "gone" would be said
+    again at once. Mutation: that one read only from the end of the last removal on: caught."""
+    said = _gone(env)
+    late = [env.put(said - timedelta(minutes=m), ip_address=None, details={"client_ip": V4}) for m in (119, 121)]
+    _quarter_hours(env, 4 * 24 + 1)
+    assert status(env)["cleared_at"] is None and len(_requests(env)) == 2
+    while not status(env)["cleared_at"]:
+        _quarter_hours(env, 1)
+    assert _holding_one(env) == [], "the removal reads every event, that of 121 minutes too"
+    assert late and failures(env.verify()) == []
+
+
+def test_turning_the_switch_off_and_on_begins_the_later_looks_anew(env, looks):
+    """Off, the vault keeps addresses and looks for none, from the changed .env on. Mutation: a look all the same before
+    the start that records it: caught."""
+    _gone(env)
+    env.passes(20, step=1)
+    switch(env, False)
+    env.passes(24 * 3)
+    start(env)
+    env.passes(24 * 3)
+    assert looks == [], "nothing in a vault that keeps addresses"
+    switch(env, True)
+    start(env)
+    with env.session() as db:
+        assert not {"looked", "cleared_at", "again"} & set(gone.recorded(db))
+    _said_gone_once_it_is(env)
+    said = datetime.fromisoformat(status(env)["cleared_at"].rstrip("Z"))
+    _quarter_hours(env, 4 * 25)
+    assert looks == [(said + timedelta(days=1), said - timedelta(hours=2))]
+
+
+def test_a_new_vault_is_looked_through_as_well_and_the_second_event_names_the_old_part(env):
+    """Mutations: the first find not counted there, and Settings still calling the vault one that never kept any:
+    caught."""
+    switch(env, True)
+    start(env, new_database=True)
+    said = []
+    for _ in range(3):
+        env.put(env.clock(), ip_address=V4)
+        for _ in range(24):
+            env.passes(1, step=1)
+            said.append((len(_requests(env)), status(env)["old_settings"] is not None))
+    assert not status(env)["fresh"]
+    assert {asked for asked, named in said if named} and min(asked for asked, named in said if named) == 2
+    env.passes(30, step=1)
+    assert status(env)["cleared_at"] and _holding_one(env) == []
+    assert "are gone since" in gone.start_line(status(env)) and failures(env.verify()) == []
+
+
+def test_a_later_look_that_does_not_end_in_its_time_is_said_and_tried_again(env, monkeypatch):
+    """Mutation: taken for one that found nothing: caught."""
+    _gone(env)
+    late = env.put(env.clock() + timedelta(hours=3), ip_address=V4)
+    _quarter_hours(env, 4 * 23)
+    real = vr.address_left
+
+    def ended(*args):
+        raise OperationalError("SELECT", {}, type("Ended", (Exception,), {"pgcode": "57014"})())
+    monkeypatch.setattr(vr, "address_left", ended)
+    _quarter_hours(env, 8)
+    warned = f"Warning: KEEP_NO_ADDRESSES: {gone.LOOK_NOT_ENDED}"
+    assert env.said.count(warned) >= 3 and status(env)["cleared_at"] and late in _holding_one(env)
+    monkeypatch.setattr(vr, "address_left", real)
+    _quarter_hours(env, 1)
+    assert status(env)["cleared_at"] is None
+    _said_gone_once_it_is(env)
+
+
+def test_a_last_look_by_a_clock_that_was_ahead_holds_none_up(env, looks):
+    """Else none would be made until that time has come. Mutation: caught."""
+    _gone(env)
+    with env.session() as db:
+        gone._note(db, looked="2027-03-01T00:00:00Z")
+        db.commit()
+    late = env.put(env.clock() - timedelta(hours=20), ip_address=V4)
+    _quarter_hours(env, 1)
+    assert [now - since for now, since in looks] == [timedelta(hours=26)] and status(env)["cleared_at"] is None
+    _said_gone_once_it_is(env)
+    assert late not in _holding_one(env)
+    _quarter_hours(env, 4 * 12)
+    assert len(looks) == 1
+
+
+def test_after_gone_an_event_dated_ahead_excuses_no_part_of_the_vault(env):
+    """Those that stood there when the vault said "gone" hold no address, so one that is found later was written since,
+    whatever its time. Mutation: their times still taken for the times of old events: caught."""
+    _asked(env)
+    for hours in (12, 24 * 9):
+        env.put(env.clock() + timedelta(hours=hours), ip_address=None)
+    _said_gone_once_it_is(env)
+    env.passes(20, step=1)
+    for asked in (2, 3):
+        env.put(env.clock(), ip_address=V4)
+        env.passes(26, step=1)
+        assert len(_requests(env)) == asked
+    assert len([line for line in env.said if "old settings" in line]) == 1
+
+
 def test_the_switch_leaves_the_chains_inputs_as_they_were_while_it_is_off(monkeypatch):
     for value in (None, "false", "0", "no"):
         environ = {} if value is None else {pol.NO_ADDRESSES_INPUT: value}

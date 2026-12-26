@@ -327,20 +327,22 @@ class Left(NamedTuple):
     undated: int = 0
 
 
-def address_left(db, view, now: datetime, read_to: datetime) -> Left:
+def address_left(db, view, now: datetime, read_to: datetime, later: bool = False) -> Left:
     """The rows of audit_logs that still hold an address, as Left says it. It ends at the first that a removal asked for
     at ``now`` reaches. An address in its own column, or its shortened form, is looked for in the whole table: less than
     a second for three million rows. One among the details, which takes ten times as long, only in the rows from
-    ``read_to`` on, the end of what the last completed removal read."""
+    ``read_to`` on, the end of what the last completed removal read. ``later``: the look of a later day, which reads no
+    row but those from ``read_to`` on, by the index over their time."""
     from sqlalchemy import and_, or_
     from app.core.models import AuditLog as A
     levels, ctx, end = rw.no_address_levels(), rw.Context(), scope_end(now)
     ahead, latest, undated = 0, None, 0
     shortened = A.recorded.op("->>")("ip")
-    for conditions in ([or_(A.ip_address.isnot(None), shortened.isnot(None))],
-                       # Each row once: those above were read whole, their details as well.
-                       [and_(A.ip_address.is_(None), shortened.is_(None)), *rw.prefilter(A, levels),
-                        A.timestamp >= read_to]):
+    since = [*rw.prefilter(A, levels), A.timestamp >= read_to]
+    for conditions in [since] if later else (
+            [or_(A.ip_address.isnot(None), shortened.isnot(None))],
+            # Each row once: those above were read whole, their details as well.
+            [and_(A.ip_address.is_(None), shortened.is_(None)), *since]):
         for row_id, at, values in rw._address_rows(db, *conditions, at_once=500):
             if str(row_id) in view.erased_rows or rw.reduced(values, levels, ctx) is None:
                 continue

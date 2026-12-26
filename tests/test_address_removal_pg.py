@@ -15,7 +15,7 @@ import subprocess
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -157,7 +157,7 @@ def jobs(full, monkeypatch):
     sessions = sessionmaker(full)
     monkeypatch.setattr(settings, "keep_no_addresses", True)
     monkeypatch.setattr(gone, "_cache_cleared", lambda p: None)
-    monkeypatch.setattr(gone, "_audit_log", lambda p: None)
+    monkeypatch.setattr(gone, "_audit_log", lambda p, *found: None)
     monkeypatch.setattr(audit_value_removal, "asked_for_no_addresses", lambda view, asked: 1)
     monkeypatch.setitem(audit_integrity.state().view.requests, 1, {})
     monkeypatch.setattr(audit_rewrite, "removal_scope", lambda detail: (None, NOW))
@@ -170,8 +170,8 @@ def jobs(full, monkeypatch):
         db.commit()
         gone.record(db, new_database=False, now=NOW)
 
-    def run(job):
-        return job(retention.Pass(sessions, now=NOW, batch_rows=500))
+    def run(job, now=NOW):
+        return job(retention.Pass(sessions, now=now, batch_rows=500))
 
     def record():
         with sessions() as db:
@@ -217,6 +217,59 @@ def test_one_row_of_the_log_that_holds_an_address_all_the_same_is_found(full, jo
         c.execute(text("UPDATE audit_logs SET ip_address = NULL, recorded = NULL, details = NULL"))
     jobs(gone.run_recorded)
     assert jobs.asked == [1] and jobs.record()["cleared_at"]
+
+
+DAY = timedelta(days=1)
+
+
+@pytest.mark.parametrize("held", [
+    "ip_address = '203.0.113.7'", "recorded = '{\"ip\": \"203.0.113.0/24\"}'",
+    "details = '{\"client_ip\": \"203.0.113.7\"}'",
+], ids=["in-full", "shortened", "in-the-details"])
+def test_an_event_written_after_gone_is_found_by_the_look_of_the_next_day(full, jobs, held):
+    """Each form of it, as PostgreSQL finds it. Mutation: no look after "gone", as before: caught."""
+    jobs(gone.run_stored)
+    _removed_from_the_audit_log(full)
+    jobs(gone.run_recorded)
+    assert jobs.record()["cleared_at"] and jobs.asked == []
+    with full.begin() as c:
+        c.execute(text(f"UPDATE audit_logs SET timestamp = :at, {held.replace(':', chr(92) + ':')} "
+                       "WHERE id = (SELECT id FROM audit_logs LIMIT 1)"), {"at": NOW + timedelta(hours=3)})
+    jobs(gone.run_recorded, NOW + timedelta(hours=23))
+    assert jobs.record()["cleared_at"] and jobs.asked == []
+    jobs(gone.run_recorded, NOW + DAY)
+    assert jobs.record()["cleared_at"] is None and jobs.asked == [1]
+
+
+def test_the_later_look_reads_the_log_by_the_index_over_its_time(full, jobs):
+    """A log of two months, 1000 events a day, of which the look needs one day and two hours. Mutation: the whole table
+    looked through, as before "gone": caught."""
+    from sqlalchemy import event
+    jobs(gone.run_stored)
+    _removed_from_the_audit_log(full)
+    with full.begin() as c:
+        c.execute(text("INSERT INTO audit_logs (id, timestamp, action, status, details) SELECT gen_random_uuid(), "
+                       "CAST(:end AS timestamp) - n * interval '86.4 seconds', 'file_downloaded', 'success', "
+                       "json_build_object('n', n) FROM generate_series(1, 60000) n"), {"end": NOW + DAY})
+    _analyze(full)
+    jobs(gone.run_recorded)
+    assert jobs.record()["cleared_at"]
+    asked = []
+
+    def seen(_conn, _cursor, statement, parameters, *_rest):
+        if "FROM audit_logs" in statement:
+            asked.append((statement, parameters))
+    event.listen(full, "before_cursor_execute", seen)
+    try:
+        jobs(gone.run_recorded, NOW + DAY)
+    finally:
+        event.remove(full, "before_cursor_execute", seen)
+    assert jobs.record()["looked"] == gone._iso(NOW + DAY) and jobs.asked == []
+    ((statement, parameters),) = asked
+    with full.begin() as c:
+        explained = c.exec_driver_sql("EXPLAIN DECLARE look CURSOR FOR " + statement, parameters)
+        plan = "\n".join(line for line, in explained)
+    assert "Index Scan using idx_audit_timestamp on audit_logs" in plan and "Seq Scan" not in plan, plan
 
 
 def test_the_guides_own_lines_list_and_delete_the_events_no_removal_reaches(full, jobs):

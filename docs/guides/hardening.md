@@ -477,21 +477,25 @@ ended well. In a cache that serves other programs too, only keys that begin with
 (`app/core/cache_names.py`) are touched. The cache's list of slow commands is another matter: it is the whole server's,
 and it is emptied, once, where a command in it names an address.
 The database's statistics, which hold samples of the values of a column, are made again. The activity log's addresses
-are taken out through its integrity chain, which then still verifies: about two hours and a half as shipped, and within
-a day of the start where nothing of the list below holds it up. Before the vault says that they are gone, it looks for
-one left, and takes that one out too. The look reads the place of the address in every event, but the details only of
-the events since the removal: one that stands only in the details of an event written late, with an earlier time, is not
-found. The container's log and the same place in Settings say when it is done, or what it waits for. The lists of
-events, their export and the alerts leave an address out from the start on, also one a hold keeps: turn the setting off
-to see that one. A search for an address can still find the events that hold it, until it is taken out. The removal
-waits:
+are taken out through its integrity chain, which then still verifies: about two hours and a half as shipped, and
+within a day of the start where nothing of the list below holds it up. Before the vault says that they are gone, it
+looks for one left, and takes that one out too. This look reads the place of the address in every event, but the
+details only of the events since the removal and of two hours before. After that the vault looks once a day at the
+events written since the last look and in the two hours before it. So an event that comes into the log more than two
+hours after the time it is dated can keep an address: the first look misses one that stands only in the details, the
+daily ones any. The container's log and the same place in Settings say when it is done, or what it waits for. The
+lists of events, their export and the alerts leave an address out from the start on, also one a hold keeps: turn the
+setting off to see that one. A search for an address can still find the events that hold it, until it is taken out.
+The removal waits:
 
 - while the hold switch is on (`RETENTION_HOLD`, or the panel);
 - for each row that a legal hold or an open compliance case keeps, until it is let go;
 - while another removal of recorded values runs;
 - while a part of the vault still runs with the old settings, such as an SFTP server in a container of its own that was
-  left out of the restart. It goes on writing addresses, and they are taken out again and again. From the second time
-  on Settings and the container's log say so: restart all of it (`python dockvault.py restart`);
+  left out of the restart. It goes on writing addresses, and they are taken out again and again. One that writes rarely
+  may do so after the vault has said that they are gone: the next daily look finds the event, and the vault takes that
+  back until this address is out as well. From the second time on the container's log and, for as long as the removal
+  takes, Settings name the time of such an event and say what to do: restart all of it (`python dockvault.py restart`);
 - **after a restore of a backup**, with the activity log, the security alerts and the failed sign-ins kept in full: the
   vault then deletes and changes nothing recorded until the restore is accepted
   (`python dockvault.py audit accept-restore`, which a restore at the keyboard runs itself) and for seven days of
