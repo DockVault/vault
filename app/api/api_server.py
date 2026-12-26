@@ -35467,7 +35467,8 @@ def _may_carry(db, vault_service, user, vault_id, file_id, body, source_password
     (copy_file_endpoint): both vaults with their passwords, and for a move the right to delete, which removing the
     original is; the file's scope before whether it is there. ``folder``: the destination's, asked before the copy
     alone (after it the copy is stored, wherever it was put meanwhile). Returns (source, dest, file), file None where
-    it is gone."""
+    it is gone. After the copy a destination that is gone took the copy with it, and that is what is said: "not found"
+    would not tell which of the two vaults it is."""
     from app.core.endpoint_permissions import check_endpoint_permission
     from app.core.temp_scope import require_cap_recorded
     source = vault_service.get_vault(vault_id, user, source_password, require_password=True)
@@ -35476,7 +35477,13 @@ def _may_carry(db, vault_service, user, vault_id, file_id, body, source_password
         require_cap_recorded(db, user, vault_id, "file.delete")
         vault_service.permission_service.require_vault_permission(user, vault_id, VaultPermissionEnum.DELETE)
     require_item_scope(db, user, vault_id, file_id)
-    dest = vault_service.get_vault(body.dest_vault_id, user, dest_password, require_password=True)
+    here = db.query(File).filter(File.id == file_id, File.vault_id == vault_id, file_expiry.live_clause())
+    try:
+        dest = vault_service.get_vault(body.dest_vault_id, user, dest_password, require_password=True)
+    except VaultNotFoundError:
+        if folder is not None:
+            raise
+        raise _no_copy_any_more(here.first() is not None) from None
     require_cap_recorded(db, user, body.dest_vault_id, "file.upload")
     if folder is not None:
         require_folder_scope(db, user, body.dest_vault_id, folder.dest_folder_id)
@@ -35486,8 +35493,14 @@ def _may_carry(db, vault_service, user, vault_id, file_id, body, source_password
                                       must_use_zero_knowledge=lambda: _user_must_use_zk(db, user))
     if why:
         raise PermissionDeniedError(why)
-    file = db.query(File).filter(File.id == file_id, File.vault_id == vault_id, file_expiry.live_clause()).first()
-    return source, dest, file
+    return source, dest, here.first()
+
+
+def _no_copy_any_more(original_stands: bool) -> RefusedWithMore:
+    """The answer where the copy a browser stored is not there, alone or with the vault it went to."""
+    said, reason = ((carried_files.NO_COPY, "copy_gone") if original_stands
+                    else (carried_files.BOTH_GONE, "both_gone"))
+    return RefusedWithMore(status.HTTP_409_CONFLICT, said, {"reason": reason})
 
 
 @app.post("/vaults/{vault_id}/files/{file_id}/carry")
@@ -35505,9 +35518,10 @@ async def carry_file(
 ):
     """Whether the browser may copy or move this file to another vault itself, as it does where one of the two is
     zero-knowledge (app/core/carried_files.py), and what it has to know to read it and to name the copy: how long the file
-    is as a person knows it and as it is stored, under which of the vault's keys, and what it is called now. The bytes are then read by the download route
-    and stored by an upload, each with its own checks. A file that leaves for an ordinary vault is recorded here,
-    before its first byte is read, so that the people of its vault see it whatever becomes of the copy."""
+    is as a person knows it and as it is stored, under which of the vault's keys, and what it is called now. The
+    bytes are then read by the download route and stored by an upload, each with its own checks. A file that leaves
+    for an ordinary vault is recorded here, before its first byte is read, so that the people of its vault see it
+    whatever becomes of the copy."""
     vault_service = VaultService(db, PermissionService(db))
 
     def _admitted(user):
@@ -35583,9 +35597,7 @@ async def file_was_carried(
             except (HTTPException, PermissionDeniedError):
                 copy = None
         if copy is None or str(copy.uploaded_by) != str(user.id) or copy.id == file_id:
-            if file is None:
-                raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.BOTH_GONE, {"reason": "both_gone"})
-            raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.NO_COPY, {"reason": "copy_gone"})
+            raise _no_copy_any_more(file is not None)
         if file is not None:
             here = carried_files.lengths(file, source, vault_service.storage_path)
             there = carried_files.lengths(copy, dest, vault_service.storage_path)
@@ -35648,7 +35660,7 @@ async def file_was_carried(
         raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.RENAMED, {"reason": "renamed"}) from None
     except DestinationGoneError:
         db.rollback()
-        raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.NO_COPY, {"reason": "copy_gone"}) from None
+        raise _no_copy_any_more(True) from None
     except removal_notes.ReadOnlyStorageError as e:
         db.rollback()
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))

@@ -611,12 +611,18 @@
         for (const its of typed.values()) Object.assign(its, { asked: 0, over: null });
     }
 
+    // The reasons with which the server says what became of the copy and the original (app/core/carried_files.py).
+    const LOOKED = new Set(['sizes_differ', 'original_changed', 'renamed', 'copy_gone', 'both_gone']);
+
     async function settle(entry, into, file, committed, typed) {
         const move = entry.action === 'move';
         const where = quoted(entry.sourceVaultName || 'its vault');
         const newId = committed && committed.id;
-        // Once an answer was lost, a later refusal does not tell whether the original went with the first try.
-        const kept = (why, again) => (!move ? null : { left: `${file.unsure
+        // What to say when the last step did not go through. A copy is done all the same: said only where the server
+        // refused, since the person may not want it to stay then. Once an answer was lost, a later refusal does not
+        // tell whether the original went with the first try.
+        const kept = (why, again, refused = false) => (!move ? (refused ? { left: `Copied into ${quoted(into.vault.name)
+            }. ${why} Delete the copy there if it should not stay.`, again: false } : null) : { left: `${file.unsure
             ? `Copied. It is not known whether it was removed from ${where}.`
             : `Copied, but not removed from ${where}.`} ${why}`, again });
         if (!newId) return kept('See that the copy is there, then remove the file yourself.', false);
@@ -649,12 +655,18 @@
                     await pause(WAITS_MS[tries + 1]);
                     continue;
                 }
-                if (status === 409 && e.reason === 'sizes_differ') return { left: e.message, again: false };
-                if (e && !e.unanswered && VAULT_PASSWORD_REFUSED.test(e.message)) {
-                    return kept('The password of a vault is needed again. Press Remove the original, and you are '
-                        + 'asked for it.', true);
+                // The server looked, and its sentence says what is there now.
+                if (status === 409 && LOOKED.has(e.reason)) return { left: e.message, again: false };
+                // The vault it came from: the server says it of the other one in a sentence of its own.
+                if (status === 404 && e.reason === 'vault_gone') {
+                    return { left: `Copied. ${where} was deleted meanwhile, and the original with it.`, again: false };
                 }
-                return kept((e && !e.unanswered && e.message) || 'The connection was lost.', status !== 409);
+                const refused = !!e && !e.unanswered && status >= 400 && status < 500 && status !== 429;
+                if (e && !e.unanswered && VAULT_PASSWORD_REFUSED.test(e.message)) {
+                    return kept(move ? 'The password of a vault is needed again. Press Remove the original, and you '
+                        + 'are asked for it.' : 'The password of a vault was changed meanwhile.', true, refused);
+                }
+                return kept((e && !e.unanswered && e.message) || 'The connection was lost.', status !== 409, refused);
             }
         }
     }

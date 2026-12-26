@@ -418,6 +418,38 @@ def test_when_both_are_gone_nobody_is_told_that_the_file_is_where_it_was(w):
     assert _carried(w, w.plain, w.file, w.sealed, copy, 64) == (409, "both_gone")
 
 
+def _vault_deleted(w, vault):
+    with w.engine.begin() as c:
+        for table in ("files", "vault_members"):
+            c.execute(text(f"DELETE FROM {table} WHERE vault_id = :v"), {"v": vault})
+        c.execute(text("DELETE FROM vaults WHERE id = :v"), {"v": vault})
+
+
+def test_the_answer_tells_which_of_the_two_vaults_was_deleted(w):
+    """The one the copy went to: nothing is removed, and the original is not called a leftover. The one it came from:
+    a vault that is not there. Mutation: both answered as a vault that was not found: a person tidies the only file
+    away, caught."""
+    copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    _carry(w, w.plain, w.file, w.sealed, "move")
+    _vault_deleted(w, w.sealed)
+    for action in ("move", "copy"):
+        assert _carried(w, w.plain, w.file, w.sealed, copy, 64, action) == (409, "copy_gone")
+    assert _live(w, w.file) == 1
+    with w.engine.begin() as c:
+        c.execute(text("DELETE FROM files WHERE id = :f"), {"f": w.file})
+    assert _carried(w, w.plain, w.file, w.sealed, copy, 64) == (409, "both_gone")
+    # Before anything is copied it is said as everywhere: a vault that is not there.
+    with pytest.raises(vs.VaultNotFoundError):
+        _carry(w, w.plain, w.file, w.sealed)
+
+    other = _sealed_vault(w, w.otto, "Another")
+    copy, _blob = _put(w, other, w.otto, _sealed_bytes(64))
+    _vault_deleted(w, w.plain)
+    with pytest.raises(vs.VaultNotFoundError) as gone:
+        _carried(w, w.plain, w.file, other, copy, 64, mark="any")
+    assert api._what_is_gone(gone.value) == {"reason": "vault_gone"} and _live(w, copy) == 1
+
+
 def test_an_original_put_out_of_a_credentials_reach_meanwhile_is_not_called_gone(w, monkeypatch):
     """The deletion says of such a file that it is not there. Mutation: that taken for gone."""
     copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))

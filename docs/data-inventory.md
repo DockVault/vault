@@ -1820,7 +1820,7 @@ Files copied and moved between two vaults of which one is zero-knowledge:
 - The activity log: `file_copy` or `file_move` for a file that was copied or moved between two such vaults, and
   `file_copied_to_ordinary` or `file_moved_to_ordinary` where it left a zero-knowledge vault for an ordinary one. That
   one has a row before its first byte is read, too: `file_leaving_zero_knowledge`, which stands also where the copy
-  was never finished. Each names who asked, the address,
-  the file and both vaults by id, and never the name of a file.
+  was never finished. Without the second row the copy may still stand: the other vault's `file_upload` tells. Each
+  names who asked, the address, the file and both vaults by id, and never the name of a file.
 - The setting `zero_knowledge_files_may_leave` (`ZERO_KNOWLEDGE_FILES_MAY_LEAVE`, on; Settings, Accounts & Access)
   says whether that is allowed at all. It holds no personal data; a change of it is recorded with both values.
