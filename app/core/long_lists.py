@@ -27,7 +27,8 @@ What it takes, and what keeps anybody from taking it all:
 - what was made and waits for its client is counted apart (``Lists.going_out``): all together TOGETHER bytes, one
   account ONE_ACCOUNT of them and at most OPEN_OF_ONE answers. One answer that is larger than ONE_ACCOUNT goes beside
   the others, counted as that much, one such at a time: so nobody's keeps everybody else's out. Of those that fit, the
-  next is the one whose account has fewest on their way, then the one whose last turn is longest ago;
+  next is the one whose account has fewest on their way, then the one whose last turn is longest ago. For one that has
+  waited KEPT_AFTER_SECONDS the room that comes free is kept, so that small ones do not pass a longer one for ever;
 - it is counted as it is written: a part whose text is longer in the answer than it is stored is let
   go, waits for the room it really takes, and is made again;
 - a client that takes nothing for STILL_SECONDS loses the connection, as one that is gone. It is handed TAKEN_BYTES at
