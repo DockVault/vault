@@ -59,10 +59,11 @@ CLOSE = """() => {
 }"""
 # Everything the dialog can show at once: its hidden parts, and a sentence in every place that waits for one.
 SHOW_ALL = """() => document.querySelectorAll('.modal.active .modal-content *').forEach((n) => {
+    if (n.type === 'file') return;                                      // never shown: a button stands for it
     n.hidden = false;
     if (n.style && n.style.display === 'none') n.style.display = '';
     if (n.childNodes.length || !['P', 'DIV', 'SPAN', 'SMALL', 'H3', 'H4'].includes(n.tagName)) return;
-    if (!n.closest('svg, .person-chip, #act-filter-modal-body')) n.textContent = 'What is said here';
+    if (!n.closest('svg, .person-chip, .person-avatar, #act-filter-modal-body')) n.textContent = 'What is said here';
 })"""
 # The dialogs a script makes by hand (the files are listed in test_dialogs_built_once.py). A case's other forms are
 # the same sheet as the two here.
@@ -298,9 +299,10 @@ def test_a_rooms_dialog_closes_answers_and_opens_again(page: Page, room, errors,
     assert errors == []
 
 
-def test_a_second_credential_works_and_the_first_is_off_the_page(page: Page, room, errors):  # noqa: F811
+def test_a_second_credential_works_and_the_first_is_off_the_page(page: Page, room, errors, browser_name):  # noqa: F811
     ada_u, _ = room
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    if browser_name == "chromium":                                      # the others ask nobody after a press
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     _login(page, ada_u["_username"], ada_u["_password"])
     dialog = page.locator("#temp-creds-modal")
     page.evaluate(CREDENTIAL % ("first", "first"))
@@ -326,7 +328,9 @@ def test_a_second_credential_works_and_the_first_is_off_the_page(page: Page, roo
     assert page.evaluate("() => [...document.querySelectorAll('input')].filter((i) => /one-time-(first|second)/"
                          ".test(i.value)).length") == 0
     dialog.locator(".cred-copy-btn").nth(1).click()
-    assert page.evaluate("() => navigator.clipboard.readText()") == "one-time-third"
+    expect(dialog.locator(".cred-copy-btn").nth(1)).to_contain_text("Copied")
+    if browser_name == "chromium":                                      # only there may a test read it back
+        assert page.evaluate("() => navigator.clipboard.readText()") == "one-time-third"
     page.click("#close-temp-creds-modal")
     expect(dialog).to_have_count(0)
     page.evaluate(CREDENTIAL % ("fourth", "fourth"))
@@ -335,9 +339,11 @@ def test_a_second_credential_works_and_the_first_is_off_the_page(page: Page, roo
     assert errors == []
 
 
-def test_a_reset_link_stays_for_a_stray_click_and_keeps_the_focus_inside(page: Page, room, errors):  # noqa: F811
+def test_a_reset_link_stays_for_a_stray_click_and_keeps_the_focus_inside(page: Page, room, errors,  # noqa: F811
+                                                                         browser_name):
     ada_u, _ = room
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    if browser_name == "chromium":                                      # the others ask nobody after a press
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     _login(page, ada_u["_username"], ada_u["_password"])
     page.locator("#notif-btn").focus()
     page.evaluate(RESET)
@@ -352,7 +358,8 @@ def test_a_reset_link_stays_for_a_stray_click_and_keeps_the_focus_inside(page: P
         assert page.evaluate("() => !!document.activeElement.closest('.reset-link-overlay')")
     dialog.get_by_role("button", name="Copy link").click()
     expect(dialog.get_by_role("button", name="Copied")).to_be_visible()
-    assert page.evaluate("() => navigator.clipboard.readText()") == "https://vault.example/?reset=one-time"
+    if browser_name == "chromium":                                      # only there may a test read it back
+        assert page.evaluate("() => navigator.clipboard.readText()") == "https://vault.example/?reset=one-time"
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0)
     expect(page.locator("#notif-btn")).to_be_focused()

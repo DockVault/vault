@@ -132,15 +132,17 @@ def test_each_file_of_a_folder_has_its_own_commands(page: Page):
     expect(buttons.nth(2)).to_have_attribute("aria-expanded", "false")
 
 
-def test_copy_puts_the_command_on_the_clipboard(page: Page, base_url):
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=base_url)
+def test_copy_puts_the_command_on_the_clipboard(page: Page, base_url, browser_name):
+    if browser_name == "chromium":                          # the others ask nobody after a press
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=base_url)
     _file_page(page)
     page.locator("#terminal summary").click()
     for place, command in _commands(page).items():
         button = page.locator(f'[data-command="{place}"] button')
         button.click()
         expect(button).to_have_text("Copied")
-        assert page.evaluate("navigator.clipboard.readText()") == command
+        if browser_name == "chromium":                      # only there may a test read it back
+            assert page.evaluate("navigator.clipboard.readText()") == command
     # Where the browser refuses, the command is marked for the person's own copy key.
     page.evaluate("() => { navigator.clipboard.writeText = () => Promise.reject(new Error('no')); }")
     button = page.locator('[data-command="wget"] button')

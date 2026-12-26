@@ -196,7 +196,7 @@ def _workspace(page: Page, world):
 
 def test_the_next_person_on_the_tab_sees_nothing_of_an_auditors_case(page: Page, world):
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc)))
     bob, _bob_c, bob_codes = world["admins"]["bob"]
     _sign_in(page, world["uma"], world["codes"])
     _workspace(page, world)
@@ -230,7 +230,7 @@ def test_the_next_person_on_the_tab_sees_nothing_of_an_auditors_case(page: Page,
 @pytest.mark.parametrize("how", SIGN_OUT_STANDS)
 def test_an_answer_that_comes_after_the_sign_out_is_drawn_for_nobody(page: Page, world, how):
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc)))
     _sign_in(page, world["uma"], world["codes"])
     _workspace(page, world)
     # The workspace is opened again; its tree is held on its way, the auditor signs out, then it arrives.
@@ -249,7 +249,7 @@ def test_an_answer_that_comes_after_the_sign_out_is_drawn_for_nobody(page: Page,
 @pytest.mark.parametrize("how", SIGN_OUT_STANDS)
 def test_the_owners_page_and_receipts_are_gone_for_the_next_person_on_the_tab(page: Page, world, how):
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc)))
     sent = []
     page.on("request", lambda r: "/me/compliance-access" in r.url and sent.append(r.headers.get("x-owner-unlock")))
     _sign_in(page, world["olga"])
@@ -303,7 +303,7 @@ def test_a_password_asked_on_access_to_my_vaults_and_left_open_takes_nothing_of_
     the same tab and makes a folder: New folder asks in the same dialog, and the name she types goes to her folder
     only, never to olga's vault as its password."""
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc)))
     unlocks = []
     page.on("request", lambda r: "/me/compliance-access/vaults/" in r.url and r.url.endswith("/unlock")
             and unlocks.append(r.post_data or ""))

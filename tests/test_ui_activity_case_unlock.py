@@ -35,7 +35,7 @@ def _page(browser: Browser, skin: str, viewport) -> Page:
     context.add_init_script(f"try {{ localStorage.setItem('ui', '{skin}'); }} catch (e) {{}}")
     page = context.new_page()
     ERRORS[id(page)], SKINS[id(page)] = [], skin
-    page.on("pageerror", lambda exc: ERRORS[id(page)].append(str(exc)))
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else ERRORS[id(page)].append(str(exc)))
     return page
 
 

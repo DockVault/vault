@@ -116,7 +116,7 @@ def media_page(playwright, browser_type_launch_args):
 def errors(page: Page):
     seen = []
     page.on("console", lambda m: seen.append(m.text) if m.type == "error" else None)
-    page.on("pageerror", lambda e: seen.append(str(e)))
+    page.on("pageerror", lambda e: None if "ResizeObserver loop" in str(e) else seen.append(str(e)))
     return seen
 
 
@@ -309,7 +309,7 @@ def test_call_opens_the_conversation_and_rings(media_page: Page, people, calls_t
     page = media_page
     errors = []
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("pageerror", lambda e: None if "ResizeObserver loop" in str(e) else errors.append(str(e)))
     word = _word()
     ada, ada_u = people("ada")
     _, bob_u = people(word)

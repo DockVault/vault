@@ -158,7 +158,7 @@ def test_the_menu_and_the_panel_by_keyboard(page: Page, fresh_user, skin):
     button.focus()
     page.keyboard.press("Enter")
     expect(button).to_have_attribute("aria-expanded", "true")
-    expect(page.locator(MENU)).to_be_visible()
+    open_account_menu(page)                                  # open already: waits until it has come in (Classic)
     page.keyboard.press("Tab")
     expect(page.locator(APPEARANCE_ROW)).to_be_focused()
     page.keyboard.press("Enter")
