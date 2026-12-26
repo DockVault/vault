@@ -1752,3 +1752,155 @@ def test_a_short_reference_is_told_the_fix_on_its_own_line():
 def test_the_safer_alternative_prefers_the_targets_own_line():
     assert dv.safer_alternative(_two_lines(), "0.33.1", ["v0.34.1", "v0.33.2"]) == "v0.33.2"
     assert dv.safer_alternative(_two_lines(), "0.34.0", ["v0.34.1", "v0.33.2"]) == "v0.34.1"
+
+
+# --- the memory the release moved to needs, against the running container's limit ---------------------------------
+
+MIB = 1024 ** 2
+
+
+def _upgrade_with_memory(tmp_path, monkeypatch, limits, env_extra="", least=None, target="0.42.0"):
+    """An update from 0.41.0 to ``target`` whose matrix entry declares ``least`` (None: no such field), with each
+    container's limit as it runs now in ``limits`` (by name)."""
+    matrix = _matrix()
+    matrix["versions"] = {"0.41.0": {"released": "2026-01-01", "notes": "a"},
+                          target: {"released": "2026-01-02", "notes": "b"}}
+    if least is not None:
+        matrix["versions"][target]["least_memory_mib"] = least
+    matrix["edges"][0].update({"from": "0.41.0", "to": target})
+    tool = _deployment(tmp_path, version="0.41.0", matrix=matrix)
+    with open(tmp_path / ".env", "a", encoding="utf-8", newline="") as handle:
+        handle.write("INTERNAL_TLS=on\n" + env_extra)
+    _stub(monkeypatch, tool, backups=[])
+    monkeypatch.setattr(dv, "fetch_main_lifecycle_matrix", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.41.0", "the running container"))
+    monkeypatch.setattr(tool, "_network_gateways", lambda: [])
+    asked = []
+    monkeypatch.setattr(tool, "_container_memory_limit", lambda name: asked.append(name) or limits.get(name))
+    return tool, asked
+
+
+def test_a_running_limit_below_what_the_release_declares_is_said_before_anything_changes(tmp_path, monkeypatch,
+                                                                                         capsys):
+    """The running container's limit, against the number in the matrix entry of the release moved to, with SFTP in the
+    container: said once, before the dry run ends, with the number and how to raise it. mutation: a number held by the
+    tool, the file's limit, or the without-SFTP number would each say something else here."""
+    least = {"without_sftp": 290, "with_sftp": 401}
+    tool, asked = _upgrade_with_memory(tmp_path, monkeypatch, {"vault": 300 * MIB}, "RUN_SFTP=1\n", least)
+    _update(tool, tag="v0.42.0", dry_run=True)
+    out = capsys.readouterr().out
+    note = "  Memory: " + dv.memory_short_note(300 * MIB, 401 * MIB, "v0.42.0", True, 290 * MIB)
+    assert asked == ["vault"] and out.count(note) == 1, out
+    assert out.index(note) < out.index("--dry-run: nothing was changed.")
+    assert "needs at least 401 MiB to sign people in with SFTP in the same container" in note
+    assert "to 401m or more (or turn SFTP off: without it v0.42.0 needs 290 MiB)" in note
+
+
+@pytest.mark.parametrize("limits, env_extra, least", [
+    ({"vault": 401 * MIB}, "RUN_SFTP=1\n", {"without_sftp": 290, "with_sftp": 401}),   # exactly enough
+    ({"vault": 300 * MIB}, "", {"without_sftp": 290, "with_sftp": 401}),               # no SFTP in the container
+    ({}, "RUN_SFTP=1\n", {"without_sftp": 290, "with_sftp": 401}),                     # no limit, or no container
+    ({"vault": 300 * MIB}, "RUN_SFTP=1\n", None),                                      # the release declares nothing
+])
+def test_no_memory_note_where_the_limit_is_enough_or_either_side_is_unknown(tmp_path, monkeypatch, capsys,
+                                                                           limits, env_extra, least):
+    tool, _asked = _upgrade_with_memory(tmp_path, monkeypatch, limits, env_extra, least)
+    _update(tool, tag="v0.42.0", dry_run=True)
+    out = capsys.readouterr().out
+    assert "--dry-run: nothing was changed." in out and "Memory:" not in out, out
+
+
+def test_in_the_split_layout_each_container_is_held_to_the_number_without_sftp(tmp_path, monkeypatch, capsys):
+    """Each server runs alone in its container there: both are asked, each against without_sftp, and named."""
+    least = {"without_sftp": 290, "with_sftp": 401}
+    tool, asked = _upgrade_with_memory(tmp_path, monkeypatch, {"vault-api": 350 * MIB, "vault-sftp": 280 * MIB},
+                                       "RUN_SFTP=1\n", least)
+    tool._set_env_key(tool._env_path(), "COMPOSE_PROFILES", "split")
+    _update(tool, tag="v0.42.0", dry_run=True)
+    out = capsys.readouterr().out
+    assert asked == ["vault-api", "vault-sftp"], asked
+    assert "Memory: vault-sftp: " + dv.memory_short_note(280 * MIB, 290 * MIB, "v0.42.0", False) in out, out
+    assert "Memory: vault-api" not in out
+
+
+def test_the_least_memory_is_read_from_the_release_entry_only():
+    matrix = {"versions": {"0.42.0": {"least_memory_mib": {"without_sftp": 290, "with_sftp": 401}},
+                           "0.41.0": {"released": "x"}}}
+    assert dv.least_memory_declared(matrix, "v0.42.0", True) == 401 * MIB
+    assert dv.least_memory_declared(matrix, "0.42.0", False) == 290 * MIB
+    assert dv.least_memory_declared(matrix, "v0.41.0", True) is None
+    assert dv.least_memory_declared(matrix, "v0.43.0", True) is None
+    assert dv.least_memory_declared(None, "v0.42.0", True) is None
+    for odd in (True, 0, -5, "401", 401.0, None):
+        bad = {"versions": {"0.42.0": {"least_memory_mib": {"without_sftp": odd, "with_sftp": odd}}}}
+        assert dv.least_memory_declared(bad, "v0.42.0", True) is None, odd
+
+
+def test_the_memory_note_says_what_it_means_and_rounds_up():
+    assert dv.memory_short_note(401 * MIB, 401 * MIB, "v0.42.0", True) is None
+    said = dv.memory_short_note(401 * MIB - 1, 401 * MIB, "v0.42.0", False)
+    assert said.startswith("the vault's container may use 400 MiB, and v0.42.0 needs at least 401 MiB to sign people "
+                           "in. With less, people signing in at the same time can get its web server ended by the "
+                           "system. Raise the vault's memory limit (mem_limit, where you lowered it) to 401m or more;")
+    assert "MiB to sign people in" in dv.memory_short_note(100 * MIB, 401 * MIB + 1, "v0.42.0", False)
+    assert "402m or more" in dv.memory_short_note(100 * MIB, 401 * MIB + 1, "v0.42.0", False), "rounded up"
+    assert "turn SFTP off" not in dv.memory_short_note(100 * MIB, 401 * MIB, "v0.42.0", True, 290 * MIB), \
+        "turning SFTP off is offered only where it is enough"
+    assert dv.memory_short_note(None, 401 * MIB, "v0.42.0", True) is None
+    assert dv.memory_short_note(100 * MIB, None, "v0.42.0", True) is None
+
+
+# --- the update that will turn encrypted connections on says so before it ------------------------------------------
+
+def _upgrade_onto_tls(tmp_path, monkeypatch, env_line, kind="plain"):
+    matrix = _matrix()
+    matrix["versions"] = {"0.40.0": {"released": "2026-01-01", "notes": "a"},
+                          "0.41.0": {"released": "2026-01-02", "notes": "b"}}
+    matrix["edges"][0].update({"from": "0.40.0", "to": "0.41.0"})
+    tool = _deployment(tmp_path, version="0.40.0", matrix=matrix)
+    with open(tmp_path / ".env", "a", encoding="utf-8", newline="") as handle:
+        handle.write(env_line)
+    _stub(monkeypatch, tool, backups=[])
+    monkeypatch.setattr(dv, "fetch_main_lifecycle_matrix", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.40.0", "the running container"))
+    monkeypatch.setattr(tool, "_network_gateways", lambda: [])
+    monkeypatch.setattr(dv, "docker_engine_kind", lambda *a, **k: kind)
+    return tool
+
+
+def test_the_dry_run_says_that_the_update_turns_encryption_on_where_env_has_no_line(tmp_path, monkeypatch, capsys):
+    tool = _upgrade_onto_tls(tmp_path, monkeypatch, "")
+    _update(tool, tag="v0.41.0", dry_run=True)
+    out = capsys.readouterr().out
+    said = "  Encryption: " + dv.internal_tls_due_note({}, "v0.41.0", False)
+    assert out.count(said) == 1 and out.index(said) < out.index("--dry-run: nothing was changed."), out
+    assert "this update encrypts the connections between the vault and its database and cache, as .env has no " \
+           "INTERNAL_TLS line" in said
+    assert tool._tls_turn_on_follows is True
+
+
+@pytest.mark.parametrize("line", ["INTERNAL_TLS=on\n", "INTERNAL_TLS=off\n"])
+def test_an_explicit_line_is_the_operators_and_nothing_is_said_of_it(tmp_path, monkeypatch, capsys, line):
+    tool = _upgrade_onto_tls(tmp_path, monkeypatch, line)
+    _update(tool, tag="v0.41.0", dry_run=True)
+    out = capsys.readouterr().out
+    assert "--dry-run: nothing was changed." in out and "Encryption:" not in out, out
+    assert tool._tls_turn_on_follows is False
+
+
+def test_on_docker_desktop_the_dry_run_says_the_connections_stay_unencrypted(tmp_path, monkeypatch, capsys):
+    tool = _upgrade_onto_tls(tmp_path, monkeypatch, "", kind="desktop")
+    _update(tool, tag="v0.41.0", dry_run=True)
+    out = capsys.readouterr().out
+    assert "  Encryption: This is Docker Desktop, where encrypted connections to the database and the cache are not " \
+           "proven yet: they stay off for now." in out, out
+    assert "this update encrypts" not in out and tool._tls_turn_on_follows is False
+
+
+def test_the_real_update_says_it_too_before_it_changes_anything(tmp_path, monkeypatch, capsys):
+    tool = _upgrade_onto_tls(tmp_path, monkeypatch, "")
+    monkeypatch.setattr(tool, "_turn_internal_tls_on", lambda **k: "on")
+    _update(tool, tag="v0.41.0")
+    out = capsys.readouterr().out
+    said = "  Encryption: " + dv.internal_tls_due_note({}, "v0.41.0", False)
+    assert out.count(said) == 1 and out.index(said) < out.index("Update to v0.41.0: healthy."), out

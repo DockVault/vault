@@ -3248,6 +3248,52 @@ def internal_tls_due(env, version):
     return bool(parsed) and parsed >= INTERNAL_TLS_SINCE and "INTERNAL_TLS" not in (env or {})
 
 
+def internal_tls_due_note(env, version, desktop):
+    """What update says before it changes anything where it will turn encrypted connections on (internal_tls_due), in
+    words for an administrator; on Docker Desktop (``desktop``), that it leaves them off. None where it does not."""
+    if not internal_tls_due(env, version):
+        return None
+    if desktop:
+        return DESKTOP_TLS_OFF.replace(" (INTERNAL_TLS=off)", "")
+    return ("once the new version is healthy, this update encrypts the connections between the vault and its database "
+            "and cache, as .env has no INTERNAL_TLS line: the database and the cache are started again for it, and if "
+            "the vault does not come back with them it is put back as it was. If the database is not ready for it, the "
+            "update says why and leaves the connections as they are. INTERNAL_TLS=off in .env keeps them off.")
+
+
+# The least memory a release says its container needs to sign people in, in its own matrix entry (versions[X]), in MiB:
+# without and with the SFTP server in the same container. The release moved to says it, never this tool.
+LEAST_MEMORY_KEY = "least_memory_mib"
+MIB = 1024 * 1024
+
+
+def least_memory_declared(matrix, version, sftp_in_container):
+    """The bytes ``version``'s entry in ``matrix`` says its container needs to sign people in, with or without SFTP in
+    it; None where the entry says nothing (a release from before the field, or a matrix without the version). Pure."""
+    versions = (matrix or {}).get("versions") if isinstance(matrix, dict) else None
+    entry = versions.get(str(version or "").lstrip("vV")) if isinstance(versions, dict) else None
+    least = entry.get(LEAST_MEMORY_KEY) if isinstance(entry, dict) else None
+    value = least.get("with_sftp" if sftp_in_container else "without_sftp") if isinstance(least, dict) else None
+    return value * MIB if type(value) is int and value > 0 else None
+
+
+def memory_short_note(limit, least, version, sftp_in_container, least_without_sftp=None):
+    """What update says before it changes anything where the vault's container may use ``limit`` bytes and ``version``
+    needs ``least`` to sign people in (None for either: nothing to say), in words for an administrator: what it means
+    and how to raise it; and, with SFTP in the container, that turning SFTP off is enough where ``least_without_sftp``
+    fits. None where the limit is enough. Pure."""
+    if not limit or not least or limit >= least:
+        return None
+    least_mib = -(-least // MIB)
+    off = (" (or turn SFTP off: without it %s needs %d MiB)" % (version, -(-least_without_sftp // MIB))
+           if sftp_in_container and least_without_sftp and limit >= least_without_sftp else "")
+    return ("the vault's container may use %d MiB, and %s needs at least %d MiB to sign people in%s. With less, people "
+            "signing in at the same time can get its web server ended by the system. Raise the vault's memory limit "
+            "(mem_limit, where you lowered it) to %dm or more%s; the update starts the vault with the limit the "
+            "compose file gives." % (limit // MIB, version, least_mib,
+                             " with SFTP in the same container" if sftp_in_container else "", least_mib, off))
+
+
 def port_free(port, host="0.0.0.0"):
     """True if `port` is free to bind on `host` right now. A real bind probe WITHOUT SO_REUSEADDR -
     that option would let the bind succeed against a port another socket already holds (on Windows
@@ -7854,6 +7900,9 @@ class DockVault:
     _start_checked = False
     # Set by _recreate_stack when it started every container with INTERNAL_TLS on; _wait_secure_healthy acts on it.
     _tls_restarted = False
+    # Set by update where it turns encrypted connections on once the new version is healthy (internal_tls_due): a tls/
+    # that cannot be prepared before then is not said, as the turn-on gives it back to this user and says so.
+    _tls_turn_on_follows = False
     _refusal_words = None
     # What the command line said (main): run a command where the memory may not be enough for it, and never ask.
     _anyway = False
@@ -10150,8 +10199,9 @@ class DockVault:
             try:
                 prepare_tls_folders(self.root)
             except OSError as exc:
-                print(pal.paint("  Could not prepare %s/ beside .env (%s): with INTERNAL_TLS off nothing needs it, so "
-                                "the start goes on." % (TLS_DIR, exc.strerror or exc), "yellow"))
+                if not self._tls_turn_on_follows:
+                    print(pal.paint("  Could not prepare %s/ beside .env (%s): with INTERNAL_TLS off nothing needs it, "
+                                    "so the start goes on." % (TLS_DIR, exc.strerror or exc), "yellow"))
             return True
         tls_dir = self._tls_folder_ready(image)
         if tls_dir is None:
@@ -13103,6 +13153,14 @@ class DockVault:
                       if gains_free_space_floor(current, tag) else None)
         if floor_note:
             print(pal.paint("  Note: " + floor_note, "yellow"))
+        for memory_note in self._memory_notes(matrix, tag, env):
+            print(pal.paint("  Memory: " + memory_note, "yellow"))
+        tls_due = internal_tls_due(env, tag)
+        desktop = tls_due and docker_desktop(docker_engine_kind())
+        tls_note = internal_tls_due_note(env, tag, desktop)
+        if tls_note:
+            print(pal.paint("  Encryption: " + tls_note, "yellow" if desktop else "cyan"))
+        self._tls_turn_on_follows = bool(tls_due and not desktop)
 
         # Refuse an end-of-life target outright -- it is neither offered in the list nor a place to
         # move to. Read the lifecycle from THIS checkout's matrix (the newest view), since a version
@@ -13341,6 +13399,34 @@ class DockVault:
                 raise SystemExit(1)                 # a stage that did not come back healthy: said, and a failure
 
         self._finish_update(tag)
+
+    def _memory_notes(self, matrix, tag, env):
+        """What update says of memory before it changes anything (memory_short_note), for each container of the vault
+        that hashes passwords: its limit as it runs now, against the least the release moved to declares in its own
+        matrix entry (least_memory_declared). Nothing where either is unknown or the limit is enough."""
+        profiles = env.get("COMPOSE_PROFILES", "combined")
+        split = profiles == "split"
+        sftp_in = not split and str(env.get("RUN_SFTP") or "").strip().lower() in ("1", "true", "yes", "on")
+        notes = []
+        for name, sftp in [(self._web_service(profiles), sftp_in)] + ([("vault-sftp", False)] if split else []):
+            limit = self._container_memory_limit(name)
+            note = memory_short_note(limit, least_memory_declared(matrix, tag, sftp), tag, sftp,
+                                     least_memory_declared(matrix, tag, False))
+            if note:
+                notes.append(note if not split else "%s: %s" % (name, note))
+        return notes
+
+    @staticmethod
+    def _container_memory_limit(name):
+        """The bytes the container ``name`` may use, as it runs now (Docker's own record, not the compose file); None
+        without a limit, without such a container, or when Docker cannot be asked."""
+        try:
+            r = subprocess.run(["docker", "inspect", "-f", "{{.HostConfig.Memory}}", name], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        text = (r.stdout or "").strip()
+        return int(text) if r.returncode == 0 and text.isdigit() and int(text) > 0 else None
 
     def _new_set_config(self, env, new_prefix, new_id):
         """new_set_config for this host: where the source .env has no INTERNAL_TLS line, what the Docker engine is is

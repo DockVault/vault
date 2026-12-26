@@ -85,7 +85,14 @@ _DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 
 KINDS = ("direct", "blocked")
 
-_VERSION_KEYS = {"released", "notes", "must_land_here", "support", "vulnerabilities"}
+_VERSION_KEYS = {"released", "notes", "must_land_here", "support", "vulnerabilities", "least_memory_mib"}
+# The least memory, in MiB, a version's container needs to sign people in: the vault at rest, one password hash
+# and what comes with it (app/core/hash_slots.py least_to_sign_in), without and with the SFTP server in the same
+# container. The host tool compares it with the running container's limit before an update changes anything; the
+# number comes from the release moved to, never from the tool. Required from LEAST_MEMORY_FROM on; a test ties the
+# entry of the version being released to the code.
+_LEAST_MEMORY_KEYS = {"without_sftp", "with_sftp"}
+LEAST_MEMORY_FROM = "0.42.0"
 # A version's lifecycle. `eol`/`secure` are always required so no release ships with its status
 # unstated. `code_support`/`security_support` are the extended-support end dates -- features/bug
 # fixes and security fixes can end on different days (the common security-only tail), and either may
@@ -265,6 +272,25 @@ def _printable_string(value: object, where: str) -> str:
     _require(not bad, f"{where} contains non-printable character(s): "
                       + ", ".join(hex(ord(ch)) for ch in bad))
     return text
+
+
+def _validate_least_memory(meta: dict, version: str, where: str) -> None:
+    """`least_memory_mib`: required from LEAST_MEMORY_FROM on, optional before; exactly without_sftp and with_sftp,
+    whole MiB above zero, the second at least the first (the SFTP server only adds)."""
+    least = meta.get("least_memory_mib")
+    if least is None:
+        _require(_sort_key(version) < _sort_key(LEAST_MEMORY_FROM),
+                 f"{where} needs least_memory_mib (from {LEAST_MEMORY_FROM} on): the least memory its container "
+                 "needs to sign people in, without_sftp and with_sftp, in MiB")
+        return
+    _require(isinstance(least, dict), f"{where}.least_memory_mib must be an object")
+    _no_unknown_keys(least, _LEAST_MEMORY_KEYS, f"{where}.least_memory_mib")
+    for key in sorted(_LEAST_MEMORY_KEYS):
+        value = least.get(key)
+        _require(isinstance(value, int) and not isinstance(value, bool) and value > 0,
+                 f"{where}.least_memory_mib.{key} must be a whole number of MiB above zero")
+    _require(least["with_sftp"] >= least["without_sftp"],
+             f"{where}.least_memory_mib.with_sftp is less than without_sftp: the SFTP server only adds")
 
 
 def _no_unknown_keys(mapping: dict, allowed: set[str], where: str) -> None:
@@ -846,6 +872,7 @@ def validate_matrix(data: dict, *, released_ceiling: str | None) -> dict:
             # the person does.
             _require(isinstance(meta["must_land_here"], bool),
                      f"versions[{version}].must_land_here must be a boolean")
+        _validate_least_memory(meta, version, f"versions[{version}]")
         _validate_support(meta.get("support"), f"versions[{version}]")
         _validate_vulnerabilities(meta, version, advisories, f"versions[{version}]")
         # secure and the vulnerability list must agree. A version affected by any advisory, of any

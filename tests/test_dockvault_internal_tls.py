@@ -189,6 +189,26 @@ def test_with_it_off_a_tls_folder_that_cannot_be_prepared_does_not_stop_the_star
         assert "nothing needs it, so the start goes on" in capsys.readouterr().out
 
 
+def test_where_the_update_turns_it_on_afterwards_a_tls_folder_that_cannot_be_prepared_is_not_said(tmp_path, monkeypatch,
+                                                                                               capsys):
+    """The turn-on gives tls/ back to this user and says so (_tls_folder_ready): a line before it saying it could not
+    be prepared would only alarm. Said again without the update's turn-on to follow. mutation: dropping the flag's
+    check says it; a flag set by default stops saying it for every start."""
+    def denied(root):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(dv, "prepare_tls_folders", denied)
+    calls = []
+    monkeypatch.setattr(dv.subprocess, "run", _docker([], calls))
+    tool = _tool(tmp_path, "REDIS_PASSWORD=\n")
+    assert tool._tls_turn_on_follows is False
+    tool._tls_turn_on_follows = True
+    assert tool._ensure_internal_tls() is True and calls == []
+    assert "Could not prepare" not in capsys.readouterr().out
+    tool._tls_turn_on_follows = False
+    assert tool._ensure_internal_tls() is True
+    assert "Could not prepare tls/ beside .env (Operation not permitted)" in capsys.readouterr().out
+
+
 def test_with_it_on_a_tls_folder_of_another_user_is_given_back_or_the_command_is_said(tmp_path, monkeypatch, capsys):
     tool = _tool(tmp_path, "INTERNAL_TLS=on\nREDIS_PASSWORD=cache-password-abc\nDOCKVAULT_IMAGE=ghcr.io/dockvault/vault:v0.40.0\n")
     owned = [["/x/tls"]]

@@ -1201,11 +1201,17 @@ whether it is reversible, whether it requires a backup, and any conditions worth
 starting. A condition may carry a query that finds whether it applies to a deployment, and may say
 that while the query finds rows, going back across that step is not possible until the state is
 undone with the newer version (`blocks_rollback`). A release cannot be cut without an entry, so the
-description is not something a release might forget to write.
+description is not something a release might forget to write. From 0.42.0 on, each release's entry also
+says the least memory its container needs to sign people in, without and with SFTP in the same container
+(`least_memory_mib`).
 
 `dockvault.py update` reads it. It tells you what the hop involves before doing anything, takes a
 backup when one is required, and, run interactively, asks you to type an acknowledgement for a change
-that cannot be rolled back. `--dry-run` reports the plan and changes nothing. An upgrade it cannot find a
+that cannot be rolled back. `--dry-run` reports the plan and changes nothing. Both say, before
+anything changes, where the vault's container, as it runs now, may use less memory than the release
+it moves to needs, and how to raise it; and, where `.env` has no `INTERNAL_TLS` line, that the update
+will encrypt the connections to the database and the cache once the new version is healthy. An
+upgrade it cannot find a
 description for is treated as the riskiest case rather than assumed safe. A downgrade is described by the
 upgrade it takes back: along upgrades the matrix marks reversible it says so, and it is refused across one
 it marks irreversible; it always takes a backup first, as there are no down-migrations. Of the conditions
