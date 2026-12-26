@@ -858,3 +858,29 @@ def test_a_call_taken_before_the_subscribe_answer_came_closes_its_nameless_ring_
     the answer to the subscribe (which brings the key) has come: the call's own ring closes at once, the nameless one
     once the answer is there."""
     assert seen["close_call_during_start"] == {"asked": 1, "early": ["ring"], "after": ["ring", "nameless ring"]}
+
+
+def test_every_page_a_notice_opens_is_kept_for_the_sign_in():
+    """A tapped notice's address on the sign-in page (static/js/app.js keepNoticeForSignIn): whatever the vault's worker
+    opens is kept and opened after the sign-in, and nothing else is. Mutation: without "#calendar" there, a tapped
+    reminder of an event opens the first page after the sign-in: caught."""
+    script = r"""
+const fs = require('fs');
+const read = (name) => fs.readFileSync('static/js/' + name, 'utf8').replace(/\r\n/g, '\n');
+const keep = /^function keepNoticeForSignIn\(url\) \{[\s\S]*?^\}\n/m.exec(read('app.js'))[0];
+const opens = new Function('return ' + /^const NOTICE_URL = (.*);$/m.exec(read('download-sw.js'))[1])();
+const kept = new Function('url', "let _hashForSignIn = '', currentUser = null, _replacing = false, "
+    + '_signInReloadStarted = false, authToken = null;' + keep + 'keepNoticeForSignIn(url); return _hashForSignIn;');
+const out = {};
+for (const url of JSON.parse(process.argv[2])) out[url] = [opens.test(url), kept(url)];
+console.log(JSON.stringify(out));
+"""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    pages = [f"/#chat={CID}", "/#rooms", "/#calendar"]
+    others = ["/#settings", "/#calendar/x", "https://evil.example/#calendar", "/#chat=../x"]
+    run = subprocess.run([node, "-", json.dumps(pages + others)], input=script, cwd=ROOT, capture_output=True,
+                         text=True, encoding="utf-8", timeout=60)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == {**{url: [True, url[1:]] for url in pages}, **{url: [False, ""] for url in others}}

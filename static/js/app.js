@@ -2976,7 +2976,7 @@ let _hashForSignIn = '';
 // when the page starts reads it from the address, as it reads the link of a load (enterAuthedSession). A page on its
 // way to the sign-in page keeps nothing: the page that replaces it opens no link it did not bring.
 function keepNoticeForSignIn(url) {
-    const m = /^\/(#chat=[0-9a-f-]{36}|#rooms)$/i.exec(String(url || ''));
+    const m = /^\/(#chat=[0-9a-f-]{36}|#rooms|#calendar)$/i.exec(String(url || ''));
     if (!m || currentUser || _replacing || _signInReloadStarted) return;
     if (!authToken) { _hashForSignIn = m[1]; return; }
     try { history.replaceState(dvHistoryState(null), '', location.pathname + location.search + m[1]); } catch (_) {}
