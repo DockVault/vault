@@ -139,6 +139,38 @@ async function oneself() {
     }
 }
 
+/** What a page of today says of the wraps of later ones, with no word from its caller of which suite it is. */
+async function later() {
+    const { inputs } = VECTORS.cases[0];
+    const wrap = Uint8Array.from(Buffer.from(joined(inputs.wrap), 'base64'));
+    const changed = (length, ...bytes) => {
+        const out = new Uint8Array(length);
+        out.set(wrap.subarray(0, Math.min(length, wrap.length)));
+        for (const [at, value] of bytes) out[at] = value;
+        return Buffer.from(out).toString('base64');
+    };
+    const suite = (number) => [[6, number >> 8], [7, number & 0xff]];
+    const wraps = {
+        'version 5': changed(165, [4, 5]),
+        'version 5 at the length of a hybrid wrap': changed(1733, [4, 5]),
+        'suite 0x0282, a hybrid wrap': changed(1733, ...suite(0x0282)),
+        'suite 0x0282 at the length of today': changed(165, ...suite(0x0282)),
+        "the kind's own next suite": changed(1733, ...suite(0x02c2)),
+        'version 3': changed(165, [4, 3]),
+        'a suite this build has for a note': changed(165, ...suite(0x0261)),
+        "today's suite at another length": changed(1733),
+        'another purpose': changed(165, [5, 8]),
+    };
+    const reader = await keyOf(inputs.recipient_key);
+    const out = { good: toHex(await lib.unwrapKeyFrom('notecopy', changed(165), hex(inputs.sealed), contextOf(inputs),
+        reader, pointOf(inputs.sender_key))) };
+    for (const [name, one] of Object.entries(wraps)) {
+        out[name] = await refusalOf(() => lib.unwrapKeyFrom('notecopy', one, hex(inputs.sealed), contextOf(inputs),
+            reader, pointOf(inputs.sender_key)));
+    }
+    return out;
+}
+
 /** Not every engine refuses a point's other spellings: this one takes 06, 07 and a byte too many for the point. */
 async function lenient() {
     const [{ inputs, sender, K }] = VECTORS.cases;
@@ -207,6 +239,7 @@ async function kept() {
     for (const w of GIVEN.waiting || []) out.waited.push(await open(w));
     out.writer = await writer();
     out.oneself = await oneself();
+    out.later = await later();
     out.lenient = await lenient();
     out.kept = await kept();
     process.stdout.write(JSON.stringify(out));

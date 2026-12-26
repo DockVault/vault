@@ -164,6 +164,20 @@ def test_a_kind_for_oneself_takes_nobody_else(seen):
                                "read": "WRAP_INVALID @ unwrapKeyFrom.sender"}
 
 
+def test_a_wrap_of_a_later_page_is_told_as_one_and_never_as_damaged(seen):
+    """No caller states a suite here: what the header names decides. Mutation: the kind's own suite where none is
+    stated, which calls the first hybrid wrap damaged."""
+    got = dict(seen["later"])
+    assert got.pop("good") == FIRST["K"]
+    newer = {"version 5": "version", "version 5 at the length of a hybrid wrap": "version",
+             "suite 0x0282, a hybrid wrap": "suite", "suite 0x0282 at the length of today": "suite",
+             "the kind's own next suite": "suite"}
+    wrong = {"version 3": "version", "a suite this build has for a note": "suite",
+             "today's suite at another length": "header-and-length", "another purpose": "purpose"}
+    assert got == {**{name: f"WRAP_UNSUPPORTED @ unwrapKeyFrom.{step}" for name, step in newer.items()},
+                   **{name: f"WRAP_INVALID @ unwrapKeyFrom.{step}" for name, step in wrong.items()}}
+
+
 def test_a_point_has_one_spelling_whatever_the_engine_takes(seen):
     got = seen["lenient"]
     assert got["wrote"] == ["INVALID_INPUT @ wrapKeyFor.recipient"] * 2

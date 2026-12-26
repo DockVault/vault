@@ -362,7 +362,9 @@ rule of version 3 (its section 11, step 3): a suite this build has for another k
 A stated suite the kind does not have asks for no type of key: the step of the suite answers it. The same holds for the
 kind's hybrid suite where the reader has a P-384 key. That is a wrap of a later page, for a key this one does not
 have, and the answer is *unsupported*. So a page states the suite the header names, and tells the person to load the
-page again, not that their note is damaged.
+page again, not that their note is damaged. The reader of section 4.4 looks at the header itself where the caller
+states none: the first hybrid wrap to somebody else is then *unsupported* for every page from before it, whatever its
+length. A suite the reader has, in another length than its own, is damaged.
 
 | Step | What is wrong | Answer |
 |---|---|---|

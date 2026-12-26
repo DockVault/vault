@@ -2696,14 +2696,18 @@ class ECCCryptoLibrary {
      * or somebody who has the reader's own key, and nothing of whose key it is: the wrap names no sender's id. Take the
      * key from one's own look at the person who is shown as the sender, never from beside the wrap.
      *
-     * @param {{privateKey: CryptoKey, suiteId: (string|undefined)}} ownKey `suiteId`, what noteWrapSuite says of the
-     *   wrap: a later page's is then told as such, not as damaged
+     * A wrap of a later page (a later version, or a suite this build does not have) is WRAP_UNSUPPORTED, never damaged:
+     * the person loads the page again. The suite is read from the wrap's header, so no caller can leave that out.
+     *
+     * @param {{privateKey: CryptoKey, suiteId: (string|undefined)}} ownKey `suiteId` where the item names one beside the
+     *   wrap: the header must then name the same
      */
     async unwrapKeyFrom(kind, wrapped, sealedText, context, ownKey, senderPoint) {
         const W = 'unwrapKeyFrom';
         const given = this._keyOnlyGiven(kind, context, ownKey, senderPoint, W);
         const bytes = this._sealedTextBytes(sealedText, W);
-        return this._openWrapV4(kind, wrapped, { ...given, suiteId: (ownKey || {}).suiteId }, async (use) => {
+        const { suiteId = this.noteWrapSuite(wrapped) || undefined } = ownKey || {};
+        return this._openWrapV4(kind, wrapped, { ...given, suiteId }, async (use) => {
             this._checkSealedText(bytes, W);
             return this._textHash(use, bytes);
         }, W);
