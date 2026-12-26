@@ -43,8 +43,15 @@ def _load_axe(page: Page) -> None:
         assert page.evaluate("() => typeof window.axe === 'object' && typeof window.axe.run === 'function'")
 
 
+# A window that is still fading in shows its colours mixed with what is behind it. What goes round for ever is not
+# waited for.
+STANDS_STILL = """() => document.getAnimations().every((a) => a.playState !== 'running'
+    || a.effect.getComputedTiming().endTime === Infinity)"""
+
+
 def _findings(page: Page, where: str, root: str = None) -> list:
     _load_axe(page)
+    page.wait_for_function(STANDS_STILL, timeout=10000)
     found = page.evaluate(RUN_AXE, root)
     report = os.environ.get("AXE_REPORT")        # optional: every finding, in full, one JSON line each
     if report:
