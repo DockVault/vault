@@ -239,7 +239,7 @@ def test_an_upload_whose_folder_went_meanwhile_ends_and_leaves_the_top_of_the_va
                               url=SimpleNamespace(path="/"), method="POST", json=nothing)
     with w.factory() as db, pytest.raises(api.RefusedWithMore) as refused:
         run_coroutine(to_the_end(api._complete_chunked_upload(
-            people.vault, session, request, db.get(m.User, people.owen), db, None, nothing, [])))
+            people.vault, session, request, db.get(m.User, people.owen), db, None, None, nothing, [])))
     said = refused.value
     assert (said.status_code, said.detail, said.more) == (409, _GONE["folder"], {"reason": "folder_gone"})
     assert [f["id"] for f in _rows(w, "files")] == [top], "the file at the top, and no other"

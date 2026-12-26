@@ -103,8 +103,9 @@ def test_a_sign_out_ends_the_wait_and_nothing_more_is_sent():
 def test_the_uploads_the_listing_and_the_previews_go_through_it():
     js = strip_comments(APP_JS.read_text(encoding="utf-8"))
     assert "const send = () => _fetchWhenFree(url, sent, () => {" in js     # every request of an upload (_send)
-    assert re.search(r"const reads = \(headers\['X-Vault-Password'\] \|\| options\.whenFree\) && "
-                     r"\(options\.method \|\| 'GET'\) === 'GET';\s+"
+    assert re.search(r"const reads = options\.whenFree \|\| "
+                     r"\(vaultHeaderNames\(false\)\.some\(\(name\) => headers\[name\]\)\s+"
+                     r"&& \(options\.method \|\| 'GET'\) === 'GET'\);\s+"
                      r"const sent = \{ \.\.\.options, headers \};\s+"
                      r"delete sent\.list;\s+delete sent\.onBusy;\s+"
                      r"if \(options\.list\) sent\.signal = options\.list\.signal;\s+"

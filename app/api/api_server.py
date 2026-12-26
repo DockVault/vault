@@ -27320,17 +27320,17 @@ async def open_vault_once(
         return none
     sign_in = getattr(current_user, "_sign_in_id", None)
     remembered = _vault_password_remembered_minutes(db, current_user, vault)
-    stands = None
+    earlier = None
     if not opening.password:
-        stands = vault_receipts.look(opening.stored, vault_receipts.STORED, sign_in=sign_in, vault_id=vault_id,
-                                     user_id=current_user.id, password_hash=password_hash,
-                                     remember_minutes=remembered)
-        if not stands.good:
-            raise PasswordRequiredError("Vault password is required", vault_id, stands.reason, stands.hours)
+        earlier = vault_receipts.look(opening.stored, vault_receipts.STORED, sign_in=sign_in, vault_id=vault_id,
+                                      user_id=current_user.id, password_hash=password_hash,
+                                      remember_minutes=remembered)
+        if not earlier.good:
+            raise PasswordRequiredError("Vault password is required", vault_id, earlier.reason, earlier.hours)
     if not sign_in:
         return none
     return vault_receipts.give(sign_in=sign_in, vault_id=vault_id, user_id=current_user.id,
-                               password_hash=password_hash, remember_minutes=remembered, stands=stands)._asdict()
+                               password_hash=password_hash, remember_minutes=remembered, stands=earlier)._asdict()
 
 
 @app.post("/vaults/{vault_id}/delete")
