@@ -27288,8 +27288,9 @@ async def unset_vault_favorite(
 
 
 class VaultOpening(BaseModel):
-    """What opens a vault with a password: the password, or the stored receipt it gave before."""
-    password: Optional[str] = Field(default=None, max_length=1024)
+    """What opens a vault with a password: the password, or the stored receipt it gave before. Whatever may be a vault's
+    password opens it: no length is refused here that is taken where one is made."""
+    password: Optional[str] = None
     stored: Optional[str] = Field(default=None, max_length=512)
 
 
@@ -27305,8 +27306,8 @@ async def open_vault_once(
     as X-Vault-Receipt with each request into the vault, and ``stored``, which the browser may keep and which gives both
     anew here until the password may no longer be remembered (null where it may not be at all). How long each is good is
     said in seconds. A wrong password counts as everywhere; a stored receipt that is no good counts nothing and is
-    answered 401, with the ``reason`` where it was good once. A vault without a password, and a session that carries no
-    sign-in of its own, get none: ``open`` is null."""
+    answered 401, with the ``reason`` where it was good once. A vault without a password (``has_password`` says so), and a
+    session that carries no sign-in of its own, get none: ``open`` is null."""
     from app.core import vault_receipts
     vault_service = VaultService(db, PermissionService(db))
     # Read before the password is checked: one changed meanwhile gives a receipt that is void, and never one for a
@@ -27315,7 +27316,8 @@ async def open_vault_once(
     # No passcode opens this door: one that may be used so often, or for so long, would give a receipt good for longer.
     vault = await _off_the_loop(vault_service).get_vault(vault_id, current_user, opening.password,
                                                          require_password=False)
-    none = {"open": None, "stored": None, "open_seconds": None, "stored_seconds": None, "hours": None}
+    none = {"open": None, "stored": None, "open_seconds": None, "stored_seconds": None, "hours": None,
+            "has_password": bool(password_hash)}
     if not password_hash:
         return none
     sign_in = getattr(current_user, "_sign_in_id", None)
@@ -27329,8 +27331,14 @@ async def open_vault_once(
             raise PasswordRequiredError("Vault password is required", vault_id, earlier.reason, earlier.hours)
     if not sign_in:
         return none
-    return vault_receipts.give(sign_in=sign_in, vault_id=vault_id, user_id=current_user.id,
-                               password_hash=password_hash, remember_minutes=remembered, stands=earlier)._asdict()
+    given = vault_receipts.give(sign_in=sign_in, vault_id=vault_id, user_id=current_user.id,
+                                password_hash=password_hash, remember_minutes=remembered, stands=earlier)
+    return {**given._asdict(), "has_password": True}
+
+
+class VaultDeletion(BaseModel):
+    """The password of the vault that is deleted. In a header it could have the letters of a few alphabets only."""
+    password: Optional[str] = None
 
 
 @app.post("/vaults/{vault_id}/delete")
@@ -27340,6 +27348,7 @@ async def open_vault_once(
 async def delete_vault(
     vault_id: uuid.UUID,
     request: Request,
+    deletion: Optional[VaultDeletion] = None,
     vault_password: Optional[str] = None,
     x_vault_password: Optional[str] = Header(None),
     current_user: User = Depends(get_current_user),
@@ -27355,10 +27364,9 @@ async def delete_vault(
     vault_service = VaultService(db, permission_service)
     audit_logger = AuditLogger(db)
 
-    # Accept the vault password via the X-Vault-Password header (the convention every other
-    # password-gated vault route uses) OR the legacy query param, so a password never has to
-    # ride the URL query string (where it would land in access logs).
-    effective_vault_password = x_vault_password or vault_password
+    # The vault's password in the body, or in the X-Vault-Password header, or as the legacy query parameter: it never
+    # has to ride the URL query string (where it would land in access logs).
+    effective_vault_password = (deletion.password if deletion else None) or x_vault_password or vault_password
 
     # Get vault first to check permissions and validate password
     try:

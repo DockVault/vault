@@ -48,32 +48,34 @@ def _sftp(username, password):
 _CAPS = ["vault.see_info", "vault.see_files", "file.download"]
 
 
-def _mint_passcode_cred(admin, vault_id):
+def _mint_passcode_cred(admin, vault_id, password=_PW):
     """A temp cred that proves the vault password (required to issue a passcode) — so it carries the
     SFTP fingerprint proof AND a passcode."""
     scope = {"v": 1, "pages": ["vaults"], "caps": [], "vault_caps_default": _CAPS, "temp": {}}
     body = admin.post("/auth/temp-credentials", json={
         "validity_minutes": 60, "scope": scope, "vault_access_mode": "selected",
-        "selected_vaults": [{"vault_id": vault_id, "caps": _CAPS, "password": _PW, "issue_passcode": True}]}).json()
+        "selected_vaults": [{"vault_id": vault_id, "caps": _CAPS, "password": password, "issue_passcode": True}]}).json()
     assert body["passcodes"], "expected a passcode to be issued"
     return body["temp_username"], body["credential"]
 
 
-def test_passcode_credential_authorized_over_sftp(admin):
+@pytest.mark.parametrize("password", [_PW, "Κλειδί-Θυρίδας-9!"], ids=["ascii", "greek"])
+def test_passcode_credential_authorized_over_sftp(admin, password):
     admin.put("/settings", json={"temp_passcodes_enabled": True})
-    v = admin.create_vault(name=unique("sftppc"), password=_PW)
+    v = admin.create_vault(name=unique("sftppc"), password=password)
     vid, vname = v["id"], v["name"]
     try:
+        opened = admin.post(f"/vaults/{vid}/receipts", json={"password": password}).json()["open"]
         admin.post(f"/vaults/{vid}/files", files=[("files", ("f.txt", b"sftp-secret", "text/plain"))],
-                   headers={"X-Vault-Password": _PW}).raise_for_status()
-        user, cred = _mint_passcode_cred(admin, vid)
+                   headers={"X-Vault-Receipt": opened}).raise_for_status()
+        user, cred = _mint_passcode_cred(admin, vid, password)
         with _sftp(user, cred) as s:
             assert vname in set(s.listdir("/"))                 # password-protected vault is reachable
             assert "f.txt" in set(s.listdir(f"/{vname}"))
             with s.open(f"/{vname}/f.txt", "rb") as fh:
                 assert fh.read() == b"sftp-secret"              # downloadable without the real password
     finally:
-        admin.delete_vault(vid, vault_password=_PW)
+        admin.post(f"/vaults/{vid}/delete", json={"password": password}).raise_for_status()
 
 
 def test_password_change_voids_sftp_proof(admin):

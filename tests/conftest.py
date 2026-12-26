@@ -1744,6 +1744,10 @@ PERSONAL_SKIPS = {
     "tests/test_api_chat.py::test_an_account_with_other_vaults_is_still_refused_naming_only_those":
         VAULTS_GO_WITH_THE_ACCOUNT,
     "tests/test_ui_temp_passcode_mint.py": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_vault_receipts.py::test_a_temporary_login_gets_its_own_for_the_password_and_none_for_its_passcode":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_vault_receipts.py::test_a_temporary_login_is_made_with_a_password_in_any_letters":
+        NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_upload_links.py::test_receivers_toggle_and_cap_persist": RECEIVER_CAP_PINNED,
     "tests/test_api_dashboard.py::test_active_connections_forbidden_for_non_admin": NOT_SERVED_HERE,
     "tests/test_api_dashboard.py::test_security_metrics_forbidden_for_non_admin": NOT_SERVED_HERE,

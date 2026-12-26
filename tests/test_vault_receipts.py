@@ -173,6 +173,15 @@ def test_one_from_the_future_is_none_but_for_clocks_that_differ():
     assert _look(_give(now=NOW + vr.CLOCKS + 1).open, vr.OPEN) == vr.Look(False)
 
 
+def test_a_clock_put_back_before_a_renewal_makes_none_that_is_void_at_once():
+    """Mutation: given by the clock alone: caught."""
+    first = _give()
+    again = _give(stands=_look(first.stored, vr.STORED, NOW - 30), now=NOW - 30)
+    for at in (NOW - 30, NOW, NOW + 5 * 60):
+        assert _look(again.open, vr.OPEN, at).good and _look(again.stored, vr.STORED, at).good, at
+    assert _look(again.open, vr.OPEN, NOW + 12 * HOUR).reason == "latest_end"
+
+
 def test_none_is_given_without_a_sign_in_a_password_or_for_a_bad_one():
     for change in ({"sign_in": ""}, {"password_hash": ""}, {"stands": vr.Look(False, vr.CHANGED)}):
         with pytest.raises(ValueError):
@@ -300,7 +309,33 @@ def test_a_changed_password_is_said_and_a_taken_away_one_asks_nothing(world):
     assert refused.value.reason == "password_changed"
     world.db.get(m.Vault, world.vault_id).password_hash = None
     world.db.commit()
-    assert world.ask(receipt=given["open"]) and world.give(password="anything")["open"] is None
+    now = world.give(password="anything")
+    assert world.ask(receipt=given["open"]) and now["open"] is None and now["has_password"] is False
+
+
+def test_a_password_changed_while_it_is_checked_gives_nothing_for_the_new_one(world, monkeypatch):
+    """What the receipt is bound to is read before the password is checked. Mutation: read after it: caught, the
+    receipt would open the vault under a password nobody typed."""
+    ask = VS.VaultService.get_vault
+
+    def and_changes(self, *a, **kw):
+        found = ask(self, *a, **kw)
+        world.db.get(m.Vault, world.vault_id).password_hash = hash_password("Another-one-2")
+        world.db.commit()
+        return found
+    monkeypatch.setattr(VS.VaultService, "get_vault", and_changes)
+    given = world.give(password="Its-Password-1")
+    monkeypatch.undo()
+    with pytest.raises(VS.PasswordRequiredError) as refused:
+        world.ask(receipt=given["open"])
+    assert refused.value.reason == "password_changed"
+
+
+def test_whatever_may_be_a_vaults_password_opens_it(world):
+    for password in ("Κλειδί-Θυρίδας-9!", " with a space at each end ", "long " * 300 + "9!"):
+        world.db.get(m.Vault, world.vault_id).password_hash = hash_password(password)
+        world.db.commit()
+        assert world.ask(receipt=world.give(password=password)["open"])
 
 
 def test_the_refusal_carries_the_vault_and_the_reason(world):
@@ -377,9 +412,21 @@ def test_a_temporary_login_of_the_owner_has_its_own_and_not_the_owners(world):
 def test_a_session_without_a_sign_in_of_its_own_gets_none(world, sign_in):
     old = SimpleNamespace(id=world.user.id, username="ada", role=m.RoleEnum.USER, _sign_in_id=sign_in)
     assert world.give(user=old, password="Its-Password-1") == {
-        "open": None, "stored": None, "open_seconds": None, "stored_seconds": None, "hours": None}
+        "open": None, "stored": None, "open_seconds": None, "stored_seconds": None, "hours": None,
+        "has_password": True}
     with pytest.raises(VS.InvalidPasswordError):
         world.give(user=old, password="wrong")
+
+
+def test_a_bad_one_beside_a_passcode_leaves_it_to_the_passcode(world, monkeypatch):
+    """Mutation: refused without asking the passcode: caught."""
+    monkeypatch.setattr(VS.VaultService, "_redeem_temp_passcode",
+                        lambda self, user, vault, passcode, *a: passcode == "a-passcode")
+    token = VS.set_current_vault_passcode("a-passcode")
+    try:
+        assert world.ask(receipt="rubbish")
+    finally:
+        VS.reset_current_vault_passcode(token)
 
 
 def test_a_passcode_gives_none(world):
@@ -415,8 +462,13 @@ ENOUGH = {
     "POST /vaults/{vault_id}/zk/seal-names",
 }
 NEEDS_NONE = {"GET /vaults/{vault_id}"}         # but a bad one that is sent is refused: the page learns of a change
-# The password itself: it cannot be undone, or it hands the access on for longer than the sign-in.
-ITSELF = {"POST /vaults/{vault_id}/delete", "PUT /vaults/{vault_id}/password", "POST /devices/{device_id}/grants"}
+IN_ITS_BODY = {"POST /chat/conversations/{conversation_id}/messages"}       # by vault: its files may be of several
+# The password itself: it cannot be undone, or it hands the access on for longer than the sign-in, or it is a look at
+# what somebody did, with receipts of its own (app/core/vault_unlock_receipts.py).
+ITSELF = {"POST /vaults/{vault_id}/delete", "PUT /vaults/{vault_id}/password", "POST /devices/{device_id}/grants",
+          "POST /activity/vaults/{vault_id}/unlock", "POST /compliance/cases/{case_id}/vaults/{vault_id}/unlock",
+          "POST /me/compliance-access/vaults/{vault_id}/unlock"}
+IN_A_LIST = {"POST /auth/temp-credentials"}     # the password itself too, in a list whose fields have no types
 GIVES = {"POST /vaults/{vault_id}/receipts"}
 # Passwords that are no vault's, or one that is only being chosen.
 OTHERS = {
@@ -426,7 +478,24 @@ OTHERS = {
     "POST /users/me/passkeys/register/options", "PUT /second-factor/actions/{key}", "PUT /users/me/preferences",
     "PATCH /users/{user_id}", "POST /note-link-tags", "PATCH /note-link-tags/{tag_id}", "POST /receiver-tags",
     "PATCH /receiver-tags/{tag_id}", "POST /note-links", "POST /public-links", "POST /receivers", "POST /vaults",
+    "POST /email/profiles", "POST /email/profiles/test", "PUT /email/profiles/{profile_id}",
+    "POST /room-invitations/accept",
+    "POST /compliance/cases",                   # "password_override": whether it reads a vault without its password
 }
+
+
+def _routes():
+    """(method and path, route) for every route there is, those of the routers with the path they are reached by."""
+    from fastapi.routing import APIRoute, _IncludedRouter
+
+    def walk(found, prefix):
+        for route in found:
+            if isinstance(route, _IncludedRouter):
+                yield from walk(route.original_router.routes, prefix + route.include_context.prefix)
+            elif isinstance(route, APIRoute):
+                for method in route.methods - {"HEAD", "OPTIONS"}:
+                    yield f"{method} {prefix}{route.path}", route
+    return walk(S.app.router.routes, "")
 
 
 def _fields(annotation, seen):
@@ -446,26 +515,29 @@ def _fields(annotation, seen):
 def _asked(route):
     """The names of all a route is given: its parameters, and the fields of its body."""
     import inspect
-    out = []
-    for name, parameter in inspect.signature(inspect.unwrap(route.endpoint)).parameters.items():
-        out += [name] + _fields(parameter.annotation, set())
+    import typing
+    out, endpoint = [], inspect.unwrap(route.endpoint)
+    types = typing.get_type_hints(endpoint)         # which some files write as text
+    for name in inspect.signature(endpoint).parameters:
+        out += [name] + _fields(types.get(name), set())
     return out
 
 
 def test_every_route_that_takes_a_password_says_whether_a_receipt_is_enough():
     """A new one fails here until it is in one of the lists. Mutations: a route that takes the header and no receipt,
-    one more route that takes a receipt, a body with a vault's password: caught."""
-    asked = {}
-    for route in S.app.routes:
-        if getattr(route, "endpoint", None) and getattr(route, "methods", None):
-            for method in route.methods - {"HEAD", "OPTIONS"}:
-                asked[f"{method} {route.path}"] = _asked(route)
+    one more route that takes a receipt, a body with a vault's password, each in the app's own file and in a
+    router's: caught."""
+    asked = {name: _asked(route) for name, route in _routes()}
+    assert len(asked) >= 500, "the routes of the routers are looked at too"
     receipts = {r for r, names_ in asked.items() if "x_vault_receipt" in names_}
     assert receipts == ENOUGH | NEEDS_NONE
+    assert {r for r, names_ in asked.items() if any("receipt" in n for n in names_)} == (
+        receipts | IN_ITS_BODY)
     assert {r for r, names_ in asked.items() if "x_vault_password" in names_} == receipts | {
         "POST /vaults/{vault_id}/delete"}
     assert {r for r, names_ in asked.items() if any("password" in n for n in names_)} == (
-        ENOUGH | NEEDS_NONE | ITSELF | GIVES | OTHERS)
+        ENOUGH | NEEDS_NONE | IN_ITS_BODY | ITSELF | GIVES | OTHERS)
+    assert {r for r, names_ in asked.items() if "selected_vaults" in names_} == IN_A_LIST
     both = {r for r, names_ in asked.items() if "x_dest_vault_password" in names_}
     assert both == {r for r, names_ in asked.items() if "x_dest_vault_receipt" in names_} == {
         "POST /vaults/{vault_id}/files/{file_id}/copy", "POST /vaults/{vault_id}/files/{file_id}/move"}
@@ -476,8 +548,11 @@ def test_a_receipt_reaches_the_door_only_from_where_it_is_enough():
     for these, which ask for the password itself. (That a vault's password is checked at no other door:
     tests/test_a_repeated_wrong_password.py.)"""
     without = {}
-    for path in ("app/api/api_server.py", "app/api/chat_router.py", "app/core/chat.py", "app/core/rooms.py"):
-        tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "get_vault(" not in text:
+            continue
+        tree = ast.parse(text)
         for function in ast.walk(tree):
             if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue

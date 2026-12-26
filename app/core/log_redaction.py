@@ -142,7 +142,7 @@ _TEXT_SECRET_SUBS = _subs("(?<!/)", r"[^/\s?#\"']+", r"[^\s?#\"]+", r"(?:[/\s?#\
 # Secrets that ride the QUERY: the /?invite=<token> and /?reset=<token> landing links (the token rides
 # the query on the initial page load, before the client strips it from the address bar), and any
 # parameter whose name says it holds a secret, such as the legacy ?vault_password= an API client may
-# still send to POST /vaults/{id}/delete (the web app uses the X-Vault-Password header). The name is
+# still send to POST /vaults/{id}/delete (the web app sends it in the body). The name is
 # matched loosely on purpose: masking a harmless value costs nothing.
 _SECRET_WORD_RE = re.compile("(?i)password|passcode|secret|token")
 _LINK_NAME_RE = re.compile("(?i)invite|reset|room_invitation")

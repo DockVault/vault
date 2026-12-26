@@ -106,7 +106,8 @@ def give(*, sign_in: str, vault_id, user_id, password_hash: str, remember_minute
         raise ValueError("a receipt is bound to a sign-in and a vault's password, and one of them is not there")
     if stands is not None and not stands.good:
         raise ValueError("no receipt is given for one that is no good")
-    given = _now(now)
+    # Never before the password was typed, also where the clock was put back a little since: it would be void at once.
+    given = max(_now(now), stands.typed) if stands else _now(now)
     typed = stands.typed if stands else given
     latest = stands.latest if stands else given + max(LONGEST, remember_minutes * 60)
     of = dict(sign_in=sign_in, vault_id=vault_id, user_id=user_id, password_hash=password_hash, typed=typed,

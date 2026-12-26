@@ -183,7 +183,45 @@ def test_nothing_to_keep_where_the_password_is_never_remembered(world):
     assert _said(_give(owner, vault, stored=before)) == (401, REFUSED, "remembered")
 
 
+@pytest.mark.parametrize("password", ["Κλειδί-Θυρίδας-9!", " A space at each end 9! ", "Long-9! " * 137 + "x"],
+                         ids=["greek", "spaces", "1097 characters"])
+def test_a_password_of_any_letters_serves_from_making_to_deleting(world, password):
+    """Opening the vault, a file put in, the password given again to be changed, and the vault deleted. By SFTP:
+    test_sftp_passcode.py. Mutation: the opening takes 1024 characters at most: caught."""
+    owner = world[0]
+    vault = owner.create_vault(name=unique("any"), password=password)["id"]
+    receipt = {"X-Vault-Receipt": _open(owner, vault, password)["open"]}
+    owner.post(f"/vaults/{vault}/files", files=[("files", ("plan.txt", b"the plan", "text/plain"))],
+               headers=receipt).raise_for_status()
+    changed = owner.put(f"/vaults/{vault}/password", json={"current_password": password, "new_password": password})
+    assert changed.status_code == 200, changed.text
+    wrong = owner.post(f"/vaults/{vault}/delete", json={"password": password[:-1]})
+    assert _said(wrong) == (401, WRONG, None)
+    assert _said(owner.post(f"/vaults/{vault}/delete", json={})) == (401, REFUSED, None)
+    gone = owner.post(f"/vaults/{vault}/delete", json={"password": password})
+    assert gone.status_code in (200, 204), gone.text
+    assert owner.get(f"/vaults/{vault}").status_code == 404
+
+
+def test_a_temporary_login_is_made_with_a_password_in_any_letters(admin):
+    password, caps = "Κλειδί-Θυρίδας-9!", ["vault.see_info", "vault.see_files", "file.download"]
+    vault = admin.create_vault(name=unique("any"), password=password)["id"]
+    try:
+        for given, status in ((password[:-1], 400), (password, 200)):
+            made = admin.post("/auth/temp-credentials", json={
+                "validity_minutes": 60, "vault_access_mode": "selected",
+                "scope": {"v": 1, "pages": ["vaults"], "caps": [], "vault_caps_default": caps, "temp": {}},
+                "selected_vaults": [{"vault_id": vault, "caps": caps, "password": given}]})
+            assert made.status_code == status, made.text
+    finally:
+        admin.delete_vault(vault, vault_password=password)
+
+
 def test_a_vault_without_a_password_gives_none(world):
     owner = world[0]
     vault = owner.create_vault(name=unique("plain"))
-    assert _give(owner, vault["id"], password="anything").json()["open"] is None
+    said = _give(owner, vault["id"], password="anything").json()
+    assert said["open"] is None and said["has_password"] is False
+    # A page of an earlier version says it is JSON and sends no body.
+    gone = owner.post(f"/vaults/{vault['id']}/delete", headers={"Content-Type": "application/json"})
+    assert gone.status_code in (200, 204), gone.text
