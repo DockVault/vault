@@ -167,7 +167,7 @@ def _route_call(where, name):
         elif param.name.endswith("_id") and param.name != "folder_id":
             kwargs[param.name] = uuid.uuid4()
         elif param.name.startswith("x_") or param.name in ("vault_password", "folder_id", "file_password",
-                                                                "replaces"):
+                                                                "replaces", "deletion"):
             kwargs[param.name] = None
         elif param.annotation is dict:
             kwargs[param.name] = {}           # a JSON body read before the route's try

@@ -1844,7 +1844,8 @@ def test_the_source_half_on_code_only():
     retry = run.index("return await this._run(id);")
     assert run.rindex("it._running = false;", 0, retry) > run.index("missing_chunks")
     assert run.count("} finally {\n            this._aborts.delete(it._abort);\n            it._running = false;\n"
-                     "            if (taken) this._nameIsTaken(it, taken);\n        }") == 1
+                     "            if (taken) this._nameIsTaken(it, taken);\n"
+                     "            if (again) this.resume(id);\n        }") == 1
     # The refusal is decided on the row as it is THEN; no snapshot of it is taken at entry.
     assert "waitingForFile" not in cancel and cancel.count("if (it.status === 'needs-file') {") == 1
     assert cancel.index("it.cancelled = false;") < cancel.index("if (it.status === 'needs-file') {")
