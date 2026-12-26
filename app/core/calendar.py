@@ -126,6 +126,7 @@ class Save:
     key wrapped for them, or None for who has no encryption key, or one the organiser did not say yes to.
     ``times``: (start, end, what) in UTC, by their start. ``months``: the first and last, only where no times are
     sent. ``out``: whom this change takes out; where they left by themselves meanwhile, they cannot come back.
+    ``asked``: the revision since which answers count, as the text says it.
     Somebody who is in the event and in neither came back after the page had read it, and is not put out by a page that
     does not know of them. ``takes``: whose suggestion of another time this change takes, and the number of the answer
     it came with."""
@@ -142,6 +143,7 @@ class Save:
     people_visible: bool = True
     out: FrozenSet[uuid.UUID] = frozenset()
     takes: Optional[Tuple[uuid.UUID, int]] = None
+    asked: int = 1
 
 
 @dataclass(frozen=True)
@@ -496,7 +498,7 @@ def _beside(event, save: Save) -> dict:
     return {"organiser": event.organiser_id, "id": event.id, "revision": event.revision, "readers": event.readers,
             "people": set(save.people), "times": list(save.times), "months": save.months, "all_day": event.all_day,
             "state": event.state, "vote_ends": event.vote_ends, "people_visible": event.people_visible,
-            "series": event.series_id, "replaces": event.replaces}
+            "series": event.series_id, "replaces": event.replaces, "asked": save.asked}
 
 
 def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[Points] = None) -> Done:
@@ -532,12 +534,17 @@ def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[
     text = cf.text_of(cf.EVENT, save.text)
     with _within_their_space(db, user) if together is None else contextlib.nullcontext():
         before = [] if is_new else _times_of(db, event.id)
-        again = _asks_again(event, before, save, months)
+        # Where only the months are told, the page alone knows that the time is another one.
+        moved = save.asked == event.revision
+        again = _asks_again(event, before, save, months) or moved
         asked = _answered(db, event) if again and not is_new else frozenset()
         taken = _take(db, event, save, again) if save.takes else None
         if again:
             event.asked_revision = event.revision
             event.was_at = _one_time(was, before, save)
+        # 0 stands for 1 where answers went along (_take_along). What the text says is what every page counts by.
+        if save.asked != max(1, event.asked_revision):
+            raise CalendarError(409, CHANGED, "changed")
         if save.people_visible and not event.people_visible:
             event.open_since = event.revision
         event.sealed_text, event.text_sha384 = text, cf.text_sha384(text)
@@ -567,7 +574,8 @@ def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[
                    opens=lambda key, sealed: cf.open_event(key, sealed, _beside(event, save)), by=user.id)
     invited = {str(i) for i in new if i != user.id}
     return Done(event.id, {str(i) for i in (*save.people, *(row.user_id for row in gone))}, invited,
-                _news(event.id, was, before, save, months, invited, {str(i) for i in stay}, asked, taken))
+                _news(event.id, was, before, save, months, invited, {str(i) for i in stay}, asked, taken,
+                      moved and not save.times))
 
 
 def _take(db, event, save: Save, again: bool) -> str:
@@ -588,9 +596,10 @@ def _take(db, event, save: Save, again: bool) -> str:
 
 
 def _news(id_, was, before, save: Save, months, invited: Set[str], stay: Set[str],
-          again: FrozenSet[str] = frozenset(), taken: Optional[str] = None) -> List[News]:
+          again: FrozenSet[str] = frozenset(), taken: Optional[str] = None, within: bool = False) -> List[News]:
     """What a save tells the people of the event. ``was``: its state, whether of whole days, and its months before;
-    ``again``: those of them whose answers do not count any more, but for the one whose time was ``taken``."""
+    ``again``: those of them whose answers do not count any more, but for the one whose time was ``taken``.
+    ``within``: the page says that it is at another time, and the months it told are the same."""
     now = datetime.utcnow()
     has = _ahead(save.times, months, now)
     had = _ahead(before, was[2], now) if was else set()
@@ -600,7 +609,7 @@ def _news(id_, was, before, save: Save, months, invited: Set[str], stay: Set[str
     # A time that got an event of its own is told with that one.
     own = {start for start, _end, what in save.times if what == ON_ITS_OWN}
     had = {time for time in had if time[0] not in own}
-    if stay and (had != has or (has and was[:2] != (save.state, save.all_day))):
+    if stay and (had != has or (has and (within or was[:2] != (save.state, save.all_day)))):
         told = frozenset(stay - {taken})
         news.append(News(NEW_TIME, id_, told, told & again))
     if taken and has:
@@ -637,7 +646,10 @@ def _times_of(db, event_id) -> list:
 
 def _one_time(was, before, save: Save) -> Optional[datetime]:
     """When an event began that takes place at another time now, for whoever had answered it: where it had one time, and
-    is of hours or of whole days as it was. ``was``: as for _news."""
+    is of hours or of whole days as it was. Not where this save tells only the months: then no time is to stand here.
+    ``was``: as for _news."""
+    if not save.times:
+        return None
     starts = [start for start, _end, what in before if what == TAKES_PLACE]
     return starts[0] if was and was[:2] == (PLANNED, save.all_day) and len(before) == len(starts) == 1 else None
 

@@ -113,6 +113,7 @@ class Event(Body):
     vote_ends: Optional[Seconds] = None
     all_day: StrictBool = False
     people_visible: StrictBool = True
+    asked: Number
 
     def takes_out(self) -> List[uuid.UUID]:
         return []
@@ -122,7 +123,7 @@ class Event(Body):
                         people=_wraps(self.people), list=self.list.listed(),
                         times=[(_moment(a), _moment(b), what) for a, b, what in self.times], months=self.months,
                         state=self.state, vote_ends=None if self.vote_ends is None else _moment(self.vote_ends),
-                        all_day=self.all_day, people_visible=self.people_visible,
+                        all_day=self.all_day, people_visible=self.people_visible, asked=self.asked,
                         out=frozenset(self.takes_out()))
 
 

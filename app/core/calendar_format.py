@@ -39,9 +39,9 @@ MOST_SAVED_AT = 8_640_000_000_000_000
 MOST_NUMBER = 2 ** 53 - 1
 DEEPEST = 8                         # lists and objects within each other, the words themselves the first
 EVENT_FIELDS = ("title", "text", "place", "icon", "when", "times", "months", "all_day", "people_visible",
-                "may_propose", "state", "vote_ends", "people", "series", "replaces")
+                "may_propose", "state", "vote_ends", "people", "series", "replaces", "asked", "beside")
 DAY = 86_400
-NOTE_FIELDS = ("answer", "time", "revision", "text", "proposes")
+NOTE_FIELDS = ("answer", "time", "revision", "to", "text", "proposes")
 
 # The content format, version 2, with one chunk: its header, then a nonce, the block and a tag.
 CHUNK = 1024 * 1024
@@ -134,7 +134,7 @@ def open_event(key: bytes, text: bytes, beside: dict) -> None:
         "all_day": beside["all_day"], "people_visible": beside["people_visible"], "state": beside["state"],
         # Everybody invited opens this text: the list is in it only where all may see who is invited.
         "people": sorted(str(person) for person in beside["people"]) if beside["people_visible"] else None,
-        "series": str(beside["series"]) if beside["series"] else None,
+        "series": str(beside["series"]) if beside["series"] else None, "asked": beside["asked"],
         "replaces": None if beside["replaces"] is None else seconds(beside["replaces"])})
     if beside["all_day"]:
         _whole_days(words["times"])

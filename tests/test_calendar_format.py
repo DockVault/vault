@@ -33,14 +33,15 @@ WORDS = {
               "rule": {"every": "week", "step": 1, "days": [1], "weekStart": 1, "count": 2}}],
     "times": [[START, START + 3600, 0], [START + 604800, START + 608400, 2]], "months": None, "all_day": False,
     "people_visible": True, "may_propose": True, "state": "planned", "vote_ends": None, "people": [ADA, BOB],
-    "series": None, "replaces": None}
-NOTE = {"answer": "maybe", "time": START, "revision": 3, "text": "I am late", "proposes": [START, START + 60]}
+    "series": None, "replaces": None, "asked": 2, "beside": []}
+NOTE = {"answer": "maybe", "time": START, "revision": 3, "to": [START, START + 608400], "text": "I am late",
+        "proposes": [START, START + 60]}
 OWN = {"kinds": [{"id": "a", "name": "Home", "colour": "teal"}], "of": {EVENT: "a"}}
 BESIDE = {"organiser": uuid.UUID(ADA), "id": uuid.UUID(EVENT), "revision": 3, "readers": "server",
           "people": {uuid.UUID(BOB), uuid.UUID(ADA)}, "months": None, "all_day": False, "state": "planned",
           "times": [(datetime(2027, 3, 1, 7), datetime(2027, 3, 1, 8), 0),
                     (datetime(2027, 3, 8, 7), datetime(2027, 3, 8, 8), 2)], "vote_ends": None,
-          "people_visible": True, "series": None, "replaces": None}
+          "people_visible": True, "series": None, "replaces": None, "asked": 2}
 BESIDE_NOTE = {"event": uuid.UUID(EVENT), "person": uuid.UUID(BOB), "number": 5, "revision": 3, "answer": "maybe",
                "time": START, "readers": "server", "suggests": True}
 
@@ -176,7 +177,7 @@ def test_only_the_key_of_this_text_in_this_place_opens_it():
     ("times", [BESIDE["times"][0], (*BESIDE["times"][1][:2], 1)]), ("months", (202703, 202703)),
     ("vote_ends", datetime(2027, 3, 1)), ("all_day", True), ("people_visible", False), ("state", "vote"),
     ("state", "cancelled"), ("people", {uuid.UUID(ADA)}), ("series", uuid.UUID(SERIES)),
-    ("replaces", datetime(1970, 1, 1))])
+    ("replaces", datetime(1970, 1, 1)), ("asked", 1), ("asked", 3)])
 def test_an_event_that_says_something_else_than_what_was_sent_beside_it_is_refused(name, value):
     assert _refused(_block(WORDS), {**BESIDE, name: value}) == name
 

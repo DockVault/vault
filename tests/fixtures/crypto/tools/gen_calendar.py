@@ -64,22 +64,50 @@ LUNCH = {
     "times": [[START, START + 3600, 0], [START + WEEK, START + WEEK + 3600, 1],
               [START + 2 * WEEK, START + 2 * WEEK + 3600, 2]],
     "months": None, "all_day": False, "people_visible": True, "may_propose": True, "state": "planned",
-    "vote_ends": None, "people": [ADA, BOB], "series": None, "replaces": None}
+    "vote_ends": None, "people": [ADA, BOB], "series": None, "replaces": None, "asked": 2, "beside": []}
 ONE = {**LUNCH, "when": [{k: v for k, v in WEEKLY.items() if k != "rule"}], "times": LUNCH["times"][:1]}
-NOTE = {"answer": "maybe", "time": START, "revision": 3, "text": "I am late", "proposes": [START, START + 60]}
+NOTE = {"answer": "maybe", "time": START, "revision": 3, "to": None, "text": "I am late",
+        "proposes": [START, START + 60]}
 OWN = {"kinds": [{"id": "a", "name": "Home", "colour": "teal"}, {"id": "b", "name": "", "colour": "red"}],
        "of": {EVENT: "a", SERIES: "b"}}
-LIST = {"revision": 3, "text": hashlib.sha384(b"a text").hexdigest(),
-        "people": [[ADA, hashlib.sha384(b"a key").hexdigest()], [BOB, None]]}
+HASH_OF = {text: hashlib.sha384(text.encode()).hexdigest() for text in ("a text", "another text")}
+PEOPLE = {"ada": ADA, "bob": BOB}
+SCALARS = {name: v3.named_p384_scalar(f"calendar {name}") for name in PEOPLE}
+POINTS = {name: ref.public_point(scalar) for name, scalar in SCALARS.items()}
+SEALED = {"event": (ADA, EVENT, 3), "note": (BOB, EVENT, 5), "own": (ADA, ADA, 7), "list": (ADA, EVENT, 4)}
+
+
+def _spelt(words) -> str:
+    return json.dumps(words, ensure_ascii=False, separators=(",", ":"))
+
+
+def _bytes(name: str, length: int) -> bytes:
+    return hashlib.shake_256(b"calendar-v1 " + name.encode()).digest(length)
+
+
+def _seal(kind: str, words) -> tuple:
+    """The sealed text of ``words``, with its entry in the vectors, and its key."""
+    vault, thing, number = SEALED[kind]
+    copies = 1 if kind in ("event", "note") else 0
+    block = ref.make_block(kind, _spelt(words).encode(), copies=copies, saved_at=SAVED)
+    key, blob_id, nonce = (_bytes(f"{kind} {what}", n) for what, n in (("key", 32), ("blob id", 16), ("nonce", 12)))
+    text = ref.seal_text(key, block, vault, thing, number, blob_id=blob_id, nonce=nonce)
+    assert ref.open_text(key, text, vault, thing, number) == block and len(text) == len(block) + 56
+    return text, key, {
+        "name": kind, "kind": kind, "copies": copies, "saved_at": SAVED, "words": [_spelt(words)], "vault_id": vault,
+        "object_id": thing, "epoch": number, "key": key.hex(), "blob_id": blob_id.hex(), "nonce": nonce.hex(),
+        "sealed": io.hexval(text), "sha384": io.hexval(hashlib.sha384(text).digest())}
+
+
+# The note answers this event, and the list stands beside it.
+NOTE["to"] = [LUNCH["times"][0][0], max(end for _, end, _ in LUNCH["times"])]
+LIST = {"revision": 3, "text": hashlib.sha384(_seal("event", LUNCH)[0]).hexdigest(),
+        "people": [[PEOPLE[name], hashlib.sha384(point).hexdigest()] for name, point in POINTS.items()]}
 WORDS = {"event": LUNCH, "note": NOTE, "own": OWN, "list": LIST}
 DAYS = [[1_803_859_200, 1_804_032_000, 0]]             # 1 and 2 March 2027
 TOLD = {**LUNCH, "all_day": True, "when": [{"day": "2027-03-01", "days": 2, "allDay": True}], "times": DAYS,
         "months": [202703, 202703]}
 MONTH = {"day": "2027-03-31", "clock": "23:59", "minutes": 0, "zone": "UTC"}
-
-
-def _spelt(words) -> str:
-    return json.dumps(words, ensure_ascii=False, separators=(",", ":"))
 
 
 def _joined(parts) -> bytes:
@@ -141,10 +169,16 @@ def _good() -> list:
     add("a series that goes on, with the times planned so far", "event", {**LUNCH, "when": [{
         **WEEKLY, "rule": {**{k: v for k, v in WEEKLY["rule"].items() if k != "count"}, "until": "2027-03-15",
                            "goesOn": True}}]})
-    add("the first moment and the largest number", "event", {**ONE, "times": [[0, 2 ** 53 - 1, 0]]}, saved_at=0)
+    add("the first moment, the last and the largest number", "event", {
+        **ONE, "times": [[0, ref.LAST_SECOND, 0]], "when": [{**ONE["when"][0], "minutes": 2 ** 53 - 1}]}, saved_at=0)
+    add("the last day there is", "event", {
+        **TOLD, "months": None, "when": [{"day": "2199-12-31", "days": 1, "allDay": True}],
+        "times": [[ref.LAST_SECOND - 86400, ref.LAST_SECOND, 0]]})
+    add("two things beside it that a later page brought", "event", {
+        **ONE, "beside": [["a", HASH_OF["a text"]], ["call", HASH_OF["another text"]]]})
     add("the last moment", "note", NOTE, copies=1, saved_at=ref.LAST_MOMENT)
     add("an answer to all of an event, without words", "note", {
-        "answer": "yes", "time": -1, "revision": 1, "text": "", "proposes": None})
+        **NOTE, "answer": "yes", "time": -1, "revision": 1, "text": "", "proposes": None})
     add("a person's own calendar", "own", OWN)
     add("an own calendar with nothing in it", "own", {"kinds": [], "of": {}})
     add("an organiser's list", "list", LIST)
@@ -339,6 +373,22 @@ def _bad() -> list:
     event("a series without its time", "damaged", series=SERIES)
     event("a time without its series", "damaged", replaces=START)
     event("a series whose time is before 1970", "damaged", series=SERIES, replaces=-1)
+    past = ref.LAST_SECOND + 1
+    event("a time that ends after 2199", "damaged", times=[[START, past, 0]])
+    event("a time no date has", "damaged", times=[[START, 2 ** 53 - 1, 0]])
+    event("a vote that ends after 2199", "damaged", start=vote, vote_ends=past)
+    event("a series whose time is after 2199", "damaged", series=SERIES, replaces=past)
+    event("answers that count from revision 0", "damaged", asked=0)
+    event("answers that count from null", "damaged", asked=None)
+    one = HASH_OF["a text"]
+    for name, beside in (("nothing said of what is beside it", None), ("one word twice", [["call", one]] * 2),
+                         ("two words in another order", [["files", one], ["call", one]]),
+                         ("a word with a capital", [["Call", one]]), ("no word", [["", one]]),
+                         ("a word of 21 letters", [["x" * 21, one]]),
+                         ("a word with a new line after it", [["call\n", one]]),
+                         ("a hash one digit short", [["call", one[:-1]]]), ("a word alone", [["call"]]),
+                         ("a third value", [["call", one, 1]])):
+        event(f"beside it: {name}", "damaged", beside=beside)
 
     def note(name, answer, /, **fields):
         add(name, "note", {**NOTE, **fields}, answer)
@@ -350,6 +400,12 @@ def _bad() -> list:
     note("a proposal that ends before it begins", "damaged", proposes=[START, START - 1])
 
     note("a proposal before 1970", "damaged", proposes=[-1, START])
+    note("a proposal after 2199", "damaged", proposes=[START, ref.LAST_SECOND + 1])
+    note("an answer to a time after 2199", "damaged", time=ref.LAST_SECOND + 1)
+    note("no time that was answered to", "damaged", to=None)
+    note("a time that was answered to and ends before it begins", "damaged", to=[START, START - 1])
+    note("a time that was answered to and ends after 2199", "damaged", to=[START, ref.LAST_SECOND + 1])
+    note("a time that was answered to and has a third value", "damaged", to=[START, START, 0])
 
     def own(name, **fields):
         add(name, "own", {**OWN, **fields}, "damaged")
@@ -377,33 +433,17 @@ def _bad() -> list:
 
 # --------------------------------------------------------------------------- sealed
 
-def _bytes(name: str, length: int) -> bytes:
-    return hashlib.shake_256(b"calendar-v1 " + name.encode()).digest(length)
-
-
-PEOPLE = {"ada": ADA, "bob": BOB}
-SEALED = {"event": (ADA, EVENT, 3), "note": (BOB, EVENT, 5), "own": (ADA, ADA, 7), "list": (ADA, EVENT, 4)}
-
-
 def _sealed() -> tuple:
     entries, texts = [], {}
-    for kind, (vault, thing, number) in SEALED.items():
-        copies = 1 if kind in ("event", "note") else 0
-        block = ref.make_block(kind, _spelt(WORDS[kind]).encode(), copies=copies, saved_at=SAVED)
-        key, blob_id, nonce = (_bytes(f"{kind} {what}", n) for what, n in (("key", 32), ("blob id", 16), ("nonce", 12)))
-        text = ref.seal_text(key, block, vault, thing, number, blob_id=blob_id, nonce=nonce)
-        assert ref.open_text(key, text, vault, thing, number) == block and len(text) == len(block) + 56
+    for kind in SEALED:
+        text, key, entry = _seal(kind, WORDS[kind])
         texts[kind] = (key, text)
-        entries.append({"name": kind, "kind": kind, "copies": copies, "saved_at": SAVED, "words": [_spelt(WORDS[kind])],
-                        "vault_id": vault, "object_id": thing, "epoch": number, "key": key.hex(),
-                        "blob_id": blob_id.hex(), "nonce": nonce.hex(), "sealed": io.hexval(text),
-                        "sha384": io.hexval(hashlib.sha384(text).digest())})
+        entries.append(entry)
     return entries, texts
 
 
 def _wraps(texts) -> dict:
-    scalars = {name: v3.named_p384_scalar(f"calendar {name}") for name in PEOPLE}
-    points = {name: ref.public_point(scalar) for name, scalar in scalars.items()}
+    scalars, points = SCALARS, POINTS
     cases, refusals = [], []
     for name, kind, text, subject, sender, recipient in (
             ("the organiser's own of an event", "wrap-event", "event", EVENT, "ada", "ada"),

@@ -430,7 +430,8 @@ def test_an_event_moved_at_once_is_said_and_goes_back_with_one_press(people, by)
     expect(page.event("Lunch")).to_be_focused()                 # the button is gone: the focus is not lost with it
     page.page.keyboard.press("Control+z")                       # there is nothing more to take back
     page.settled()
-    assert people.read("ada", id_)["words"] == was
+    # As it was, but that whoever is invited was asked twice since.
+    assert people.read("ada", id_)["words"] == {**was, "asked": 3}
     assert people.page.evaluate("() => window.said") == []
 
 

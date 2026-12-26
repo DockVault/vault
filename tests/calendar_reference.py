@@ -29,6 +29,7 @@ import hybrid_wrap_v3_reference as v3
 FIXED = 32
 WORDS_AT = 45
 LAST_MOMENT = 8_640_000_000_000_000
+LAST_SECOND = 7_258_118_400              # of an event's times: 2200-01-01T00:00Z
 LARGEST_NUMBER = 2 ** 53 - 1
 DEEPEST = 8
 KIB = 1024
@@ -47,6 +48,7 @@ class Damaged(ValueError):
 UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 ICON = re.compile(r"[a-z-]{1,20}")
 HASH = re.compile(r"[0-9a-f]{96}")
+BESIDE = re.compile(r"[a-z]{1,20}")
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 
@@ -80,12 +82,22 @@ def list_of(test, least=0):
     return lambda value: isinstance(value, list) and len(value) >= least and all(test(v) for v in value)
 
 
+def is_moment(value) -> bool:
+    return whole(0, LAST_SECOND)(value)
+
+
 def is_span(value) -> bool:
-    return isinstance(value, list) and len(value) == 2 and all(whole(0)(v) for v in value) and value[0] <= value[1]
+    return isinstance(value, list) and len(value) == 2 and all(map(is_moment, value)) and value[0] <= value[1]
 
 
 def is_time(value) -> bool:
     return isinstance(value, list) and len(value) == 3 and is_span(value[:2]) and whole(0, 2)(value[2])
+
+
+def is_beside(value) -> bool:
+    return (isinstance(value, list) and all(isinstance(one, list) and len(one) == 2 and matches(BESIDE)(one[0])
+                                            and matches(HASH)(one[1]) for one in value)
+            and rising(one[0] for one in value))
 
 
 def is_month(value) -> bool:
@@ -129,10 +141,11 @@ def is_event(words) -> bool:
             and (words["months"] is None or is_months(words["months"]))
             and all(flag(words[name]) for name in ("all_day", "people_visible", "may_propose"))
             and words["state"] in ("planned", "vote", "cancelled")
-            and (words["vote_ends"] is None or whole(0)(words["vote_ends"]))
+            and (words["vote_ends"] is None or is_moment(words["vote_ends"]))
             and (words["people"] is None or (list_of(matches(UUID), 1)(words["people"]) and rising(words["people"])))
             and (words["series"] is None or matches(UUID)(words["series"]))
-            and (words["replaces"] is None or whole(0)(words["replaces"]))):
+            and (words["replaces"] is None or is_moment(words["replaces"]))
+            and whole(1)(words["asked"]) and is_beside(words["beside"])):
         return False
     what = {time[2] for time in words["times"]}
     vote = words["state"] == "vote"
@@ -150,8 +163,9 @@ def is_event(words) -> bool:
 
 
 def is_note(words) -> bool:
-    return (words["answer"] in ("yes", "no", "maybe") and whole(-1)(words["time"]) and whole(1)(words["revision"])
-            and is_text(words["text"]) and (words["proposes"] is None or is_span(words["proposes"])))
+    return (words["answer"] in ("yes", "no", "maybe") and whole(-1, LAST_SECOND)(words["time"])
+            and whole(1)(words["revision"]) and is_span(words["to"]) and is_text(words["text"])
+            and (words["proposes"] is None or is_span(words["proposes"])))
 
 
 def is_own(words) -> bool:
@@ -204,8 +218,8 @@ class Text:
 TEXTS = {
     "event": Text(b"DVC1", 40 * KIB, (0, 1), (
         "title", "text", "place", "icon", "when", "times", "months", "all_day", "people_visible", "may_propose",
-        "state", "vote_ends", "people", "series", "replaces"), is_event),
-    "note": Text(b"DVA1", 4 * KIB, (0, 1), ("answer", "time", "revision", "text", "proposes"), is_note),
+        "state", "vote_ends", "people", "series", "replaces", "asked", "beside"), is_event),
+    "note": Text(b"DVA1", 4 * KIB, (0, 1), ("answer", "time", "revision", "to", "text", "proposes"), is_note),
     "own": Text(b"DVB1", 512 * KIB, (0,), ("kinds", "of"), is_own),
     "list": Text(b"DVR1", 40 * KIB, (0,), ("revision", "text", "people"), is_list),
 }

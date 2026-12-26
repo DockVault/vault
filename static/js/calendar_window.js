@@ -90,7 +90,7 @@
     const SAID = { yes: 'Yes', maybe: 'Maybe', no: 'No' };
 
     // What the two do not agree on, in words. The event's own text counts, and the server's word is named as its word.
-    function doubtText({ what, people = [] }, nameOf) {
+    function doubtText({ what, people = [] }, nameOf, own) {
         const named = people.filter((id) => nameOf(id, null));
         const nameless = people.length - named.length;
         const who = listed(people.map((id) => nameOf(id)));
@@ -102,6 +102,8 @@
             times: 'The vault has other times for this event than the ones written in it. These are the event\'s.',
             seen: 'The vault says something else about who sees the invited than the event does.',
             series: 'The vault says something else about the series this belongs to than the event does.',
+            asked: `Some of these answers may be to an earlier time.${own ? ' Ask again if it matters.' : ''}`,
+            more: 'There is more in this event than this page can show. Reload the page.',
             older: 'You have seen a newer state of this event on this device. This one is older.',
             list: 'Your own list of who can open this does not fit this event.',
             later: `Added after the event was last saved, says the vault: ${who}.`,
@@ -622,7 +624,7 @@
             }
             const doubts = sheet.doubts.filter((one) => one.what !== 'cancelled');
             if (doubts.length) {
-                const list = says('alert-triangle', ...doubts.map((one) => line(doubtText(one, W.nameOf))));
+                const list = says('alert-triangle', ...doubts.map((one) => line(doubtText(one, W.nameOf, event.own))));
                 list.classList.add('is-warning');
                 box.append(list);
             }

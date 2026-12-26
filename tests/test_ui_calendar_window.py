@@ -1567,7 +1567,8 @@ def test_a_time_that_gets_an_event_of_its_own_and_stays_keeps_its_answers(win, p
 
 
 def test_an_answer_of_a_series_counts_for_no_time_it_was_not_given_to(win, people):
-    """That an answer went along is the vault's word alone; the page takes it for the very time it was given to."""
+    """That an answer went along is the vault's word alone; the page takes it for the very time it was given to. And
+    which answers count at all is the event's word (mutation: an invited person is told to ask again: caught)."""
     id_ = _series(people, "bob")
     first, week = at(DAY, "09:00") // 1000, 7 * 86400
     people.do("bob", ANSWER, id_, {"answer": "yes", "text": "To all of them"})
@@ -1600,7 +1601,12 @@ def test_an_answer_of_a_series_counts_for_no_time_it_was_not_given_to(win, peopl
     people.change = None
     people.do("ada", "desk.readOne(a).then((s) => desk.save(desk.draftOf(s, { when: b }), c))", draft["id"],
               [{**draft["when"][0], "clock": "11:00"}])
-    assert "something else" in says(still_counts, "To all of them")
+    says(still_counts, "Not answered")
+    win.says("Some of these answers may be to an earlier time. Ask again if it matters.")
+    people.change = still_counts
+    win.open("bob", draft["id"])
+    win.says("Some of these answers may be to an earlier time.")
+    expect(win.box.locator(".modal-body")).not_to_contain_text("Ask again")
 
 
 def test_the_form_of_a_series_says_whose_answers_do_not_go_along(win, people):

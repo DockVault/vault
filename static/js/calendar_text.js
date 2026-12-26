@@ -51,10 +51,13 @@
     // Each before the next one: none twice, and one order.
     const rising = (list, what) => list.every((v, i) => !i || what(list[i - 1]) < what(v));
 
-    const isSpan = (v) => row(from(0), from(0))(v) && v[0] <= v[1];
+    // A moment in seconds, up to the end of 2199: what a day and a month here can name, and every browser can draw.
+    const LAST = 7258118400;
+    const isMoment = from(0, LAST);
+    const isSpan = (v) => row(isMoment, isMoment)(v) && v[0] <= v[1];
     const isMonth = (v) => from(190001, 219912)(v) && v % 100 >= 1 && v % 100 <= 12;
     // [start, end, what]: 0 takes place, 1 left out, 2 has an event of its own.
-    const isTime = (v) => row(from(0), from(0), one(0, 1, 2))(v) && v[0] <= v[1];
+    const isTime = (v) => row(isMoment, isMoment, one(0, 1, 2))(v) && v[0] <= v[1];
     const isTimes = (v) => listOf(isTime, 1)(v) && rising(v, (time) => time[0]);
 
     // What the organiser entered, as static/js/calendar_time.js reads it: these names in this order.
@@ -99,12 +102,14 @@
             title: isText, text: isText, place: isText, icon: like(/^([a-z-]{1,20})?$/), when: listOf(isEntered, 1),
             times: isTimes,
             months: orNull((v) => row(isMonth, isMonth)(v) && v[0] <= v[1]), all_day: isFlag, people_visible: isFlag,
-            may_propose: isFlag, state: one(...STATES), vote_ends: orNull(from(0)),
+            may_propose: isFlag, state: one(...STATES), vote_ends: orNull(isMoment),
             people: orNull((v) => listOf(isId, 1)(v) && rising(v, (id) => id)), series: orNull(isId),
-            replaces: orNull(from(0)),
+            replaces: orNull(isMoment), asked: from(1),
+            beside: (v) => listOf(row(like(/^[a-z]{1,20}$/), isHash))(v) && rising(v, (its) => its[0]),
         },
         note: {
-            answer: one(...ANSWERS), time: from(-1), revision: from(1), text: isText, proposes: orNull(isSpan),
+            answer: one(...ANSWERS), time: from(-1, LAST), revision: from(1), to: isSpan, text: isText,
+            proposes: orNull(isSpan),
         },
         own: {
             kinds: (v) => listOf(isKind)(v) && new Set(v.map((kind) => kind.id)).size === v.length,
@@ -152,7 +157,7 @@
     const bytesOf = (...texts) => texts.reduce((n, t) => n + new TextEncoder().encode(JSON.stringify(t)).length, 0);
     const MOST = {
         event: (w) => bytesOf(w.title, w.text, w.place) <= 12000 && w.times.length <= (w.state === 'vote' ? 10 : 400)
-            && (!w.people || w.people.length <= 200),
+            && (!w.people || w.people.length <= 200) && w.beside.length <= 20,
         note: (w) => bytesOf(w.text) <= 3600,
         own: (w) => w.kinds.length <= 30 && Object.keys(w.of).length <= 10000 && w.kinds.every((kind) => (
             /^[a-z]{1,4}$/.test(kind.id) && [...kind.name].length <= 40 && /^[a-z]{1,20}$/.test(kind.colour))),

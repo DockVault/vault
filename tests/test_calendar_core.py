@@ -124,11 +124,25 @@ def _listed(w, organiser, id_=None):
                       (wrap_for(organiser, kind=cf.LIST), w.key[organiser]), row.list_sha384 if row else None)
 
 
+def _asked(w, id_, times, all_day=False, months=None):
+    """Since which revision answers count once the event ``id_`` is saved with these times, as a page works it out."""
+    row = _row(w, id_) if id_ else None
+    if row is None:
+        return 1
+    was = _times(w, id_)
+    had = {time[:2] for time in was if time[2] == 0}
+    other = (row.all_day != all_day or bool(was) != bool(times) or (row.month_from, row.month_to) != months
+             if not times else row.all_day != all_day or not was
+             or any(tuple(time[:2]) not in had for time in times if time[2] == 0))
+    return row.revision + 1 if other else max(1, row.asked_revision)
+
+
 def _save(w, organiser, *invited, words="Lunch", times=(NINE,), readers_="nobody", key=None, before=None, inside=None,
           of=None, **more):
     return cal.Save(**{"text": Toy.seal(words, **(inside or {})), "sender_key": w.key[organiser],
                        "shown": cal.Shown(readers_, before, key), "people": _wraps(w, organiser, *invited),
-                       "list": _listed(w, organiser, of), "times": times, **more})
+                       "list": _listed(w, organiser, of), "times": times,
+                       "asked": _asked(w, of, times, more.get("all_day", False), more.get("months")), **more})
 
 
 def _create(w, organiser, *invited, id_=None, series=None, replaces=None, **more):
@@ -755,6 +769,35 @@ def test_whoever_answered_an_earlier_time_reads_when_it_was(w):
     _answer(w, w.bob, series, 1)
     _change(w, w.ada, series, 1, w.bob, times=(ten,))
     assert "was" not in _one(w, w.bob, series)
+
+
+def test_a_move_within_the_months_the_vault_is_told_is_the_organisers_to_say(w):
+    """Mutations: ``asked`` is not looked at, so the old yes counts on; nobody is told; when it was stays behind: each
+    caught."""
+    months = {"times": (), "months": (202703, 202703)}
+    id_ = _create(w, w.ada, w.bob, w.cyd, **months).id
+    _answer(w, w.bob, id_, 1)
+    assert _change(w, w.ada, id_, 1, w.bob, w.cyd, **months).news == [] and _row(w, id_).asked_revision == 1
+    [news] = _change(w, w.ada, id_, 2, w.bob, w.cyd, **months, asked=3).news
+    assert (news.kind, news.people, news.again) == (cal.NEW_TIME, {str(w.bob), str(w.cyd)}, {str(w.bob)})
+    assert _row(w, id_).asked_revision == 3
+    id_ = _create(w, w.ada, w.bob).id
+    _answer(w, w.bob, id_, 1)
+    _change(w, w.ada, id_, 1, w.bob, **months)
+    assert _row(w, id_).was_at is None and "was" not in _one(w, w.bob, id_), "no time is to stand here any more"
+
+
+def test_what_an_event_says_about_the_answers_that_count_has_to_fit(w):
+    """Mutation: the vault keeps its own number and says nothing: caught, as a page would then count otherwise."""
+    assert _refused(_create, w, w.ada, w.bob, asked=2) == (409, "changed")
+    id_ = _create(w, w.ada, w.bob).id
+    ten = (NINE[0] + timedelta(hours=1), NINE[1] + timedelta(hours=1), 0)
+    assert _refused(_change, w, w.ada, id_, 1, w.bob, times=(ten,), asked=1) == (409, "changed")
+    _change(w, w.ada, id_, 1, w.bob, times=(ten,))
+    for asked in (1, 4):
+        assert _refused(_change, w, w.ada, id_, 2, w.bob, times=(ten,), asked=asked) == (409, "changed")
+    _change(w, w.ada, id_, 2, w.bob, times=(ten,))
+    assert _row(w, id_).asked_revision == 2
 
 
 def test_when_it_was_is_kept_only_as_long_as_somebody_has_to_know(w):

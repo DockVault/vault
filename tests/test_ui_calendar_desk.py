@@ -1,6 +1,8 @@
 """UI: what the calendar's page does with events (static/js/calendar_desk.js), for several people at once against the
 calendar's real routes: what it opens, what it says does not agree, what it asks before it saves, and what it does when
 an answer never comes. tests/_calendar_people.py makes the pages."""
+import base64
+import hashlib
 import json
 
 import pytest
@@ -152,6 +154,118 @@ def test_an_event_that_tells_the_server_only_its_months_has_no_times_there(peopl
     for change in ({"months": [202703, 202704]}, {"times": [[NINE, NINE + 3600, 0]]}):
         people.change = lie(change)
         assert _doubts(people.read("bob", id_)) == ["times"], change
+
+
+MONDAY = {"day": "2027-03-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}
+TUESDAY = {**MONDAY, "day": "2027-03-02"}
+NOTES = "desk.readOne(a).then((s) => desk.notes(s))"
+
+
+def _says(people, id_, **answer):  # noqa: F811
+    """Bob's answer."""
+    return people.do("bob", "desk.readOne(a).then((s) => desk.answer(s, b, c))", id_, {"answer": "yes", **answer})
+
+
+def _counting(people, name, id_):  # noqa: F811
+    """Bob's answers that count, as the page of ``name`` has them, and what does not agree there."""
+    sheet = people.read(name, id_)
+    [bob] = [one for one in sheet["event"]["people"] if one["id"] == people.id["bob"]]
+    return [one["answer"] for one in bob["answers"] if one["revision"] >= sheet["event"]["asked_revision"]], \
+        _doubts(sheet)
+
+
+def _lies(**change):
+    def lie(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            event.update(change)
+        return answer
+    return lie
+
+
+def test_an_answer_to_an_earlier_time_does_not_count_whatever_the_vault_says(people):  # noqa: F811
+    """Mutations: the page counts from the vault's number; it says nothing: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[MONDAY]))
+    _says(people, id_, text="Monday is fine")
+    assert _counting(people, "ada", id_) == (["yes"], [])
+    people.save("ada", people.draft("ada", id_, title="Another title"))
+    assert _counting(people, "ada", id_) == (["yes"], []), "nobody was asked again"
+    people.save("ada", people.draft("ada", id_, when=[TUESDAY]))
+    assert _counting(people, "ada", id_) == _counting(people, "bob", id_) == ([], [])
+    people.change = _lies(asked_revision=1)
+    assert _counting(people, "ada", id_) == _counting(people, "bob", id_) == ([], ["asked"])
+
+
+def test_a_move_within_a_month_the_vault_alone_is_told_asks_everybody_again(people):  # noqa: F811
+    """The vault cannot see that the day is another one: the page says so. Mutations: the page keeps ``asked``; it says
+    beforehand that nobody is told: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[MONDAY], months=[202703, 202703]))
+    _says(people, id_, text="Monday is fine")
+    people.save("ada", people.draft("ada", id_, title="Another title"))
+    assert _counting(people, "ada", id_) == (["yes"], [])
+    draft = people.draft("ada", id_, when=[TUESDAY])
+    assert people.run("ada", "desk.readOne(a).then((s) => [desk.askedAgain(s, b), desk.toldOf(s, b)])", id_,
+                      draft) == [[people.id["bob"]], 1]
+    people.save("ada", draft)
+    assert _counting(people, "ada", id_) == _counting(people, "bob", id_) == ([], [])
+
+
+def test_an_answer_to_another_text_of_the_same_number_is_said(people):  # noqa: F811
+    """The vault says that a save failed and keeps it, the organiser saves again, and somebody invited is shown the
+    first. Mutations: the note's times are not compared; only while the number is the same: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[MONDAY]))
+    ask, kept = people.w.ask, []
+
+    def refuses(who, method, path, body=None):
+        if method == "PUT" and path.endswith(id_) and not kept:
+            kept.append(body)
+            return 500, {"detail": "Something went wrong."}
+        return ask(who, method, path, body)
+    people.w.ask = refuses
+    assert _failed(people.save, "ada", people.draft("ada", id_, when=[{**MONDAY, "day": "2027-03-08"}])).status == 500
+    people.w.ask = ask
+    people.save("ada", people.draft("ada", id_, when=[{**MONDAY, "day": "2027-03-09"}]))
+    now, [first] = people.read("ada", id_), kept
+    [wrap] = [one for one in first["people"] if one["id"] == people.id["bob"]]
+    people.change = _lies(text=first["text"], times=first["times"], key=wrap["key"], tag="x", text_sha384=hashlib.sha384(
+        base64.b64decode(first["text"])).hexdigest())
+    assert people.read("bob", id_)["words"]["when"][0]["day"] == "2027-03-08"
+    people.w.ask = lambda who, method, path, body=None: ask(who, method, path, {
+        **body, "text_sha384": now["event"]["text_sha384"]} if path.endswith("/answer") else body)
+    _says(people, id_, text="The 8th is fine")
+    people.w.ask, people.change = ask, None
+    [note] = people.run("ada", NOTES, id_)
+    assert (note["text"], note["differs"]) == ("The 8th is fine", True)
+    people.save("ada", people.draft("ada", id_, text="Bring the contract"))
+    [note] = people.run("ada", NOTES, id_)
+    assert (note["text"], note["differs"]) == ("The 8th is fine", True), "also after the next save"
+
+
+def test_an_answer_stands_while_times_of_its_series_go(people):  # noqa: F811
+    """Mutation: the times are compared exactly in later states too: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[WEEKLY]))
+    _says(people, id_, text="All three")
+    for change in ({"when": [{**WEEKLY, "rule": {**WEEKLY["rule"], "count": 2}}]}, {"when": [MONDAY]},
+                   {"title": "Another title"}):
+        people.save("ada", people.draft("ada", id_, **change))
+        [note] = people.run("ada", NOTES, id_)
+        assert _counting(people, "ada", id_) == (["yes"], []) and note["differs"] is False, change
+
+
+def test_what_a_later_page_put_beside_an_event_is_said_and_kept(people):  # noqa: F811
+    """Mutations: nothing is said; a save leaves it out: each caught."""
+    beside = [["call", "c" * 96], ["files", "f" * 96]]
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.page.evaluate("""(beside) => {
+        const its = window.CalendarText;
+        window.CalendarText = { ...its, block: (kind, words, how) =>
+            its.block(kind, kind === 'event' ? { ...words, beside } : words, how) };
+        window.asBefore = () => { window.CalendarText = its; }; }""", beside)
+    people.save("ada", people.draft("ada", id_))
+    people.page.evaluate("() => window.asBefore()")
+    assert _doubts(people.read("bob", id_)) == ["more"]
+    people.save("ada", people.draft("ada", id_, title="Another title"))
+    sheet = people.read("bob", id_)
+    assert (sheet["words"]["title"], sheet["words"]["beside"], _doubts(sheet)) == ("Another title", beside, ["more"])
 
 
 def test_a_vote_the_vault_cancelled_is_cancelled_and_nothing_else(people):  # noqa: F811

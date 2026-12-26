@@ -7,6 +7,7 @@ import json
 import threading
 import time
 import uuid
+from datetime import timedelta
 
 import pytest
 from fastapi import Depends
@@ -17,7 +18,7 @@ set_bare_api_env()
 
 from _async_run import run_coroutine  # noqa: E402
 from test_calendar_core import (  # noqa: E402,F401
-    KEY, NINE, Toy, _all_but, _listed, _rows, _seen, w, world, wrap_for)
+    KEY, NINE, Toy, _all_but, _asked, _listed, _rows, _seen, w, world, wrap_for)
 from test_hybrid_key_routes import _asgi  # noqa: E402
 
 from app.api import api_server as api  # noqa: E402
@@ -85,7 +86,7 @@ def _list(w, of=None):  # noqa: F811
 def _event(w, *invited, id_=None, copies=None, of=None, **more):  # noqa: F811
     return {"id": str(id_ or uuid.uuid4()), "text": Toy.seal("Lunch"), "sender_key_sha384": w.key[w.ada],
             "copies": copies or {"shown": "nobody"}, "people": [_person(w, p) for p in (w.ada, *invited)],
-            "list": _list(w, of), "times": [[START, START + 3600, 0]], **more}
+            "list": _list(w, of), "times": [[START, START + 3600, 0]], "asked": 1, **more}
 
 
 def _saw(w, id_, revision):  # noqa: F811
@@ -98,7 +99,9 @@ def _again(w, id_, revision, *invited, **more):  # noqa: F811
     body = _event(w, *invited, of=id_, copies={"shown": "nobody", "before": "nobody"}, **more)
     del body["id"]
     out = _all_but(w, uuid.UUID(id_), *(uuid.UUID(one["id"]) for one in body["people"]))
-    return {"out": [str(who) for who in out], **body, **_saw(w, id_, revision)}
+    times = [(cal.EPOCH + timedelta(seconds=a), cal.EPOCH + timedelta(seconds=b), what) for a, b, what in body["times"]]
+    asked = _asked(w, uuid.UUID(id_), times, body.get("all_day", False))
+    return {"out": [str(who) for who in out], **body, "asked": asked, **_saw(w, id_, revision)}
 
 
 def _said(w, who, id_, revision, number, **more):  # noqa: F811

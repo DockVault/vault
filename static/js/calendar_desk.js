@@ -244,6 +244,12 @@
             if (!agree || w.all_day !== e.all_day || (!cancelled && w.vote_ends !== e.vote_ends)) doubt('times');
             if (w.people_visible !== e.people_visible) doubt('seen');
             if (w.series !== e.series || w.replaces !== e.replaces) doubt('series');
+            // Which answers count is the organiser's word. 0 is the server's 1 where answers went along with a time.
+            if (Math.max(1, e.asked_revision) !== w.asked) {
+                doubt('asked');
+                e.asked_revision = w.asked;
+            }
+            if (w.beside.length) doubt('more');
             const later = w.people && !e.own ? there.filter((id) => !w.people.includes(id)) : [];
             if (later.length) doubt('later', later);
             const left = (e.left || []).map((person) => person.id);
@@ -324,7 +330,11 @@
                 const number = event ? event.revision + 1 : 1;
                 const savedAt = now();
                 const all = to.map((person) => person.id);
-                const text = await keys.seal('event', { ...words, people: words.people_visible ? all : null }, {
+                const its = base && base.words;
+                const asked = !event || newTime(base, words) ? number : its ? its.asked
+                    : Math.max(1, event.asked_revision);
+                const text = await keys.seal('event', { ...words, people: words.people_visible ? all : null, asked,
+                    beside: its ? its.beside : [] }, {
                     owner: me, subject: id, number, copies: MARK[readers], savedAt,
                     people: to.filter((one) => one.sha384),
                 });
@@ -333,7 +343,7 @@
                     copies: { shown: readers, before: event ? event.readers : null, key: text.key },
                     people: all.map((one) => ({ id: one, ...(text.keys[one] || {}) })),
                     list: await listOf(event, { id, number, sha384: text.sha384, savedAt }, to),
-                    times: words.months ? [] : words.times, months: words.months, state: words.state,
+                    times: words.months ? [] : words.times, months: words.months, state: words.state, asked,
                     vote_ends: words.vote_ends, all_day: words.all_day, people_visible: words.people_visible,
                     // Whom this takes out, and who left meanwhile: they cannot come back by themselves. The server
                     // refuses it where somebody else is in the event by now.
@@ -503,11 +513,17 @@
             }
             if (words && same(when, words.when) && same(months, words.months)) return [];
             const times = timesOf(when.map(spelt), new Set((event.moved || []).map(([start]) => start)));
-            const had = new Set(event.times.filter(([, , what]) => what === TAKES_PLACE).map(([a, b]) => `${a} ${b}`));
-            const other = Boolean(when[0].allDay) !== event.all_day || Boolean(months) === Boolean(event.times.length)
-                || (months ? !same(monthsOf(times), event.months)
-                    : times.some(([a, b, what]) => what === TAKES_PLACE && !had.has(`${a} ${b}`)));
+            const other = newTime(sheet, { times, months, all_day: Boolean(when[0].allDay) });
             return other ? answered.map((person) => person.id) : [];
+        }
+        // Whether an event gets a time it did not have. By its own text, where that could be opened: the server, which
+        // holds a page to the same as far as it is told the times, could name others (app/core/calendar.py _asks_again).
+        function newTime({ event, words }, { times, months, all_day }) {
+            const its = words || { ...event, months: event.times.length ? null : event.months };
+            const had = new Set(its.times.filter(([, , what]) => what === TAKES_PLACE).map(([a, b]) => `${a} ${b}`));
+            return all_day !== its.all_day || Boolean(months) !== Boolean(its.months)
+                || (its.times.length ? times.some(([a, b, what]) => what === TAKES_PLACE && !had.has(`${a} ${b}`))
+                    : !same(monthsOf(times), its.months));
         }
 
         /*
@@ -525,8 +541,10 @@
             const own = new Set(one === null && after === null ? (event.moved || []).map(([start]) => start) : []);
             const times = timesOf(when.map(spelt), own);
             const has = months ? [String(months)] : ahead(times);
-            const had = one !== null ? ahead([one.slice(0, 2)]) : ahead(event.times);
-            const other = Boolean(when[0].allDay) !== event.all_day;
+            const had = one !== null ? ahead([one.slice(0, 2)])
+                : event.times.length ? ahead(event.times) : [String(event.months)];
+            const all_day = Boolean(when[0].allDay);
+            const other = all_day !== event.all_day || Boolean(months && newTime(sheet, { times, months, all_day }));
             if (after !== null ? !has.length : same(had, has) && !(other && has.length)) return 0;
             return others;
         }
@@ -668,7 +686,9 @@
                 }
                 if (!known) remember.set(keyName(event.organiser), { yes: organiser.sha384 });
                 const number = event.mine.answers + 1;
-                const made = await keys.seal('note', { answer: word, time, revision: event.revision, text, proposes }, {
+                const made = await keys.seal('note', {
+                    answer: word, time, revision: event.revision, to: spanOf(sheet.words), text, proposes,
+                }, {
                     owner: me, subject: event.id, number, copies: sheet.copies, savedAt: now(),
                     people: [{ id: event.organiser, point: organiser.point }, { id: me }],
                 });
@@ -725,6 +745,8 @@
             const own = await keys.own();
             return Promise.all(found.map((note) => openNote(sheet, note, own)));
         }
+        // From the start of the first of an event's times to the latest end.
+        const spanOf = ({ times }) => [times[0][0], times.reduce((last, [, end]) => Math.max(last, end), 0)];
         async function openNote(sheet, note, own) {
             const { event, words: its } = sheet;
             const { person, time, answer: word } = note;
@@ -747,6 +769,10 @@
                 const counts = note.revision >= event.asked_revision;
                 const about = !along ? words.time === time
                     : time === ALL && [ALL, event.replaces].includes(words.time);
+                // What they answered to, as they saw it. A later save that asks nobody again can only take times away.
+                const other = !along && counts && note.suggestion !== 'taken' && Boolean(its)
+                    && (words.revision === event.revision ? !same(words.to, spanOf(its))
+                        : Boolean(only) && (only[0] < words.to[0] || only[1] > words.to[1]));
                 const had = sheet.list && person !== me ? sheet.list[person] : null;
                 const taken = note.suggestion === 'taken';
                 const agrees_ = taken ? (along || words.revision < note.revision) && Boolean(only)
@@ -754,7 +780,7 @@
                     : same([words.answer, Boolean(words.proposes)], [word, isSuggested(note)])
                         && (!along ? words.revision === note.revision
                             : !counts || Boolean(only) && only[0] === event.replaces);
-                const differs = !agrees_ || !about || copies !== MARK[note.readers]
+                const differs = !agrees_ || !about || other || copies !== MARK[note.readers]
                     || Boolean(note.readers !== 'server' && had
                         && had !== (await keys.look(note.sender_key)).sha384);
                 return { ...out, text: words.text, proposes: words.proposes, differs };

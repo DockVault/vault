@@ -157,6 +157,7 @@ def _beside(kind, words, case):
             "months": words["months"] and tuple(words["months"]), "state": words["state"],
             "vote_ends": words["vote_ends"] and start + timedelta(seconds=words["vote_ends"]),
             "people_visible": words["people_visible"], "series": words["series"] and uuid.UUID(words["series"]),
+            "asked": words["asked"],
             "replaces": None if words["replaces"] is None else start + timedelta(seconds=words["replaces"])}
 
 
@@ -193,7 +194,13 @@ NOT_LOOKED_AT = {
     "the 13th month of a year", "a clock with one digit", "minutes below nothing", "nothing in the days left out",
     "two names in one, in an entry", "a proposal that ends before it begins", "a proposal before 1970",
     "a series that goes on as False", "a series that goes on as '2028-03-15'", "a series that goes on as 1",
-    "a series that goes on, and no day so far", "a series that goes on, before the day so far"}
+    "a series that goes on, and no day so far", "a series that goes on, before the day so far",
+    "a proposal after 2199", "no time that was answered to", "a time that was answered to and ends before it begins",
+    "a time that was answered to and ends after 2199", "a time that was answered to and has a third value",
+    "beside it: nothing said of what is beside it", "beside it: one word twice",
+    "beside it: two words in another order", "beside it: a word with a capital", "beside it: no word",
+    "beside it: a word of 21 letters", "beside it: a word with a new line after it",
+    "beside it: a hash one digit short", "beside it: a word alone", "beside it: a third value"}
 
 
 def test_the_server_refuses_every_other_one_but_for_what_it_was_never_told():
