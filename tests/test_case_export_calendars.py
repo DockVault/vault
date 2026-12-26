@@ -374,3 +374,52 @@ def test_the_person_sees_one_export_once_however_many_pages_it_read(db, people, 
     assert [(r["events"], r["exported"]) for r in read] == [(5, False), (5, True), (5, True)]
     (row,) = [r for r in _rows(db, "case_export_completed")][:1]
     assert (row.details["calendars"], row.details["events"], row.details["calendars_missing"]) == (1, 5, 0)
+
+
+# --------------------------------------------------------------------------- what a legal hold kept
+
+def test_under_a_hold_a_deleted_event_and_earlier_versions_are_exported_and_the_calendar_file_leaves_out_the_first(
+        db, people, codes):
+    """The .json and the text carry an event deleted under the hold, as it was kept, and each event's earlier versions;
+    the calendar file leaves the deleted one out, which would stand there as if it took place. The record of each page
+    names what is shown by a kept version. Mutations: the deleted one in the calendar file, or the earlier versions
+    left out of the export: caught."""
+    from test_case_calendar_kept import KEPT, _deleted, _now, _version
+    gone, kept = _event(db, people.otto, people.olga), _event(db, people.olga, at=(AT + HOUR,))
+    case = _covers(db, people, people.olga)
+    _deleted(db, gone)
+    _version(db, kept, 1, at=(AT + HOUR,), title="First")
+    _now(db, kept, 2, at=(AT + HOUR,), title="Second")
+    _prepared, archive = _export(db, people, case, whose=[people.olga])
+    whole, text, ics = _three(archive)
+    by_id = {e["id"]: e for e in whole["events"]}
+    deleted = by_id[str(gone.id)]
+    assert (deleted["removed_why"], deleted["removed_at"]) == ("deleted", KEPT.isoformat() + "Z")
+    assert [(v["revision"], v["title"]) for v in by_id[str(kept.id)]["earlier"]] == [(1, "First")]
+    assert by_id[str(kept.id)]["title"] == "Second" and by_id[str(gone.id)]["earlier"] == []
+    assert f"deleted {KEPT:%Y-%m-%d %H:%M} UTC, kept by a legal hold" in text
+    assert "earlier version, revision 1, until" in text and "First" in text
+    uids = [line for line in _unfolded(ics) if line.startswith("UID:")]
+    assert len(uids) == 1 and str(kept.id) in uids[0] and str(gone.id) not in ics, "the deleted one is not there"
+    (listed,) = _manifest(archive)["calendars"]
+    assert (listed["events"], listed["deleted_since"], listed["gone_meanwhile"]) == (2, 0, 0)
+    pages = db.query(m.AuditLog).filter_by(action="case_calendar_exported").all()
+    assert [p.details.get("kept_version_ids") for p in pages] == [[str(gone.id)]]
+
+
+def test_an_event_deleted_under_a_hold_while_the_export_runs_comes_out_as_deleted(db, people, codes, monkeypatch):
+    """Under a hold an event deleted between its listing and its page is not gone: it is kept, and comes out as deleted.
+    Mutation: the kept version not looked for (counted gone meanwhile): caught."""
+    from test_case_calendar_kept import _deleted
+    events = [_event(db, people.olga, at=(AT + n * HOUR,)) for n in range(4)]
+    case = _covers(db, people, people.olga)
+    monkeypatch.setattr(ce, "EVENTS_AT_ONCE", 2)
+    stream = _stream(db, people, case, people.olga)
+    out = next(stream)
+    _deleted(db, events[3])
+    archive = _archive(out + b"".join(stream))
+    shown = _three(archive)[0]["events"]
+    assert [e["id"] for e in shown] == [str(e.id) for e in events]
+    assert shown[3]["removed_why"] == "deleted" and not any(e["removed_why"] for e in shown[:3])
+    (listed,) = _manifest(archive)["calendars"]
+    assert (listed["events"], listed["gone_meanwhile"]) == (4, 0)

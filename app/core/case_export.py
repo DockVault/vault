@@ -942,7 +942,9 @@ class ExportStream:
                 try:
                     ca.record(db, case, user, case_events.EXPORTED, resource_type="calendar", resource_id=person,
                               details={"export_id": str(self.export_id), "events": len(held),
-                                       "item_ids": [str(i) for i in held]})
+                                       "item_ids": [str(i) for i in held],
+                                       **({"kept_version_ids": by_kept} if (by_kept := calendars_of.kept_ids(
+                                           [there[i] for i in held])) else {})})
                     if held:
                         page = calendars_of.whole(db, case, user, person, [there[i] for i in held])
                 except ca.Refused as refused:

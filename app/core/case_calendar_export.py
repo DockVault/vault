@@ -3,6 +3,10 @@
 Both are made of what the export's ``.json`` holds of the same events, page by page, and never say more than it does.
 What somebody wrote is indented in the text, and a name or a title stands on one line: it cannot pass for another event.
 
+Under a legal hold the text says when an event was deleted, where one went that the case shows by an earlier version,
+and gives each earlier version and each note the hold kept, marked as such. The calendar file leaves those two out: a
+deleted event would stand in it as if it took place, and one shown by an earlier version where it no longer is.
+
 The calendar file (RFC 5545) holds the events that have words. Every time stands in it by itself, as a moment in UTC:
 the server works out no rule of a series and knows no time zone, and a calendar program shows each time right all the
 same. What an event says is written with its first time alone, or a long text in a long series would make the file
@@ -55,6 +59,10 @@ def _taking_place(event: dict) -> list:
     return [t for t in event["times"] if t[2] == cal.TAKES_PLACE] or event["times"]
 
 
+def _when(iso: Optional[str]) -> str:
+    return iso[:16].replace("T", " ") + " UTC" if iso else "at a time not known"
+
+
 def _answers(answers: Iterable[dict], event: dict) -> str:
     """"yes", or "no for 2027-05-03 09:00 to 10:00 UTC; maybe for ..."."""
     said, times = [], {t[0]: t for t in event["times"]}
@@ -88,7 +96,8 @@ def event_text(event: dict, username: Optional[str]) -> str:
              f"cancelled after {_moment(event['cancelled_from']):%Y-%m-%d %H:%M} UTC"
              if event["cancelled_from"] is not None else "a vote on the time" if event["state"] == cal.VOTE else None,
              f"{_name(username)} was in it until {event['left_at'][:16].replace('T', ' ')} UTC" if event["left_at"]
-             else None]
+             else None,
+             f"deleted {_when(event.get('removed_at'))}, kept by a legal hold" if event.get("removed_why") else None]
     title = "An event" if event["why"] else _one_line(event["title"]) or "No title"
     out = [f"[{first}] {title}" + "".join(f" ({mark})" for mark in marks if mark), f"{INDENT}event {event['id']}"]
     if event["series"]:
@@ -98,11 +107,17 @@ def event_text(event: dict, username: Optional[str]) -> str:
         out.append(f"{INDENT}and {len(times) - TIMES_SHOWN} more times: all are in the .json")
     if event["place"]:
         out.append(f"{INDENT}where: {_one_line(event['place'])}")
+    moved = event.get("moved")
+    if moved:
+        now = _taking_place(moved)
+        out.append(f"{INDENT}shown as it was when it took place within the case's dates; it was moved since, to "
+                   + (_time(now[0], event["all_day"]) if now else "a time the vault was not told")
+                   + (", and changed" if moved["changed"] else ""))
     out.append(f"{INDENT}organised by: {_name(event['organiser']['username'])}")
     if event["people"] is not None:
         out += [f"{INDENT}in it: {_name(p['username'])}" + (
-            "" if p["id"] == event["organiser"]["id"] else f" ({_answers(p['answers'], event)})")
-            for p in event["people"]]
+            "" if p["id"] == event["organiser"]["id"] or p["answers"] is None
+            else f" ({_answers(p['answers'], event)})") for p in event["people"]]
     elif event["people_why"] == access.HIDDEN:
         out.append(f"{INDENT}who else is invited is shown to the organiser only")
     if event["answers"]:
@@ -113,8 +128,28 @@ def event_text(event: dict, username: Optional[str]) -> str:
         said = _NOTE_WHY[note["why"]] if note["why"] else _indented(note["text"], INDENT * 2)
         if note["proposes"]:
             said += f"{' ' if said else ''}(suggests {_time(note['proposes'], event['all_day'])})"
-        out.append(f"{INDENT}{_name(note['username'])} wrote ({_answers([note], event)}): {said}")
+        gone = (f", {'written over' if note['removed_why'] == 'replaced' else 'deleted'} "
+                f"{_when(note['removed_at'])}, kept by a legal hold") if note.get("removed_why") else ""
+        out.append(f"{INDENT}{_name(note['username'])} wrote ({_answers([note], event)}{gone}): {said}")
+    for before in event.get("earlier", ()):
+        out.append(_earlier_text(before, event["all_day"]))
     return "\n".join(out) + "\n\n"
+
+
+def _earlier_text(before: dict, all_day: bool) -> str:
+    """An earlier version that a legal hold kept, indented under its event."""
+    times = _taking_place(before)
+    title = "an earlier version" if before["why"] else _one_line(before["title"]) or "No title"
+    out = [f"{INDENT}earlier version, revision {before['revision']}, until {_when(before['until'])}: {title}"
+           + (f" ({_WHY[before['why']]})" if before["why"] else "")]
+    out += [f"{INDENT * 2}{'also' if i else 'when'}: {_time(t, all_day)}" for i, t in enumerate(times[:TIMES_SHOWN])]
+    if before["place"]:
+        out.append(f"{INDENT * 2}where: {_one_line(before['place'])}")
+    if before["people"] is not None:
+        out += [f"{INDENT * 2}in it: {_name(p['username'])}" for p in before["people"]]
+    if before["text"]:
+        out += [f"{INDENT * 2}text:", f"{INDENT * 3}{_indented(before['text'], INDENT * 3)}"]
+    return "\n".join(out)
 
 
 # --------------------------------------------------------------------------- the calendar file
@@ -145,7 +180,7 @@ def _folded(line: str) -> str:
 
 def ics(event: dict, now: datetime) -> Iterator[str]:
     """The entries of ``event`` in the calendar file, one for each time at which it takes place; none without words."""
-    if event["why"]:
+    if event["why"] or event.get("removed_why") or event.get("moved"):
         return
     cancelled_from = event["cancelled_from"]
     first = True

@@ -109,8 +109,10 @@ def events_read(db, case) -> Dict[str, int]:
 
 def read_of(db, case, user_id) -> list:
     """Each time ``user_id``'s calendar was read or exported under ``case``, newest first: when, and how many events.
-    ``notes``: what was written with the answers to an event was read. An export writes a row for each page it reads,
-    and is one time here, when it began."""
+    ``notes``: what was written with the answers to an event was read. Under a legal hold, ``kept``: how many of the
+    events were shown by a version the hold kept instead of as they are (its record names them), and ``earlier``: how
+    many earlier versions of an event were read. An export writes a row for each page it reads, and is one time here,
+    when it began."""
     from app.core.models import AuditLog
     out, exports = [], {}
     for row in _reads(db, case).filter(AuditLog.resource_id == str(user_id)).yield_per(READS_SHOWN):
@@ -119,12 +121,15 @@ def read_of(db, case, user_id) -> list:
         if one is None:
             if len(out) == READS_SHOWN:
                 break
-            one = {"events": 0, "notes": bool(said.get("notes")), "exported": row.action == EXPORTED}
+            one = {"events": 0, "notes": bool(said.get("notes")), "exported": row.action == EXPORTED, "kept": 0,
+                   "earlier": 0}
             out.append(one)
             if one["exported"]:
                 exports[said.get("export_id")] = one
         one["at"] = row.timestamp.isoformat() + "Z"
         one["events"] += int(said.get("events") or 0)
+        one["kept"] += len(said.get("kept_version_ids") or ())
+        one["earlier"] += int(said.get("earlier") or 0)
     return out
 
 

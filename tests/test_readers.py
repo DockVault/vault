@@ -424,6 +424,8 @@ def _callers(*names):
 
 def test_the_copies_are_opened_from_the_places_named_here_only():
     assert _callers("open_copies") == CALLERS
+    # What a hold kept is opened for a case alone, and by its reading only.
+    assert _callers("open_kept_copies") == {("app/core/case_calendar_access.py", "opened")}
     # Nobody goes round it: the seal and the table are this module's alone.
     assert _callers("open_item_key", "seal_item_key") == {
         ("app/core/readers.py", None), ("app/core/readers.py", "settle"), ("app/core/readers.py", "_opened"),

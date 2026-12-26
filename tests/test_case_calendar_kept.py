@@ -1,0 +1,316 @@
+"""What a case reads of a calendar that a legal hold kept (app/core/case_calendar_access.py): an event deleted, or
+changed after its person had left it, is shown as the hold kept it; an event's earlier versions are read on request, as
+its notes are; whose versions they are goes by each part of the person's time in the event; an event moved out of the
+case's dates is in it by the version that stood within them, and of the event as it is now only where it went. The
+kept rows are written here by hand, as the triggers write them on PostgreSQL (tests/test_kept_calendar_pg.py goes the
+whole way there)."""
+import json
+import os
+import uuid
+from datetime import datetime, timedelta
+
+import pytest
+
+from test_case_calendar_read import (AT, HOUR, MAY, WORDS, _answer, _case, _event, _month, _seal, _why)
+from test_case_events import _gone
+from test_cases import _rows, db, people, settings, told  # noqa: F401
+
+from app.api import compliance_router as cr
+from app.core import calendar_format as cf
+from app.core import case_calendar_access as cca
+from app.core import models as m
+from app.core import owner_access as oa
+from app.core import security
+
+pytestmark = pytest.mark.unit
+
+# After everybody here came into the events (test_case_events.THEN), and after olga left one (AT): a hold keeps only
+# from its approval on.
+KEPT = datetime(2027, 5, 20, 12, 0)
+
+
+def _held_copy(db, kind, id_, number, text, key):  # noqa: F811
+    db.add(m.HeldItemKeyCopy(id=uuid.uuid4(), kind=kind, item_id=id_, number=number, holder="server",
+                             sealed_key=security.seal_item_key(key, text, kind=kind, item_id=id_, number=number,
+                                                               holder="server"),
+                             kept_at=KEPT, kept_reason="replaced"))
+
+
+def _version(db, event, revision, *, at=(AT,), kept_at=KEPT, why="replaced", people=None, readers_="server",
+             visible=True, **words):
+    """What a hold kept of ``event`` as it stood at ``revision`` until ``kept_at``: its row, its times and people
+    then, and the copy of the key to its text."""
+    key = os.urandom(32)
+    said = {**WORDS, "times": [[cf.seconds(t), cf.seconds(t + HOUR), 0] for t in at], "people_visible": visible,
+            **words}
+    text = _seal("event", said, key, event.made_by, event.id, revision, 1 if readers_ == "server" else 0)
+    db.add(m.HeldCalendarEvent(
+        id=event.id, revision=revision, organiser_id=event.organiser_id, made_by=event.made_by, readers=readers_,
+        sealed_text=text, text_sha384="0" * 96, state="planned", all_day=False, people_visible=visible,
+        month_from=at[0].year * 100 + at[0].month, month_to=at[-1].year * 100 + at[-1].month, open_since=1,
+        changed_at=kept_at - HOUR, kept_at=kept_at, kept_reason=why))
+    db.add_all([m.HeldCalendarTime(event_id=event.id, revision=revision, starts_at=t, ends_at=t + HOUR, what=0,
+                                   kept_at=kept_at, kept_reason=why) for t in at])
+    came = {p.user_id: p.added_at for p in db.query(m.CalendarPerson).filter_by(event_id=event.id)}
+    who = people if people is not None else list(came)
+    db.add_all([m.HeldCalendarPerson(event_id=event.id, user_id=u, revision=revision, added_at=came.get(
+        u, KEPT - timedelta(days=30)), kept_at=kept_at, kept_reason=why) for u in who])
+    if readers_ == "server":
+        _held_copy(db, "event", event.id, revision, text, key)
+    db.commit()
+
+
+def _now(db, event, revision, *, at=(AT,), **words):
+    """``event`` saved again: a new revision, its text and times, and the live copy of its key."""
+    key = os.urandom(32)
+    said = {**WORDS, "times": [[cf.seconds(t), cf.seconds(t + HOUR), 0] for t in at], **words}
+    text = _seal("event", said, key, event.made_by, event.id, revision, 1)
+    event.revision, event.sealed_text = revision, text
+    event.month_from, event.month_to = at[0].year * 100 + at[0].month, at[-1].year * 100 + at[-1].month
+    db.query(m.CalendarTime).filter_by(event_id=event.id).delete()
+    db.query(m.ItemKeyCopy).filter_by(kind="event", item_id=event.id).delete()
+    db.add_all([m.CalendarTime(event_id=event.id, starts_at=t, ends_at=t + HOUR, what=0) for t in at])
+    db.add(m.ItemKeyCopy(kind="event", item_id=event.id, number=revision, holder="server",
+                         sealed_key=security.seal_item_key(key, text, kind="event", item_id=event.id, number=revision,
+                                                           holder="server")))
+    db.commit()
+
+
+def _deleted(db, event, *, at=KEPT):
+    """``event`` deleted under a hold: the version kept then, with the answers that stood (kept by the same statement,
+    so at the same moment), and the live rows gone."""
+    _version(db, event, event.revision, kept_at=at, why="deleted", title="Budget")
+    for a in db.query(m.CalendarAnswer).filter_by(event_id=event.id):
+        db.add(m.HeldCalendarAnswer(**{c.name: getattr(a, c.name) for c in m.CalendarAnswer.__table__.columns},
+                                    kept_at=at, kept_reason="deleted"))
+        for c in db.query(m.ItemKeyCopy).filter_by(kind="answer", item_id=a.id):
+            db.add(m.HeldItemKeyCopy(id=uuid.uuid4(), kind="answer", item_id=a.id, number=c.number, holder="server",
+                                     sealed_key=c.sealed_key, kept_at=at, kept_reason="deleted"))
+    for table in (m.CalendarAnswer, m.CalendarTime, m.CalendarPerson, m.CalendarPastPerson):
+        db.query(table).filter_by(event_id=event.id).delete()
+    db.query(m.ItemKeyCopy).filter_by(item_id=event.id).delete()
+    db.query(m.CalendarEvent).filter_by(id=event.id).delete()
+    db.commit()
+
+
+def _parts(db, case, event, person, *parts):
+    """The case's record of ``person`` in ``event``, as the triggers would have written it: (since, until, first, last)
+    for each time they were in it."""
+    db.query(m.ComplianceCaseEvent).filter_by(case_id=case.id, event_id=event.id, through_id=person.id).delete()
+    db.add_all([m.ComplianceCaseEvent(case_id=case.id, event_id=event.id, through_id=person.id, since=since,
+                                      until=until, first_revision=first, last_revision=last)
+                for since, until, first, last in parts])
+    db.commit()
+
+
+def _viewed(db):
+    return _rows(db, "case_calendar_viewed")[-1].details
+
+
+# --------------------------------------------------------------------------- deleted, and changed after they left
+
+def test_an_event_deleted_under_a_hold_is_shown_as_the_hold_kept_it(db, people):  # noqa: F811
+    """Its people and their answers as they stood when it went, its text by the copy the hold kept, and when it went.
+    Mutations: the kept version not looked for (counted as before), no removal, its answers left out: caught."""
+    event = _event(db, people.otto, people.olga, people.bob)
+    _answer(db, event, people.bob, "maybe", text="I may be late")
+    case = _case(db, people, people.olga, people.otto)
+    _deleted(db, event)
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["title"], shown["removed_at"], shown["removed_why"]) == ("Budget", KEPT.isoformat() + "Z", "deleted")
+    assert {p["username"]: [a["answer"] for a in p["answers"]] for p in shown["people"]} == {
+        "otto": [], "olga": [], "bob": ["maybe"]}
+    assert shown["moved"] is None and shown["left_at"] is None and shown["kept_notes"] == 0, "bob's note is his own"
+    assert _viewed(db)["kept_version_ids"] == [str(event.id)]
+    (calendar,) = [c for c in cca.listing(db, case.id, people.uma)["calendars"] if c["username"] == "olga"]
+    assert (calendar["events"], calendar["deleted"], calendar["months"]) == (1, 0, [[MAY, 1]])
+    # Today's answers are none: the notes the hold kept come by earlier(), to the organiser.
+    assert _why(cca.notes, db, case.id, people.uma, people.otto.id, event.id) == cca.NO_SUCH_EVENT
+    (his,) = _month(db, case, people, people.otto)["events"]
+    assert his["kept_notes"] == 1 and his["earlier_count"] == 0
+    out = cca.earlier(db, case.id, people.uma, people.otto.id, event.id)
+    (note,) = out["notes"]
+    assert (note["username"], note["text"], note["removed_why"]) == ("bob", "I may be late", "deleted")
+    assert out["earlier"] == [] and out["more"] is None
+
+
+def test_an_event_changed_after_they_left_is_shown_as_the_version_they_saw(db, people):  # noqa: F811
+    """Not the text that came later: the one that stood when they went, as the hold kept it, and nobody else in it.
+    Mutation: the version chosen by the latest kept, not theirs: caught."""
+    event = _event(db, people.otto, people.olga, title="Budget")
+    _gone(db, event, people.olga, since=AT)
+    case = _case(db, people, people.olga)
+    _version(db, event, 1, title="Budget")
+    _now(db, event, 2, title="Budget, moved to Friday")
+    _version(db, event, 2, kept_at=KEPT + HOUR, title="Budget, moved to Friday")
+    _now(db, event, 3, title="Budget, cancelled")
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert shown["title"] == "Budget" and shown["left_at"] == AT.isoformat() + "Z"
+    assert shown["people"] is None and shown["people_why"] == "left" and shown["earlier_count"] == 0
+    assert "moved to Friday" not in json.dumps(shown) and "Budget, cancelled" not in json.dumps(shown)
+    (calendar,) = cca.listing(db, case.id, people.uma)["calendars"]
+    assert (calendar["events"], calendar["changed"]) == (1, 0)
+
+
+# --------------------------------------------------------------------------- earlier versions
+
+def test_earlier_versions_are_counted_on_the_page_and_read_on_request(db, people, monkeypatch):  # noqa: F811
+    """The month's page says how many; each is read by a request of its own, recorded and counted as a month is, the
+    oldest first, each with its own people and whether it showed them. Mutations: the earlier versions opened with the
+    page, or the newest first, or with today's people_visible: caught."""
+    event = _event(db, people.otto, people.olga, people.bob)
+    case = _case(db, people, people.olga)
+    _version(db, event, 1, title="First", place="Room 1", visible=False)
+    _now(db, event, 2, title="Second")
+    _version(db, event, 2, kept_at=KEPT + HOUR, title="Second", place="Room 2", people=[people.otto.id, people.olga.id])
+    _now(db, event, 3, title="Third")
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["title"], shown["earlier_count"], shown["removed_why"]) == ("Third", 2, None)
+    assert "First" not in json.dumps(shown) and "earlier" not in _viewed(db)
+    opened_before = len(_rows(db, "item_copies_opened"))
+    out = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
+    assert [(v["revision"], v["title"], v["place"]) for v in out["earlier"]] == [(1, "First", "Room 1"),
+                                                                                 (2, "Second", "Room 2")]
+    first, second = out["earlier"]
+    assert first["people"] is None and first["people_why"] == "hidden", "that version did not show them"
+    assert sorted(p["username"] for p in second["people"]) == ["olga", "otto"], "its own people, not bob"
+    assert first["until"] == KEPT.isoformat() + "Z" and second["times"] == [[cf.seconds(AT), cf.seconds(AT + HOUR), 0]]
+    said = _viewed(db)
+    assert (said["events"], said["earlier"], said["item_ids"], said["kept_version_ids"]) == (
+        1, 2, [str(event.id)], [str(event.id)])
+    (opened,) = _rows(db, "item_copies_opened")[opened_before:]
+    assert (opened.details["count"], opened.details["kept"]) == (2, 2)
+    monkeypatch.setattr(cca, "EARLIER_PAGE", 1)
+    page1 = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
+    page2 = cca.earlier(db, case.id, people.uma, people.olga.id, event.id, offset=page1["more"])
+    assert [v["revision"] for v in page1["earlier"] + page2["earlier"]] == [1, 2] and page2["more"] is None
+
+
+def test_without_a_hold_nothing_is_earlier_and_nothing_is_recorded_for_it(db, people):  # noqa: F811
+    event = _event(db, people.olga)
+    case = _case(db, people, people.olga)
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["earlier_count"], shown["kept_notes"], shown["removed_at"], shown["moved"]) == (0, 0, None, None)
+    assert "earlier" not in _viewed(db) and "kept_version_ids" not in _viewed(db)
+    before = len(_rows(db, "case_calendar_viewed"))
+    assert cca.earlier(db, case.id, people.uma, people.olga.id, event.id) == {"earlier": [], "notes": [], "more": None}
+    assert len(_rows(db, "case_calendar_viewed")) == before
+
+
+# --------------------------------------------------------------------------- whose versions
+
+def test_whose_versions_go_by_each_part_of_their_time_in_it(db, people):  # noqa: F811
+    """Somebody who left and came back: what stood while they were away was never theirs. Mutation: the part taken
+    from the lowest revision to the highest: caught."""
+    event = _event(db, people.otto, people.olga)
+    case = _case(db, people, people.olga)
+    for revision, title in ((1, "Hers once"), (2, "While she was away"), (3, "Hers again")):
+        _version(db, event, revision, kept_at=KEPT + revision * HOUR, title=title)
+    _now(db, event, 4, title="Now")
+    _parts(db, case, event, people.olga, (KEPT - timedelta(days=1), KEPT + HOUR, 1, 1),
+           (KEPT + 2 * HOUR, None, 3, None))
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert shown["title"] == "Now" and shown["earlier_count"] == 2
+    out = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
+    assert [v["title"] for v in out["earlier"]] == ["Hers once", "Hers again"]
+
+
+def test_a_part_whose_last_revision_is_not_known_shows_none(db, people):  # noqa: F811
+    event = _event(db, people.otto, people.olga)
+    case = _case(db, people, people.olga)
+    _version(db, event, 1, title="Budget")
+    _now(db, event, 2, title="Later")
+    _parts(db, case, event, people.olga, (KEPT - timedelta(days=1), KEPT - HOUR, None, 0))
+    assert _month(db, case, people, people.olga)["events"] == []
+    assert cca.listing(db, case.id, people.uma)["calendars"][0]["changed"] == 1
+
+
+def test_a_version_that_went_before_they_came_in_is_not_theirs(db, people):  # noqa: F811
+    """Where the first revision of their part is not known, a version counts only where it still stood after they
+    came in. Mutation: the time left out: caught."""
+    event = _event(db, people.otto, people.olga)
+    case = _case(db, people, people.olga)
+    _version(db, event, 1, kept_at=KEPT - timedelta(days=5), title="Before her")
+    _version(db, event, 2, kept_at=KEPT + HOUR, title="Hers")
+    _now(db, event, 3, title="Now")
+    _parts(db, case, event, people.olga, (KEPT - timedelta(days=2), None, None, None))
+    out = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
+    assert [v["title"] for v in out["earlier"]] == ["Hers"]
+
+
+def test_where_the_record_knows_their_first_revision_it_goes_by_that_and_not_by_the_clock(db, people):  # noqa: F811
+    """When they came in is the vault's clock and when a version went is the database's: a moment apart, a version
+    from before them could seem to have stood after. The revision they came in at says it. Mutation: the first
+    revision not looked at: caught."""
+    event = _event(db, people.otto, people.olga)
+    case = _case(db, people, people.olga)
+    _version(db, event, 1, kept_at=KEPT + HOUR, title="Before her")
+    _version(db, event, 2, kept_at=KEPT + 2 * HOUR, title="Hers")
+    _now(db, event, 3, title="Now")
+    _parts(db, case, event, people.olga, (KEPT, None, 2, None))
+    out = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
+    assert [v["title"] for v in out["earlier"]] == ["Hers"]
+
+
+# --------------------------------------------------------------------------- the case's dates
+
+def test_an_event_moved_out_of_the_dates_is_in_the_case_by_the_version_within_them(db, people):  # noqa: F811
+    """Shown as it was in May; of the event now only where it went and that it was changed, its text never opened, its
+    answers never read; the record says it counts by a kept version, and so does the person's page. Mutations: the
+    present event opened, or the event dropped from the case, or the record without it: caught."""
+    event = _event(db, people.otto, people.olga, title="Budget")
+    _answer(db, event, people.olga, "yes", text="Count me in")
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 1), files_to=datetime(2027, 5, 31))
+    _version(db, event, 1, title="Budget", place="Room 4")
+    july = datetime(2027, 7, 6, 9)
+    _now(db, event, 2, at=(july,), title="Budget, in July", place="The roof")
+    (calendar,) = cca.listing(db, case.id, people.uma)["calendars"]
+    assert calendar["months"] == [[MAY, 1]] and calendar["events"] == 1
+    opened_before = len(_rows(db, "item_copies_opened"))
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["title"], shown["place"]) == ("Budget", "Room 4")
+    assert shown["moved"] == {"times": [[cf.seconds(july), cf.seconds(july + HOUR), 0]], "changed": True}
+    assert "July" not in json.dumps(shown) and "roof" not in json.dumps(shown)
+    assert [p["answers"] for p in shown["people"]] == [None, None], "what stood beside it then is not known"
+    (opened,) = _rows(db, "item_copies_opened")[opened_before:]
+    assert opened.details["kept"] == 1 and opened.details["count"] == 1, "the kept copy alone"
+    assert _viewed(db)["kept_version_ids"] == [str(event.id)]
+    assert _why(cca.notes, db, case.id, people.uma, people.olga.id, event.id) == cca.NO_SUCH_EVENT
+    assert _month(db, case, people, people.olga, 202707)["events"] == []
+    (read,) = oa.page(db, people.olga)["cases"][0]["calendar_read"][:1]
+    assert (read["events"], read["kept"]) == (1, 1)
+
+
+def test_an_event_whose_present_times_fall_inside_is_shown_as_it_is_with_the_earlier_beside(db, people):  # noqa: F811
+    event = _event(db, people.otto, people.olga, at=(datetime(2027, 4, 2, 9),), title="In April")
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 1), files_to=datetime(2027, 5, 31))
+    _version(db, event, 1, at=(datetime(2027, 4, 2, 9),), title="In April")
+    _now(db, event, 2, title="Moved into May")
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["title"], shown["moved"], shown["earlier_count"]) == ("Moved into May", None, 1)
+    assert "kept_version_ids" not in _viewed(db)
+
+
+# --------------------------------------------------------------------------- pages, and the route
+
+def test_what_a_hold_kept_counts_towards_a_page(db, people, monkeypatch):  # noqa: F811
+    one, two = _event(db, people.olga), _event(db, people.olga, at=(AT + HOUR,))
+    for revision in (1, 2, 3):
+        _version(db, one, revision, kept_at=KEPT + revision * HOUR)
+    monkeypatch.setattr(cca, "ROWS_AT_ONCE", 4)
+    assert cca.fits(db, [one.id, two.id]) == [one.id], "its kept times and people count"
+
+
+def test_the_route_answers_and_refuses(db, people):  # noqa: F811
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    event = _event(db, people.otto, people.olga)
+    case = _case(db, people, people.olga)
+    _version(db, event, 1, title="Earlier")
+    _now(db, event, 2)
+    with_ = dict(response=SimpleNamespace(headers={}), current_user=people.uma, db=db)
+    out = cr.case_calendar_earlier(case.id, people.olga.id, event.id, offset=0, **with_)
+    assert [v["title"] for v in out["earlier"]] == ["Earlier"]
+    with pytest.raises(HTTPException) as refused:
+        cr.case_calendar_earlier(case.id, people.olga.id, uuid.uuid4(), offset=0, **with_)
+    assert refused.value.status_code == 404

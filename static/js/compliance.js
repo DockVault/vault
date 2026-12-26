@@ -259,9 +259,13 @@
         reads.forEach((r) => {
             const line = el('div', 'my-access-calendar-read text-sm');
             const events = r.events + (r.events === 1 ? ' event' : ' events');
+            // Under a legal hold: what it kept of an event beside the version shown, or events shown as it kept them.
+            const kept = r.kept && !r.earlier ? ', ' + (r.kept === r.events ? (r.kept === 1 ? 'as' : 'all as')
+                : r.kept + ' of them as') + ' a legal hold kept them' : '';
             line.append(el('span', 'my-access-when', when(r.at)), el('span', null, ' '
-                + (r.notes && !r.exported ? 'what was written with the answers to ' + events + ' read'
-                    : events + (r.exported ? ' exported' : ' read'))));
+                + (r.earlier && !r.exported ? 'what a legal hold kept of ' + events + ' read'
+                    : r.notes && !r.exported ? 'what was written with the answers to ' + events + ' read'
+                        : events + (r.exported ? ' exported' : ' read') + kept)));
             box.appendChild(line);
         });
         return box;
@@ -2708,8 +2712,19 @@
         else if (e.cancelled_from) marks.push('cancelled from ' + when(new Date(e.cancelled_from * 1000).toISOString()));
         if (e.state === 'vote') marks.push('a vote on the time');
         if (e.left_at) marks.push((p.username || 'they') + ' was in it until ' + when(e.left_at));
+        if (e.removed_why) {
+            marks.push('deleted' + (e.removed_at ? ' ' + when(e.removed_at) : '') + ', kept by a legal hold');
+        }
         if (marks.length) head.appendChild(el('span', 'cmp-chat-mark text-sm', marks.join(' · ')));
         row.appendChild(head);
+        if (e.moved) {
+            // Only an earlier version took place within the case's dates: of the event now, where it went alone.
+            const now = (e.moved.times || []).filter((t) => t[2] === TAKES_PLACE);
+            const to = (now.length ? now : e.moved.times || [])[0];
+            row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-moved', 'Shown as it was when it took place '
+                + 'within the case\'s dates. It was moved since' + (to ? ', to ' + timeText(to, e.all_day) : '')
+                + (e.moved.changed ? ', and changed.' : '.')));
+        }
         const taking = (e.times || []).filter((t) => t[2] === TAKES_PLACE);
         const times = taking.length ? taking : (e.times || []);
         const from = monthStart(month) / 1000, to = monthStart(month % 100 < 12 ? month + 1 : month + 89) / 1000;
@@ -2721,16 +2736,78 @@
         const facts = [];
         if (e.place) facts.push(['Where', e.place]);
         facts.push(['Organised by', e.organiser.username || 'a deleted account']);
-        if (e.people) facts.push(['In it', e.people.map((x) => (x.username || 'a deleted account') + (x.id === e.organiser.id ? '' : ' (' + answersText(x.answers, e) + ')')).join(', ')]);
+        if (e.people) {
+            facts.push(['In it', e.people.map((x) => (x.username || 'a deleted account')
+                + (x.id === e.organiser.id || !x.answers ? '' : ' (' + answersText(x.answers, e) + ')')).join(', ')]);
+        }
         else if (e.answers) facts.push(['Their answer', answersText(e.answers, e)]);
         row.appendChild(lines(facts));
         if (e.people_why === 'hidden') row.appendChild(el('p', 'text-tertiary text-sm', 'Who else is invited is shown to the organiser only, and so not here.'));
         if (e.text) row.appendChild(el('div', 'cmp-chat-text', e.text));
         if (e.why) row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-why', NO_WORDS[e.why] || NO_WORDS.cannot_open));
         const own = e.organiser.id === p.id;
-        if (own ? (e.people || []).some((x) => x.answers.length)
-            : (e.answers || ((e.people || []).find((x) => x.id === p.id) || {}).answers || []).length) row.appendChild(eventNotes(p, e, base, own));
+        // Notes are today's answers: none for an event deleted, nor for one shown as it was before it was moved.
+        const mine = ((e.people || []).find((x) => x.id === p.id) || {}).answers;
+        if (!e.removed_why && !e.moved && (own ? (e.people || []).some((x) => (x.answers || []).length)
+            : (e.answers || mine || []).length)) row.appendChild(eventNotes(p, e, base, own));
+        if (e.earlier_count || e.kept_notes) row.appendChild(eventEarlier(p, e, base));
         return row;
+    }
+
+    // What a legal hold kept of an event beside the version shown: its earlier versions and the notes written over or
+    // deleted. Asked for event by event, as the notes are, since each is a read of its own.
+    function eventEarlier(p, e, base) {
+        const box = el('div', 'cmp-calendar-earlier');
+        const msg = el('div');
+        const count = [e.earlier_count && plural(e.earlier_count, 'earlier version'),
+            e.kept_notes && plural(e.kept_notes, 'note')];
+        const open = button('What a legal hold kept of it (' + count.filter(Boolean).join(', ') + ')',
+            'btn-link cmp-calendar-earlier-open', () => load(0));
+        const rows = el('div');
+        async function load(offset) {
+            open.disabled = true;
+            let out;
+            const at = base + '/events/' + encodeURIComponent(e.id) + '/earlier';
+            try { out = await cmp(at + (offset ? '?offset=' + offset : '')); }
+            catch (err) { fail(err, msg); open.disabled = false; return; }
+            msg.replaceChildren();
+            rows.append(...(out.earlier || []).map((v) => {
+                const one = el('div', 'cmp-calendar-version text-sm');
+                one.dataset.revision = v.revision;
+                const name = v.title || (v.why ? 'A version that could not be opened' : 'No title');
+                one.appendChild(el('strong', null, name));
+                one.appendChild(el('span', 'cmp-chat-mark text-sm', ' as it stood until ' + when(v.until)
+                    + (v.state === 'cancelled' ? ' · cancelled' : '')));
+                const taking = (v.times || []).filter((t) => t[2] === TAKES_PLACE);
+                (taking.length ? taking : v.times || []).slice(0, TIMES_SHOWN)
+                    .forEach((t) => one.appendChild(el('div', 'cmp-calendar-time', timeText(t, v.all_day))));
+                const facts = [];
+                if (v.place) facts.push(['Where', v.place]);
+                if (v.people) facts.push(['In it', v.people.map((x) => x.username || 'a deleted account').join(', ')]);
+                one.appendChild(lines(facts));
+                if (v.text) one.appendChild(el('div', 'cmp-chat-text', v.text));
+                if (v.why) one.appendChild(el('p', 'text-secondary text-sm', NO_WORDS[v.why] || NO_WORDS.cannot_open));
+                return one;
+            }), ...(out.notes || []).map((n) => {
+                const line = el('div', 'cmp-calendar-note cmp-calendar-kept-note text-sm');
+                line.appendChild(el('strong', null, n.username || 'a deleted account'));
+                line.appendChild(el('span', 'cmp-chat-text', ' (' + answersText([n], e) + ', '
+                    + (n.removed_why === 'replaced' ? 'written over ' : 'deleted ') + when(n.removed_at) + '): '
+                    + (n.why ? (n.why === 'people_only' ? 'only its people can read this' : 'could not be opened')
+                        : [n.text, n.proposes && 'suggests ' + timeText(n.proposes, e.all_day)]
+                            .filter(Boolean).join(' · '))));
+                return line;
+            }));
+            if (out.more) {
+                const next = button('More', 'btn-link', () => { next.remove(); load(out.more); });
+                rows.appendChild(next);
+            } else if (!rows.children.length) {
+                rows.appendChild(el('p', 'text-secondary text-sm', 'Nothing more was kept.'));
+            }
+            open.hidden = true;
+        }
+        box.append(open, msg, rows);
+        return box;
     }
 
     // What was written with the answers: asked for event by event, since each is a read of its own.

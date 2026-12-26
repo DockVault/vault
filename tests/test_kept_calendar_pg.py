@@ -303,6 +303,34 @@ def test_a_newer_revision_with_vault_keeps_the_copy_of_the_one_before(w):  # noq
     assert [(c["kind"], c["number"]) for c in _rows(w, "held_item_key_copies", id_)] == [("event", 1)]
 
 
+def test_the_case_finds_what_the_triggers_kept_and_its_keys_open_by_the_copies_they_kept(w):  # noqa: F811
+    """The whole way: an event saved again and then deleted under the hold is in the case as it was deleted, its first
+    revision beside it, and each key comes from the copy the hold kept, recorded first. (The texts of these tests are
+    no event's format, so what they say is not read here: tests/test_case_calendar_kept.py reads real ones.)"""
+    from app.core import case_calendar_access as cca, case_context, readers
+    case = _case(w, w.bob)
+    id_ = core._create(w, w.ada, w.bob, readers_="server", key=core.KEY).id
+    core._change(w, w.ada, id_, 1, w.bob, readers_="server", before="server", key=core.KEY, times=(LATER,),
+                 inside={"revision": "2", "readers": "server"})
+    with w.factory() as db:
+        cal.delete(db, core._me(db, w.ada), id_)
+    with w.factory() as db:
+        row = db.get(m.ComplianceCase, case)
+        its = cca.calendar_of(db, row, w.bob)
+        (theirs,) = its.events
+        assert (theirs.version.revision, theirs.removed[1], [v.revision for v in theirs.earlier]) == (2, "deleted", [1])
+        assert theirs.times == (LATER,) and theirs.earlier[0].times == (core.NINE,) and (its.changed, its.deleted) == (
+            0, 0)
+        kept = {(k.revision): k for k in db.query(m.HeldCalendarEvent).filter_by(id=id_)}
+        items = [readers.Item("event", id_, n, kept[n].sealed_text) for n in (1, 2)]
+        with case_context.acting_for(case):
+            keys = readers.open_kept_copies(db, items, person=db.get(m.User, w.cyd))
+        assert keys == {(id_, 1): core.KEY, (id_, 2): core.KEY}
+        opened = db.query(m.AuditLog).filter_by(action="item_copies_opened").order_by(
+            m.AuditLog.timestamp.desc()).first()
+        assert (opened.details["count"], opened.details["kept"]) == (2, 2) and opened.case_id == case
+
+
 def test_a_deleted_account_is_kept_and_names_who_deleted_it(w):  # noqa: F811
     """The organiser's account: the event loses its organiser and what is to come is cancelled, both kept; the
     account's places go, kept."""
