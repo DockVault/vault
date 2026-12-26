@@ -87,7 +87,7 @@ def _user(username="alice", role="user", password_hash="x", **extra):
     now = datetime.utcnow()
     fields = dict(id=uuid.uuid4(), username=username, email=f"{username}@example.test", role=RoleEnum(role), is_active=True,
                   is_locked=False, locked_until=None, password_hash=password_hash, second_factor_reset_at=None,
-                  created_at=now, groups=[], _is_temp_session=False, sessions_ended=0)
+                  created_at=now, created_by=None, made_as=None, groups=[], _is_temp_session=False, sessions_ended=0)
     fields.update(extra)
     return types.SimpleNamespace(**fields)
 

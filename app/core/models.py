@@ -255,9 +255,10 @@ class User(Base):
     permission_defaults_revision = Column(Integer, nullable=True)
     # When the current password was set by someone other than the person (an administrator, a user who
     # manages users, the server's operator on the host, or the maker of a reset link someone else made),
-    # and by which account (NULL for the host operator, or once that account is deleted). NULL when it is
-    # the person's own. Read when the account is made an administrator and when it approves a held change
-    # (app/core/password_origin.py). Nullable and added by the boot DDL, which fills them from the audit
+    # and by which account (NULL for the host operator, or once that account is deleted). The time is NULL when
+    # it is the person's own; the account that set the one before stays, and counts for 14 days more
+    # (credential_changes.could_sign_in_as). Read when the account is made an administrator and when it approves a
+    # held change (app/core/password_origin.py). Nullable and added by the boot DDL, which fills them from the audit
     # log once; an earlier release reads the table without them.
     password_set_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
     password_set_by_other_at = Column(DateTime, nullable=True)
@@ -338,6 +339,11 @@ class User(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     created_by = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    # Who made or invited the account, and who could have signed in as them then: {"requester", "asked_as"}, ids as
+    # text (app/core/credential_changes.py, made_as), read for 14 days. NULL: nobody did (it signed up, or the host
+    # made it), or an account from before 0.42.0. Nullable and added by the boot DDL, so an earlier release reads and
+    # writes the table without it.
+    made_as = Column(JSON(none_as_null=True), nullable=True)
 
     # Relationships
     temporary_credentials = relationship('TemporaryCredential', back_populates='user', cascade='all, delete-orphan')
@@ -4513,8 +4519,9 @@ class CredentialChange(Base):
     # A held request's approval rule, as it stood when the request was held: who asked, who made them
     # an administrator (their lineage), and who had changed the account in the 14 days before. An
     # approval is checked against this AND the records as they stand, so demoting or deleting whoever
-    # asked cannot clear the way for their maker (credential_changes.snapshot). NULL for a change
-    # made at once.
+    # asked cannot clear the way for their maker (credential_changes.snapshot). A change made at
+    # once keeps who made it and who could have signed in as them then (credential_changes.made_as); NULL
+    # for one made by the host operator, or before 0.42.0.
     approval_snapshot = Column(JSON(none_as_null=True), nullable=True)
     # When the host operator released the hold this change put on the account's zero-knowledge key envelope
     # (`dockvault.py accounts`, for an account with no email to send the code to). NULL: not released.
@@ -4547,6 +4554,9 @@ class AdminGrant(Base):
     granted_by_name = Column(String(255), nullable=False)
     granted_at = Column(DateTime, nullable=False)
     lineage = Column(JSON, nullable=False, default=list)   # administrator ids (strings), nearest first
+    # Who made them one, and who could have signed in as that administrator then, as users.made_as. NULL: the host
+    # operator, or a record from before 0.42.0.
+    made_as = Column(JSON(none_as_null=True), nullable=True)
 
 
 class SignInLockout(Base):
@@ -4683,9 +4693,10 @@ class AuditorGrant(Base):
     # The account's role when the grant was approved or last reconfirmed: a holder demoted since is suspended.
     confirmed_role = Column(String(16), nullable=True)
     # What the independence rule read about the proposal when it was made: the proposer, their lineage (who
-    # made them an administrator, and so on) and who changed the account's sign-in details in the 14 days
-    # before ({"requester", "lineage", "changed"}, ids as text). Demoting or deleting the proposer deletes
-    # their lineage, which the approval must still read.
+    # made them an administrator, and so on), who could have signed in as them, and who changed the account's
+    # sign-in details in the 14 days before ({"requester", "lineage", "asked_as", "changed"}, ids as text), with the
+    # account's creator and their lineage and who could have signed in as the account ({"creator", "creator_lineage",
+    # "subject_as"}). Demoting or deleting the proposer deletes their lineage, which the approval must still read.
     proposal_snapshot = Column(JSON, nullable=True)
     credential_changers = Column(JSON, nullable=False, default=list)
     suspended_at = Column(DateTime, nullable=True)

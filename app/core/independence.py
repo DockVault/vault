@@ -40,6 +40,8 @@ refuses besides (compliance_refusal_reason):
     clears users.created_by);
   * anyone who changed the auditor's sign-in details while the grant stood (CHANGED_SUBJECT), read from the
     grant's own list, which outlives the records of credential changes (pruned 14 days after they apply);
+  * whoever could have signed in as the auditor when their right was proposed, and, for a case, as whoever proposed it
+    (COULD_BE_AUDITOR), as the grant kept them: the callers add this one;
   * a person the case concerns (CONCERNED): an owner of a vault in it, a custodian, someone named;
   * whoever proposed the auditor's grant (PROPOSED), and an administrator in the proposer's lineage, either way:
     one the proposer made, directly or through administrators the proposer made (MADE_BY_PROPOSER), and one who
@@ -92,6 +94,7 @@ CREATED_SUBJECT = "created_subject"      # they created the auditor's account
 MADE_BY_CREATOR = "made_by_creator"      # whoever created the auditor's account made them an administrator
 MADE_CREATOR = "made_creator"            # they made whoever created the auditor's account an administrator
 CHANGED_SUBJECT = "changed_subject"      # they changed the auditor's sign-in details while the grant stood
+COULD_BE_AUDITOR = "could_be_auditor"    # they could have signed in as the auditor, or the proposer, at the proposal
 CONCERNED = "concerned"                  # the case concerns them
 PROPOSED = "proposed"                    # they proposed the auditor's grant
 MADE_BY_PROPOSER = "made_by_proposer"    # whoever proposed the auditor's grant made them an administrator
@@ -193,6 +196,9 @@ def compliance_refusal_reason(approver_id, *, requester_id, subject_id, approver
     reason = refusal_reason(approver_id, requester_id=requester_id, approver_grant=approver_grant,
                             requester_grant=requester_grant, changed=changed, requested_at=requested_at,
                             target_id=subject_id, approver_sign_in=approver_sign_in)
+    creators = {_as_text(person) for person in (subject_created_by, kept_creator) if person is not None}
+    if reason == CHANGED_ACCOUNT and approver_id in creators:
+        return CREATED_SUBJECT      # counted as a change for its first 14 days: the reason that lasts is the one told
     if reason is not None:
         return reason
     # The auditor's lineage, either way (when the auditor asked, the rule above has read it already).
@@ -201,7 +207,6 @@ def compliance_refusal_reason(approver_id, *, requester_id, subject_id, approver
     if admin_grants.made_by(subject_grant, approver_id):
         return MADE_SUBJECT
     who = approver_id
-    creators = {_as_text(person) for person in (subject_created_by, kept_creator) if person is not None}
     if who in creators:
         return CREATED_SUBJECT
     # Whoever created the auditor's account, through an administrator either way: one they made, directly or

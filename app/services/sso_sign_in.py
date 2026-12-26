@@ -1077,10 +1077,11 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id, *, usernam
     # whose people hold none, as the row is made.
     sso_only = policy["sso_password_login"] == "disabled"
     # The limits an invitation from the host granted (invite --entitlements), set as the account is made.
-    from app.core import account_limits
+    from app.core import account_limits, credential_changes
     user = User(id=_uuid.uuid4(), username=account_username, email=email,
                 password_hash=hash_nobody_knows(),
-                role=role, created_by=inv.created_by, created_at=now, updated_at=now, is_active=True, is_locked=False,
+                role=role, created_by=inv.created_by, made_as=credential_changes.made_as(db, inv.created_by, now),
+                created_at=now, updated_at=now, is_active=True, is_locked=False,
                 failed_login_attempts=0, sftp_enabled=True, sso_only=sso_only, sftp_password_auth=not sso_only,
                 sftp_password_off_by_admin=sso_only,        # by the provider's rule (app/core/sftp_switches.py)
                 **account_limits.granted_columns(getattr(inv, "limits", None)))

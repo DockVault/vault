@@ -9,8 +9,8 @@ refuses whoever created the auditor's account and an administrator in that creat
 creator made, one who made the creator: read now and as the grant's proposal kept it), whoever changed the
 auditor's sign-in details while the auditor's grant stood (the grant's own list), a person the case concerns, whoever
 proposed the auditor's grant and an administrator in the proposer's lineage either way (read now and as the grant
-kept it when it was proposed). A case whose grant is no longer recorded refuses everyone: the grant's list could
-not be read.
+kept it when it was proposed), and whoever could have signed in as the proposer or the auditor at the proposal (the
+grant's own lists). A case whose grant is no longer recorded refuses everyone: the grant's lists could not be read.
 
 independent_approvers() is who could approve now: administrators who can act, with an authenticator set up (the
 approval asks for its code), refused by nothing. When there is none, the server's operator approves on the host
@@ -126,7 +126,7 @@ def approver_refusal(db, case, approver, now: Optional[datetime] = None, *, stop
     requested_at = case.requested_at or now
     creator, creator_grant = creator_of(db, auditor)
     kept = grant.proposal_snapshot or {}
-    return ind.compliance_refusal_reason(
+    reason = ind.compliance_refusal_reason(
         approver.id, requester_id=case.auditor_id, subject_id=case.auditor_id,
         approver_grant=records.get(approver.id), requester_grant=records.get(case.auditor_id),
         subject_grant=records.get(case.auditor_id),
@@ -137,6 +137,9 @@ def approver_refusal(db, case, approver, now: Optional[datetime] = None, *, stop
         credential_changers=grant.credential_changers or [], concerned=concerned(db, case),
         proposer_id=grant.proposed_by, proposer_grant=records.get(grant.proposed_by),
         kept_proposer=kept.get("requester"), kept_proposer_lineage=kept.get("lineage") or [])
+    if reason is None and str(approver.id) in (kept.get("asked_as") or []) + (kept.get("subject_as") or []):
+        return ind.COULD_BE_AUDITOR
+    return reason
 
 
 def independent_approvers(db, case, now: Optional[datetime] = None) -> list:

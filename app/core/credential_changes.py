@@ -39,7 +39,9 @@ the rule compliance access shares, with the records in app/core/admin_grants.py)
      sign-in details in that time: whoever set the password could sign in as them and replace it with
      one that counts as theirs;
   6. could not have signed in as the one who asked when they asked: the same trick with the roles the
-     other way round (could_sign_in_as, kept with the request).
+     other way round (could_sign_in_as, kept with the request). Nor as whoever made that one an
+     administrator, made their account or changed how they sign in, in the 14 days before: each of those
+     acts keeps who could have done it in whose name (made_as), as the account in between may be gone.
 With nobody left who may approve, the host tool can.
 
 Only an administrator's second change is held. A user given the permission to manage users can make
@@ -56,7 +58,8 @@ demoting or deleting the one who asked erases their lineage and the record of th
 which would otherwise clear the way for the administrator who made them.
 
 The residual, accepted: someone who creates several administrator accounts and waits 14 days can then
-approve their own changes through them. Every step of that is visible: every administrator is told when
+approve their own changes through them, and so can someone who has kept a colleague's account for 14 days.
+Every step of that is visible: every administrator is told when
 an administrator is created or promoted, and the user is told of every change to their sign-in
 details, held or made. A stricter rule (no maker in common) would leave a deployment whose first
 administrator made all the others with no approver but the host tool.
@@ -79,6 +82,7 @@ own transaction, so a change and its record land together or not at all. The rou
 change (and the approval that applies a held one) live in app/api/api_server.py and call
 :func:`decide` first.
 """
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Set
 
@@ -338,15 +342,35 @@ def changers(db, target_id, since: datetime) -> Set:
 
 
 def could_sign_in_as(db, account_id, at: datetime) -> Set:
-    """The administrators who could have signed in as ``account_id`` around ``at``, and so have asked in its name: who
-    changed its sign-in details in the 14 days before, whoever set the password it still holds, and whoever could have
-    signed in as one of those. A request keeps them when it is made: a change's record is deleted 14 days after it, and
-    a password is "their own" again once anybody who knows it has replaced it."""
+    """The administrators who could have signed in as ``account_id`` around ``at``, and so have asked in its name: in
+    the 14 days before, who changed its sign-in details, set a password it held then (or holds still), made or invited
+    it, or made it an administrator; and whoever could have signed in as one of those. A change, an administrator's
+    record and an account keep the last ones from when they were made (made_as): the account in between may be deleted
+    by now, and its records with it. A request keeps what is found when it is made: a change's record is deleted 14
+    days after it."""
+    from app.core import admin_grants
+    since = at - WINDOW
     found, look = set(), {account_id} - {None}
     while look:
-        people = set().union(*(changers(db, one, at - WINDOW) for one in look))
-        people |= {a.password_set_by for a in db.query(User).filter(User.id.in_(look))
-                   if password_origin.is_set_by_other(a)}
+        people, kept = set(), []
+        for asked, decided, snapshot_kept in (
+                db.query(CredentialChange.requested_by_id, CredentialChange.decided_by_id,
+                         CredentialChange.approval_snapshot)
+                .filter(CredentialChange.target_user_id.in_(look), CredentialChange.status.in_(APPLIED),
+                        CredentialChange.applied_at > since).all()):
+            people |= {asked, decided}
+            kept.append(snapshot_kept)
+        for account in db.query(User).filter(User.id.in_(look)).all():
+            if password_origin.is_set_by_other(account) or password_origin.set_by_other_ended_since(account, since):
+                people.add(account.password_set_by)
+            if account.created_at is not None and account.created_at > since:
+                people.add(account.created_by)
+                kept.append(account.made_as)
+        for grant in admin_grants.of(db, look).values():
+            if admin_grants.granted_after(grant, since):
+                people.add(grant.granted_by_id)
+                kept.append(grant.made_as)
+        people |= {uuid.UUID(one) for k in kept if k for one in (k.get("requester"), *(k.get("asked_as") or ())) if one}
         look = people - found - {None}
         found |= look
     return found
@@ -355,6 +379,12 @@ def could_sign_in_as(db, account_id, at: datetime) -> Set:
 def kept_askers(db, account_id, at: datetime) -> List[str]:
     """could_sign_in_as() as a request keeps it."""
     return sorted(str(x) for x in could_sign_in_as(db, account_id, at))
+
+
+def made_as(db, maker_id, at: datetime) -> Optional[dict]:
+    """What a change applied at once, an administrator's record and an account keep of who made them (could_sign_in_as).
+    None: nobody with an account did (the host operator, or somebody who signed up)."""
+    return {"requester": str(maker_id), "asked_as": kept_askers(db, maker_id, at)} if maker_id is not None else None
 
 
 def refusals(db, requester_id, *, target_id=None, requested_at: Optional[datetime] = None,
@@ -520,7 +550,8 @@ def record_made(db, *, kind, target_id, requester_id, requester_name, summary=No
     now = now or utcnow()
     row = CredentialChange(target_user_id=target_id, kind=kind, status=MADE,
                            requested_by_id=requester_id, requested_by_name=requester_name,
-                           requested_at=now, applied_at=now, summary=summary)
+                           requested_at=now, applied_at=now, summary=summary,
+                           approval_snapshot=made_as(db, requester_id, now))
     db.add(row)
     # Written now, so a second change in the same request (an address and a password in one save)
     # finds this one: the application's sessions do not flush before a query on their own.

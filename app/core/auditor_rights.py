@@ -94,8 +94,11 @@ TEXTS = {
     ind.NEW_ADMIN: "you had been an administrator for less than 14 days when it was proposed",
     ind.SIGN_IN_CHANGED: ind.SIGN_IN_CHANGED_SAID,
     ind.CHANGED_REQUESTER: ("you could have signed in as the administrator who proposed it: in the 14 days before, you "
-                            "had changed how they sign in, directly or through another administrator, or they used a "
-                            f"password you had set. {ind.WHO_ELSE}"),
+                            "had changed how they sign in, or how an administrator signs in who had changed or made "
+                            f"their account, or they used a password you had set. {ind.WHO_ELSE}"),
+    ind.COULD_BE_AUDITOR: ("when the auditor's right was proposed, you could have signed in as the auditor or as "
+                           "whoever proposed it: in the 14 days before, you had changed how one of them signs in, or "
+                           f"how an administrator signs in who had changed or made their account. {ind.WHO_ELSE}"),
     ind.MADE_BY_SUBJECT: "the account made you an administrator",
     ind.MADE_SUBJECT: "you made the account an administrator",
     ind.CREATED_SUBJECT: "you created the account, so you knew its first password",
@@ -262,9 +265,10 @@ def preconditions(db, user, now: Optional[datetime] = None) -> List[str]:
 
 def proposal_snapshot(db, *, proposer_id, subject_id, at: datetime) -> dict:
     """What the independence rule reads about a proposal, as it stands when it is made (the module docstring): the
-    proposer's lineage and the account's recent changers (credential_changes.snapshot), and who created the
-    account with that creator's lineage. Deleting the creator clears users.created_by, and demoting them deletes
-    their lineage; the rule reads both the records then and these."""
+    proposer's lineage and the account's recent changers (credential_changes.snapshot), who created the
+    account with that creator's lineage, and who could have signed in as the account (``subject_as``). Deleting the
+    creator clears users.created_by, and demoting them deletes their lineage; the rule reads both the records then
+    and these."""
     from app.core import admin_grants
     from app.core.models import User
     kept = cc.snapshot(db, requester_id=proposer_id, target_id=subject_id, requested_at=at)
@@ -273,6 +277,7 @@ def proposal_snapshot(db, *, proposer_id, subject_id, at: datetime) -> dict:
     record = admin_grants.of(db, [creator]).get(creator) if creator is not None else None
     kept["creator"] = str(creator) if creator is not None else None
     kept["creator_lineage"] = [str(x) for x in ((record.lineage or []) if record is not None else [])]
+    kept["subject_as"] = cc.kept_askers(db, subject_id, at)
     return kept
 
 
@@ -320,6 +325,8 @@ def approver_refusal(db, grant, approver, now: Optional[datetime] = None) -> Opt
         return ind.CHANGED_ACCOUNT
     if who in {ind._as_text(x) for x in (kept.get("asked_as") or [])}:
         return ind.CHANGED_REQUESTER
+    if who in {ind._as_text(x) for x in (kept.get("subject_as") or [])}:
+        return ind.COULD_BE_AUDITOR
     return None
 
 
@@ -371,8 +378,8 @@ def provenance(db, user) -> dict:
         # None: not recorded (signed up on their own, made before this was recorded, or its maker was deleted).
         "created_by": names.get(user.created_by) if user.created_by is not None else None,
         "password_set_by_other": password_origin.is_set_by_other(user),
-        "password_set_by": names.get(user.password_set_by) if user.password_set_by is not None else (
-            HOST_OPERATOR if password_origin.is_set_by_other(user) else None),
+        "password_set_by": ((names.get(user.password_set_by) or HOST_OPERATOR)
+                            if password_origin.is_set_by_other(user) else None),
         "password_set_at": _iso(user.password_set_by_other_at),
         "authenticator": ({"since": _iso(totp.confirmed_at or totp.created_at), "enrollment_id": str(totp.id)}
                           if totp is not None else None),

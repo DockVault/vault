@@ -8,7 +8,10 @@ current password was set by someone else, and by whom:
   * ``users.password_set_by_other_at``: when, or NULL when the password is the person's own (or nothing
     says otherwise: an account from before these columns whose history the audit log does not show);
   * ``users.password_set_by``: the account that set it, NULL for the server's operator on the host or
-    once that account is deleted.
+    once that account is deleted. It stays when the person sets their own (from 0.42.0: an earlier release cleared
+    it): for 14 days after that whoever set it still counts as one who could have signed in as them
+    (app/core/credential_changes.py, could_sign_in_as). Only with the time beside it does it say whose the password
+    is now.
 
 Set (someone else): an administrator, a user who manages users, or the host operator setting a
 password (an approved held change counts as the one who asked for it); a reset link another account made
@@ -74,10 +77,9 @@ def set_by_other(user, setter_id, now: Optional[datetime] = None) -> None:
 
 def set_by_self(user, now: Optional[datetime] = None) -> None:
     """The person set their own password. When the one it replaces was set by someone else, that one ended now:
-    whoever set it could have signed in as the person and made this change."""
+    whoever set it could have signed in as the person and made this change. So ``password_set_by`` stays."""
     if is_set_by_other(user):
         user.password_set_by_other_ended_at = now or _now()
-    user.password_set_by = None
     user.password_set_by_other_at = None
 
 

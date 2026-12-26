@@ -588,8 +588,9 @@ class AuthService:
         )
         if created_by is not None:
             # An administrator made the account and wrote its address: confirmed by the vault's own word.
-            from app.core import email_confirmation
+            from app.core import credential_changes, email_confirmation
             email_confirmation.confirm(user)
+            user.made_as = credential_changes.made_as(self.db, created_by, credential_changes.utcnow())
         
         self.db.add(user)
         self.db.flush()

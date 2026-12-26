@@ -7,7 +7,9 @@ sign in as it and approve. So the rule reads, from the records here:
   * each administrator's ``lineage``: who made them one, who made that one, and so on. Neither the one
     who asked nor the approver may be in the other's lineage;
   * when each became an administrator. An approver must have been one for at least 14 days before the
-    request was made, so an administrator made for the purpose cannot approve for a fortnight.
+    request was made, so an administrator made for the purpose cannot approve for a fortnight;
+  * who could have signed in as the one who made them (``made_as``), read for the same fortnight
+    (credential_changes.could_sign_in_as): whoever did may have made the administrator in that name.
 
 A row is written, in the caller's transaction, whenever an account becomes an administrator: created as
 one, promoted to one, or by accepting an administrator's invitation (granted by whoever invited). An
@@ -61,7 +63,9 @@ def record(db, user_id, *, granted_by_id, granted_by_name, now: Optional[datetim
     operator, or an inviter since deleted), in the caller's transaction. Replaces an earlier record for
     the account. ``inherited`` is a lineage kept from earlier (an invitation's, see lineage_through): it
     is added after the one read now, so nothing the inviter's record lost since is lost here."""
+    from app.core import credential_changes
     now = now or utcnow()
+    made_as = credential_changes.made_as(db, granted_by_id, now)
     lineage: List[str] = []
     for x in lineage_through(db, granted_by_id) + [str(i) for i in (inherited or [])]:
         if x != str(user_id) and x not in lineage:
@@ -74,6 +78,7 @@ def record(db, user_id, *, granted_by_id, granted_by_name, now: Optional[datetim
     row.granted_by_name = (granted_by_name or "")[:255]
     row.granted_at = now
     row.lineage = lineage
+    row.made_as = made_as
     db.flush()
     return row
 

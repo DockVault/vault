@@ -285,8 +285,7 @@ def person_facts(db, user) -> dict:
     return {"username": user.username, "created_at": _iso(user.created_at),
             "created_by": names.get(user.created_by) if user.created_by is not None else None,
             "password_set_by_other": by_other,
-            "password_set_by": (names.get(user.password_set_by) if user.password_set_by is not None
-                                else ("operator@host" if by_other else None)),
+            "password_set_by": (names.get(user.password_set_by) or "operator@host") if by_other else None,
             "password_set_at": _iso(user.password_set_by_other_at)}
 
 

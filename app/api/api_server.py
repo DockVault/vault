@@ -8916,8 +8916,8 @@ def _approval_refusal_text(reason, requester, *, short=False) -> str:
         if short:
             return f"You cannot approve this: you could have signed in as {requester} when they asked."
         return (f"You could have signed in as {requester} when they asked, so you cannot approve their request: in the "
-                "14 days before, you had changed how they sign in, directly or through another administrator, or they "
-                f"used a password you had set. {_OTHERS_CAN}")
+                "14 days before, you had changed how they sign in, or how an administrator signs in who had changed or "
+                f"made their account, or they used a password you had set. {_OTHERS_CAN}")
     if reason == cc.SIGN_IN_CHANGED:
         said = f"You cannot approve this: {SIGN_IN_CHANGED_TEXT}."
         return said if short else (f"{said} Whoever did could have signed in as you. It ends once 14 days have "
@@ -8965,7 +8965,8 @@ def _no_approver_text(refusals, target_name) -> str:
                        "someone else set")
     if by_reason.get(cc.CHANGED_REQUESTER):
         clauses.append(f"{_names_text(by_reason[cc.CHANGED_REQUESTER])} could have signed in as you in the last 14 days, "
-                       "after changing how you sign in or setting the password you use")
+                       "after changing how you sign in, or how an administrator signs in who changed or made your "
+                       "account, or setting the password you use")
     lately = by_reason.get(cc.SIGN_IN_CHANGED)
     if lately:
         clauses.append(f"in the last 14 days {_names_text(lately)} had, or may have had, a password they had not "
@@ -38335,6 +38336,11 @@ END $$;""",
             # (credential_changes.snapshot). For a database whose table an earlier build of this
             # release made; create_all builds it with the column everywhere else. Nullable.
             "ALTER TABLE credential_changes ADD COLUMN IF NOT EXISTS approval_snapshot JSON",
+            # Who could have signed in as the one who made an administrator or an account then
+            # (credential_changes.made_as). Nullable, with no default, so an earlier release writes the tables without
+            # it; a row without it is read as it stands.
+            "ALTER TABLE admin_grants ADD COLUMN IF NOT EXISTS made_as JSON",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS made_as JSON",
             # DB-backed login throttle (RateLimitRecord, used when Redis is down):
             # first collapse any duplicate (identifier, action) rows, then add the
             # UNIQUE constraint the ON CONFLICT upsert relies on. create_all adds it

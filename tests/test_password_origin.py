@@ -112,7 +112,8 @@ def _request():
 def _marked(db, user):
     db.expire_all()
     u = db.get(User, user.id)
-    return (u.password_set_by, u.password_set_by_other_at is not None)
+    marked = u.password_set_by_other_at is not None
+    return (u.password_set_by if marked else None, marked)       # who set it stays after it ended (set_by_self)
 
 
 def _audit(db, action):

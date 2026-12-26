@@ -180,9 +180,10 @@ def test_deleting_the_asker_does_not_let_their_maker_approve(db, approve):
 def test_the_held_row_keeps_the_askers_lineage_and_who_changed_the_account(db):
     alice, _bob, carol, p, change = _puppet_request(db)
     kept = db.get(CredentialChange, change.id).approval_snapshot
-    assert kept == {"requester": str(p.id), "lineage": [str(alice.id)], "changed": [str(p.id)], "asked_as": []}
+    assert kept == {"requester": str(p.id), "lineage": [str(alice.id)], "changed": [str(p.id)],
+                    "asked_as": [str(alice.id)]}, "who made her an administrator lately could have asked as her"
     made = db.query(CredentialChange).filter(CredentialChange.status == cc.MADE).one()
-    assert made.approval_snapshot is None, "a change made at once keeps nothing"
+    assert made.approval_snapshot == {"requester": str(p.id), "asked_as": [str(alice.id)]}, "who stood behind it"
 
 
 def test_the_lineage_kept_refuses_the_maker_after_the_askers_record_is_gone(db, approve):
