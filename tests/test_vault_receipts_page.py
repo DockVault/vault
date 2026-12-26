@@ -67,8 +67,12 @@ __BEFORE__
 PAGE = r"""
 const A = { id: 'a', name: 'A', has_password: true }, B = { id: 'b', name: 'B', has_password: true };
 const server = { a: 'of A', b: 'of B', minutes: 15, until: {}, asked: [], down: false };
+const informed = [], woken = [];
+const showInfo = (text) => { informed.push(text); }, LIST_STILL_COMING = 'The list is still coming.';
+const uploadManager = { vaultUnlocked(id) { woken.push(id); } };
 async function apiRequest(path, how) {
     const id = path.split('/')[2], opening = JSON.parse(how.body);
+    if (server.busy) how.onBusy();
     server.asked.push([id, opening.password ? 'typed ' + opening.password : 'stored']);
     if (server.down) throw Object.assign(new Error('The vault is busy.'), { status: 503 });
     if (server.old) throw Object.assign(new Error('Not Found'), { status: 404 });
@@ -78,19 +82,20 @@ async function apiRequest(path, how) {
     if (!got.status && left <= 0) got = { status: 401, body: { detail: 'Vault password is required',
         reason: 'latest_end', hours: 12 } };
     if (got.status) throw Object.assign(new Error(got.body.detail), { status: got.status, ...got.body });
-    if (server.nameless) return { open: null, stored: null };
+    if (server.nameless) return { open: null, stored: null, has_password: server[id] !== null };
     return got;
 }
 const covered = [];
 let _previewOfVault = null, closed = 0;
 const closeFilePreview = () => { closed += 1; _previewOfVault = null; };
-const isOpenVault = (vault) => !!vault && state.currentVault === vault;
+const isOpenVault = (vault) => !!vault && !!state.currentVault && state.currentVault.id === vault.id;
 const _el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls;
     if (text) e.textContent = text; return e; };
 const renderVaultFiles = () => {}, stopVaultFileWatch = () => {};
 const put = (tag, id, into) => { const e = document.createElement(tag); e.id = id; into.appendChild(e); return e; };
 const main = put('main', 'main', document.body); main.className = 'main-content';
-const view = put('div', 'vault-view-section', main), cover = put('div', 'vault-covered', view); cover.hidden = true;
+const view = put('div', 'vault-view-section', main); view.className = 'active';
+const cover = put('div', 'vault-covered', view); cover.hidden = true;
 for (const id of ['title', 'text', 'error', 'password']) {
     put(id === 'password' ? 'input' : 'p', 'vault-covered-' + id, cover);
 }
@@ -107,17 +112,24 @@ const leave = () => { uncoverVault(); state.currentVault = null; state.vaultKey 
 """
 
 LIFTED = (_between("const state = {", "\n};\n") + KEYS + _between("const VAULT_COVERS = {", "\n};\n")
-          + "let _stayLine = null;\n"
-          + "".join(map(_function, ("coverVault", "askToStayIn", "stayInOver", "putVaultCover", "uncoverVault",
-                                    "_ownForm"))))
+          + _between("const OVER_THE_VAULT_COVER = ", ";\n") + "let _stayLine = null;\n"
+          + "".join(map(_function, ("coverVault", "askToStayIn", "placeStayLine", "stayInOver", "putVaultCover",
+                                    "uncoverVault", "dialogsUnderCover", "dialogsBack", "focusInto", "_ownForm"))))
 
 
-def _page(body, before=""):
+def _method(name):
+    found = re.search(rf"\n    (?:async )?{re.escape(name)}\(", APP)
+    assert found, name
+    return APP[found.start() + 1:APP.index("\n    },\n", found.start()) + 7]
+
+
+def _page(body, before="", also=()):
+    """``also``: more functions of the page's own; what they need beside is put into globalThis by the test."""
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     script = "\n".join((STAGE.replace("__BEFORE__", before), "var authToken = 't', _sessionsEnded = 0;", RECEIPTS,
                         GIVES,
-                        LIFTED, PAGE, "(async () => {", body,
+                        LIFTED, *map(_function, also), PAGE, "(async () => {", body,
                         "})().then(() => process.exit(0), (e) => { console.error(e.stack); process.exit(1); });"))
     done = subprocess.run([node, "--expose-gc", "-"], input=script, capture_output=True, text=True, encoding="utf-8",
                           timeout=60, cwd=str(ROOT))
@@ -308,11 +320,13 @@ def test_the_line_takes_the_password_and_the_vault_goes_on():
     assert.equal(document.activeElement, writing); assert.equal(line().parentNode, main);
     const give = async (text) => { its()[0].value = text;
         line().dispatch('submit'); await settle(); };
-    await give(''); assert.equal(its()[1].textContent, '');
+    const sentence = 'In a minute the vault asks for it again: it is 12 hours since you typed it.';
+    assert.equal(its()[1].getAttribute('role'), 'status'); assert.equal(its()[1].textContent, sentence);
+    await give(''); assert.equal(its()[1].textContent, sentence);
     await give('typo'); assert.equal(its()[1].textContent, 'That is not the password of this vault.');
     server.down = true; await give('of A'); assert.equal(its()[1].textContent, 'The vault is busy.');
     server.down = false;
-    await give('of A'); assert.ok(!line()); await passes(MIN);
+    await give('of A'); assert.ok(!line()); assert.deepEqual(woken, ['a']); await passes(MIN);
     assert.equal(says(), null); assert.equal(held('a'), 'of A');
     await passes(12 * HOUR - 90000); assert.ok(line());
     its()[0].value = 'half a pa'; its()[0].focus(); await passes(MIN);
@@ -323,6 +337,7 @@ def test_the_line_takes_the_password_and_the_vault_goes_on():
 def test_the_line_goes_with_the_vault_and_stands_in_the_dialog_that_is_open():
     _page("""
     const dialog = put('div', 'a-dialog', document.body), box = _el('div', 'modal-content');
+    dialog.className = 'modal active';
     const head = _el('div', 'modal-header');
     dialog.appendChild(box); box.appendChild(head); window.Dialogs = { top: () => dialog };
     await open(A); await passes(12 * HOUR - 30000);
@@ -362,13 +377,232 @@ def test_while_its_password_is_changed_here_a_refusal_covers_nothing():
 
 def test_what_is_there_already_makes_way_for_what_the_vault_answers_now():
     """No receipts any more: neither the one before nor the one kept in the tab. And one whose time is over is not worth
-    sending. Mutations: the key keeps what it had; the tab does; the time not looked at: caught."""
+    sending. Mutations: the key keeps what it had; the tab does; the time not looked at; the password of a vault that
+    has none any more is kept: caught."""
     _page("""
+    const real = apiRequest;
     await open(A); const key = state.vaultKey; assert.ok(key.good && stored('a'));
     server.nameless = true; await vaultKeyFrom('a', { password: 'of A' });
     assert.deepEqual([key.receipt, key.password, key.good, stored('a')], [null, 'of A', true, null]);
+    // The password was taken off while it was being typed: there is nothing to keep.
+    server.a = null; await vaultKeyFrom('a', { password: null }).catch(() => {});
+    server.a = 'of A'; apiRequest = async () => ({ open: null, stored: null, has_password: false });
+    await vaultKeyFrom('a', { password: 'of A' }); assert.equal(key.value, null);
+    apiRequest = real;
     server.nameless = false; await vaultKeyFrom('a', { password: 'of A' }); assert.equal(key.password, null);
     now += 12 * HOUR; assert.ok(key.value && !key.good);""")
+
+
+def test_a_password_that_no_header_takes_is_refused_with_what_to_do():
+    """Only a sign-in without an id sends the password itself. Mutation: not looked at: caught, each request into the
+    vault would fail in the browser's own words."""
+    _page("""
+    server.nameless = true;
+    const GREEK = '\u039a\u03bb\u03b5\u03b9\u03b4\u03af';
+    for (const [password, goes] of [['caf\u00e9 1', true], [GREEK, false], [' at its ends ', false]]) {
+        server.a = password; const asked = vaultKeyFrom('a', { password });
+        if (goes) assert.equal((await asked).value, password);
+        else await assert.rejects(asked, /Sign out and in again/);
+    }
+    server.nameless = false;
+    server.a = GREEK; assert.ok((await vaultKeyFrom('a', { password: GREEK })).receipt);""")
+
+
+def test_a_late_answer_to_a_renewal_changes_nothing():
+    """The password was typed meanwhile. Refused, the late answer covers nothing and empties nothing; good, it does not
+    bring back the earlier end. Mutations: either not looked at: caught. Nor does it cover the vault that is open by
+    then, and what it says of the vault it was asked for is kept from no later look."""
+    held_up = """
+    await open(A); const real = apiRequest; let go = null;
+    apiRequest = (path, how) => (JSON.parse(how.body).stored
+        ? new Promise((ok, no) => { go = () => real(path, how).then(ok, no); }) : real(path, how));
+    await passes(8 * MIN); assert.ok(go);"""
+    _page(held_up + """
+    server.a = 'new'; coverVault('password_changed'); assert.ok(says());
+    await vaultKeyFrom('a', { password: 'new' }); uncoverVault(); state.unlockedVaultId = 'a';
+    const key = state.vaultKey.value, kept = VaultReceipts.stored('a');
+    go(); await settle();
+    assert.equal(says(), null); assert.equal(state.vaultKey.value, key);
+    assert.equal(VaultReceipts.stored('a'), kept);""")
+    _page(held_up + """
+    server.until.a = now + MIN;                                 // the end the first typing set
+    const early = go; await vaultKeyFrom('a', { password: 'of A' }); const ends = state.vaultKey.endsAt;
+    server.until.a = now + MIN; early(); await settle();
+    assert.equal(state.vaultKey.endsAt, ends); assert.equal(ends, now + 12 * HOUR);""")
+    _page(held_up + """
+    leave(); await open(B); server.a = 'new'; go(); await settle();
+    assert.equal(says(), null); assert.equal(held('b'), 'of B'); assert.equal(VaultReceipts.stored('a'), null);""")
+
+
+def test_the_line_goes_when_there_is_nothing_to_ask_for():
+    """The password was changed on the page in the last minute, or taken off. Mutations: each left out: caught."""
+    for done in ("server.a = 'new'; await vaultKeyFrom('a', { password: 'new' });", "state.vaultKey.clear();"):
+        _page("""
+    await open(A); await passes(12 * HOUR - 30000); assert.ok(line());
+    %s watchVaultKey(); assert.ok(!line()); await passes(2 * MIN); assert.equal(says(), null);""" % done)
+
+
+def test_the_line_stays_in_sight_when_its_dialog_is_closed():
+    """With what was typed in it. Where somebody opened another one it stands there. Mutation: it stays in the closed
+    one: caught."""
+    _page("""
+    const make = (id) => { const d = put('div', id, document.body); d.className = 'modal active';
+        d.appendChild(_el('div', 'modal-content')); return d; };
+    const one = make('one'); let top = one; window.Dialogs = { top: () => top };
+    await open(A); await passes(12 * HOUR - 50000); assert.equal(line().closest('.modal'), one);
+    document.getElementById('stay-line-password').value = 'half';
+    one.classList.remove('active'); top = null; await passes(3000);
+    assert.equal(line().parentNode, main); assert.equal(document.getElementById('stay-line-password').value, 'half');
+    const two = make('two'); top = two; await passes(3000);
+    assert.equal(line().parentNode, main, 'it stays where it is');
+    two.appendChild(line()); two.classList.remove('active'); top = make('three'); await passes(3000);
+    assert.equal(line().closest('.modal'), top);""")
+
+
+def test_a_dialog_over_the_vault_stands_aside_for_the_question_and_comes_back():
+    """With what is typed in it, and the keyboard goes to the question. A question that stands on the page, a window for
+    the sign-in and a dialog over another page stay. Mutations: the dialog stays over the question; the question is put
+    away; the keyboard stays in what is not shown: caught."""
+    _page("""
+    const make = (id) => { const d = put('div', id, document.body); d.className = 'modal active';
+        put('input', id + '-field', d).value = 'half a na'; return d; };
+    const edit = make('edit-vault-info-modal'), ask = make('confirm-modal'), session = make('session-expiry-modal');
+    const aside = (d) => d.classList.contains('under-vault-cover');
+    await open(A); document.getElementById('edit-vault-info-modal-field').focus();
+    coverVault('latest_end', 12);
+    assert.deepEqual([edit, ask, session].map(aside), [true, false, false]);
+    assert.equal(document.activeElement.id, 'vault-covered-password');
+    focusInto(dialogsBack());
+    assert.ok(!aside(edit) && edit.classList.contains('active'));
+    assert.equal(document.activeElement.id, 'edit-vault-info-modal-field');
+    assert.equal(document.activeElement.value, 'half a na');
+    uncoverVault(); await open(A); view.className = ''; coverVault('latest_end', 12); assert.ok(!aside(edit));""")
+
+
+def test_the_page_says_that_the_vault_is_busy_when_somebody_waits_for_it():
+    """And nothing where it asks by itself. Mutations: never said; said at a renewal: caught."""
+    _page("""
+    server.busy = true; await open(A); assert.deepEqual(informed, ['The vault is busy. It takes a moment.']);
+    await vaultKeyKept('a'); await passes(8 * MIN); assert.equal(informed.length, 1);
+    await vaultKeyKept('a', { busy: LIST_STILL_COMING }); assert.equal(informed[1], LIST_STILL_COMING);""")
+
+
+def test_the_page_does_not_wait_for_the_passwords_of_before_and_the_vault_waits_for_its_own():
+    """Mutations: the vault asks for the password while its own is on the way; the end of a session leaves them in the
+    tab; a wait of one session goes on in the next: caught."""
+    kept = """tab.dv_remembered = JSON.stringify({ a: { password: 'of A', since: now, expiresAt: now + 10 * MIN },
+        b: { password: 'of B', since: now, expiresAt: now + 10 * MIN } });"""
+    _page(kept + """
+    const real = apiRequest, go = {};
+    apiRequest = (path, how) => new Promise((ok, no) => {
+        go[path.split('/')[2]] = () => real(path, how).then(ok, no); });
+    assert.equal(giveEarlierPasswords(), undefined); assert.ok(!('dv_remembered' in tab));
+    let opened = null; vaultKeyKept('a').then((key) => { opened = key; }); await settle(); assert.equal(opened, null);
+    go.a(); await settle(); go.a(); await settle(); assert.equal(receiptIsFor('open', opened.value), 'of A');
+    assert.equal(server.asked.filter(([, how]) => how.startsWith('typed')).length, 1);""")
+    _page(kept + "VaultReceipts.endOfSession(); assert.deepEqual(tab, {});")
+    assert "VaultReceipts.endOfSession();\n    earlierPasswords.clear();" in APP
+
+
+def test_a_vault_put_back_or_unlocked_again_is_watched():
+    """Mutations: either is not: caught."""
+    _page("""
+    for (const name of ['renderVaultHead', 'showVaultFilesTab', 'updateBreadcrumb', 'saveNavState',
+        'startVaultFileWatch', 'applyVaultViewPermissions']) globalThis[name] = () => {};
+    globalThis.currentUser = { id: 'me' };
+    await open(A); const kept = { state: { currentVault: A, vaultKey: state.vaultKey, unlockedVaultId: 'a',
+        vaultCovered: false }, selected: [] };
+    clearTimeout(vaultKeyTimer); vaultKeyTimer = null; state.currentVault = B; state.vaultKey = null;
+    putVaultBack(kept); assert.ok(vaultKeyTimer);
+    await passes(12 * HOUR); assert.ok(says());""", also=("putVaultBack",))
+    _page("""
+    Object.assign(globalThis, { startVaultFileWatch() {}, zkKeyUnlocked: () => true, loadVaultFiles: async () => true,
+        zkRefreshOpenVaultHeader: async () => {} });
+    await open(A); putVaultCover('key', 'locked', ''); clearTimeout(vaultKeyTimer); vaultKeyTimer = null;
+    await uncoverSealedVault(); assert.equal(says(), null); assert.ok(vaultKeyTimer);
+    await passes(12 * HOUR); assert.ok(says());""", also=("uncoverSealedVault",))
+
+
+def test_a_password_changed_here_leaves_nothing_of_the_old_one_and_its_uploads_go_on():
+    """Mutations: the old stored receipt stays where the new one does not come; the uploads are not woken, after a
+    change or after the password was taken off: caught."""
+    before = """
+    Object.assign(globalThis, { vaultFormSent: () => ({ vault: A }), copiesOfVault: (v) => [v], showSuccess() {},
+        showError: (text) => { throw new Error(text); }, vaultFormSaved: async () => {}, vaultForms: {},
+        errorKind: () => '' });
+    const real = apiRequest;
+    apiRequest = async (path, how) => { if (!path.endsWith('/password')) return real(path, how);
+        server.a = JSON.parse(how.body).new_password; return {}; };
+    const fields = {}; for (const id of ['current-vault-password', 'new-vault-password', 'confirm-new-vault-password'])
+        fields[id] = put('input', id, main);
+    const change = async (to) => { fields['new-vault-password'].value = fields['confirm-new-vault-password'].value = to;
+        await handleChangeVaultPassword({ preventDefault() {} }); };
+    await open(A);"""
+    _page(before + """
+    await change('new'); assert.deepEqual([held('a'), stored('a'), woken], ['new', 'new', ['a']]);
+    await change(''); assert.equal(state.vaultKey.value, null); assert.deepEqual(tab, {});
+    assert.deepEqual(woken, ['a', 'a']); assert.equal(says(), null); assert.equal(A.has_password, false);""",
+          also=("handleChangeVaultPassword",))
+    _page(before + """
+    server.down = true; await change('new'); assert.ok(says()); assert.deepEqual(tab, {});""",
+          also=("handleChangeVaultPassword",))
+
+
+def test_an_upload_of_a_vault_that_was_left():
+    """It holds its vault's key itself, and is opened by what the tab keeps: that goes on counting from when the vault
+    was left. Mutations: the row holds none; it is not opened by it; the tab's one is renewed: caught."""
+    methods = ("const mgr = { items: new Map(), _openings: new Map(), ran: [],"
+               " _run(id) { this.ran.push(this.items.get(id).key.value); },"
+               + "".join(map(_method, ("_add", "run", "_openByWhatIsKept"))) + "};")
+    _page(methods + """
+    globalThis.transferGate = { run: (f) => f() };
+    await open(A); mgr._add('one', { id: 'one', vaultId: 'a', file: {} }); const value = state.vaultKey.value;
+    leave(); globalThis.gc(); await settle(); globalThis.gc();
+    assert.equal(VaultReceipts.keyOf('a').value, value, 'the row holds it');
+    mgr.items.get('one').key.clear(); const kept = tab.dv_vault_receipts; now += 5 * MIN;
+    await mgr.run('one'); assert.equal(receiptIsFor('open', mgr.ran[0]), 'of A');
+    assert.equal(tab.dv_vault_receipts, kept);""")
+
+
+def test_a_refused_upload_goes_on_where_there_is_a_newer_key():
+    """The refusal comes after the password was changed, given again or taken off: nothing else wakes the row. Never
+    twice with the same one. Mutations: with the one it was sent with; with one whose time is over; where the vault
+    still has a password: caught."""
+    _page("const mgr = {" + _method("_opensByNow") + "};" + """
+    await open(A); const it = { vaultId: 'a', key: state.vaultKey, _keySent: state.vaultKey.value };
+    const goes = () => mgr._opensByNow(it);
+    assert.equal(goes(), false);
+    await vaultKeyFrom('a', { password: 'of A' }); assert.equal(goes(), true);
+    const was = now; now += 12 * HOUR; assert.equal(goes(), false); now = was;
+    it.key.clear(); assert.equal(goes(), false);
+    A.has_password = false; assert.equal(goes(), true); it._keySent = null; assert.equal(goes(), false);
+    it._keySent = 'open:1:of A'; leave(); assert.equal(goes(), false);
+    state.allVaults = [{ id: 'a', has_password: false }]; assert.equal(goes(), true);""")
+    run = _method("_run")
+    assert "this._opensByNow(it)" in run and run.index("it._running = false;\n            if (taken)") < run.index(
+        "if (again) this.resume(id);")
+
+
+def test_deleting_sends_the_password_in_the_body_and_asks_where_the_vault_does():
+    """Cancel ends it. A vault that got its password after the list was read is asked about when it says so. Mutations:
+    Cancel goes on; the password in a header; a refusal without a question: caught."""
+    before = """
+    const errors = [], questions = [], sent = []; let answers = [], real = 'its own';
+    Object.assign(globalThis, { showConfirm: async () => true, loadVaults() {}, showSuccess() {},
+        showError: (text) => { errors.push(text); },
+        showPrompt: async (text, title, how) => { questions.push(how.problem); return answers.shift(); } });
+    apiRequest = async (path, how) => {
+        const { password } = JSON.parse(how.body || '{}'); sent.push([password, how.headers]);
+        if (password !== real) throw new Error(password ? 'Invalid vault password' : 'Vault password is required'); };
+    const V = { id: 'v', name: 'V', has_password: true }; state.allVaults = [V];"""
+    _page(before + """
+    answers = [null]; await deleteVault('v'); assert.deepEqual([sent, errors], [[], []]);
+    questions.length = 0; answers = ['', 'typo', 'its own']; await deleteVault('v');
+    assert.deepEqual(sent, [['typo', undefined], ['its own', undefined]]);
+    assert.deepEqual(questions, [null, "Type the vault's password.", 'That is not the password of this vault.']);
+    V.has_password = false; sent.length = questions.length = 0; answers = ['its own']; await deleteVault('v');
+    assert.deepEqual(sent.map(([password]) => password), [undefined, 'its own']); assert.deepEqual(questions, [null]);
+    assert.deepEqual(errors, []);""", also=("deleteVault",))
 
 
 def test_covering_a_vault_closes_the_file_of_it_that_is_shown():
@@ -414,4 +648,6 @@ def test_no_script_keeps_a_vaults_password():
             said.setdefault(path.name, []).append(found.group(0))
     assert set(said) <= {"app.js", "chat.js", "vault-receipts.js", "tab-store.js", "auth-boot.js"}, said
     assert said["chat.js"] == ["vault_passwords"]
-    assert said["app.js"].count("X-Vault-Password") <= 2 and "dv_remembered" not in said["app.js"], said["app.js"]
+    assert "X-Dest-Vault-Password" not in said["app.js"]
+    assert said["app.js"].count("X-Vault-Password") == 2, "only whether one goes in a header: goesInAHeader"
+    assert "dv_remembered" not in said["app.js"], said["app.js"]

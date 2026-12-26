@@ -4447,7 +4447,7 @@
                             <div class="form-group">
                                 <label for="unlock-remember-minutes">Remember unlock for (minutes)</label>
                                 <input type="number" id="unlock-remember-minutes" class="form-control" min="0" max="1440" step="1" placeholder="15 (default)">
-                                <small class="text-secondary">After somebody leaves the vault, or loads the page again, it opens in the same tab without its password for this long. <strong>0 = always ask</strong> (best for sensitive vaults). While the vault stays open, the password is asked for again after 12 hours, or after this time where it is longer. Leave blank for the 15-minute default.</small>
+                                <small class="text-secondary">After somebody leaves the vault, or loads the page again, it opens in the same tab without its password for this long. <strong>0 = always ask</strong> (best for sensitive vaults). While the vault stays open, the password is asked for again after 12 hours, or after this time where it is longer. A computer that slept for longer than this time asks when the page is loaded again. Leave blank for the 15-minute default.</small>
                             </div>
                             <div class="form-group">
                                 <label for="vault-size-limit-gb">Maximum size (GB)</label>
@@ -4986,8 +4986,8 @@
     <script src="/static/js/key-set-up.js?v=20261228a" integrity="sha384-N49mj4F3vhx0LuzJs6g3jHRsj40uD8cgIXTK8m3gaecluMIbW/0XaWOlxBEXdwpw"></script>
     <script src="/static/js/key-reminder.js?v=20261228a" integrity="sha384-Mb0EhXncDmM0ctlyJCmoJxrs4T9BSQBigaSyx4hm2l4D7U32qAYFcQh1a3vUEEP4"></script>
     <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
-    <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-ruxspp2Z+g3bRYQfddttOhh8UgLyqDoiVUnwZ6S/QWbrUHuzNX5kKGds2ZLMTkVo"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-+/ihtUcxm/kPFgU+rIODGCx3tsE3MZ94/AVpmt39zAEcmD7PMLNHmAOwhPSHVukL"></script>
+    <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
+    <script src="/static/js/app.js?v=20261228a" integrity="sha384-kBgmMNGAIA88qdlSMQ3lGBx5LwZQU9BzZmKLKjhfBm1wNx4zEz6LJOWqWxYnjvbI"></script>
     <script src="/static/js/follow.js?v=20261228a" integrity="sha384-mswvtxgQU/AkiGE0lGoHQH0NjmvbjvT83zT5zB/FoFUxzAqHSS/BhfofMnsA89Mx"></script>
     <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
     <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>

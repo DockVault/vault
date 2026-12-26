@@ -66,13 +66,14 @@ const VaultReceipts = (() => {
     }
 
     // The vault's answer to a password, or to a stored receipt. `password`: the one typed, which stays only where no
-    // receipt came for it. `store`: false where the vault is not opened by it (a file in a chat): nothing is stored.
+    // receipt came for it and the vault has a password (it may have been taken off). `store`: false where the vault is
+    // not opened by it (a file in a chat): nothing is stored.
     function take(vaultId, answer, { password = null, store = true } = {}) {
         const key = keyOf(vaultId), now = Date.now();
         key.clear();
         if (answer.open) Object.assign(key, { receipt: answer.open, endsAt: now + answer.open_seconds * 1000,
             hours: answer.hours });
-        else key.password = password;
+        else if (answer.has_password !== false) key.password = password;
         if (store) {
             delete kept[key.vaultId];
             if (answer.stored) {
@@ -129,6 +130,7 @@ const VaultReceipts = (() => {
         for (const id of keys.keys()) living(id)?.clear();
         keys.clear();
         forgetAll();
+        passwordsKeptBefore();              // also those nobody signed in to give any more
     }
 
     function persist() {

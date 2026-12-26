@@ -46,8 +46,9 @@ PAGE = RECEIPTS + _between(APP, "const state = {", "\n};\n") + REQUESTS + _betwe
     "loadVaultFiles", "_listVaultFiles", "filesTooLongHere", "filesTooLongSays", "filesStillComing", "filesPlaceSays",
     "listedHere", "backToTheListed",
     "filesSignature", "_freshFileWatch", "startVaultFileWatch", "stopVaultFileWatch", "refreshFilesIfChanged",
-    "coverVault", "putVaultCover", "uncoverVault", "openCoveredVault", "askToStayIn", "stayInOver")) + _between(
-    APP, "const VAULT_COVERS = {", "\n};\n") + "let _stayLine = null;\nvar _previewOfVault = null;\n" + _between(
+    "coverVault", "putVaultCover", "uncoverVault", "openCoveredVault", "askToStayIn", "placeStayLine", "stayInOver",
+    "dialogsUnderCover", "dialogsBack", "focusInto")) + _between(
+    APP, "const VAULT_COVERS = {", "\n};\n") + _between(APP, "const OVER_THE_VAULT_COVER = ", ";\n") + "let _stayLine = null;\nvar _previewOfVault = null;\n" + _between(
     APP, "let _leavingGone = null;", "\n// ---- An open vault that asks for its password again")
 
 PRELUDE = r"""

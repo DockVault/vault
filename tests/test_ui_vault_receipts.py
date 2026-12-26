@@ -207,6 +207,126 @@ def test_at_the_latest_end_the_vault_asks_and_says_why(page: Page, admin_creds, 
     _is_open(page)
 
 
+@pytest.mark.parametrize("width", [1280, 360])
+def test_a_dialog_over_the_vault_makes_way_for_the_question_and_comes_back(page: Page, admin_creds, vault, width):
+    """With what is typed in it. Mutation: it stays over the question: caught, the password could be typed nowhere."""
+    _enter(page, admin_creds, vault, seconds=62)
+    page.set_viewport_size({"width": width, "height": 740})
+    page.click('[data-vault-tab="settings"]')
+    page.click("#edit-vault-info-btn")
+    page.fill("#edit-vault-name", "half a name")
+    expect(page.locator(LINE)).to_be_visible(timeout=15000)
+    page.focus("#edit-vault-name")
+    field, dialog = page.locator("#vault-covered-password"), page.locator("#edit-vault-info-modal")
+    expect(field).to_be_visible(timeout=80_000)
+    expect(field).to_be_focused()
+    expect(dialog).to_be_hidden()
+    box = field.bounding_box()
+    assert page.evaluate("([x, y]) => document.elementFromPoint(x, y).id",
+                         [box["x"] + 9, box["y"] + box["height"] / 2]) == "vault-covered-password"
+    page.evaluate("() => { window.__seconds = 43200; }")
+    page.keyboard.type(PASSWORD)
+    page.keyboard.press("Enter")
+    expect(dialog).to_be_visible(timeout=15000)
+    expect(page.locator("#vault-covered")).to_be_hidden()
+    expect(page.locator("#edit-vault-name")).to_have_value("half a name")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    page.click('[data-vault-tab="files"]')
+    _is_open(page)
+
+
+@pytest.mark.parametrize("what", ["changed on the page", "taken off", "changed elsewhere, and typed"])
+def test_an_upload_goes_on_whose_piece_was_on_its_way(page: Page, admin, admin_creds, vault, what):
+    """The refusal comes when the page has a newer key already, so it is what wakes the row. The file is whole after.
+    Mutation: the row waits for the next password: caught in each case, it stops for good."""
+    _enter(page, admin_creds, vault)
+    held = []
+    page.route("**/chunks/1", lambda route: held.append(route) if not held else route.continue_())
+    body = bytes((i * 31 + 7) % 251 for i in range(65521)) * 90                       # two pieces
+    page.set_input_files("#file-upload-input", files=[
+        {"name": "long.bin", "mimeType": "application/octet-stream", "buffer": body}])
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(100)
+    assert held, "the second piece is on its way"
+    new = "" if what == "taken off" else NEW
+    if what.endswith("typed"):
+        admin.put(f"/vaults/{vault['id']}/password",
+                  json={"current_password": PASSWORD, "new_password": NEW}).raise_for_status()
+        expect(page.locator("#vault-covered-title")).to_have_text("This vault's password was changed", timeout=20000)
+        page.fill("#vault-covered-password", NEW)
+        page.press("#vault-covered-password", "Enter")
+    else:
+        page.click('[data-vault-tab="settings"]')
+        page.click("#change-vault-password-btn")
+        for field, text in (("current", PASSWORD), ("new", new), ("confirm-new", new)):
+            page.fill(f"#{field}-vault-password", text)
+        page.press("#confirm-new-vault-password", "Enter")
+        expect(page.locator("#change-vault-password-modal")).to_be_hidden(timeout=15000)
+        page.click('[data-vault-tab="files"]')
+    _is_open(page)
+    held[0].continue_()
+    expect(page.locator(".file-name", has_text="long.bin").first).to_be_visible(timeout=30000)
+    there = admin.get(f"/vaults/{vault['id']}/files", headers={"X-Vault-Password": new} if new else {}).json()["items"]
+    one = next(item for item in there if item["name"] == "long.bin")
+    got = admin.get(f"/vaults/{vault['id']}/files/{one['id']}/download",
+                    headers={"X-Vault-Password": new} if new else {})
+    assert got.content == body
+    expect(page.locator("#vault-covered")).to_be_hidden()
+
+
+def test_a_late_answer_to_a_renewal_does_not_cover_the_vault(page: Page, admin, admin_creds, vault):
+    """It is of the password before, and the new one was typed meanwhile. Mutation: it counts: caught."""
+    _enter(page, admin_creds, vault)
+    held = []
+    page.route("**/receipts", lambda route: held.append(route) if "stored" in (route.request.post_data or "")
+               else route.continue_())
+    page.evaluate("() => { renewVaultKey(state.currentVault); }")
+    for _ in range(50):
+        if held:
+            break
+        page.wait_for_timeout(100)
+    admin.put(f"/vaults/{vault['id']}/password",
+              json={"current_password": PASSWORD, "new_password": NEW}).raise_for_status()
+    expect(page.locator("#vault-covered")).to_be_visible(timeout=20000)
+    page.fill("#vault-covered-password", NEW)
+    page.press("#vault-covered-password", "Enter")
+    _is_open(page)
+    key = page.evaluate("() => state.vaultKey.receipt")
+    with page.expect_response("**/receipts") as answered:
+        held[0].continue_()
+    assert answered.value.status == 401
+    page.wait_for_timeout(8000)                                       # and the page's next look at the files
+    expect(page.locator("#vault-covered")).to_be_hidden()
+    assert page.evaluate("(id) => [state.vaultKey.receipt, !!VaultReceipts.stored(id)]", vault["id"]) == [key, True]
+
+
+def test_a_password_in_any_letters_from_opening_to_deleting(page: Page, admin, admin_creds, request):
+    """Mistyped at the opening, the question stays and says so. Mutation: deleting puts it into a header: caught, the
+    browser refuses to send it."""
+    greek = "\u039a\u03bb\u03b5\u03b9\u03b4\u03af-\u0398\u03c5\u03c1\u03af\u03b4\u03b1\u03c2-9!"
+    made = admin.create_vault(name=unique("any"), password=greek)
+    request.addfinalizer(lambda: admin.delete_vault(made["id"], vault_password=greek))
+    _login(page, admin_creds["username"], admin_creds["password"])
+    page.evaluate("(id) => { openVault(id); }", made["id"])
+    _give(page, "a typing error")
+    expect(page.locator("#confirm-modal-problem")).to_have_text("That is not the password of this vault.",
+                                                                timeout=15000)
+    _give(page, greek)
+    expect(page.locator("#vault-files-table-body")).to_contain_text("No files yet", timeout=15000)
+    page.set_input_files("#file-upload-input", files=[
+        {"name": "more.txt", "mimeType": "text/plain", "buffer": b"more"}])
+    expect(page.locator(".file-name", has_text="more.txt").first).to_be_visible(timeout=15000)
+    page.click('.sidebar-item[data-section="vaults"]')
+    page.locator(f'.delete-vault-btn[data-vault-id="{made["id"]}"]').click()
+    page.click("#confirm-modal-confirm-btn")
+    _give(page, greek)
+    expect(page.locator(f'.delete-vault-btn[data-vault-id="{made["id"]}"]')).to_have_count(0, timeout=15000)
+    assert admin.get(f"/vaults/{made['id']}").status_code in (403, 404)
+
+
 def test_a_file_that_is_shown_goes_with_its_vault(page: Page, admin, admin_creds, vault):
     _enter(page, admin_creds, vault)
     page.locator(".file-name", has_text="plan.txt").first.click()

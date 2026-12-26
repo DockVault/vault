@@ -51,7 +51,7 @@ def test_vault_delete_from_card_works(admin_page: Page, admin):
 
 def test_password_vault_delete_from_card_prompts_and_works(admin_page: Page, admin):
     """A password-protected vault deleted from its card prompts for the password
-    (via showPrompt) and sends it as the X-Vault-Password header — no 405, no 401."""
+    (via showPrompt) and sends it in the body: no 405, no 401."""
     page = admin_page
     vpw = "CardDelPass!123long"
     v = admin.create_vault(name="pw-del-target", password=vpw)
