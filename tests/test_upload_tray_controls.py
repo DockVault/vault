@@ -240,7 +240,8 @@ LIFTED = ("async _run(id) {", "async _serverHoldsAll(it) {", "async _fireReplace
           "_start(it) {", "_rowForPick(was) {",
           # the run's account: every request and every toast on the run's path asks it
           "_stale(it) {", "_send(it, url, opts, onBehalfOf, wanted) {", "_signedOutError() {", "_signedOut(err, it) {", "_say(it, fn) {",
-          "async _persistResume(it) {", "_refusal(answer, sentence) {", "async _placeIsGone(it, reason) {",
+          "async _persistResume(it) {", "_cancelRefused(it) {",
+          "_refusal(answer, sentence) {", "async _placeIsGone(it, reason) {",
           "_fileAtHand(it) {", "async _cannotRead(it) {",
           # a name that another file has after all
           "_mayReplace(it) {", "_choices() {", "_writeChoices(all) {", "_keepChoice(it) {", "_choiceKept(sessionId) {",

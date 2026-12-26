@@ -387,7 +387,7 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     between = strip_comments((ROOT / "static" / "js" / "between-vaults.js").read_text(encoding="utf-8"))
     assert "const BUSY_MOST = 6;" in between and "if (e.wait && busy < BUSY_MOST) {" in between
     assert between.count("busyFor(") == 2, "one place asks how long to wait"
-    assert "if ((!status || status === 503) && tries < 3) {" in between and between.count("await pause(") == 3
+    assert "if (e && (e.unanswered || status === 503) && tries < 3) {" in between and between.count("await pause(") == 3
     keys = strip_comments((ROOT / "static" / "js" / "zk-hybrid-keys.js").read_text(encoding="utf-8"))
     # And the one that says a 503 is no answer: the server cannot tell whether what was sent is stored.
     assert [s for s in seen if s[0] == "zk-hybrid-keys.js"] == [
