@@ -386,10 +386,13 @@ def test_the_copies_are_opened_from_the_places_named_here_only():
         ("app/core/readers.py", None), ("app/core/readers.py", "settle"), ("app/core/readers.py", "open_copies"),
         ("app/core/readers.py", "copy_along")}
     assert {where for where, _ in _callers("ItemKeyCopy")} == {"app/core/readers.py"}
+    # What a legal hold keeps of them: its triggers copy a row as it was and its purge deletes it, and nothing there
+    # opens one (the seal is named above by this module alone).
+    assert _callers("HeldItemKeyCopy") <= {("app/core/readers.py", None), ("app/core/kept_calendar.py", "_models")}
     named = {p.relative_to(ROOT).as_posix() for p in (ROOT / "app").rglob("*.py")
              if "item_key_copies" in p.read_text(encoding="utf-8")}
     assert named == {"app/core/readers.py", "app/core/models.py", "app/core/crypto_stores.py",
-                     "app/core/person_erase.py"}
+                     "app/core/person_erase.py", "app/core/kept_calendar.py"}
 
 
 def test_this_module_knows_no_calendar():

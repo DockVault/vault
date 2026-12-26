@@ -640,10 +640,13 @@ def _owner_notices(db, case, vault_owner_pairs, kind: str, now: datetime, **deta
     for vault_id, owner_id in vault_owner_pairs:
         for owner in owners_of(db, vault_id, owner_id):
             by_owner.setdefault(str(owner), {})[str(vault_id)] = owner_id is None
-    from app.core import case_chats
-    owner_notices.tell_owners(db, case, kind, case_chats.with_chats(db, case, {
+    from app.core import case_chats, case_events
+    counts = case_chats.with_chats(db, case, {
         owner: {"vaults": len(vaults), **({"rooms": sum(vaults.values())} if any(vaults.values()) else {})}
-        for owner, vaults in by_owner.items()}, whose=case_chats.ever(db, case)), now=now, details=details)
+        for owner, vaults in by_owner.items()}, whose=case_chats.ever(db, case))
+    # Whose calendar it covers, or did: the hold keeps what is changed or deleted in it as in the chats.
+    counts = case_events.with_calendars(db, case, counts, whose=case_events.ever(db, case))
+    owner_notices.tell_owners(db, case, kind, counts, now=now, details=details)
 
 
 def queue(db, notice: dict) -> None:

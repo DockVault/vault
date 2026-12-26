@@ -66,13 +66,19 @@ _FOLLOWS = ("(c.status = 'active' OR EXISTS (SELECT 1 FROM legal_hold_vaults h W
 
 
 class Trigger:
+    """``column``: the column, or the columns (a tuple), an UPDATE trigger fires on a change of."""
+
     def __init__(self, name, table, function, tgtype, *, column=None):
         self.name, self.table, self.function, self.tgtype, self.column = name, table, function, tgtype, column
+
+    @property
+    def columns(self) -> str:
+        return ", ".join(self.column) if isinstance(self.column, tuple) else str(self.column)
 
     def ddl(self) -> list:
         when = "BEFORE" if self.tgtype & _BEFORE else "AFTER"
         event = ("DELETE" if self.tgtype & _DELETE else "INSERT" if self.tgtype & _INSERT
-                 else "TRUNCATE" if self.tgtype & _TRUNCATE else f"UPDATE OF {self.column}")
+                 else "TRUNCATE" if self.tgtype & _TRUNCATE else f"UPDATE OF {self.columns}")
         each = "ROW" if self.tgtype & _ROW else "STATEMENT"
         return [f"CREATE OR REPLACE TRIGGER {self.name} {when} {event} ON {self.table} FOR EACH {each} "
                 f"EXECUTE FUNCTION {self.function}()",
@@ -257,8 +263,8 @@ def trigger_problems(db, triggers) -> list:
             found.append(f"the trigger {trigger.name} calls {function}, not {trigger.function}")
         if " WHEN " in (definition or ""):
             found.append(f"the trigger {trigger.name} does not fire for every row")
-        if trigger.column and f"UPDATE OF {trigger.column} " not in (definition or ""):
-            found.append(f"the trigger {trigger.name} does not fire on a change of {trigger.column}")
+        if trigger.column and f"UPDATE OF {trigger.columns} " not in (definition or ""):
+            found.append(f"the trigger {trigger.name} does not fire on a change of {trigger.columns}")
     return found
 
 

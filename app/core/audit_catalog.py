@@ -661,6 +661,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("held_file_purged", "compliance", "Kept file deleted after its hold", "info", automatic=True),
     AuditAction("held_chat_purged", "compliance", "Kept chat messages deleted after their hold", "info",
                 automatic=True),
+    AuditAction("held_calendar_purged", "compliance", "Kept calendar event deleted after its hold", "info",
+                automatic=True),
     AuditAction("hold_blocked_delete", "compliance", "Deletion refused under a legal hold", "warning"),
     AuditAction("audit_name_revealed", "compliance", "Recorded name revealed", "warning"),
     AuditAction("owner_notice_written", "compliance", "Owner told of compliance access", "info"),

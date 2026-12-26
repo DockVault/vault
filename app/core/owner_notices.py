@@ -236,9 +236,9 @@ def notice_text(f: Facts) -> tuple:
                                                      else " you own or of your secure rooms")
     chats, beside, subject = CHAT_WORDS.get(f.chats), _beside(f), _subject(f)
     kept = f"deleted from {owned}"
-    if chats:       # a hold keeps nothing of a calendar, and no notice says that it does
-        kept = (f"{kept}, and what is deleted or changed in {chats}," if f.vaults
-                else f"deleted or changed in {chats}")
+    if beside:      # a hold keeps what is deleted or changed in their chats and their calendar
+        kept = (f"{kept}, and what is deleted or changed in {beside}," if f.vaults
+                else f"deleted or changed in {beside}")
     if beside:
         your, owned = (_and(your, beside), _and(owned, beside)) if f.vaults else (beside, beside)
     contact = f"Questions or objections: {f.contact}." if f.contact else "Questions or objections: your administrator."
@@ -247,8 +247,8 @@ def notice_text(f: Facts) -> tuple:
                  f"{BASIS_WORDS.get(f.legal_basis, '-')}.",
                  f"{_who(f.auditor)} (auditor) can {_can(f)}{_copies(f)} until "
                  f"{_when(f.ends_at)}. Approved by {_who(f.approver)}."]
-        if f.hold and chats:
-            lines.append(f"A legal hold keeps what is deleted or changed in {chats} until the case ends"
+        if f.hold and beside:
+            lines.append(f"A legal hold keeps what is deleted or changed in {beside} until the case ends"
                          + (", and the files deleted from "
                             f"{'that vault' if f.vaults == 1 else 'those vaults'}." if f.vaults else "."))
         elif f.hold and f.vaults:
@@ -278,8 +278,8 @@ def notice_text(f: Facts) -> tuple:
                  + (f"Conversations read: {f.chats_read}. " if chats else "")
                  + (f"Events of your calendar read: {f.events_read}. " if f.calendar else "")
                  + f"Exports: {f.exports}."]
-        if f.hold and (f.vaults or chats):
-            lines.append(f"A legal hold still keeps {'what is ' if chats else 'files '}{kept} until it is released.")
+        if f.hold and (f.vaults or beside):
+            lines.append(f"A legal hold still keeps {'what is ' if beside else 'files '}{kept} until it is released.")
         elif not f.hold:
             lines.append(f"No legal hold of it remains on {subject}.")
         lines.append(contact)

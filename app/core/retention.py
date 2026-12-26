@@ -504,11 +504,12 @@ def run_legal_holds(p: Pass) -> JobResult:
     """The legal holds' clock (app/core/legal_holds.py): holds nobody confirmed in time lapse, those due a review
     ask for one, while anything is held an SFTP server of another version is looked for again (the administrators
     are told of one), and what released holds kept is purged once their delay is over (a batch per transaction, each
-    file's held_file_purged row in it, the blobs secure-deleted after its commit). Not stopped by the hold switch:
+    file's held_file_purged row in it, the blobs secure-deleted after its commit; the chats' and the calendar's kept
+    rows a conversation or an event a transaction). Not stopped by the hold switch:
     a hold's purge is the end of what a case kept, not a log. The SFTP check runs in a transaction of its own, and
     its failure is said and goes no further: the lapses and the review prompts commit without it, and the purge
     runs."""
-    from app.core import kept_chats, legal_holds
+    from app.core import kept_calendar, kept_chats, legal_holds
     with p.transaction() as db:
         legal_holds.lapse_due(db, p.now)
         legal_holds.prompt_reviews(db, p.now)
@@ -529,6 +530,8 @@ def run_legal_holds(p: Pass) -> JobResult:
                       limit_statements=limit_statements)
     kept_chats.purge(p.session_factory, now=p.now, time_left=p.time_left, record=record,
                      limit_statements=limit_statements)
+    kept_calendar.purge(p.session_factory, now=p.now, time_left=p.time_left, record=record,
+                        limit_statements=limit_statements)
     return done
 
 

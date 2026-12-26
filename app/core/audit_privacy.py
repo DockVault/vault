@@ -202,9 +202,10 @@ _IDENTIFIER_KEYS = (
     # a provider's group mapped to a department or a role by an administrator: the mapping's row, and the
     # department by the name administrators gave it (its id is under "group_id")
     "mapping_id", "department",
-    # legal holds: the case's number, a hold's dates, and what it kept and why (never a name)
+    # legal holds: the case's number, a hold's dates, and what it kept and why (never a name); of a calendar event,
+    # how many of its revisions and answers a purge deleted
     "case_number", "confirm_by", "hold_only", "purge_after", "by_release", "kept_reason", "kept_at", "held_by_case",
-    "texts", "chats", "calendars", "chats_missing", "first_seq", "last_seq",
+    "texts", "chats", "calendars", "chats_missing", "first_seq", "last_seq", "revisions", "answers",
     # an owner's notice: how many of its vaults are secure rooms'; a guest's address taken from a sign-up that never
     # confirmed it (the id of the account it was on)
     "rooms", "address_taken_from",

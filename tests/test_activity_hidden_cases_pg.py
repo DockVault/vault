@@ -16,7 +16,7 @@ import socket
 import subprocess
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -102,6 +102,8 @@ def log(engine):
 
     chat = uuid.uuid4()
     db.add(m.ComplianceCaseChat(case_id=case.id, conversation_id=chat, through="person", through_id=otto.id))
+    event = uuid.uuid4()
+    db.add(m.ComplianceCaseEvent(case_id=case.id, event_id=event, through_id=otto.id, since=datetime(2027, 1, 1)))
 
     def row(action, by, ip, of=None, status="success", details=None, **kw):
         entry = AuditLogger(db).build_row(action=action, status=status, user=by, ip_address=ip, details=details or (
@@ -115,7 +117,8 @@ def log(engine):
             row("audit_name_revealed", uma, "203.0.113.7", details={"vault_id": str(vault.id)}),
             row("hold_blocked_delete", None, "203.0.113.8", status="failure", username="a name typed",
                 details={"vault_id": str(vault.id)}),
-            row("held_chat_purged", None, None, resource_type="chat", resource_id=str(chat))]
+            row("held_chat_purged", None, None, resource_type="chat", resource_id=str(chat)),
+            row("held_calendar_purged", None, None, resource_type="calendar_event", resource_id=str(event))]
     row("login_success", ada, "198.51.100.4")
     row("auditor_events_viewed", uma, "198.51.100.5")
     row("login_failure", None, "198.51.100.6", status="failure", username="nobody")
@@ -145,12 +148,12 @@ def band(log, who, **filters):
 def test_the_total_the_categories_and_the_chart_are_everybodys(log, reader):
     mine, theirs = band(log, reader), band(log, log.ada)
     assert cases.hidden_from(log.db, reader).cases == (log.case.id,) and not cases.hidden_from(log.db, log.ada)
-    assert mine["total"] == theirs["total"] == 9 == events(log.db, reader)["total"]
+    assert mine["total"] == theirs["total"] == 10 == events(log.db, reader)["total"]
     assert {c["key"]: c["count"] for c in mine["categories"]} == {
         c["key"]: c["count"] for c in theirs["categories"]}
     assert [b["counts"] for b in mine["buckets"]] == [b["counts"] for b in theirs["buckets"]]
     assert mine["sign_ins"] == theirs["sign_ins"]
-    assert band(log, reader, category=["compliance"])["total"] == 7
+    assert band(log, reader, category=["compliance"])["total"] == 8
 
 
 def test_what_a_row_does_not_show_is_in_no_other_number(log, reader):
@@ -179,13 +182,13 @@ def test_the_most_active_people_and_addresses_are_counted_without_those_rows(log
 @pytest.mark.parametrize("filters, others", [
     (dict(q="C-2026-0001"), 0), (dict(q="uma"), 1), (dict(ip="203.0.113.0/24"), 0), (dict(user="uma"), 1),
     (dict(status=["failed"]), 1), (dict(action=["case_search"]), 0), (dict(action=["audit_name_revealed"]), 0),
-    (dict(q="Compliance event"), 6)],
+    (dict(q="Compliance event"), 7)],
     ids=lambda v: str(v))
 def test_a_filter_counts_in_the_band_what_the_list_shows(log, reader, filters, others):
     listed = events(log.db, reader, **filters)
     assert listed["total"] == others
     assert band(log, reader, **filters)["total"] == others
-    if "q" in filters and others == 6:
+    if "q" in filters and others == 7:
         assert {e["id"] for e in listed["events"]} == log.ids
         assert all(e["withheld"] and e["label"] == "Compliance event" for e in listed["events"])
     else:

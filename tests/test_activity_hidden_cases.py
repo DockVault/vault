@@ -423,14 +423,17 @@ def _loose(db, action, *, by=None, details=None, **kw):
 @pytest.fixture
 def about(db, people, log):
     """Beside ``log``: what a hold of the case kept in its vault and in those of two rooms (one it reads a channel of,
-    one tied to it), what its purge deleted, and a name uma revealed there with the word of it to the owner; and the
-    same about a vault of another case, which does not concern whoever reads."""
+    one tied to it), what its purge deleted (of a calendar event it covers too), and a name uma revealed there with the
+    word of it to the owner; and the same about a vault of another case, which does not concern whoever reads."""
     room, tied = _room(db, [_user(db, "rita")]), _room(db, [_user(db, "rolf")])
     chat, no_chat_of_it, plain = uuid.uuid4(), uuid.uuid4(), _vault(db, people.otto)
     db.add(m.ComplianceCaseRoom(case_id=log.case.id, room_id=tied.id))
     db.add(m.ChatConversation(id=chat, kind="group", room_id=room.id, channel="general"))
     db.add(m.ComplianceCaseChat(case_id=log.case.id, conversation_id=chat, through="person", through_id=people.otto.id,
                                 from_seq=0))
+    event, no_event_of_it = uuid.uuid4(), uuid.uuid4()
+    db.add(m.ComplianceCaseEvent(case_id=log.case.id, event_id=event, through_id=people.otto.id,
+                                 since=log.rows[0].timestamp))
     held = _vault(db, people.olga)                                  # held under the case, and in no other table of it
     db.add(m.LegalHoldVault(case_id=log.case.id, vault_id=held.id, placed_by_username="bob",
                             placed_at=log.rows[0].timestamp))
@@ -452,8 +455,12 @@ def about(db, people, log):
     rows = [r for vault in (log.vault, room.vault, tied.vault, held, given) for r in of(vault, people.uma)]
     rows.append(_loose(db, "held_chat_purged", resource_type="chat", resource_id=str(chat),
                        details={"messages": 3, "texts": 0}))
+    rows.append(_loose(db, "held_calendar_purged", resource_type="calendar_event", resource_id=str(event),
+                       details={"revisions": 2, "answers": 1}))
     others = of(plain, people.uma) + [
         _loose(db, "held_chat_purged", resource_type="chat", resource_id=str(no_chat_of_it), details={"messages": 1}),
+        _loose(db, "held_calendar_purged", resource_type="calendar_event", resource_id=str(no_event_of_it),
+               details={"revisions": 1}),
         _loose(db, "second_factor_failed", by=people.uma, status="failure"),
         _loose(db, "case_access_refused", by=people.uma, status="failure", details=None),
         _loose(db, "held_file_purged", details=None), _loose(db, "file_deleted", by=people.olga,
@@ -477,7 +484,8 @@ def test_a_row_without_a_case_is_withheld_by_the_vault_or_the_chat_it_names(db, 
     assert {i for i, e in shown.items() if e.get("withheld")} == about.ids | log.ids
     for i in about.ids:
         _says_nothing(shown[i], log)
-        assert not whole[i].get("withheld") and whole[i]["action"] in case_rows.OF_A_VAULT + (case_rows.OF_A_CHAT,)
+        assert not whole[i].get("withheld") and whole[i]["action"] in case_rows.OF_A_VAULT + (
+            case_rows.OF_A_CHAT, case_rows.OF_AN_EVENT)
     for row in about.others:
         mine, everybodys = shown[str(row.id)], whole[str(row.id)]
         assert not mine.get("withheld") and {k: v for k, v in mine.items() if k != "names"} == {
@@ -488,6 +496,7 @@ def test_a_row_without_a_case_is_withheld_by_the_vault_or_the_chat_it_names(db, 
 
 @pytest.mark.parametrize("filters", [
     dict(action=["held_file_purged"]), dict(action=["audit_name_revealed"]), dict(action=["held_chat_purged"]),
+    dict(action=["held_calendar_purged"]),
     dict(user="olga"), dict(q="kept"), dict(q="revealed"), dict(status=["failed"]), dict(ip="203.0.113.9")],
     ids=lambda f: json.dumps(f)[1:-1])
 def test_no_filter_finds_them_either(db, people, log, reader, about, filters):
@@ -572,7 +581,7 @@ def test_the_other_lists_say_no_more_of_them(db, people, log, about, monkeypatch
     assert sum(1 for e in feed if e["description"] == "Compliance event") == loose + 4
     found = call(api.search_audit_log, response=Response(), current_user=log.olga2, db=db)
     assert sum(1 for e in found if e["action"] == "Compliance event") == loose + 4
-    for action in ("held_file_purged", "audit_name_revealed", "held_chat_purged"):
+    for action in ("held_file_purged", "audit_name_revealed", "held_chat_purged", "held_calendar_purged"):
         told = call(api.search_audit_log, response=Response(), action=action, current_user=log.olga2, db=db)
         assert len(told) == sum(1 for r in about.others if r.action == action), "those that are about no case"
     text, answer = _exported(db, monkeypatch, log.olga2, "ndjson")

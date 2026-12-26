@@ -259,10 +259,18 @@ def _held(db, user, event_id, *, own: bool):
             raise CalendarError(404, NOT_FOUND)
         return row
     series = mine()[0].series_id
+    _as_whom(db, user)
     for one in (series, id_):
         if one is not None:
             _hold(db, one)
     return mine()
+
+
+def _as_whom(db, user) -> None:
+    """Whatever this transaction changes or deletes of the calendar, ``user`` did it: what a legal hold keeps of an
+    event names them (app/core/kept_calendar.py)."""
+    from app.core import kept_tables
+    kept_tables.mark_deletes(db, kept_tables.DEFAULT_REASON, user)
 
 
 def _hold(db, id_) -> None:
@@ -1260,6 +1268,7 @@ def leave_all(db, user, organiser_id) -> LeftAll:
     require(user)
     if as_id(organiser_id) == user.id:
         raise CalendarError(409, "These are your own events.", "own_event")
+    _as_whom(db, user)
     theirs = db.query(CalendarEvent).join(CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
         CalendarPerson.user_id == user.id, CalendarEvent.made_by == as_id(organiser_id)).order_by(
         CalendarEvent.series_id.isnot(None), CalendarEvent.id)

@@ -19391,7 +19391,7 @@ async def delete_user(
             # wrap.
             rollback_markers.mark(db, rollback_markers.PQ_ONLY_VAULTS)
             # What they organised and others are in is cancelled, not taken from them.
-            calendar_gone.person_leaves(db, user.id)
+            calendar_gone.person_leaves(db, user.id, current_user)
             db.delete(user)
             db.commit()
             return service

@@ -63,7 +63,7 @@ def coming_with_others(db, user_id) -> int:
         _has_people(CalendarEvent, other_than=user_id)).count()
 
 
-def person_leaves(db, user_id) -> None:
+def person_leaves(db, user_id, by=None) -> None:
     """Called by whatever deletes an account, right before it does and in its transaction. Of the events the person
     organised: those nobody else is in go; of the others, what is still to come is cancelled, and what has passed stays
     as it was. The pages of everybody who has something else to read now are told after the commit: where an event does
@@ -71,9 +71,12 @@ def person_leaves(db, user_id) -> None:
 
     The events are held first and the account's row after them, as every write here does; then nobody can add an event
     of theirs any more, and those that came meanwhile are held as well. A deletion that takes the account's row before
-    it calls this holds the events before that (``hold``), or a save of theirs under way and it wait for each other."""
+    it calls this holds the events before that (``hold``), or a save of theirs under way and it wait for each other.
+    ``by``: who deletes the account, whom what a legal hold keeps of the events names (app/core/kept_calendar.py)."""
     from sqlalchemy import or_
+    from app.core import kept_tables
     from app.core.models import CalendarEvent, CalendarPerson, User
+    kept_tables.mark_deletes(db, kept_tables.DEFAULT_REASON, by)
     for _ in range(2):
         hold(db, user_id)
         db.query(User.id).filter(User.id == user_id).with_for_update(of=User).all()

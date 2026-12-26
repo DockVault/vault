@@ -109,18 +109,21 @@ def read_of(db, case, user_id) -> list:
 
 
 def cases_telling(db, user_id) -> list:
-    """The cases that told ``user_id`` of their calendar: never a hold placed on its own, which reads nothing."""
+    """The cases that told ``user_id`` of their calendar: one that reads it, or holds it (a hold placed on its own
+    reads nothing, and keeps what is changed or deleted in it)."""
     from sqlalchemy import or_, select
     from app.core.models import ComplianceCase, ComplianceCaseEvent as C, ComplianceCaseScope as S
     return [case_id for (case_id,) in db.query(ComplianceCase.id).filter(
-        ComplianceCase.notice_written_at.isnot(None), ComplianceCase.access_days > 0, or_(
+        ComplianceCase.notice_written_at.isnot(None),
+        or_(ComplianceCase.access_days > 0, ComplianceCase.hold_requested.is_(True)), or_(
             ComplianceCase.id.in_(select(S.case_id).where(S.kind == rules.PERSON_EVENTS, S.target_id == user_id)),
             ComplianceCase.id.in_(select(C.case_id).where(C.through_id == user_id))))]
 
 
 def tells(db, case, user_id) -> bool:
     """Whether ``case`` covers, or covered, the calendar of ``user_id``, who is told so (cases_telling)."""
-    return (case.access_days or 0) > 0 and str(user_id) in {str(who) for who in ever(db, case)}
+    return ((case.access_days or 0) > 0 or bool(case.hold_requested)) and str(user_id) in {
+        str(who) for who in ever(db, case)}
 
 
 def whose_names(db, case) -> list:

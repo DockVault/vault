@@ -200,7 +200,7 @@ def case_for_owner(db, case, rows, *, unlocked: set, now: datetime, owner_id) ->
         "chats_held": bool(standing), "chats_read": case_chats.read_of(db, case, owner_id),
         "calendar": case_events.tells(db, case, owner_id),
         "calendar_now": str(owner_id) in {str(who) for who in case_events.subjects(db, case)},
-        "calendar_read": case_events.read_of(db, case, owner_id),
+        "calendar_read": case_events.read_of(db, case, owner_id), "calendar_held": bool(standing),
         "vaults": vaults, "exports": _exports(db, case),
         "opened": opened(db, case, [r.vault_id for r in rows], unlocked=unlocked, owner_id=owner_id),
         # Once the case's records are no longer kept, its audit rows follow the audit log's retention: the files

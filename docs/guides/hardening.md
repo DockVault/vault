@@ -64,7 +64,8 @@ it. With "Nobody else", only its people hold the key. With "Vault", the server k
 key derived from `ENCRYPTION_KEY`, so that a compliance case, a search, or a person who has no key can read the item
 through it. That protects against a dump of the database or a stolen disk of it, not against whoever runs the server or
 holds a whole backup, because a backup carries `ENCRYPTION_KEY`. When an item is changed to "Nobody else" the copy is
-deleted, but older backups may still open the item as it was. If `ENCRYPTION_KEY` is another than the one the copies were
+deleted (under a legal hold it is kept for the case, with what the item said until then), but older backups may still
+open the item as it was. If `ENCRYPTION_KEY` is another than the one the copies were
 made under (a restore with another `.env`), they do not open and the vault says so; the people's own keys go on working.
 A person's own labels in the calendar (what they call their kinds of event, and which event has which) never have a
 copy, whatever is chosen: only that person can read them, and a compliance case cannot.
@@ -764,9 +765,15 @@ A hold names at least one vault, and covers chats only when they were chosen wit
 as before: a message changed, deleted for everyone or removed by the retention setting is kept for the case, as it was,
 until the hold is released and its purge delay passes. A message deleted for everyone before the hold is gone.
 
-A hold does not cover calendars. While one stands, past events are not deleted by the setting that deletes them after
-some days, but whoever organises an event can still change and delete it, and everybody can change their answers. What
-is gone is not kept for the case.
+From 0.43.0 a hold covers the calendars of the people it is about, when they were chosen with it: every event they are
+in, or were in. People go on using their calendars as before: whoever organises an event can still change and delete
+it, and everybody can change their answers. But each version of a covered event is kept for the case as it was, with
+its times, who was in it, the answers and the keys wrapped for its people, until the hold is released and its purge
+delay passes. Where the vault had a copy of an event's key ("Vault"), that copy is kept too, also when the event later
+becomes "Nobody else": the case can then still read what the event said before. What is written afterwards stays
+readable only for the people in the event. The people in an event are not told that it is kept. While a hold stands,
+past events are not deleted by the setting that deletes them after some days. A version saved over before the hold is
+gone.
 
 While a legal hold stands on a vault, or what it kept waits for its purge (files and folders deleted from the
 vault, and the old names of those renamed in it), the vault cannot be deleted, and a zero-knowledge vault's older

@@ -5311,6 +5311,138 @@ class HeldChatMember(KeptBase):
     kept_by = Column(String(64), nullable=True)
 
 
+# What a legal hold keeps of the calendar (app/core/kept_calendar.py builds and fills them). An event as it was at each
+# revision: its row, its times and its people with the keys wrapped to them then, who had left it, the answers as they
+# stood and the vault's copies of the keys. Only a key copy is kept once; the others have no key in the database (an
+# event stands once for every revision, and a revision may come twice), so these columns tell their rows apart here.
+# When they may be purged is read from the holds over their event (kept_calendar.purgeable).
+class _Kept:
+    kept_at = Column(DateTime, primary_key=True)
+    kept_reason = Column(String(16), nullable=True)
+    kept_by = Column(String(64), nullable=True)
+    purge_after = Column(DateTime, nullable=True)
+
+
+class HeldCalendarEvent(_Kept, KeptBase):
+    __tablename__ = 'held_calendar_events'
+
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    revision = Column(Integer, primary_key=True)
+    organiser_id = Column(UUID(as_uuid=True), nullable=True)
+    made_by = Column(UUID(as_uuid=True), nullable=True)
+    series_id = Column(UUID(as_uuid=True), nullable=True)
+    replaces = Column(DateTime, nullable=True)
+    asked_revision = Column(Integer, nullable=True)
+    open_since = Column(Integer, nullable=True)
+    readers = Column(String(16), nullable=True)
+    sealed_text = Column(LargeBinary, nullable=True)
+    text_sha384 = Column(String(96), nullable=True)
+    state = Column(String(16), nullable=True)
+    vote_ends = Column(DateTime, nullable=True)
+    cancelled_from = Column(DateTime, nullable=True)
+    all_day = Column(Boolean, nullable=True)
+    people_visible = Column(Boolean, nullable=True)
+    month_from = Column(Integer, nullable=True)
+    month_to = Column(Integer, nullable=True)
+    list_text = Column(LargeBinary, nullable=True)
+    list_sha384 = Column(String(96), nullable=True)
+    list_key = Column(Text, nullable=True)
+    list_key_sha384 = Column(String(96), nullable=True)
+    list_sender_key = Column(String(132), nullable=True)
+    list_number = Column(Integer, nullable=True)
+    bytes = Column(Integer, nullable=True)
+    created_at = Column(DateTime, nullable=True)
+    changed_at = Column(DateTime, nullable=True)
+    was_at = Column(DateTime, nullable=True)
+    mark = Column(String(8), nullable=True)
+    organiser_mark = Column(String(8), nullable=True)
+
+
+class HeldCalendarTime(_Kept, KeptBase):
+    __tablename__ = 'held_calendar_times'
+
+    event_id = Column(UUID(as_uuid=True), primary_key=True)
+    revision = Column(Integer, primary_key=True)
+    starts_at = Column(DateTime, primary_key=True)
+    ends_at = Column(DateTime, nullable=True)
+    what = Column(SmallInteger, nullable=True)
+
+
+class HeldCalendarPerson(_Kept, KeptBase):
+    __tablename__ = 'held_calendar_people'
+
+    event_id = Column(UUID(as_uuid=True), primary_key=True)
+    user_id = Column(UUID(as_uuid=True), primary_key=True)
+    revision = Column(Integer, primary_key=True)
+    sealed_key = Column(Text, nullable=True)
+    key_sha384 = Column(String(96), nullable=True)
+    key_revision = Column(Integer, nullable=True)
+    sender_key = Column(String(132), nullable=True)
+    shows_as = Column(String(8), nullable=True)
+    reminder_minutes = Column(Integer, nullable=True)
+    answer_no = Column(Integer, nullable=True)
+    added_at = Column(DateTime, nullable=True)
+    mark = Column(String(8), nullable=True)
+
+
+class HeldCalendarPastPerson(_Kept, KeptBase):
+    __tablename__ = 'held_calendar_past_people'
+
+    event_id = Column(UUID(as_uuid=True), primary_key=True)
+    user_id = Column(UUID(as_uuid=True), primary_key=True)
+    answer_no = Column(Integer, nullable=True)
+    left_with = Column(UUID(as_uuid=True), nullable=True)
+    closed = Column(Boolean, nullable=True)
+    sealed_key = Column(Text, nullable=True)
+    key_sha384 = Column(String(96), nullable=True)
+    key_revision = Column(Integer, nullable=True)
+    sender_key = Column(String(132), nullable=True)
+    first_at = Column(DateTime, nullable=True)
+    first_month = Column(Integer, nullable=True)
+    since = Column(DateTime, nullable=True)
+
+
+class HeldCalendarAnswer(_Kept, KeptBase):
+    __tablename__ = 'held_calendar_answers'
+
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    event_id = Column(UUID(as_uuid=True), nullable=True)
+    user_id = Column(UUID(as_uuid=True), nullable=True)
+    time_at = Column(DateTime, nullable=True)
+    answer = Column(String(8), nullable=True)
+    revision = Column(Integer, nullable=True)
+    number = Column(Integer, nullable=True)
+    readers = Column(String(16), nullable=True)
+    sealed_note = Column(LargeBinary, nullable=True)
+    sealed_organiser_key = Column(Text, nullable=True)
+    organiser_key_sha384 = Column(String(96), nullable=True)
+    sealed_own_key = Column(Text, nullable=True)
+    own_key_sha384 = Column(String(96), nullable=True)
+    sender_key = Column(String(132), nullable=True)
+    suggestion = Column(String(8), nullable=True)
+    answered_at = Column(DateTime, nullable=True)
+
+
+class HeldItemKeyCopy(KeptBase):
+    """The vault's copy of the key to a kept event's text or to a note, as it was. Opened only by
+    app/core/readers.py, as the live copy is."""
+    __tablename__ = 'held_item_key_copies'
+
+    id = Column(UUID(as_uuid=True), primary_key=True)
+    kind = Column(String(16), nullable=True)
+    item_id = Column(UUID(as_uuid=True), nullable=True)
+    number = Column(Integer, nullable=True)
+    holder = Column(String(16), nullable=True)
+    sealed_key = Column(Text, nullable=True)
+    created_by = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime, nullable=True)
+    event_id = Column(UUID(as_uuid=True), nullable=True)
+    kept_at = Column(DateTime, nullable=True)
+    kept_reason = Column(String(16), nullable=True)
+    kept_by = Column(String(64), nullable=True)
+    purge_after = Column(DateTime, nullable=True)
+
+
 class WebAuthnCredential(Base):
     """A passkey registered to an account: the public key the authenticator made, and what the vault must
     remember to accept its assertions (app/services/webauthn_service.py).

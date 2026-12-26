@@ -671,6 +671,9 @@ HELD = "what a legal hold keeps of a vault (ids, names sealed at rest), until th
 CASE_IDS = "holds account ids only, kept with its case, which outlives the account; no name"
 HELD_CHATS = ("what a legal hold keeps of a chat (ids; texts and names sealed at rest, and a text may name the person), "
               "until the purge after its release")
+HELD_CALENDAR = ("what a legal hold keeps of a calendar event at each revision (ids, the times, who was in it and the "
+                 "keys wrapped to them; its text and notes sealed in a browser, and a text may name the person), until "
+                 "the purge after its release")
 COVERAGE: Dict[str, str] = {
     "audit_logs": AUDIT_ROWS,
     "audit_archive_blocks": AUDIT_ROWS,
@@ -765,6 +768,9 @@ COVERAGE: Dict[str, str] = {
     "held_chat_messages": HELD_CHATS,
     "held_chat_texts": HELD_CHATS, "held_chat_attachments": HELD_CHATS, "held_chat_conversations": HELD_CHATS,
     "held_chat_members": HELD_CHATS,
+    "held_calendar_events": HELD_CALENDAR, "held_calendar_times": HELD_CALENDAR,
+    "held_calendar_people": HELD_CALENDAR, "held_calendar_past_people": HELD_CALENDAR,
+    "held_calendar_answers": HELD_CALENDAR, "held_item_key_copies": HELD_CALENDAR,
     # Outside the database (the data inventory's other sections).
     "cache": "entries about a person expire on their own within a day (a lock on a name that is no account: 30 "
              "days), and those about names typed at sign-in hold only a keyed stand-in; the one entry with no "

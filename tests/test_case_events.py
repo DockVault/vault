@@ -350,13 +350,28 @@ def test_who_was_left_out_later_goes_on_seeing_the_case(db, people):  # noqa: F8
     assert shown["calendar"] and not shown["calendar_now"]
 
 
-def test_a_hold_placed_on_its_own_tells_nobody_of_a_calendar(db, people):  # noqa: F811
-    """It keeps nothing of a calendar, and nobody reads one through it."""
+def test_a_hold_placed_on_its_own_tells_whose_calendar_it_keeps_at_every_step(db, people):  # noqa: F811
+    """Nobody reads a calendar through it, and it keeps what is changed or deleted there: the person is told so, as
+    the owners are, and finds the case on their page. Mutations: the calendar left out of the hold's notices, or a
+    case without days of access left out of the page: caught."""
     _event(db, people.otto)
     case = holds.place_hold_only(db, people.carl, [people.v1.id], calendars=_calendars(people.otto), **WHY)
     db.commit()
-    assert str(people.otto.id) not in _notices(db, "hold_placed") and oa.page(db, people.otto)["cases"] == []
-    assert not cases.owns_a_vault_in(db, case, people.otto)
+    assert _notices(db, "hold_placed")[str(people.otto.id)] == {"vaults": 0, "calendar": True}
+    (note,) = db.query(m.Notification).filter_by(user_id=people.otto.id).all()
+    assert note.title == "Legal hold on your calendar"
+    (shown,) = oa.page(db, people.otto)["cases"]
+    assert shown["calendar"] and shown["calendar_held"] and shown["hold_only"] and shown["vaults"] == []
+    assert cases.owns_a_vault_in(db, case, people.otto)
+    assert set(_notices(db, "hold_placed")) == {str(people.v1.owner_id), str(people.otto.id)}
+    assert oa.page(db, people.bob)["cases"] == []
+    holds.confirm(db, case, by=people.ada)
+    holds.release(db, case, by=people.ada, reason="Settled")
+    db.commit()
+    for kind in ("hold_confirmed", "hold_released"):
+        assert _notices(db, kind)[str(people.otto.id)]["calendar"] is True, kind
+    (shown,) = oa.page(db, people.otto)["cases"]
+    assert shown["calendar"] and not shown["calendar_held"]
 
 
 def test_whose_calendars_a_case_covers_is_said_to_who_may_know(db, people):  # noqa: F811

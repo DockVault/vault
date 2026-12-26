@@ -2,9 +2,10 @@
 
 A row written under a case has the case's id (audit_logs.case_id, app/core/case_context.py). Some rows about a case have
 none: what a hold kept, and what its purge deleted later, is written when no case is at hand; and a name revealed
-outside a case belongs to none. Those name the vault, or the conversation, and that is how they are found here: by the
-vaults and the conversations of the case. A row that names neither (a request for a case that was refused, a wrong code
-at a step of compliance access) cannot be told to be about anybody; docs/guides/hardening.md lists those kinds.
+outside a case belongs to none. Those name the vault, the conversation or the calendar event, and that is how they are
+found here: by the vaults, the conversations and the events of the case. A row that names neither (a request for a case
+that was refused, a wrong code at a step of compliance access) cannot be told to be about anybody;
+docs/guides/hardening.md lists those kinds.
 """
 from __future__ import annotations
 
@@ -19,6 +20,8 @@ REVEALS = ("audit_name_revealed", "owner_notice_written")
 OF_A_VAULT = ("held_file_kept", "held_file_purged", "hold_blocked_delete") + REVEALS
 # The one that names a conversation (resource_id).
 OF_A_CHAT = "held_chat_purged"
+# The one that names a calendar event (resource_id).
+OF_AN_EVENT = "held_calendar_purged"
 # A request for a case that was refused. Under the case when there is one, though the answer said that there is none.
 REFUSED = "case_access_refused"
 
@@ -40,7 +43,8 @@ NOT_THEIRS_YET = (TEMPORARY, NO_CASE, NOT_AUDITOR)
 
 def may_be_hidden(row) -> bool:
     """Whether ``row`` is of a case, or of a kind that can be about one: only then is anything looked up for it."""
-    return getattr(row, "case_id", None) is not None or row.action in OF_A_VAULT or row.action == OF_A_CHAT
+    return (getattr(row, "case_id", None) is not None or row.action in OF_A_VAULT
+            or row.action in (OF_A_CHAT, OF_AN_EVENT))
 
 
 def is_refusal_of(row, viewer_id) -> bool:
@@ -83,7 +87,8 @@ def _named(row, key: str) -> Optional[str]:
 @dataclass(frozen=True)
 class Hidden:
     """What of the audit log ``viewer`` does not read: the rows of ``cases``, and those of none that are about
-    ``vaults`` or ``chats``, what the cases cover. Nothing when empty, which is what nearly everybody gets.
+    ``vaults``, ``chats`` or calendar ``events``, what the cases cover. Nothing when empty, which is what nearly
+    everybody gets.
 
     An auditor (``by_right``: who reads the log without being an administrator) reads their own refused requests, as
     they were answered (as_answered): one withheld would tell them that there is a case, and that it concerns them,
@@ -93,6 +98,7 @@ class Hidden:
     vaults: Tuple[str, ...] = ()
     chats: Tuple[str, ...] = ()
     by_right: bool = False
+    events: Tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
         return bool(self.cases)
@@ -105,6 +111,8 @@ class Hidden:
             return row.case_id in self.cases and not (self.by_right and is_refusal_of(row, self.viewer))
         if row.action == OF_A_CHAT:
             return row.resource_id in self.chats
+        if row.action == OF_AN_EVENT:
+            return row.resource_id in self.events
         return row.action in OF_A_VAULT and _named(row, "vault_id") in self.vaults and not self._own_reveal(row)
 
     def _own_reveal(self, row) -> bool:
@@ -130,16 +138,20 @@ class Hidden:
         if self.chats:
             found.append(and_(AuditLog.case_id.is_(None), AuditLog.action == OF_A_CHAT,
                               AuditLog.resource_id.in_(self.chats)))
+        if self.events:
+            found.append(and_(AuditLog.case_id.is_(None), AuditLog.action == OF_AN_EVENT,
+                              AuditLog.resource_id.in_(self.events)))
         return func.coalesce(or_(*found), false())
 
 
 def of_cases(db, viewer_id, case_ids: Iterable, *, by_right: bool = False) -> Hidden:
     """The Hidden of ``viewer_id`` for the cases ``case_ids``, with what those cases cover: the vaults they were given
     or hold, those of a secure room they are tied to or read a channel of (a hold keeps a file a message there points
-    at), and the conversations. In two queries, however many cases there are; none without one."""
-    from sqlalchemy import or_, select, union
-    from app.core.models import (ChatConversation, ComplianceCaseChat, ComplianceCaseRoom, ComplianceCaseVault,
-                                 LegalHoldVault, Vault)
+    at), the conversations and the calendar events. In two queries, however many cases there are; none without
+    one."""
+    from sqlalchemy import literal, or_, select, union
+    from app.core.models import (ChatConversation, ComplianceCaseChat, ComplianceCaseEvent, ComplianceCaseRoom,
+                                 ComplianceCaseVault, LegalHoldVault, Vault)
     cases = tuple(sorted(case_ids, key=str))
     if not cases:
         return Hidden()
@@ -151,6 +163,11 @@ def of_cases(db, viewer_id, case_ids: Iterable, *, by_right: bool = False) -> Hi
         select(ComplianceCaseVault.vault_id).where(ComplianceCaseVault.case_id.in_(cases)),
         select(LegalHoldVault.vault_id).where(LegalHoldVault.case_id.in_(cases)),
         select(Vault.id).where(or_(Vault.room_id.in_(tied), Vault.room_id.in_(channels))))).scalars()
-    chats = db.query(ComplianceCaseChat.conversation_id).filter(ComplianceCaseChat.case_id.in_(cases)).distinct()
+    beside = db.execute(union(
+        select(ComplianceCaseChat.conversation_id, literal("chat")).where(ComplianceCaseChat.case_id.in_(cases)),
+        select(ComplianceCaseEvent.event_id, literal("event")).where(ComplianceCaseEvent.case_id.in_(cases)))).all()
+
+    def of(kind):
+        return tuple(sorted(str(item) for item, what in beside if what == kind))
     return Hidden(str(viewer_id) if viewer_id is not None else None, cases, tuple(sorted(str(v) for v in vaults)),
-                  tuple(sorted(str(row[0]) for row in chats)), by_right)
+                  of("chat"), by_right, of("event"))

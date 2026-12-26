@@ -143,6 +143,28 @@ first has finished with it, and is refused as too late. The forced PostgreSQL te
 approval, a vault's deletion against an approval, a purge against an undo, and a deletion against an undo, including a
 channel deleted since and one the person the case follows has left.
 
+### 3.1 The calendar (from 0.43.0)
+
+A case that covers a person's calendar records the events they are or were in (`compliance_case_events`, written by the
+approval and by triggers on `calendar_people`, as for the chats). An event is under a hold while a case that records it
+has a hold that stands. An event is one sealed text, written over at every save under a new key, so what is kept is the
+event as it was at one revision: its row (`held_calendar_events`), its times and its people with the keys wrapped to
+them then (`held_calendar_times`, `held_calendar_people`, each with that revision), and, when it is deleted, who had
+left it, its answers and the server's copies of its keys. Without the wraps of that very revision a text sealed for its
+people alone could never be opened again. Separate triggers keep what goes at another moment: a person who leaves or is
+taken out, an answer written over in place (`held_calendar_answers`), a past person who comes back, and a key copy
+(`held_item_key_copies`), also the copies deleted when "Vault" becomes "Nobody else". A save changes the revision before
+it writes the new times, people and wraps, so the trigger on the event's row sees the whole of what stood. A key copy
+goes after its answer, so its trigger looks for the answer among those kept too. A cascade from a deleted event finds no
+event and keeps nothing more: the event's own trigger copied it all.
+
+Every calendar write holds the event's row FOR UPDATE first (a series before the events for its times), and each
+trigger takes it FOR KEY SHARE before it asks whether a hold stands, so it waits for an approval that holds the row and
+then sees the hold. An approval takes the turn of who is in which event alone, then the events, giving way and trying
+again where a save holds an event and waits for the turn. The purge takes each event and its records with SKIP LOCKED,
+as the chats' purge does, and leaves what an approval or an undo holds for its next pass. App code:
+`app/core/kept_calendar.py`.
+
 ## 4. Reading
 
 The case's auditor, inside its window, opens **Chats** beside the case's files: the conversations covered, the people in

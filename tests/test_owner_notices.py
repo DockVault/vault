@@ -924,12 +924,22 @@ def test_a_notice_of_a_calendar_says_so_beside_the_vaults_and_the_chats():
     assert _says(on.ACCESS_ENDED, calendar=True)[0] == "An investigation's access to your calendar ended"
 
 
-def test_no_notice_says_that_a_hold_keeps_a_calendar():
+def test_a_notice_says_that_a_hold_keeps_what_is_changed_or_deleted_in_a_calendar():
     for kind in (on.ACTIVATION, on.CLOSED, on.ACCESS_ENDED):
-        assert "legal hold" not in _says(kind, calendar=True, hold=True)[1], kind
+        kept = next(s for s in _says(kind, calendar=True, hold=True)[1].split(". ") if "legal hold" in s)
+        assert "deleted or changed in your calendar" in kept, kind
         text = _says(kind, calendar=True, hold=True, vaults=1, chats="own")[1]
         kept = next(s for s in text.split(". ") if "legal hold" in s)
-        assert "your chats" in kept and "calendar" not in kept, kind
+        assert "deleted or changed in your chats and your calendar" in kept, kind
+        assert "deleted or changed" not in _says(kind, calendar=True)[1], kind
+    assert _says(on.HOLD_PLACED, calendar=True) == (
+        "Legal hold on your calendar",
+        "A legal hold under case C-2026-0007 keeps what is deleted or changed in your calendar, until it is released. "
+        "You can go on using them as before. See Access to my vaults. Questions or objections: your administrator.")
+    assert "what is deleted from 1 vault you own, and what is deleted or changed in your calendar, until" in _says(
+        on.HOLD_PLACED, calendar=True, vaults=1)[1]
+    for kind in (on.HOLD_CONFIRMED, on.HOLD_RELEASED, on.HOLD_RESTORED, on.HOLD_LAPSED):
+        assert " on your calendar " in _says(kind, calendar=True)[1], kind
 
 
 def test_the_note_is_in_the_email_of_an_activation_never_in_the_notification(made, db, people):

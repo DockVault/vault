@@ -1007,7 +1007,7 @@ def delete_person(db, api, user, *, by=HOST, record_refusals: bool = True, not_a
         # The database's cascade deletes the account's member rows, which may leave a vault with no version-2 wrap.
         rollback_markers.mark(db, rollback_markers.PQ_ONLY_VAULTS)
         # What they organised and others are in is cancelled, not taken from them.
-        calendar_gone.person_leaves(db, user_id)
+        calendar_gone.person_leaves(db, user_id, by)
         db.delete(user)
         db.commit()
     except Exception as exc:
