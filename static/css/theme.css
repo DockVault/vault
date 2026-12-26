@@ -191,8 +191,20 @@ p {
     margin-inline: auto;
 }
 
+/* Words in the accent, 4.5 to 1 or better in every accent and on every background a person can choose. Fills, borders,
+   pictures and the ring round what has the focus keep the accent itself.
+     --brand-words    on a card, on the page or on an inset place. Orange, rose and sky are too pale for it in the light.
+     --brand-on-tint  on a tint of the accent (a badge, the chosen entry of a menu). */
+:root { --brand-words: color-mix(in srgb, var(--brand-secondary) 97%, #000000); --brand-on-tint: var(--brand-strong); }
+[data-accent="orange"] { --brand-words: #b83d0b; --brand-on-tint: var(--link-hover); }
+[data-accent="rose"]   { --brand-words: #be123c; --brand-on-tint: var(--link-hover); }
+[data-accent="sky"]    { --brand-words: #0369a1; --brand-on-tint: var(--link-hover); }
+[data-theme="dark"], [data-theme="dark"][data-accent] { --brand-words: var(--brand-secondary); --brand-on-tint: var(--brand-secondary); }
+[data-theme="dark"][data-accent="indigo"], [data-theme="dark"][data-accent="rose"],
+[data-theme="dark"][data-accent="violet"] { --brand-on-tint: var(--link-hover); }
+
 a {
-    color: var(--brand-secondary);
+    color: var(--brand-words);
     text-decoration: none;
     transition: color var(--transition-fast);
 }

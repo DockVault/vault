@@ -117,7 +117,6 @@
     --brand-secondary: #2dd4bf;
     --brand-accent:    #22d3ee;
     --brand-strong:    #0d9488;
-    --brand-on-tint:   var(--brand-secondary);   /* brand text on a dark surface or tint: the lighter shade */
     --brand-glow:      rgba(45,212,191,.14);
 
     --success: #3fce77;

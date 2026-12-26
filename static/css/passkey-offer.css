@@ -16,7 +16,7 @@
     display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
     width: 40px; height: 40px; border-radius: var(--radius-md);
     background: color-mix(in srgb, var(--brand-secondary) 16%, transparent);
-    color: var(--brand-on-tint, var(--brand-strong));
+    color: var(--brand-on-tint);
 }
 .passkey-offer-tile .icon { width: 22px; height: 22px; }
 .passkey-offer-words { flex: 1 1 20rem; min-width: 0; }

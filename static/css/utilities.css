@@ -46,7 +46,7 @@
 }
 
 .tab-btn.active {
-    color: var(--brand-secondary);
+    color: var(--brand-words);
     border-bottom-color: var(--brand-secondary);
 }
 
@@ -87,7 +87,7 @@
 
 .badge-primary {
     background: rgba(59, 130, 246, 0.1);
-    color: var(--brand-secondary);
+    color: var(--brand-on-tint);
 }
 
 .badge-success {

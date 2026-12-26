@@ -11,7 +11,7 @@
     --wt-line: var(--line, var(--surface-3));
     --wt-head: var(--thead-bg, color-mix(in srgb, var(--surface-1) 70%, var(--surface-0)));
     --wt-pad: 24px;
-    --wn-brand: var(--brand-on-tint, var(--brand-strong));
+    --wn-brand: var(--brand-on-tint);
 }
 
 /* ---- the dot in the menu --------------------------------------------------------------------------------- */

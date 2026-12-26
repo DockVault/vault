@@ -33,7 +33,7 @@
 .kw-label label { margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: 500; }
 .kw-show {
     flex: none; margin: 0 -.35rem; padding: .1rem .35rem; border: 0; border-radius: var(--radius-sm); background: none;
-    color: var(--brand-secondary); font: inherit; font-size: var(--text-sm); font-weight: 500; cursor: pointer;
+    color: var(--brand-words); font: inherit; font-size: var(--text-sm); font-weight: 500; cursor: pointer;
 }
 .kw-show:hover { background: var(--hover-overlay); }
 .kw-show:disabled { background: none; cursor: default; opacity: .5; }

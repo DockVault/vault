@@ -88,7 +88,6 @@
     --brand-secondary: #2dd4bf;
     --brand-accent:    #22d3ee;
     --brand-strong:    #0d9488;
-    --brand-on-tint:   var(--brand-secondary);   /* brand text on a dark surface or tint: the lighter shade */
     --brand-glow:      rgba(45,212,191,.20);
 
     --success: #34d399;
@@ -227,7 +226,7 @@ code { background: color-mix(in srgb, var(--brand-secondary) 12%, var(--surface-
 .sidebar-item:hover .sidebar-icon { color: var(--text-secondary); }
 .sidebar-item.active {
     background: color-mix(in srgb, var(--brand-secondary) 12%, transparent);
-    color: var(--brand-on-tint, var(--brand-strong));
+    color: var(--brand-on-tint);
     font-weight: 600;
 }
 .sidebar-item.active .sidebar-icon { color: var(--brand-secondary); }
@@ -394,7 +393,7 @@ input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type
 .badge-error, .badge-danger { background: color-mix(in srgb, var(--error) 16%, transparent); color: var(--error-strong, var(--error)); }
 .badge-info, .badge-external { background: color-mix(in srgb, var(--info) 16%, transparent); color: var(--info-strong, var(--info)); }
 .badge-secondary { background: var(--surface-2); color: var(--text-tertiary); }
-.badge-admin { background: color-mix(in srgb, var(--brand-secondary) 16%, transparent); color: var(--brand-on-tint, var(--brand-strong)); }
+.badge-admin { background: color-mix(in srgb, var(--brand-secondary) 16%, transparent); color: var(--brand-on-tint); }
 /* Separate an inline status badge (e.g. "Active") from the card title it trails. */
 .vault-name .badge { margin-left: .4rem; vertical-align: middle; }
 
@@ -700,7 +699,7 @@ button.chip:hover { filter: brightness(1.05); }
 .groups-tree { display: flex; flex-direction: column; gap: 1px; }
 .tree-node { display: flex; align-items: center; gap: .55rem; width: 100%; text-align: left; padding: .5rem .6rem; padding-left: calc(.6rem + var(--depth, 0) * 1.1rem); border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); font-size: var(--text-sm); border: none; cursor: pointer; }
 .tree-node:hover { background: var(--hover-overlay); color: var(--text-primary); }
-.tree-node.active { background: color-mix(in srgb, var(--brand-secondary) 12%, transparent); color: var(--brand-on-tint, var(--brand-strong)); font-weight: 600; }
+.tree-node.active { background: color-mix(in srgb, var(--brand-secondary) 12%, transparent); color: var(--brand-on-tint); font-weight: 600; }
 .tree-dot { width: 9px; height: 9px; flex: 0 0 auto; border-radius: 50%; background: var(--chip, var(--brand-secondary)); }
 .tree-name { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tree-count { font-size: var(--text-xs); color: var(--text-tertiary); font-variant-numeric: tabular-nums; background: var(--surface-2); border-radius: var(--radius-full); padding: 0 .45rem; }
@@ -814,7 +813,7 @@ button.chip:hover { filter: brightness(1.05); }
     background: transparent; color: var(--text-secondary); cursor: pointer;
 }
 .up-btn:hover { background: var(--surface-2); color: var(--text-primary); }
-.up-btn-text { width: auto; padding: 0 .55rem; font-size: .75rem; font-weight: 600; color: var(--brand-secondary); }
+.up-btn-text { width: auto; padding: 0 .55rem; font-size: .75rem; font-weight: 600; color: var(--brand-words); }
 .up-btn-text:hover { color: var(--link-hover); }
 
 /* ----------------------------------------------------------------------------
@@ -988,7 +987,7 @@ button.chip:hover { filter: brightness(1.05); }
     letter-spacing: .18em; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); }
 /* During the decode reveal: monospace keeps the width stable so characters settle in place. */
 .zk-field.zk-decoding { font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    color: var(--brand-secondary); letter-spacing: .02em; }
+    color: var(--brand-words); letter-spacing: .02em; }
 .vaults-as-list .vault-card-main { flex: 1; display: flex; align-items: center; gap: var(--space-md); min-width: 0; }
 .vaults-as-list .vault-name { margin: 0; flex: 0 1 auto; }
 .vaults-as-list .vault-desc { display: none; }
@@ -1073,7 +1072,7 @@ button.chip:hover { filter: brightness(1.05); }
 /* Temp-cred file/folder restriction picker */
 .tc-restrict-crumbs { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center;
     font-size: var(--text-sm, .82rem); margin-bottom: .35rem; }
-.tc-restrict-crumbs a { cursor: pointer; color: var(--brand-on-tint, var(--brand-strong)); }
+.tc-restrict-crumbs a { cursor: pointer; color: var(--brand-words); }
 .tc-restrict-crumbs a:hover { color: var(--link-hover); text-decoration: underline; }
 .tc-restrict-crumbs .sep { color: var(--text-tertiary); }
 .tc-restrict-list { max-height: 220px; }
@@ -1083,7 +1082,7 @@ button.chip:hover { filter: brightness(1.05); }
 .tc-restrict-row .name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tc-restrict-row input[type="checkbox"] { accent-color: var(--brand-strong); flex: 0 0 auto; }
 .rc-retention-editor input[type="checkbox"] { accent-color: var(--brand-strong); }
-.tc-restrict-row .open { cursor: pointer; color: var(--brand-strong); background: none; border: none;
+.tc-restrict-row .open { cursor: pointer; color: var(--brand-words); background: none; border: none;
     padding: 0 .25rem; font-size: var(--text-sm, .82rem); flex: 0 0 auto; }
 .tc-restrict-row .open:hover { text-decoration: underline; }
 
@@ -1128,6 +1127,6 @@ button.chip:hover { filter: brightness(1.05); }
 .ui-choice:hover { color: var(--text-primary); background: var(--hover-overlay); }
 .ui-choice:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .ui-choice.selected {
-    color: var(--brand-on-tint, var(--brand-strong)); border-color: var(--brand-secondary);
+    color: var(--brand-on-tint); border-color: var(--brand-secondary);
     background: color-mix(in srgb, var(--brand-secondary) 12%, transparent);
 }

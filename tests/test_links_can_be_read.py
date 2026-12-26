@@ -1,8 +1,9 @@
-"""A link under the mouse is read as easily as one that is not: 4.5 to 1 or better (WCAG 2.2, 1.4.3), in both looks,
-light and dark, in every accent and on every background a person can choose. It used to turn paler: 3.7 to 1 in the
-accent the vault comes with, 2.8 in orange. The same for what acts as a link (a file's name, the way back up the
-folders, a button that is only words), and for the notice across the top, which was pale words on a pale ground in the
-dark. Offline, worked out from the style sheets."""
+"""Words in the accent, a link first of all, are read with ease: 4.5 to 1 or better (WCAG 2.2, 1.4.3), in both looks,
+light and dark, in every accent and on every background a person can choose, at rest and under the mouse. At rest
+orange was 3 to 1 on an inset place and sky 3.4; under the mouse a link used to turn paler still: 3.7 to 1 in the accent
+the vault comes with, 2.8 in orange. The same for what acts as a link (a file's name, the way back up the folders, a
+button that is only words), for words on a tint of the accent, and for the notice across the top, which was pale words
+on a pale ground in the dark. Offline, worked out from the style sheets."""
 import itertools
 import re
 
@@ -16,6 +17,17 @@ from test_small_text_can_be_read import CSS
 pytestmark = pytest.mark.unit
 
 SURFACES = ("--surface-0", "--surface-1", "--surface-2", "--surface-3")
+GROUNDS = SURFACES[:3]                     # a card, the page, an inset place: where words stand
+# What is drawn in the accent itself, for it is a picture: 3 to 1 is asked of it where it says something, and nothing
+# where words beside it say the same. (A rule for the dark alone may use the accent: there it is bright enough.)
+PICTURES = {
+    ".sidebar-item.active .sidebar-icon", ".stat-tile", ".entity-tile", ".vault-tile", ".zk-lock-control",
+    ".vault-zk-locked .vault-tile-locked", ".info-stat-icon", ".file-tile .tile-icon", ".drop-zone-content .icon",
+    ".exp-row.open .exp-toggle", ".rooms-empty-art", ".chat-call-icon", ".chat-call-btn", ".chat-empty-art",
+    ".chat-tool.is-on", '.chat-tool[aria-expanded="true"][aria-haspopup]', '.chat-act[title="Reply"]:hover',
+    ".chat-file-btn:hover", ".chat-banner-icon"}
+# The small pictures of the app in the welcome tour, and the pages of a public link, which have the one accent.
+OTHER_SHEETS = {"welcome-tour.css", "public-page.css"}
 
 
 def _accents(look):
@@ -33,6 +45,11 @@ def _every(look, theme):
             for heads, body in _rules(CSS[look]):
                 if asked in heads:
                     names.update(re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", body))
+        asked = {":root", own} | ({'[data-theme="dark"]', '[data-theme="dark"][data-accent]', f'[data-theme="dark"]{own}'}
+                                  if theme == "dark" else set())
+        for heads, body in _rules(CSS["theme.css"]):
+            if asked & set(heads):
+                names.update(re.findall(r"(--(?:brand-words|brand-on-tint|link-hover))\s*:\s*([^;]+)", body))
         yield (accent, background), names
 
 
@@ -61,6 +78,39 @@ def test_a_link_under_the_mouse_reads_on_every_surface_in_every_accent(look, the
 
 @BOTH
 @THEMES
+def test_words_in_the_accent_read_wherever_they_stand_in_every_accent(look, theme):
+    low = {}
+    for at, names in _every(look, theme):
+        for surface in GROUNDS:
+            under = _colour(names[surface], names)
+            for share in (0, 12, 14, 16):                   # the tints a badge, a chosen entry or initials stand on
+                on = _over(_colour(names["--brand-secondary"], names)[:3] + (share / 100,), under)
+                for ink in ("--brand-on-tint",) + (("--brand-words",) if not share else ()):
+                    low[(*at, surface, share, ink)] = _contrast(_hex(_colour(names[ink], names)), _hex(on))
+    assert {at: round(it, 2) for at, it in low.items() if it < 4.5} == {}
+    # They still are the accent's: another colour in every accent, and what the vault comes with looks as it did.
+    for ink in ("--brand-words", "--brand-on-tint"):
+        assert len({_hex(_colour(names[ink], names)) for (_, background), names in _every(look, theme)
+                    if not background}) == 6
+    names = _names(look, theme, "")
+    own, words = (_colour(names[n], names) for n in ("--brand-secondary", "--brand-words"))
+    assert max(abs(a - b) for a, b in zip(own, words)) < 4
+
+
+def test_no_words_are_drawn_in_the_accent_itself():
+    """Two names say it, once: --brand-words on a plain ground, --brand-on-tint on a tint of the accent."""
+    raw = set()
+    for sheet, css in CSS.items():
+        for heads, body in _rules(css):
+            said = re.search(r"(?:^|[;\s])color\s*:\s*([^;]+)", body)
+            if said and re.search(r"--brand-(secondary|strong|accent)", said.group(1)) and sheet not in OTHER_SHEETS:
+                raw |= {head for head in heads if not head.startswith('[data-theme="dark"]')}
+    assert raw - PICTURES == {".chip"}                      # a department's own colour, counted in its own test
+    assert PICTURES <= raw
+
+
+@BOTH
+@THEMES
 def test_the_words_of_a_notice_and_the_link_on_it_can_be_read(look, theme):
     banner = _rule("activity.css", ".notice-banner", theme)
     for at, names in _every(look, theme):
@@ -70,10 +120,9 @@ def test_the_words_of_a_notice_and_the_link_on_it_can_be_read(look, theme):
 
 
 def test_what_acts_as_a_link_takes_the_same_colour_under_the_mouse():
-    """One place says the colour. A picture can be paler (3 to 1): the two that are pictures are left out."""
-    pictures = {'.chat-act[title="Reply"]:hover', ".chat-file-btn:hover"}
+    """One place says the colour. Those that are pictures are left out."""
     raw = [(sheet, heads[-1], colour) for sheet, heads, colour in _under_the_mouse()
-           if "--brand" in colour and not pictures & set(heads)]
+           if "--brand" in colour and not PICTURES & set(heads)]
     assert raw == []
     using = {head for _, heads, colour in _under_the_mouse() if colour == "var(--link-hover)" for head in heads}
     assert {"a:hover", ".file-name:hover", ".tc-restrict-crumbs a:hover", ".up-btn-text:hover"} <= using

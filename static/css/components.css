@@ -81,7 +81,7 @@
 /* Outline Button - Alternative Style */
 .btn-outline {
     background: transparent;
-    color: var(--brand-secondary);
+    color: var(--brand-words);
     border: 2px solid var(--brand-secondary);
 }
 
@@ -794,7 +794,7 @@ button.vault-sort-dir {
 }
 
 .navbar-item.active {
-    color: var(--brand-secondary);
+    color: var(--brand-on-tint);
     background: rgba(59, 130, 246, 0.1);
 }
 
@@ -923,7 +923,7 @@ button.vault-sort-dir {
 }
 .notif-dropdown-title { font-weight: 600; color: var(--text-primary); font-size: var(--text-base); }
 .notif-mark-all {
-    background: none; border: none; cursor: pointer; color: var(--brand-on-tint, var(--brand-strong));
+    background: none; border: none; cursor: pointer; color: var(--brand-on-tint);
     font-size: var(--text-sm); padding: 0;
 }
 .notif-mark-all:hover { text-decoration: underline; }
@@ -1034,7 +1034,7 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
 .settings-advanced-switch:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 /* A long help text: one sentence, the rest under "More" (static/js/settings-help.js). */
 .form-help .help-more, p.text-secondary .help-more, small .help-more, .email-hint .help-more { display: inline; }
-.help-more > summary { display: inline; cursor: pointer; color: var(--brand-on-tint, var(--brand-strong, var(--primary))); list-style: none; font-weight: 600; }
+.help-more > summary { display: inline; cursor: pointer; color: var(--brand-on-tint); list-style: none; font-weight: 600; }
 .help-more > summary::-webkit-details-marker { display: none; }
 .help-more[open] > summary { display: none; }
 .help-more > .help-more-text { display: inline; }
@@ -1520,7 +1520,7 @@ body.settings-mode .sidebar.menu-held::after { content: none; }
 
 .event-user {
     font-weight: 600;
-    color: var(--brand-secondary);
+    color: var(--brand-words);
 }
 
 .event-action {
@@ -1622,7 +1622,7 @@ body.settings-mode .sidebar.menu-held::after { content: none; }
 }
 
 .folder-name {
-    color: var(--brand-secondary);
+    color: var(--brand-words);
     font-weight: 500;
 }
 
@@ -2503,7 +2503,7 @@ details summary:hover {
 .login-actions, #sso-sign-in, #sso-sign-in-more { display: flex; flex-direction: column; gap: var(--space-sm); }
 #login-form .login-actions > .btn, #sso-sign-in .sso-sign-in-btn { white-space: normal; }
 /* "More ways to sign in" reads as the links under the form do, under the mouse as well. */
-#sso-sign-in > .sso-sign-in-more-toggle { padding: var(--space-xs) 0; background: none; color: var(--brand-secondary);
+#sso-sign-in > .sso-sign-in-more-toggle { padding: var(--space-xs) 0; background: none; color: var(--brand-words);
                                           font-size: 0.9em; }
 #sso-sign-in > .sso-sign-in-more-toggle:hover { color: var(--link-hover); }
 .sso-provider-status, .sso-said { margin-left: var(--space-sm); }

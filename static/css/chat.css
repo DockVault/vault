@@ -70,10 +70,10 @@
     transition: background-color 120ms ease, color 120ms ease;
 }
 .chat-tool:hover { background: var(--chat-hover); color: var(--text-primary); }
-.chat-tool.is-on, .chat-tool[aria-expanded="true"][aria-haspopup] { background: var(--chat-selected); color: var(--brand-on-tint, var(--brand-secondary)); }
+.chat-tool.is-on, .chat-tool[aria-expanded="true"][aria-haspopup] { background: var(--chat-selected); color: var(--brand-secondary); }
 .chat-tool:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .chat-tool[hidden] { display: none; }
-.chat-link { background: none; border: 0; padding: 0; color: var(--brand-on-tint, var(--brand-secondary)); cursor: pointer; font: inherit; font-size: inherit; font-weight: 500; }
+.chat-link { background: none; border: 0; padding: 0; color: var(--brand-words); cursor: pointer; font: inherit; font-size: inherit; font-weight: 500; }
 .chat-link:hover { text-decoration: underline; }
 .chat-link:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 3px; }
 
@@ -131,13 +131,13 @@
 }
 .chat-item.is-unread .chat-item-title { font-weight: 650; }
 .chat-item-time { flex: none; font-size: 11px; color: var(--chat-label); font-variant-numeric: tabular-nums; }
-.chat-item.is-unread .chat-item-time { color: var(--brand-on-tint, var(--brand-secondary)); font-weight: 600; }
+.chat-item.is-unread .chat-item-time { color: var(--brand-words); font-weight: 600; }
 .chat-item-preview {
     flex: 1; min-width: 0; font-size: 12.5px; color: var(--text-tertiary);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .chat-item.is-unread .chat-item-preview, .chat-item.is-active .chat-item-preview { color: var(--text-secondary); }
-.chat-item-preview.is-typing { color: var(--brand-on-tint, var(--brand-secondary)); font-style: italic; }
+.chat-item-preview.is-typing { color: var(--brand-words); font-style: italic; }
 .chat-item-count {
     flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
     background: var(--brand-secondary); color: var(--text-inverse);
@@ -223,7 +223,7 @@ button.chat-head-sub:hover { color: var(--text-primary); text-decoration: underl
 button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: 3px; }
 .chat-head-tools { display: flex; align-items: center; gap: 2px; }
 .chat-head-sep { width: 1px; height: 20px; margin: 0 6px; background: var(--chat-line); }
-.chat-call-btn { color: var(--brand-on-tint, var(--brand-secondary)); }
+.chat-call-btn { color: var(--brand-secondary); }
 .chat-tool.chat-back { display: none; }
 .chat-main-body { flex: 1; min-height: 0; display: flex; }
 
@@ -238,7 +238,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 .chat-empty p { margin: 0; }
 .chat-empty-art {
     display: inline-flex; align-items: center; justify-content: center; width: 64px; height: 64px; margin-bottom: 8px;
-    border-radius: 20px; background: var(--chat-selected); color: var(--brand-on-tint, var(--brand-secondary));
+    border-radius: 20px; background: var(--chat-selected); color: var(--brand-secondary);
 }
 .chat-empty-art .icon { width: 28px; height: 28px; }
 .chat-empty-title { color: var(--text-primary); font-weight: 600; font-size: var(--text-lg); }
@@ -374,7 +374,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
     font-size: var(--text-sm); cursor: pointer; max-width: 100%;
 }
 .chat-quote:hover { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
-.chat-quote-who { font-weight: 600; font-size: 12px; color: var(--brand-on-tint, var(--brand-secondary)); }
+.chat-quote-who { font-weight: 600; font-size: 12px; color: var(--brand-words); }
 .chat-quote-text { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The actions of a message: a floating toolbar on hover and on focus, at the bubble's top corner. */
@@ -393,7 +393,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
     color: var(--text-secondary); cursor: pointer; transition: background-color 100ms ease, color 100ms ease;
 }
 .chat-act:hover { background: var(--chat-hover); color: var(--text-primary); }
-.chat-act[title="Reply"]:hover { color: var(--brand-on-tint, var(--brand-secondary)); }
+.chat-act[title="Reply"]:hover { color: var(--brand-secondary); }
 .chat-act[title="Delete"]:hover { color: var(--error-strong, var(--error)); }
 .chat-act:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 
@@ -434,7 +434,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
     width: 30px; height: 30px; border: 0; border-radius: 7px;
     background: none; color: var(--text-secondary); cursor: pointer;
 }
-.chat-file-btn:hover { background: var(--chat-hover); color: var(--brand-on-tint, var(--brand-secondary)); }
+.chat-file-btn:hover { background: var(--chat-hover); color: var(--brand-secondary); }
 .chat-file-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 
 .chat-jump {
@@ -474,7 +474,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 }
 .chat-composer-banner.is-edit { border-left-color: var(--warning); }
 .chat-composer-banner[hidden] { display: none; }
-.chat-banner-icon { display: inline-flex; color: var(--brand-on-tint, var(--brand-secondary)); }
+.chat-banner-icon { display: inline-flex; color: var(--brand-secondary); }
 .chat-composer-banner.is-edit .chat-banner-icon { color: var(--warning-strong, var(--warning)); }
 .chat-banner-text { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: var(--text-sm); }
 .chat-banner-text strong { font-weight: 600; font-size: 12.5px; }
@@ -680,7 +680,7 @@ body:has(.upload-tray.open) .chat-float, body:has(#upload-tray[style*="block"]) 
 }
 .chat-crumb {
     border: 0; background: none; padding: .15rem .35rem; border-radius: var(--radius-sm);
-    color: var(--brand-on-tint, var(--brand-secondary)); cursor: pointer; font: inherit;
+    color: var(--brand-words); cursor: pointer; font: inherit;
 }
 .chat-crumb:last-child { color: var(--text-primary); font-weight: 500; }
 .chat-crumb:hover { background: var(--hover-overlay); }

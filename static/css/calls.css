@@ -234,7 +234,7 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
 .chat-call-icon {
     flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 999px;
     background: color-mix(in srgb, var(--brand-secondary) 14%, transparent);
-    color: var(--brand-on-tint, var(--brand-secondary));
+    color: var(--brand-secondary);
 }
 .chat-call-icon .icon { width: 15px; height: 15px; }
 .chat-call-line.is-missed .chat-call-icon { background: color-mix(in srgb, var(--error, #dc2626) 13%, transparent); color: var(--error-strong, var(--error, #dc2626)); }
@@ -244,7 +244,7 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
 .chat-call-time { font-size: var(--text-xs, .75rem); color: var(--text-tertiary); }
 .chat-call-again {
     margin-left: .35rem; padding: .3rem .65rem; border-radius: 8px;
-    border: 1px solid var(--chat-line, var(--line)); background: transparent; color: var(--brand-on-tint, var(--brand-secondary));
+    border: 1px solid var(--chat-line, var(--line)); background: transparent; color: var(--brand-words);
     font: inherit; font-size: var(--text-xs, .75rem); font-weight: 500; cursor: pointer;
 }
 .chat-call-again:hover { background: var(--hover-overlay); }
