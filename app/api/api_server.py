@@ -196,6 +196,7 @@ transfer_admission = TransferAdmission(
     wait_seconds=settings.transfer_queue_wait_seconds,
     kept=kept_for_others(settings.max_concurrent_transfers), others_here=others_here,
 )
+hash_slots.make_room = transfer_admission.give_up_the_idle
 
 # GATE 1 — a SEPARATE, smaller admission pool for the ANONYMOUS inbound (receiver) upload finalize, so
 # a flood of anonymous uploads can never starve authenticated transfers of the main pool. Sized as a

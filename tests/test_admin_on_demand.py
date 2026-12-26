@@ -865,6 +865,7 @@ def test_a_start_the_memory_is_too_small_for_is_refused_and_nothing_is_started(h
     assert (answer["ok"], answer["reason"]) == (False, "not_enough_memory")
     assert (answer["needs_mib"], answer["free_mib"]) == (NEEDS >> 20, (NEEDS >> 20) - 1), "the most it found free"
     assert "Nothing was started" in answer["error"] and "--anyway" in answer["error"]
+    assert "nobody can sign in while it is open" in answer["error"]
     assert "the vault itself may restart and cut everybody off" in answer["error"]
     assert seen[-1] == pytest.approx(host.host_operator.LOOK_FOR_MEMORY_SECONDS, abs=0.6), "a moment is no state"
 

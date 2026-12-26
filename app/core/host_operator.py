@@ -1125,8 +1125,9 @@ def _memory_problem(aod, clock, sleep, free):
     return {"ok": False, "reason": "not_enough_memory", "needs_mib": needs, "free_mib": has,
             "error": f"Not enough memory: the administration needs about {needs} MiB and {has} MiB are free. Nothing "
                      "was started. Give the vault's container more memory, or turn its SFTP server off (RUN_SFTP) "
-                     "while you need the administration. With --anyway it is started all the same: then the system "
-                     "may end the administration, or the vault itself may restart and cut everybody off."}
+                     "while you need the administration. With --anyway it is started all the same: then it may "
+                     "be that nobody can sign in while it is open, not even to it, and the system may end the "
+                     "administration, or the vault itself may restart and cut everybody off."}
 
 
 def _free_memory():

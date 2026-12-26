@@ -6,6 +6,8 @@
     the host had free as the vault started plus what the vault used then (read once, and said with the count), and
     the start says when it is less than a vault needs to sign people in;
   * one hash takes PER_HASH_BYTES, the hasher's own memory cost;
+  * where the container's own limit leaves room for one beside other work, a hash begins only while its memory and some
+    to spare are free; it waits for that within the same wait, and is Busy after it;
   * at most that many hashes run at once, across the threads of a process and across processes (a lock file
     each);
   * on the event loop a hash never waits for a turn; in a thread it waits at most its wait; either way a turn that
@@ -439,6 +441,200 @@ def test_a_thread_gets_the_turn_given_back_while_it_waits(one_turn):
             return "hashed"
 
     assert run_in_thread(body, wait=10) == "hashed"
+
+
+# ---- and only where its memory is free -------------------------------------------------------------------------------
+
+NEEDED = 72 * MiB           # a hash's 64 and 8 to spare, as docs/resource-budgets.md says
+
+
+class _Memory:
+    """What stands in for the reading of what is free: ``free`` as it is now, and how often it was asked."""
+
+    def __init__(self, free):
+        self.free, self.asked = free, 0
+
+    def __call__(self):
+        self.asked += 1
+        return self.free
+
+
+@pytest.fixture
+def memory(monkeypatch):
+    """This process with one turn in a container of 512 MiB with the SFTP server in it, all but nothing free."""
+    monkeypatch.setenv("VAULT_COMBINED_SFTP", "on")
+    monkeypatch.setattr(H, "_turns", H._Turns(1, None, 512 * MiB, True))
+    monkeypatch.setattr(H, "FULL_NOTICED_SECONDS", 0.2)
+    stands_in = _Memory(NEEDED - 1)
+    monkeypatch.setattr(M, "free_now", stands_in)
+    return stands_in
+
+
+def _request_waits(wait):
+    """The turn of a request that waits at most ``wait`` seconds, and how long it waited."""
+    started = time.monotonic()
+    index = run_coroutine(H.turns().take_on_the_loop(wait))
+    return index, time.monotonic() - started
+
+
+def test_every_link_download_that_takes_nothing_is_asked_to_end_and_nothing_else():
+    """Mutations: one of them only; one that goes on, or a signed-in one, too: caught."""
+    from app.core.transfer_admission import IDLE_RECLAIM_SECONDS, TransferAdmission
+    gate, now = TransferAdmission(limit=8, max_waiting=8, wait_seconds=5), time.monotonic()
+
+    def download(is_link, stands_for):
+        one = gate.register_download(object(), is_link, asyncio.Event())
+        one.sending_since = now - stands_for
+        return one
+
+    stuck = [download(True, IDLE_RECLAIM_SECONDS + n) for n in (1, 2, 3)]
+    others = [download(True, 1), download(False, IDLE_RECLAIM_SECONDS + 1)]
+    gate.give_up_the_idle()
+    assert all(one.reclaim.is_set() for one in stuck) and not any(one.reclaim.is_set() for one in others)
+
+
+def test_a_hash_waits_until_its_memory_is_free(memory):
+    """A thread's and a request's alike. Mutations: the look left out; the spare left out: caught."""
+    for take in (lambda: H.turns().take(10), lambda: _request_waits(10)[0]):
+        memory.free = NEEDED - 1
+        threading.Timer(0.3, setattr, (memory, "free", NEEDED)).start()
+        started = time.monotonic()
+        assert take() == 0
+        assert 0.25 <= time.monotonic() - started < 5
+        H.turns().give_back(0)
+
+
+def test_one_whose_memory_does_not_come_is_busy_at_the_end_of_its_wait_and_holds_nothing(memory):
+    """The wait is one, for the turn and for the memory. Mutations: a wait of its own for the memory; the turn kept
+    while it waits; the log told of a turn that did not come: caught."""
+    started = time.monotonic()
+    with pytest.raises(H.Busy) as busy:
+        _request_waits(0.4)
+    assert 0.35 <= time.monotonic() - started < 5
+    assert busy.value.status_code == 503 and busy.value.short_of == H.NO_ROOM
+    assert H.turns().running() == 0 and not H.turns()._line
+    with pytest.raises(H.Busy) as busy:
+        H.turns().take(0)
+    assert busy.value.short_of == H.NO_ROOM
+    memory.free = NEEDED
+    assert _request_waits(5)[0] == 0
+    with pytest.raises(H.Busy) as busy:
+        H.turns().take(0)
+    assert busy.value.short_of is None, "there was room again; this one lacked a turn"
+
+
+def test_a_wait_that_only_lacked_a_turn_does_not_speak_of_memory(memory):
+    memory.free = NEEDED
+    index = H.turns().try_take()
+    with pytest.raises(H.Busy) as busy:
+        H.turns().take(0.1)
+    assert busy.value.short_of is None
+    H.turns().give_back(index)
+
+
+@pytest.mark.parametrize("limit_mib,own", [(None, False), (512, False), (509, True)])
+def test_without_a_limit_of_its_own_or_with_a_small_one_a_hash_does_not_wait_for_memory(memory, monkeypatch, limit_mib,
+                                                                                        own):
+    """In a container that may never have so much free nobody could sign in. Mutations: either of the two: caught."""
+    monkeypatch.setattr(H, "_turns", H._Turns(1, None, limit_mib and limit_mib * MiB, own))
+    assert H.turns().try_take() == 0 and memory.asked == 0
+
+
+def test_where_what_is_free_cannot_be_read_a_hash_does_not_wait_for_it(memory):
+    memory.free = None
+    assert H.turns().try_take() == 0 and memory.asked == 1
+
+
+def test_a_hash_of_the_start_does_not_wait_for_memory(memory):
+    """A server that never starts is worse. Mutation: asked there too: this test never ends, or fails at its limit."""
+    taken = []
+    thread = threading.Thread(target=lambda: taken.append(H.turns().take(None)), daemon=True)
+    thread.start()
+    thread.join(10)
+    assert taken == [0]
+
+
+def test_two_at_once_need_the_memory_of_two(memory, monkeypatch):
+    """One that has just begun has not taken its memory yet, so what is read as free is not free. Mutation: the others
+    that run not counted: caught."""
+    monkeypatch.setattr(H, "_turns", H._Turns(2, None, 700 * MiB, True))
+    memory.free = NEEDED + H.PER_HASH_BYTES - 1
+    first = H.turns().try_take()
+    assert first is not None, "alone it fits"
+    assert H.turns().try_take() is None
+    memory.free += 1
+    time.sleep(H.FULL_FOR_SECONDS * 1.5)
+    assert H.turns().try_take() is not None
+
+
+@_flock
+def test_a_hash_of_another_process_counts_as_well(memory, monkeypatch, tmp_path):
+    """Mutation: only this process's own counted: caught."""
+    directory = tmp_path / "turns"
+    directory.mkdir(mode=0o700)
+    here, other = (H._Turns(2, str(directory), 700 * MiB, True) for _ in range(2))      # a file description each
+    memory.free = NEEDED
+    index = other.try_take()
+    assert index is not None and here.try_take() is None
+    other.give_back(index)
+    time.sleep(H.FULL_FOR_SECONDS * 1.5)
+    assert here.try_take() is not None
+    assert other.try_take() is None, "the look at the other's turns left none of them locked, and none open"
+
+
+@_flock
+def test_one_that_waits_for_memory_keeps_no_turn_from_another_process(memory, tmp_path):
+    """Mutation: its lock file kept: caught."""
+    directory = tmp_path / "turns"
+    directory.mkdir(mode=0o700)
+    here, other = (H._Turns(1, str(directory), 512 * MiB, True) for _ in range(2))
+    assert here.try_take() is None
+    memory.free = NEEDED
+    assert other.try_take() == 0
+
+
+def test_what_is_free_is_not_read_at_every_look(memory):
+    with pytest.raises(H.Busy):
+        H.turns().take(H.FULL_FOR_SECONDS * 3.5)
+    assert 2 <= memory.asked <= 5
+
+
+def test_the_log_says_once_that_sign_ins_wait_for_memory(memory, monkeypatch, capsys):
+    """Not for a moment's wait, and not again within FULL_SAID_EVERY_SECONDS. Mutations: at once; every time: caught."""
+    with pytest.raises(H.Busy):
+        H.turns().take(0.1)
+    assert capsys.readouterr().out == ""
+    for _ in range(2):
+        with pytest.raises(H.Busy):
+            H.turns().take(0.5)
+    said = capsys.readouterr().out
+    assert said.count("Sign-ins wait") == 1 and "give the container more memory" in said and "512 MiB" in said
+    monkeypatch.setattr(H, "FULL_SAID_EVERY_SECONDS", 0.0)
+    with pytest.raises(H.Busy):
+        H.turns().take(0.5)
+    assert "Sign-ins wait" in capsys.readouterr().out
+
+
+def test_while_one_waits_for_memory_idle_link_downloads_are_asked_to_end(memory, monkeypatch):
+    """On the server's loop, once it has waited for a moment, and the thing asked is the transfers' own. Mutation: at
+    once, as one that waits for a tenth of a second would end them: caught."""
+    from app.api import api_server
+    assert H.make_room == api_server.transfer_admission.give_up_the_idle
+    asked = []
+    monkeypatch.setattr(H, "make_room", lambda: asked.append(asyncio.get_running_loop()))
+
+    async def server():
+        H.serving()
+        with pytest.raises(H.Busy):
+            await H.turns().take_on_the_loop(0.1)
+        await asyncio.sleep(0)
+        assert asked == []
+        with pytest.raises(H.Busy):
+            await H.turns().take_on_the_loop(0.6)
+        await asyncio.sleep(0)
+        assert asked and set(asked) == {asyncio.get_running_loop()}
+
+    run_coroutine(server())
 
 
 # ---- in the order asked ----------------------------------------------------------------------------------------------

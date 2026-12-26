@@ -448,6 +448,11 @@ class TransferAdmission:
         for d in stalled[:max(0, budget)]:
             d.reclaim.set()
 
+    def give_up_the_idle(self) -> None:
+        """Ask every link download that has taken nothing for IDLE_RECLAIM_SECONDS to give its place up, with the
+        record it holds in memory: somebody waits for that memory (app/core/hash_slots.py). On the loop only."""
+        self._reclaim_stalled(len(self._downloads))
+
     def reclaimed_happened(self) -> None:
         """A download actually gave its place up because it was asked to. The response decides this -- a download
         that finished on its own in the turn it was asked was not reclaimed -- so the count is made here, not when

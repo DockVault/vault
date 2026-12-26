@@ -57,6 +57,12 @@ Waiting is short and holds nothing:
 nothing waits for a turn while it holds a lock of the database: a route makes its hash before it takes one, and the
 password nobody knows of an account that has none is made without hashing (app/core/security.hash_nobody_knows);
 
+a turn is taken only while a hash's memory is free, and some to spare (_Turns._room): the turns are counted for a
+vault with ROOM_BYTES of other work, and one may have more just then. So a hash waits for room as it waits for a turn,
+both together no longer than for a turn alone. This is asked only where the container has a limit of its own that leaves
+room for a hash beside that work: in a smaller one there might never be any, and nobody could sign in. The hashes a
+server's start makes for itself never wait for it;
+
 and a hash that gets no turn raises Busy: a 503 with Retry-After, in the vault's words (the sign-in's on a sign-in).
 """
 import asyncio
@@ -88,6 +94,11 @@ BESIDE_A_HASH_BYTES = 16 * 1024 * 1024
 ROOM_BYTES = 128 * 1024 * 1024
 LEAST = 1
 MOST = 8
+# What has to be free beside a hash's own memory as it begins: what the others take while it runs.
+SPARE_BYTES = 8 * 1024 * 1024
+FULL_FOR_SECONDS = 0.1                  # how long the answer that there is no room is kept
+FULL_NOTICED_SECONDS = 1.0              # the log says it once somebody has waited so long for room,
+FULL_SAID_EVERY_SECONDS = 600.0         # and not again for so long
 
 REQUEST_WAIT_SECONDS = 10.0
 THREAD_WAIT_SECONDS = 10.0
@@ -113,6 +124,12 @@ class Busy(HTTPException):
     def __init__(self, short_of: Optional[str] = None):
         self.short_of = short_of
         super().__init__(status_code=503, detail=BUSY_WORDS, headers={"Retry-After": str(RETRY_AFTER_SECONDS)})
+
+
+NO_ROOM = "the vault's container had too little memory free for a password hash within the wait"
+# Called on the server's event loop, again and again, while a hash waits for room and has done so for a moment: has
+# memory given back that nobody makes use of (app/api/api_server.py sets it).
+make_room = None
 
 
 # ---- how many ----------------------------------------------------------------------------------------------------
@@ -198,6 +215,9 @@ class _Turns:
         self._running = {}                         # index -> (times taken running, when last given back)
         self._pid = os.getpid()
         self._last_ended = float("-inf")
+        self._full_until = float("-inf")           # until when the answer that there is no room holds
+        self._full_since = None                    # since when hashes wait for room, None: they do not
+        self._full_said = float("-inf")
 
     def _file(self, index: int) -> Optional[int]:
         fd = self._files.get(index)
@@ -216,7 +236,76 @@ class _Turns:
             self._held, self._files, self._running, self._pid = set(), {}, {}, os.getpid()
             self._line.clear()
 
-    def _try(self) -> Optional[int]:
+    def _others_run(self, mine: int) -> int:
+        """How many of the other turns are taken, in this process or another. Under self._lock."""
+        others = 0
+        for index in range(self.count):
+            if index == mine:
+                continue
+            fd = None if index in self._held or self.directory is None else self._file(index)
+            if fd is None:
+                others += index in self._held
+                continue
+            import fcntl
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                others += 1
+        return others
+
+    def _room(self, mine: int) -> bool:
+        """Whether a hash fits into what is free now. The others that run are counted as if they had not taken theirs
+        yet, as one that has just begun has not. Under self._lock."""
+        if not self.own or self.limit is None \
+                or self.limit < at_rest(administration=False) + ROOM_BYTES + PER_HASH_BYTES:
+            return True                            # no limit of its own, or one that may never leave room
+        free = memory_limit.free_now()
+        if free is None or free >= self.count * PER_HASH_BYTES + SPARE_BYTES:
+            return True
+        return free >= (1 + self._others_run(mine)) * PER_HASH_BYTES + SPARE_BYTES
+
+    def _is_full(self, now: float) -> None:
+        """There is no room for a hash. Under self._lock."""
+        if self._full_since is None or now - self._full_until > FULL_NOTICED_SECONDS:
+            self._full_since = now                 # none has asked for a while: a new wait
+        self._full_until = now + FULL_FOR_SECONDS
+        if now - self._full_since < FULL_NOTICED_SECONDS:
+            return
+        if now - self._full_said >= FULL_SAID_EVERY_SECONDS:
+            self._full_said = now
+            print(f"Sign-ins wait: the vault's container is full. Less than {(PER_HASH_BYTES + SPARE_BYTES) >> 20} MiB "
+                  f"of its {memory_limit.describe(self.limit)} are free, and a password check needs that much. If you "
+                  "see this often, give the container more memory", flush=True)
+        if make_room is not None and _server_loop is not None:
+            try:
+                _server_loop.call_soon_threadsafe(make_room)
+            except RuntimeError:                   # the server has ended
+                pass
+
+    def short_of(self) -> Optional[str]:
+        """What a wait that ends now was for, where it was not a turn (Busy.short_of)."""
+        full = self._full_since is not None and time.monotonic() - self._full_until < FULL_NOTICED_SECONDS
+        return NO_ROOM if full else None
+
+    def _try(self, needs_room: bool = True) -> Optional[int]:
+        """A free index, held from now on, or None: also where the hash would not fit into the memory that is free,
+        with ``needs_room``. Under self._lock."""
+        now = time.monotonic()
+        if needs_room and now < self._full_until:
+            return None
+        index = self._try_one()
+        if index is None or not needs_room:
+            return index
+        if self._room(index):
+            self._full_since = None
+            return index
+        self._unlock(index)
+        self._held.discard(index)
+        self._is_full(now)
+        return None
+
+    def _try_one(self) -> Optional[int]:
         """A free index, held from now on, or None. Under self._lock. The first turn is looked at last: it is the only
         one the SFTP server takes beside a web server that has several (at_most_one_unless_its_own_limit)."""
         self._this_process()
@@ -276,12 +365,13 @@ class _Turns:
             self._line.append(waiter)
         return waiter
 
-    def look(self, waiter: _Waiter) -> Optional[int]:
-        """A free index for the first in the line, who then leaves it; None for everyone else, or with none free."""
+    def look(self, waiter: _Waiter, needs_room: bool = True) -> Optional[int]:
+        """A free index for the first in the line, who then leaves it; None for everyone else, with none free, or
+        without room for its hash."""
         with self._lock:
             if not self._line or self._line[0] is not waiter:
                 return None
-            index = self._try()
+            index = self._try(needs_room)
             if index is not None:
                 self._line.popleft()
                 self._wake_the_first()
@@ -296,19 +386,20 @@ class _Turns:
                     self._wake_the_first()
 
     def take(self, wait: Optional[float]) -> int:
-        """An index for a thread, waiting at most ``wait`` seconds (None: as long as it takes); Busy when none came."""
+        """An index for a thread, waiting at most ``wait`` seconds; Busy when none came. None: as long
+        as it takes for a turn, and whether there is room is not asked."""
         deadline = None if wait is None else time.monotonic() + wait
         woken = threading.Event()
         waiter = self.join(woken.set)
         try:
             while True:
                 woken.clear()
-                index = self.look(waiter)
+                index = self.look(waiter, needs_room=wait is not None)
                 if index is not None:
                     return index
                 left = _POLL_SECONDS if deadline is None else min(_POLL_SECONDS, deadline - time.monotonic())
                 if left <= 0:
-                    raise Busy()
+                    raise Busy(self.short_of())
                 woken.wait(left)
         finally:
             self.leave(waiter)
@@ -327,7 +418,7 @@ class _Turns:
                     return index
                 left = min(_POLL_SECONDS, deadline - time.monotonic())
                 if left <= 0:
-                    raise Busy()
+                    raise Busy(self.short_of())
                 try:
                     await asyncio.wait_for(woken.wait(), left)
                 except asyncio.TimeoutError:
@@ -335,16 +426,20 @@ class _Turns:
         finally:
             self.leave(waiter)
 
+    def _unlock(self, index: int) -> None:
+        """Under self._lock."""
+        if self.directory is not None and index in self._files and os.getpid() == self._pid:
+            import fcntl
+            try:
+                fcntl.flock(self._files[index], fcntl.LOCK_UN)
+            except OSError:
+                pass
+
     def give_back(self, index: int) -> None:
         with self._lock:
             if index not in self._held:
                 return
-            if self.directory is not None and index in self._files and os.getpid() == self._pid:
-                import fcntl
-                try:
-                    fcntl.flock(self._files[index], fcntl.LOCK_UN)
-                except OSError:
-                    pass
+            self._unlock(index)
             self._held.discard(index)
             self._last_ended = time.monotonic()
             self._running[index] = (self._running.get(index, (0, 0.0))[0], time.monotonic())
@@ -501,7 +596,7 @@ class turn:
         if on_the_servers_loop():
             index = owner.try_take()
             if index is None:
-                raise Busy()
+                raise Busy(owner.short_of())
         else:
             index = owner.take(self._wait)
         self._mine = Turn(owner, index)
