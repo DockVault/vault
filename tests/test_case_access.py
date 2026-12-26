@@ -541,7 +541,12 @@ def test_only_the_compliance_routes_import_the_resolver():
                           "app/services/activity_case.py"}, users
     readers = {str(p.relative_to(ROOT)).replace("\\", "/") for p in (ROOT / "app").rglob("*.py")
                if any(i.endswith(("case_chat_access", "case_calendar_access")) for i in _imports(p))}
-    assert readers <= {"app/api/compliance_router.py", "app/core/case_export.py"}, readers
+    assert readers <= {"app/api/compliance_router.py", "app/core/case_export.py",
+                       "app/core/case_calendar_export.py"}, readers
+    # What writes a calendar into an export is no way in of its own.
+    writers = {str(p.relative_to(ROOT)).replace("\\", "/") for p in (ROOT / "app").rglob("*.py")
+               if any(i.endswith("case_calendar_export") for i in _imports(p))}
+    assert writers == {"app/core/case_export.py"}, writers
 
 
 def test_no_permission_and_no_endpoint_group_names_a_compliance_capability():

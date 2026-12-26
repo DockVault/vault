@@ -34,7 +34,7 @@ def _line(head: str) -> str:
     return JS[start:JS.index("\n", start) + 1]
 
 
-SHIPPED = _line("let EXPORTING") + "".join(_fn(n) for n in (
+SHIPPED = _line("let EXPORTING") + _line("const andList") + "".join(_fn(n) for n in (
     "problem", "readWholeMost", "tooLargeToSave", "stopExport", "fetchExport", "fetchInto"))
 
 HARNESS = """
