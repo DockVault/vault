@@ -205,6 +205,24 @@ cp .env.example .env      # edit the same secrets as above
 docker compose up -d      # root dev shim; ./.env auto-loads; web/API on http://localhost:8200
 ```
 
+## How much memory
+
+A private vault runs on a small server. These sizes were measured with 0.41.0 on two processor cores, with programs that
+do what people do at work; [the memory guide](docs/resource-budgets.md#which-size-for-whom) says what went on, how long a
+page took, and the smallest size that held.
+
+| For | The vault | With its database and Redis | A server with |
+| --- | --- | --- | --- |
+| One person, or a family (no SFTP) | 400 MiB | 552 MiB | 1 GB |
+| A team of five, with SFTP | 512 MiB | 728 MiB | 1 GB |
+| An office of 25 | 512 MiB | 1 GiB | 2 GB |
+| An office with very busy hours | 768 MiB | 1.3 GiB | 2 GB |
+| A business of 100, all at work at once | 1 GiB, and four cores | 2 GiB | 4 GB |
+| An enterprise | not measured; start with 4 GiB | | |
+
+The shipped compose files let the vault take up to 4 GiB, and it sees for itself how much the server has. To hold it to a
+size, change its `mem_limit` in `deploy/docker-compose.secure.yml`.
+
 ## Deployment modes: combined vs split
 
 For the **production (HTTPS)** stack, `COMPOSE_PROFILES` in `.env` chooses how the web app and SFTP
@@ -214,7 +232,7 @@ run. `dockvault.py setup` writes it (default **combined**) and `.env.example` sh
   `RUN_SFTP=1` — the SFTP server, supervised by `run_combined.py`. Simplest to operate: one
   container, one shared storage/keys volume, one restart policy. SFTP is **opt-in** (`RUN_SFTP=1`),
   so a base install is web-only. If you limit the container's memory, give it at least 512 MB with SFTP
-  turned on.
+  turned on: see [how much memory](#how-much-memory).
 - **`split`:** the web app and SFTP run as **two containers** (`vault-api` + `vault-sftp`) over the
   same volumes. Choose this if you want to scale, restart, or resource-limit them independently, or
   run SFTP on a different host.
