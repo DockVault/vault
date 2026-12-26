@@ -685,6 +685,7 @@ def test_a_chat_nudge_reaches_its_own_account_only_and_carries_no_text(room, mon
     from app.api import api_server as api
     w = room
     sent = []
+    monkeypatch.setattr(api, "_guarded_publish_shared", lambda message: False)   # each person's frame by itself
     monkeypatch.setattr(api, "_guarded_publish_many", lambda channel, frames: sent.extend((channel, f) for f in frames))
     cid, _ = _direct(w, w.ada, w.bob)
     chat.nudge([w.bob, w.ada], cid, "message", seq=5, actor=w.ada, message_id=uuid.uuid4())

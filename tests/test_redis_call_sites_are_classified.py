@@ -49,7 +49,7 @@ _REGISTRY = {
         "_device_reuse_alert": ("D", 2),
         "_guarded_publish": ("E", 1), "_guarded_publish_force": ("E", 1),
         # The nudges of a notice to many people, one pipeline behind the same guard, off the loop.
-        "_guarded_publish_many": ("E", 1),
+        "_guarded_publish_many": ("E", 1), "_guarded_publish_shared": ("E", 1),   # one frame for several people
         "_publiclink_issue_grant": ("B", 1), "_publiclink_consume_grant": ("B", 2),
         "_publiclink_discard_grant": ("B", 1),   # skip while open: the grant was never handed out
         "upload_file": ("E", 3),                 # space reservation: skip the eval when open -> fallback

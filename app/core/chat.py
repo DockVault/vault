@@ -2615,7 +2615,7 @@ def nudge(user_ids, conversation_id, kind: str, *, seq: Optional[int] = None, ac
     nudge about a secure room that is not open, unless ``tell_outside`` (_audience). Best-effort: never raises."""
     from app.core import socket_frames
     try:
-        from app.api.api_server import _guarded_publish_many
+        from app.api.api_server import _publish_to_each
         user_ids = list(user_ids)
         if not user_ids:
             return
@@ -2630,22 +2630,17 @@ def nudge(user_ids, conversation_id, kind: str, *, seq: Optional[int] = None, ac
             except Exception:  # noqa: BLE001 -- not known: held from sessions without the second factor
                 second_factor, found = True if second_factor is None else second_factor, None
         room_id = found or room_id
-        frames = []
-        for uid in user_ids:
-            data = {"event": {"type": "chat", "chat_event": kind, "conversation_id": str(conversation_id),
-                              "owner_user_id": str(uid), socket_frames.SECOND_FACTOR_KEY: bool(second_factor)}}
-            if seq is not None:
-                data["event"]["seq"] = int(seq)
-            if actor is not None:
-                data["event"]["actor_id"] = str(actor)
-            if message_id is not None:
-                data["event"]["message_id"] = str(message_id)
-            if room_id is not None:
-                data["event"]["room_id"] = str(room_id)
-            if socket_frames.worth_publishing(data):
-                frames.append(json.dumps(data))
-        if frames:
-            _guarded_publish_many(socket_frames.EVENTS_CHANNEL, frames)
+        event = {"type": "chat", "chat_event": kind, "conversation_id": str(conversation_id),
+                 socket_frames.SECOND_FACTOR_KEY: bool(second_factor)}
+        if seq is not None:
+            event["seq"] = int(seq)
+        if actor is not None:
+            event["actor_id"] = str(actor)
+        if message_id is not None:
+            event["message_id"] = str(message_id)
+        if room_id is not None:
+            event["room_id"] = str(room_id)
+        _publish_to_each(user_ids, event)
     except Exception as exc:  # noqa: BLE001 -- the page catches up by itself
         print(f"⚠ chat nudge not published: {type(exc).__name__}")
 

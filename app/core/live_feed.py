@@ -10,9 +10,10 @@ hub; Redis publishes to every subscriber, so no process needs to know another's 
 - One subscription to socket_frames.CHANNELS: one Redis connection (database.live_feed_redis) and one task that
   reads it on the event loop, asynchronously, with no thread. It is made with the first socket that receives frames,
   and closed with the last one and at the server's end.
-- Each message read is parsed once, and socket_frames.frame_for turns it into each socket's own frame, for every
-  socket, as each socket did for itself: one person never receives another's frame, and a temporary credential's
-  socket, which receives none, is given none. The frame goes onto the socket's own queue and the socket's own task
+- Each message read is parsed once, and socket_frames.frame_for turns it into each socket's own frame, as each socket
+  did for itself: one person never receives another's frame, and a temporary credential's socket, which receives none,
+  is given none. Asked are the sockets of the accounts the message names, found by account, or all where it names
+  none. The frame goes onto the socket's own queue and the socket's own task
   sends it, so a client that reads slowly delays nobody else.
 - Messages that have arrived are taken together, for TAKE_SECONDS or TAKE_MESSAGES of them, before the loop's other
   work has its turn: one a turn, a busy loop fell behind although each costs next to nothing. How late they are is
@@ -208,6 +209,7 @@ class Hub:
         self._connect = connect
         self._members = {}            # every open socket (a dict for its order)
         self._receiving = {}          # those that receive frames
+        self._by_account = {}         # the same ones, by the account whose they are
         self._state = IDLE
         self._attempts = 0            # subscriptions tried to their end, made or failed
         self._changed = asyncio.Event()
@@ -231,6 +233,7 @@ class Hub:
         self._members[member] = True
         if member.receives:
             self._receiving[member] = True
+            self._by_account.setdefault(str(viewer.user_id), {})[member] = True
             if self._reader is None:
                 self._reader = self.loop.create_task(self._read(set(self._closing)))
         if self._checker is None:
@@ -257,7 +260,12 @@ class Hub:
     def leave(self, member) -> None:
         if self._members.pop(member, None) is None:
             return
-        self._receiving.pop(member, None)
+        if self._receiving.pop(member, None):
+            account = str(member.viewer.user_id)
+            theirs = self._by_account[account]
+            del theirs[member]
+            if not theirs:
+                del self._by_account[account]
         if member.timer is not None:
             member.timer.cancel()
         member.end(LEFT)
@@ -438,13 +446,18 @@ class Hub:
                 member.offer(frame)
 
     def _fan_out(self, channel, raw) -> None:
-        """One published message, to every socket that receives frames, each as frame_for gives it to that socket."""
+        """One published message, to the sockets of the accounts it names, or to every one that receives frames where it
+        names none; each as frame_for gives it to that socket."""
         try:
-            data = json.loads(raw)
+            accounts, data = socket_frames.opened(channel, json.loads(raw))
         except (TypeError, ValueError):
             print("[WS] a published message that is not JSON was forwarded to no socket")
             return
-        for member in list(self._receiving):
+        if accounts is None:
+            asked = list(self._receiving)
+        else:
+            asked = [member for account in accounts for member in self._by_account.get(account, ())]
+        for member in asked:
             try:
                 frame = socket_frames.frame_for(member.viewer, channel, data)
             except Exception:  # noqa: BLE001 -- a message the rule cannot read reaches nobody
@@ -587,6 +600,11 @@ def others_here(account) -> bool:
     that signs in without the web app holds none."""
     hub = _hubs.get(asyncio.get_running_loop())
     return hub is not None and any(member.claims["sub"] != str(account) for member in hub._members)
+
+
+def listening() -> int:
+    """How many subscriptions this process has now: what Redis must count at least."""
+    return sum(1 for hub in list(_hubs.values()) if hub.stats()["subscription"] == SUBSCRIBED)
 
 
 async def stop() -> None:

@@ -157,7 +157,7 @@ def test_the_socket_sends_every_published_message_through_the_rules():
     fan_out = hub[hub.index("    def _fan_out("):hub.index("    # --- the session check")]
     assert "frame = socket_frames.frame_for(member.viewer, channel, data)" in fan_out
     assert fan_out.index("if frame is not None:") < fan_out.index("member.offer(frame)")
-    assert fan_out.count(".offer(") == 1 and "for member in list(self._receiving):" in fan_out
+    assert fan_out.count(".offer(") == 1 and "for member in asked:" in fan_out
     # Besides those, only the catch-up after the subscription was down, as the rule gives it to each socket.
     catch_up = hub[hub.index("    def _catch_up("):hub.index("    def _fan_out(")]
     assert "frame = socket_frames.catch_up_for(member.viewer)" in catch_up
@@ -165,10 +165,10 @@ def test_the_socket_sends_every_published_message_through_the_rules():
     assert catch_up.count(".offer(") == 1 and hub.count(".offer(") == 2
 
 
-def test_the_socket_listens_to_both_channels():
+def test_the_socket_listens_to_every_channel():
     # One subscription for the process's live sockets (app/core/live_feed.py), on a client of its own.
     assert "await pubsub.subscribe(*socket_frames.CHANNELS)" in _hub_source()
-    assert set(sf.CHANNELS) == {"activity_events", "audit_signal"}
+    assert set(sf.CHANNELS) == {"activity_events", "audit_signal", "activity_events_shared"}
 
 
 # --------------------------------------------------------------------------- a room that asks for a second factor

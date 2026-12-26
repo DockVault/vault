@@ -847,35 +847,28 @@ def nudge(user_ids, call, event: str, *, actor=None, device=None, to_device=None
     ``left``, ``ended``, ``signal``), who, from which tab, for which tab, and for ``signal`` the cleaned setup
     message. Each also says whether the call's conversation asks for a second factor, as chat.nudge does (as its
     room stood when its channel was deleted, or now). Best-effort: never raises."""
-    import json
     from app.core import socket_frames
     try:
-        from app.api.api_server import _guarded_publish_many
+        from app.api.api_server import _publish_to_each
         user_ids = list(user_ids)
         if not user_ids:
             return
         if second_factor is None:
             second_factor = chat.second_factor_of(db, call.conversation_id)
-        out = []
-        for uid in user_ids:
-            ev = {"type": "group_call", "call_event": event, "call_id": str(call.id),
-                  "conversation_id": str(call.conversation_id), "kind": call.kind, "state": call.state,
-                  "owner_user_id": str(uid), socket_frames.SECOND_FACTOR_KEY: bool(second_factor)}
-            if actor is not None:
-                ev["actor_id"] = str(actor)
-            if device is not None:
-                ev["device"] = device
-            if to_device is not None:
-                ev["to_device"] = to_device
-            if data is not None:
-                ev["signal"] = data
-            if count is not None:
-                ev["count"] = int(count)
-            frame = {"event": ev}
-            if socket_frames.worth_publishing(frame):
-                out.append(json.dumps(frame))
-        if out:
-            _guarded_publish_many(socket_frames.EVENTS_CHANNEL, out)
+        ev = {"type": "group_call", "call_event": event, "call_id": str(call.id),
+              "conversation_id": str(call.conversation_id), "kind": call.kind, "state": call.state,
+              socket_frames.SECOND_FACTOR_KEY: bool(second_factor)}
+        if actor is not None:
+            ev["actor_id"] = str(actor)
+        if device is not None:
+            ev["device"] = device
+        if to_device is not None:
+            ev["to_device"] = to_device
+        if data is not None:
+            ev["signal"] = data
+        if count is not None:
+            ev["count"] = int(count)
+        _publish_to_each(user_ids, ev)
     except Exception as exc:  # noqa: BLE001 -- the pages ask again (alive) and catch up
         print(f"⚠ group call frame not published: {type(exc).__name__}")
 

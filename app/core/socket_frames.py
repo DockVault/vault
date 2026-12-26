@@ -22,6 +22,11 @@ Besides these, a socket that stayed open while its process's subscription was do
 when the subscription stands again (app/core/live_feed.py): it carries nothing, and the page fetches again
 what the frames it may have missed would have made it fetch.
 
+A frame for several accounts is published once, on a channel of its own (SHARED_CHANNEL), with the list of the accounts
+(OWNERS_KEY) where a frame for one has its owner; a frame for one, and every frame while a process of an earlier
+release listens, goes out for each account by itself on EVENTS_CHANNEL (api_server._publish_to_each). A page sees no
+difference: its frame names its own account as the owner, and never the others of the list.
+
 A temporary credential's own socket receives none of them: the nudges and sign-in frames belong to the
 account behind it, and one credential must not learn another's name and address.
 
@@ -44,7 +49,10 @@ from app.core import audit_signal
 
 EVENTS_CHANNEL = "activity_events"
 SIGNAL_CHANNEL = audit_signal.CHANNEL
-CHANNELS = (EVENTS_CHANNEL, SIGNAL_CHANNEL)
+# One frame for several accounts. An earlier release does not listen to it: nothing is published on it while one runs.
+SHARED_CHANNEL = "activity_events_shared"
+OWNERS_KEY = "owner_user_ids"
+CHANNELS = (EVENTS_CHANNEL, SIGNAL_CHANNEL, SHARED_CHANNEL)
 # The frame of a socket that may have missed frames while the subscription was down: no content at all.
 CATCH_UP = {"type": "catch_up"}
 # The kinds of chat nudge (app/core/chat.py nudge).
@@ -116,6 +124,31 @@ def worth_publishing(event_data) -> bool:
     return _forwardable_kind(_inner(event_data)) is not None
 
 
+def for_each(owners, event) -> list:
+    """The frames of ``event`` for each of these accounts by itself, as every release reads them."""
+    return [{"event": {**event, "owner_user_id": owner}} for owner in owners]
+
+
+def for_all(owners, event) -> dict:
+    """The one frame of ``event`` for all of these accounts (SHARED_CHANNEL)."""
+    return {"event": {**event, OWNERS_KEY: list(owners)}}
+
+
+def opened(channel: str, data):
+    """``(accounts, data)``: the accounts whose sockets a published message is for (None: it names none, so every
+    socket is asked), and the message as frame_for reads it. A list of accounts is made a set, asked once for each
+    socket."""
+    inner = _inner(data)
+    if channel == SHARED_CHANNEL:
+        named = inner.get(OWNERS_KEY)
+        accounts = frozenset(n for n in named if isinstance(n, str)) if isinstance(named, list) else frozenset()
+        return accounts, {"event": {**inner, OWNERS_KEY: accounts}}
+    if channel == EVENTS_CHANNEL:
+        owner = inner.get("owner_user_id")
+        return (frozenset() if owner is None else frozenset((str(owner),))), data
+    return None, data
+
+
 def frame_for(viewer: Viewer, channel: str, data) -> Optional[dict]:
     """The frame this connection receives for a published message, or None. A frame is rebuilt from
     the fields its reader uses, so nothing else a publisher put in it reaches the socket."""
@@ -124,9 +157,13 @@ def frame_for(viewer: Viewer, channel: str, data) -> Optional[dict]:
             return None
         events = audit_signal.parse_message(data)
         return {"type": "activity", "events": events} if events else None
-    if channel != EVENTS_CHANNEL or viewer.is_temporary:
+    if channel not in (EVENTS_CHANNEL, SHARED_CHANNEL) or viewer.is_temporary:
         return None
     inner = _inner(data)
+    if channel == SHARED_CHANNEL:
+        # From here on as if it had been published for this account alone.
+        me, named = str(viewer.user_id), inner.get(OWNERS_KEY)
+        inner = {**inner, "owner_user_id": me if isinstance(named, (list, frozenset)) and me in named else None}
     kind = _forwardable_kind(inner)
     if kind is None or str(inner["owner_user_id"]) != str(viewer.user_id):
         return None

@@ -329,6 +329,7 @@ def notices(world, monkeypatch):
     """Nudges recorded as the batch publish would send them."""
     w = world
     w.published = []
+    monkeypatch.setattr(api, "_guarded_publish_shared", lambda message: False)   # each person's frame by itself
     monkeypatch.setattr(api, "_guarded_publish_many", lambda channel, frames: w.published.append(list(frames)))
     return w
 

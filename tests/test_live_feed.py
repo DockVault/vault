@@ -430,6 +430,55 @@ def test_no_frame_crosses_from_one_account_to_another_either_way(world):
     world.run(scenario)
 
 
+def test_a_message_for_several_accounts_reaches_each_ones_own_tabs_and_asks_no_other_socket(world, monkeypatch):
+    """Published once with the list of the accounts, or once for each: a page is given the same frame, which names its
+    own account alone; and only the sockets of the accounts a message names are asked, whoever came and went."""
+    ana, ben, cy, dee = world.sessions.people(4)
+    temporary = world.sessions.temporary(ana)
+    asked = []
+    real = socket_frames.frame_for
+
+    def frame_for(viewer, channel, data):
+        asked.append(viewer.user_id)
+        return real(viewer, channel, data)
+
+    async def scenario():
+        assert live_feed.listening() == 0
+        a1, a2, b, c, d, t = await world.open([ana, ana, ben, cy, dee, temporary])
+        assert live_feed.listening() == 1
+        monkeypatch.setattr(socket_frames, "frame_for", frame_for)
+        event = {"type": "notification", "notification_type": "note", "target": "#notes"}
+        for_all = socket_frames.for_all([ana.user_id, ben.user_id, str(uuid.uuid4())], event)
+        assert world.broker.publish(socket_frames.SHARED_CHANNEL, for_all) == 1
+        assert await until(lambda: all(len(s.frames("event")) == 1 for s in (a1, a2, b)))
+        assert sorted(asked) == sorted([ana.user_id, ana.user_id, ben.user_id])
+        for s in (a1, a2, b):
+            assert s.frames("event") == [nudge(s.person)]
+        asked.clear()
+        world.broker.publish(EVENTS, nudge(cy))
+        assert await until(lambda: owners(c) == [cy.user_id])
+        assert asked == [cy.user_id]
+        # One of two tabs goes, and the only tab of another account.
+        await a1.leave()
+        await b.leave()
+        asked.clear()
+        world.broker.publish(socket_frames.SHARED_CHANNEL, for_all)
+        assert await until(lambda: len(a2.frames("event")) == 2)
+        # A signal names no account: every socket that receives frames is asked.
+        assert asked == [ana.user_id]
+        asked.clear()
+        world.broker.publish(SIGNAL, signal())
+        assert await until(lambda: len(asked) == 3)
+        assert sorted(asked) == sorted([ana.user_id, cy.user_id, dee.user_id])
+        assert d.frames("event") == [] and t.frames() == [] and len(c.frames("event")) == 1
+        hub = world.hub()
+        await leave_all([a2, c, d, t])
+        assert await until(lambda: world.broker.open == [] and live_feed.listening() == 0)
+        assert hub._by_account == {}, "an account whose last tab went is not kept"
+
+    world.run(scenario)
+
+
 def test_the_activity_signal_reaches_only_a_socket_that_may_open_the_activity_page(world):
     admin = world.sessions.person("ADMIN")
     user = world.sessions.person()

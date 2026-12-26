@@ -3150,6 +3150,61 @@ def _guarded_publish_many(channel: str, messages) -> bool:
         raise
 
 
+# Publishes ARGV[4] on the shared channel (ARGV[2]) where everyone who listens to the events' channel (ARGV[1]) listens
+# to it too, and answers -1 where not: a process of an earlier release listens, or Redis counts fewer than this process
+# has itself (ARGV[3]), as a server does that counts only its own part of several. Asked and published in one step, so
+# nobody can begin to listen in between.
+_PUBLISH_SHARED = """
+local n = redis.call('PUBSUB', 'NUMSUB', ARGV[1], ARGV[2])
+local all, new = tonumber(n[2]), tonumber(n[4])
+if all ~= new or new < tonumber(ARGV[3]) then return -1 end
+return redis.call('PUBLISH', ARGV[2], ARGV[4])
+"""
+# After a Redis refused the script (a managed one may allow none, or not that question), it is not asked again so long.
+_SHARED_ASKED_AGAIN_SECONDS = 60.0
+_shared_refused_until = 0.0
+
+
+def _guarded_publish_shared(message: str) -> bool:
+    """Publish one frame for several accounts, behind the same guard as _guarded_publish_many. False: it was not
+    published, and is to go out for each account by itself."""
+    global _shared_refused_until
+    import time as _t
+    from redis.exceptions import ResponseError
+    from app.core import live_feed, socket_frames
+    from app.core.database import redis_client
+    from app.services.auth_service import (
+        _cache_guard_is_open, _cache_guard_record_failure, _cache_guard_record_success,
+    )
+    if _t.monotonic() < _shared_refused_until or _cache_guard_is_open(_t.time()):
+        return False
+    try:
+        told = redis_guard.timed_redis("_guarded_publish_shared", lambda: redis_client.eval(
+            _PUBLISH_SHARED, 0, socket_frames.EVENTS_CHANNEL, socket_frames.SHARED_CHANNEL,
+            max(1, live_feed.listening()), message))
+        _cache_guard_record_success()
+        return isinstance(told, int) and told >= 0
+    except ResponseError:       # Redis answered, and will not do it
+        _shared_refused_until = _t.monotonic() + _SHARED_ASKED_AGAIN_SECONDS
+        return False
+    except Exception:
+        _cache_guard_record_failure(_t.time())
+        raise
+
+
+def _publish_to_each(owners, event) -> bool:
+    """One event of the live feed to the own sockets of each of these accounts (socket_frames.py): published once for
+    all of them where every process that listens reads that, else once for each, together."""
+    from app.core import socket_frames
+    owners = list(dict.fromkeys(str(owner) for owner in owners))
+    if not owners or not socket_frames.worth_publishing(socket_frames.for_each(owners[:1], event)[0]):
+        return False
+    if len(owners) > 1 and _guarded_publish_shared(json.dumps(socket_frames.for_all(owners, event))):
+        return True
+    return _guarded_publish_many(socket_frames.EVENTS_CHANNEL,
+                                 [json.dumps(frame) for frame in socket_frames.for_each(owners, event)])
+
+
 def _guarded_publish_force(channel: str, message: str) -> bool:
     """Publish a session force-close / revocation signal, honouring ONLY the guard's PRIVATE failure
     memory — never the limiter's breaker. A force-close must still fire when the limiter's breaker is
@@ -26054,18 +26109,10 @@ def _notify_users(user_ids, ntype: str, title: str, body: str = None,
 
 
 def _nudge_notified(user_ids, ntype: str, target: Optional[str]) -> None:
-    """The live nudge of each of ``user_ids`` (the frame broadcast_event sends for a notification, one per person),
-    published together in one Redis round trip (a pipeline) behind the same guard. Best-effort: never raises."""
-    from app.core import socket_frames as _socket_frames
+    """The live nudge of each of ``user_ids`` (the frame broadcast_event sends for a notification), published together
+    (_publish_to_each) behind the same guard. Best-effort: never raises."""
     try:
-        frames = []
-        for uid in user_ids:
-            event_data = {"event": {"type": "notification", "notification_type": ntype, "target": target,
-                                    "owner_user_id": str(uid)}}
-            if _socket_frames.worth_publishing(event_data):
-                frames.append(json.dumps(event_data))
-        if frames:
-            _guarded_publish_many("activity_events", frames)
+        _publish_to_each(user_ids, {"type": "notification", "notification_type": ntype, "target": target})
     except Exception as e:
         print(f"Error broadcasting event: {e}")
 
