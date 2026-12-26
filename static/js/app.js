@@ -18693,7 +18693,6 @@ function backToTheListed(vault) {
     return 'The folder could not be opened, so you are still in the one before.';
 }
 
-// Get file icon based on extension (returns inline SVG markup from the sprite)
 // A short, human-friendly file-type label (instead of a raw MIME string).
 function friendlyFileType(item) {
     if (item.type === 'folder') return 'Folder';
@@ -18738,14 +18737,16 @@ function sortFilesForRender(list) {
             default: return (it.name || '').toLowerCase();
         }
     };
+    // Each key is worked out once, and one collator compares them all: with thousands of files that is what takes long.
+    const { compare } = new Intl.Collator();
+    const keys = new Map(items.map((it) => [it, keyVal(it)]));
     return items.sort((a, b) => {
         if (a.type === 'folder' && b.type !== 'folder') return -1;
         if (a.type !== 'folder' && b.type === 'folder') return 1;
-        const va = keyVal(a), vb = keyVal(b);
-        const cmp = (typeof va === 'number' && typeof vb === 'number')
-            ? va - vb : String(va).localeCompare(String(vb));
+        const va = keys.get(a), vb = keys.get(b);
+        const cmp = typeof va === 'number' ? va - vb : compare(va, vb);
         if (cmp !== 0) return cmp * dir;
-        return (a.name || '').localeCompare(b.name || '');  // stable secondary key, not flipped by dir
+        return compare(a.name || '', b.name || '');  // stable secondary key, not flipped by dir
     });
 }
 
@@ -18884,7 +18885,6 @@ function renderVaultFiles() {
         if (said.textContent !== text) said.textContent = text;
     }
     const view = state.filesView === 'grid' ? 'grid' : 'table';
-    const canWrite = state.canWriteCurrentVault !== false;
 
     // Drop any selected ids that are no longer present (e.g. after navigation). In-flight upload
     // rows are synthetic (no real file id) and never selectable, so they are excluded here. A row
@@ -18902,12 +18902,10 @@ function renderVaultFiles() {
         b.classList.toggle('active', b.getAttribute('data-files-view') === view));
 
     if (view === 'table') {
-        renderFilesTable(items, canWrite, tbody, needle);
-        wireFileItemHandlers(tbody);
+        if (tbody) renderFiles(tbody, grid, items, _fileRow, needle);
         applySortHeaderUI();
     } else {
-        renderFilesGrid(items, canWrite, grid, needle);
-        wireFileItemHandlers(grid);
+        if (grid) renderFiles(grid, tbody, items, _fileTile, needle);
     }
 
     setupFilesViewControls();
@@ -18918,170 +18916,232 @@ function renderVaultFiles() {
     if (_ctxMenuEl && !_ctxMenuEl.hidden) closeContextMenu({ keepFocus: !_ctxMenuEl.contains(document.activeElement) });
 }
 
-function filesEmptyStateHtml(grid, needle) {
-    const inner = needle
-        ? `<p style="font-size:48px;margin:0;">${iconSvg('search', 'icon-lg')}</p>
-        <h3 style="margin:16px 0 8px 0;">Nothing here matches “${escapeHtml(needle)}”</h3>
-        <p style="color:var(--text-secondary);" class="files-filter-empty">Only this folder is searched. Clear the box to see everything in it.</p>`
-        : `<p style="font-size:48px;margin:0;">${iconSvg('folder', 'icon-lg')}</p>
-        <h3 style="margin:16px 0 8px 0;">No files yet</h3>
-        <p style="color:var(--text-secondary);">Upload files or create folders to get started</p>`;
-    return grid
-        ? `<div class="empty-state text-center p-xl" style="grid-column:1/-1;">${inner}</div>`
-        : `<tr><td colspan="7" style="text-align:center;padding:40px;"><div class="empty-state">${inner}</div></td></tr>`;
+// Draws the items into `place` in one view, and empties the other one. A folder without any, or a search that finds
+// none, says so.
+function renderFiles(place, other, items, make, needle) {
+    wireFileItemHandlers(place);
+    drawFiles(place, other, items, make);
+    if (!items.length) place.append(_filesEmpty(place, needle));
 }
 
-// Build the inline action buttons for a file/folder row or tile (.action-btn + data-action hooks).
-// opts.slot splits a grid tile's controls: 'primary' is the left cluster (only the checkbox, added by
-// the caller), 'secondary' the right one (the buttons). Undefined slot (the table view) returns them all.
-function fileActionButtons(item, canWrite, opts) {
+function _filesEmpty(place, needle) {
+    const icon = _fileEl('p', '', svgUseIcon(needle ? 'search' : 'folder', 'icon-lg'));
+    icon.style.cssText = 'font-size:48px;margin:0;';
+    const title = _fileEl('h3', '', needle ? `Nothing here matches “${needle}”` : 'No files yet');
+    title.style.margin = '16px 0 8px 0';
+    const say = _fileEl('p', 'text-secondary', needle
+        ? 'Only this folder is searched. Clear the box to see everything in it.'
+        : 'Upload files or create folders to get started');
+    if (needle) say.classList.add('files-filter-empty');
+    const empty = _fileEl('div', 'empty-state', icon, title, say);
+    if (place.tagName !== 'TBODY') {
+        empty.classList.add('text-center', 'p-xl');
+        empty.style.gridColumn = '1 / -1';
+        return empty;
+    }
+    const cell = _fileEl('td', '', empty);
+    cell.colSpan = 7;
+    cell.style.cssText = 'text-align:center;padding:40px;';
+    return _fileEl('tr', '', cell);
+}
+
+// ---- the rows and the tiles. Built with DOM methods: the names of files are other people's text. ----
+
+function _fileEl(tag, cls, ...inside) {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    el.append(...inside.filter(Boolean));
+    return el;
+}
+
+function _titled(el, title) {
+    el.title = title;
+    return el;
+}
+
+// The buttons of a file's or folder's row or tile. One way to act on an item, the same in the table and the grid: its
+// most used actions (Share, then Download on the far right) and a More button that opens the one menu a right click
+// opens too (openContextMenu), where every permitted action is listed in one order. vaultCapAllowed() is a no-op (true)
+// for non-scoped sessions; for a scoped temporary credential it gates each action by the cap its scope grants on this
+// vault, matching require_vault_cap server-side.
+function fileActionButtons(item) {
     const isFolder = item.type === 'folder';
-    const id = item.id;
-    const nm = escapeHtml(item.name);
-    const slot = opts && opts.slot;
-    // The left cluster of a grid tile holds only the checkbox (added by the caller).
-    if (slot === 'primary') return '';
-    const btn = (action, icon, label) =>
-        `<button type="button" class="action-btn" data-action="${action}" data-id="${id}" data-name="${nm}" title="${label}" aria-label="${label}">${iconSvg(icon, 'icon-sm')}</button>`;
-    // One way to act on an item, the same in the table and the grid: the row shows its most used actions
-    // (Share, then Download on the far right) and a More button that opens the one menu a right click
-    // opens too (openContextMenu), where every permitted action is listed in one order. vaultCapAllowed()
-    // is a no-op (true) for non-scoped sessions; for a scoped temporary credential it gates each action
-    // by the cap its scope grants on this vault, matching require_vault_cap server-side.
-    const buttons = [
-        `<button type="button" class="action-btn action-more" data-action="more" aria-haspopup="menu" aria-expanded="false" aria-label="More actions" title="More actions">${iconSvg('more', 'icon-sm')}</button>`,
-    ];
-    if (vaultShareable()) buttons.push(btn(isFolder ? 'share-folder' : 'share-file', 'link', 'Share'));
-    else if (!isFolder && mayShareInNewVault()) buttons.push(btn('share-in-vault', 'link', 'Share'));
-    if (!isFolder && vaultCapAllowed('file.download')) buttons.push(btn('download', 'download', 'Download'));
-    return buttons.join('');
+    const button = (action, icon, label) => {
+        const el = _titled(_fileEl('button', 'action-btn', svgUseIcon(icon, 'icon-sm')), label);
+        el.type = 'button';
+        el.dataset.action = action;
+        el.setAttribute('aria-label', label);
+        return el;
+    };
+    const more = button('more', 'more', 'More actions');
+    more.classList.add('action-more');
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    const buttons = [more];
+    const forItem = (el) => { el.dataset.id = item.id; el.dataset.name = item.name; buttons.push(el); };
+    if (vaultShareable()) forItem(button(isFolder ? 'share-folder' : 'share-file', 'link', 'Share'));
+    else if (!isFolder && mayShareInNewVault()) forItem(button('share-in-vault', 'link', 'Share'));
+    if (!isFolder && vaultCapAllowed('file.download')) forItem(button('download', 'download', 'Download'));
+    return buttons;
 }
 
 // A fixed folder of a main vault (Shared, Downloads) carries a small pin: it cannot be renamed, moved or deleted.
 function _fixedFolderMark(item) {
-    if (!item || item.type !== 'folder' || !item.system_role) return '';
+    if (item.type !== 'folder' || !item.system_role) return null;
     const what = item.system_role === 'shared' ? 'Files people send you arrive here.' : 'Files you keep from chats.';
-    return ` <span class="fixed-folder-mark" title="${escapeHtml(what + ' This folder cannot be renamed, moved or deleted.')}">${iconSvg('lock', 'icon-xs')}<span>Fixed</span></span>`;
+    return _titled(_fileEl('span', 'fixed-folder-mark', svgUseIcon('lock', 'icon-xs'), _fileEl('span', '', 'Fixed')),
+        what + ' This folder cannot be renamed, moved or deleted.');
 }
 
 // Their name, which opens their card on a rest of the pointer: a press stays the file's, which it is part of.
 function _sentByName(from) {
-    const sender = { id: from.sender_id, username: from.sender_name };
-    return from.sender_name ? `<span${People.cardMarks(sender, { row: true })}>${escapeHtml(from.sender_name)}</span>` : '';
+    if (!from.sender_name) return null;
+    return People.card(_fileEl('span', '', from.sender_name), { id: from.sender_id, username: from.sender_name },
+        { row: true });
 }
 
 // For a file somebody sent the viewer (their Shared folder): who sent it and when, under its name.
 function _sharedFromLine(item) {
-    const from = item && item.shared_from;
-    if (!from) return '';
-    const who = _sentByName(from) || 'someone no longer here';
-    let when = '';
-    if (from.shared_at) {
-        const d = parseServerTime(from.shared_at);
-        if (d && !isNaN(d.getTime())) when = ' · ' + escapeHtml(d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }));
+    const from = item.shared_from;
+    if (!from) return null;
+    const at = from.shared_at ? parseServerTime(from.shared_at) : null;
+    const when = at && !isNaN(at.getTime())
+        ? ' · ' + at.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+    return _fileEl('span', 'file-from', 'Sent by ', _sentByName(from) || 'someone no longer here', when);
+}
+
+// The name of a file or a folder, which opens it, by a press or by the keyboard.
+function _fileNameEl(item, cls, ...inside) {
+    const el = _fileEl('div', cls, ...inside);
+    if (item.type === 'folder') Object.assign(el.dataset, { folderId: item.id, folderName: item.name });
+    else {
+        Object.assign(el.dataset, { fileId: item.id, fileName: item.name, mime: item.mime_type || '' });
+        el.title = _fileOpenTitle();
     }
-    return `<span class="file-from">Sent by ${who}${when}</span>`;
+    el.setAttribute('role', 'button');
+    el.tabIndex = 0;
+    return el;
 }
 
-function renderFilesTable(items, canWrite, tbody, needle) {
-    if (!tbody) return;
-    if (!items.length) { tbody.innerHTML = filesEmptyStateHtml(false, needle); return; }
-    tbody.innerHTML = items.map(item => {
-        // An in-flight SFTP upload: a disabled row (no select, no preview, no actions) that shows
-        // the FINAL name and, to a member-grade viewer, who is uploading it. Removed when the marker
-        // clears on the uploader's close.
-        if (item.in_progress) {
-            const by = item.uploading_by ? ` by ${escapeHtml(item.uploading_by)}` : '';
-            return `
-            <tr class="is-uploading" aria-disabled="true" style="opacity:.6;" title="Upload in progress">
-                <td class="col-check"></td>
-                <td>
-                    <div class="file-name">
-                        <span class="file-icon">${getFileIcon(item.name)}</span>
-                        <span>${escapeHtml(item.name)}</span>
-                    </div>
-                </td>
-                <td class="col-num"><span class="file-size">—</span></td>
-                <td class="col-meta"><span class="file-type">Uploading…</span></td>
-                <td class="col-meta"><span class="file-modified">—</span></td>
-                <td class="col-meta"><span class="file-modified-by">uploading${by}</span></td>
-                <td class="col-actions"></td>
-            </tr>`;
-        }
-        const isFolder = item.type === 'folder';
-        const icon = isFolder ? iconSvg('folder') : getFileIcon(item.name);
-        const size = isFolder ? '—' : formatBytes(item.size);
-        const lockIcon = item.has_password ? ` ${iconSvg('lock', 'icon-sm')}` : '';
-        const fixedMark = _fixedFolderMark(item);
-        const fromLine = _sharedFromLine(item);
-        const selected = state.selectedFileIds.has(item.id);
-        const nameAttrs = isFolder
-            ? `data-folder-id="${item.id}" data-folder-name="${escapeHtml(item.name)}" style="cursor:pointer;"`
-            : `data-file-id="${item.id}" data-file-name="${escapeHtml(item.name)}" data-mime="${escapeHtml(item.mime_type || '')}" style="cursor:pointer;" title="${_fileOpenTitle()}"`;
-        const check = (!allowBulkSelect() || item.system_role) ? ''
-            : `<input type="checkbox" class="files-check file-check" data-id="${item.id}" ${selected ? 'checked' : ''} aria-label="Select ${escapeHtml(item.name)}">`;
-        return `
-            <tr class="${selected ? 'is-selected' : ''}${item.system_role ? ' is-fixed-folder' : ''}">
-                <td class="col-check">${check}</td>
-                <td>
-                    <div class="file-name" ${nameAttrs} role="button" tabindex="0">
-                        <span class="file-icon">${icon}</span>
-                        <span class="file-name-text"><span title="${escapeHtml(item.name)}">${escapeHtml(item.name)}${lockIcon}${fixedMark}</span>${fromLine}</span>
-                    </div>
-                </td>
-                <td class="col-num"><span class="file-size">${size}</span></td>
-                <td class="col-meta"><span class="file-type">${escapeHtml(friendlyFileType(item))}</span></td>
-                <td class="col-meta"><span class="file-modified">${People.whenPlaceholder(item.modified)}</span></td>
-                <td class="col-meta"><span class="file-modified-by">${(item.shared_from && item.shared_from.sender_name) ? People.placeholder({ id: item.shared_from.sender_id, username: item.shared_from.sender_name }) : ((isFolder || !item.modified_by_name) ? '—' : People.placeholder({ id: item.modified_by_id, username: item.modified_by_name }))}</span></td>
-                <td class="col-actions"><div class="file-actions">${fileActionButtons(item, canWrite, { grid: false })}</div></td>
-            </tr>`;
-    }).join('');
+function _fileCheckEl(item) {
+    if (!allowBulkSelect() || item.system_role) return null;
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.className = 'files-check file-check';
+    box.dataset.id = item.id;
+    box.setAttribute('aria-label', `Select ${item.name}`);
+    return box;
 }
 
-function renderFilesGrid(items, canWrite, grid, needle) {
-    if (!grid) return;
-    if (!items.length) { grid.innerHTML = filesEmptyStateHtml(true, needle); return; }
-    grid.innerHTML = items.map(item => {
-        // In-flight SFTP upload: a disabled tile (no select/preview/actions) naming the final file
-        // and, for a member-grade viewer, its uploader. Gone when the uploader's marker clears.
-        if (item.in_progress) {
-            const by = item.uploading_by ? ` by ${escapeHtml(item.uploading_by)}` : '';
-            return `
-            <div class="file-tile is-uploading" aria-disabled="true" style="opacity:.6;" title="Upload in progress">
-                <div class="tile-icon">${getFileIcon(item.name)}</div>
-                <div class="file-name tile-name">${escapeHtml(item.name)}</div>
-                <div class="tile-meta">Uploading${by}…</div>
-            </div>`;
-        }
-        const isFolder = item.type === 'folder';
-        const icon = isFolder ? iconSvg('folder') : getFileIcon(item.name);
-        const meta = isFolder ? 'Folder' : formatBytes(item.size);
-        const selected = state.selectedFileIds.has(item.id);
-        const lockIcon = item.has_password ? ` ${iconSvg('lock', 'icon-sm')}` : '';
-        const fixedMark = _fixedFolderMark(item);
-        const nameAttrs = isFolder
-            ? `data-folder-id="${item.id}" data-folder-name="${escapeHtml(item.name)}"`
-            : `data-file-id="${item.id}" data-file-name="${escapeHtml(item.name)}" data-mime="${escapeHtml(item.mime_type || '')}" title="${_fileOpenTitle()}"`;
-        const check = (!allowBulkSelect() || item.system_role) ? ''
-            : `<input type="checkbox" class="files-check file-check" data-id="${item.id}" ${selected ? 'checked' : ''} aria-label="Select ${escapeHtml(item.name)}">`;
-        const primary = fileActionButtons(item, canWrite, { grid: true, slot: 'primary' });
-        const secondary = fileActionButtons(item, canWrite, { grid: true, slot: 'secondary' });
-        const openLabel = escapeHtml(isFolder ? `Open folder ${item.name}`
-            : (viaShareNoPreview() ? `About file ${item.name}` : `Preview file ${item.name}`));
-        // The name (the primary open action) comes first in DOM so it is the first tab stop and the
-        // destructive Delete is last. The action row is an IN-FLOW row below the icon/name/meta
-        // (checkbox left, Rename/Delete/Share/Download right) so the controls never paint over the icon.
-        return `
-            <div class="file-tile ${isFolder ? 'is-folder' : ''} ${selected ? 'is-selected' : ''}">
-                <div class="tile-icon">${icon}</div>
-                <div class="file-name tile-name" ${nameAttrs} role="button" tabindex="0" aria-label="${openLabel}">${escapeHtml(item.name)}${lockIcon}${fixedMark}</div>
-                <div class="tile-meta">${item.shared_from && item.shared_from.sender_name ? 'From ' + _sentByName(item.shared_from) : meta}</div>
-                <div class="tile-actions">
-                    <div class="tile-tl">${check}${primary}</div>
-                    <div class="tile-tr file-actions">${secondary}</div>
-                </div>
-            </div>`;
-    }).join('');
+const _fileIconEl = (item) => svgUseIcon(item.type === 'folder' ? 'folder' : fileIconName(item.name));
+
+// An upload under way over SFTP: no select, no preview, no actions. It shows the FINAL name and, to a member-grade
+// viewer, who is uploading it; it goes when the uploader's close clears its marker.
+function _uploading(el) {
+    el.setAttribute('aria-disabled', 'true');
+    el.style.opacity = '.6';
+    return _titled(el, 'Upload in progress');
+}
+
+function _fileRow(item) {
+    const cells = (check, name, size, type, modified, by, actions) => [
+        _fileEl('td', 'col-check', check), _fileEl('td', '', name),
+        _fileEl('td', 'col-num', _fileEl('span', 'file-size', size)),
+        _fileEl('td', 'col-meta', _fileEl('span', 'file-type', type)),
+        _fileEl('td', 'col-meta', _fileEl('span', 'file-modified', modified)),
+        _fileEl('td', 'col-meta', _fileEl('span', 'file-modified-by', by)), _fileEl('td', 'col-actions', actions)];
+    const icon = _fileEl('span', 'file-icon', _fileIconEl(item));
+    if (item.in_progress) {
+        const by = item.uploading_by ? ` by ${item.uploading_by}` : '';
+        return _uploading(_fileEl('tr', 'is-uploading', ...cells(null,
+            _fileEl('div', 'file-name', icon, _fileEl('span', '', item.name)), '—', 'Uploading…', '—',
+            `uploading${by}`, null)));
+    }
+    const name = _titled(_fileEl('span', '', item.name, item.has_password && ' ', item.has_password
+        && svgUseIcon('lock', 'icon-sm'), item.system_role && ' ', _fixedFolderMark(item)), item.name);
+    const opens = _fileNameEl(item, 'file-name', icon, _fileEl('span', 'file-name-text', name, _sharedFromLine(item)));
+    opens.style.cursor = 'pointer';
+    const from = item.shared_from && item.shared_from.sender_name && item.shared_from;
+    let by = '—';
+    if (from) by = People.chip({ id: from.sender_id, username: from.sender_name });
+    else if (item.type !== 'folder' && item.modified_by_name) {
+        by = People.chip({ id: item.modified_by_id, username: item.modified_by_name });
+    }
+    return _fileEl('tr', item.system_role ? 'is-fixed-folder' : '', ...cells(_fileCheckEl(item), opens,
+        item.type === 'folder' ? '—' : formatBytes(item.size), friendlyFileType(item), People.time(item.modified), by,
+        _fileEl('div', 'file-actions', ...fileActionButtons(item))));
+}
+
+function _fileTile(item) {
+    const isFolder = item.type === 'folder';
+    const icon = _fileEl('div', 'tile-icon', _fileIconEl(item));
+    if (item.in_progress) {
+        const by = item.uploading_by ? ` by ${item.uploading_by}` : '';
+        return _uploading(_fileEl('div', 'file-tile is-uploading', icon,
+            _fileEl('div', 'file-name tile-name', item.name), _fileEl('div', 'tile-meta', `Uploading${by}…`)));
+    }
+    // The name (the primary open action) comes first in DOM so it is the first tab stop. The action row is an IN-FLOW
+    // row below the icon/name/meta (checkbox left, buttons right) so the controls never paint over the icon.
+    const opens = _fileNameEl(item, 'file-name tile-name', item.name, item.has_password && ' ',
+        item.has_password && svgUseIcon('lock', 'icon-sm'), item.system_role && ' ', _fixedFolderMark(item));
+    opens.setAttribute('aria-label', isFolder ? `Open folder ${item.name}`
+        : (viaShareNoPreview() ? `About file ${item.name}` : `Preview file ${item.name}`));
+    const from = item.shared_from && item.shared_from.sender_name && item.shared_from;
+    const meta = from ? ['From ', _sentByName(from)] : [isFolder ? 'Folder' : formatBytes(item.size)];
+    return _fileEl('div', isFolder ? 'file-tile is-folder' : 'file-tile', icon, opens,
+        _fileEl('div', 'tile-meta', ...meta),
+        _fileEl('div', 'tile-actions', _fileEl('div', 'tile-tl', _fileCheckEl(item)),
+            _fileEl('div', 'tile-tr file-actions', ...fileActionButtons(item))));
+}
+
+// Shows on a row or a tile whether its item is selected.
+function markFileSelected(row, on) {
+    row.classList.toggle('is-selected', on);
+    const box = row.querySelector('.file-check');
+    if (box) box.checked = on;
+}
+
+// The items that make each column as wide as it gets: those with the longest texts in it. Of the dates that is a day
+// and a month of two figures, more than a week ago (a newer one is "3 d ago").
+function _widestFiles(items) {
+    const kinds = new Map();
+    const kind = (i) => {
+        const ending = i.type === 'folder' ? '/' : i.name.split('.').pop();
+        if (!kinds.has(ending)) kinds.set(ending, friendlyFileType(i).length);
+        return kinds.get(ending);
+    };
+    const old = Date.now() - 8 * 86400000;
+    const date = (i) => {
+        const at = parseServerTime(i.modified);
+        return at && at.getTime() < old ? 2 + (at.getDate() > 9) + (at.getMonth() > 8) : 1;
+    };
+    const lengths = [(i) => i.name.length, kind, date, (i) => (i.type === 'folder' ? 0 : formatBytes(i.size).length),
+        (i) => ((i.shared_from && i.shared_from.sender_name)
+            || (i.type !== 'folder' && i.modified_by_name) || '').length];
+    return [...new Set(lengths.map((length) => {
+        let widest = items[0], most = -1;
+        for (const item of items) { const n = length(item); if (n > most) { most = n; widest = item; } }
+        return widest;
+    }))];
+}
+
+// Draws the listed items into the table's body or the box of the tiles; of a long folder only what is on the screen
+// (static/js/long-folder.js). What a row shows besides its item: what may be done here, and how long ago (by the
+// minute).
+function drawFiles(place, other, items, make) {
+    if (other && other.firstChild) other.replaceChildren();        // the view that is not seen holds nothing
+    const s = state.filesSort || {};
+    const allowed = [vaultShareable(), mayShareInNewVault(), vaultCapAllowed('file.download'), allowBulkSelect(),
+        viaShareNoPreview(), Math.floor(Date.now() / 60000)].join();
+    LongFolder.draw(place, items, {
+        make,
+        looks: (item) => allowed + JSON.stringify(item),
+        mark: (row, item) => markFileSelected(row, state.selectedFileIds.has(item.id)),
+        order: [state.currentVaultId, state.currentFolderId, s.key, s.dir, state.filesFilter].join('/'),
+        widest: _widestFiles,
+    });
+    const long = document.getElementById('files-long');
+    if (long) long.hidden = (state.currentFiles || []).length <= LongFolder.WHOLE;    // as it is, whatever is searched
 }
 
 // Run a file/folder action by its data-action verb. Shared by the row buttons AND the right-click
@@ -19147,6 +19207,13 @@ function _ctxMoreButtonFor(fileId) {
 function _ctxOutside(e) { if (_ctxMenuEl && !_ctxMenuEl.contains(e.target)) closeContextMenu({ keepFocus: true }); }
 function _ctxKey(e) { if (e.key === 'Escape') { e.preventDefault(); closeContextMenu(); } }
 function _ctxDismiss() { closeContextMenu({ keepFocus: true }); }
+// A scroll that moves the item from under its menu. A long list also scrolls by itself, where nothing on the screen
+// moves (settle() in long-folder.js), in some browsers a moment after the person stopped: that closes nothing.
+function _ctxScrolled() {
+    const now = _ctxOpenerLive();
+    if (now && _ctxOpener.top !== null && Math.abs(now.getBoundingClientRect().top - _ctxOpener.top) < 4) return;
+    _ctxDismiss();
+}
 // Closes the menu and gives focus back to its opener (Escape, or choosing an item) so a keyboard user keeps
 // their place in the list, and so a dialog the chosen item opens records the opener and returns to it. A click
 // elsewhere, a scroll or a resize closes it without moving focus (keepFocus).
@@ -19155,7 +19222,7 @@ function closeContextMenu(opts) {
     if (_ctxMenuEl) { _ctxMenuEl.hidden = true; _ctxMenuEl.replaceChildren(); }
     document.removeEventListener('click', _ctxOutside, true);
     document.removeEventListener('keydown', _ctxKey, true);
-    window.removeEventListener('scroll', _ctxDismiss, true);
+    window.removeEventListener('scroll', _ctxScrolled, true);
     window.removeEventListener('resize', _ctxDismiss, true);
     const opener = _ctxOpenerLive();
     if (opener) opener.setAttribute('aria-expanded', 'false');
@@ -19176,7 +19243,8 @@ function openContextMenu(item, x, y, opener) {
         _ctxMenuEl.hidden = true;
         document.body.appendChild(_ctxMenuEl);
     }
-    _ctxOpener = { el: opener || _ctxMoreButtonFor(item.id), fileId: item.id };
+    const more = opener || _ctxMoreButtonFor(item.id);
+    _ctxOpener = { el: more, fileId: item.id, top: more ? more.getBoundingClientRect().top : null };
     if (_ctxOpener.el) _ctxOpener.el.setAttribute('aria-expanded', 'true');
     _ctxMenuEl.setAttribute('aria-label', 'Actions for ' + (item.name || 'this item'));
     const isFolder = item.type === 'folder';
@@ -19264,84 +19332,68 @@ function openContextMenu(item, x, y, opener) {
     if (firstItem) firstItem.focus({ preventScroll: true });
     document.addEventListener('click', _ctxOutside, true);
     document.addEventListener('keydown', _ctxKey, true);
-    window.addEventListener('scroll', _ctxDismiss, true);
+    window.addEventListener('scroll', _ctxScrolled, true);
     window.addEventListener('resize', _ctxDismiss, true);
 }
 
-// Wire file-name / folder / action / checkbox handlers within a container
-// (called fresh after each render of either view).
-function wireFileItemHandlers(container) {
-    if (!container) return;
+// What a press, a key or a right click does in the table's body or the box of the tiles: wired once, for whatever rows
+// are drawn there later.
+function wireFileItemHandlers(place) {
+    if (place.dataset.wired) return;
+    place.dataset.wired = '1';
     // Open the file/folder a name element points at (folder -> navigate, file -> preview).
-    const openFromName = (elem) => {
-        if (elem.hasAttribute('data-folder-id')) openFolder(elem.getAttribute('data-folder-id'), elem.getAttribute('data-folder-name'));
-        else if (elem.hasAttribute('data-file-id')) openFilePreview(elem.getAttribute('data-file-id'), elem.getAttribute('data-file-name'), elem.getAttribute('data-mime'));
+    const open = (name) => {
+        const { folderId, folderName, fileId, fileName, mime } = name.dataset;
+        if (folderId) openFolder(folderId, folderName);
+        else if (fileId) openFilePreview(fileId, fileName, mime);
     };
-    container.querySelectorAll('.file-name[data-folder-id], .file-name[data-file-id]').forEach(elem => {
-        elem.addEventListener('click', () => openFromName(elem));
-        // Keyboard: the grid tile name is role=button tabindex=0, so make Enter/Space
-        // activate it too (a plain div was mouse-only). preventDefault on Space stops
-        // the page from scrolling.
-        elem.addEventListener('keydown', (e) => {
-            if (e.repeat) return;  // holding the key must not re-open repeatedly
-            if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); openFromName(elem); }
-        });
-    });
-    // Whole-card click in grid view: clicking anywhere on a tile that is NOT an action
-    // control opens the item. .file-tile exists only in the grid render, so this is a
-    // no-op in the table view. The guard (incl. .file-name) keeps a name/button/checkbox
-    // click from firing this a second time.
-    container.querySelectorAll('.file-tile').forEach(tile => {
-        tile.addEventListener('click', (e) => {
-            if (e.target.closest('button, input, a, .tile-actions, .file-actions, .tile-tl, .tile-tr, .file-check, .file-name')) return;
-            const nameEl = tile.querySelector('.file-name');
-            if (nameEl) openFromName(nameEl);
-        });
-    });
-    container.querySelectorAll('button[data-action]').forEach(btn => {
-        btn.addEventListener('click', (e) => {
+    const itemOf = (el) => {
+        const row = el.closest('tr, .file-tile');
+        const name = row && row.querySelector('.file-name');
+        const id = name && (name.dataset.fileId || name.dataset.folderId);
+        return id && (state.currentFiles || []).find(i => i.id === id);
+    };
+    place.addEventListener('click', (e) => {
+        const button = e.target.closest('button[data-action]');
+        if (button) {
             e.stopPropagation();
-            const action = btn.getAttribute('data-action');
-            if (action === 'more') {
-                // The "more" button opens the one menu a right click opens too. Anchor it to the button.
-                const row = btn.closest('tr, .file-tile');
-                const fn = row && row.querySelector('.file-name');
-                const fid = fn && (fn.getAttribute('data-file-id') || fn.getAttribute('data-folder-id'));
-                const item = fid && (state.currentFiles || []).find(i => i.id === fid);
-                if (item) { const r = btn.getBoundingClientRect(); openContextMenu(item, r.left, r.bottom + 2, btn); }
-                return;
-            }
-            runFileAction(action, btn.getAttribute('data-id'), btn.getAttribute('data-name'));
-        });
+            const { action, id, name } = button.dataset;
+            if (action !== 'more') { runFileAction(action, id, name); return; }
+            // The "more" button opens the one menu a right click opens too. Anchor it to the button.
+            const item = itemOf(button);
+            if (item) { const r = button.getBoundingClientRect(); openContextMenu(item, r.left, r.bottom + 2, button); }
+            return;
+        }
+        if (e.target.closest('.file-check')) { e.stopPropagation(); return; }
+        const name = e.target.closest('.file-name');
+        if (name) { open(name); return; }
+        // A press anywhere on a tile that is not on one of its controls opens the item.
+        const tile = e.target.closest('.file-tile');
+        if (tile && !e.target.closest('input, a, .tile-actions')) open(tile.querySelector('.file-name'));
     });
-    // Right-click a row/tile -> the context menu with every permitted action. Delegated + wired ONCE
-    // per container (the tbody/grid element persists across the 5s re-render, so re-wiring would stack).
-    if (!container.dataset.ctxWired) {
-        container.dataset.ctxWired = '1';
-        container.addEventListener('contextmenu', (e) => {
-            const row = e.target.closest('tr, .file-tile');
-            const fn = row && row.querySelector('.file-name');
-            const fid = fn && (fn.getAttribute('data-file-id') || fn.getAttribute('data-folder-id'));
-            if (!fid) return;   // right-click on empty space / a header: leave the native menu
-            const item = (state.currentFiles || []).find(i => i.id === fid);
-            if (!item) return;
-            e.preventDefault();
-            openContextMenu(item, e.clientX, e.clientY);
-        });
-    }
-    container.querySelectorAll('.file-check').forEach(cb => {
-        cb.addEventListener('click', (e) => e.stopPropagation());
-        cb.addEventListener('change', () => toggleFileSelected(cb.getAttribute('data-id'), cb.checked));
+    // Enter and Space on a name open it. Space would scroll the page, and holding the key must not open it again.
+    place.addEventListener('keydown', (e) => {
+        if (e.repeat || !e.target.matches('.file-name') || !['Enter', ' ', 'Spacebar'].includes(e.key)) return;
+        e.preventDefault();
+        open(e.target);
+    });
+    place.addEventListener('change', (e) => {
+        if (e.target.matches('.file-check')) toggleFileSelected(e.target.dataset.id, e.target.checked);
+    });
+    // Right-click a row/tile -> the context menu with every permitted action.
+    place.addEventListener('contextmenu', (e) => {
+        const item = itemOf(e.target);
+        if (!item) return;   // right-click on empty space / a header: leave the native menu
+        e.preventDefault();
+        openContextMenu(item, e.clientX, e.clientY);
     });
 }
 
 function toggleFileSelected(id, on) {
     if (!(state.selectedFileIds instanceof Set)) state.selectedFileIds = new Set();
     if (on) state.selectedFileIds.add(id); else state.selectedFileIds.delete(id);
-    document.querySelectorAll(`.file-check[data-id="${id}"]`).forEach(cb => {
-        cb.checked = on;
-        const row = cb.closest('tr, .file-tile');
-        if (row) row.classList.toggle('is-selected', on);
+    document.querySelectorAll(`.file-check[data-id="${id}"]`).forEach((box) => {
+        markFileSelected(box.closest('tr, .file-tile'), on);
     });
     updateFilesBulkBar();
 }
@@ -20127,7 +20179,8 @@ async function bulkDeleteFiles() {
     await loadVaultFiles();
 }
 
-function getFileIcon(filename) {
+// The picture of a kind of file: its name in the page's set of icons.
+function fileIconName(filename) {
     const ext = filename.split('.').pop().toLowerCase();
     const iconMap = {
         // Documents
@@ -20147,7 +20200,7 @@ function getFileIcon(filename) {
         'js': 'code', 'py': 'code', 'java': 'code', 'cpp': 'code', 'c': 'code',
         'html': 'globe', 'css': 'code', 'json': 'code',
     };
-    return iconSvg((Object.prototype.hasOwnProperty.call(iconMap, ext) && iconMap[ext]) || 'file');
+    return (Object.prototype.hasOwnProperty.call(iconMap, ext) && iconMap[ext]) || 'file';
 }
 
 // Update breadcrumb navigation
@@ -25272,6 +25325,7 @@ function leaveOpenVault() {
     state.filesFilter = '';
     state.vaultKey = null;
     uncoverVault();
+    LongFolder.forget();
     ['vault-files-table-body', 'vault-files-grid', 'vault-breadcrumb', 'vault-view-title', 'vault-view-description']
         .forEach((id) => document.getElementById(id)?.replaceChildren());
     const search = document.getElementById('files-filter');

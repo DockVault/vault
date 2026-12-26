@@ -32,7 +32,7 @@
     <link rel="stylesheet" href="/static/css/compliance.css?v=20261228a" integrity="sha384-hXdAvKhBpQMFTpDh0LxFF3EHhJfASv68iaqV/A0kjG1KvsyudrXkF+UtVhqyiIuX">
     <link rel="stylesheet" href="/static/css/settings-levels.css?v=20261228a" integrity="sha384-zhZS5pVn0l0w1copWDWfBA8YEozl79aS4v6M+dR7Dv98j+Mttv/RkjZSIYcJyYF8">
     <link rel="stylesheet" href="/static/css/people.css?v=20261228a" integrity="sha384-27mUjpmMGXSv+d0WL+JFukMAB/Up9/Jw9sL/SwudWKI5PQXdyccBzanjWYiKH8W3">
-    <link rel="stylesheet" href="/static/css/tables.css?v=20261117a" integrity="sha384-xi36szpAkqNFbCK7Lj1WWNXro2SOmyRpgbw5FkscjHFB+GjDO6QEeT9fCUsHN20I">
+    <link rel="stylesheet" href="/static/css/tables.css?v=20261117a" integrity="sha384-gVXVPh73uV8nl/yYkedZsZo2C8BH7+DTm5CoelmeeCljlStrsGE0m7wPOyb19SlP">
     <!-- The welcome tour (static/js/welcome-tour.js), over both skins. -->
     <link rel="stylesheet" href="/static/css/welcome-tour.css?v=20261228a" integrity="sha384-5XUe2a4HECjEHtX+E++tDp+xRWvKLvKHTYecVwua7yOK0xaVupKaShbL5eCZgD3W">
     <!-- The person's own pages from the account menu (static/js/account-pages.js). -->
@@ -976,7 +976,7 @@
                             <!-- Selection actions: laid over the toolbar row while files are selected, so the
                                  table below never moves, and Delete sits where no row's own controls are. -->
                             <div id="files-bulk-bar" class="bulk-bar" hidden>
-                                <span class="bulk-bar-count"><strong id="files-bulk-count">0</strong> selected</span>
+                                <span class="bulk-bar-count" role="status"><strong id="files-bulk-count">0</strong> selected</span>
                                 <div class="bulk-bar-actions">
                                     <button id="files-bulk-copy" class="btn btn-sm btn-secondary" type="button" title="Add the selection to Copied Items, to paste elsewhere"><svg class="icon icon-sm"><use href="#i-copy"/></svg> Copy</button>
                                     <button id="files-bulk-cut" class="btn btn-sm btn-secondary" type="button" title="Add the selection to Copied Items, to move elsewhere"><svg class="icon icon-sm"><use href="#i-move"/></svg> Cut</button>
@@ -1017,6 +1017,11 @@
                                 </div>
                             </div>
                         </aside>
+
+                        <!-- A long folder: the page draws only the rows on the screen, so the browser's own search finds
+                             only those (static/js/long-folder.js) -->
+                        <p id="files-long" class="files-long" hidden>This folder is long. Your browser's own search finds
+                            only what is on the screen here. “Find in this folder” searches all of it.</p>
 
                         <!-- File Table view -->
                         <div id="vault-files-table-wrap" class="card">
@@ -5041,8 +5046,9 @@
     <script src="/static/js/key-reminder.js?v=20261228a" integrity="sha384-U01Midb3znP1xMTme2QRx1yGno2HGyTdTL9vow8gS5qEJbmHaSrfcsyPb/6VLxoT"></script>
     <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
     <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
+    <script src="/static/js/long-folder.js?v=20261226a" integrity="sha384-qK3pEcYv97sLasIxPcH0Xq37UaSfmTVHvLaNy5EI23HD1NNVHEl9JkTk9zXhjanC"></script>
     <script src="/static/js/side-menu.js?v=20261226a" integrity="sha384-IExISZ/ieeRPAOJDOFSxnbj1kFoKyBHmL5a4xVjbyUsfXHwctr6Gs2XRf/2zLSLp"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-xP3zZfgVlTFHLwMmqFfzdu/dHnT77e0K6JVV0E9r/Av1bC9/Y3X9yD2U67pepTre"></script>
+    <script src="/static/js/app.js?v=20261228a" integrity="sha384-RjYfNihP3KRl/3KLdbg9baJuT3RWKDcC9WGeMaGCkyJXCvcYA8Kiq8nSn86uPx7N"></script>
     <script src="/static/js/between-vaults.js?v=20261225a" integrity="sha384-iUH4QPOPCTI1DhWm1JfMkugsnq8wymCV0fNjTFF1sbF6mSZb4ib76PSErYzSvZfF"></script>
     <script src="/static/js/follow.js?v=20261228a" integrity="sha384-+kDTGlmdGkDTeVJDfe2z+n2PDXw3f8tSJP53zNQyHsjVV/2Muh8OGSI2Y9vQNzoi"></script>
     <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
@@ -5072,7 +5078,7 @@
     <script src="/static/js/account-window.js?v=20261228a" integrity="sha384-1AtRj+H8QdGqXJe7O+CISLnE5IIzSzzlBxa859VhC5utkLh+jsczwrkLCqlw7fQP"></script>
     <script src="/static/js/compliance.js?v=20261228a" integrity="sha384-JmT3kIW8vYjO669Sj9LBRSPsX0uDq0bpKEYy6JaL0iTrOlIgJ9BbRm+4aySW8W/z"></script>
     <script src="/static/js/settings-decoys.js?v=20261228a" integrity="sha384-bg1gVx4sxXqGO9FmXWiXbCWSW1rGdLeWtfsJghbWzG2RtDj0pWl56lapj6kcBnB8"></script>
-    <script src="/static/js/main-vault.js?v=20261228a" integrity="sha384-xnb/JPxVvq7iMSMUuqN0AIVW+vDf5RQgd6LG8RiCtwbWgg5oTTp3+jh8jDk4+zZR"></script>
+    <script src="/static/js/main-vault.js?v=20261228a" integrity="sha384-z/4Ru6xpjEDWwlc8idCg/8zrpmq6fxQ/rq7YVw9hhYPhsmZxUkv/1fo9Bmj98FW+"></script>
     <!-- The numbers of the side menu and the line for something new, for the pages below. -->
     <script src="/static/js/live.js?v=20261228a" integrity="sha384-9YvAFy4Ynjkc8TT+A84QxpcUb7T7bHwGKFim08GTAT0vkX1p6iiH6a4KUCtSLqMi"></script>
     <script src="/static/js/vault-groups.js?v=20261228a" integrity="sha384-mJb1XsgCt7RJDVhBGzJ+83k0Jus6cfDE89XMpBzmDhB7pqvF52rERSPWi9EsmF6G"></script>

@@ -71,6 +71,8 @@
 
     function rowOf(fileId) {
         const id = String(fileId).replace(/[^0-9a-f-]/gi, '');
+        const far = LongFolder.row(id);         // of a long folder only the rows on the screen are on the page
+        if (far) return far;
         const name = document.querySelector('.file-name[data-file-id="' + id + '"]');
         return name ? name.closest('tr, .file-tile') : null;
     }

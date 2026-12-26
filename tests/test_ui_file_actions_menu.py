@@ -19,7 +19,7 @@ def test_the_one_menu_is_wired_and_the_hover_cluster_is_gone():
     idx = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     css = (ROOT / "static" / "css" / "components.css").read_text(encoding="utf-8")
 
-    assert "data-action=\"more\"" in app
+    assert "button('more', 'more', 'More actions')" in app
     assert "function openContextMenu(" in app
     assert "function runFileAction(" in app
     assert "function copyFileHash(" in app

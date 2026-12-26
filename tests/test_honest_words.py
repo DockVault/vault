@@ -100,7 +100,10 @@ def test_every_place_a_view_only_share_is_named_says_what_it_gives():
     assert "'view-only: viewable' : 'view-only: names and sizes'" in js
     assert "Recipients see the shared files' names, sizes, types and dates; they cannot open or download them." in js
     assert "and nothing more." not in js.split("function _shareViewOnlyLabel", 1)[1].split("\n}\n", 1)[0]
-    assert js.count('title="${_fileOpenTitle()}"') == 2 and 'title="Click to preview"' not in js
+    name = js.split("function _fileNameEl(", 1)[1].split("\n}\n", 1)[0]        # the name in a row, and in a tile
+    assert "el.title = _fileOpenTitle();" in name and js.count("= _fileNameEl(item, ") == 2
+    title = js.split("function _fileOpenTitle(", 1)[1].split("\n}\n", 1)[0]
+    assert "viaShareNoPreview() ?" in title and js.count("'Click to preview'") == title.count("'Click to preview'") == 1
     assert "viaShareNoPreview() ? `About file ${item.name}` : `Preview file ${item.name}`" in js
 
 

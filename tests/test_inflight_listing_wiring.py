@@ -59,9 +59,14 @@ def test_the_marker_union_is_best_effort_no_percentage():
 
 def test_the_spa_renders_an_in_flight_row_disabled_and_unselectable():
     js = APPJS.read_text(encoding="utf-8")
-    # Both the table and grid renderers short-circuit an in_progress row to a disabled render.
-    assert js.count("if (item.in_progress) {") == 2
-    assert "is-uploading" in js and "aria-disabled=\"true\"" in js
+    # Both the row and the tile short-circuit an in_progress item to a disabled render, without a name that opens it,
+    # a box or a button.
+    whiles = [part.split("\n    }\n", 1)[0] for part in js.split("if (item.in_progress) {")[1:]]
+    assert len(whiles) == 2
+    for made in whiles:
+        assert "return _uploading(_fileEl(" in made and "is-uploading" in made
+        assert not any(what in made for what in ("_fileNameEl", "_fileCheckEl", "fileActionButtons"))
+    assert "el.setAttribute('aria-disabled', 'true');" in js.split("function _uploading(", 1)[1].split("\n}\n", 1)[0]
     assert "item.uploading_by" in js
     # In-flight rows are excluded wherever a real file id is wanted (the id is synthetic): selection
     # (two sites, no checkbox) and the drop-time map of names to the files that an upload may replace.

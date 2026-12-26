@@ -22,15 +22,15 @@ def _block(head: str, end: str) -> str:
     return APP[start:APP.index(end, start) + len(end)]
 
 
-LIFTED = _block("function friendlyFileType(item) {", "\n}\n") + _block("function getFileIcon(filename) {", "\n}\n")
+LIFTED = _block("function friendlyFileType(item) {", "\n}\n") + _block("function fileIconName(filename) {", "\n}\n")
 NAMES = ["report.pdf", "song.MP3", "x.constructor", "y.__proto__", "notes", "archive.tar.gz", "a.xyz"]
 
 
 def test_a_name_that_names_an_inherited_member_is_a_file_like_any_other():
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    body = ("const iconSvg = (name) => name;\n" + LIFTED + "process.stdout.write(JSON.stringify("
-            + json.dumps(NAMES) + ".map((n) => [friendlyFileType({ type: 'file', name: n }), getFileIcon(n)])));")
+    body = (LIFTED + "process.stdout.write(JSON.stringify("
+            + json.dumps(NAMES) + ".map((n) => [friendlyFileType({ type: 'file', name: n }), fileIconName(n)])));")
     done = subprocess.run([node, "-"], input=body, capture_output=True, text=True, encoding="utf-8", timeout=60,
                           cwd=str(ROOT))
     assert done.returncode == 0, done.stdout + done.stderr

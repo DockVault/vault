@@ -28,3 +28,14 @@ html[data-density="compact"] .data-table .person-avatar { width: 22px; height: 2
 html[data-density="compact"] .vault-card-body { padding-top: .5rem; padding-bottom: .5rem; }
 
 .density-choice.selected { font-weight: 600; }
+
+/* A long folder (static/js/long-folder.js): gaps as high as the rows that are not drawn, and a row without height that
+   keeps each column as wide as it is with all of them there. The browser's own way of holding a page still while its
+   content changes is off in it: the list does that itself, and the two would move it twice. */
+.is-long { overflow-anchor: none; }
+.files-table > .is-long > .rows-gap:hover { background: none; }
+.files-table > .is-long > .rows-gap > td { padding: 0; border: 0; }
+.files-grid > .rows-gap { grid-column: 1 / -1; }
+.files-table > .is-long > .rows-gauge > td { padding-top: 0; padding-bottom: 0; border: 0; line-height: 0; }
+.rows-gauge > td > div { height: 0; overflow: hidden; visibility: hidden; }
+.files-long { margin: 0 0 var(--space-sm); font-size: var(--text-sm); color: var(--text-secondary); }
