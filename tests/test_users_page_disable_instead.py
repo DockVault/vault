@@ -328,7 +328,9 @@ for (const body of [{ detail: UNSURE, reason: 'database-unsure' }, { detail: 'bu
     catch (e) { seen.push([e.message, e.status, !!e.unanswered, !!e.unsure, serverWords(e)]); }
 }
 out(seen);
-""".replace("UNSURE", json.dumps(UNSURE)), functions=("authHeaders", "_apiRequestNow", "serverWords"), prelude=REQUEST)
+""".replace("UNSURE", json.dumps(UNSURE)),
+                functions=("authHeaders", "_listKept", "_consoleAddress", "vaultHeaderNames", "_apiRequestNow",
+                           "serverWords"), prelude=REQUEST)
     assert got == [[UNSURE, 503, True, True, UNSURE], ["busy", 503, False, False, "busy"]], got
 
 
