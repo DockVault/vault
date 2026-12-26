@@ -265,11 +265,11 @@ def test_an_encrypted_download_goes_on_with_its_own_password_after_a_lost_connec
 
 
 def test_no_download_is_left_open_when_its_key_is_not_given(page, sealed):
-    """The key locked meanwhile, and the passphrase not given: nothing begins in the browser that would never end. The
-    page shows no file of a locked vault, so the one meant is kept from before."""
+    """The key locked while the download waited for its turn, and the passphrase not given: nothing begins in the
+    browser that would never end."""
     landed = _landed(page)
-    page.evaluate("() => { const f = state.currentFiles.find((i) => i.type === 'file'); "
-                  "window.__again = () => { downloadFile(f.id, f.name); }; zkIdleLock(); }")
+    page.evaluate("() => { const f = state.currentFiles.find((i) => i.type === 'file'), of = fileAsked(f.id); "
+                  "window.__again = () => { _downloadFile(f.id, f.name, of); }; zkIdleLock(); }")
     page.evaluate("() => window.__again()")
     expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=10000)
     page.click("#confirm-modal-cancel-btn")
