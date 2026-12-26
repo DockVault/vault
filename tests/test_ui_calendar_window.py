@@ -133,6 +133,15 @@ def _series(people, *invited, **more):  # noqa: F811
 
 # ---- writing one ----
 
+def test_what_the_browser_draws_in_a_field_is_seen_on_dark_ground(win, page):
+    """The little calendar and clock were black on it."""
+    win.open("ada")
+    for theme, said in (("light", "normal"), ("dark", "dark")):
+        page.evaluate("(to) => document.documentElement.setAttribute('data-theme', to)", theme)
+        for field in ("Day", "From", "Whole days", "Repeat"):
+            assert win.box.get_by_label(field, exact=True).evaluate("(n) => getComputedStyle(n).colorScheme") == said
+
+
 def test_an_event_is_written_and_the_invited_are_asked_about_by_their_key(win, people):
     people.w.rule("choose_nobody")
     win.open("ada")

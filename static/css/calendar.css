@@ -388,6 +388,8 @@
 }
 
 /* ---- the event window (static/js/calendar_window.js, static/js/calendar_form.js) ---- */
+/* What the browser draws itself in a field (the little calendar and clock, an empty tick) is drawn for dark ground. */
+[data-theme="dark"] .cal-window :is(input, select, textarea) { color-scheme: dark; }
 .cal-window .modal-content { max-width: 480px; }
 .cal-window .modal-content.is-form { max-width: 600px; }
 .cal-window .modal-content.is-wide { max-width: 900px; }
