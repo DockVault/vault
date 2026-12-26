@@ -454,9 +454,10 @@ def test_what_is_said_of_a_reader_is_so():
             reads = [n for n in ast.walk(function) if isinstance(n, ast.Call)
                      and getattr(n.func, "id", getattr(n.func, "attr", "")) in _CALLS]
             assert reads and all(id(n) in handed for n in reads), (label, where)
-    # The control: the limit on WebSocket connects is a count in the cache, and its module says so.
+    # The control: the limit on WebSocket connects is a count in the cache, and its module says so. It also reads whether
+    # a call's connection came with a session (the cookie, and this process's memory).
     assert _stores_named((ROOT / "app/core/websocket_guard.py").read_text(encoding="utf-8")) == {
-        "rate_limiter", "check_rate_limit"}
+        "rate_limiter", "check_rate_limit", "_has_a_session", "session_cookie", "session_id"}
 
 
 def test_the_reading_finds_an_address_taken_past_the_module():

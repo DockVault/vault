@@ -18,7 +18,7 @@ from app.core import media_passage, media_server
 
 SECONDS = 5.0
 _JOINED, _TRICKLE = 1, 4
-_SERVER_INFO, _VERSION = 12, 2
+_SERVER_INFO, _ITS_VERSION = 12, 2
 
 
 class Way(NamedTuple):
@@ -73,7 +73,7 @@ def _connected(at: media_server.Server, room: str) -> tuple:
                         for number, part in media_passage.fields(bytes(value)):
                             if number == _SERVER_INFO:
                                 version = next((bytes(v).decode("ascii", "replace")[:40]
-                                                for n, v in media_passage.fields(bytes(part)) if n == _VERSION), "")
+                                                for n, v in media_passage.fields(bytes(part)) if n == _ITS_VERSION), "")
                     elif kind == _TRICKLE:
                         said = next((bytes(v) for n, v in media_passage.fields(bytes(value)) if n == 1), b"{}")
                         way = way_of(json.loads(said).get("candidate"))
