@@ -160,11 +160,15 @@ def test_the_bar_above_the_list_cuts_nothing(page: Page, person, skin, width):
         const all = Array.from(head.querySelectorAll('h2, .seg-filter, button, select, .vault-groups-switch'))
             .filter((e) => e.offsetWidth);
         const words = document.createRange();
+        // Firefox counts the room after the words in scrollWidth as well: words that end inside are not cut.
+        const inside = (e) => { words.selectNodeContents(e); const w = words.getBoundingClientRect();
+            return w.width > 0 && w.right <= e.getBoundingClientRect().right; };
+        const cut = all.filter((e) => e.scrollWidth > e.clientWidth + 1 && !inside(e));
         words.selectNodeContents(head.querySelector('h2'));
         const top = (id) => document.getElementById(id).getBoundingClientRect();
         const open = top('vaults-open-mode'), make = top('create-vault-btn');
         return {count: all.length, title: words.getClientRects().length,
-            cut: all.filter((e) => e.scrollWidth > e.clientWidth + 1 || e.getBoundingClientRect().right > edge.right + 1
+            cut: all.filter((e) => cut.includes(e) || e.getBoundingClientRect().right > edge.right + 1
                 || e.getBoundingClientRect().left < edge.left - 1
                 || e.getBoundingClientRect().right > e.parentElement.getBoundingClientRect().right + 1)
                 .map((e) => e.id || e.className || e.tagName),
