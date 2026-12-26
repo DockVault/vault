@@ -690,6 +690,43 @@ def test_what_the_server_says_changed_is_read(people):  # noqa: F811
     expect(page.event("Dinner")).to_be_visible()
 
 
+@pytest.mark.parametrize("how", ["told", "back in front", "the connection stands again"])
+def test_the_open_window_of_an_event_follows_it(people, how):  # noqa: F811
+    """As told by the server, and a phone that slept when it is looked at again."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob").open()
+    page.event("Lunch").click()
+    page.titled("Lunch")
+    note = page.window.get_by_label("A note for the organiser (optional)")
+    note.fill("Ten minutes late")
+    people.save("ada", people.draft("ada", id_, title="Dinner"))
+    people.page.evaluate({
+        "told": "() => Calendar.onEvent()",
+        "back in front": "() => document.dispatchEvent(new Event('visibilitychange'))",
+        "the connection stands again":
+            "() => window.dispatchEvent(new CustomEvent('dockvault:socket', { detail: { state: 'open' } }))"}[how])
+    page.titled("Dinner")
+    expect(page.window.locator(".cal-news")).to_have_text("ada changed the title.")
+    expect(note).to_have_value("Ten minutes late")
+    page.settled()
+    page.asked("/calendar/read")
+    page.again()                                                # nothing is new: nothing is read of it
+    assert page.asked("/calendar/read") == []
+
+
+def test_the_window_over_another_page_follows_too(people):  # noqa: F811
+    """A reminder opens it wherever the person is."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob").open()
+    page.event("Lunch").click()
+    page.titled("Lunch")
+    people.page.evaluate("() => document.getElementById('calendar-root').closest('.content-section')"
+                         ".classList.remove('active')")
+    people.save("ada", people.draft("ada", id_, title="Dinner"))
+    people.page.evaluate("() => Calendar.onEvent()")
+    page.titled("Dinner")
+
+
 def test_an_event_changed_many_times_over_makes_no_page_look_as_often(people):  # noqa: F811
     id_ = people.save("ada", people.new("ada", "bob"))
     page = Page(people, "bob").open()

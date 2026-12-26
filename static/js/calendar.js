@@ -208,7 +208,7 @@
         C.events = windows();
         readKinds();
         load();                                     // the views named their days while they were being made
-        C.timer = setInterval(() => { if (inFront()) load(); }, LOOK_AGAIN);
+        C.timer = setInterval(() => { if (inFront()) load(true); }, LOOK_AGAIN);
     }
     // What reads and writes the events: from the first time it is needed until the sign-out.
     function sitDown() {
@@ -286,7 +286,8 @@
     // ---- the events of the days shown ----
 
     // Asks what there is, reads what is new, and draws. An earlier answer that comes after a later one is dropped.
-    async function load() {
+    // `byTheClock`: nobody said that something is another one now.
+    async function load(byTheClock = false) {
         const { generation, range, views } = C;
         if (!range || !views) return;
         const turn = C.turn += 1;
@@ -308,12 +309,20 @@
             C.shown = events.map(({ id }) => id).filter((id) => C.sheets.has(id));
             C.failed = null;
             tidy();
+            follow(events, byTheClock);
         } catch (error) {
             if (over()) return;
             C.failed = window.CalendarWindow.failure(error);
         }
         views.wait(false);
         draw();
+    }
+    // The window over the page follows what happens to its event. Of one outside the days shown no tag was asked for:
+    // the window looks itself, but not each minute.
+    function follow(events, byTheClock) {
+        const id = C.window && C.window.about && C.window.about();
+        const its = id && events.find((one) => one.id === id);
+        if (id && (its || !byTheClock)) C.window.heard(its ? its.tag : null);
     }
     function keep(sheet) {
         C.sheets.delete(sheet.event.id);
@@ -323,7 +332,12 @@
         const shown = new Set(C.shown);
         for (const id of [...C.sheets.keys()].slice(0, -KEEP)) if (!shown.has(id)) C.sheets.delete(id);
     }
-    const look = () => { if (C.views && inFront()) { load(); readKinds(); } };
+    function look() {
+        if (C.views && inFront()) {
+            load();
+            readKinds();
+        } else if (!document.hidden) follow([], false);         // a window over another page looks for itself
+    }
     // The person's own kinds. Without them every event has the same colour, and that is all.
     async function readKinds() {
         const { generation } = C;
@@ -472,7 +486,7 @@
             return b;
         };
         const out = [];
-        if (C.failed) out.push(note('alert-triangle', C.failed, act('Try again', load)));
+        if (C.failed) out.push(note('alert-triangle', C.failed, act('Try again', () => load())));
         if (sheets.some((sheet) => sheet.why === 'locked')) {
             out.push(note('lock', 'Your calendar is locked. You see when something is, and not what.',
                 act('Unlock', unlock)));

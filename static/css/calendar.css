@@ -395,6 +395,14 @@
 .cal-window .modal-content.is-wide { max-width: 900px; }
 .cal-window .modal-header { padding: var(--space-md) var(--space-lg); }
 .cal-window .modal-header h3 { font-size: var(--text-xl); }
+/* what became of the event while its window stands open: below the title, which stays in sight */
+.cal-window .modal-header { flex-wrap: wrap; }
+.cal-window .modal-header h3 { flex: 1 1 0; }
+.cal-news {
+    flex: 1 1 100%; max-width: none; margin: 0; color: var(--text-primary); font-weight: 600;
+    overflow-wrap: anywhere;
+}
+.cal-news:empty { display: none; }
 .cal-window .modal-body { padding: 0; }
 .cal-window .modal-footer { flex-wrap: wrap; position: sticky; bottom: 0; z-index: 7; padding: var(--space-md) var(--space-lg); background: var(--surface-0); }
 .cal-window .modal-footer[hidden] { display: none; }

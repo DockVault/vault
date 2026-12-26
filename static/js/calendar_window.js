@@ -60,6 +60,9 @@
         const until = words().clockText(b.clock);
         return `${day(a.day)}, ${words().clockText(a.clock)} to ${a.day === b.day ? until : `${day(b.day)}, ${until}`}`;
     }
+    // What tells a button or a field from the others in its window: what it is, and its name.
+    const signOf = (node) => `${node.tagName} ${node.getAttribute('aria-label')
+        || (node.labels && node.labels[0] ? node.labels[0].textContent : node.textContent)}`;
     const placeOf = (zone) => zone.split('/').pop().replace(/_/g, ' ');
     const FAILED = {
         locked: 'This is locked, so it cannot be done. Unlock it and try again.',
@@ -150,10 +153,14 @@
         function open() {
             const status = el('p', 'cal-said');
             status.setAttribute('role', 'alert');
+            // What happened to the event while the window stands open.
+            const news = el('p', 'cal-news');
+            news.setAttribute('role', 'status');
             const place = el('div', 'cal cal-inside');
             const made = window.Dialogs.build({ title: '', body: [place, status], cls: 'cal-window' });
             const heading = made.modal.querySelector('.modal-header h3');
             heading.id = heading.id || newId();
+            made.modal.querySelector('.modal-header').append(news);
             const shut = made.close;
             const steps = [];
             const names = new Map([[me.id, me.name]]);
@@ -170,8 +177,8 @@
                 place.replaceChildren(step.box);
                 made.foot.replaceChildren(...(step.foot || []));
                 made.foot.hidden = !(step.foot || []).length;
-                status.textContent = '';
-                made.body.scrollTop = 0;
+                status.textContent = news.textContent = '';
+                made.modal.querySelector('.modal-content').scrollTop = 0;
             }
             function focus(step) {
                 const first = step.held && step.held.isConnected ? step.held : step.focus
@@ -245,6 +252,7 @@
             // One piece of work at a time. What it fails with is said below the step it was begun from.
             function working(on) {
                 busy = on;
+                if (!on && heard) follow();
                 if (on) made.modal.setAttribute('aria-busy', 'true'); else made.modal.removeAttribute('aria-busy');
             }
             async function run(work, failed) {
@@ -303,20 +311,162 @@
             }
             const nameOf = (id) => names.get(id) || 'a deleted account';
             // Everywhere in the same order: the organiser, this person, and the others by their names.
-            const learn = (event) => {
+            const learn = (sheet) => {
+                current = sheet;
+                const { event } = sheet;
                 for (const person of [...event.people, ...(event.left || [])]) {
                     if (person.name) names.set(person.id, person.name);
                 }
                 const rank = ({ id }) => (id === event.organiser ? 0 : id === me.id ? 1 : 2);
                 event.people.sort((a, b) => rank(a) - rank(b) || nameOf(a.id).localeCompare(nameOf(b.id)));
             };
-            return { made, go, show, back, close, run, ask, nameOf, learn, names,
+
+            // ---- what happens to it meanwhile ----
+
+            let current = null;                         // the event of this window, as it was read last
+            let heard = false;                          // it may be another one now
+            let reading = false;
+            // Reads the event again and shows what became of it: on the sheet at once, and in a line where something
+            // is being written or asked, which stays as it is. While the window works it waits for the end of that.
+            async function follow() {
+                heard = true;
+                if (busy || reading || closed) return;
+                reading = true;
+                while (heard && !busy && !closed) {
+                    heard = false;
+                    const was = current;
+                    const next = await desk.readOne(was.event.id).catch((error) => (error.why === 'gone' ? null : was));
+                    if (busy) heard = true;
+                    if (busy || closed || was !== current) continue;       // what is done here reads it itself
+                    if (!next) { away(); break; }
+                    if (next.event.tag === was.event.tag) continue;
+                    learn(next);
+                    const says = changes(was, next, nameOf, Boolean(top().form)).join(' ');
+                    for (const step of [...steps]) if (step.follow) step.follow(next);
+                    if (says) news.textContent = says;
+                }
+                reading = false;
+            }
+            // It is no event of this person's any more. What they write in its form stays, for them to copy.
+            function away() {
+                const text = 'This event is not in your calendar any more.';
+                if (top().form) { news.textContent = text; return; }
+                current = null;
+                show({ title: 'Event', box: el('div', 'cal-ask', line(text)),
+                    foot: [button('btn btn-primary', close, 'Close')] });
+            }
+            // For the page: the id of the event, and that it may be another one now. Its `tag`, where the page has it.
+            made.about = () => current && current.event.id;
+            made.heard = (tag = null) => { if (current && !(tag && tag === current.event.tag)) follow(); };
+            // `next` stands where `step` stood. What had the focus has it again, by its name, and a field its cursor.
+            function swap(step, next) {
+                const shown = step === top();
+                const node = shown && made.modal.contains(document.activeElement) ? document.activeElement : null;
+                steps[steps.indexOf(step)] = next;
+                if (!shown) return;
+                const held = node && [signOf(node), node.selectionStart, node.selectionEnd];
+                const scroller = made.modal.querySelector('.modal-content');
+                const [{ scrollTop }, ...said] = [scroller, status.textContent, news.textContent];
+                draw(next);
+                scroller.scrollTop = scrollTop;
+                [status.textContent, news.textContent] = said;
+                if (!held || node.isConnected) return;
+                const again = [...made.modal.querySelectorAll('button, input, select')]
+                    .find((one) => signOf(one) === held[0]);
+                (again || next.focus || next.foot[0]).focus({ preventScroll: true });
+                if (again && again.type === 'text') again.setSelectionRange(held[1], held[2]);
+            }
+            return { made, go, show, back, close, run, ask, nameOf, learn, names, swap, away,
+                sheet: () => current,
                 say: (text) => { status.textContent = text; },
+                news: (text) => { news.textContent = text; },
                 edited: () => { top().edited = true; window.Dialogs.unsaved(made.modal, true); },
                 step: top, isClosed: () => closed };
         }
 
         // ---- an event ----
+
+        const isGone = ({ event, words: w }) => event.state === 'cancelled' || Boolean(w && w.state === 'cancelled');
+        const timesOf = ({ event, words: w }) => (w && w.times.length ? w.times : event.times);
+        /*
+         * What became of an event from one sheet of it to the next, in sentences. While somebody writes in its form
+         * (`writing`) only who has answered is said, and not what.
+         */
+        function changes(was, is, nameOf, writing) {
+            const { event: e, words: w } = is;
+            const [e0, w0] = [was.event, was.words];
+            const who = e.own ? 'You' : nameOf(e.organiser);
+            if (isGone(is)) {
+                const itSays = (one) => Boolean(one) && one.state === 'cancelled';
+                if (itSays(w)) return itSays(w0) ? [] : [`${who} cancelled this.`];
+                return isGone(was) ? [] : ['This is cancelled, says the vault.'];
+            }
+            const out = [];
+            const [old, times] = [timesOf(was), timesOf(is)];
+            const [rule0, rule] = [w0, w].map((one) => (one && one.when[0].rule) || null);
+            const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+            if (e0.state === 'vote' && e.state === 'planned' && times.length) {
+                out.push(`The time is ${shortText(times[0], e.all_day)}.`);
+            } else if (w && w0 && rule && !rule0) out.push(`It repeats now: ${F.repeatText(rule)}.`);
+            else if (w && w0 && rule0 && !rule) out.push('It does not repeat any more.');
+            else if (!same(old, times)) {
+                const single = old.length === 1 && times.length === 1;
+                const starts = (list) => list.map((time) => time.slice(0, 2));
+                if (single && old[0][0] === times[0][0] && !e.all_day) {
+                    out.push(`It ends at ${words().clockText(T.local(times[0][1] * 1000, O.zone).clock)} now.`);
+                } else if (single) out.push(`${who} moved it to ${shortText(times[0], e.all_day)}.`);
+                else if (same(starts(old), starts(times))) out.push(`${who} changed single times of it.`);
+                else out.push(`${who} changed when it is.`);
+            }
+            const other = !w || !w0 ? [] : [['title', 'the title'], ['place', 'the place'], ['icon', 'the icon'],
+                ['text', 'what is said about it']].filter(([name]) => w[name] !== w0[name]).map(([, text]) => text);
+            if (e.readers !== e0.readers) other.push('who can read it');
+            if (other.length) out.push(`${who} changed ${listed(other)}.`);
+            // Who is in it, where this person sees that, and what they say.
+            const before = new Map(e0.people.map((one) => [one.id, one]));
+            const there = new Set(e.people.map((one) => one.id));
+            const names = (list) => listed(list.map((one) => nameOf(one.id)));
+            const tell = (list, one, more) => {
+                if (list.length) out.push(`${names(list)} ${list.length === 1 ? one : more}.`);
+            };
+            if (e.people_visible === e0.people_visible) {
+                const left = new Set((e.left || []).map((one) => one.id));
+                const gone = e0.people.filter((one) => !there.has(one.id));
+                tell(e.people.filter((one) => !before.has(one.id)), 'is invited now', 'are invited now');
+                tell(gone.filter((one) => left.has(one.id)), 'left', 'left');
+                tell(gone.filter((one) => !left.has(one.id)), 'is not in it any more', 'are not in it any more');
+            }
+            const said = e.people.filter((one) => one.id !== me.id && one.id !== e.organiser && before.has(one.id)
+                && one.answers.length && !same(one.answers, before.get(one.id).answers));
+            // Where a new time was made of what somebody suggested, their answer goes with it.
+            const answered = said.filter((one) => one.answers.some((its) => its.suggestion !== 'taken'));
+            if (writing) tell(answered, 'has answered meanwhile', 'have answered meanwhile');
+            else if (answered.length === 1) {
+                const [one] = answered;
+                const news = one.answers.find((its) => !before.get(one.id).answers.some((had) => same(had, its)));
+                const suggests = news && news.suggestion === 'made' ? ' and suggests another time' : '';
+                out.push(`${nameOf(one.id)} says ${SAID[(news || one.answers[0]).answer]}${suggests}.`);
+            } else tell(answered, '', 'have answered');
+            return out;
+        }
+        /*
+         * What a window does where the vault refuses because the event is another one by now: it shows the event as it
+         * is, with what was `typed`, and says what became of it. For `run`: true, it is said.
+         */
+        const anew = (W, at, typed = null) => async (error) => {
+            const over = error.status === 404 || error.why === 'gone';
+            if (!over && !['changed', 'cancelled', 'no_organiser'].includes(error.reason)) return false;
+            const was = W.sheet();
+            const next = over ? null : await desk.readOne(was.event.id).catch((e) => (e.why === 'gone' ? null : was));
+            if (W.isClosed()) return true;
+            if (!next) { W.away(); return true; }
+            if (next === was) return false;
+            W.learn(next);
+            W.show(sheetStep(W, next, at, typed || {}));
+            W.news(['It was changed just now.', ...changes(was, next, W.nameOf, false),
+                isGone(next) ? '' : typed ? 'Please answer again.' : 'Nothing was done.'].filter(Boolean).join(' '));
+            return true;
+        };
 
         // `says`: what went wrong before, said below it.
         async function look(id, start = null, says = '') {
@@ -331,11 +481,12 @@
         async function reload(W, id, start) {
             const sheet = await desk.readOne(id);
             if (W.isClosed()) return;
-            W.learn(sheet.event);
+            W.learn(sheet);
             W.show(sheetStep(W, sheet, start));
         }
 
-        function sheetStep(W, sheet, start) {
+        // `typed`: what stood in the fields of the answer before, { text, which }.
+        function sheetStep(W, sheet, start, typed = {}) {
             const { event, words: w } = sheet;
             const times = (w && w.times.length ? w.times : event.times).filter((t) => t[2] !== D.LEFT_OUT);
             const time = times.find((t) => t[0] === start) || times.find((t) => t[1] * 1000 > now()) || times[0];
@@ -344,8 +495,10 @@
             const foot = [];
             const others = event.people.filter((one) => one.id !== me.id);
             const entered = w && w.when[0];
-            const cancelled = event.state === 'cancelled' || (w && w.state === 'cancelled');
+            const cancelled = isGone(sheet);
             const box = el('div', 'cal-sheet');
+            let answered = null;
+            const step = {};
             const part = (icon, ...inside) => el('div', 'cal-part', words().icon(icon), el('div', null, ...inside));
             const again = () => reload(W, event.id, at);
             const act = async (work, tell = told) => {
@@ -355,7 +508,7 @@
                 tell(got.told);
                 await again();
             };
-            const does = (work, tell) => W.run(() => act(work, tell));
+            const does = (work, tell, kept) => W.run(() => act(work, tell), anew(W, at, kept));
 
             // What it is.
             const top = el('div', 'cal-sheet-top');
@@ -401,7 +554,8 @@
                     },
                 });
             } else if (!event.own && !cancelled && !event.organiser_deleted) {
-                foot.push(answerPart(W, sheet, at, isSeries, does));
+                answered = answerPart(W, sheet, at, isSeries, does, typed);
+                foot.push(answered.node);
             }
 
             if (sheet.why) {
@@ -447,7 +601,10 @@
                     + 'can come back, as long as you let them.'), leftPeople(W, event, left)));
             }
             drawPeople(W, sheet, at, people, null, take, cancelled);
-            if (cancelled) return goneSheet(W, sheet, { box, foot, top, others, does });
+            const follow = (next) => W.swap(step, sheetStep(W, next, at, answered ? answered.typed() : typed));
+            if (cancelled) {
+                return Object.assign(step, goneSheet(W, sheet, { box, foot, top, others, does }), { follow });
+            }
             if (event.own && others.some((one) => one.stale)) {
                 const ids = others.filter((one) => one.stale).map((one) => one.id);
                 box.append(says('lock', line(`${listed(ids.map(W.nameOf))} cannot read this event yet.`),
@@ -513,10 +670,10 @@
             }
             // An answer that was just given has the focus again: it is said with its name.
             const answers = (foot[0] || box).querySelector('.cal-answers');
-            return { title: (w && w.title) || 'Event', icon: w && w.icon, box, foot,
+            return Object.assign(step, { title: (w && w.title) || 'Event', icon: w && w.icon, box, foot, follow,
                 about: [...top.querySelectorAll('p'), ...place ? [place] : []],
                 focus: event.own ? foot[foot.length - 1]
-                    : answers && (answers.querySelector('[aria-pressed="true"]') || answers.querySelector('button')) };
+                    : answers && (answers.querySelector('[aria-pressed="true"]') || answers.querySelector('button')) });
         }
 
         // What is left of a cancelled event: the day, who was in it, and the way out of the calendar.
@@ -615,7 +772,8 @@
         const canSplit = (w) => Boolean(w) && !w.months && D.workable(w);
 
         const NOTE = 'A note for the organiser (optional)';
-        function answerPart(W, sheet, at, isSeries, does) {
+        // { node, typed() }
+        function answerPart(W, sheet, at, isSeries, does, had) {
             const { event } = sheet;
             const mine = event.people.find((one) => one.id === me.id);
             const its = mine && answerOf(event, mine, at);
@@ -624,17 +782,20 @@
                 which.setAttribute('aria-label', 'Your answer is for');
                 which.add(new Option('For all of them', 'all'));
                 which.add(new Option('Only for this one', 'one', false, Boolean(its && its.time === at)));
+                if (had.which) which.value = had.which;
             }
             const time = () => (which && which.value === 'one' ? at : ALL);
             const words_ = el('input');
             words_.type = 'text';
             words_.maxLength = 1000;
             words_.placeholder = NOTE;
+            words_.value = had.text || '';
+            const typed = () => ({ text: words_.value, which: which && which.value });
             words_.setAttribute('aria-label', NOTE);
             const row = el('div', 'cal-answers', ...ANSWERS.map(([word, text]) => {
                 const on = Boolean(its) && its.answer === word;
                 const b = button(`btn btn-secondary${on ? ' is-on' : ''}`, () => does((said) => desk.answer(sheet,
-                    { answer: word, time: time(), text: words_.value.trim() }, said)),
+                    { answer: word, time: time(), text: words_.value.trim() }, said), told, typed()),
                         on ? words().icon('check') : null, text);
                 b.setAttribute('aria-pressed', String(on));
                 return b;
@@ -650,15 +811,15 @@
                 ? `${W.nameOf(event.organiser)} took the time you suggested.` : null);
             const canWrite = sheet.by === 'key';
             if (canWrite && sheet.words.may_propose && !event.all_day) {
-                row.append(button('btn btn-secondary', () => W.go(anotherStep(W, sheet, at, time, does)),
+                row.append(button('btn btn-secondary', () => W.go(anotherStep(W, sheet, at, time, does, typed)),
                     'Another time'));
             }
-            return el('div', 'cal-answer', says_ && line(says_, asked ? 'cal-again' : null), which,
-                canWrite ? words_ : null, row);
+            return { typed, node: el('div', 'cal-answer', says_ && line(says_, asked ? 'cal-again' : null), which,
+                canWrite ? words_ : null, row) };
         }
 
         // Another time, suggested to the organiser with the answer.
-        function anotherStep(W, sheet, at, time, does) {
+        function anotherStep(W, sheet, at, time, does, typed) {
             const [start, end] = sheet.words.times.find((one) => one[0] === at);
             const l = T.local(start * 1000, O.zone);
             const field = (type, value, name) => {
@@ -693,7 +854,7 @@
                         return;
                     }
                     does((said) => desk.answer(sheet, { answer: answer.value, time: time(), text: text.value.trim(),
-                        proposes: [s, s + end - start] }, said));
+                        proposes: [s, s + end - start] }, said), told, { ...typed(), text: text.value });
                 }, 'Suggest it')],
             };
         }
@@ -741,7 +902,7 @@
                     if (!got) return;
                     saved(event.id);
                     if (quiet) W.close(); else await reload(W, event.id, at);
-                });
+                }, anew(W, at));
             };
             return {
                 title: quiet ? 'Delete this event?' : 'Cancel this event?',
@@ -898,7 +1059,7 @@
                     if (error.reason !== 'changed' || !on) return false;
                     const were = on.event.people.map((person) => person.id);
                     on = await desk.readOne(on.event.id);
-                    W.learn(on.event);
+                    W.learn(on);
                     const came = on.event.people.filter((person) => !were.includes(person.id));
                     if (came.length) {
                         form.join(came.map(({ id: its }) => ({ id: its, name: W.names.get(its) || null })));
@@ -917,6 +1078,8 @@
             const step = {
                 title: !sheet ? 'New event' : one ? 'Edit this time' : cut ? 'Edit from here on' : 'Edit event',
                 form: true, box, foot: [button('btn btn-secondary', () => W.made.close(), 'Close'), send],
+                // Who has answered meanwhile counts among those who are asked again. A new text is met at the save.
+                follow: (next) => { if (on && next.event.text_sha384 === on.event.text_sha384) on = next; },
             };
             // Written only when it is another word: Safari forgets a press on a button whose text is replaced.
             const label = () => {
@@ -993,7 +1156,7 @@
                     }
                 }
                 const W = open();
-                W.learn(sheet.event);
+                W.learn(sheet);
                 W.go(time && sheet.words.state === 'planned' ? moveStep(W, sheet, start, when)
                     : formStep(W, { sheet, one: series ? time : null, moved }));
                 return W.made;
@@ -1043,7 +1206,7 @@
                     }, async (error) => {
                         if (error.reason !== 'changed') return false;
                         const now_ = await desk.readOne(event.id);
-                        W.learn(now_.event);
+                        W.learn(now_);
                         const there = now_.words && movedTo(now_, start, when).time;
                         W.show(there ? moveStep(W, now_, start, when) : sheetStep(W, now_, start));
                         W.say('This event was changed on another page of yours meanwhile.');

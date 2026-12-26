@@ -98,6 +98,12 @@ class Window:
     def says(self, text):
         expect(self.box.locator(".modal-body")).to_contain_text(text)
 
+    def hears(self, text=None):
+        """The page says that the event may be another one now, and the window says ``text`` of it."""
+        self.page.evaluate("() => window.made.heard()")
+        if text is not None:
+            expect(self.box.locator(".cal-news")).to_have_text(text)
+
 
 def _names(world_):
     from app.core import models as m
@@ -399,6 +405,208 @@ def test_an_answer_with_a_word_reaches_the_organiser(win, people):
     expect(row).to_contain_text("Ten minutes late")
     expect(row).not_to_contain_text("Says the vault")
     expect(win.box.locator(".cal-counts")).to_have_text("1 maybe")
+
+
+def _changes(here, id_, by="ada", **changes):
+    here.save(by, here.draft(by, id_, **changes))
+
+
+def _planned(day, clock, **more):
+    return {"day": day, "clock": clock, "minutes": 60, "zone": "Europe/Athens", **more}
+
+
+def _weekly(count=4):
+    return {"every": "week", "step": 1, "days": [1], "weekStart": 1, "count": count}
+
+
+@pytest.mark.parametrize("who, change, says", [
+    ("bob", {"when": [_planned("2027-03-10", "10:00")]}, "ada moved it to {wed}."),
+    ("ada", {"when": [_planned("2027-03-10", "10:00")]}, "You moved it to {wed}."),
+    ("bob", {"when": [_planned(DAY, "09:00", minutes=90)]}, "It ends at 10:30 AM now."),
+    ("bob", {"when": [_planned(DAY, "09:00", rule=_weekly())]}, "It repeats now: Every Monday, 4 times."),
+    ("bob", {"when": [{"day": DAY, "days": 2, "allDay": True}]}, "ada moved it to Mon, Mar 1."),
+    ("bob", {"title": "Dinner", "place": "Room 2"}, "ada changed the title and the place."),
+    ("bob", {"text": "Bring a chair", "icon": "food"}, "ada changed the icon and what is said about it."),
+    ("bob", {"readers": "server"}, "ada changed who can read it."),
+    ("bob", {"when": [_planned("2027-03-10", "10:00")], "title": "Dinner"},
+     "ada moved it to {wed}. ada changed the title."),
+], ids=["moved", "one's own", "its end", "repeats", "whole days", "the words", "the icon", "who reads", "two things"])
+def test_an_open_window_follows_the_event_and_says_what_became_of_it(win, people, who, change, says):
+    """It kept the old state for as long as it stood open. Mutations: the sheet is not drawn again, a sentence for each
+    kind of change is left out: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open(who, id_)
+    win.says("Monday, March 1, 9:00 AM to 10:00 AM")
+    _changes(people, id_, **change)
+    win.hears(says.format(wed=win.when("2027-03-10", "10:00")))
+    if "title" in change:
+        win.title("Dinner")
+    if "2027-03-10" in str(change):
+        win.says("Wednesday, March 10, 10:00 AM")
+        expect(win.box.locator(".modal-body")).not_to_contain_text("March 1,")
+    win.hears()
+    expect(win.box.locator(".cal-news")).to_have_text(re.compile("."))     # it stays until something else is new
+
+
+def test_an_open_window_follows_who_answers_who_comes_and_who_goes(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    win.open("ada", id_)
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    win.hears("bob says Yes.")
+    expect(win.box.locator(".cal-counts")).to_have_text("1 yes, 1 not answered")
+    people.do("cyd", ANSWER, id_, {"answer": "no", "text": "", "proposes": [
+        at("2027-03-02", "09:00") // 1000, at("2027-03-02", "10:00") // 1000]})
+    win.hears("cyd says No and suggests another time.")
+    expect(win.box.get_by_role("button", name="Take this time")).to_be_visible()
+    for name in ("bob", "cyd"):
+        people.do(name, ANSWER, id_, {"answer": "maybe"})
+    win.hears("bob and cyd have answered.")
+    _changes(people, id_, people=[people.id[name] for name in ("ada", "bob", "cyd", "dan")])
+    win.hears("dan is invited now.")
+    people.run("bob", "desk.leave(a)", id_)
+    win.hears("bob left.")
+    expect(win.box.locator(".cal-counts")).to_have_text("1 maybe, 1 not answered")
+    win.open("cyd", id_)
+    _changes(people, id_, people=[people.id[name] for name in ("ada", "cyd")])
+    win.hears("dan is not in it any more.")
+
+
+def test_an_open_window_follows_a_vote_until_a_time_is_taken(win, people):
+    when = [_planned("2027-03-02", "09:00"), _planned("2027-03-03", "09:00")]
+    id_ = people.save("ada", people.new("ada", "bob", when=when, state="vote"))
+    win.open("bob", id_)
+    _changes(people, id_, when=[*when, _planned("2027-03-04", "09:00")])
+    win.hears("ada changed when it is.")
+    expect(win.box.locator(".cal-vote-time")).to_have_count(3)
+    _changes(people, id_, when=when[1:], state="planned")
+    win.hears(f"The time is {win.when('2027-03-03', '09:00')}.")
+    expect(win.box.get_by_role("group", name="Your answer")).to_be_visible()
+
+
+@pytest.mark.parametrize("both", [True, False], ids=["in the organiser's words", "says the vault alone"])
+def test_an_open_window_says_that_the_event_was_cancelled(win, people, both):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    if not both:
+        people.w.ask(people.w.ada, "POST", f"/calendar/events/{id_}/cancel")
+        win.hears("This is cancelled, says the vault.")
+    people.do("ada", "desk.readOne(a).then((s) => desk.cancel(s, b))", id_)
+    win.hears("ada cancelled this.")
+    expect(win.box.get_by_role("group", name="Your answer")).to_have_count(0)
+    win.says("Cancelled by ada")
+
+
+@pytest.mark.parametrize("how", ["deleted", "taken out"])
+def test_an_open_window_says_that_the_event_is_gone(win, people, how):
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    win.open("bob", id_)
+    if how == "deleted":
+        people.do("ada", "desk.readOne(a).then((s) => desk.remove(s, b))", id_)
+    else:
+        _changes(people, id_, people=[people.id["ada"], people.id["cyd"]])
+    win.hears()
+    win.says("This event is not in your calendar any more.")
+    win.hears()                                                     # nothing is followed any more
+    win.box.locator(".modal-footer").get_by_role("button", name="Close").click()
+    expect(win.box).to_have_count(0)
+
+
+def test_what_is_being_typed_stays_when_the_event_changes(win, people):
+    """With the cursor in it, and what the answer is for. Mutations: the note is not taken along, the focus goes to the
+    buttons: each caught."""
+    id_ = _series(people, "bob")
+    win.open("bob", id_, at("2027-03-08", "09:00") // 1000)
+    win.box.get_by_label("Your answer is for").select_option("one")
+    note = win.box.get_by_label("A note for the organiser (optional)")
+    note.fill("Ten minutes late")
+    note.press("ArrowLeft")
+    _changes(people, id_, place="Room 2")
+    win.hears("ada changed the place.")
+    expect(note).to_be_focused()
+    expect(note).to_have_value("Ten minutes late")
+    assert note.evaluate("(one) => one.selectionStart") == len("Ten minutes lat")
+    expect(win.box.get_by_label("Your answer is for")).to_have_value("one")
+    win.press("Maybe")
+    expect(win.box.get_by_role("button", name="Maybe")).to_have_attribute("aria-pressed", "true")
+    assert [one["time"] for one in _answers(people, id_)] == [at("2027-03-08", "09:00") // 1000]
+
+
+def _answers(people, id_, who="bob"):
+    (one,) = [one for one in people.read("ada", id_)["event"]["people"] if one["id"] == people.id[who]]
+    return one["answers"]
+
+
+def test_an_answer_to_the_old_state_shows_the_new_one_and_can_be_given_again(win, people):
+    """Pressed before the page heard of it. The window said an error and kept its old state: no press worked any more.
+    Mutation: the refusal is only said: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    win.box.get_by_label("A note for the organiser (optional)").fill("Ten minutes late")
+    _changes(people, id_, when=[_planned("2027-03-10", "10:00")])
+    win.press("Yes")
+    expect(win.box.locator(".cal-news")).to_have_text(
+        f"It was changed just now. ada moved it to {win.when('2027-03-10', '10:00')}. Please answer again.")
+    win.says("Wednesday, March 10, 10:00 AM")
+    assert _answers(people, id_) == []
+    expect(win.box.get_by_label("A note for the organiser (optional)")).to_have_value("Ten minutes late")
+    win.press("Yes")
+    expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
+    assert [one["answer"] for one in _answers(people, id_)] == ["yes"]
+
+
+@pytest.mark.parametrize("how", ["cancelled", "gone"])
+def test_an_answer_to_what_is_not_any_more_says_so(win, people, how):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    people.do("ada", f"desk.readOne(a).then((s) => desk.{'cancel' if how == 'cancelled' else 'remove'}(s, b))", id_)
+    win.press("Yes")
+    if how == "cancelled":
+        expect(win.box.locator(".cal-news")).to_have_text("It was changed just now. ada cancelled this.")
+        win.says("Cancelled by ada")
+    else:
+        win.says("This event is not in your calendar any more.")
+
+
+def test_a_form_stays_as_it_is_and_says_who_has_answered_meanwhile(win, people):
+    """Below the form the sheet is drawn anew, for whoever goes back to it."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    win.open("ada", id_)
+    win.press("Edit")
+    title = win.box.get_by_label("Title")
+    title.fill("Dinner")
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    win.hears("bob has answered meanwhile.")
+    expect(title).to_be_focused()
+    expect(title).to_have_value("Dinner")
+    # They are asked again by a new time, and count as such now.
+    win.box.get_by_label("Day", exact=True).fill("2027-03-10")
+    win.says("1 person has answered. They are asked again.")
+    win.page.keyboard.press("Escape")
+    win.press("Leave")
+    win.title("Lunch")
+    expect(win.box.locator(".cal-counts")).to_have_text("1 yes, 1 not answered")
+
+
+@pytest.mark.parametrize("comes", [True, False], ids=["saved", "not saved"])
+def test_what_happens_while_the_window_works_is_shown_when_it_has_done(win, people, comes):
+    """And what the window said of its own work stays beside it."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    win.open("bob", id_)
+    win.page.evaluate("""() => { const { answer } = window.desks.bob; const real = window.desks.bob; window.go = null;
+        const held = new Promise((go, stop) => {
+            window.go = (comes) => (comes ? go() : stop(new Error('Not now.'))); });
+        window.desks.bob = Object.freeze({ ...real,
+            answer: async (...all) => { await held; return answer(...all); } }); }""")
+    win.open("bob", id_)
+    win.press("Yes")
+    expect(win.box).to_have_attribute("aria-busy", "true")
+    people.do("cyd", ANSWER, id_, {"answer": "no"})
+    win.hears()
+    expect(win.box.locator(".cal-counts")).to_have_text("2 not answered")
+    win.page.evaluate("(comes) => window.go(comes)", comes)
+    expect(win.box.locator(".cal-counts")).to_have_text("1 yes, 1 no" if comes else "1 no, 1 not answered")
+    if not comes:
+        expect(win.box.locator(".cal-said")).to_have_text("Not now.")
 
 
 def test_a_step_says_what_it_is_to_whoever_hears_it(win, people):
