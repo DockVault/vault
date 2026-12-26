@@ -27,24 +27,25 @@ def _redis():
     return redis_client
 
 
-def _key(session_hash: str, vault_id, address: Optional[str]) -> str:
+def _key(sign_in: str, vault_id, address: Optional[str]) -> str:
     """The sign-in and the address as one digest, so that the cache holds neither."""
-    who = hashlib.sha256(f"{session_hash}\n{address or ''}".encode()).hexdigest()
+    who = hashlib.sha256(f"{sign_in}\n{address or ''}".encode()).hexdigest()
     return f"{KEY}{who}:{vault_id}"
 
 
-def to_record(session_hash: Optional[str], vault_id, address: Optional[str], *, asking_again: bool) -> bool:
+def to_record(sign_in: Optional[str], vault_id, address: Optional[str], *, asking_again: bool) -> bool:
     """Whether this read of a shared vault's details is written to the Activity log. ``asking_again``: the request says
-    that it only checks whether the access still stands (X-Access-Check)."""
-    if not asking_again or not session_hash:
+    that it only checks whether the access still stands (X-Access-Check). ``sign_in``: which sign-in asks, by a name
+    that stays the same while its session is renewed."""
+    if not asking_again or not sign_in:
         return True
     return not redis_guard.best_effort("share_openings.to_record",
-                                       lambda: _redis().exists(_key(session_hash, vault_id, address)), default=0)
+                                       lambda: _redis().exists(_key(sign_in, vault_id, address)), default=0)
 
 
-def on_record(session_hash: Optional[str], vault_id, address: Optional[str]) -> None:
+def on_record(sign_in: Optional[str], vault_id, address: Optional[str]) -> None:
     """The row of this sign-in's opening of the vault is written: the questions that follow leave none for an hour."""
-    if session_hash:
+    if sign_in:
         redis_guard.best_effort("share_openings.on_record",
-                                lambda: _redis().set(_key(session_hash, vault_id, address), "1",
+                                lambda: _redis().set(_key(sign_in, vault_id, address), "1",
                                                      ex=ON_RECORD_SECONDS))

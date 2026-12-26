@@ -28287,8 +28287,10 @@ def _note_share_opening(db: Session, request: Request, user: User, vault_id: uui
     whether the access still stands (``asking_again``) writes it only where this sign-in's opening from this address is
     not on record (app/core/share_openings.py)."""
     from app.core import share_openings
-    session_hash, address = _current_session_hash(request), get_client_ip(request)
-    if not share_openings.to_record(session_hash, vault_id, address, asking_again=asking_again):
+    # The sign-in, not its session: whoever works in the vault gets a new session every so often without a word.
+    sign_in_id = getattr(user, "_sign_in_id", None) or _current_session_hash(request)
+    address = get_client_ip(request)
+    if not share_openings.to_record(sign_in_id, vault_id, address, asking_again=asking_again):
         return
     try:
         AuditLogger(db).log_action(
@@ -28300,7 +28302,7 @@ def _note_share_opening(db: Session, request: Request, user: User, vault_id: uui
         # authorized open into a 500. Losing the audit row is acceptable; failing the open is not.
         db.rollback()
         return
-    share_openings.on_record(session_hash, vault_id, address)
+    share_openings.on_record(sign_in_id, vault_id, address)
 
 
 def _stamp_vault_view(db: Session, user: User, vault_id: uuid.UUID) -> None:

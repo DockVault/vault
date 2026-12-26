@@ -153,6 +153,21 @@ def test_another_sign_in_and_another_vault_are_on_record_for_themselves(world):
     assert [row[2] for row in world.rows] == [str(first), str(first), str(world.vault.id)]
 
 
+def test_a_session_renewed_while_the_vault_stays_open_is_the_same_sign_in(world):
+    """Whoever works in the vault gets a new session once half of its time is over, without a word: nobody opened the
+    shared vault again. Another sign-in from the same address did."""
+    world.user._sign_in_id = "sign-in-1"
+    world.get()
+    for renewed in range(1, 4):
+        world.cache.now += 15 * 60 - 60
+        world.session = f"session-1 renewed {renewed}"
+        world.get(check="1")
+    assert world.opened() == 1
+    world.user._sign_in_id = "sign-in-2"
+    world.get(check="1")
+    assert world.opened() == 2
+
+
 def test_a_vault_left_open_for_long_leaves_a_row_an_hour(world):
     world.get()
     for _ in range(5 * 60):
