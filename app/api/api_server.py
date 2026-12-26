@@ -9205,6 +9205,13 @@ def _notify_credential_change(db, kind, target, result, *, by_name, approved_by=
         # should not learn where the person went. The in-app notice keeps the address in full.
         email_change = _credential_change_notice(kind, result, by_host=(by_name == cc.HOST_OPERATOR),
                                                  mask_new_email=True, **hold)[1]
+    elif kind == cc.PASSWORD:
+        # One new password, one email: it also says what the account keeps, which the app tells beside this notice
+        # (_remind_of_ssh_keys_once_committed).
+        try:
+            email_change = (_ssh_key_reminder(db, target, opening=change) or {}).get("body")
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠ what an account keeps was left out of an email: {type(e).__name__}")
     _notify_account_change(db, target, ntype=ntype, title=title, change=change, by=by,
                            email=(old_email or "") if kind == cc.EMAIL else None, email_change=email_change,
                            target=cc.account_target(kind))
@@ -10392,8 +10399,7 @@ def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str]
     passkeys, way = _passkeys_after_a_password(db, user)
     if not (kept or devices or passkeys or temporary):
         return None
-    said = [opening or (f"Your password was {'changed' if changed else 'reset'}. "
-                        + _if_the_new_password_is_not_yours(db, user, changed=changed))]
+    said = [opening or _password_is_new(db, user, changed=changed)["body"]]
     if passkeys:
         said.append(f"Your account has {_passkeys_in_words(passkeys)}. A new password does not remove a passkey. "
                     + _passkeys_say(db, user, passkeys, way))
@@ -10446,44 +10452,50 @@ def _email_about_the_sign_in(db, email, username, said: str) -> None:
         print(f"⚠ sign-in email skipped: {type(e).__name__}")
 
 
-def _password_is_new(user, *, changed: bool) -> dict:
-    """The notice of a new password alone, as _ssh_key_reminder makes the one that also names what the account keeps.
-    (A password somebody else set has its notice from _notify_credential_change.)"""
+def _password_is_new(db, user, *, changed: bool) -> dict:
+    """The notice of a new password alone, as _ssh_key_reminder makes the one that also names what the account keeps:
+    how it came to be new, and what to do where it was somebody else (:func:`_if_the_new_password_is_not_yours`; said
+    in general where that cannot be found out). (A password somebody else set has its notice from
+    _notify_credential_change.)"""
     done = "changed" if changed else "reset"
+    try:
+        what_to_do = _if_the_new_password_is_not_yours(db, user, changed=changed)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ whom to tell of a new password could not be read: {type(e).__name__}")
+        what_to_do = "If you did not do this, contact your administrators at once."
     return {"user_id": str(user.id), "title": f"Your password was {done}", "target": account_targets.PROFILE,
-            "body": f"Your password was {done}. If you did not do this, contact your administrators at once.",
-            "email": user.email, "username": user.username}
+            "body": f"Your password was {done}. {what_to_do}", "email": user.email, "username": user.username}
 
 
 def _remind_of_ssh_keys(db, user, *, changed: bool = False, email: Optional[str] = None) -> None:
     """After a password reset by link, or the person's own change of their password (``changed``): tell the
-    account, in the app and by email, that it has a new password, and of the passkeys, SSH keys, registered devices and
-    temporary credentials it keeps. A new password ends the account's sessions and leaves these, and each signs in
+    account, in the app and by email, that it has a new password, and then of the passkeys, SSH keys, registered devices
+    and temporary credentials it keeps. A new password ends the account's sessions and leaves these, and each signs in
     without the password; someone who set a new one because another person may have had the account should look at them.
-    An account that keeps none is told of the password: whoever did not change it hears of it here first. ``email``:
-    where to write instead of the account's address, when the same save changed that too. Best-effort, after the
-    commit: it never undoes the reset or the change."""
-    notice = None
+    The new password is the title and comes first, whatever is kept: whoever did not change it hears of it here first.
+    ``email``: where to write instead of the account's address, when the same save changed that too. Best-effort, after
+    the commit: it never undoes the reset or the change."""
     try:
-        notice = _ssh_key_reminder(db, user, changed=changed)
-    except Exception as e:  # noqa: BLE001
-        print(f"⚠ SSH key reminder skipped: {type(e).__name__}")
-    try:
-        notice = notice or _password_is_new(user, changed=changed)
+        notice = _password_is_new(db, user, changed=changed)
+        try:
+            notice = {**(_ssh_key_reminder(db, user, changed=changed) or notice), "title": notice["title"]}
+        except Exception as e:  # noqa: BLE001
+            print(f"⚠ SSH key reminder skipped: {type(e).__name__}")
         _send_ssh_key_reminder({**notice, "email": email or notice["email"]})
     except Exception as e:  # noqa: BLE001
         print(f"⚠ new password notice skipped: {type(e).__name__}")
 
 
 def _remind_of_ssh_keys_once_committed(db, user) -> None:
-    """After a password somebody else set for ``user``: the same reminder, sent once the change is committed (the
-    caller's transaction is still open, and a change that is rolled back tells nobody). The person did not choose
-    this password and may not know yet that it changed; their keys and devices sign in as before. Best-effort: a
-    reminder that cannot be made never refuses the change."""
+    """After a password somebody else set for ``user``: what the account keeps, in the app, once the change is
+    committed (the caller's transaction is still open, and a change that is rolled back tells nobody). The person did
+    not choose this password and may not know yet that it changed; their keys and devices sign in as before. By email
+    it comes with the notice of the change itself (_notify_credential_change). Best-effort: a reminder that cannot be
+    made never refuses the change."""
     try:
         notice = _ssh_key_reminder(db, user, opening=PASSWORD_SET_FOR_YOU)
         if notice:
-            _after_commit_work.later(db, _SSH_KEY_REMINDERS, notice)
+            _after_commit_work.later(db, _SSH_KEY_REMINDERS, {**notice, "email": None})
     except Exception as e:  # noqa: BLE001
         print(f"⚠ SSH key reminder skipped: {type(e).__name__}")
 
@@ -14660,8 +14672,10 @@ async def update_own_account(
             pass
         answer = person_details.onto(db, UserResponse.model_validate(user), user.id)
         if "password" in changes:
-            # As after a reset by link: the new password left the account's passkeys and SSH keys where they were.
-            _remind_of_ssh_keys(db, user, changed=True, email=email_before)
+            # As after a reset by link: the new password left the account's passkeys and SSH keys where they were. (The
+            # very same password again is no news.)
+            if body.new_password != body.current_password:
+                _remind_of_ssh_keys(db, user, changed=True, email=email_before)
             stay = _passkeys_that_stay(db, user)
             answer.passkeys_that_stay, answer.passkeys_say = stay.get("passkeys_that_stay"), stay.get("passkeys_say")
         return answer

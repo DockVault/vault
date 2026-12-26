@@ -184,9 +184,10 @@ def test_a_new_password_is_emailed_though_its_notice_has_no_session_to_give(db, 
                         lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args)))
     monkeypatch.setattr(api_server, "_notify_users", lambda ids, *a, **k: list(ids))
     owner = SimpleNamespace(id=uuid.uuid4(), username="olga", email="olga@example.test")
-    api_server._send_ssh_key_reminder(api_server._password_is_new(owner, changed=False))
+    api_server._send_ssh_key_reminder(api_server._password_is_new(db, owner, changed=False))
     assert seen == [(True, "sign_in_method_changed", "olga@example.test",
-                     "Your password was reset. If you did not do this, contact your administrators at once.")]
+                     "Your password was reset. If you did not reset it, tell the person who runs the server at once. "
+                     "They can set a new password for you.")]
 
 
 # --------------------------------------------------------------------------- Email Studio

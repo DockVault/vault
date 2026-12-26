@@ -116,7 +116,9 @@ def test_where_the_vault_offers_none_none_is_named(db, told, monkeypatch):
     _temporary(db, anna)
     monkeypatch.setattr(deployment_profile, "temporary_credentials_offered", lambda settings=None: False)
     api._remind_of_ssh_keys(db, anna, changed=True)
-    assert told == [] and "temporary" not in api._what_a_removed_passkey_leaves(db, anna)
+    ((title, body, _target),) = told
+    assert title == "Your password was changed" and "temporary" not in body
+    assert "temporary" not in api._what_a_removed_passkey_leaves(db, anna)
 
 
 @pytest.mark.parametrize("how_many, says", [
@@ -131,7 +133,7 @@ def test_a_new_password_is_followed_by_how_many_there_are_and_where_they_end(db,
     made = [_temporary(db, anna) for _ in range(how_many)]
     api._remind_of_ssh_keys(db, anna)
     ((title, body, target),) = told
-    assert title == "Your account keeps its temporary credentials" and target == "#temp-creds"
+    assert title == "Your password was reset" and target == "#temp-creds"
     assert body.endswith(says) and told.emails == [body]
     db.expire_all()
     assert all(one.is_active for one in made)                   # told of, never ended: it may be the owner's own

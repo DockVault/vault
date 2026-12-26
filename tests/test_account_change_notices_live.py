@@ -161,7 +161,7 @@ def test_a_new_password_of_ones_own_is_told_by_email_too(admin, mail):
         r = ApiClient(BASE_URL).post(f"/reset/{link.split('?reset=', 1)[1]}", json={"new_password": password})
         assert r.status_code == 200, r.text
         message = mail_to(old, subject_contains="how you sign in")
-        assert message and "Your password was reset. If you did not do this" in message["text"], message
+        assert message and "Your password was reset. If you did not reset it, tell" in message["text"], message
         user["_password"] = password
         r = signed_in(user).patch("/users/me", json={"current_password": password, "new_password": password + "2",
                                                      "email": new})
