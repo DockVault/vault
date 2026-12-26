@@ -32,6 +32,9 @@
     // The waits before a read is tried again after the connection was lost (a phone that slept, a tunnel): about two
     // minutes in all, and at once when the browser says that it is back online.
     const WAITS_MS = [1000, 2000, 4000, 8000, 15000, 30000, 60000];
+    // An answer that breaks off at about the same place this often, while other requests are answered: not the line.
+    const BROKEN_MOST = 3;
+    const SAME_PLACE = 256 * 1024;
     const STALLED_MS = 60 * 1000;         // nothing arrived for this long: the answer is taken for lost
     const BUSY_MOST = 6;                  // how often "too many requests" is waited for
     const LEARNED_MS = 60 * 1000;
@@ -48,6 +51,9 @@
     function stopped() {
         return Object.assign(new Error('The copy was stopped.'), { name: 'AbortError', isTransportError: true });
     }
+
+    // An answer that broke off after ``at`` bytes.
+    const cutAt = (at) => Object.assign(new Error('short'), { shortAt: at });
 
     // How long an answer that says "too many" or "busy" asks to wait, in ms; 0 for any other.
     function busyFor(resp) {
@@ -93,6 +99,7 @@
             this.stored = stored;
             this.lastModified = Date.now();
             this.problem = null;          // the sentence of the last read that failed, for the uploader's row
+            this.said = (sentence) => sentence;      // what the row says of a refusal of the uploader's (begin)
             this._askPassword = askPassword;
             this._lacks = null;           // {password}: its vault refused this one, so the next read asks for another
             this._stretch = STRETCHES.find(([most]) => stored <= most)[1];
@@ -243,6 +250,7 @@
         async _ask(start, end) {
             const signal = this._stop.signal;
             let busy = 0;
+            const broken = { at: null, times: 0 };
             for (let tries = 0; ;) {
                 if (signal.aborted) throw stopped();
                 try {
@@ -255,6 +263,10 @@
                         await pause(e.wait, signal);
                         continue;
                     }
+                    if (await this._brokenHere(e, broken)) {
+                        throw final(`${quoted(this.name)} is damaged where it is now, so it was not copied.`);
+                    }
+                    if (signal.aborted) throw stopped();
                     if (tries >= WAITS_MS.length) {
                         throw Object.assign(new Error('The connection was lost.'),
                             { lost: true, isTransportError: true });
@@ -262,6 +274,21 @@
                     await pause(WAITS_MS[tries], signal);
                     tries += 1;
                 }
+            }
+        }
+
+        // Whether it is the file and not the line: the server ends its answer where it cannot read on.
+        async _brokenHere(e, broken) {
+            const same = e.shortAt !== undefined && broken.at !== null
+                && Math.abs(e.shortAt - broken.at) <= SAME_PLACE;
+            broken.times = e.shortAt === undefined ? 0 : same ? broken.times + 1 : 1;
+            broken.at = e.shortAt === undefined ? null : e.shortAt;
+            if (broken.times < BROKEN_MOST) return false;
+            try {
+                await apiRequest('/zk-enabled', { silent: true });
+                return true;
+            } catch (_) {
+                return false;
             }
         }
 
@@ -318,13 +345,14 @@
                 const late = new Promise((_, reject) => {
                     clock = setTimeout(() => { reject(new Error('stalled')); stop(); }, STALLED_MS);
                 });
-                const { done, value } = await Promise.race([reader.read(), late]).finally(() => clearTimeout(clock));
+                const next = reader.read().catch(() => { throw cutAt(at); });
+                const { done, value } = await Promise.race([next, late]).finally(() => clearTimeout(clock));
                 if (done) break;
                 if (at + value.length > length) { stop(); throw this._changed(); }
                 bytes.set(value, at);
                 at += value.length;
             }
-            if (at !== length) throw new Error('short');       // the line went: asked again
+            if (at !== length) throw cutAt(at);                                 // asked again
             return bytes;
         }
 
@@ -536,8 +564,34 @@
             }
         }
         if (going.length && !stillOpen(into)) return { begun: 0, failures: [...failures, NOT_OPEN] };
-        if (files.length) underWay();                  // allowed and begun; the answer comes once they are through
-        return { begun: files.length ? await uploadFiles(files) : 0, failures };
+        const kept = await askAboutEnds(files, failures);
+        if (kept.length && !stillOpen(into)) return { begun: 0, failures: [...failures, NOT_OPEN] };
+        if (kept.length) underWay();                   // allowed and begun; the answer comes once they are through
+        return { begun: kept.length ? await uploadFiles(kept) : 0, failures };
+    }
+
+    // One question before a move when something that hangs on a file ends with it: its end date, or a share or link of
+    // it. Answers the files that go.
+    async function askAboutEnds(files, failures) {
+        const ending = files.filter((f) => f.ends.length);
+        if (!ending.length) return files;
+        const others = files.filter((f) => !ending.includes(f));
+        if (document.querySelector('.modal.active')) {
+            failures.push({ name: null, why: 'another window was open when you had to be asked about them. '
+                + 'Paste again.' });
+            return others;
+        }
+        const names = ending.slice(0, 3).map((f) => quoted(f.name)).join(', ');
+        const has = (what) => ending.some((f) => f.ends.includes(what));
+        const what = [has('shared') ? 'shared' : '', has('end_date') ? 'set to be deleted on a date' : '']
+            .filter(Boolean);
+        const one = ending.length === 1;
+        const message = one ? `${names} is ${what.join(' and ')}. That ends with the move.`
+            : `${names}${ending.length > 3 ? ` and ${ending.length - 3} more` : ''} are ${what.join(' or ')}. `
+                + 'That ends with the move.';
+        const go = await showConfirm(message, one ? 'Move this file?' : `Move these ${ending.length} files?`, null,
+            one ? 'Move it' : 'Move them');
+        return go ? files : others;
     }
 
     async function begin(entry, into, settled, typed) {
@@ -572,6 +626,11 @@
         file.finishing = move ? 'Removing the original…' : 'Finalising…';
         file.asked = 0;
         file.unsure = false;
+        file.ends = move ? answer.ends_with_it || [] : [];
+        // Its own limit counts both files until the original is gone.
+        const mine = !entry.sourceVault.owner_id || String(entry.sourceVault.owner_id) === String(currentUser.id);
+        file.said = (sentence) => (move && mine && /^Your storage limit /.test(sentence)
+            ? `${sentence} A move keeps both until it is through, so it needs room for the file twice.` : sentence);
         // Called by the uploader once the copy is stored. Answers null when all is done, or what is left to say
         // ({left, again}): ``again`` when removing the original may be tried once more. ``cancelled``: the person took
         // it back while the copy was being stored, so that a move leaves the original where it is.

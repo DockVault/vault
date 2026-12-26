@@ -19417,7 +19417,8 @@ function stageForMoveCopy(id, name, type, action, opts) {
 
 // What a staged item keeps of a vault: enough to read a file from it once another vault is open (between-vaults.js).
 function _ciVault(vault) {
-    return vault ? { id: vault.id, name: vault.name, type: vault.type, has_password: vault.has_password } : null;
+    return vault ? { id: vault.id, name: vault.name, type: vault.type, has_password: vault.has_password,
+                     owner_id: vault.owner_id } : null;
 }
 
 function clearMoveCopy() {
@@ -26631,6 +26632,7 @@ const uploadManager = {
                     + 'for it in the folder. Resume asks again, and nothing is copied twice.'
                 : "The server's answer did not arrive, so it is not known whether the file was stored. Look for it "
                     + 'in the folder. Resume asks again, and nothing is stored twice.';
+            if (from && from.remote && !unanswered) it.error = from.said(it.error);
             if (err.reason === 'folder_gone' || err.reason === 'vault_gone') await this._placeIsGone(it, err.reason);
             // Refused for the vault's password, which is asked for again: it goes on once that is given.
             it.needsPassword = VAULT_PASSWORD_REFUSED.test(it.error);

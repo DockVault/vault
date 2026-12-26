@@ -24,6 +24,8 @@ import os
 from datetime import datetime, timedelta
 from typing import NamedTuple, Optional
 
+from sqlalchemy import or_
+
 from app.core.security import EncryptionError, GcmChunkStreamReader, is_gcm_chunk_stream
 from app.core.upload_attempt_header import V2_CONTENT_HEADER_BYTES, V2_CONTENT_PREFIX
 
@@ -79,6 +81,19 @@ def plain_length(stored: int, head: bytes) -> Optional[int]:
     if body - (pieces - 1) * each < SEAL_BYTES or (pieces > 1 and body - (pieces - 1) * each == SEAL_BYTES):
         return None             # a last piece too short to be one, or an empty one after others
     return body - pieces * SEAL_BYTES
+
+
+def ends_with_it(db, file) -> list:
+    """What hangs on a file and ends when it is moved, since its copy is a new file: ``end_date``, and ``shared`` for a
+    share or a public link of it that still opens."""
+    from app.core.models import PublicLink, Share
+    now = datetime.utcnow()
+    shared = (db.query(Share.id).filter(Share.target_file_id == file.id, Share.status == "active",
+                                        Share.expires_at > now).first()
+              or db.query(PublicLink.id).filter(
+                  PublicLink.target_file_id == file.id, PublicLink.revoked.is_(False),
+                  or_(PublicLink.expires_at.is_(None), PublicLink.expires_at > now)).first())
+    return (["shared"] if shared else []) + (["end_date"] if file.expires_at is not None else [])
 
 
 def _holds(blob, where, file) -> Optional[int]:

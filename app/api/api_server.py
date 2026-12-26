@@ -35548,6 +35548,8 @@ async def carry_file(
                   "name": None if closed and file.enc_name else file.original_name,
                   "enc_name": file.enc_name if closed else None,
                   "name_mark": carried_files.name_mark(file.enc_name, file.original_name)}
+        if body.action == "move":
+            answer["ends_with_it"] = carried_files.ends_with_it(db, file)
         return answer, closed and not carried_files.zero_knowledge(dest)
 
     answer, leaves = await _admitted_off_the_loop(db, _admitted, current_user)
