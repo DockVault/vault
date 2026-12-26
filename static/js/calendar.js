@@ -27,6 +27,8 @@
         method, silent: true, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const BETWEEN_LOOKS = 5000;
+    const ASK_AGAIN = 30000;                        // whether there is a calendar, where no answer came,
+    const ASKED_AT_MOST = 10;                       // and how often in all; after that the person asks
     const SPREAD = 3000;                            // an event of 200 people changes: not all their pages ask at once
     const page = () => document.getElementById('calendar-root');
     const section = () => document.getElementById('calendar-section');
@@ -108,19 +110,33 @@
 
     // ---- whether there is a calendar ----
 
+    // No answer, or that there is no room for one now, does not say that there is none: it is asked again by itself.
     async function start() {
         if (C.loading) return C.loading;
         const { generation } = C;
         C.loading = (async () => {
             let config = null;
-            try { config = await api('GET', '/calendar/config'); } catch (_) { /* then there is none */ }
+            let failed = null;
+            try {
+                config = await api('GET', '/calendar/config');
+            } catch (error) {
+                if (!error.status || error.status === 429 || error.status >= 500) failed = error;
+            }
             if (generation !== C.generation) return;            // signed out meanwhile
+            clearTimeout(C.askAgain);
+            C.asked = failed ? (C.asked || 0) + 1 : 0;
+            if (failed && C.asked < ASKED_AT_MOST) {
+                C.askAgain = setTimeout(start, (failed.retryAfterMs || ASK_AGAIN) + Math.random() * 2 * SPREAD);
+            }
             C.config = config;
+            C.unanswered = failed;
             const nav = document.getElementById('nav-calendar');
             if (nav) nav.style.display = offered() ? 'flex' : 'none';
             if (typeof reconcileNavGroupLabels === 'function') reconcileNavGroupLabels();
             if (typeof navDecided === 'function') navDecided('calendar');
             if (offered()) askWhatWaits();
+            // Whoever came to the page meanwhile stands before the line that it did not answer.
+            if (C.said && !failed) openPage();
         })().finally(() => { if (generation === C.generation) C.loading = null; });
         return C.loading;
     }
@@ -134,6 +150,7 @@
         if (C.views) C.views.stop();
         clearInterval(C.timer);
         clearTimeout(C.soon);
+        clearTimeout(C.askAgain);
         if (page()) page().replaceChildren();
         const nav = document.getElementById('nav-calendar');
         if (nav) nav.style.display = 'none';
@@ -158,6 +175,11 @@
         if (!C.config) await start();
         const root = page();
         if (!root) return;
+        C.said = Boolean(C.unanswered);
+        if (C.said) {
+            tryAgain(root, C.unanswered, () => start().then(openPage));
+            return;
+        }
         if (!offered()) {
             root.replaceChildren(el('p', 'text-secondary',
                 (C.config && C.config.reason) || 'There is no calendar here.'));
@@ -180,14 +202,17 @@
             book = await api('GET', '/calendar/book');
         } catch (error) {
             if (generation !== C.generation) return;
-            const again = el('button', 'btn btn-secondary', 'Try again');
-            again.type = 'button';
-            again.addEventListener('click', openPage);
-            root.replaceChildren(el('p', 'text-secondary', error.message || 'Your calendar could not be read.'), again);
+            tryAgain(root, error, openPage);
             return;
         }
         if (generation !== C.generation) return;
         build(root, habitsOf(book));
+    }
+    function tryAgain(root, error, work) {
+        const again = el('button', 'btn btn-secondary', 'Try again');
+        again.type = 'button';
+        again.addEventListener('click', work);
+        root.replaceChildren(el('p', 'text-secondary', error.message || 'Your calendar could not be read.'), again);
     }
 
     function build(root, habits) {

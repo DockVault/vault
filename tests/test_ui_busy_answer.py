@@ -338,7 +338,9 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     keys wait too, all in one place (afterTheWait), and so does what the page asks as it opens, on a 429 or a busy
     answer, and what it asks once after a sign-in, on a busy answer alone, but for the person's own choices, which are
     asked for again whatever kept them away (askAgainWhenTold, the fifth, and askAgainForSession; brand.js, ask, for the
-    vault's name and colours), ten times at most. The page of a link (public-link.js, redeemWhenFree) and that of a
+    vault's name and colours), ten times at most. The calendar asks whether there is one at all in the same way after a
+    sign-in (calendar.js, start), also where no answer came: half a minute apart, ten times at most.
+    The page of a link (public-link.js, redeemWhenFree) and that of a
     note's link (note-link.js) ask again too, three times at most, each later than the last, and not where they are told
     to wait over 30 seconds: a busy answer there has spent no use of the link, and whoever opened it has no account and
     no other page to go to. The page of an upload link sends a part of a file again (upload-link.js, putChunk), four
@@ -378,7 +380,8 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
                        ("app.js", "_whenSignInsAreTaken"), ("app.js", "askAgainWhenTold"), ("app.js", "ask"),
                        ("brand.js", "ask"),
                        ("public-link.js", "redeemWhenFree"), ("note-link.js", "redeemWhenFree"),
-                       ("upload-link.js", "putChunk"), ("group_calls.js", "outside")}, resends
+                       ("upload-link.js", "putChunk"), ("group_calls.js", "outside"),
+                       ("calendar.js", "start")}, resends
     assert [s for s in seen if s[1] == "_whenSignInsAreTaken"] == [("app.js", "_whenSignInsAreTaken", "429")]
     # Who asks through it: a file's preview at its three places, the reads of apiRequest, and the uploads' one way out
     # (_send).

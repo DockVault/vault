@@ -136,6 +136,61 @@ def test_the_menu_names_the_calendar_only_where_events_are_saved(people, monkeyp
         expect(people.page.locator("#calendar-root")).to_have_text("There is no calendar here.")
 
 
+@pytest.mark.parametrize("why", ["no answer", "too many questions"])
+def test_a_calendar_whose_first_question_got_no_answer_is_asked_for_again(people, why):  # noqa: F811
+    """It was gone from the menu until the page was loaded again, and with it the reminders' number."""
+    page = Page(people, "ada", started=False)
+    if why == "no answer":
+        people.lose = "next"
+    else:
+        people.page.evaluate("""() => { const was = window.apiRequest; window.apiRequest = async () => {
+            window.apiRequest = was;
+            throw Object.assign(new Error('Too many requests.'), { status: 429, retryAfterMs: 20000 }); }; }""")
+    people.page.evaluate("() => { const was = window.setTimeout; window.waits = [];"
+                         " window.setTimeout = (work, ms) => (ms < 15000 ? was(work, ms) : waits.push([work, ms])); }")
+    people.page.evaluate("() => Calendar.start()")
+    nav = "() => document.getElementById('nav-calendar').style.display"
+    assert people.page.evaluate(nav) == "none"
+    # Whoever goes there all the same is told what is, and not that there is none.
+    people.page.evaluate("""() => { document.getElementById('calendar-section').classList.add('active');
+                            window.asking = window.apiRequest;
+                            window.apiRequest = async () => { throw new Error('No answer came.'); };
+                            return Calendar.openPage(); }""")
+    expect(page.root).to_contain_text("No answer came.")
+    expect(page.root.get_by_role("button", name="Try again")).to_be_visible()
+    waits = people.page.evaluate("() => { window.apiRequest = window.asking; return waits.map(([, ms]) => ms); }")
+    least = 30000 if why == "no answer" else 20000
+    assert least <= waits[0] <= least + 6000
+    people.page.evaluate("() => { waits[waits.length - 1][0](); }")
+    expect(page.root.locator(".cal")).to_be_visible()
+    assert people.page.evaluate(nav) == "flex"
+
+
+def test_a_vault_that_never_answers_is_asked_ten_times_and_then_when_somebody_presses(people):  # noqa: F811
+    page = Page(people, "ada", started=False)
+    people.page.evaluate("""() => { window.was = window.apiRequest; window.asks = 0;
+        window.apiRequest = async () => { window.asks += 1; throw new Error('No answer came.'); }; }""")
+    people.page.clock.install()
+    people.page.evaluate("() => { document.getElementById('calendar-section').classList.add('active');"
+                         " return Calendar.start().then(() => Calendar.openPage()); }")
+    people.page.clock.run_for(20 * 60000)
+    asks = people.page.evaluate("() => window.asks")
+    assert asks == 10, asks
+    people.page.evaluate("() => { window.apiRequest = window.was; }")
+    page.root.get_by_role("button", name="Try again").click()
+    expect(page.root.locator(".cal")).to_be_visible()
+
+
+def test_a_vault_that_has_no_calendar_is_not_asked_for_it_again(people):  # noqa: F811
+    Page(people, "ada", started=False)
+    people.page.evaluate("""() => { window.asks = 0; window.apiRequest = async () => { window.asks += 1;
+        throw Object.assign(new Error('Not found'), { status: 404 }); }; }""")
+    people.page.clock.install()
+    people.page.evaluate("() => Calendar.start()")
+    people.page.clock.run_for(120000)
+    assert people.page.evaluate("() => window.asks") == 1
+
+
 def test_an_account_without_a_calendar_is_told_why(people):  # noqa: F811
     people.change = lambda answer: {"available": False, "reason": "Your organisation has no calendar."}
     page = Page(people, "ada")
