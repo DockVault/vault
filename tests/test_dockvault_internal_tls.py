@@ -544,7 +544,7 @@ def _restart_tool(tmp_path, monkeypatch, maker):
                            "DOCKVAULT_IMAGE=ghcr.io/dockvault/vault:v0.40.0\n")
     order = []
     monkeypatch.setattr(dv.subprocess, "run", _docker([(INFO, _Proc(0, "Linux|\n")), (MAKER, maker)], order))
-    for name, value in (("_container_logs_readable", True), ("_ensure_release_image", True)):
+    for name, value in (("_container_logs_readable", True), ("_ensure_release_image", True), ("_cpus_fit", True)):
         monkeypatch.setattr(tool, name, lambda *a, _v=value, **k: _v)
     for name in ("_refuse_incomplete_restore", "_refuse_a_taken_admin_port", "_say_sign_in_address",
                  "_refuse_what_the_vault_refuses"):

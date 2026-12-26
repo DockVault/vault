@@ -229,10 +229,10 @@ whom the vault is for and writes the line, with one for the database (`VAULT_DB_
 `python dockvault.py memory --for office --non-interactive` or `--memory 768m` sets it without one. Leave the compose
 files as they are: an update brings its own.
 
-The same file lets it use two processor cores (`cpus: 2.0`). For a hundred people, write `4.0`. **On a server with one
-core, write `1.0` before you start the vault**: Docker does not start a container that may use more cores than the
-server has. One core is enough for the first two rows; only large files that go in and out at the same time take
-longer there.
+How many processor cores it may use is a line too: `VAULT_CPUS`, two without one. Docker does not start a container that
+may use more cores than the server has, so on a server with one core setup writes `VAULT_CPUS=1`. One core is
+enough for the first two rows; only large files that go in and out at the same time take longer there. For a hundred
+people, write `VAULT_CPUS=4`.
 
 ## Deployment modes: combined vs split
 

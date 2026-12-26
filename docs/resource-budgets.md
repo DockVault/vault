@@ -35,8 +35,8 @@ in `.env`), the second the memory of everything together: the vault, its databas
   one second and "Shared with me" one to three.
 - **More cores help less than one would think.** The web server is one process, and its work on requests stays at about
   one core however many there are. With four cores instead of two the hundred had about an eighth more answers in the
-  same time, and waited as long for their two long lists. The compose files let the vault use two (`cpus: 2.0`), so four
-  take a change there. A server with one core needs `cpus: 1.0`: Docker does not start the vault otherwise.
+  same time, and waited as long for their two long lists. The vault may use two unless `.env` says otherwise: four are
+  `VAULT_CPUS=4`.
 - **The family and the team of five also work on one processor core**, with the database and Redis on that same core.
   Measured for ten minutes each, with the memory we advise: nothing was stopped or refused for want of room, and a
   sign-in took 0.19 seconds instead of 0.14. A page's own requests came within 0.6 seconds for the family and 1.5 for
@@ -49,6 +49,9 @@ in `.env`), the second the memory of everything together: the vault, its databas
   busy hours, 768 and 256 for the hundred. These were not measured as limits, only as enough for what was used. With
   SFTP in a container of its own (`COMPOSE_PROFILES=split`) that one gets the vault's figure as well
   (`VAULT_SFTP_MEMORY`), and with the administration on demand the vault gets 144 MiB more.
+- It also writes how many processor cores the vault may use, `VAULT_CPUS`: four for the hundred, otherwise the two of
+  the compose files, and never more than the server has. Docker does not start a container that may use more, so a server
+  with one core needs `VAULT_CPUS=1`. The SFTP server in a container of its own has `VAULT_SFTP_CPUS`, one core.
 - From 396 MiB on, or 510 with the SFTP server, the check of a password also waits until its own memory is free (Signing
   in, below). A smaller vault can meet a full moment without that room.
 - A vault takes ten sign-ins a minute from one address. Where 25 people or more come from one address, as from one
@@ -398,7 +401,7 @@ log says so once, without the file's content or name. A render process gets none
 environment, and ends itself 5 seconds after its limit should the server go away.
 
 At most one render runs for each CPU the server may use: its CPU affinity, and in a container with a
-CPU limit that limit (`cpus: 2.0` in the compose files: two renders at once), in each server process.
+CPU limit that limit (`VAULT_CPUS`, two without a line in `.env`: two renders at once), in each server process.
 More renders than CPUs would share them, and ordinary files that render well within the limit alone
 would pass it. A render beyond that waits for a place, at most 5 seconds, and
 then answers `503`, that the vault is busy, with the time to come back: the page asks again by itself while the

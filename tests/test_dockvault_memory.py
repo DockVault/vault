@@ -35,6 +35,7 @@ class _Proc:
 @pytest.fixture(autouse=True)
 def _nothing_of_this_host(monkeypatch):
     monkeypatch.setattr(dv, "tighten_secret_file", lambda _path: True)
+    monkeypatch.setattr(dv, "machine_cpus", lambda run=None: None)       # test_dockvault_cpus.py says how many
     for name in DEFAULTS:
         monkeypatch.delenv(name, raising=False)
 
@@ -185,6 +186,11 @@ def _args(*argv):
     return dv.build_parser().parse_args(list(argv))
 
 
+def _asked(tool, *shape):
+    """The memory lines the question ends with (test_dockvault_cpus.py has the processor cores)."""
+    return {name: value for name, value in tool._ask_who_for(*shape).items() if name in DEFAULTS}
+
+
 @pytest.mark.parametrize("answer, who", [("1", "family"), ("2", "team"), ("3", "office"), ("4", "busy-office"),
                                          ("5", "hundred")])
 def test_the_answer_writes_that_rows_lines(tmp_path, monkeypatch, capsys, answer, who):
@@ -210,21 +216,21 @@ def test_a_vault_that_is_there_keeps_its_figures_on_enter(tmp_path, monkeypatch,
 def test_a_new_vault_is_offered_what_the_machine_has_room_for(tmp_path, monkeypatch):
     for machine, wanted in ((960, dv.memory_for("team")), (3900, dv.memory_for("hundred")), (16 * GIB, {}), (None, {})):
         tool = _tool(tmp_path, monkeypatch, machine=machine)
-        assert tool._ask_who_for(False, False, False) == wanted, machine
+        assert _asked(tool, False, False, False) == wanted, machine
 
 
 def test_a_choice_beyond_the_machine_is_said_with_both_figures_and_can_be_taken(tmp_path, monkeypatch, capsys):
     tool = _tool(tmp_path, monkeypatch, machine=960, answers=["5"])
-    assert tool._ask_who_for(True, False, False) == dv.memory_for("hundred")
+    assert _asked(tool, True, False, False) == dv.memory_for("hundred")
     said = ("The vault, its database and its cache may then take 2 GiB together, and this machine has 960 MiB: when "
             "they need it all, the system ends one of them.")
     assert capsys.readouterr().out.count(said) == 1
     # Not taken, the question comes again.
     tool = _tool(tmp_path, monkeypatch, machine=960, answers=["5", "2"], yes=False)
-    assert tool._ask_who_for(True, False, False) == dv.memory_for("team")
+    assert _asked(tool, True, False, False) == dv.memory_for("team")
     # Nobody there to answer: the suggestion, on a machine too small for any size as well.
     tool = _tool(tmp_path, monkeypatch, machine=300, yes=None)
-    assert tool._ask_who_for(True, False, False) == dv.memory_for("team")
+    assert _asked(tool, True, False, False) == dv.memory_for("team")
 
 
 def test_figures_of_ones_own_are_asked_until_they_are_enough(tmp_path, monkeypatch, capsys):

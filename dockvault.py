@@ -57,7 +57,7 @@ MENU = [
     ("backup",  "Backup & Restore - snapshot / restore volumes + .env"),
     ("volumes", "Volumes - inspect / reuse / repoint DockVault volume sets"),
     ("storage", "Limits - storage the deployment may hold, transfers it may carry"),
-    ("memory",  "Memory - how much the vault may use, by who it is for"),
+    ("memory",  "Memory - how much memory and how many cores the vault may use"),
     ("reset",   "Reset - tear down (optionally destroy data)"),
     ("update",  "Update - upgrade / downgrade the running image"),
     ("logs",    "Logs - enable + pull the authenticated log endpoint"),
@@ -403,6 +403,13 @@ VAULT_SIZES = (
     ("hundred", "About a hundred people", 1024, 768, 256, 4),
 )
 AS_SHIPPED = "as-shipped"           # --for: the compose files' own figures, with no line in .env
+# How many of the machine's processor cores each container may use: (config key, .env name, the compose files' default),
+# by the same rule. Docker does not start a container that may use more cores than the machine has.
+CPU_ENV_KEYS = (
+    ("vault_cpus", "VAULT_CPUS", "2.0"),
+    ("vault_sftp_cpus", "VAULT_SFTP_CPUS", "1.0"),
+)
+CPUS_OF_SIZE = {"hundred": 4}       # the size of VAULT_SIZES that was measured with more than the default
 # What the administration takes in the vault's container while it runs on demand (app/core/admin_on_demand.py).
 ADMIN_ON_DEMAND_MIB = 144
 
@@ -2259,8 +2266,8 @@ def build_env_lines(cfg):
     for _cfg_key, _env_name, _default in CONTAINER_LOG_ENV_KEYS:
         if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
             bare(_env_name, str(cfg[_cfg_key]).strip())
-    # And how much memory each container may use, same rule.
-    for _cfg_key, _env_name, _default in MEMORY_ENV_KEYS:
+    # And how much memory and how many processor cores each container may use, same rule.
+    for _cfg_key, _env_name, _default in MEMORY_ENV_KEYS + CPU_ENV_KEYS:
         if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
             bare(_env_name, str(cfg[_cfg_key]).strip())
     # A dedicated pepper for account-invitation token hashes. Always written so invitation hashes are
@@ -3580,16 +3587,97 @@ def memory_suggestion(machine_mib, sftp=False, split=False, on_demand=False):
     return fits[-1] if fits else VAULT_SIZES[0][0]
 
 
-def machine_memory_mib(run=None):
-    """The MiB of memory the machine has whose Docker runs the vault (on Docker Desktop its virtual machine's), or None
-    when Docker cannot say."""
+def _docker_info_number(field, run=None):
+    """A number `docker info` gives of the machine whose Docker runs the vault (on Docker Desktop its virtual machine,
+    with a remote context that machine), or None when Docker cannot say."""
     try:
-        r = (run or subprocess.run)(["docker", "info", "--format", "{{.MemTotal}}"], capture_output=True, text=True,
+        r = (run or subprocess.run)(["docker", "info", "--format", "{{.%s}}" % field], capture_output=True, text=True,
                                     timeout=30, stdin=subprocess.DEVNULL)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     said = (getattr(r, "stdout", "") or "").strip()
-    return int(said) / MIB if getattr(r, "returncode", 1) == 0 and said.isdigit() and int(said) else None
+    return int(said) if getattr(r, "returncode", 1) == 0 and said.isdigit() and int(said) else None
+
+
+def machine_memory_mib(run=None):
+    """The MiB of memory the machine has whose Docker runs the vault, or None when Docker cannot say."""
+    total = _docker_info_number("MemTotal", run)
+    return total / MIB if total else None
+
+
+def machine_cpus(run=None):
+    """How many processor cores the machine has whose Docker runs the vault, or None when Docker cannot say."""
+    return _docker_info_number("NCPU", run)
+
+
+def cpus_number(value):
+    """The processor cores a figure of .env names (2, 1.5), or None when it is not a number above 0. Docker would take
+    0 for no limit. Pure."""
+    text = str(value or "")
+    return float(text) or None if re.fullmatch(r"\d+(\.\d+)?", text) else None
+
+
+def cpus_words(cpus):
+    """``cpus`` as people read it: 1 processor core, 1.5 processor cores. Pure."""
+    return "%g processor core%s" % (cpus, "" if cpus == 1 else "s")
+
+
+def cpus_problem(name, value, machine=None):
+    """Why ``value`` cannot be the processor cores ``name`` of .env gives (CPU_ENV_KEYS), or None: not a number, or more
+    than the ``machine`` has where that is given. Pure."""
+    if value is None:
+        return "%s has a quote that is never closed, so docker compose cannot read .env" % name
+    cpus = cpus_number(value)
+    if cpus is None:
+        return "%s=%s is not a number of processor cores: write for example 1, 1.5 or 2" % (name, _shown(str(value)))
+    return "%s=%s is more than this machine has (%s)" % (name, value, cpus_words(machine)) \
+        if machine and cpus > machine else None
+
+
+def cpus_problems(env):
+    """cpus_problem of each line of processor cores in ``env``. An empty one takes the compose files' default. Pure."""
+    return [why for why in (cpus_problem(name, env[name]) for _k, name, _d in CPU_ENV_KEYS
+                            if name in env and env[name] != "") if why]
+
+
+def cpus_for(who, machine, split=False, now=None):
+    """The lines of .env for the processor cores of a vault for ``who`` (a name in VAULT_SIZES or AS_SHIPPED; None: what
+    ``now``, the lines .env has, gives), held to what the ``machine`` has where that is known. An empty line is the
+    compose files' default. Pure."""
+    lines = {}
+    for _key, name, default in CPU_ENV_KEYS:
+        if name == "VAULT_SFTP_CPUS" and not split:
+            continue
+        shipped, has = float(default), (now or {}).get(name) or ""
+        want = cpus_number(has) or shipped if who is None else \
+            CPUS_OF_SIZE.get(who, shipped) if name == "VAULT_CPUS" else shipped
+        cpus = min(want, machine or want)
+        lines[name] = has if cpus_number(has) == cpus else "" if cpus == shipped else "%g" % cpus
+    return lines
+
+
+def cpus_beyond_machine(services, machine, env):
+    """What Docker would refuse in ``services`` (of `docker compose config --format json`) on a ``machine`` with that
+    many processor cores: a container that may use more is not started. (the sentences to print, the lines of .env that
+    put it right as {name: value}). ``env``: the lines .env has. Pure."""
+    said, lines = [], {}
+    for service in sorted(services or {}):
+        limits = services[service] if isinstance(services[service], dict) else {}
+        try:
+            cpus = float(limits.get("cpus") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not machine or cpus <= machine:
+            continue
+        said.append("Docker would not start %s: it may use %s, and this machine has %s." % (
+            service, cpus_words(cpus), cpus_words(machine)))
+        name = {"vault": "VAULT_CPUS", "vault-api": "VAULT_CPUS", "vault-sftp": "VAULT_SFTP_CPUS"}.get(service)
+        default = next((d for _k, n, d in CPU_ENV_KEYS if n == name), None)
+        if name and cpus == (cpus_number(env.get(name)) or float(default)):
+            lines[name] = "%d" % machine
+        else:                                    # not the figure .env gives: a compose file of the operator's own
+            said.append("  Its cpus stands in a compose file of your own: write %d there at most." % machine)
+    return said, lines
 
 
 def memory_beyond_machine(lines, machine_mib, split=False):
@@ -4788,9 +4876,9 @@ def new_set_config(current_env, new_prefix, new_id, engine_off=False):
         # And how much container output Docker keeps.
         **{cfg_key: (current_env.get(env_name) or "").strip() or None
            for cfg_key, env_name, _default in CONTAINER_LOG_ENV_KEYS},
-        # And how much memory each container may use.
+        # And how much memory and how many processor cores each container may use.
         **{cfg_key: (current_env.get(env_name) or "").strip() or None
-           for cfg_key, env_name, _default in MEMORY_ENV_KEYS},
+           for cfg_key, env_name, _default in MEMORY_ENV_KEYS + CPU_ENV_KEYS},
         # And where the administration is served (refuse_an_admin_surface_that_is_none has checked it).
         **{cfg_key: (current_env.get(env_name) or "").strip() or None
            for cfg_key, env_name, _default in ADMIN_SURFACE_ENV_KEYS},
@@ -8855,6 +8943,8 @@ class DockVault:
         # the version the deployment has run, whose image would not start on the newer data (as restart and setup).
         if not uses_release_image(self._load_env()):
             self._refuse_older_build("start")
+        if not self._memory_readable() or not self._cpus_fit(offer=not getattr(args, "non_interactive", False)):
+            raise SystemExit(1)
         profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
         unfinished = self._read_switch_mark() is not None
         print(pal.paint("  Starting the deployment ...", "cyan"))
@@ -9049,6 +9139,9 @@ class DockVault:
             self._refuse_beside_another("restart")
             # Before anything is built or taken down: on demand, the administration's port must be free to publish.
             self._refuse_a_taken_admin_port("restart")
+            # And a container that may use more processor cores than the machine has would not start.
+            if not self._cpus_fit(offer=not getattr(args, "non_interactive", False)):
+                raise SystemExit(1)
             # Before anything is built or taken down: the address .env gives now may strand passkeys.
             terminal = sys.stdin is not None and sys.stdin.isatty()
             self._say_sign_in_address(self._load_env().get("ALLOWED_HOSTS"),
@@ -9314,7 +9407,9 @@ class DockVault:
             for key, path in certs_flags.items():
                 self._set_env_key(env_path, key, path)
                 print(pal.paint("  Set %s=%s in .env." % (key, path), "green"))
-            self._write_memory(memory_lines)
+            # A machine with fewer processor cores than the vault may use would not start it.
+            self._write_memory(self._cpus_to_write(None, self._memory_shape(existing)["split"], self._memory_values())
+                               if memory_lines is None else memory_lines)
             not_applied = admin_surface_flags_not_applied(args, existing)
             if not_applied:
                 print(pal.paint("  Not applied to the existing .env: %s. Set the line in .env and run python "
@@ -9881,7 +9976,7 @@ class DockVault:
         sized = {"sftp": enable_sftp or split, "split": split, "on_demand": admin_surface == "on_demand"}
         memory = self._memory_from_flags(args, **sized)
         if memory is None:
-            memory = self._ask_who_for(**sized) if interactive else {}
+            memory = self._ask_who_for(**sized) if interactive else self._cpus_to_write(AS_SHIPPED, split)
 
         # What the audit log may record of personal data at most (RECORDING_PRESETS).
         preset, lock_levels = a("recording_preset"), bool(a("lock_recording_levels"))
@@ -10024,7 +10119,8 @@ class DockVault:
             "_generated_pw": generated,
             **recording,
             "keep_no_addresses": "true" if no_addresses else None,
-            **{cfg_key: memory.get(env_name) or None for cfg_key, env_name, _default in MEMORY_ENV_KEYS},
+            **{cfg_key: memory.get(env_name) or None
+               for cfg_key, env_name, _default in MEMORY_ENV_KEYS + CPU_ENV_KEYS},
         }
 
     def _resolve_cert_cfg(self, args):
@@ -10519,8 +10615,10 @@ class DockVault:
         return compose_env_values(text, ("DOCKER_LOG_MAX_SIZE", "DOCKER_LOG_MAX_FILE"))
 
     def _memory_values(self):
-        """The memory lines of .env as docker compose will give them to the compose files (compose_env_values)."""
-        return compose_env_values(self._env_text(lenient=True), [name for _k, name, _d in MEMORY_ENV_KEYS])
+        """The lines of .env for memory and processor cores as docker compose will give them to the compose files
+        (compose_env_values)."""
+        return compose_env_values(self._env_text(lenient=True),
+                                  [name for _k, name, _d in MEMORY_ENV_KEYS + CPU_ENV_KEYS])
 
     def _memory_shape(self, env):
         """What of a deployment decides how much memory it needs: SFTP, two containers, and the administration on
@@ -10530,9 +10628,10 @@ class DockVault:
                 "on_demand": admin_on_demand(self._admin_env(lenient=True))}
 
     def _memory_readable(self):
-        """False, having said why, when a memory line of .env is not a size, or less than its container needs: the
-        stack is then left as it is."""
-        problems = memory_problems(self._memory_values(), sftp_in_the_vault(self._load_env()))
+        """False, having said why, when a memory line of .env is not a size, or less than its container needs, or a line
+        for the processor cores is not a number: the stack is then left as it is."""
+        values = self._memory_values()
+        problems = memory_problems(values, sftp_in_the_vault(self._load_env())) + cpus_problems(values)
         for problem in problems:
             print(self.pal.paint("  %s; fix it in .env (or remove the line for the default). Nothing was recreated."
                                  % problem, "red"))
@@ -10562,10 +10661,43 @@ class DockVault:
         print(self.pal.paint("  " + (tail or self._refusal_tail()), "yellow"))
         raise StartRefused()
 
+    def _cpus_fit(self, offer=False, services=None):
+        """False, having said why and what to write, when a container may use more processor cores than the machine has:
+        asked before anything is pulled, built or stopped. With ``offer`` and somebody at a terminal, the line is
+        written to .env where they say so. True as well where Docker or Compose cannot say."""
+        services = services or self._compose_services()
+        said, lines = cpus_beyond_machine(services, machine_cpus(), self._memory_values()) if services else ([], {})
+        if not said:
+            return True
+        for line in said:
+            print(self.pal.paint("  " + line, "red"))
+        wanted = " and ".join("%s=%s" % line for line in lines.items())
+        if lines and offer and sys.stdin is not None and sys.stdin.isatty() and \
+                confirm("Write %s in .env?" % wanted, self.pal, default=True):
+            self._write_memory(lines)
+            return self._cpus_fit()
+        print(self.pal.paint("  %sNothing was recreated." % ("Write %s in .env. " % wanted if lines else ""), "yellow"))
+        return False
+
+    def _cpus_to_write(self, who, split, now=None):
+        """The lines of .env for the processor cores (cpus_for), having said where the machine has fewer than the
+        compose files give or than ``who`` was measured with."""
+        machine = machine_cpus()
+        lines = cpus_for(who, machine, split, now)
+        measured = CPUS_OF_SIZE.get(who)
+        if machine and measured and machine < measured:
+            print(self.pal.paint("  That size was measured with %s, and this machine has %d: at busy times people wait "
+                                 "longer." % (cpus_words(measured), machine), "yellow"))
+        elif machine and cpus_for(who, None, split, now) != lines:
+            print(self.pal.paint("  This machine has %s, and Docker starts no container that may use more: %s in .env."
+                                 % (cpus_words(machine), " and ".join("%s=%s" % line for line in lines.items()
+                                                                      if line[1])), "cyan"))
+        return lines
+
     def _ask_who_for(self, sftp, split, on_demand, now=None):
-        """The question whom the vault is for, and the memory lines of .env that follow from the answer ({}: none is
-        written). The suggestion is what this machine has room for. ``now``: the lines .env has, for a vault that is
-        there already."""
+        """The question whom the vault is for, and the lines of .env for memory and processor cores that follow from the
+        answer (an empty one: the compose files' figure). The suggestion is what this machine has room for. ``now``: the
+        lines .env has, for a vault that is there already."""
         pal, machine = self.pal, machine_memory_mib()
         suggestion = memory_suggestion(machine, sftp, split, on_demand)
         names = [size[0] for size in VAULT_SIZES] + ["own", AS_SHIPPED]
@@ -10594,7 +10726,9 @@ class DockVault:
                 print(pal.paint("  " + beyond, "yellow"))
                 if not confirm("Take it all the same?", pal, default=answer == str(default)):
                     continue
-            return lines
+            # Figures of one's own, and a vault left as it is, keep the processor cores they have.
+            keeps = who == "own" or bool(now) and who == AS_SHIPPED
+            return dict(lines, **self._cpus_to_write(None if keeps else who, split, now))
 
     def _ask_own_memory(self, sftp, split, now=None):
         """The memory lines of .env as the operator gives them, each asked until it is a size that is enough."""
@@ -10615,14 +10749,22 @@ class DockVault:
         return lines
 
     def _memory_from_flags(self, args, sftp, split, on_demand):
-        """The memory lines --for, --memory, --sftp-memory, --database-memory and --cache-memory ask for, or None when
-        none was given. An exact figure is put in the place of the one --for gives. A wrong one stops the command."""
+        """The lines of .env that --for, --memory, --sftp-memory, --database-memory, --cache-memory, --cpus and
+        --sftp-cpus ask for, or None when none was given. An exact figure is put in the place of the one --for gives. A
+        wrong one stops the command."""
         who = getattr(args, "memory_for", None) if args else None
         own = {name: (getattr(args, flag, None) or "").strip() for flag, name in (
             ("memory", "VAULT_MEMORY"), ("sftp_memory", "VAULT_SFTP_MEMORY"), ("database_memory", "VAULT_DB_MEMORY"),
             ("cache_memory", "VAULT_CACHE_MEMORY")) if args and getattr(args, flag, None) is not None}
-        if who is None and not own:
+        cpus = {name: (getattr(args, flag, None) or "").strip() for flag, name in (
+            ("cpus", "VAULT_CPUS"), ("sftp_cpus", "VAULT_SFTP_CPUS"))
+            if args and getattr(args, flag, None) is not None}
+        if who is None and not own and not cpus:
             return None
+        for name, value in cpus.items():
+            problem = cpus_problem(name, value, machine_cpus())
+            if problem:
+                self._fail(problem + ". Nothing was changed.")
         for name, value in own.items():
             problem = memory_problem(name, value, sftp and not split)
             if problem:
@@ -10630,14 +10772,16 @@ class DockVault:
         lines = {name: "" for _k, name, _d in MEMORY_ENV_KEYS} if who == AS_SHIPPED else \
             memory_for(who, sftp, split, on_demand) if who else {}
         lines.update(own)
-        beyond = memory_beyond_machine(dict(self._memory_values(), **lines), machine_memory_mib(), split)
+        now = self._memory_values()
+        lines.update(cpus if "VAULT_CPUS" in cpus else dict(self._cpus_to_write(who, split, now), **cpus))
+        beyond = memory_beyond_machine(dict(now, **lines), machine_memory_mib(), split)
         if beyond:
             print(self.pal.paint("  " + beyond, "yellow"))
         return lines
 
     def _write_memory(self, lines):
-        """Write the memory ``lines`` that differ from .env's, saying each. True when any did. An empty line means the
-        compose files' figure, so none is added for one that has no line."""
+        """Write the ``lines`` for memory and processor cores that differ from .env's, saying each. True when any did.
+        An empty line means the compose files' figure, so none is added for one that has no line."""
         now = self._memory_values()
         lines = {name: value for name, value in (lines or {}).items() if value != (now.get(name) or "")}
         for name, value in lines.items():
@@ -10646,8 +10790,9 @@ class DockVault:
         return bool(lines)
 
     def memory(self, args=None):
-        """Show how much memory the vault may use and set it: by whom the vault is for (VAULT_SIZES), or to figures of
-        the operator's own. Writes the memory lines of .env, and recreates the stack so that they take effect."""
+        """Show how much memory and how many processor cores the vault may use and set them: by whom the vault is for
+        (VAULT_SIZES), or to figures of the operator's own. Writes the lines of .env, and recreates the stack so that
+        they take effect."""
         pal = self.pal
         self._say_beside_another()
         if not os.path.exists(self._env_path()):
@@ -10660,7 +10805,15 @@ class DockVault:
             if split or name != "VAULT_SFTP_MEMORY":
                 print("  %-12s at most %s  (%s)" % (what + ":", now.get(name) or default,
                                                     "%s in .env" % name if now.get(name) else "as shipped"))
-        for problem in memory_problems(now, sftp and not split):
+        print(pal.paint("  Processor cores", "cyan"))
+        for (_key, name, default), what in zip(CPU_ENV_KEYS, ("vault", "SFTP server")):
+            if split or name != "VAULT_SFTP_CPUS":
+                print("  %-12s at most %s  (%s)" % (what + ":", now.get(name) or "%g" % float(default),
+                                                    "%s in .env" % name if now.get(name) else "as shipped"))
+        machine = machine_cpus()
+        for problem in memory_problems(now, sftp and not split) + [
+                why for why in (cpus_problem(name, now.get(name, default) or default, machine)
+                                for _key, name, default in CPU_ENV_KEYS if split or name != "VAULT_SFTP_CPUS") if why]:
             print(pal.paint("  " + problem, "red"))
         interactive = not (args and getattr(args, "non_interactive", False))
         no_restart = bool(args and getattr(args, "no_restart", False))
@@ -10671,7 +10824,8 @@ class DockVault:
             self._refuse_beside_another("memory")
         if lines is None and interactive:
             lines = self._ask_who_for(**shape, now=dict({"VAULT_MEMORY": MEMORY_ENV_KEYS[0][2]}, **{
-                name: value for name, value in now.items() if memory_mib(value)}))
+                name: value for name, value in now.items()
+                if (cpus_number if name.endswith("_CPUS") else memory_mib)(value)}))
         if not self._write_memory(lines):
             print(pal.paint("  Left unchanged.\n", "yellow"))
             return
@@ -10767,6 +10921,8 @@ class DockVault:
                             "it starts on this .env.", "yellow"))
             return
         self._refuse_memory_above_swap(services, tail)
+        if not self._cpus_fit(services=services):
+            raise StartRefused()
         refused, asked = [], 0
         for name, component in START_CHECK_SERVICES:
             service = services.get(name)
@@ -13813,6 +13969,8 @@ class DockVault:
         if not self._container_logs_readable() or not self._memory_readable():
             raise SystemExit(1)
         self._refuse_memory_above_swap(self._compose_services())
+        if not self._cpus_fit(offer=not (args and getattr(args, "non_interactive", False))):
+            raise SystemExit(1)
         env = self._load_env()
         current, version_source = self._running_version(env.get("COMPOSE_PROFILES", "combined"))
         interactive = not (args and getattr(args, "non_interactive", False))
@@ -16722,6 +16880,10 @@ def build_parser():
             memory_parser.add_argument(flag, dest=flag[2:].replace("-", "_"), metavar="SIZE",
                                        help="an exact figure, for example 512m or 1g; written as %s%s" % (
                                            name, " (only with --split)" if name == "VAULT_SFTP_MEMORY" else ""))
+        for flag, name in (("--cpus", "VAULT_CPUS"), ("--sftp-cpus", "VAULT_SFTP_CPUS")):
+            memory_parser.add_argument(flag, dest=flag[2:].replace("-", "_"), metavar="CORES",
+                                       help="how many processor cores it may use, for example 1 or 2; written as %s%s"
+                                            % (name, " (only with --split)" if name == "VAULT_SFTP_CPUS" else ""))
     mp = parsers["memory"]
     mp.add_argument("--no-restart", dest="no_restart", action="store_true",
                     help="write .env only; apply at the next start")

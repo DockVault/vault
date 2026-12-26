@@ -371,7 +371,7 @@ def _end(process: subprocess.Popen) -> None:
 
 def _cgroup_cpu_quota(root: str) -> Optional[int]:
     """The CPU quota of the control group under ``root``, in whole CPUs rounded up, or None when it has none or
-    it cannot be read. A container started with a CPU limit (``cpus: 2.0`` in the compose files) has one; the
+    it cannot be read. A container started with a CPU limit (VAULT_CPUS, which the compose files read) has one; the
     interpreter's CPU count does not see it and counts every CPU of the host."""
     try:
         with open(os.path.join(root, "cpu.max"), encoding="ascii") as limits:

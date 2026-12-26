@@ -296,7 +296,7 @@ services:
     mem_limit: &vault-api-memory ${VAULT_MEMORY:-4g}
     memswap_limit: *vault-api-memory
     pids_limit: 512
-    cpus: 2.0
+    cpus: ${VAULT_CPUS:-2.0}
     networks:
       - vault-network
     restart: unless-stopped
@@ -392,7 +392,7 @@ services:
     mem_limit: &vault-sftp-memory ${VAULT_SFTP_MEMORY:-2g}
     memswap_limit: *vault-sftp-memory
     pids_limit: 512
-    cpus: 1.0
+    cpus: ${VAULT_SFTP_CPUS:-1.0}
     networks:
       - vault-network
     restart: unless-stopped
