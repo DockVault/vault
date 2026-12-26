@@ -21,7 +21,9 @@ from test_calendar_time import _zones_both_know_alike, needs_zones
 pytestmark = pytest.mark.unit
 
 START = r"""
-vm.runInThisContext(fs.readFileSync('static/js/calendar_files.js', 'utf8'), { filename: 'calendar_files.js' });
+for (const name of ['calendar_files.js', 'calendar_desk.js']) {
+    vm.runInThisContext(fs.readFileSync(`static/js/${name}`, 'utf8'), { filename: name });
+}
 const F = window.CalendarFiles;
 const NOW = Date.parse('2027-01-20T12:00:00Z');
 const plain = (event) => { const { make, ...rest } = event; return rest; };
@@ -779,6 +781,23 @@ def test_an_event_whose_rule_this_browser_cannot_work_out_is_written_time_by_tim
         ("e-1@dockvault", datetime(2027, 3, 1, 7), datetime(2027, 3, 1, 8)),
         ("e-2@dockvault", datetime(2027, 3, 3, 7), datetime(2027, 3, 3, 8)),
         ("d-1@dockvault", datetime(2027, 3, 1), datetime(2027, 3, 3))]
+
+
+def test_an_event_whose_times_come_out_differently_here_is_written_as_it_is_shown():
+    """Another browser had other data of the zone: the page shows the event's own times, and so the file has them."""
+    got = _write("""const when = { day: '2027-03-01', clock: '09:00', zone: 'Europe/Athens', minutes: 60,
+            rule: { every: 'day', step: 1, count: 2 } };
+        const series = own({ id: 's', when });
+        for (const time of series.words.times) { time[0] += 3600; time[1] += 3600; }
+        series.words.times[1][2] = 2;
+        const moved = own({ id: 'm', when: { day: '2027-03-05', clock: '10:00', zone: 'Europe/Athens', minutes: 60 } },
+            { series: 's', replaces: series.words.times[1][0] });
+        out(F.write([series, moved], { now: NOW }));""")
+    there = Written(got)
+    assert [(e["UID"][0], *there.times(e)[0]) for e in there.events] == [
+        ("s-1@dockvault", datetime(2027, 3, 1, 8), datetime(2027, 3, 1, 9)),
+        ("m@dockvault", datetime(2027, 3, 5, 8), datetime(2027, 3, 5, 9))]
+    assert "RRULE" not in got and "RECURRENCE-ID" not in got
 
 
 @needs_zones

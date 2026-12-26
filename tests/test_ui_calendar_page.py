@@ -359,6 +359,46 @@ def test_the_key_is_asked_for_before_one_writes_and_a_refusal_is_said(people):  
     expect(page.window).to_be_visible()
 
 
+def _with(id_, **changes):
+    """The event ``id_`` in every answer, with ``changes``."""
+    def change(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            if event["id"] == id_:
+                event.update(changes)
+        return answer
+    return change
+
+
+@pytest.mark.parametrize("times", [[[10 ** 13, 10 ** 13 + 60, 0]], [["soon", "later", 0]], [None]])
+def test_an_event_that_cannot_be_drawn_takes_no_other_with_it(people, times):  # noqa: F811
+    people.save("ada", people.new("ada"))
+    id_ = people.save("ada", people.new("ada", title="Dinner"))
+    # Of an event nobody can open, its times are whatever the server says.
+    people.change = _with(id_, times=times, key=None)
+    page = Page(people, "ada").open()
+    expect(page.event("Lunch")).to_be_visible()
+    expect(page.beside).to_contain_text("One event cannot be shown here: what is written in it makes no sense")
+    page.again()
+    expect(page.event("Lunch")).to_be_visible()
+    people.change = None
+    people.page.evaluate("() => { window.lock(); window.zkEnsureUnlocked(); }")
+    page.settled()
+    expect(page.beside).not_to_contain_text("cannot be shown here")
+
+
+def test_of_an_event_with_more_times_than_a_page_writes_not_all_are_drawn(people):  # noqa: F811
+    people.save("ada", people.new("ada"))
+    id_ = people.save("ada", people.new("ada", title="Dinner"))
+    nine = at("2027-03-01", "09:00") // 1000
+    # Many before the days shown, which must not take the place of those in them.
+    times = [[nine - 90 * 86400 + n * 60, nine - 90 * 86400 + n * 60 + 60, 0] for n in range(500)]
+    times += [[nine + n * 60, nine + n * 60 + 3600, 0] for n in range(500)]
+    people.change = _with(id_, times=times, key=None)
+    page = Page(people, "ada").open()
+    expect(page.event("Lunch")).to_be_visible()
+    expect(page.event("Cannot be opened")).to_have_count(400)
+
+
 def test_an_event_that_tells_only_its_months_is_named_beside_while_it_cannot_be_read(people):  # noqa: F811
     people.save("ada", people.new("ada", months=[202703, 202703]))
     page = Page(people, "ada").open()
@@ -1001,9 +1041,12 @@ def test_signing_out_leaves_nothing_on_the_page_and_no_word_in_the_browser(peopl
     rows = json.loads(*kept.values())
     assert rows
     for name, value in rows:
-        assert re.fullmatch(f"(event|list) {uuid}( {uuid})*|key {uuid} {uuid}|own {uuid}", name), name
-        assert value == [value[0], value[1]] and re.fullmatch(mark, value[1]) if isinstance(value, list) \
-            else all(re.fullmatch("[0-9a-f]{96}|", one) for one in value.values()), value
+        assert re.fullmatch(f"(event|list) {uuid}( {uuid})*|(key|from) {uuid} {uuid}|own {uuid}", name), name
+        if isinstance(value, list):
+            assert re.fullmatch(mark, value[1]) and value[2:] == ([0] if name.startswith("event ") else []), value
+        else:
+            assert all(re.fullmatch("[0-9a-f]{96}|", one) for hashes in value.values()
+                       for one in (hashes if isinstance(hashes, list) else [hashes])), value
 
 
 def test_a_later_sign_in_still_knows_whose_key_was_taken(people):  # noqa: F811

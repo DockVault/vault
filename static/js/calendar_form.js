@@ -230,7 +230,9 @@
             const { readers, line, more: text } = chosen();
             const its = `${readers === 'nobody' && alone() ? 'Only you can read it' : line}.`;
             if (says.textContent !== its) says.textContent = its;
-            more.textContent = text;
+            more.textContent = readers !== 'nobody' ? text
+                : `${alone() ? 'Only you' : 'Only you and the people you invite'} can read this. If you lose your `
+                    + 'passphrase and your recovery key, nobody can bring your events back.';
             // An open eye where administrators can read it, a closed lock where they cannot.
             sign.replaceChildren(words().icon(readers === 'nobody' ? 'lock' : 'eye'));
             const nobody = who && [...who.options].find((one) => one.value === 'nobody');

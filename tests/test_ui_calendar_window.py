@@ -5,12 +5,14 @@ is asked before a key is used for the first time or something is lost.
 Everybody's page is the same browser page (tests/_calendar_people.py): ``win.open("bob", ...)`` opens a window as Bob.
 """
 import re
+import uuid
 
 import pytest
 from _calendar_page import _answer as page_files
 from _calendar_page import at
 from _calendar_people import ROOT, Failed, People, at_desks, plain, r, w, world  # noqa: F401
 from playwright.sync_api import expect
+from test_host_accounts import _insert
 
 from app.core import calendar as cal
 from app.core import calendar_gone, calendar_read, calendar_settings, readers
@@ -259,7 +261,8 @@ def test_who_can_open_it_is_one_line_below_the_people_and_is_kept(win, people):
     expect(who).to_be_hidden()
     win.press("Change who can open this")
     expect(who).to_be_focused()
-    win.says("Administrators cannot read it, and nobody can open it for you.")
+    win.says("Only you can read this. If you lose your passphrase and your recovery key, nobody can bring your events "
+             "back.")
     who.select_option("server")
     expect(line).to_contain_text("Administrators can read it.")
     win.says("in an approved investigation, an auditor can read it.")
@@ -819,6 +822,71 @@ def test_the_organisers_key_set_up_after_somebody_else_changed_the_account_says_
     win.press("Yes")
     win.title("Is this still the organiser?")
     win.says("Made within 14 days after an administrator changed")
+
+
+def test_an_event_under_another_key_than_the_ones_before_is_said_and_asked_about(win, people):
+    people.read("bob", people.save("ada", people.new("ada", "bob")))
+    people.new_key("ada")
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    win.says("This event came with another number for ada than before. Somebody else may have written it.")
+    win.press("Yes")
+    win.title("Is this still the organiser?")
+    win.says("This event came with another number for the organiser than their events before.")
+    win.press("It is them, send it")
+    expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
+    expect(win.box.locator(".modal-body")).not_to_contain_text("another number for ada")
+
+
+def test_an_event_that_administrators_can_read_from_now_on_says_so_before_an_answer(win, people):
+    people.w.rule("choose_nobody")
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.read("bob", id_)
+    people.save("ada", people.draft("ada", id_, readers="server"))
+    win.open("bob", id_)
+    win.says("Administrators could not read this event until now. Now they can.")
+    win.press("Yes")
+    win.title("Administrators can read this now")
+    win.press("Go back")
+    expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "false")
+    win.press("Yes")
+    win.press("Go on")
+    expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
+    expect(win.box.locator(".modal-body")).not_to_contain_text("until now")
+
+
+def test_somebody_the_vault_put_in_is_named_in_the_question_and_not_ticked(win, people):
+    people.save("ada", people.new("ada", "cyd"))
+    id_ = people.save("ada", people.new("ada", "bob"))
+    _insert(people.w, "calendar_people", event_id=uuid.UUID(id_), user_id=people.w.cyd)
+    win.open("ada", id_)
+    win.says("Not on your own list, says the vault: cyd. You have not let them read it.")
+    win.press("Edit")
+    win.box.get_by_label("Title").fill("Dinner")
+    win.press("Save")
+    win.title("Is this cyd?")
+    win.says("The vault says they are invited. They are not on your own list. If you did not invite them, go back and "
+             "take them out.")
+    expect(win.box.get_by_label("cyd can read it")).not_to_be_checked()
+    win.press("Save")
+    win.closed()
+    assert people.read("cyd", id_)["why"] == "no_key"
+
+
+def test_whose_word_an_answer_is_stands_beside_it(win, people):
+    """Bob had no key on the organiser's list when he wrote: that the words are his, the server says alone."""
+    people.w.rule("server")
+    id_ = people.save("ada", people.new("ada", "bob", readers="server"))
+    people.do("bob", ANSWER, id_, {"answer": "no", "text": "I am ill"})
+    win.open("ada", id_)
+    row = win.box.locator(".cal-person", has_text="bob")
+    expect(row).to_contain_text("I am ill")
+    expect(row).not_to_contain_text("only the vault's word")
+    people.new_key("bob")
+    people.do("bob", ANSWER, id_, {"answer": "no", "text": "I am still ill"})
+    win.open("ada", id_)
+    expect(row).to_contain_text("I am still ill")
+    expect(row).to_contain_text("That they wrote this is only the vault's word.")
 
 
 def test_an_event_goes_over_midnight(win, people):
@@ -1499,7 +1567,7 @@ def test_an_answer_to_an_earlier_time_of_the_event_is_none(win, people):
     expect(win.box.locator(".cal-person", has_text="bob")).to_contain_text("Not answered")
     win.open("bob", id_)
     expect(win.box.locator(".cal-again")).to_have_text(
-        f"The time has changed. It was {win.when(DAY, '09:00')}. Please answer again.")
+        f"The time has changed. It was {win.when(DAY, '09:00')}, says the vault. Please answer again.")
     wide = [win.box.locator(one).bounding_box()["width"] for one in (".cal-again", ".cal-answers")]
     assert wide[0] == pytest.approx(wide[1], abs=1), "it has the whole line"
     win.press("Yes")

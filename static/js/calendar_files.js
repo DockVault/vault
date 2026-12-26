@@ -741,10 +741,12 @@
             return [point('DTSTART', day, clock, zone),
                 ...(first.to > first.from ? [point('DTEND', end.day, end.clock, zone)] : [])];
         }
+        const worksOut = ({ words }) => window.CalendarDesk.agrees(words);
         for (const one of list) {
             const [entered] = one.words.when;
-            if (T.problem(entered)) {
-                // This browser cannot work out its rule, or its zone: each of its times by itself.
+            if (!worksOut(one)) {
+                // This browser cannot work out its rule or its zone, or comes to other times than the event has: each
+                // of its times by itself, as the page shows them.
                 one.words.times.filter((time) => time[2] === 0).forEach(([start, end], i) => {
                     const lines = [[start, 'DTSTART'], [end, 'DTEND']].map(([at, name]) => (one.words.all_day
                         ? point(name, T.local(at * 1000, 'UTC').day) : `${name}:${utc(at * 1000)}`));
@@ -754,8 +756,8 @@
             }
             const lines = span(entered);
             const series = one.series && byId.get(one.series);
-            const its = series && series.words.when[0];
-            if (its && !T.problem(its)) {
+            const its = series && worksOut(series) ? series.words.when[0] : null;
+            if (its) {
                 const at = its.allDay ? T.local(one.replaces * 1000, 'UTC')
                     : T.local(one.replaces * 1000, its.zone);
                 lines.push(point('RECURRENCE-ID', at.day, its.allDay ? undefined : at.clock, its.zone));

@@ -4,6 +4,7 @@ an answer never comes. tests/_calendar_people.py makes the pages."""
 import base64
 import hashlib
 import json
+import uuid
 
 import pytest
 
@@ -565,7 +566,8 @@ def test_what_could_not_be_opened_is_only_written_over_by_a_yes(people):  # noqa
     draft = {**people.new("ada", "bob", title="New"), "id": id_}
     work = "desk.readOne(a.id).then((s) => desk.save({ ...a, base: s }, b))"
     got = people.run("ada", work, draft, {})
-    assert _whats(got["asks"]) == ["over"] and got["asks"][0]["why"] == "no_key"
+    assert _whats(got["asks"]) == ["over", "keys"] and got["asks"][0]["why"] == "no_key"
+    assert [one["unlisted"] for one in got["asks"][1]["people"]] == ["no list"], "who was in it, only the server says"
     people.do("ada", work, draft)
     assert people.read("bob", id_)["words"]["title"] == "New"
 
@@ -953,7 +955,7 @@ def test_a_note_from_another_key_than_the_event_was_given_to_is_said(people):  #
     id_ = people.save("ada", people.new("ada", "bob"))
     people.do("bob", "desk.readOne(a).then((s) => desk.answer(s, { answer: 'no' }, b))", id_)
     work = "desk.readOne(a).then((s) => desk.notes({ ...s, list: { ...s.list, [b]: c || s.list[b] } }))"
-    assert [people.run("ada", work, id_, people.id["bob"], key)[0]["differs"] for key in (None, "0" * 96)] == [
+    assert [people.run("ada", work, id_, people.id["bob"], key)[0]["unproved"] for key in (None, "0" * 96)] == [
         False, True]
 
 
@@ -965,3 +967,215 @@ def test_the_notes_are_read_to_the_last_one(people, monkeypatch):  # noqa: F811
     got = people.run("ada", "desk.readOne(a).then((s) => desk.notes(s))", id_)
     assert sorted(one["person"] for one in got) == sorted(people.id[name] for name in ("bob", "cyd", "dan"))
     assert len([one for one in people.answers if "/notes" in one[2]]) == 3
+
+
+# ---- a server that writes events itself ----
+
+FORGE = """async ({ kind = 'event', owner, subject, number, copies, words, to }) => {
+    // Somebody with the server's place in the middle and a key of their own, who knows everybody's public keys.
+    const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-384' }, true, ['deriveBits']);
+    const raw = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+    const url = (bytes) => btoa(String.fromCharCode(...bytes));
+    const hex = (bytes) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const pem = `-----BEGIN PRIVATE KEY-----\\n${url(new Uint8Array(await crypto.subtle.exportKey('pkcs8',
+        pair.privateKey)))}\\n-----END PRIVATE KEY-----`;
+    const mine = await window.lib.importPrivateKeyPEM(pem, false);
+    const keys = CalendarKeys.make({ lib: window.lib, me: owner === to.id ? 'x' : owner, privateKey: () => mine,
+        fingerprint: async () => 'none' });
+    const point = Uint8Array.from(atob(to.point), (c) => c.charCodeAt(0));
+    const people = [{ id: owner === to.id ? 'x' : owner }, { id: to.id, point }];
+    const made = await keys.seal(kind, words, { owner, subject, number, copies, savedAt: 1700000000000, people });
+    return { text: made.text, text_sha384: made.sha384, key: made.keys[to.id].key,
+        key_sha384: made.keys[to.id].key_sha384, sender_key: url(raw) };
+}"""
+
+
+def _forged(people, name, id_, *, owner, number, words, copies=0, kind="event"):  # noqa: F811
+    """What a server hands to ``name`` that has written a text itself, under a key of its own."""
+    point = people.run(name, "window.parts[a].keys.own().then((own) => btoa(String.fromCharCode(...own.point)))", name)
+    return people.page.evaluate(FORGE, {
+        "kind": kind, "owner": people.id[owner], "subject": id_, "number": number, "copies": copies, "words": words,
+        "to": {"id": people.id[name], "point": point}})
+
+
+def _instead(id_, **changes):
+    """The event ``id_`` in every answer, with ``changes``."""
+    def change(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            if event["id"] == id_:
+                event.update(json.loads(json.dumps(changes)))
+        return answer
+    return change
+
+
+def test_an_event_in_somebodys_name_that_they_did_not_save_is_said(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    words = people.read("ada", id_)["words"]
+    made = _forged(people, "ada", id_, owner="ada", number=1, words={**words, "title": "Pay the invoice"})
+    people.page.evaluate("() => window.kept.ada.clear()")
+    people.change = _instead(id_, **made)
+    sheet = people.read("ada", id_)
+    assert (sheet["words"]["title"], sheet["by"]) == ("Pay the invoice", "key")
+    assert {"what": "sender", "people": [people.id["ada"]]} in sheet["doubts"]
+
+
+@pytest.mark.parametrize("lie", ["the list is for another key", "there is no list", "it is no event of theirs"])
+def test_a_list_that_is_kept_from_the_organiser_is_said(people, lie):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob", people_visible=False))
+    there = json.loads(json.dumps(people.read("ada", id_)["event"]["list"]))
+    people.change = _instead(id_, **{
+        "the list is for another key": {"list": {**there, "key_sha384": "0" * 96}}, "there is no list": {"list": None},
+        "it is no event of theirs": {"own": False, "list": None}}[lie])
+    sheet = people.read("ada", id_)
+    assert _doubts(sheet) == ["list"] and sheet["event"]["own"] is True
+    # Whoever is in it by the server's word is asked about before the next save.
+    asked = people.run("ada", "desk.readOne(a).then((s) => desk.save(desk.draftOf(s, { title: 'Dinner' }), {}))", id_)
+    assert [(one["id"], one["unlisted"]) for ask in asked["asks"] for one in ask["people"]] == [
+        (people.id["bob"], "no list")]
+
+
+def test_an_event_of_somebody_elses_is_none_of_ones_own_whatever_the_server_says(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.change = _instead(id_, own=True)
+    assert people.read("bob", id_)["event"]["own"] is False
+
+
+def _put_in(people, id_, name):  # noqa: F811
+    """The server puts ``name`` into the event, and says that they have a key."""
+    who = {"id": people.id[name], "name": name, "answers": [], "has_key": True, "stale": False}
+
+    def change(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            if event["id"] == id_ and all(one["id"] != who["id"] for one in event["people"]):
+                event["people"].append(who)
+        return answer
+    return change
+
+
+def test_somebody_the_vault_put_into_the_event_is_asked_about_before_a_save(people):  # noqa: F811
+    people.save("ada", people.new("ada", "cyd"))                    # so their key had a yes
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.change = _put_in(people, id_, "cyd")
+    ask = "desk.readOne(a).then((s) => desk.save(desk.draftOf(s, { title: 'Dinner' }), {}))"
+    [keys] = people.run("ada", ask, id_)["asks"]
+    assert [(one["id"], one["is"], one["unlisted"]) for one in keys["people"]] == [(people.id["cyd"], "new", "list")]
+    # A copy of it, as one time of a series or the rest of one gets, asks the same.
+    copy = "desk.readOne(a).then((s) => desk.save({ ...desk.draftOf(s), id: desk.newId(), base: null }, {}))"
+    [keys] = people.run("ada", copy, id_)["asks"]
+    assert [one["id"] for one in keys["people"]] == [people.id["cyd"]]
+    # Cancelling asks nothing and gives them nothing.
+    people.page.evaluate("() => window.asked.splice(0)")
+    with pytest.raises(Failed):                                     # the real server does not have them in it
+        people.run("ada", "desk.readOne(a).then((s) => desk.cancel(s, {}))", id_)
+    sent = people.page.evaluate("() => window.asked.filter(([, method]) => method === 'PUT').map((one) => one[3])")
+    assert sent and all("key" not in one for body in sent for one in body["people"] if one["id"] == people.id["cyd"])
+
+
+def test_a_yes_to_somebody_the_vault_put_in_is_asked_once(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    cyd = people.id["cyd"]
+    _insert(people.w, "calendar_people", event_id=uuid.UUID(id_), user_id=people.w.cyd)
+    asked = []
+    people.save("ada", people.draft("ada", id_, title="Dinner"), asked)
+    assert [one["id"] for ask in asked for one in ask["people"]] == [cyd]
+    asked.clear()
+    people.save("ada", people.draft("ada", id_, title="Supper"), asked)
+    assert asked == [] and people.read("cyd", id_)["words"]["title"] == "Supper"
+
+
+def test_an_answer_the_vault_wrote_in_somebodys_name_is_said(people):  # noqa: F811
+    people.w.rule("server")
+    id_ = people.save("ada", people.new("ada", "bob", readers="server"))
+    people.do("bob", "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes' }, b))", id_)
+    notes = "desk.readOne(a).then((s) => desk.notes(s))"
+    [note] = people.run("ada", notes, id_)
+    assert (note["differs"], note["unproved"]) == (False, False)
+    words = {"answer": "no", "time": -1, "revision": 1, "to": [NINE, NINE + 3600], "text": "I am ill", "proposes": None}
+    made = _forged(people, "ada", id_, owner="bob", number=1, words=words, copies=1, kind="note")
+
+    def lie(answer):
+        for one in answer.get("notes", []) if isinstance(answer, dict) else []:
+            one.update(answer="no", **made)
+        return answer
+    people.change = lie
+    [note] = people.run("ada", notes, id_)
+    assert (note["text"], note["answer"], note["why"]) == ("I am ill", "no", None)
+    assert (note["differs"], note["unproved"]) == (False, True)
+
+
+def test_an_older_answer_in_the_place_of_a_newer_one_is_said(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    work = "desk.readOne(a).then((s) => desk.answer(s, b, c))"
+    notes = "desk.readOne(a).then((s) => desk.notes(s))"
+    people.do("bob", work, id_, {"answer": "yes", "text": "Gladly"})
+    people.change = lambda answer: older.update(json.loads(json.dumps(answer))) or answer
+    older = {}
+    [first] = people.run("ada", notes, id_)
+    people.change = None
+    people.do("bob", work, id_, {"answer": "no", "text": "I am ill"})
+    [second] = people.run("ada", notes, id_)
+    assert (first["older"], second["older"]) == (False, False)
+    people.change = lambda answer: older if isinstance(answer, dict) and "notes" in answer else answer
+    [again] = people.run("ada", notes, id_)
+    assert (again["text"], again["older"]) == ("Gladly", True)
+
+
+def test_an_event_that_administrators_can_read_from_now_on_is_asked_about_once(people):  # noqa: F811
+    people.w.rule("choose_nobody")
+    id_ = people.save("ada", people.new("ada", "bob"))
+    assert people.read("bob", id_)["doubts"] == []
+    people.save("ada", people.draft("ada", id_, readers="server"))
+    assert people.read("ada", id_)["doubts"] == [], "they did it themselves"
+    work = "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes', text: 'Between us' }, b))"
+    assert _doubts(people.read("bob", id_)) == ["wider"]
+    assert _doubts(people.read("bob", id_)) == ["wider"], "until they said yes to it"
+    asked = []
+    people.do("bob", work, id_, asked=asked)
+    people.do("bob", work, id_, asked=asked)
+    assert _whats(asked) == ["wider"] and _doubts(people.read("bob", id_)) == []
+    # On another device of the organiser's, which saw it before: their own key says that it was them.
+    people.page.evaluate("([id]) => { const [name] = [...window.kept.ada.keys()].filter((k) => k.endsWith(id)"
+                         " && k.startsWith('event ')); window.kept.ada.set(name, [1, 'x', 0]); }", [id_])
+    assert people.read("ada", id_)["doubts"] == []
+
+
+def test_ones_own_event_the_vault_alone_opens_to_administrators_is_said_and_asked_about(people):  # noqa: F811
+    people.w.rule("choose_nobody")
+    id_ = people.save("ada", people.new("ada", "bob"))
+    words = {**people.read("ada", id_)["words"], "title": "Dinner"}
+    made = _forged(people, "ada", id_, owner="ada", number=2, words=words, copies=1)
+    people.change = _instead(id_, **made, revision=2, readers="server")
+    assert "wider" in _doubts(people.read("ada", id_))
+    got = people.run("ada", "desk.readOne(a).then((s) => desk.save(desk.draftOf(s), {}))", id_)
+    assert "wider" in _whats(got["asks"])
+
+
+def test_an_organisers_events_under_another_key_are_said_until_somebody_says_yes(people):  # noqa: F811
+    first = people.save("ada", people.new("ada", "bob"))
+    id_ = people.save("ada", people.new("ada", "bob"))
+    assert people.read("bob", first)["doubts"] == []
+    words = {**people.read("ada", id_)["words"], "title": "Come to the side door"}
+    people.change = _instead(id_, **_forged(people, "bob", id_, owner="ada", number=1, words=words))
+    sheet = people.read("bob", id_)
+    assert sheet["words"]["title"] == "Come to the side door"
+    assert sheet["doubts"] == [{"what": "sender", "people": [people.id["ada"]]}]
+    got = people.run("bob", "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes' }, {}))", id_)
+    assert [(one["what"], one["came"]) for one in got["asks"]] == [("organiser", True)]
+    people.change = None
+
+    # The organiser really has another key: it is asked about once, and their older events are no doubt.
+    people.new_key("ada")
+    later = [people.save("ada", people.new("ada", "bob")) for _ in range(2)]
+    assert [_doubts(people.read("bob", one)) for one in later] == [["sender"], ["sender"]]
+    asked = []
+    for one in later:
+        people.do("bob", "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes' }, b))", one, asked=asked)
+    assert _whats(asked) == ["organiser"]
+    assert [_doubts(people.read("bob", one)) for one in (*later, first)] == [[], [], []]
+
+
+def test_an_event_from_another_key_than_the_one_somebody_was_invited_with_is_said(people):  # noqa: F811
+    people.save("bob", people.new("bob", "ada"))                    # bob said yes to ada's key
+    people.new_key("ada")
+    id_ = people.save("ada", people.new("ada", "bob"))
+    assert _doubts(people.read("bob", id_)) == ["sender"]

@@ -3,7 +3,7 @@
  * is given and nothing else: it asks no server, opens no key, and keeps nothing. Every text is put in with textContent.
  *
  *     const views = CalendarViews.mount(root, { zone, view, day, ... });     what a person set, see DEFAULTS
- *     views.set(items);                                                      what takes place in the days shown
+ *     views.set(items);          what takes place in the days shown; gives those that have no place on any day
  *
  * An item is one time of one event:
  *
@@ -1211,9 +1211,17 @@
         return {
             // What takes place in the days asked for. While something is moved it waits: the views draw again after.
             set(items) {
-                S.things = items.map((i) => placed(i, O.zone))
-                    .sort((x, y) => T.daysBetween(y.first, x.first) || y.band - x.band || (x.a || 0) - (y.a || 0));
+                const not = [];
+                S.things = items.flatMap((i) => {
+                    try {
+                        return [placed(i, O.zone)];
+                    } catch (_) {
+                        not.push(i);
+                        return [];
+                    }
+                }).sort((x, y) => T.daysBetween(y.first, x.first) || y.band - x.band || (x.a || 0) - (y.a || 0));
                 if (!S.held) draw();
+                return not;
             },
             // Something a person changed in their settings.
             change(more) { Object.assign(O, more); draw(); },

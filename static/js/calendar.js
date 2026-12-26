@@ -6,9 +6,9 @@
  * them here. What was opened stays in this page's memory only, and goes when the key is locked or the person signs out.
  *
  * What this browser remembers, for each account by itself: of each event the last number and the beginning of its hash,
- * so that an older state shown again is noticed, and whose key this person said yes to, as the account's id and the
- * key's hash. No name, no word and no time of an event. It stays at a sign-out: what a server could have emptied by
- * ending the session would notice nothing.
+ * so that an older state shown again is noticed, and whether administrators could read it; and whose key this person
+ * said yes to or somebody's events came with, as the account's id and the key's hash. No name, no word and no time of
+ * an event. It stays at a sign-out: what a server could have emptied by ending the session would notice nothing.
  */
 (function () {
     'use strict';
@@ -19,6 +19,7 @@
     const DAY = 86400000;
     const LOOK_AGAIN = 60000;                       // while the page is in front
     const KEEP = 1000;                              // how many opened events are kept beside those shown
+    const MOST_DRAWN = 400;                         // times of one event, as many as this page writes into one
 
     const C = { generation: 0, locks: 0, config: null, loading: null };    // the rest: once the page was opened
 
@@ -366,12 +367,14 @@
             C.failed = null;
             tidy();
             follow(events, byTheClock);
+            draw();
         } catch (error) {
             if (over()) return;
             C.failed = window.CalendarWindow.failure(error);
+            draw();
+        } finally {
+            if (!over()) views.wait(false);
         }
-        views.wait(false);
-        draw();
     }
     // The window over the page follows what happens to its event. Of one outside the days shown no tag was asked for:
     // the window looks itself, but not each minute.
@@ -563,8 +566,9 @@
         const mine = e.people.find((one) => one.id === C.config.me);
         const own = C.kinds && window.CalendarKinds.of(C.kinds.words, e);
         const may = e.own && w && !gone && !vote && !w.months && D.workable(w);
-        return times.map((time) => {
+        return shownOf(times).map((time) => {
             const [start, end] = time;
+            if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) throw new Error('no time');
             const said = mine && window.CalendarWindow.answerOf(e, mine, start);
             // While it is a vote no time is settled, whatever was said to it.
             const answer = e.own ? (vote ? 'maybe' : null) : !said ? 'ask'
@@ -586,13 +590,32 @@
         });
     }
 
+    // Of an event with more times than any page writes, those of the days shown, and of these not more than that:
+    // beside each other they would take the page longer with every one.
+    function shownOf(times) {
+        if (times.length <= MOST_DRAWN || !C.range) return times;
+        const [from, to] = [T.addDays(C.range.first, -1), T.addDays(C.range.last, 2)]
+            .map((day) => T.moment(day, '00:00', 'UTC') / 1000);
+        return times.filter(([start, end]) => start < to && end >= from).slice(0, MOST_DRAWN);
+    }
+
+    // Each event by itself: one that cannot be drawn takes no other with it, and is said.
     function draw() {
         const sheets = C.shown.map((id) => C.sheets.get(id).sheet);
-        C.views.set(sheets.flatMap(itemsOf));
-        C.side.replaceChildren(...notes(sheets));
+        const items = [];
+        const not = new Set();
+        for (const sheet of sheets) {
+            try {
+                items.push(...itemsOf(sheet));
+            } catch (_) {
+                not.add(sheet.event.id);
+            }
+        }
+        for (const item of C.views.set(items)) not.add(item.event);
+        C.side.replaceChildren(...notes(sheets, not.size));
     }
     // What stands beside the small month: what is not shown, and why.
-    function notes(sheets) {
+    function notes(sheets, broken) {
         const note = (icon, text, ...more) => el('div', 'cal-says', words().icon(icon), el('div', null,
             el('p', null, text), ...more));
         const act = (text, onClick) => {
@@ -612,6 +635,10 @@
         if (hidden) {
             out.push(note('info', `${hidden === 1 ? 'One event is' : `${hidden} events are`} not shown here: `
                 + `${hidden === 1 ? 'its days are' : 'their days are'} written only in what cannot be opened now.`));
+        }
+        if (broken) {
+            out.push(note('alert-triangle', `${broken === 1 ? 'One event' : `${broken} events`} cannot be shown here: `
+                + `what is written in ${broken === 1 ? 'it' : 'them'} makes no sense to this page.`));
         }
         return out;
     }

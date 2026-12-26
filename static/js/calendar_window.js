@@ -105,6 +105,9 @@
             asked: `Some of these answers may be to an earlier time.${own ? ' Ask again if it matters.' : ''}`,
             more: 'There is more in this event than this page can show. Reload the page.',
             older: 'You have seen a newer state of this event on this device. This one is older.',
+            sender: own ? 'The vault says this event is yours, but it was not saved by you.'
+                : `This event came with another number for ${who} than before. Somebody else may have written it.`,
+            wider: 'Administrators could not read this event until now. Now they can.',
             list: 'Your own list of who can open this does not fit this event.',
             later: `Added after the event was last saved, says the vault: ${who}.`,
             gone: [named.length ? `In the event, but not any more for the vault: ${listed(named.map((id) => nameOf(id)))}.`
@@ -165,7 +168,7 @@
                 return `It repeats ${text[0].toLowerCase()}${text.slice(1)} now.`;
             }
             return `The time has changed.${event.was === undefined || same ? ''
-                : ` It was ${shortText([event.was], event.all_day)}.`}`;
+                : ` It was ${shortText([event.was], event.all_day)}, says the vault.`}`;
         }
         // The one time of a draft in short words, where it has one.
         const SHORT = { weekday: 'short', day: 'numeric', month: 'short' };
@@ -459,7 +462,7 @@
             }
             const keeps = ({ event: one }) => !one.own && one.people.some((its) => its.id === me.id
                 && its.answers.some((answer) => answer.suggestion === 'kept'));
-            if (keeps(is) && !keeps(was)) out.push(`${who} keeps the time.`);
+            if (keeps(is) && !keeps(was)) out.push(`${who} keeps the time, says the vault.`);
             const other = !w || !w0 ? [] : [['title', 'the title'], ['place', 'the place'], ['icon', 'the icon'],
                 ['text', 'what is said about it']].filter(([name]) => w[name] !== w0[name]).map(([, text]) => text);
             if (e.readers !== e0.readers) other.push('who can read it');
@@ -807,6 +810,12 @@
                 if (notes && its && canSee && (!note || note.why)) about.push(el('small', null, 'Says the vault.'));
                 if (note && note.differs) about.push(el('small', 'is-warning',
                     'The note with it says something else.'));
+                if (note && note.older) {
+                    about.push(el('small', 'is-warning', 'You have seen a newer answer of theirs.'));
+                }
+                if (note && note.unproved) {
+                    about.push(el('small', null, 'That they wrote this is only the vault\'s word.'));
+                }
                 if (note && note.text) about.push(el('small', 'cal-text', note.text));
                 const suggested = canSee && its ? its.suggestion : null;
                 if (suggested === 'taken') about.push(el('small', null, 'Suggested this time.'));
@@ -814,7 +823,7 @@
                     about.push(el('small', null, `Suggests ${whenText(note.proposes, event.all_day, O.zone)}`));
                     const single = w && !event.all_day && w.when.length === 1 && !w.when[0].rule;
                     const its_ = el('div', 'cal-both');
-                    if (event.own && single && its.time === ALL && !note.differs) {
+                    if (event.own && single && its.time === ALL && !note.differs && !note.older) {
                         its_.append(button('btn btn-secondary btn-sm',
                             () => does.take(note.proposes, person.id, note.number), 'Take this time'));
                     }
@@ -1502,9 +1511,13 @@
         left: out('Somebody has left', (who, single) => `${who} ${single ? 'has' : 'have'} left this event, and nobody `
             + 'else can bring them back. When you save, they are taken out and cannot come back by themselves either, '
             + 'unless you let them.'),
-        organiser: ({ key }, nameOf) => ({
+        wider: plain('wider', 'Administrators can read this now', () => [
+            'Until now only the people invited could. From now on administrators can read this event, and what is '
+            + 'written with the answers.'], 'Go on'),
+        organiser: ({ key, came }, nameOf) => ({
             title: 'Is this still the organiser?',
-            box: [line('The vault shows another number for the organiser now than the one this event came with. '
+            box: [line((came ? 'This event came with another number for the organiser than their events before. '
+                : 'The vault shows another number for the organiser now than the one this event came with. ')
                 + `That it is theirs is only the vault's word. If it matters, ask them for it first. ${WHERE}`), keyText(key),
             key.flagged ? el('p', 'is-warning', FLAGGED) : null].filter(Boolean),
             yes: 'It is them, send it', take: (said) => { said.organiser = key.sha384; },
@@ -1514,16 +1527,19 @@
             const ticks = new Map();
             const rows = people.map((one) => {
                 const name = nameOf(one.id);
+                const unlisted = one.unlisted ? el('p', 'is-warning', `The vault says they are invited. ${
+                    one.unlisted === 'list' ? 'They are not on your own list.' : 'Your own list cannot be opened here.'
+                } If you did not invite them, go back and take them out.`) : null;
                 if (one.is === 'none') {
-                    return el('li', 'cal-key', el('b', null, name),
+                    return el('li', 'cal-key', el('b', null, name), unlisted,
                         line('Has not set up a passphrase yet, so they see when it is and not what is written.',
                             'cal-soft'));
                 }
                 const tick = el('input');
                 tick.type = 'checkbox';
-                tick.checked = one.is === 'new' && !one.flagged;
+                tick.checked = one.is === 'new' && !one.flagged && !one.unlisted;
                 ticks.set(one.id, tick);
-                return el('li', 'cal-key', el('b', null, name), keyText(one),
+                return el('li', 'cal-key', el('b', null, name), keyText(one), unlisted,
                     one.is === 'changed' ? el('p', 'is-warning', 'This is another number than the one you said yes to.')
                         : null,
                     one.flagged ? el('p', 'is-warning', FLAGGED) : null,
