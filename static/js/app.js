@@ -13896,6 +13896,8 @@ const _NOTIF_VAULT_TARGET = /^#vault\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 // in full before use, and an id only ever selects an element the page has drawn itself.
 const _UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const _TAB_TARGET = new RegExp('^#(shared/by-me|notes/shared|uploadlinks/drops)(?:/(' + _UUID_PATTERN + '))?$');
+// A line about an event of the calendar opens it: "#calendar/" and its id.
+const _EVENT_TARGET = new RegExp('^#calendar/(' + _UUID_PATTERN + ')$');
 const _VAULT_LINKS_TARGET = new RegExp('^#vault/(' + _UUID_PATTERN + ')/public-links(?:/(' + _UUID_PATTERN + '))?$');
 
 // Waits, briefly, for an element the page is still drawing, then scrolls to it and lights it for a moment.
@@ -13940,6 +13942,11 @@ async function openAppTarget(target) {
     const t = String(target || '');
     if (_NOTIF_TARGET_SECTION[t]) { navigateToSection(_NOTIF_TARGET_SECTION[t]); return true; }
     if (_NOTIF_TARGET_OPEN[t]) { _NOTIF_TARGET_OPEN[t](); return true; }
+    const event = t.match(_EVENT_TARGET);
+    if (event) {
+        if (window.Calendar) window.Calendar.openEvent(event[1]); else navigateToSection('calendar');
+        return true;
+    }
     const account = t.match(_ACCOUNT_TARGET);
     if (account) { openUserSettingsModal(account[1] || 'profile'); return true; }
     const tab = t.match(_TAB_TARGET);

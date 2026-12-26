@@ -163,16 +163,22 @@
             return;
         }
         if (C.views) { look(); return; }
-        if (C.opening) return;
+        // Whoever comes here to open an event waits for the same page as the menu, which was a moment before them.
+        if (!C.opening) {
+            const { generation } = C;
+            C.opening = enter(root).finally(() => { if (generation === C.generation) C.opening = null; });
+        }
+        await C.opening;
+    }
+
+    async function enter(root) {
         const { generation } = C;
-        C.opening = true;
         root.replaceChildren(el('p', 'text-secondary', 'One moment …'));
         let book;
         try {
             book = await api('GET', '/calendar/book');
         } catch (error) {
             if (generation !== C.generation) return;
-            C.opening = false;
             const again = el('button', 'btn btn-secondary', 'Try again');
             again.type = 'button';
             again.addEventListener('click', openPage);
@@ -180,7 +186,6 @@
             return;
         }
         if (generation !== C.generation) return;
-        C.opening = false;
         build(root, habitsOf(book));
     }
 
@@ -419,10 +424,28 @@
         C.line.set(C.waits, (id) => (C.sheets.has(id) ? C.sheets.get(id).sheet : null));
     }
     // An event of the line: the calendar goes to its day, and it opens over that.
-    function goTo(id, start) {
-        const { event } = C.sheets.get(id).sheet;
+    function goTo(id, start, { event } = C.sheets.get(id).sheet) {
         if (start) C.views.reach(T.local(start * 1000, event.all_day ? 'UTC' : C.habits.zone).day);
-        show(() => C.events.look(id, start), itemOf(id, start));
+        return show(() => C.events.look(id, start), itemOf(id, start));
+    }
+    // From anywhere in the app: the calendar, at the event's next time (or at `start`), with its window. A line in the
+    // bell can be older than what became of its event.
+    async function openEvent(id, start = null) {
+        navigateToSection('calendar');
+        await openPage();
+        if (!C.events) return;
+        const { generation } = C;
+        let sheet;
+        try {
+            sheet = (C.sheets.get(id) || {}).sheet || await C.desk.readOne(id);
+        } catch (error) {
+            if (generation === C.generation) showToast(window.CalendarWindow.failure(error), 'info');
+            return;
+        }
+        if (generation !== C.generation) return;
+        const times = sheet.event.times.filter((time) => time[2] === D.TAKES_PLACE);
+        const next = times.find((time) => time[1] * 1000 > Date.now()) || times[0];
+        await goTo(id, start || (next ? next[0] : null), sheet);
     }
     // The person's own kinds. Without them every event has the same colour, and that is all.
     async function readKinds() {
@@ -478,11 +501,7 @@
         const sheet = has ? has.sheet : await C.desk.readOne(id).catch(() => null);
         if (generation !== C.generation) return;
         const title = sheet && sheet.words && sheet.words.title;
-        offer(title ? `${title}, ${says}` : `You have an event ${says}`, 'info', 'Open', async () => {
-            navigateToSection('calendar');
-            await openPage();
-            if (C.events) await show(() => C.events.look(id, begins), id);
-        });
+        offer(title ? `${title}, ${says}` : `You have an event ${says}`, 'info', 'Open', () => openEvent(id, begins));
         if (window.Live) window.Live.chime();
     }
     // One's own event was moved by hand, which is saved at once and happens by accident too. The way back is offered in
@@ -602,5 +621,5 @@
     });
     document.addEventListener('visibilitychange', look);
 
-    window.Calendar = Object.freeze({ start, openPage, reset, keyChanged, onEvent });
+    window.Calendar = Object.freeze({ start, openPage, openEvent, reset, keyChanged, onEvent });
 }());

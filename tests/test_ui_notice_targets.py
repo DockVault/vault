@@ -84,7 +84,7 @@ const out = (value) => print(JSON.stringify(value));
 """
 
 CONSTS = ("_NOTIF_TARGET_SECTION", "_NOTIF_TARGET_OPEN", "_NOTIF_VAULT_TARGET", "_UUID_PATTERN", "_TAB_TARGET",
-          "_VAULT_LINKS_TARGET", "_ACCOUNT_TARGET")
+          "_VAULT_LINKS_TARGET", "_EVENT_TARGET", "_ACCOUNT_TARGET")
 
 
 def _node(scenario):
@@ -99,6 +99,24 @@ def _node(scenario):
                           cwd=str(ROOT), env=dict(os.environ, TZ="UTC"))
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_a_line_about_an_event_opens_that_event():
+    """And nothing that is not one's id in full; a page without the calendar goes where its place would be."""
+    got = _node(r"""
+globalThis.window = globalThis.window || globalThis;
+window.Calendar = { openEvent: (id) => went.push('event ' + id) };
+const id = '0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f';
+const known = [await openAppTarget('#calendar/' + id)];
+for (const other of ['#calendar/', '#calendar/x', '#calendar/' + id + '/x', 'x#calendar/' + id]) {
+    known.push(await openAppTarget(other));
+}
+delete window.Calendar;
+known.push(await openAppTarget('#calendar/' + id));
+out({ known, went });
+""")
+    assert got["known"] == [True, False, False, False, False, True]
+    assert got["went"] == ["event 0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f", "calendar"]
 
 
 def test_a_settings_notice_opens_the_settings_page():

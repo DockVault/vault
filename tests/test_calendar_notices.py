@@ -172,7 +172,7 @@ def test_the_bell_names_who_organises_it_and_has_one_line_for_each_event_and_kin
     done = _send(told, _create(told, told.ada, told.bob, words="Quince"))
     assert _bell(told, told.bob) == [("calendar_invited", "ada invited you to an event")]
     [row] = _rows(told, "notifications", user_id=told.bob)
-    assert row["target"] == "#calendar" and not row["body"] and "Quince" not in json.dumps(row, default=str)
+    assert row["target"] == f"#calendar/{done.id}" and not row["body"] and "Quince" not in json.dumps(row, default=str)
     _send(told, _change(told, told.ada, done.id, 1, told.bob, times=(TEN,)))
     _send(told, _change(told, told.ada, done.id, 2, told.bob, times=(NINE,)))
     assert sorted(_bell(told, told.bob)) == [("calendar_changed", "ada changed the time of an event"),

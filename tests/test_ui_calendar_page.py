@@ -4,6 +4,7 @@ here; everything else is the page's own.
 """
 import json
 import re
+import uuid
 from datetime import datetime
 
 import pytest
@@ -46,7 +47,10 @@ APP = """([name, id]) => {
         at.hidden = !n;
         at.textContent = n || '';
     } };
-    window.navigateToSection = (where) => window.said.push(`to ${where}`);
+    window.navigateToSection = (where) => {                 // as the app does it: the section's page is opened with it
+        window.said.push(`to ${where}`);
+        window.Calendar.openPage();
+    };
     window.lock = () => { window.zkState.privateKey = null; window.Calendar.keyChanged(); };
 }"""
 MARCH = {"when": [{"day": "2027-03-03", "clock": "14:00", "minutes": 90, "zone": "Europe/Athens"}]}
@@ -524,6 +528,27 @@ def test_what_begins_soon_is_said_with_its_title_wherever_the_person_is(people, 
     page.titled("Lunch")
     expect(toast).to_have_count(0)
     assert people.page.evaluate("() => window.said") == ["to calendar"]
+
+
+def test_a_line_in_the_bell_opens_its_event_where_that_is(people):  # noqa: F811
+    """Weeks away, from another page of the app, and at the next of several times. What is gone is said to be gone."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[
+        {"day": "2027-02-24", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens",
+         "rule": {"every": "week", "step": 1, "days": [3], "weekStart": 1, "count": 5}}]))
+    page = Page(people, "bob")
+    people.page.evaluate("(id) => { Calendar.openEvent(id); }", id_)
+    page.titled("Lunch")
+    expect(page.window).to_contain_text("Wednesday 3 March")
+    page.shut()
+    later = people.save("ada", people.new("ada", "bob", title="Far away", when=[
+        {"day": "2027-05-19", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}]))
+    people.page.evaluate("(id) => { Calendar.openEvent(id); }", later)
+    page.titled("Far away")
+    page.shut()
+    expect(page.event("Far away")).to_be_visible()
+    people.page.evaluate("(id) => { Calendar.openEvent(id); }", str(uuid.uuid4()))
+    expect(people.page.locator(".toast-message")).to_have_text("This event is gone, or you are no longer in it.")
+    expect(page.window).to_have_count(0)
 
 
 def test_what_begins_soon_may_come_before_the_page_knows_there_is_a_calendar(people):  # noqa: F811

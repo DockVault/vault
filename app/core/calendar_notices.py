@@ -69,7 +69,7 @@ def _tell(kind: str, event_id, people: List[str], by: Optional[tuple], again: bo
     prefix = _prefix(kind, event_id) + (f":{by[0]}" if kind == cal.SUGGESTED else "")
     gone = _WORDS if kind == cal.OFF else _OF_THE_TIME if kind in _OF_THE_TIME else ()
     people = _make_way(people, [prefix, *(_prefix(one, event_id) for one in gone)])
-    _notify_users(people, kind_of(kind), title, body, target=TARGET, dedup_prefix=prefix)
+    _notify_users(people, kind_of(kind), title, body, target=_of(event_id), dedup_prefix=prefix)
     push_notices.after_event(kind_of(kind), by and by[0], event_id, people)
 
 
@@ -97,10 +97,15 @@ def tell_of_vote(event_id, ends: int, people: Iterable[str], organiser_id, name:
     from app.api.api_server import _notify_users
     from app.core import push_notices
     told = _notify_users(_make_way(sorted(people), ()), kind_of(VOTE), _WORDS[VOTE].format(name=name),
-                         target=TARGET, dedup_prefix=f"{_prefix(VOTE, event_id)}:{ends}", once=True)
+                         target=_of(event_id), dedup_prefix=f"{_prefix(VOTE, event_id)}:{ends}", once=True)
     if told:
         push_notices.after_event(kind_of(VOTE), organiser_id, event_id, told)
     return told
+
+
+def _of(event_id) -> str:
+    """Where a line in the bell leads: to its event. A notice on a device leads to the calendar and names none."""
+    return f"{TARGET}/{event_id}"
 
 
 def _prefix(kind: str, event_id) -> str:
