@@ -70,8 +70,10 @@ def _refusals(w, p, approver_id, asked_at):
                                  requested_at=asked_at, approval_snapshot={})
         grant = db.get(m.AuditorGrant, p.grant)
         grant.proposed_at = asked_at                        # never committed: the session is closed unsaved
-        case = SimpleNamespace(id=uuid.uuid4(), grant_id=p.grant, auditor_id=p.auditor, requested_at=asked_at)
-        hold_only = SimpleNamespace(id=uuid.uuid4(), grant_id=None, auditor_id=p.asker, requested_at=asked_at)
+        case = SimpleNamespace(id=uuid.uuid4(), grant_id=p.grant, auditor_id=p.auditor, requested_at=asked_at,
+                               asked_as=None)
+        hold_only = SimpleNamespace(id=uuid.uuid4(), grant_id=None, auditor_id=p.asker, requested_at=asked_at,
+                                    asked_as=None)
         request = SimpleNamespace(id=uuid.uuid4(), user_id=p.person, requested_at=asked_at)
         return {
             "held credential change": {a.id: r for a, r in credential_changes.held_refusals(db, change).items()}
