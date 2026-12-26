@@ -252,6 +252,8 @@
             .map((one) => ({ id: one.id, name: one.username })),
         unlock, moved,
         saved(id, when) {
+            clearTimeout(C.soon);                                   // the server's word of it is there already: one look
+            C.soon = null;
             if (when) reach(id, when);
             C.loaded = load();
             askWhatWaits();

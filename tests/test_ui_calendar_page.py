@@ -727,6 +727,30 @@ def test_what_the_server_says_changed_is_read(people):  # noqa: F811
     expect(page.event("Dinner")).to_be_visible()
 
 
+def test_what_somebody_did_themselves_is_looked_at_once(people):  # noqa: F811
+    """The server tells every page of theirs, this one too, and mostly before it answers."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob").open()
+    people.page.evaluate("""() => {
+        const { api } = window.parts.bob;
+        window.parts.bob.api = async (method, path, ...more) => {
+            const got = await api(method, path, ...more);
+            if (method !== 'GET' && /answer/.test(path)) Calendar.onEvent();
+            return got;
+        };
+    }""")
+    page.event("Lunch").click()
+    page.titled("Lunch")
+    page.asked("")
+    page.window.get_by_role("button", name="Yes", exact=True).click()
+    expect(page.window.get_by_role("button", name="Yes", exact=True)).to_have_attribute("aria-pressed", "true")
+    people.page.wait_for_timeout(1200)                          # longer than a word of the server waits for the next
+    assert len(page.asked("/calendar?")) == 1
+    people.save("ada", people.draft("ada", id_, title="Dinner"))
+    people.page.evaluate("() => Calendar.onEvent()")
+    page.titled("Dinner")
+
+
 @pytest.mark.parametrize("how", ["told", "back in front", "the connection stands again"])
 def test_the_open_window_of_an_event_follows_it(people, how):  # noqa: F811
     """As told by the server, and a phone that slept when it is looked at again."""
