@@ -542,6 +542,7 @@ def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[
             event.open_since = event.revision
         event.sealed_text, event.text_sha384 = text, cf.text_sha384(text)
         event.state, event.vote_ends = save.state, save.vote_ends
+        event.was_at = None if save.state == CANCELLED else event.was_at
         event.all_day, event.people_visible = save.all_day, save.people_visible
         event.month_from, event.month_to = months
         event.changed_at = datetime.utcnow()
@@ -985,7 +986,7 @@ def cancel(db, user, event_id) -> Done:
         db.commit()
         return Done(event.id)
     off = _off(db, [event.id], user.id)
-    event.state, event.vote_ends = CANCELLED, None
+    event.state, event.vote_ends, event.was_at = CANCELLED, None, None
     event.changed_at = datetime.utcnow()
     _new_marks(event, everybody=True)
     db.commit()
@@ -1046,6 +1047,10 @@ def answer(db, user, event_id, seen: Seen, word: str, *, time_at: datetime = ALL
     _turn(db, user)
     if time_at == ALL_TIMES:
         singles.delete(synchronize_session=False)
+        if event.was_at and db.query(CalendarAnswer).filter(
+                CalendarAnswer.event_id == event.id, CalendarAnswer.user_id != user.id,
+                CalendarAnswer.revision < event.asked_revision).first() is None:
+            event.was_at = None                             # nobody is left who has to know when it was before
     if row is None:
         row = CalendarAnswer(id=uuid.uuid4(), event_id=event.id, user_id=user.id, time_at=time_at)
     with _within_their_space(db, user):

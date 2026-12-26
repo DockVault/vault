@@ -5736,9 +5736,9 @@ class CalendarEvent(Base):
     ``id`` is the browser's choice, since the text is bound to it; that of a deleted event is spent for ever
     (RetiredObjectId). ``revision`` goes up by one with every change of the event, which is sealed under a new key each
     time; ``asked_revision`` is the one that last gave it a time it did not have, so an answer to an earlier one is
-    shown and asked for again, and ``was_at`` is when it began before that, where that was one time and is told to
-    whoever answered it. ``mark`` is another random word after whatever else changes in it for everybody
-    (somebody added, an answer, a cancellation), ``organiser_mark`` after what only its organiser is shown (an answer
+    shown and asked for again, and ``was_at`` is when it began before that, where that was one time: told to whoever
+    answered it, and kept until they all answered again, or it is over or cancelled. ``mark`` is another random word after whatever else
+    changes in it for everybody (somebody added, an answer, a cancellation), ``organiser_mark`` after what only its organiser is shown (an answer
     where the list of people is hidden).
 
     ``readers``: who can open it, ``server`` (the people and the server) or ``nobody`` (only the people), never empty.

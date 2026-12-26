@@ -133,7 +133,7 @@ def _cancel(db, whose, now: datetime) -> int:
                                            CalendarEvent.cancelled_from.is_(None))
     some = open_.filter(begun, CalendarEvent.state == PLANNED).update({"cancelled_from": now},
                                                                       synchronize_session=False)
-    return some + open_.update({"state": CANCELLED, "vote_ends": None}, synchronize_session=False)
+    return some + open_.update({"state": CANCELLED, "vote_ends": None, "was_at": None}, synchronize_session=False)
 
 
 def _new_marks(db, *which, everybody: bool) -> None:

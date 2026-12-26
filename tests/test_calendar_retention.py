@@ -100,6 +100,22 @@ def test_without_an_end_nothing_goes(w, past):  # noqa: F811
     assert past(AFTER + timedelta(days=4000)) == 0 and _row(w, id_) is not None and w.says == []
 
 
+def test_when_it_was_before_goes_once_it_is_over(w, past):  # noqa: F811
+    """Also without an end for the events, and not while a legal hold stands."""
+    past.days(0)
+    over, later = (_create(w, w.ada, w.bob).id for _ in range(2))
+    with w.factory() as db:
+        for id_, hours in ((over, 1), (later, 2)):
+            db.get(m.CalendarEvent, id_).was_at = NINE[0] - HOUR
+            db.query(m.CalendarTime).filter(m.CalendarTime.event_id == id_).update({"ends_at": NINE[0] + hours * HOUR})
+        db.commit()
+    now = NINE[0] + HOUR + timedelta(seconds=1)
+    w.held = True
+    assert past(now) == 0 and _row(w, over).was_at is not None
+    w.held = False
+    assert past(now) == 0 and _row(w, over).was_at is None and _row(w, later).was_at is not None
+
+
 def test_what_the_record_of_the_settings_honours_has_a_say(w, past):  # noqa: F811
     id_ = _create(w, w.ada, w.bob).id
     much = AFTER + timedelta(days=100)

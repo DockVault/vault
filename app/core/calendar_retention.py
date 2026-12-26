@@ -10,6 +10,8 @@ everybody in it, that many days after it is over:
 
 The pruner (app/core/retention.py) does it, on the value the audit chain honours, in batches with a record of each. It
 stops while "Hold all deletion of logs" is on, and waits while a legal hold stands or a compliance case is open.
+
+Whatever is set, an event that is over does not keep when it was before it was moved (``was_at``).
 """
 from __future__ import annotations
 
@@ -40,10 +42,28 @@ def conditions(model, now: datetime, days: int) -> list:
             not_(exists().where(one.series_id == model.id, not_(_over(one, before))))]
 
 
+def _forget_when_it_was(p) -> None:
+    """Nobody is asked about an event that is over, so nobody has to know what time it had before."""
+    from app.core import person_erase
+    from app.core.models import CalendarEvent
+    while p.time_left() and not p.held_now():
+        with p.transaction() as db:
+            if person_erase.rule_waits(db, p.now):
+                return
+            some = [id_ for (id_,) in db.query(CalendarEvent.id).filter(
+                CalendarEvent.was_at.isnot(None), _over(CalendarEvent, p.now)).limit(
+                p.batch_rows).with_for_update(skip_locked=True)]
+            db.query(CalendarEvent).filter(CalendarEvent.id.in_(some)).update({"was_at": None},
+                                                                              synchronize_session=False)
+        if len(some) < p.batch_rows:
+            return
+
+
 def prune(p):
     from app.core import person_erase, retention
     from app.core import settings_registry as registry
     from app.core.models import CalendarEvent
+    _forget_when_it_was(p)
     days = cs.retention_days()
     if days is None:
         registry._say("The pruner's calendar job waits for the audit chain")

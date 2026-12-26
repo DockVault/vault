@@ -757,6 +757,39 @@ def test_whoever_answered_an_earlier_time_reads_when_it_was(w):
     assert "was" not in _one(w, w.bob, series)
 
 
+def test_when_it_was_is_kept_only_as_long_as_somebody_has_to_know(w):
+    """Until everybody who had answered has answered again, or the event is cancelled, in each of the three ways."""
+    ten = (NINE[0] + timedelta(hours=1), NINE[1] + timedelta(hours=1), 0)
+
+    def moved():
+        id_ = _create(w, w.ada, w.bob, w.cyd, w.dan).id
+        for who in (w.bob, w.cyd):
+            _answer(w, who, id_, 1)
+        _change(w, w.ada, id_, 1, w.bob, w.cyd, w.dan, times=(ten,))
+        assert _row(w, id_).was_at == NINE[0]
+        return id_
+    id_ = moved()
+    _answer(w, w.dan, id_, 2)
+    _answer(w, w.bob, id_, 2)
+    assert _row(w, id_).was_at == NINE[0]
+    _answer(w, w.cyd, id_, 2, time_at=ten[0])
+    assert _row(w, id_).was_at == NINE[0], "an answer to one time leaves the old one to all of it"
+    _answer(w, w.cyd, id_, 2)
+    assert _row(w, id_).was_at is None
+    id_ = moved()
+    _change(w, w.ada, id_, 2, w.bob, w.cyd, w.dan, times=(ten,), state="cancelled")
+    assert _row(w, id_).was_at is None
+    id_ = moved()
+    with w.factory() as db:
+        cal.cancel(db, _me(db, w.ada), id_)
+    assert _row(w, id_).was_at is None
+    id_ = moved()
+    with w.factory() as db:
+        gone._cancel(db, m.CalendarEvent.organiser_id == w.ada, DAY - timedelta(days=9))
+        db.commit()
+    assert _row(w, id_).state == "cancelled" and _row(w, id_).was_at is None
+
+
 def test_who_said_yes_to_a_series_is_not_asked_again_for_what_was_taken_out_of_it(w):
     series = _create(w, w.ada, w.bob, times=WEEKLY).id
     asked = [_row(w, series).asked_revision]
