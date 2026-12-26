@@ -157,6 +157,11 @@ LOOKS_FIRST = " Press the button again: it looks first."
      [NOT_KNOWN.format("encryption", "set up") + LOOKS_FIRST,
       "Your encryption key was made with the passphrase you entered before this one, so that is the one to "
       f"use. You can change it {PLACE}."], [1, 1], "old"),
+    # The vault said that it lost its database as it stored, and cannot tell: the same, never "not set up".
+    ("it may have arrived, and another passphrase is entered", [FIRST, FIRST],
+     [NOT_KNOWN.format("encryption", "set up") + LOOKS_FIRST,
+      "Your encryption key was made with the passphrase you entered before this one, so that is the one to "
+      f"use. You can change it {PLACE}."], [1, 1], "old"),
     # A page that something in between sent, such as a proxy's sign-in, is no answer, whatever its status says.
     ("a page in place of the account key", [FIRST, FIRST], [NO_ANSWER], [2, 1], "old"),
     ("the account key stored, and a page for an answer", [FIRST], [], [1, 1], "old"),

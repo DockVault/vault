@@ -576,6 +576,10 @@ const scenarios = {
                 { passphrase: [typed('old'), typed('old')] }, { opens: true }),
             from('it had arrived, and another passphrase is entered', { older: true, fault: lost('after', true) },
                 { passphrase: [typed('old'), typed('new')] }, { opens: true }),
+            // The vault lost its database as it stored the key, and cannot tell whether it did: not known, as above.
+            from('it may have arrived, and another passphrase is entered', { older: true, fault: lost('after', true),
+                lost: refusal(503, 'database-unsure', 'It cannot tell whether it was saved.') },
+                { passphrase: [typed('old'), typed('new')] }, { opens: true }),
             from('it had not, and another passphrase is entered', { older: true, fault: lost('before') },
                 { passphrase: [typed('old'), typed('new')] }, { opens: true }),
             // The vault is too busy for one step of it, once.

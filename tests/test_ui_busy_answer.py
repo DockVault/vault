@@ -381,7 +381,9 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
         assert ("if (!(wait > 0) || wait > BUSY_WAIT_MOST_SECONDS || asked >= BUSY_RETRIES) { return resp; }"
                 in link), name
     keys = strip_comments((ROOT / "static" / "js" / "zk-hybrid-keys.js").read_text(encoding="utf-8"))
-    assert [s for s in seen if s[0] == "zk-hybrid-keys.js"] == [("zk-hybrid-keys.js", "waits", n) for n in ("429", "503")]
+    # And the one that says a 503 is no answer: the server cannot tell whether what was sent is stored.
+    assert [s for s in seen if s[0] == "zk-hybrid-keys.js"] == [
+        *[("zk-hybrid-keys.js", "waits", n) for n in ("429", "503")], ("zk-hybrid-keys.js", "unknown", "503")]
     assert keys.count("pause(") == 1, "one place waits"
     # The function, the one place that asks it before a wait, and the set-up of a key, which sends nothing again: after
     # a busy answer to its last steps it says the key may have been added.

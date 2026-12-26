@@ -19757,7 +19757,8 @@ async function zkRegisterNewKeypair(pass, tries = []) {
     const cameThrough = async (why) => {
         const stored = await step(() => apiRequest('/ecc/keys/public', { silent: true }).catch(() => null));
         if (!stored || typeof stored.has_keypair !== 'boolean') {
-            const refused = why.isCryptoError || why.status === 503
+            // A 503 refused the key, unless the server said that it cannot tell whether it stored it.
+            const refused = why.isCryptoError || (why.status === 503 && why.reason !== 'database-unsure')
                 || (why.status >= 400 && why.status < 500 && ![408, 409].includes(why.status));
             throw refused ? why : Object.assign(why, { notKnown: true });
         }

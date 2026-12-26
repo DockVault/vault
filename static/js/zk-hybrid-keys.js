@@ -105,9 +105,15 @@ const ZkHybridKeys = (() => {
         return !!e && (e.status === 429
             || (e.status === 503 && (e.reason === 'busy' || Number.isFinite(e.retryAfterMs))));
     }
-    /** No answer of the server's own (a lost connection, a proxy's error page): it may have carried the request out. */
-    const unknown = e => !!e && !e.problem && !e.isCryptoError
-        && (e.status === undefined || e.status === 408 || (e.status >= 500 && e.status !== 503));
+    /**
+     * No answer of the server's own (a lost connection, a proxy's error page), or the server's word that it lost its
+     * database while it saved and cannot tell whether it did: it may have carried the request out.
+     */
+    function unknown(e) {
+        return !!e && !e.problem && !e.isCryptoError
+            && (e.status === undefined || e.status === 408 || (e.status >= 500 && e.status !== 503)
+                || (e.status === 503 && e.reason === 'database-unsure'));
+    }
     /**
      * Showing a stored key failed, and no answer of the server says why: a step of the browser's own cryptography, a
      * lost connection, an error page of something in between. It may pass, and a further try does nothing the next

@@ -559,6 +559,12 @@ const toy = {
             ? refusal(429, undefined, 'slow', { retryAfterMs: 90000 }) : null) });
         await from('busy at the answer', { fault: (n, m, r) => (n === 10 && r.endsWith('/pop')
             ? refusal(503, 'busy', 'busy', { retryAfterMs: 1 }) : null) });
+        // The server lost its database as it stored, and cannot tell whether it did: what is stored decides.
+        const unsure = refusal(503, 'database-unsure', 'It cannot tell whether it was saved.');
+        await from('the database lost at the key', { lost: unsure,
+            fault: (n, m, r) => (`${m} ${r}` === 'POST /ecc/keys/hybrid' ? 'after' : null) });
+        await from('the database lost at the answer', { lost: unsure,
+            fault: (n, m, r) => (n === 10 && r.endsWith('/pop') ? 'after' : null) });
         // The server says that it cannot, or something between says nothing: neither is a wait.
         for (const reason of ['crypto-unavailable', undefined]) {
             for (const [name, at] of [['the envelope', /^PUT/], ['the key', /^POST \/ecc\/keys\/hybrid$/],
@@ -1028,6 +1034,9 @@ const toy = {
         const proxy = refusal(502, undefined, 'Bad Gateway');
         await from('error page of a proxy, stored', { lost: proxy, fault: (n, m) => (m === 'PUT' ? 'after' : null) });
         await from('error page of a proxy, not stored', { fault: (n, m) => (m === 'PUT' ? proxy : null) });
+        const unsure = refusal(503, 'database-unsure', 'It cannot tell whether it was saved.');
+        await from('the database lost, stored', { lost: unsure, fault: (n, m) => (m === 'PUT' ? 'after' : null) });
+        await from('the database lost, not stored', { fault: (n, m) => (m === 'PUT' ? unsure : null) });
         await from('wrong passphrase', {}, { current: 'older' });
         const newer = refusal(409, 'something-new');
         await from('locked, and then refused', { fault: (n, m) => (m === 'PUT' ? newer : null) }, {
