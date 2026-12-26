@@ -485,7 +485,8 @@
 .cal-inside :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { width: 100%; min-height: 38px; padding: .4rem .6rem; border: 1px solid var(--surface-4); border-radius: var(--radius-md); background: var(--surface-0); color: var(--text-primary); font: inherit; }
 .cal-inside .cal-f-row :is(input:not([type="checkbox"]), select) { flex: 1 1 0; width: auto; min-width: 84px; }
 .cal-inside .cal-f-how { justify-content: space-between; margin-top: .4rem; }
-.cal-inside .cal-f-how.cal-f-row select { flex: 1 1 10rem; max-width: 15rem; margin-left: auto; }
+/* contain: a long choice, cut off in the field, still counts as width in WebKit, and the window could be pushed aside. */
+.cal-inside .cal-f-how.cal-f-row select { flex: 1 1 10rem; max-width: 15rem; margin-left: auto; contain: paint; }
 .cal-inside .cal-find-controls :is(input:not([type="checkbox"]), select) { width: auto; }
 .cal-inside :is(input, select, textarea):focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: -1px; }
 .cal-inside .is-big input { font-size: var(--text-xl); font-weight: 600; }
