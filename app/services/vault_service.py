@@ -3077,7 +3077,7 @@ class VaultService:
         # is not found.
         vault_id = file.vault_id
         self.db.query(Vault.id).filter(Vault.id == vault_id).with_for_update(key_share=True).first()
-        locked = (self.db.query(File.size_bytes, File.storage_path, File.folder_id, File.enc_name, File.original_name)
+        locked = (self.db.query(File.size_bytes, File.storage_path, File.folder_id)
                   .filter(File.id == file_id).with_for_update().first())
         # It may also have been moved since it was looked up: out of the folder that is being deleted, or out of what
         # a limited credential reaches. Then it is no longer the file that was to go.
@@ -3086,9 +3086,11 @@ class VaultService:
         reach = scope_ids(user, vault_id)
         if reach is not None and not id_in_scope(reach, file_id, folder_ancestry(self.db, vault_id, locked.folder_id)):
             raise FileNotFoundError("File not found")
-        if still_named is not None and not still_named(locked.enc_name, locked.original_name):
-            self.db.rollback()
-            raise RenamedMeanwhileError("The file was renamed meanwhile")
+        if still_named is not None:
+            self.db.refresh(file)           # the whole row, now that nobody can rename it: no name is read as a column
+            if not still_named(file.enc_name, file.original_name):
+                self.db.rollback()
+                raise RenamedMeanwhileError("The file was renamed meanwhile")
         if while_stands is not None:
             # FOR KEY SHARE: whoever deletes the copy, its vault's deletion among them, waits for this transaction, or
             # this one waits for theirs and finds no copy. Not the copy's vault's row: a deletion of both vaults at once
