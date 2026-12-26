@@ -82,7 +82,7 @@ def test_the_rest_of_several_files_still_comes(page, admin, admin_creds, two, wa
     _login(page, admin_creds["username"], admin_creds["password"])
     _open(page, first)
     if kept == "asked for each time":
-        page.evaluate("(id) => state.forgetVaultPassword(id)", first["id"])
+        page.evaluate("(id) => VaultReceipts.forget(id)", first["id"])
     landed = _landed(page)
     page.evaluate(HOLD, ["/download", "GET"])
     page.check("#files-select-all")
@@ -133,7 +133,7 @@ def test_the_download_button_of_a_preview_is_for_its_file(page, admin, admin_cre
     _open(page, first)
     page.locator(".file-name", has_text="shown.txt").first.click()
     expect(page.locator("#file-preview-body")).to_contain_text("what the preview shows")
-    page.evaluate("(id) => state.forgetVaultPassword(id)", first["id"])
+    page.evaluate("(id) => VaultReceipts.forget(id)", first["id"])
     _open(page, second)
     landed = _landed(page)
     page.click("#file-preview-download")
@@ -155,12 +155,12 @@ def _stored(page, client, vault, name, password):
 
 @pytest.mark.parametrize("kept", ["remembered", "asked for each time"])
 def test_an_upload_goes_on_in_its_own_vault(page, admin, admin_creds, two, watched, kept):  # noqa: F811
-    """With the password held for its vault. Where none is kept, it waits, and goes on when that vault is opened."""
+    """With what its vault gave, which the upload has itself: also where the tab keeps nothing."""
     first, second = two
     _login(page, admin_creds["username"], admin_creds["password"])
     _open(page, first)
     if kept == "asked for each time":
-        page.evaluate("(id) => state.forgetVaultPassword(id)", first["id"])
+        page.evaluate("(id) => VaultReceipts.forget(id)", first["id"])
     page.evaluate(HOLD, ["/chunks/", "PUT"])
     page.set_input_files("#file-upload-input", files=[
         {"name": "long.bin", "mimeType": "application/octet-stream", "buffer": PARTS}])
@@ -169,10 +169,6 @@ def test_an_upload_goes_on_in_its_own_vault(page, admin, admin_creds, two, watch
     page.wait_for_function(HELD)
     _open(page, second)
     page.evaluate(LET_GO)
-    row = page.locator("#upload-tray .up-row", has_text="long.bin")
-    if kept == "asked for each time":
-        expect(row).to_contain_text("Open the vault again, and this upload goes on.", timeout=15000)
-        _open(page, first)
     assert _stored(page, admin, first["id"], "long.bin", ONE)
     names = {i["name"] for i in admin.get(f"/vaults/{second['id']}/files",
                                           headers={"X-Vault-Password": OTHER}).json()["items"]}
@@ -234,10 +230,10 @@ def test_an_encrypted_file_answered_later_is_the_file(page, sealed, left):
 
 @pytest.mark.parametrize("sealed", [ONE, None], ids=["its own password", "no password"], indirect=True)
 def test_an_encrypted_download_goes_on_with_its_own_password_after_a_lost_connection(page, sealed):
-    """And with none where its vault has none. Mutation: the open vault's: caught."""
+    """Its own receipt, and none where its vault has no password. Mutation: the open vault's: caught."""
     vault, own, content = sealed
     landed, sent = _landed(page), []
-    page.on("request", lambda q: sent.append((q.headers.get("range"), q.headers.get("x-vault-password")))
+    page.on("request", lambda q: sent.append((q.headers.get("range"), q.headers.get("x-vault-receipt")))
             if q.url.endswith("/download") else None)
     # The first answer is lost after its first piece, once the other vault is open. (Firefox may hand over all of it at
     # once: no more than that is passed on.)
@@ -263,20 +259,23 @@ def test_an_encrypted_download_goes_on_with_its_own_password_after_a_lost_connec
     page.evaluate("() => window.__lost()")
     _all_of(page, landed, {"sealed.bin": content})
     assert len(sent) == 2 and sent[1][0].startswith("bytes="), [r for r, _ in sent]
-    assert [p == vault["password"] for _, p in sent] == [True, True], "not this vault's password"
+    its = page.evaluate("(id) => VaultReceipts.keyOf(id).receipt", vault["id"]) if vault["password"] else None
+    assert [p for _, p in sent] == [its, its] and bool(its) is bool(vault["password"]), "not this vault's receipt"
     _no_error(page)
 
 
 def test_no_download_is_left_open_when_its_key_is_not_given(page, sealed):
-    """The key locked meanwhile, and the passphrase not given: nothing begins in the browser that would never end."""
+    """The key locked meanwhile, and the passphrase not given: nothing begins in the browser that would never end. The
+    page shows no file of a locked vault, so the one meant is kept from before."""
     landed = _landed(page)
-    page.evaluate("() => zkIdleLock()")
-    _download(page)
+    page.evaluate("() => { const f = state.currentFiles.find((i) => i.type === 'file'); "
+                  "window.__again = () => { downloadFile(f.id, f.name); }; zkIdleLock(); }")
+    page.evaluate("() => window.__again()")
     expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=10000)
     page.click("#confirm-modal-cancel-btn")
     expect(page.locator(".toast-error").first).to_be_visible(timeout=10000)
     page.wait_for_timeout(500)
     assert landed == {}
-    _download(page)
+    page.evaluate("() => window.__again()")
     _answer_passphrase(page)
     _all_of(page, landed, {"sealed.bin": sealed[2]})

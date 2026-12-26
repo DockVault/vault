@@ -140,6 +140,46 @@ def test_a_dialog_over_the_vault_keeps_what_is_typed_and_shows_it_after_the_unlo
     expect(page.locator(".modal.active")).to_have_count(0)
 
 
+@pytest.mark.parametrize("before", [None, "Earlier-Passw0rd!"], ids=["it had none", "it had another"])
+def test_a_password_set_while_the_key_was_locked_is_asked_for_after_the_unlock(opened, person, before):  # noqa: F811
+    """The key alone does not open the vault then: there is a field for the password, and the dialog that was open is
+    over it. Mutation: the unlock says that a password is required, with nowhere to type it: caught."""
+    page, (_, client) = opened, person
+    vault = page.evaluate("() => state.currentVault.id")
+
+    def set_it(old, new):
+        client.put(f"/vaults/{vault}/password", json={"current_password": old, "new_password": new}).raise_for_status()
+
+    def give(password):
+        page.fill("#vault-covered-password", password)
+        page.press("#vault-covered-password", "Enter")
+        expect(page.locator(COVER)).to_be_hidden(timeout=15000)
+        expect(page.locator(f"{FILES} [data-file-id]", has_text="salaries.txt").first).to_be_visible(timeout=15000)
+        expect(page.locator("#vault-view-title")).to_contain_text("sealed-vault")
+        expect(page.locator("#vault-breadcrumb")).to_contain_text("takeover")
+    try:
+        if before:
+            set_it(None, before)
+            expect(page.locator("#vault-covered-title")).to_have_text("This vault now has a password", timeout=20000)
+            give(before)
+        row = page.evaluate("() => state.currentFiles.find((i) => i.name === 'salaries.txt').id")
+        page.evaluate("(id) => { renameVaultItem(id, 'salaries.txt', 'file'); }", row)
+        page.fill("#rename-name-input", "half a new na")
+        page.evaluate("() => zkLockAllVaults()")
+        set_it(before, "Another-Passw0rd!")
+        page.click("#vault-covered-go")
+        _answer_passphrase(page)
+        expect(page.locator("#vault-covered-title")).to_have_text(
+            "This vault's password was changed" if before else "This vault now has a password", timeout=15000)
+        expect(page.locator("#vault-covered-password")).to_be_visible()
+        expect(page.locator("#rename-name-input")).to_have_value("half a new na")
+        page.click("#rename-close-btn")
+        give("Another-Passw0rd!")
+    finally:
+        for now in ("Another-Passw0rd!", before):
+            client.put(f"/vaults/{vault}/password", json={"current_password": now, "new_password": None})
+
+
 def _three_seconds(page):
     page.evaluate("() => { _zkIdleLockMinutes = 3 / 60; zkResetIdleLock(); }")
 

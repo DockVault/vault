@@ -81,7 +81,7 @@ const said = [];
 const showError = m => said.push('error:' + m), showInfo = () => {{}}, showSuccess = m => said.push('ok:' + m);
 const formatBytes = n => n + ' B';
 const isZkVault = () => true;
-const zkFileKeyVersion = () => 1, _vaultPasswordFor = () => null;
+const zkFileKeyVersion = () => 1, VaultReceipts = {{ keyOf: () => ({{ value: null, headers: () => ({{}}) }}) }};
 const downloadProgress = {{ start: () => 1, update() {{}}, done() {{}} }};
 const readResponseWithProgress = async r => r.blob();
 const dvTryStandardStreamedDownload = async () => false;

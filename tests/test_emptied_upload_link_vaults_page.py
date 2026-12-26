@@ -35,7 +35,8 @@ const dom = require('./tests/js/mini_dom.js');
 const { document } = dom.install();
 const mk = (tag, id) => { const e = document.createElement(tag); e.id = id; document.body.appendChild(e); return e; };
 const dest = mk('select', 'mtv-dest'); const error = mk('p', 'mtv-error'); const moveButton = mk('button', 'mtv-move');
-const state = { currentVault: { id: 'drop-1', name: 'Drop', has_password: false }, selectedFileIds: new Set(['a']) };
+const state = { vaultKeyOf: () => null, currentVault: { id: 'drop-1', name: 'Drop', has_password: false },
+    selectedFileIds: new Set(['a']) };
 const did = [];
 async function showConfirm() { if (globalThis.meanwhile) globalThis.meanwhile(); return true; }
 function showInfo() {}
@@ -45,7 +46,7 @@ function closeVault() { did.push('close vault'); }
 const dialog = mk('div', 'move-to-vault-modal');
 function clearCredentialInputsOnClose() { did.push('close dialog'); }
 async function loadVaultFiles() { did.push('reload files'); }
-function _vaultPasswordFor() { return null; }
+async function vaultKeyFor() { return null; }
 let selected = [];
 function _selectedItems() { return selected; }
 const _moveToVault = { from: state.currentVault, get targets() { return selected; } };

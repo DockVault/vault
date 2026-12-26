@@ -749,7 +749,7 @@
         const never = el('us-never-remember-pw');
         if (!never) return;
         const forced = state.forceNoRememberVaultPassword;
-        const unknown = !forced && state.undecidedVaults !== null;
+        const unknown = !forced && state.rememberChoiceUnknown;
         never.checked = forced || (!unknown && !!state.neverRememberVaultPassword);
         never.disabled = forced || unknown;
         el('us-never-remember-forced').style.display = forced ? '' : 'none';

@@ -34,12 +34,13 @@ SECRET = "lantern-of-the-first-person"
 
 PLANT = """async (secret) => {
   localStorage.setItem('theme', 'dark');
-  state.rememberVaultPassword('11111111-1111-4111-8111-111111111111', secret, 15);
+  VaultReceipts.take('11111111-1111-4111-8111-111111111111',
+      { open: secret, open_seconds: 900, hours: 12, stored: secret, stored_seconds: 900 });
   sessionStorage.setItem('dv_nav', JSON.stringify({ section: 'vaults', vault: secret }));
   await zkUploadStore.put({ sessionId: 'left', vaultId: 'v', fileName: secret, blob: new Blob(['x']),
                             createdAt: Date.now() });
   const uploads = (await zkUploadStore.allForVault('v')).length;
-  return { uploads, remembered: sessionStorage.getItem('dv_remembered') };
+  return { uploads, remembered: sessionStorage.getItem('dv_vault_receipts') };
 }"""
 
 HELD = """async () => ({
@@ -86,7 +87,7 @@ def _nothing_of_the_person(held, person, cookies):
     assert held["local"].get(OWNER) == str(person["id"]) and held["local"].get("theme") == "dark", held["local"]
     assert held["uploads"] == 0 and held["caches"] == [] and held["name"] == "", held
     for kept in ("authToken", "authTokenAt", "authRenewalRefused", "authProofOwed", "currentUser", "userPermissions",
-                 "isScopedTemp", "dv_remembered", "dv_nav"):
+                 "isScopedTemp", "dv_vault_receipts", "dv_nav"):
         assert kept not in held["local"] and kept not in held["session"], kept
     everything = repr(held)
     assert SECRET not in everything and person["_username"] not in everything, everything

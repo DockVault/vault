@@ -145,7 +145,7 @@ def test_a_vault_busy_for_every_question_of_a_sign_in_costs_nothing_either(page:
     questions = {path: _refuse(page, path) for path in (*QUESTIONS, *OTHERS)}
     _sign_in(page, user)
     # What the account's choices are is not known: the careful side of each holds until it is.
-    assert page.evaluate("() => [!!state.undecidedVaults, state.notesHideText]") == [True, True]
+    assert page.evaluate("() => [state.rememberChoiceUnknown, state.notesHideText]") == [True, True]
     assert not (set().union(*QUESTIONS.values()) & _menu(page)), _menu(page)
     end = time.monotonic() + LATE / 1000 + 10
     while time.monotonic() < end and (_menu(page) != whole or min(map(len, questions.values())) < 2):
@@ -551,7 +551,8 @@ def test_a_password_typed_for_one_vault_does_nothing_in_the_one_opened_meanwhile
     try:
         _inside(page, user, first)
         if asked == "its new password":
-            page.evaluate("(id) => state.rememberVaultPassword(id, 'the one before', 30)", locked["id"])
+            page.evaluate("""(id) => { VaultReceipts.take(id, { open: 'the one before', open_seconds: 1800, hours: 12,
+                stored: 'the one before', stored_seconds: 1800 }); }""", locked["id"])
         page.evaluate("(id) => { openVault(id); }", locked["id"])
         field = page.locator(".modal.active input[type=password]")
         expect(field).to_be_visible(timeout=15000)
@@ -565,7 +566,8 @@ def test_a_password_typed_for_one_vault_does_nothing_in_the_one_opened_meanwhile
         now = page.evaluate(HERE)
         assert (now["title"], now["open"], now["id"], now["files"]) == (
             second["name"], second["id"], second["id"], ["two.txt"]), now
-        assert page.evaluate("() => state.vaultPassword || null") is None
+        assert page.evaluate("() => (state.vaultKey ? [state.vaultKey.vaultId, state.vaultKey.value] : null)") == [
+            second["id"], None]
         assert page.locator(".toast").count() == 0
     finally:
         client.delete_vault(locked["id"], "A-right-Passw0rd!")

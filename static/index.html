@@ -14,7 +14,7 @@
     <!-- First of all files, to notice when one of the others does not come. See static/js/page-files.js. -->
     <script src="/static/js/page-files.js?v=20261225a" integrity="sha384-xya6HByUgyUKLwBxvSybIo2bVSTYnsq+g28icM8Ssfth+GwBwmmMS5bwlh4RVBEi"></script>
     <link rel="stylesheet" href="/static/css/theme.css?v=20261228a" integrity="sha384-F0tnvO75SBCcn+g/ST7mGogq2g6FZKAYY7lGFYCztLTaBM6oc6rCeHKgkyXMUEqS">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261228a" integrity="sha384-Un7igMb9CR+2M51hBZ/4GPGjYMEzvABBC3sFvKFDlOXDpGzNh4V+6xs/Kt/ttMrQ">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261228a" integrity="sha384-cThWzM1S2b8NCK2AEkqR2/ybX3wn7LJFi9UPENtehPqYkFWBWV2IJZrSDzd39Yc7">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
@@ -61,12 +61,12 @@
     <script src="/static/js/ui-boot.js?v=20260703a" integrity="sha384-ZN1x31dIEuvoLZ7WsGuRpGi4QuyOE4Hgre2n88OKdtvq5NaIqAXnYwTAsZyoZz3U"></script>
     <!-- What this tab kept from before belongs to one sign-in: seen to before any other script reads it, here and on
          every other page of the vault. See static/js/tab-store.js. -->
-    <script src="/static/js/tab-store.js?v=20261228a" integrity="sha384-QHbGf5XxQfZzaOYYwbwyIQgUkCKN5WjLAG96s3McaYb0m/fsosKu7Y8fE+pt+RBO"></script>
+    <script src="/static/js/tab-store.js?v=20261228a" integrity="sha384-HWFL4EsMj8ttm3EAd7Xj43s2BIv4iNmMqfw1I829i+6oMT48wkWsfKDWqE3aiZJG"></script>
     <!-- Auth boot: picks the first-paint screen from whether a session token is
          cached, so an expired/logged-out load never flashes the app shell, and stops
          the browser sending any form itself before app.js has bound the handlers. It
          must stay in <head>, before the first form. See static/js/auth-boot.js. -->
-    <script src="/static/js/auth-boot.js?v=20261228a" integrity="sha384-3Zlcx2xZBp4d4KGDlBzfVDlnTQT6XcRXxTXQXKzXRvx9jrUp4cnw0RG3RRQzWeWe"></script>
+    <script src="/static/js/auth-boot.js?v=20261228a" integrity="sha384-MCmOnSe0bnS98kxuehJPP5B+UEdyDrMqTTn1fKWTL2Ej12sRwdjTz0lYFCTDAKRK"></script>
     <!-- Branding boot: applies effective /branding (name, logo, favicon, theme colours)
          to the shell, pre-paint after the skin boot. See static/js/brand.js. -->
     <script src="/static/js/brand.js?v=20261228a" integrity="sha384-aTGNeKe66wOD70WJG7vorgR4wO890ETbi1sTH8ISmWjE9ur6Nq8yeSBJjxtp6Sig"></script>
@@ -4447,7 +4447,7 @@
                             <div class="form-group">
                                 <label for="unlock-remember-minutes">Remember unlock for (minutes)</label>
                                 <input type="number" id="unlock-remember-minutes" class="form-control" min="0" max="1440" step="1" placeholder="15 (default)">
-                                <small class="text-secondary">How long this device keeps the vault unlocked before asking for the password again. <strong>0 = always ask</strong> (best for sensitive vaults). Leave blank for the 15-minute default.</small>
+                                <small class="text-secondary">After somebody leaves the vault, or loads the page again, it opens in the same tab without its password for this long. <strong>0 = always ask</strong> (best for sensitive vaults). While the vault stays open, the password is asked for again after 12 hours, or after this time where it is longer. Leave blank for the 15-minute default.</small>
                             </div>
                             <div class="form-group">
                                 <label for="vault-size-limit-gb">Maximum size (GB)</label>
@@ -4985,7 +4985,9 @@
     <script src="/static/js/key-window.js?v=20261228a" integrity="sha384-f7JuMjYLPoGReIcnUIlFOPe98f5/oPs4hknxuZUtfvkyYXxZ4wfU9AarqRsGtW92"></script>
     <script src="/static/js/key-set-up.js?v=20261228a" integrity="sha384-N49mj4F3vhx0LuzJs6g3jHRsj40uD8cgIXTK8m3gaecluMIbW/0XaWOlxBEXdwpw"></script>
     <script src="/static/js/key-reminder.js?v=20261228a" integrity="sha384-Mb0EhXncDmM0ctlyJCmoJxrs4T9BSQBigaSyx4hm2l4D7U32qAYFcQh1a3vUEEP4"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-hklIlswPCM+sfyzNVfOvP9lDLS6IX/H1jtXxiuVco2r/1mRXlHY83gM2sAIoL+Wk"></script>
+    <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
+    <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-ruxspp2Z+g3bRYQfddttOhh8UgLyqDoiVUnwZ6S/QWbrUHuzNX5kKGds2ZLMTkVo"></script>
+    <script src="/static/js/app.js?v=20261228a" integrity="sha384-lyoyBaIMmVIgPVwWYQogvA1zHzPkV5+/Z5BuujutHliGKxZyw/VOJmBiK86aET4Q"></script>
     <script src="/static/js/follow.js?v=20261228a" integrity="sha384-mswvtxgQU/AkiGE0lGoHQH0NjmvbjvT83zT5zB/FoFUxzAqHSS/BhfofMnsA89Mx"></script>
     <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
     <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>
@@ -5010,16 +5012,16 @@
     <script src="/static/js/account-menu.js?v=20261228a" integrity="sha384-ANxSOsLh0mt4AxxRVW7kp63u66IrVZlCvghoecDmTWe8ZYcG308T4OlnaED70itk"></script>
     <script src="/static/js/account-pages.js?v=20261228a" integrity="sha384-YPGJ/shwUt6eagF3x8INJZjYM1JCk+7E46nhGCgrV3kWJY1f/RmFdy3F5iUSvmcF"></script>
     <!-- "Your account", its tabs and forms. -->
-    <script src="/static/js/account-window.js?v=20261228a" integrity="sha384-O+r1UJB+Ng90adIJxSzbBfXY19LO34DHx3ApaGIVMLYT2fdg2gVLOxTJCc+MxSY/"></script>
+    <script src="/static/js/account-window.js?v=20261228a" integrity="sha384-eB3iJzN8AMewvsze/0BC6QiLSYvgmLVgrbUPbF70YJRigMFC17Jfvy/BWXGy4zZv"></script>
     <script src="/static/js/compliance.js?v=20261228a" integrity="sha384-LrwL64ZeqjJnOzbkBYGHPv+/nO3iJa7jS3xpO3z1CQilQ7VY3/wYiF4DwKSvW7R+"></script>
     <script src="/static/js/settings-decoys.js?v=20261228a" integrity="sha384-bg1gVx4sxXqGO9FmXWiXbCWSW1rGdLeWtfsJghbWzG2RtDj0pWl56lapj6kcBnB8"></script>
     <script src="/static/js/main-vault.js?v=20261228a" integrity="sha384-xnb/JPxVvq7iMSMUuqN0AIVW+vDf5RQgd6LG8RiCtwbWgg5oTTp3+jh8jDk4+zZR"></script>
     <!-- The numbers of the side menu and the line for something new, for the pages below. -->
     <script src="/static/js/live.js?v=20261228a" integrity="sha384-00S1t05WkdRFHgk6cre0jiuNLXJ+50RJZk9LkPRAtOyZm75T40snZj38/bEUXuJs"></script>
     <script src="/static/js/vault-groups.js?v=20261228a" integrity="sha384-mJb1XsgCt7RJDVhBGzJ+83k0Jus6cfDE89XMpBzmDhB7pqvF52rERSPWi9EsmF6G"></script>
-    <script src="/static/js/chat-picker.js?v=20261228a" integrity="sha384-EBnX61FnRJwgXrY+JPfdt4/U2TOltRiMQ7KeRgJYD04CpkjL9vwiXvJYnymVYgsf"></script>
+    <script src="/static/js/chat-picker.js?v=20261228a" integrity="sha384-6iG9Bb2e+K0MpS5uzpUQtZEf3F1zUK9qXK21lFIeDTxnhOeWRFZgYcbeJ6JxntKW"></script>
     <script src="/static/js/chat-emoji.js?v=20261221a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
-    <script src="/static/js/chat.js?v=20261228a" integrity="sha384-a99zzR0tsw0jNbsiQa2C0m1tFj+6pnJif/NetemFq6YKa/0hS7OTnYrod1KaPnbV"></script>
+    <script src="/static/js/chat.js?v=20261228a" integrity="sha384-1uOL0Rt0yDdVg1MmQDh9XnH8ZabFFZOsznJMV89IpvqoR5D/Aa/Jg6oiKr9+ZjWB"></script>
     <script src="/static/js/rooms.js?v=20261228a" integrity="sha384-Szb/uChFwqedGs27FMKLD2Nr1lrVZ1nxvgnqEWcHmlPsyeJe0m0igUE+as4t9BPT"></script>
     <script src="/static/js/call_quality.js?v=20261221a" integrity="sha384-kCqO2Pceq4ejXl7g185s8m2s0NR/HrqMtJSSAEP/fZWgYDyawwbPOAkZceI3x2aT"></script>
     <!-- The sets of call sounds (static/js/sounds.js), the first being the default. -->

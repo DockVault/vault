@@ -158,7 +158,7 @@ def test_nothing_typed_for_somebody_else_is_kept_with_the_administrators_own():
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
 @pytest.mark.parametrize("state, said", (
     ({}, "new-password"), ({"forceNoRememberVaultPassword": True}, "one-time-code"),
-    ({"neverRememberVaultPassword": True}, "one-time-code"), ({"undecidedVaults": {}}, "one-time-code")))
+    ({"neverRememberVaultPassword": True}, "one-time-code"), ({"rememberChoiceUnknown": True}, "one-time-code")))
 def test_a_vaults_new_password_is_offered_to_be_kept_only_where_it_may_be_remembered(state, said):
     """Mutations: any of the three left out, or a field: caught."""
     app = dict(_scripts())["app.js"]
@@ -190,6 +190,7 @@ PASSWORD_OF = {        # a password field a script makes: file, function around 
     ("app.js", "_renderResetForm", "pw"): "a form of its own",
     ("app.js", "_buildStepUpBody", "pwInput"): "a form of its own",
     ("app.js", "account2FASetup", "pw"): "a form of its own",
+    ("app.js", "askToStayIn", "field"): "a form of its own",
 }
 
 

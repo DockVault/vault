@@ -80,7 +80,7 @@ const fetch = async (url, opts) => {
 let duringStream = null;
 const dvTryStandardStreamedDownload = async () => { if (duringStream) duringStream(); return false; };
 const zkTryStreamedDownload = async () => { if (duringStream) duringStream(); return false; };
-const zkFileKeyVersion = () => 1, _vaultPasswordFor = () => null;
+const zkFileKeyVersion = () => 1, VaultReceipts = { keyOf: () => ({ value: null, headers: () => ({}) }) };
 const zkMaybeDecryptResponse = async () => new Blob([new Uint8Array([1, 2, 3, 4])]);
 const isCodedCryptoError = () => false, safeMessageForCode = () => '';
 const downloadProgress = { start: () => 1, update() {}, done() {} };

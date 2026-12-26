@@ -68,7 +68,7 @@ const fetch = async (url, opts) => {
     return { ok: true, body: { cancel: async () => { cancelled++; } } }; };
 const dvTryStandardStreamedDownload = async () => streamAnswer;
 const zkTryStreamedDownload = async () => streamAnswer;
-const zkFileKeyVersion = () => 1, _vaultPasswordFor = () => null;
+const zkFileKeyVersion = () => 1, VaultReceipts = { keyOf: () => ({ value: null, headers: () => ({}) }) };
 const zkMaybeDecryptResponse = async () => ({ plaintext: true });
 const isCodedCryptoError = () => false, safeMessageForCode = () => '';
 const downloadProgress = { start: () => 1, update() {}, done() {} };

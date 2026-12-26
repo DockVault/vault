@@ -785,6 +785,7 @@ def test_two_files_of_one_name_in_one_drop_and_where_a_batch_lands_run_against_e
 const CHUNK_SIZE = 10;
 const state = { currentVault: { id: 'ELSEWHERE' }, currentFolderId: 'NOW' };
 const um = { items: new Map(), seq: 0, started: [], run(id) { this.started.push(id); }, render() {},
+    _add(id, it) { this.items.set(id, it); },
     _newId() { return 'up_' + (++this.seq); },
 """ + _uploader_method(js, "enqueueNamed") + """
 };
@@ -959,6 +960,7 @@ const fetch = async () => {
     return { ok: true, json: async () => listed };
 };
 const um = { items: new Map(), seq: 0, started: [], render() {}, _vaultHeaders() { return {}; },
+    _add(id, it) { this.items.set(id, it); },
     run(id) { const r = this.items.get(id); this.started.push([r.sessionId, r.paused]); },
     _newId() { return 'up_' + (++this.seq); },
     _epoch: 0, _aborts: new Set(),

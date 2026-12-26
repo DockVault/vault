@@ -336,14 +336,15 @@ def test_the_same_person_s_second_sign_in_takes_no_tab_and_no_upload_away(page: 
     assert "film.bin" in names
     _in(page, ana)
     _in(late, ana)
-    # What the first tab keeps is the new sign-in's now: a reload finds its place, and asks for no password again.
+    # What the first tab keeps is the new sign-in's now: a reload finds its place, and what vaults gave.
     # Mutation: it stays the old one's (session-watch.js, keepFor): caught.
-    page.evaluate("() => state.rememberVaultPassword('some-vault', 'typed before', 60)")
+    page.evaluate("""() => { VaultReceipts.take('some-vault', { open: 'o', open_seconds: 3600, hours: 12,
+        stored: 'given before', stored_seconds: 3600 }); }""")
     page.reload()
     _in(page, ana)
     page.wait_for_function("(id) => state.currentVault && state.currentVault.id === id", arg=vault["id"],
                            timeout=15000)
-    assert page.evaluate("() => state.getRememberedVaultPassword('some-vault')") == "typed before"
+    assert page.evaluate("() => VaultReceipts.stored('some-vault')") == "given before"
     assert errors == []
 
 

@@ -57,7 +57,7 @@ const fetch = async () => {
              body: { getReader: () => ({ read: async () => pieces.shift() }) } };
 };
 const dvTryStandardStreamedDownload = async () => false, zkTryStreamedDownload = async () => false;
-const zkFileKeyVersion = () => 1, _vaultPasswordFor = () => null;
+const zkFileKeyVersion = () => 1, VaultReceipts = { keyOf: () => ({ value: null, headers: () => ({}) }) };
 // What decrypting in the page gives back: a blob under the answer's type, as the shipped code makes it.
 const zkMaybeDecryptResponse = async () => new Blob([new Uint8Array(CONTENT)], { type: answerType });
 const isCodedCryptoError = () => false, safeMessageForCode = () => '';

@@ -569,13 +569,17 @@ answer and send it in an Authorization header. Signing out removes the cookie as
 
 **What a tab keeps for a reload.** Its session storage holds, so that a reload asks for nothing:
 
-- `dv_remembered`: the password of each ordinary vault the person unlocked in this tab, in the clear, with the time from
-  which it counts: when the vault was last opened in this tab (a reload with it open counts as well). It goes when the
-  time the vault sets for it is over ("Remember unlock for (minutes)", 15 as shipped); of the vault that is open, the
-  page keeps it in its memory. The page looks at least once a minute, and as soon as it is looked at again after the
-  computer slept; where the computer's clock is set back while the page is open, all of them go. Nothing is kept where
-  the person or an administrator turned this off, and while the page does not know that yet (no answer, or an error), a
-  password stays in its memory only. The passphrase and the keys of zero-knowledge vaults are never kept there.
+- `dv_vault_receipts`: for each vault with a password that the person opened in this tab, a receipt the vault gave for
+  the password, with the time it was given and its end. It opens the vault again after a reload, only together
+  with the session it was given in, and it says nothing about the password. It goes when the time the vault sets for it
+  is over ("Remember unlock for (minutes)", 15 as shipped). While the vault is open the page asks for a new one before
+  that, so the time counts from when the vault is left; twelve hours after the password was typed, or later where the
+  vault's time is longer, none is given any more and the password is asked for again. The page looks at least once a
+  minute, and as soon as it is looked at again after the computer slept; where the computer's clock is set back while
+  the page is open, all of them go. None is given where the person or an administrator turned this off. A second receipt,
+  which goes with each request into the open vault, is in the page's memory only. The passphrase and the keys of
+  zero-knowledge vaults are never kept there. **Changed in 0.42.0:** the password itself used to be kept, in the clear,
+  under `dv_remembered`. A page that finds one there gives it to its vault once and removes it.
 - `dv_nav`: the vault or the page that was open, as ids, and for an ordinary vault the names of the folders on the way
   to the open one. In a zero-knowledge vault it holds no names.
 - `dockvault.chat.active`, `dockvault.chat.float` and `dv_room`: which chat, chat window and room were open, as ids.
@@ -1729,6 +1733,8 @@ What the browser keeps of the person signed in:
 - The account's basic details in the browser's storage no longer hold the person's email address and the time of their
   last sign-in (their full name and phone number were left out before). A copy an earlier release wrote loses them the
   next time the vault is opened there.
+- The password of a vault that somebody opened is kept no longer, neither in the tab's storage nor in the page's memory:
+  the vault gives receipts for it (`dv_vault_receipts`, above).
 - The web app no longer writes the account's name, the name of an opened vault, what somebody searched for or the answer
   to a refused request to the browser's console.
 - What an administrator types about somebody else (the name, address and password of a new account, an invitation, a changed

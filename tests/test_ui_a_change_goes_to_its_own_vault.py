@@ -1,8 +1,9 @@
 """In a real browser: a vault's settings, and what is done to the things in it, go to the vault they were chosen for or
-nowhere, and a vault's password is never sent about another vault, nor kept for one."""
+nowhere, and what a vault gave for its password is never sent about another vault, nor kept for one."""
 import re
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import expect
 
 from conftest import unique
@@ -38,9 +39,9 @@ def two(admin):
 
 @pytest.fixture
 def watched(page, two):
-    """Every change sent for a vault, as (method, path); and no request about one of the two carries the other's
-    password."""
-    sent, wrong = [], []
+    """Every change sent for a vault, as (method, path), but for the password given for receipts; and no request about
+    one of the two carries the other's password or receipt."""
+    sent, wrong, carried, given = [], [], [], []
     first, second = two
     not_its = {first["id"]: {OTHER}, second["id"]: {ONE, NEW}}
 
@@ -50,25 +51,39 @@ def watched(page, two):
             return
         if q.headers.get("x-vault-password") in not_its.get(path.split("/")[0], ()):
             wrong.append((q.method, path))
-        if q.method != "GET":
+        if q.headers.get("x-vault-receipt"):
+            carried.append((q.headers["x-vault-receipt"], path))
+        if q.method != "GET" and not path.endswith("/receipts"):
             sent.append((q.method, path))
     page.on("request", note)
+    page.on("response", lambda r: given.append(r) if r.url.endswith("/receipts") and r.status == 200 else None)
     yield sent
-    assert wrong == [], "the password of another vault was sent"
+    whose = {}
+    for answer in given:
+        try:
+            whose[answer.json()["open"]] = answer.url.split("/vaults/", 1)[1].split("/")[0]
+        except PlaywrightError:                      # of a page that is gone, and its answers with it
+            continue
+    wrong += [(receipt[:9], path) for receipt, path in carried if whose.get(receipt, path[:36]) != path[:36]]
+    assert wrong == [], "the password or the receipt of another vault was sent"
+
+
+# The password given before the vault is opened, so nothing is asked.
+GIVE_AND_OPEN = """([id, password]) => { window.__opened = (password ? vaultKeyFrom(id, { password })
+    : Promise.resolve()).then(() => openVault(id)).then(() => 'done'); }"""
 
 
 def _open(page, v):
-    page.evaluate("([id, password]) => { state.rememberVaultPassword(id, password, 15); openVault(id); }",
-                  [v["id"], v["password"]])
+    page.evaluate(GIVE_AND_OPEN, [v["id"], v["password"]])
     page.wait_for_function("(id) => state.unlockedVaultId === id && state.currentVault.id === id", arg=v["id"])
 
 
 def _still_its_own(page, v):
-    """The page is in this vault, with this vault's name and password."""
+    """The page is in this vault, with this vault's name and what it gave."""
     expect(page.locator("#vault-view-title")).to_have_text(v["name"])
-    now = page.evaluate("(id) => [state.currentVault.id, state.currentVault.has_password, state.vaultPassword, "
-                        "state.getRememberedVaultPassword(id)]", v["id"])
-    assert now == [v["id"], True, v["password"], v["password"]]
+    now = page.evaluate("(id) => [state.currentVault.id, state.currentVault.has_password, state.vaultKey.vaultId, "
+                        "state.vaultKey.good, !!VaultReceipts.stored(id)]", v["id"])
+    assert now == [v["id"], True, v["id"], True, True]
 
 
 def _wait_for(page, held):
@@ -135,18 +150,19 @@ def test_a_form_saved_while_another_vault_is_opened_changes_its_own(page, admin,
     _still_its_own(page, second)
     now, other = (admin.get(f"/vaults/{v['id']}").json() for v in two)
     assert other["name"] == second["name"] and other["has_password"] and not other["expire_files_after_days"]
-    kept = page.evaluate("(id) => state.getRememberedVaultPassword(id)", first["id"])
+    kept = page.evaluate("(id) => !!VaultReceipts.stored(id)", first["id"])
     if form == "name":
-        assert now["name"] == "Another name" and kept == ONE
-    elif form == "password":
-        assert now["has_password"] and kept == NEW
+        assert now["name"] == "Another name" and kept
+    elif form == "password":                         # what was given for the old one is worth nothing any more
+        assert now["has_password"] and not kept
         page.evaluate("(id) => { openVault(id); }", first["id"])
+        page.fill("#confirm-modal-input", NEW)
+        page.click("#confirm-modal-confirm-btn")
         page.wait_for_function("(id) => state.unlockedVaultId === id && state.currentVault.id === id", arg=first["id"])
-        assert page.evaluate("() => state.vaultPassword") == NEW
     elif form == "no password":
-        assert not now["has_password"] and kept is None
+        assert not now["has_password"] and not kept
     else:
-        assert now["expire_files_after_days"] == 7 and kept == ONE
+        assert now["expire_files_after_days"] == 7 and kept
 
 
 @pytest.fixture
@@ -268,10 +284,11 @@ def test_the_vault_the_question_names_is_deleted(page, admin, admin_creds, two, 
     if switched:
         _open(page, second)
     page.click("#confirm-modal-confirm-btn")
-    if switched:                    # its password is not at hand any more: it is asked for, by the vault's name
-        expect(page.locator("#confirm-modal")).to_contain_text(first["name"])
-        page.fill("#confirm-modal-input", ONE)
-        page.click("#confirm-modal-confirm-btn")
+    # Its password is asked for, by the vault's name: open or not, what the page has opens it and does not delete it.
+    expect(page.locator("#confirm-modal-input")).to_be_visible()
+    expect(page.locator("#confirm-modal")).to_contain_text(first["name"])
+    page.fill("#confirm-modal-input", ONE)
+    page.click("#confirm-modal-confirm-btn")
     expect(page.get_by_text("Vault deleted successfully").first).to_be_visible(timeout=10000)
     assert watched == [("POST", f"{first['id']}/delete")]
     assert admin.get(f"/vaults/{first['id']}").status_code == 404
@@ -432,17 +449,16 @@ def test_a_vault_that_does_not_open_gives_the_one_before_back_with_its_password(
     if why == "its files do not come":
         page.route(re.compile(f"/vaults/{second['id']}/files"),
                    lambda route: route.fulfill(status=500, content_type="application/json", body='{"detail": "No."}'))
-        page.evaluate("([id, password]) => { state.rememberVaultPassword(id, password, 15); window.__opened = "
-                      "openVault(id).then(() => 'done'); }", [second["id"], second["password"]])
+        page.evaluate(GIVE_AND_OPEN, [second["id"], second["password"]])
     else:
         page.evaluate("(id) => { window.__opened = openVault(id).then(() => 'done'); }", second["id"])
         page.fill(".modal.active input[type=password]", "neither of them")
         page.keyboard.press("Enter")
     assert page.evaluate("() => window.__opened") == "done"
     _still_its_own(page, first)
-    # And it goes on working: its files are asked for with its password, and come.
+    # And it goes on working: its files are asked for with what it gave, and come.
     with page.expect_request(re.compile(f"/vaults/{first['id']}/files")) as asked:
         assert page.evaluate("() => loadVaultFiles()") is True
-    assert asked.value.headers.get("x-vault-password") == ONE
+    assert asked.value.headers.get("x-vault-receipt") == page.evaluate("() => state.vaultKey.receipt")
     expect(page.locator("#vault-files-table-body")).to_contain_text("Plans")
     assert watched == []

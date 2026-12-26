@@ -900,7 +900,7 @@
     // The message being written in a conversation: its text, the files chosen, what it answers, and beside them the
     // change being made to a message sent before (``edit``), which leaves the others as they are. One for each
     // conversation, whichever window shows it and wherever the person is meanwhile. In this page's memory only
-    // (S.drafts), without the vault passwords typed for its files; gone once it is sent, with the conversation, and at
+    // (S.drafts), without what opens the vaults of its files; gone once it is sent, with the conversation, and at
     // sign-out: a new map then, by which an answer that comes later knows that it has nobody to go to.
     function draftOf(id) {
         const kept = id && S.drafts.get(id);
@@ -1220,14 +1220,14 @@
         if (e.replyTo) body.reply_to = e.replyTo.id;
         if (e.files && e.files.length) {
             body.files = e.files.filter((f) => f.file_id).map((f) => ({ vault_id: f.vault_id, file_id: f.file_id }));
-            body.vault_passwords = e.passwords || {};
+            local._keys = Object.assign({}, e.keys);
         }
         try {
             // A room's channel: its files from this computer go up first, and join body.files (sendInChannel).
             if (e.prepare) await e.prepare(local, body);
             const asked = ++S.asks;
             const out = await api(`/chat/conversations/${encodeURIComponent(id)}/messages`, {
-                method: 'POST', body: JSON.stringify(body),
+                method: 'POST', body: JSON.stringify(withKeys(body, local._keys)),
             });
             mergeMessages(id, [out.message], 'merge', asked);
             const c = conv(id);
@@ -1244,10 +1244,21 @@
         }
     }
 
+    // A message as it is sent, with what opens the vaults its files are in, as each vault gave it last.
+    function withKeys(body, keys) {
+        const out = Object.assign({}, body);
+        const put = (name, vaultId, value) => { out[name] = Object.assign({}, out[name], { [vaultId]: value }); };
+        for (const [vaultId, key] of Object.entries(keys || {})) {
+            if (key.receipt) put('vault_receipts', vaultId, key.receipt);
+            else if (key.password) put('vault_passwords', vaultId, key.password);
+        }
+        return out;
+    }
+
     async function retry(id, local) {
         if (!local || !local._body || local._gone) return;
         const { drafts } = S;
-        if (local._passwordRefused && !(await askPasswordsAgain(local._body))) return;
+        if (local._passwordRefused && !(await askPasswordsAgain(local))) return;
         local._passwordRefused = false;
         local._state = 'sending';
         emit('messages', id);
@@ -1255,7 +1266,7 @@
             if (local._prepare) await local._prepare(local, local._body);
             const asked = ++S.asks;
             const out = await api(`/chat/conversations/${encodeURIComponent(id)}/messages`, {
-                method: 'POST', body: JSON.stringify(local._body),
+                method: 'POST', body: JSON.stringify(withKeys(local._body, local._keys)),
             });
             mergeMessages(id, [out.message], 'merge', asked);
             didHere(id);
@@ -1314,19 +1325,23 @@
     }
 
     // The passwords of the vaults a message's files are in, asked again before it is sent again. False: not given.
-    async function askPasswordsAgain(body) {
-        const typed = {};
-        const vaults = Object.keys(body.vault_passwords || {}).length ? Object.keys(body.vault_passwords)
-            : [...new Set((body.files || []).map((f) => f.vault_id))];
+    async function askPasswordsAgain(local) {
+        const before = Object.keys(local._keys || {});
+        const vaults = before.length ? before : [...new Set((local._body.files || []).map((f) => f.vault_id))];
+        const keys = {};
         for (const vaultId of vaults) {
-            const known = ((typeof state !== 'undefined' && state.allVaults) || [])
-                .find((v) => String(v.id) === String(vaultId));
+            const known = (state.allVaults || []).find((v) => String(v.id) === String(vaultId));
             const password = await showPrompt('Enter the password of the vault the files of this message are in.',
                 known ? `Unlock "${known.name}"` : 'Vault password', { password: true, placeholder: 'Vault password' });
             if (!password) return false;
-            typed[vaultId] = password;
+            try {
+                keys[vaultId] = await vaultKeyFrom(vaultId, { password }, { store: false });
+            } catch (e) {
+                showToast((e && e.message) || 'That is not the vault’s password.', 'error');
+                return false;
+            }
         }
-        body.vault_passwords = typed;
+        local._keys = keys;
         return true;
     }
 
@@ -1528,7 +1543,7 @@
             this.compact = !!(opts && opts.compact);
             this.vaultHost = (opts && opts.vault) || null;     // the vault beside the conversation, where it has one
             this.id = null;
-            this.passwords = {};
+            this.keys = {};             // of the vaults its files were picked from ({vault id: key})
             this.stuckToBottom = true;
             this.nodes = new Map();
             this.build();
@@ -1856,7 +1871,7 @@
             const before = this.id;
             this.id = id ? String(id) : null;
             if (before !== this.id) { closeMenu(false); putAway(before); }
-            this.passwords = {};
+            this.keys = {};             // of the vaults its files were picked from ({vault id: key})
             this.nodes.clear();
             this.list.replaceChildren();
             if (this.id) dropDeleted(this.id);
@@ -2554,10 +2569,10 @@
             if (!window.ChatPicker) return;
             const most = setting('max_files_per_message', 10);
             const conversation = this.id;
-            const out = await window.ChatPicker.open({ max: most, already: this.files, passwords: this.passwords });
+            const out = await window.ChatPicker.open({ max: most, already: this.files, keys: this.keys });
             if (!out || this.id !== conversation) return;
             this.draft.files = out.files;
-            this.passwords = Object.assign({}, this.passwords, out.passwords);
+            this.keys = Object.assign({}, this.keys, out.keys);
             redrawFiles(this.id);
             this.input.focus();
         }
@@ -2584,9 +2599,9 @@
             if (text.length > setting('max_message_length', 4000)) return;
             if (this.files.some((f) => f.uploading)) { showToast('Wait for the upload to finish, then send.', 'info'); return; }
             if (this.files.length && inChannel(this)) { await sendInChannel(this, text); return; }
-            // The passwords typed in each window that shows it: a file can come from either.
-            const typedFor = [...S.views].filter((v) => v.id === id).map((v) => v.passwords);
-            const extra = { replyTo: draft.replyTo, files: draft.files, passwords: Object.assign({}, ...typedFor) };
+            // Of each window that shows it: a file can come from either.
+            const keysOf = [...S.views].filter((v) => v.id === id).map((v) => v.keys);
+            const extra = { replyTo: draft.replyTo, files: draft.files, keys: Object.assign({}, ...keysOf) };
             Object.assign(draft, { text: '', replyTo: null, files: [] });
             redraw(id);
             this.stuckToBottom = true;
@@ -2730,12 +2745,9 @@
         return 'file';
     }
 
-    // Vault passwords typed to preview a file sent from a password-protected vault, kept in this page until sign-out.
-    const previewPasswords = new Map();
-    // One the vault refused (its password changed since) is not kept: sent again, it would count as another wrong try.
-    document.addEventListener('dockvault:vault-password-refused', (e) => {
-        if (e.detail.is(previewPasswords.get(e.detail.vaultId))) previewPasswords.delete(e.detail.vaultId);
-    });
+    // The keys of the vaults files were opened from here ({vault id: key}, static/js/vault-receipts.js), in this page
+    // until sign-out, or until the vault asks for its password again.
+    const openedVaults = new Map();
     // Above this a preview's Download fetches nothing here: "Show in Shared" leads to the vault's own download.
     const CHAT_DOWNLOAD_MAX = 100 * 1024 * 1024;
 
@@ -2751,17 +2763,15 @@
         }
         if (!a.available) { learnOutOfReach(attachmentId, a); return; }
         if (typeof openFilePreview !== 'function') { openFile(attachmentId, { preview: true }); return; }
-        const password = await unlock(a, 'preview it');
-        if (password === false) return;
+        const key = await unlock(a, 'preview it');
+        if (key === false) return;
         const inShared = a.folder_role === 'shared';
-        const headers = authHeaders(authToken);
-        if (password) headers['X-Vault-Password'] = password;
         openFilePreview(a.file_id, a.name || 'file', a.mime || '', {
             vault: { id: a.vault_id, has_password: !!a.vault_has_password, type: 'standard' },
-            password,
+            key,
             size: a.size || 0,
             download: a.can_download !== false && (a.size || 0) <= CHAT_DOWNLOAD_MAX
-                ? () => (a.vault_has_password ? downloadAttachment(attachmentId) : downloadHere(a, headers)) : null,
+                ? () => (a.vault_has_password ? downloadAttachment(attachmentId) : downloadHere(a, null)) : null,
             go: {
                 label: inShared ? 'Show in Shared' : 'Show in its vault',
                 icon: 'folder',
@@ -2770,32 +2780,26 @@
         });
     }
 
-    // The password of the vault a file is in, when it has one: one typed before on this page, one the vault page
-    // remembers, or asked now. Kept only once the vault takes it (its folder listed with it), so a wrong one is asked
-    // again next time. null: the vault has none; false: not given, or refused (said).
+    // The key of the vault a file is in, when that has a password: the one of a file opened before on this page, the
+    // vault page's own, or one by the password asked for now. null: the vault has none; false: not given, or refused
+    // (said).
     async function unlock(a, what) {
         if (!a.vault_has_password) return null;
-        let password = previewPasswords.get(a.vault_id)
-            || ((typeof state !== 'undefined' && state.getRememberedVaultPassword) ? state.getRememberedVaultPassword(a.vault_id) : null);
-        if (!password) {
-            password = await showPrompt(`The file is in a password-protected vault. Enter its password to ${what}.`,
-                `Unlock "${a.vault_name || 'vault'}"`, { password: true, placeholder: 'Vault password' });
-            if (!password) return false;
-        }
+        const before = openedVaults.get(a.vault_id);
+        if (before && before.good) return before;
+        openedVaults.delete(a.vault_id);
         try {
-            const where = a.folder_id ? `?folder_id=${encodeURIComponent(a.folder_id)}` : '';
-            await api(`/vaults/${encodeURIComponent(a.vault_id)}/files${where}`, { headers: { 'X-Vault-Password': password } });
+            const key = await askVaultKey(a.vault_id,
+                `The file is in a password-protected vault. Enter its password to ${what}.`,
+                `Unlock "${a.vault_name || 'vault'}"`);
+            if (!key) return false;
+            openedVaults.set(a.vault_id, key);
+            return key;
         } catch (e) {
-            previewPasswords.delete(a.vault_id);
-            // Someone who may open the file but not list its folder is refused the listing (403) before the password
-            // is looked at: the file's own request then checks it, and it is not kept.
-            if (e && e.status === 403) return password;
             // The vault's own answer (a wrong password, too many tries) says what happened.
             showToast((e && e.message) || 'That is not the vault’s password.', 'error');
             return false;
         }
-        previewPasswords.set(a.vault_id, password);
-        return password;
     }
 
     // The Download of a file card: straight to the browser's downloads, or, above CHAT_DOWNLOAD_MAX, to the file in
@@ -2815,16 +2819,14 @@
             if (window.MainVault) window.MainVault.reveal(a, { from: openedFrom(a) });
             return;
         }
-        const password = await unlock(a, 'download it');
-        if (password === false) return;
-        const headers = authHeaders(authToken);
-        if (password) headers['X-Vault-Password'] = password;
-        downloadHere(a, headers);
+        const key = await unlock(a, 'download it');
+        if (key !== false) downloadHere(a, key);
     }
 
     // A browser download of a file opened from a chat, from the vault's download route (the same gates as a download
     // from the vault page).
-    async function downloadHere(a, headers) {
+    async function downloadHere(a, key) {
+        const headers = Object.assign(authHeaders(authToken), key && key.headers());
         try {
             const resp = await fetchFromVault(`${API_BASE}/vaults/${encodeURIComponent(a.vault_id)}`
                 + `/files/${encodeURIComponent(a.file_id)}/download`, { headers });
@@ -2903,16 +2905,15 @@
         }
         if (!a.available) { learnOutOfReach(f.id, a); return; }
         if (!window.ChatPicker || !window.ChatPicker.chooseFolder) return;
-        const password = await unlock(a, 'move it');
-        if (password === false) return;
+        const key = await unlock(a, 'move it');
+        if (key === false) return;
         const to = await window.ChatPicker.chooseFolder({
-            vault_id: a.vault_id, vault_name: a.vault_name || 'Main vault', password,
+            vault_id: a.vault_id, vault_name: a.vault_name || 'Main vault', key,
             title: `Move "${a.name || 'file'}" to a folder`, action: 'Move here',
         });
         if (!to) return;
         if (String(to.folder_id || '') === String(a.folder_id || '')) { showToast('It is in that folder already.', 'info'); return; }
-        const headers = {};
-        if (password) { headers['X-Vault-Password'] = password; headers['X-Dest-Vault-Password'] = password; }
+        const headers = key ? Object.assign(key.headers(), key.headers(true)) : {};
         try {
             await api(`/vaults/${encodeURIComponent(a.vault_id)}/files/${encodeURIComponent(a.file_id)}/move`, {
                 method: 'POST', headers,
@@ -3034,7 +3035,7 @@
             return false;
         }
         view.files.push({ vault_id: f.vault_id, file_id: f.file_id, name: f.name, size: f.size, mime: f.mime || '' });
-        if (f.password) view.passwords[f.vault_id] = f.password;
+        if (f.key) view.keys[f.vault_id] = f.key;
         redrawFiles(view.id);
         say(`Added ${f.name} to your message`);
         return true;
@@ -4750,7 +4751,7 @@
         if (S.channelView) { S.channelView.destroy(); S.channelView = null; }
         forgetChannelPanel();               // a channel's files beside it, and their keys, go with the session
         S.roomsOnly = false;
-        previewPasswords.clear();
+        openedVaults.clear();
         forgetVaultPanel();
         typingSentAt.clear();
         // Nothing of the person who signed out stays on the page for the next one: their search, their chat's head.

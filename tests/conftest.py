@@ -4067,7 +4067,8 @@ OPEN_UPLOADS_PER_ACCOUNT = 100          # and on one account's, its temporary cr
 _UPLOAD_ROUTE = re.compile(r"/vaults/(?P<vault>[^/]+)/uploads(?:/(?P<session>[^/]+)(?P<complete>/complete)?)?")
 _LINK_ROUTE = re.compile(r"/receivers(?:/(?P<key>[^/]+)/(?P<what>replace-link|upload-session)"
                          r"(?:/(?P<session>[^/]+)/complete)?)?")
-_VAULT_UNLOCKS = ("x-vault-password", "x-vault-passcode")      # sent again to reach a session in a locked vault
+# Sent again to reach a session in a locked vault.
+_VAULT_UNLOCKS = ("x-vault-password", "x-vault-passcode", "x-vault-receipt")
 # "sessions": while a live test runs, session id -> (client, vault id, headers). "links": the upload links it made,
 # id -> (its owner's client, its vault id); "tokens": token -> link id. "administrator": the suite administrator's
 # client, once signed in (the admin fixture).

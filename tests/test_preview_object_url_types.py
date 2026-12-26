@@ -176,7 +176,7 @@ const isZkVault = (v) => v && v.type === 'zero_knowledge';
 // What ecc_crypto.js adds around a file: 28 bytes at the front, and 28 to each piece of a megabyte.
 const SEALED = { V2_CONTENT_HEADER_BYTES: 28, V2_CONTENT_CHUNK_OVERHEAD: 28, V2_CONTENT_CHUNK_DEFAULT: 1048576 };
 const eccLib = () => SEALED;
-const zkFileKeyVersion = () => 1, _vaultPasswordFor = () => null;
+const zkFileKeyVersion = () => 1, VaultReceipts = { keyOf: () => ({ value: null, headers: () => ({}) }) };
 async function zkMaybeDecryptResponse(resp) { return resp.blob(); }
 function _renderPreviewTooLarge() { branch = 'too-large'; }
 function _renderPdfNotInline() { branch = 'pdf-not-inline'; }
@@ -556,7 +556,7 @@ for (const [who, download, via] of [['downloader', true, null], ['recipient', fa
         const body = new El('div'); draw(body); row[name] = texts(body).slice(-1)[0];
     }
     const win = new El('div');
-    await _renderTextWindow(win, 'f', 'big.log', 9000000, {});
+    await _renderTextWindow(win, 'f', 'big.log', 9000000, () => ({}));
     row.window = win.children[0].children[0].textContent;
     out[who] = row;
 }

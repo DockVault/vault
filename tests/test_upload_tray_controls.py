@@ -195,7 +195,9 @@ const filesAfterUpload = (vaultId) => {
     if (state.currentVault && state.currentVault.id === vaultId) loadVaultFiles().catch(() => {});
 };
 const um = {
-    items: new Map(), _landed: [], _aborts: new Set(), preparing: new Map(), seq: 100, _vaultHeaders() { return {}; }, render() {},
+    items: new Map(), _landed: [], _aborts: new Set(), preparing: new Map(), _openings: new Map(),
+    seq: 100, render() {},
+    _vaultHeaders() { return {}; }, _add(id, it) { this.items.set(id, it); },
     run(id) { return (this.lastRun = this._run(id)); },
     async _init(it) { log.push('init'); if (server.onInit) await server.onInit(it); it.sessionId = it.sessionId || 'renewed-sess'; },
     _reselect(id) { log.push('reselect ' + id); },
@@ -205,7 +207,7 @@ const um = {
 // An upload with every chunk already on the server: the next thing its run does is the fire point.
 const sent = (id, sessionId, extra) => ({ id, order: 50, vaultId: 'V', folderId: null, sessionId, fileName: 'X', file: {}, isZk: false,
     totalChunks: 1, totalSize: 10, received: new Set([0]), lastPut: { complete: true, bytes_received: 10 },
-    status: 'uploading', cancelled: false, paused: false, ...extra });
+    key: { value: 'a receipt' }, status: 'uploading', cancelled: false, paused: false, ...extra });
 // The earlier upload was dropped first (order 1); ours after it (order 2).
 const victim = (extra) => sent('v', 'old-sess', { order: 1, ...extra });
 // What the tray SHOWED the user when they chose to replace: only these may be cancelled for ours.
@@ -1850,11 +1852,11 @@ def test_the_source_half_on_code_only():
 
 def test_the_open_vaults_password_goes_only_to_that_vault():
     """An upload into another vault than the one open (the chat's, into the person's main vault; a row left running
-    after moving to another vault) is never sent the password typed for the open one, but the one held for its own.
+    after moving to another vault) is never sent what the open one gave for its password, but what its own did.
     What it sends, run: test_a_transfer_goes_to_its_own_vault.py."""
     js = APP_JS.read_text(encoding="utf-8")
     headers = _code(js, "_vaultHeaders(vaultId) {")
-    assert "_vaultPasswordFor(vaultId)" in headers and "currentVault" not in headers
+    assert "VaultReceipts.keyOf(vaultId)" in headers and "currentVault" not in headers and "vaultKey" not in headers
     # (mutation: drop the vault argument from any call -> red.)
     assert "_vaultHeaders()" not in js
     assert js.count("this._vaultHeaders(it.vaultId)") >= 10

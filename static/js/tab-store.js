@@ -1,6 +1,6 @@
 /**
- * What a tab keeps for a reload (its sessionStorage: the unlocked password of an ordinary vault, the place in the
- * vault, the chat and the room that were open) belongs to one sign-in, and a password to its time.
+ * What a tab keeps for a reload (its sessionStorage: what an ordinary vault gave for its password, the place in the
+ * vault, the chat and the room that were open) belongs to one sign-in, and what a vault gave to its time.
  *
  * A browser gives the store back with a closed tab that is opened again, also after the sign-out and when somebody
  * else has signed in meanwhile. And every page of the vault opened in that tab has the same store, so this runs first
@@ -13,12 +13,14 @@
  * leaves (static/js/session-tabs.js, which gives it back). A sign-in of anybody else drops it unread.
  *
  * On the main page app.js sees to it from then on. The other pages have no app, so here they look again themselves:
- * when somebody signs in or out in another tab, when they are shown again, and while a password is kept.
+ * when somebody signs in or out in another tab, when they are shown again, and while a vault
+ * can be opened with what is kept.
  */
 var DockVaultTab = (function () {
     'use strict';
     var OWNER = 'dv_kept_by';
-    var PASSWORDS = 'dv_remembered';
+    // what vaults gave for their passwords (static/js/vault-receipts.js), and the passwords the page kept up to 0.41
+    var TIMED = ['dv_vault_receipts', 'dv_remembered'];
     var PLACE = 'dv_nav';
     var ENDED = 'dv_ended_as';
     var LOOK_MS = 60000;
@@ -54,15 +56,19 @@ var DockVaultTab = (function () {
         } catch (e) { /* storage blocked: nothing is kept */ }
     }
 
-    // Whether the time of a kept password ({since, expiresAt}) is over. A clock set back does not make it longer: the
-    // password was typed before now, but for the minute by which a clock is put right.
+    // Whether the time of a kept one ({since, expiresAt}) is over. A clock set back does not make it longer: it was
+    // given before now, but for the minute by which a clock is put right.
     function isOver(held, now) {
         return !held || !(held.expiresAt > now) || held.since > now + LOOK_MS;
     }
 
-    // The passwords whose time is over go. Whether any is left.
+    // Those whose time is over go. Whether any is left.
     function dropOverdue() {
-        var text = sessionStorage.getItem(PASSWORDS);
+        return TIMED.map(dropOverdueOf).indexOf(true) >= 0;
+    }
+
+    function dropOverdueOf(name) {
+        var text = sessionStorage.getItem(name);
         if (!text) return false;
         var kept = {}, left = 0, gone = 0, now = Date.now();
         try {
@@ -72,8 +78,8 @@ var DockVaultTab = (function () {
                 else { kept[id] = all[id]; left += 1; }
             });
         } catch (e) { left = 0; }
-        if (!left) sessionStorage.removeItem(PASSWORDS);
-        else if (gone) sessionStorage.setItem(PASSWORDS, JSON.stringify(kept));
+        if (!left) sessionStorage.removeItem(name);
+        else if (gone) sessionStorage.setItem(name, JSON.stringify(kept));
         return left > 0;
     }
 

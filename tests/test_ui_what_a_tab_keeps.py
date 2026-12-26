@@ -1,9 +1,10 @@
 """What a tab still holds of a person when it is opened again.
 
 A browser gives a tab that was closed and is opened again its store back, whoever is signed in by then. So what the page
-keeps there (a vault's unlocked password, the place in the vault, the open chat) belongs to one sign-in, and a reload of
-that sign-in alone finds it. A moment in which the vault is too busy to say what the account chose is not "never
-remember a password". The page's own code, step by step: test_what_a_tab_keeps.py.
+keeps there (what a vault gave for its password, the place in the vault, the open chat) belongs to one sign-in, and a
+reload of that sign-in alone finds it. A moment in which the vault is too busy to say what the account chose is not
+"never remember a password". And the password itself is nowhere in the store. The page's own code, step by step:
+test_what_a_tab_keeps.py.
 """
 import json
 import re
@@ -20,7 +21,10 @@ pytestmark = pytest.mark.ui
 PASSWORD = "Vault-Pass-2026!"
 QUESTION = ".modal.active input[type=password]"
 STORE = "() => Object.fromEntries(Object.keys(sessionStorage).map((k) => [k, sessionStorage.getItem(k)]))"
-ITS_OWN = {"dv_remembered", "dv_nav", "dockvault.chat.active"}
+KEPT = "dv_vault_receipts"
+ITS_OWN = {KEPT, "dv_nav", "dockvault.chat.active"}
+RECEIPT = "dvv1."
+HAS_ONE = f"() => (sessionStorage.getItem('{KEPT}') || '').includes('{RECEIPT}')"
 
 
 @pytest.fixture
@@ -50,8 +54,8 @@ def _open(page: Page, locked):
     page.fill(QUESTION, PASSWORD)
     page.press(QUESTION, "Enter")
     expect(page.get_by_text(name).first).to_be_visible(timeout=15000)
-    page.wait_for_function("(p) => (sessionStorage.getItem('dv_remembered') || '').includes(p)", arg=PASSWORD,
-                           timeout=15000)                                    # it is written once the vault stands open
+    page.wait_for_function(HAS_ONE, timeout=15000)
+    assert PASSWORD not in json.dumps(page.evaluate(STORE))
 
 
 def _sign_out(page: Page):
@@ -76,14 +80,14 @@ def _only_the_place(left, locked):
     assert set(left) <= {"dv_ended_as"}, left
     place = json.loads(left["dv_ended_as"])
     assert place["who"] == str(locked[1][0]["id"]) and place["place"]["nav"]["vaultId"] == locked[0]["id"]
-    assert locked[0]["name"] not in json.dumps(left) and PASSWORD not in json.dumps(left)
+    assert not [one for one in (locked[0]["name"], PASSWORD, RECEIPT) if one in json.dumps(left)]
 
 
 @pytest.mark.parametrize("who", ["nobody", "somebody else"])
 def test_a_tab_opened_again_after_a_sign_out_holds_nothing(page: Page, locked, wrong, who):    # noqa: F811
     _open(page, locked)
     held = page.evaluate(STORE)
-    assert PASSWORD in json.dumps(held) and "dv_nav" in held
+    assert RECEIPT in held[KEPT] and "dv_nav" in held
     _sign_out(page)
     if who == "somebody else":
         _sign_in_here(page, locked[1][1])
@@ -98,7 +102,7 @@ def test_a_tab_opened_again_after_a_sign_out_holds_nothing(page: Page, locked, w
     expect(again.locator("#login-screen" if who == "nobody" else "#dashboard-screen")).to_be_visible(timeout=15000)
     again.wait_for_timeout(1500)
     left = again.evaluate(STORE)
-    assert PASSWORD not in json.dumps(left), left
+    assert RECEIPT not in json.dumps(left), left
     if who == "nobody":
         _only_the_place(left, locked)
     else:
@@ -121,7 +125,7 @@ def test_every_other_page_of_the_vault_sees_to_it_too(page: Page, locked, wrong,
     other.goto("/")
     expect(other.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     _sign_out(other)
-    page.wait_for_function("() => !sessionStorage.getItem('dv_remembered')", timeout=5000)
+    page.wait_for_function(f"() => !sessionStorage.getItem('{KEPT}')", timeout=5000)
     _only_the_place(page.evaluate(STORE), locked)
     # Closed before that, and brought back on such a page.
     again = page.context.new_page()
@@ -130,17 +134,19 @@ def test_every_other_page_of_the_vault_sees_to_it_too(page: Page, locked, wrong,
     _only_the_place(again.evaluate(STORE), locked)
 
 
-def test_a_page_whose_first_file_does_not_come_takes_no_password_of_the_one_before(page: Page, locked, wrong):    # noqa: F811,E501
+def test_a_page_whose_first_file_does_not_come_takes_no_receipt_of_the_one_before(page: Page, locked,  # noqa: F811
+                                                                                   wrong):
     """static/js/auth-boot.js stands in for it, and the pages that ask it for a field go on. Mutation: nothing emptied
     then: caught."""
     _open(page, locked)
     held = page.evaluate(STORE)
-    assert "dv_remembered" in held
+    assert KEPT in held
     first = re.compile(r"/static/js/tab-store\.js")
     page.context.route(first, lambda route: route.abort())
     page.reload()
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-    assert PASSWORD not in page.evaluate("() => JSON.stringify([{ ...sessionStorage }, state.rememberedVaults])")
+    assert KEPT not in page.evaluate(STORE)
+    assert page.evaluate("(id) => VaultReceipts.stored(id)", locked[0]["id"]) is None
     kept = page.evaluate("""() => { const field = document.createElement('textarea'); document.body.append(field);
         DockVaultTab.notKept(field); return field.form && field.form.id; }""")
     assert kept == "not-kept"
@@ -163,8 +169,9 @@ def test_a_sign_out_the_vault_did_not_hear_of_leaves_nothing_that_opens_the_sess
     expect(line).to_be_visible(timeout=15000)
     expect(line).to_contain_text("could not be reached")
     left = page.evaluate("() => JSON.stringify([{ ...sessionStorage }, { ...localStorage }, window.name])")
-    assert "dv_ended_as" in left and sid not in left and PASSWORD not in left
-    assert page.evaluate("() => [state.undecidedVaults, Object.keys(state.rememberedVaults)]") == [None, []]
+    assert "dv_ended_as" in left and sid not in left and PASSWORD not in left and RECEIPT not in left
+    assert page.evaluate("(id) => [VaultReceipts.stored(id), VaultReceipts.keyOf(id).value]", locked[0]["id"]) == [
+        None, None]
     assert other.evaluate(ask, sid) == 200, "the vault did not hear of it"
     page.context.unroute(gone)
     page.evaluate("() => { window.dispatchEvent(new Event('online')); }")
@@ -178,8 +185,8 @@ def test_a_sign_out_the_vault_did_not_hear_of_leaves_nothing_that_opens_the_sess
 
 @pytest.mark.parametrize("status", [429, 500, 502, None])
 def test_never_is_obeyed_when_the_choices_do_not_come(page: Page, locked, wrong, status):                  # noqa: F811
-    """Whatever the reason: a password typed meanwhile waits in memory, and the page asks again. Mutation: only a busy
-    vault's answer taken so: caught."""
+    """Whatever the reason: the vault gives nothing to keep, and the page asks again what was chosen. Mutation: only a
+    busy vault's answer taken so: caught."""
     client = ApiClient()
     client.login(locked[1][0]["_username"], locked[1][0]["_password"])
     said = client.put("/users/me/preferences", json={"never_remember_vault_password": "on"})
@@ -188,11 +195,11 @@ def test_never_is_obeyed_when_the_choices_do_not_come(page: Page, locked, wrong,
     _sign_in(page, locked[1][0])
     page.evaluate("() => { window._written = 0; const set = Storage.prototype.setItem;"
                   " Storage.prototype.setItem = function (k, v) {"
-                  "     if (k === 'dv_remembered') window._written += 1; return set.call(this, k, v); }; }")
+                  "     if (k === '%s') window._written += 1; return set.call(this, k, v); }; }" % KEPT)
     # Your account offers no choice over one it does not know. Mutation: the box left open: caught.
     open_account(page, "preferences")
     box, says = page.locator("#us-never-remember-pw"), page.locator("#us-never-remember-wait")
-    if page.evaluate("() => state.undecidedVaults !== null"):
+    if page.evaluate("() => state.rememberChoiceUnknown"):
         expect(box).to_be_disabled()
         expect(box).not_to_be_checked()
         expect(says).to_be_visible()
@@ -203,14 +210,14 @@ def test_never_is_obeyed_when_the_choices_do_not_come(page: Page, locked, wrong,
     page.fill(QUESTION, PASSWORD)
     page.press(QUESTION, "Enter")
     expect(page.get_by_text(locked[2]).first).to_be_visible(timeout=15000)
-    page.wait_for_function("() => state.undecidedVaults === null && state.neverRememberVaultPassword", timeout=30000)
+    page.wait_for_function("() => !state.rememberChoiceUnknown && state.neverRememberVaultPassword", timeout=30000)
     assert len(asked) >= 2 and page.evaluate("() => window._written") == 0
     assert page.locator("#us-never-remember-pw").evaluate("(box) => [box.checked, box.disabled]") == [True, False]
-    assert "dv_remembered" not in page.evaluate(STORE)
+    assert KEPT not in page.evaluate(STORE)
 
 
 @pytest.mark.parametrize("choice", ["off", "on"])
-def test_a_busy_answer_about_the_choices_forgets_no_password(page: Page, locked, wrong, choice):          # noqa: F811
+def test_a_busy_answer_about_the_choices_forgets_nothing(page: Page, locked, wrong, choice):          # noqa: F811
     """Mutation: the choice taken as "never" until it is known: caught."""
     _open(page, locked)
     client = ApiClient()
@@ -221,11 +228,10 @@ def test_a_busy_answer_about_the_choices_forgets_no_password(page: Page, locked,
     page.goto("about:blank")
     asked = _refuse(page, "/users/me/preferences", times=2, tell="6")
     page.goto("/")
-    page.wait_for_function("() => state.undecidedVaults !== null", timeout=15000)
-    assert PASSWORD in page.evaluate("() => sessionStorage.getItem('dv_remembered') || ''")
-    if choice == "off":                       # under "never" the answer may come first, and the question is right then
+    page.wait_for_function("() => state.rememberChoiceUnknown", timeout=15000)
+    if choice == "off":                       # under "never" the vault itself says no, and the question is right then
+        assert page.evaluate(HAS_ONE)
         expect(page.get_by_text(locked[2]).first).to_be_visible(timeout=15000)
-    page.wait_for_function("() => state.undecidedVaults === null", timeout=LATE)
+    page.wait_for_function("() => !state.rememberChoiceUnknown", timeout=LATE)
     assert len(asked) >= 2
-    kept = page.evaluate("() => sessionStorage.getItem('dv_remembered') || ''")
-    assert (PASSWORD in kept) is (choice == "off"), "the late answer decides"
+    assert page.evaluate(HAS_ONE) is (choice == "off"), "the late answer decides"

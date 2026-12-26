@@ -22,8 +22,8 @@ PAGES = sorted((ROOT / "static" / "js").glob("*.js"))
 FUNCTION = re.compile(r"^( *)(?:static )?(?:async )?(?:function\*? ?)?(\w+)\s*\([^\n]*\) *\{\n(.*?)^\1\}", re.S | re.M)
 NOT_NAMES = {"if", "for", "while", "switch", "catch"}
 SENDS = re.compile(r"method: *'(?:POST|PUT|PATCH|DELETE)'|method: \w+ \? *'")
-# The open vault, or the password held for it, read; not when it is only compared ("is it still the open one?").
-OPEN = re.compile(r"state\.(?:currentVault(?:Id)?|vaultPassword)\b(?! = )")
+# The open vault, or what it gave for its password, read; not when it is only compared ("is it still the open one?").
+OPEN = re.compile(r"state\.(?:currentVault(?:Id)?|vaultKey)\b(?! = )")
 COMPARED = re.compile(r"state\.currentVault\s*&&\s*String\(state\.currentVault\.id\) ===|"
                       r"state\.currentVault(?:Id|\.id)?\)? [!=]==")
 
@@ -66,7 +66,7 @@ def test_no_change_for_a_vault_looks_up_the_open_vault_after_a_wait():
 
 @pytest.mark.parametrize("late, line", [
     (True, "await send(`/vaults/${state.currentVault.id}/x`, { method: 'PUT' });"),
-    (True, "await ask(); send(`/vaults/${id}/x`, { method: 'PUT', password: state.vaultPassword });"),
+    (True, "await ask(); send(`/vaults/${id}/x`, { method: 'PUT', headers: state.vaultKey.headers() });"),
     (True, "await send(`/vaults/${id}/x`, { method: 'PUT' }); state.currentVault.name = name;"),
     (False, "const id = state.currentVault.id; await send(`/vaults/${id}/x`, { method: 'PUT' });"),
     (False, "await send(`/vaults/${id}/x`, { method: 'PUT' }); state.currentVault = now;"),
@@ -83,8 +83,9 @@ const out = [];
 const A = { id: 'a', name: 'A', has_password: true }, B = { id: 'b', name: 'B', has_password: true };
 const HELD = { a: 'of A', b: 'of B' };
 const state = { currentVault: A, open(v) { this.currentVault = v; },
-    vaultPasswordOf(id) { return this.currentVault.id === id ? HELD[id] : null; },
-    get vaultPassword() { return HELD[this.currentVault.id]; } };
+    vaultKeyOf(id) { return this.currentVault.id === id ? this.vaultKey : null; },
+    get vaultKey() { const its = HELD[this.currentVault.id];
+        return { headers: () => ({ 'X-Vault-Receipt': its }) }; } };
 const currentUser = { id: 'me' };
 const zkState = { keyChecks: { a: 1, b: 1 }, teamKeyMatches: { a: 1, b: 1 } };
 const questions = [];
@@ -103,8 +104,8 @@ async function refreshZkKeyChecks() {} async function loadVaultPermissions() {}
 
 @pytest.mark.parametrize("opened_at", [0, 1, 2], ids=["it stays open", "at the first question", "at the second"])
 def test_the_owners_key_reset_stays_with_its_vault_and_its_password(opened_at):
-    """The new key, and the removal of whoever set up the old one, are for the vault the reset was asked in, with that
-    vault's password. Mutation: the password read when it is sent: caught."""
+    """The new key, and the removal of whoever set up the old one, are for the vault the reset was asked in, with what
+    that vault gave for its password. Mutation: read when it is sent: caught."""
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     js = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
@@ -119,7 +120,7 @@ zkOwnerResetFromDetails(A, { view: { created_by: 'eve' } })
     assert got["out"] == [
         ["GET", "/vaults/a/permissions", None],
         ["rekey", "a", "eve", {"ownerReset": True}],
-        ["DELETE", "/vaults/a/permissions/eve", {"X-Vault-Password": "of A"}]]
+        ["DELETE", "/vaults/a/permissions/eve", {"X-Vault-Receipt": "of A"}]]
     assert got["checks"] == ["b"]
 
 
@@ -142,7 +143,8 @@ mk('button', 'extend-expiry-save');
 const state = { currentVault: A, allVaults: [] }, currentUser = { id: 'me' }, told = [];
 const vaultGrantState = {}, BULK_SHARE_AT_ONCE = 3, PASTE_RETRIES = 0, _EXTEND_PATHS = { public: '/public-links/' };
 let _moveToVault = null, _extendPending = null;
-const isZkVault = () => false, _vaultPasswordFor = () => null, mayChangeAccessOf = () => true;
+const isZkVault = () => false, vaultKeyFor = async () => null, vaultPasswordHeader = () => ({});
+const mayChangeAccessOf = () => true;
 const _fromLocalInputValue = (v) => new Date(v), formatServerTime = (t) => t;
 const runAtMost = (all, n, run) => Promise.allSettled(all.map(run));
 const showSuccess = (m) => told.push('done'), showWarning = () => {}, showError = (m) => told.push('error: ' + m);
@@ -289,9 +291,8 @@ def test_the_dialog_that_moves_files_does_not_open_over_another_vault():
 
 def test_what_is_kept_of_the_vault_on_screen_can_be_put_back():
     """A name that the state only answers (a getter) cannot be written back: putVaultBack would stop there, half done.
-    Mutation: 'vaultPassword' kept in place of what holds it: caught."""
+    Mutation: a getter of the state's among them: caught."""
     js = strip_comments((ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8"))
     kept = set(re.findall(r"'(\w+)'", re.search(r"const VAULT_ON_SCREEN = \[(.*?)\];", js, re.S)[1]))
-    answered = set(re.findall(r"^    get (\w+)\(\)", js, re.M))
-    assert "vaultPassword" in answered and {"currentVault", "heldVaultPassword"} <= kept
-    assert not kept & answered
+    assert {"currentVault", "vaultKey"} <= kept and "get" not in kept
+    assert not kept & set(re.findall(r"^    get (\w+)\(\)", js, re.M))

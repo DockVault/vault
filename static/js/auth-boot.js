@@ -39,7 +39,7 @@
  */
 var DockVaultTab = typeof DockVaultTab !== 'undefined' ? DockVaultTab : (function () {
     'use strict';
-    ['dv_remembered', 'dv_nav', 'dv_upload_choices', 'dv_kept_by'].forEach(function (key) {
+    ['dv_vault_receipts', 'dv_remembered', 'dv_nav', 'dv_upload_choices', 'dv_kept_by'].forEach(function (key) {
         try { sessionStorage.removeItem(key); } catch (e) { /* storage blocked: nothing is kept */ }
     });
     return { keepFor: function () {} };

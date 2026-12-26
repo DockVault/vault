@@ -546,7 +546,7 @@ def test_the_page_says_why_a_folder_was_kept_and_shows_what_is_left():
                                               "deleteVaultItem"))
     out = _node("""
 const said = []; let reloaded = 0; let answer = null;
-const state = { currentVault: { id: 'V', has_password: false } };
+const state = { currentVault: { id: 'V', has_password: false }, vaultKeyOf: () => null };
 const showConfirm = async () => true;
 const showInfo = () => {};
 const showSuccess = (m) => said.push(['success', m]);

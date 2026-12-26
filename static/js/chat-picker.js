@@ -1,10 +1,11 @@
 /*
  * The chat's vault browser: it lists the person's Standard vaults, asks a vault's password when it has one (or uses
- * the one this browser remembers for it), and moves through its folders. It keeps its own state: the vault open on
+ * what this tab keeps of an earlier opening), and moves through its folders. It keeps its own state: the vault open on
  * the page (app.js state.currentVault) is never touched. One browser, in three shells:
  *
- *   ChatPicker.open({max, already, passwords}) -> Promise of {files: [{vault_id, file_id, name, size, mime}],
- *                                                 passwords: {vault id: password}} or null when cancelled.
+ *   ChatPicker.open({max, already, keys}) -> Promise of {files: [{vault_id, file_id, name, size, mime}],
+ *                                            keys: {vault id: key}} or null when cancelled. A key is what a
+ *       vault gave for its password (static/js/vault-receipts.js).
  *       A dialog: tick files, across folders and vaults, up to the most a message may carry (the paperclip's
  *       "From your vaults").
  *
@@ -12,19 +13,19 @@
  *       A panel beside the conversation: each file has an Add button, and its row can be dragged into the message.
  *       ``sources()``: in place of the person's vaults, a promise of sections [{title, empty, vaults}] (a room's
  *       channel: its own vault and the room's vaults; static/js/chat.js).
- *       ``onAdd({vault_id, file_id, name, size, mime, password})`` adds it. A dragged row carries only a random token
+ *       ``onAdd({vault_id, file_id, name, size, mime, key})`` adds it. A dragged row carries only a random token
  *       of type ChatPicker.TYPE; ChatPicker.dragged(token) gives the file back while the drag lasts, in this page
  *       only. Nothing else (no name, no id) goes with the drag, so a row dropped on another page or program gives it
  *       nothing, and a token from anywhere else is unknown here.
  *
- *   ChatPicker.chooseFolder({vault_id, vault_name, password, title, action}) -> Promise of {folder_id, name} or null
+ *   ChatPicker.chooseFolder({vault_id, vault_name, key, title, action}) -> Promise of {folder_id, name} or null
  *       A dialog that lists one vault's folders only, to choose where a file goes.
  *
  * Zero-knowledge vaults are listed but cannot be opened here: their files are encrypted in the browser under keys
  * the recipients do not hold, so they cannot be sent in a chat yet. A file with a password of its own cannot be
  * sent either. The browser draws no pictures of files and opens no previews (a preview is a recorded access of the
- * file, and a vault reached through a share counts them). The passwords typed here go only to the vault's own
- * listing and with the message that sends the files; they are never stored by the chat.
+ * file, and a vault reached through a share counts them). A password typed here is given to its vault once, and what
+ * the vault gives for it goes with its listings and with the message that sends the files; none of it is ever stored.
  *
  * Built with createElement and textContent only. Uses app.js's helpers (apiRequest, showPrompt, showToast, state).
  */
@@ -72,11 +73,11 @@
     // ------------------------------------------------------------------ the browser
 
     // Draws into ``ui.list`` (and the path into ``ui.crumbs``). ``o.mode``: 'pick' (a checkbox per file), 'add' (an
-    // Add button per file, rows that can be dragged) or 'folder' (folders only). ``o.passwords``: the vault
-    // passwords typed so far ({vault id: password}), kept in that object. ``o.home === false``: one vault only, no
+    // Add button per file, rows that can be dragged) or 'folder' (folders only). ``o.keys``: of the
+    // vaults opened so far ({vault id: key}), kept in that object. ``o.home === false``: one vault only, no
     // way back to the list of vaults.
     function browser(ui, o) {
-        const B = { vault: null, path: [], seq: 0, alive: true, passwords: o.passwords || {}, moved: false };
+        const B = { vault: null, path: [], seq: 0, alive: true, keys: o.keys || {}, moved: false };
 
         function live() { return B.alive && ui.list.isConnected; }
 
@@ -246,14 +247,21 @@
         }
 
         async function enterVault(v) {
-            if (v.has_password && !B.passwords[v.id]) {
-                const remembered = (typeof state !== 'undefined' && state.getRememberedVaultPassword)
-                    ? state.getRememberedVaultPassword(v.id) : null;
-                const pw = remembered || await showPrompt('This vault is password-protected. Enter its password to pick files from it.',
-                    `Unlock "${v.name || 'vault'}"`, { password: true, placeholder: 'Vault password' });
+            if (v.has_password && !(B.keys[v.id] && B.keys[v.id].good)) {
+                delete B.keys[v.id];
+                let key = null;
+                try {
+                    key = await askVaultKey(v.id,
+                        'This vault is password-protected. Enter its password to pick files from it.',
+                        `Unlock "${v.name || 'vault'}"`);
+                } catch (e) {
+                    if (!live()) return;
+                    showToast(/password/i.test((e && e.message) || '') ? 'That password is not right.'
+                        : (e && e.message) || 'This vault could not be opened.', 'error');
+                }
                 if (!live()) return;
-                if (!pw) { settle(); return; }
-                B.passwords[v.id] = pw;
+                if (!key) { settle(); return; }
+                B.keys[v.id] = key;
             }
             B.vault = v;
             B.path = [];
@@ -267,8 +275,7 @@
             const folder = B.path.length ? B.path[B.path.length - 1].id : null;
             const mine = ++B.seq;
             message('Loading…');
-            const headers = {};
-            if (v.has_password && B.passwords[v.id]) headers['X-Vault-Password'] = B.passwords[v.id];
+            const headers = B.keys[v.id] ? B.keys[v.id].headers() : {};
             let out;
             try {
                 const where = folder ? `?folder_id=${encodeURIComponent(folder)}` : '';
@@ -277,8 +284,8 @@
             } catch (e) {
                 if (!live() || mine !== B.seq) return;
                 if (v.has_password && /password/i.test((e && e.message) || '')) {
-                    delete B.passwords[v.id];
-                    showToast('That password is not right.', 'error');
+                    delete B.keys[v.id];
+                    showToast('This vault asks for its password again.', 'info');
                     if (o.home === false) { message('This vault could not be opened.', serverWords(e)); return; }
                     return showVaults();
                 }
@@ -367,7 +374,7 @@
             add.type = 'button';
             add.setAttribute('aria-label', blocked ? `${item.name} cannot be added` : `Add ${item.name} to your message`);
             if (blocked) add.disabled = true;
-            else add.addEventListener('click', () => o.onAdd(withPassword(fileOf(v, item))));
+            else add.addEventListener('click', () => o.onAdd(withKey(fileOf(v, item))));
             row.appendChild(add);
             if (!blocked) {
                 row.draggable = true;
@@ -376,7 +383,7 @@
                     // One drag at a time: a token left by a drag that never ended goes now.
                     tokens.clear();
                     const token = newToken();
-                    tokens.set(token, withPassword(fileOf(v, item)));
+                    tokens.set(token, withKey(fileOf(v, item)));
                     row.dataset.dragToken = token;
                     e.dataTransfer.setData(TYPE, token);
                     e.dataTransfer.effectAllowed = 'copy';
@@ -391,15 +398,15 @@
             return row;
         }
 
-        function withPassword(f) {
-            return Object.assign(f, { password: B.passwords[f.vault_id] || null });
+        function withKey(f) {
+            return Object.assign(f, { key: B.keys[f.vault_id] || null });
         }
 
         return {
             showVaults, enterVault, showFolder,
             get vault() { return B.vault; },
             get folder() { return B.path.length ? B.path[B.path.length - 1] : null; },
-            passwords: B.passwords,
+            keys: B.keys,
             stop() {
                 B.alive = false; B.seq += 1;
                 const asking = _listQuestions.get(B);
@@ -479,7 +486,7 @@
             P.el.ok.textContent = 'Attach';
             P.browser = browser(P.el, {
                 mode: 'pick',
-                passwords: Object.assign({}, o.passwords || {}),
+                keys: Object.assign({}, o.keys || {}),
                 picked: P.picked,
                 onPlace: updateCount,
                 onPick: (f, on) => {
@@ -490,16 +497,15 @@
                     return true;
                 },
             });
-            P.el.ok.addEventListener('click', () => finish({ files: Array.from(P.picked.values()), passwords: usedPasswords() }));
+            P.el.ok.addEventListener('click', () => finish({ files: Array.from(P.picked.values()), keys: usedKeys() }));
             updateCount();
             P.browser.showVaults();
         });
     }
 
-    function usedPasswords() {
-        const out = {};
-        const typed = P.browser.passwords;
-        P.picked.forEach((f) => { if (typed[f.vault_id]) out[f.vault_id] = typed[f.vault_id]; });
+    function usedKeys() {
+        const out = {}, { keys } = P.browser;
+        P.picked.forEach((f) => { if (keys[f.vault_id]) out[f.vault_id] = keys[f.vault_id]; });
         return out;
     }
 
@@ -522,10 +528,8 @@
             P = { resolve };
             build(o.title || 'Choose a folder');
             P.el.ok.textContent = o.action || 'Move here';
-            const passwords = {};
-            if (o.password) passwords[o.vault_id] = o.password;
             P.browser = browser(P.el, {
-                mode: 'folder', home: false, passwords,
+                mode: 'folder', home: false, keys: o.key ? { [o.vault_id]: o.key } : {},
                 onPlace: () => {
                     if (!P || !P.browser) return;
                     const at = P.browser.folder;
@@ -537,7 +541,7 @@
                 const at = P.browser.folder;
                 finish({ folder_id: at ? at.id : null, name: at ? at.name : (o.vault_name || '') });
             });
-            P.browser.enterVault({ id: o.vault_id, name: o.vault_name || 'Vault', has_password: !!o.password });
+            P.browser.enterVault({ id: o.vault_id, name: o.vault_name || 'Vault', has_password: !!o.key });
         });
     }
 
@@ -602,7 +606,7 @@
         document.addEventListener('keydown', onKey);
         const b = browser({ list, crumbs }, {
             mode: 'add',
-            passwords: {},
+            keys: {},
             draggable: () => !narrow(),
             onAdd: (f) => { if (o.onAdd) o.onAdd(f); },
             sources: o.sources || null,
@@ -614,7 +618,7 @@
             refresh() { started = true; if (b.vault) b.showFolder(); else b.showVaults(); },
             forget() {
                 b.stop();
-                Object.keys(b.passwords).forEach((k) => { delete b.passwords[k]; });
+                Object.keys(b.keys).forEach((k) => { delete b.keys[k]; });
                 tokens.clear();
                 document.removeEventListener('keydown', onKey);
                 host.replaceChildren();

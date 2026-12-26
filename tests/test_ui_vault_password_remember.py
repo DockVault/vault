@@ -85,23 +85,25 @@ def test_org_floor_card_round_trips(page: Page, admin, fresh_admin):
         admin.put("/settings", json={"force_no_remember_vault_password": False})
 
 
-def test_org_floor_arms_client_remember_guard(page: Page, admin, fresh_admin):
-    """With the floor ON, applyServerPreferences loads it at boot so rememberVaultPassword refuses to
-    cache a password even for a locally-submitted unlock window (the client-cache bypass)."""
+OPENS = """async ([id, password]) => {
+    const key = await vaultKeyFrom(id, { password });
+    return [!!key.receipt, VaultReceipts.stored(id), sessionStorage.getItem('dv_vault_receipts')]; }"""
+
+
+@pytest.fixture
+def its_vault(admin, request):
+    vault = admin.create_vault(password="Vault-Pass-2026!")
+    request.addfinalizer(lambda: admin.delete_vault(vault["id"], vault_password="Vault-Pass-2026!"))
+    return vault["id"], "Vault-Pass-2026!"
+
+
+def test_org_floor_leaves_nothing_in_the_tab(page: Page, admin, admin_creds, its_vault):
+    """The page knows the floor from its start, and the vault opens but gives nothing to keep."""
     admin.put("/settings", json={"force_no_remember_vault_password": True})
     try:
-        _login(page, fresh_admin["_username"], fresh_admin["_password"])
-        result = page.evaluate(
-            """() => {
-                // the floor must be armed at boot (no account modal opened)
-                const armed = state.forceNoRememberVaultPassword === true;
-                // a locally-submitted 60-min window must NOT be cached
-                state.rememberVaultPassword('vault-xyz', 'the-password', 60);
-                return { armed, remembered: state.getRememberedVaultPassword('vault-xyz') };
-            }"""
-        )
-        assert result["armed"] is True, "org floor was not loaded into client state at boot"
-        assert result["remembered"] is None, "floor did not block the client remember cache"
+        _login(page, admin_creds["username"], admin_creds["password"])
+        page.wait_for_function("() => state.forceNoRememberVaultPassword === true", timeout=15000)
+        assert page.evaluate(OPENS, list(its_vault)) == [True, None, None]
     finally:
         admin.put("/settings", json={"force_no_remember_vault_password": False})
 
@@ -143,7 +145,5 @@ def test_account_toggle_user_pref_and_org_force(page: Page, admin, fresh_admin):
         _open_account_modal(page)
         expect(forced).to_be_checked()
         expect(forced).to_be_disabled()
-        assert page.evaluate("""() => { state.rememberVaultPassword('vault-xyz', 'the-password', 60);
-            return state.getRememberedVaultPassword('vault-xyz'); }""") is None
     finally:
         admin.put("/settings", json={"force_no_remember_vault_password": False})

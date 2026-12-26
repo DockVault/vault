@@ -333,136 +333,34 @@ const state = {
     currentVaultId: null,
     currentFolderId: null,
     currentPath: [],
-    // The password given for a vault, with the vault it was given for: it is the open vault's only while that one is
-    // open, so it is never kept for another vault, nor sent with a request about one.
-    heldVaultPassword: null,     // {vaultId, password}
-    vaultPasswordTimestamp: null,
+    // What the open vault gave for its password (static/js/vault-receipts.js): the page keeps no password. It is of one
+    // vault alone, so it is never sent with a request about another.
+    vaultKey: null,
     token: authToken,
-    
-    // Vault password with 15-minute expiry
-    get isVaultPasswordValid() {
-        if (!this.vaultPassword || !this.vaultPasswordTimestamp) return false;
-        const now = Date.now();
-        const fifteenMinutes = 15 * 60 * 1000;
-        return (now - this.vaultPasswordTimestamp) <= fifteenMinutes;
-    },
-    
-    vaultPasswordOf(vaultId) {
-        const held = this.heldVaultPassword;
-        return held && vaultId && String(held.vaultId) === String(vaultId) ? held.password : null;
-    },
-    get vaultPassword() { return this.vaultPasswordOf(this.currentVault && this.currentVault.id); },
 
-    setVaultPassword(password, vaultId = this.currentVault && this.currentVault.id) {
-        this.heldVaultPassword = password ? { vaultId, password } : null;
-        this.vaultPasswordTimestamp = password ? Date.now() : null;
+    vaultKeyOf(vaultId) {
+        const key = this.vaultKey;
+        return key && vaultId && key.vaultId === String(vaultId) ? key : null;
     },
 
-    clearVaultPassword() {
-        this.heldVaultPassword = null;
-        this.vaultPasswordTimestamp = null;
-    },
-
-    // Per-vault remembered passwords so re-opening a vault within its configured
-    // window doesn't re-prompt. Persisted to sessionStorage ONLY (per-tab, gone
-    // when the tab closes) and only for the unlock window, so a refresh keeps you
-    // in the vault. NOTE: this is a Standard-vault ACCESS password, not a
-    // zero-knowledge secret -- it IS sent to the server (as the X-Vault-Password
-    // header) to unlock the vault on each request, and it is held here in the
-    // clear, so sessionStorage is trusted. Exposure is bounded by the unlock
-    // window (when that is over the password goes, also with nobody at the page),
-    // the per-user opt-out, and the admin org floor, and it is wiped on logout.
-    // It belongs to one sign-in: a tab opened again under another one, or none,
-    // finds nothing (static/js/tab-store.js).
-    rememberedVaults: {},
-    // Per-user preference: when on, the browser never remembers a vault password (always re-ask),
-    // regardless of the vault's unlock window. Loaded from server preferences on boot.
+    // Per-user preference: when on, the browser never remembers a vault password (always re-ask), regardless of the
+    // vault's unlock window. Loaded from server preferences on boot. The server keeps to it too: it gives no receipt
+    // to store then.
     neverRememberVaultPassword: false,
-    // While that preference is not known (the vault was busy when the page asked): what is typed meanwhile, by vault,
-    // in memory alone. Nothing new is stored then, and what this tab holds from before stays.
-    undecidedVaults: null,
+    // While that preference is not known (the vault was busy when the page asked).
+    rememberChoiceUnknown: false,
     chooseNeverRemember(never) {
-        const meanwhile = this.undecidedVaults || {};
-        this.undecidedVaults = null;
+        this.rememberChoiceUnknown = false;
         this.neverRememberVaultPassword = never;
-        if (never || this.forceNoRememberVaultPassword) this.rememberedVaults = {};
-        else Object.assign(this.rememberedVaults, meanwhile);
-        this._dropOverdue();                    // the answer may come after the time of one typed meanwhile
+        if (never || this.forceNoRememberVaultPassword) VaultReceipts.forgetAll();
     },
     // Deployment-wide org floor (admin-set): when on, remembering is forbidden for everyone and the
     // per-user toggle is shown forced-on. Mirrors the server-side unlock_remember_minutes clamp.
     forceNoRememberVaultPassword: false,
-    // It is on: what the page holds goes, also what waits for the person's own choice.
+    // It is on: what the tab keeps goes.
     rememberForbidden() {
         this.forceNoRememberVaultPassword = true;
-        this.rememberedVaults = {};
-        if (this.undecidedVaults) this.undecidedVaults = {};
-        this._persistRemembered();
-    },
-    rememberVaultPassword(vaultId, password, minutes) {
-        if (!password) { this.forgetVaultPassword(vaultId); return; }
-        // The deployment-wide org floor and the per-user opt-out both forbid remembering — a
-        // stale/local unlock window from any call site can't override either.
-        if (this.forceNoRememberVaultPassword || this.neverRememberVaultPassword) { delete this.rememberedVaults[vaultId]; this._persistRemembered(); return; }
-        const mins = (typeof minutes === 'number' && minutes >= 0) ? minutes : 15;
-        if (mins === 0) { this.forgetVaultPassword(vaultId); return; } // 0 = always ask
-        const held = { password, since: Date.now(), expiresAt: Date.now() + mins * 60 * 1000 };
-        if (this.undecidedVaults) {
-            const before = this.rememberedVaults[vaultId];
-            if (before && before.password !== password) this.forgetVaultPassword(vaultId);      // it was changed
-            this.undecidedVaults[vaultId] = held;
-            this._persistRemembered();
-            return;
-        }
-        this.rememberedVaults[vaultId] = held;
-        this._persistRemembered();
-    },
-    getRememberedVaultPassword(vaultId) {
-        const r = this.rememberedVaults[vaultId];
-        if (r && !this._isOver(r, Date.now())) return r.password;
-        if (r) { delete this.rememberedVaults[vaultId]; this._persistRemembered(); }
-        return null;
-    },
-    forgetVaultPassword(vaultId) {
-        if (this.undecidedVaults) delete this.undecidedVaults[vaultId];
-        delete this.rememberedVaults[vaultId];
-        this._persistRemembered();
-    },
-    // Whether its time is over. A clock that was set back does not make it longer: it was typed before now, but for the
-    // minute by which a clock is put right. The same in static/js/tab-store.js.
-    _isOver(held, now) { return !(held.expiresAt > now) || held.since > now + 60000; },
-    _persistRemembered() {
-        const some = Object.keys(this.rememberedVaults).length > 0;
-        try {
-            if (some) sessionStorage.setItem('dv_remembered', JSON.stringify(this.rememberedVaults));
-            else sessionStorage.removeItem('dv_remembered');
-        } catch (_) {}
-        clearTimeout(this._rememberedTimer);
-        const ends = Object.values({ ...this.undecidedVaults, ...this.rememberedVaults }).map((r) => r.expiresAt);
-        // A minute at most: a timer stands still while the computer sleeps, and the clock may be set meanwhile.
-        this._rememberedTimer = ends.length
-            ? setTimeout(() => this._dropOverdue(), Math.min(Math.max(Math.min(...ends) - Date.now(), 0), 60000)) : null;
-    },
-    _rememberedTimer: null,
-    _lookedAt: 0,
-    // By that timer, and when the page is seen again (below).
-    _dropOverdue() {
-        const now = Date.now();
-        const setBack = now < this._lookedAt - 60000;        // how long each was kept, nobody can say any more
-        this._lookedAt = now;
-        for (const held of [this.rememberedVaults, this.undecidedVaults || {}]) {
-            for (const id of Object.keys(held)) if (setBack || this._isOver(held[id], now)) delete held[id];
-        }
-        this._persistRemembered();
-    },
-    _loadRemembered() {
-        try {
-            const obj = JSON.parse(sessionStorage.getItem('dv_remembered') || 'null');
-            if (!obj) return;
-            this.rememberedVaults = {};
-            for (const k in obj) if (obj[k]) this.rememberedVaults[k] = obj[k];
-            this._dropOverdue();
-        } catch (_) {}
+        VaultReceipts.forgetAll();
     },
 
     // Background poll that kicks the user out if their access is revoked.
@@ -470,10 +368,10 @@ const state = {
     // Background poll that refreshes the file list when other users make changes.
     fileWatchInterval: null,
     lastFilesSignature: null,
-    // The vault open on this page whose files were listed: its password was right (or it had none). A refusal of the
-    // password before that is the unlock's own answer; one after it means the password changed (vaultPasswordRefused).
+    // The vault open on this page whose files were listed: its password was right (or it had none). A refusal before
+    // that is the unlock's own answer; one after it covers the vault (vaultPasswordRefused).
     unlockedVaultId: null,
-    // That vault is covered: 'password', its password changed since and the new one was not given yet (coverVault);
+    // That vault is covered: 'password', its password is asked for again (coverVault);
     // 'key', the encryption key was locked over an open zero-knowledge vault (coverSealedVault).
     vaultCovered: false,
     // Caller's write capability for the currently-open vault (drives UI hiding).
@@ -490,10 +388,9 @@ const state = {
     vaultFavGroup: null,    // 'first' | 'last' | 'mixed'
 };
 
-state._loadRemembered();
-window.addEventListener('focus', () => state._dropOverdue());
-window.addEventListener('pageshow', () => state._dropOverdue());
-document.addEventListener('visibilitychange', () => state._dropOverdue());
+window.addEventListener('focus', () => watchVaultKey());
+window.addEventListener('pageshow', () => watchVaultKey());
+document.addEventListener('visibilitychange', () => watchVaultKey());
 
 // ============================================================================
 // PERMISSION SYSTEM
@@ -1541,19 +1438,19 @@ async function _fetchWhenFree(url, opts, again, busy) {
 // vault, the right password included. So a password the server refused is sent once: whatever keeps it lets it go, and
 // an open vault whose password changed is covered and asks for the new one (coverVault).
 
-// What the server says of a vault's own password (app/services/vault_service.py get_vault, api_server.py
-// _vault_again), and never of a file's or a folder's.
+// What the server says of a vault's own password, and of a receipt in its place (app/services/vault_service.py
+// get_vault, api_server.py _vault_again), and never of a file's or a folder's.
 const VAULT_PASSWORD_REFUSED = /^(Invalid vault password|Vault password is required|This vault's password changed)/;
 
-// A fetch that carries a vault password outside apiRequest and _fetchWhenFree.
+// A fetch that carries a vault's receipt outside apiRequest and _fetchWhenFree.
 async function fetchFromVault(url, opts) {
     const resp = await fetch(url, opts);
     if (resp.status === 401) await noteVaultRefusal(url, (opts && opts.headers) || {}, resp);
     return resp;
 }
 
-// Reads a 401 for a refused vault password. ``resp``: the answer (a copy of it is read, the caller reads it as
-// before), or its body when the caller has read it. The password is taken out of ``headers`` too: the object a
+// Reads a 401 for a refused vault password or receipt. ``resp``: the answer (a copy of it is read, the caller reads it
+// as before), or its body when the caller has read it. What was refused is taken out of ``headers`` too: the object a
 // request was made from may be used for the next one.
 async function noteVaultRefusal(url, headers, resp) {
     let body = resp;
@@ -1562,31 +1459,137 @@ async function noteVaultRefusal(url, headers, resp) {
     }
     if (!body || typeof body.detail !== 'string' || !VAULT_PASSWORD_REFUSED.test(body.detail)) return;
     const path = String(url || '').match(/\/vaults\/([0-9a-f-]{36})(?=[/?]|$)/i);
-    // A copy or a move carries two vaults' passwords: the server names the one it refused.
+    // A copy or a move is of two vaults: the server names the one that refused.
     const other = !!body.vault_id && !(path && path[1] === body.vault_id);
     const vaultId = other ? body.vault_id : (path && path[1]);
     if (!vaultId) return;
-    const name = other ? 'X-Dest-Vault-Password' : 'X-Vault-Password';
-    const sent = headers[name] || null;
-    delete headers[name];
+    let sent = null;
+    for (const name of vaultHeaderNames(other)) {
+        sent = sent || headers[name] || null;
+        delete headers[name];
+    }
     // Refused, though none was sent in a header: one typed into a form (changing the password), whose own answer it is.
     if (!sent && body.detail.startsWith('Invalid')) return;
-    vaultPasswordRefused(vaultId, sent);
+    vaultPasswordRefused(vaultId, sent, body);
 }
 
-// ``password`` was refused by this vault (null: none was sent, and it has one). Nothing keeps it any more.
-function vaultPasswordRefused(vaultId, password) {
-    if (password) {
-        const kept = state.rememberedVaults[vaultId];
-        if (kept && kept.password === password) state.forgetVaultPassword(vaultId);
-        document.dispatchEvent(new CustomEvent('dockvault:vault-password-refused',
-            { detail: { vaultId, is: (other) => other === password } }));
+function vaultHeaderNames(other) {
+    return ['Receipt', 'Password'].map((what) => `X-${other ? 'Dest-' : ''}Vault-${what}`);
+}
+
+// ``sent`` was refused by this vault (null: nothing was sent, and it has a password). Nothing keeps it any more.
+// ``why``: what the vault said of it ({reason, hours}).
+function vaultPasswordRefused(vaultId, sent, why = {}) {
+    const key = state.vaultKeyOf(vaultId);
+    // The late answer to a request sent with an earlier one says nothing about the one held now.
+    const held = ((key && key.value) || null) === sent;
+    VaultReceipts.refused(vaultId, sent);
+    // The vault open here, unlocked before. While its password is being changed here it is asked again after that.
+    if (!held || state.unlockedVaultId !== vaultId || state.vaultCovered || changingPasswordOf === vaultId) return;
+    coverVault(sent ? why.reason || 'refused' : 'new', why.hours);
+}
+
+// ---- A vault's password, given once ----------------------------------------------------------------------------
+
+const VAULT_PASSWORD_WRONG = 'That is not the password of this vault.';
+let changingPasswordOf = null;       // the vault whose password is being changed here (handleChangeVaultPassword)
+
+// Gives a vault's password (``opening``: {password}), or the stored receipt it gave before ({stored}), for a key of the
+// vault: see static/js/vault-receipts.js. ``store: false``: for something else than opening the vault, and what the tab
+// keeps for that stays as it is. Rejects with what the server says.
+async function vaultKeyFrom(vaultId, opening, { store = true } = {}) {
+    let answer;
+    try {
+        answer = await apiRequest(`/vaults/${encodeURIComponent(vaultId)}/receipts`,
+            { method: 'POST', body: JSON.stringify(opening), silent: true, whenFree: true });
+    } catch (e) {
+        if (e.status === 404 && e.message === 'Not Found') {      // a server that has no such address
+            throw new Error('Reload this page, then open the vault again.');
+        }
+        throw e;
     }
-    // The vault open here, unlocked before, and refused the password this page holds for it now (the late answer to a
-    // request sent with an earlier one says nothing about it).
-    if (!state.unlockedVaultId || state.unlockedVaultId !== vaultId || state.vaultCovered) return;
-    if ((state.vaultPassword || null) !== password) return;
-    coverVault(!!password);
+    const never = state.neverRememberVaultPassword || state.forceNoRememberVaultPassword;
+    return VaultReceipts.take(vaultId, never ? { ...answer, stored: null } : answer,
+        { password: opening.password || null, store });
+}
+
+// A key by what the tab keeps for the vault; null: nothing, or it is no good any more, and ``refused`` is told why.
+async function vaultKeyKept(vaultId, { store = true, refused = () => {} } = {}) {
+    const stored = VaultReceipts.stored(vaultId);
+    if (!stored) return null;
+    try {
+        return await vaultKeyFrom(vaultId, { stored }, { store });
+    } catch (e) {
+        if (!VAULT_PASSWORD_REFUSED.test(e.message || '')) throw e;
+        if (VaultReceipts.stored(vaultId) === stored) VaultReceipts.forget(vaultId);
+        refused(e);
+        return null;
+    }
+}
+
+// For something done to a vault that may not be the open one (a paste out of it, a file of it in a chat): the open
+// vault's key, else one by what the tab keeps for it; null where neither is there.
+async function vaultKeyFor(vaultId) {
+    const open = state.vaultKeyOf(vaultId);
+    return open && open.value ? open : vaultKeyKept(vaultId, { store: false });
+}
+
+// The same, and by the password asked for now where there is none; null: it was not given. Rejects where it is not the
+// vault's, or the vault could not be asked. Nothing of it stays in the tab: the vault is not opened by it.
+async function askVaultKey(vaultId, words, title) {
+    const held = await vaultKeyFor(vaultId);
+    if (held) return held;
+    const password = await showPrompt(words, title, { password: true, placeholder: 'Vault password' });
+    return password ? vaultKeyFrom(vaultId, { password }, { store: false }) : null;
+}
+
+// What a request into the open vault carries for its password (nothing, for a vault without one), as headers.
+function vaultPasswordHeader(vault) {
+    const key = state.vaultKeyOf(vault.id);
+    return key ? key.headers() : {};
+}
+
+// The passwords an earlier version of this page kept in the tab are given once, and kept no more.
+async function giveEarlierPasswords() {
+    await Promise.all(Object.entries(VaultReceipts.passwordsKeptBefore()).map(([vaultId, password]) =>
+        vaultKeyFrom(vaultId, { password }).catch(() => { /* it is asked for when the vault is opened */ })));
+}
+
+// While a vault is open: its stored receipt is given for a new one in time, the person may type the password in the
+// last minute before it is asked for, and then the vault is covered. The clock is looked at twice a minute at least: a
+// timer stands still while the computer sleeps. The server has the last word; this only says it before a request does.
+const VAULT_KEY_LOOK_MS = 30000;
+const VAULT_KEY_SAY_MS = 60000;
+let vaultKeyTimer = null, vaultKeyRenewing = false;
+
+function watchVaultKey() {
+    clearTimeout(vaultKeyTimer);
+    vaultKeyTimer = null;
+    const vault = state.currentVault, key = vault && state.vaultKeyOf(vault.id);
+    if (!key || !key.receipt || state.unlockedVaultId !== vault.id) return;
+    const left = key.endsAt - Date.now();
+    if (left <= 0) { coverVault('latest_end', key.hours); return; }
+    if (left <= VAULT_KEY_SAY_MS) askToStayIn(vault);
+    const due = VaultReceipts.renewIn(vault.id);
+    if (due !== null && due <= 0) renewVaultKey(vault);
+    const next = [VAULT_KEY_LOOK_MS, left, left - VAULT_KEY_SAY_MS, due].filter((ms) => ms !== null && ms > 0);
+    vaultKeyTimer = setTimeout(watchVaultKey, Math.min(...next));
+}
+
+async function renewVaultKey(vault) {
+    if (vaultKeyRenewing) return;
+    vaultKeyRenewing = true;
+    let why = null;
+    try {
+        await vaultKeyKept(vault.id, { refused: (e) => { why = e; } });
+    } catch (_) {
+        /* the vault is busy or not there: asked again at the next look, for as long as the stored one is good */
+    } finally {
+        vaultKeyRenewing = false;
+    }
+    // Only "remembered no longer" is of the stored receipt alone: with the other reasons the open one is over too.
+    if (why && (why.reason === 'password_changed' || why.reason === 'latest_end') && isOpenVault(vault)
+            && changingPasswordOf !== vault.id) coverVault(why.reason, why.hours);
 }
 
 // ---- A list somebody waits for --------------------------------------------------------------------------------
@@ -1742,8 +1745,10 @@ async function _apiRequestNow(endpoint, options = {}) {
     // did with the request (static/js/account-saves.js looks at what is so then).
     let answered = false;
     try {
-        // A read of a vault with a password, and one that asks for it, waits while the server is busy (_fetchWhenFree).
-        const reads = (headers['X-Vault-Password'] || options.whenFree) && (options.method || 'GET') === 'GET';
+        // A read of a vault with a password, and a request that asks for it, waits while the server is busy
+        // (_fetchWhenFree). What asks for it and changes something may be sent twice: a vault's password is given so.
+        const reads = options.whenFree || (vaultHeaderNames(false).some((name) => headers[name])
+            && (options.method || 'GET') === 'GET');
         // `list` (a list's question: its signal aborts the request) and `onBusy` (said at the first busy answer) are
         // the page's own, not the browser's.
         const sent = { ...options, headers };
@@ -1801,13 +1806,14 @@ async function _apiRequestNow(endpoint, options = {}) {
                 if (sentEnded === _sessionsEnded) {
                     await noteVaultRefusal(endpoint, headers, data);
                     if (options.headers) {   // the caller's own object, which its next request may be made from
-                        ['X-Vault-Password', 'X-Dest-Vault-Password'].forEach((name) => {
+                        [...vaultHeaderNames(false), ...vaultHeaderNames(true)].forEach((name) => {
                             if (!(name in headers)) delete options.headers[name];
                         });
                     }
                 }
                 const needsPassword = new Error(errorDetail);
                 if (refusalReason !== undefined) needsPassword.reason = refusalReason;
+                if (data && data.hours) needsPassword.hours = data.hours;
                 throw needsPassword;
             } else {
                 // Session expired - log out user (only the session this request was sent for: sentToken)
@@ -5736,7 +5742,7 @@ function logout(how, reason) {
     state.currentVaultId = null;
     state.currentFolderId = null;
     state.currentPath = [];
-    state.clearVaultPassword();
+    state.vaultKey = null;
     uncoverVault();
 
     // Drop the previous user's per-user CONTENT — in-memory AND its rendered DOM — so the NEXT user on
@@ -5822,11 +5828,10 @@ function logout(how, reason) {
     state.notesHideText = undefined;
     state.notesRevealed = new Set();
 
-    // Drop remembered vault passwords + restored-view so they can't leak to
+    // Drop what vaults gave for their passwords + restored-view so they can't leak to
     // another user who logs in on this same tab without a refresh.
-    state.rememberedVaults = {};
-    state.undecidedVaults = null;
-    state._persistRemembered();
+    VaultReceipts.endOfSession();
+    state.rememberChoiceUnknown = false;
     try { sessionStorage.removeItem('dv_nav'); } catch (_) {}
     if (window.DockVaultTab) DockVaultTab.keepFor(null);    // and no longer of which sign-in it was
     try { sessionStorage.removeItem(UPLOAD_CHOICES_KEY); } catch (_) {}
@@ -7646,10 +7651,10 @@ function effectiveVaultType() {
     return (sel && sel.value) || 'standard';
 }
 
-// A browser offers to keep a vault's new password, but not where the person or an administrator said that it is never to be
-// remembered, nor while that is not known yet. Said as a form with such a field opens.
+// A browser offers to keep a vault's new password, but not where the person or an administrator said that it is never
+// to be remembered, nor while that is not known yet. Said as a form with such a field opens.
 function sayWhetherToKeepVaultPasswords() {
-    const never = state.forceNoRememberVaultPassword || state.neverRememberVaultPassword || !!state.undecidedVaults;
+    const never = state.forceNoRememberVaultPassword || state.neverRememberVaultPassword || state.rememberChoiceUnknown;
     for (const id of ['vault-password', 'new-vault-password', 'confirm-new-vault-password']) {
         document.getElementById(id).setAttribute('autocomplete', never ? 'one-time-code' : 'new-password');
     }
@@ -17281,10 +17286,9 @@ let vaultOpenings = 0;
 
 // The vault the page shows, with all that belongs to it; null on any other page. Another one opened from inside it may
 // fail to open: then this one stays, whole (putVaultBack), never one vault's name over another's files.
-const VAULT_ON_SCREEN = ['currentVault', 'currentVaultId', 'currentFolderId', 'currentPath', 'heldVaultPassword',
-    'vaultPasswordTimestamp', 'unlockedVaultId', 'vaultCovered', 'canWriteCurrentVault', 'canManageCurrentVault',
-    'tempVaultCaps', 'currentFiles', 'listed', 'lastFilesSignature', 'vaultOpenedFrom', 'filesFilter',
-    '_filesFilterKey'];
+const VAULT_ON_SCREEN = ['currentVault', 'currentVaultId', 'currentFolderId', 'currentPath', 'vaultKey',
+    'unlockedVaultId', 'vaultCovered', 'canWriteCurrentVault', 'canManageCurrentVault', 'tempVaultCaps',
+    'currentFiles', 'listed', 'lastFilesSignature', 'vaultOpenedFrom', 'filesFilter', '_filesFilterKey'];
 function vaultOnScreen() {
     const view = document.getElementById('vault-view-section');
     if (!state.currentVault || !view || !view.classList.contains('active')) return null;
@@ -17369,7 +17373,7 @@ async function openVault(vaultId, options) {
         if (before) { putVaultBack(before); return; }
         state.currentVault = null;
         state.currentVaultId = null;
-        state.setVaultPassword(null);
+        state.vaultKey = null;
     };
     const again = { vaultId, run: (options && options.again) || (() => openVault(vaultId, options)) };
     try {
@@ -17403,17 +17407,18 @@ async function openVault(vaultId, options) {
 
         // What opens it, its password and the account key, is asked for before the page is the new vault's: until then
         // it is the one before.
-        // If vault is password-protected, reuse a remembered password when it's
-        // still within the vault's window; otherwise prompt. (showPrompt returns
-        // the typed value — showConfirm only returns true/false, which broke unlock.)
-        let remembered = false;
-        let password = null;
+        // A vault with a password is opened by what the tab keeps of an earlier opening, where that is still good, else
+        // by the password typed now. (showPrompt returns the typed value — showConfirm only returns true/false, which
+        // broke unlock.) Every vault has a key, an empty one where it asks for no password: it may get one.
+        let key = VaultReceipts.keyOf(vaultId);
         if (vault.has_password) {
-            password = state.getRememberedVaultPassword(vaultId);
-            remembered = !!password;
-            if (!password) {
-                password = await showPrompt(
-                    'This vault is password-protected. Enter its password to unlock it.',
+            let why = null;
+            key = await vaultKeyKept(vaultId, { refused: (e) => { why = e.reason; } });
+            if (opening !== vaultOpenings) return;
+            if (!key) {
+                const password = await showPrompt(
+                    why === 'password_changed' ? "This vault's password was changed. Enter the new one to unlock it."
+                        : 'This vault is password-protected. Enter its password to unlock it.',
                     `Unlock "${vault.name}"`,
                     { password: true, placeholder: 'Vault password' }
                 );
@@ -17424,6 +17429,16 @@ async function openVault(vaultId, options) {
                     showWarning('Vault unlock cancelled');
                     return;
                 }
+                try {
+                    key = await vaultKeyFrom(vaultId, { password });
+                } catch (e) {
+                    if (opening !== vaultOpenings) return;
+                    if (!VAULT_PASSWORD_REFUSED.test(e.message || '')) throw e;
+                    notOpened();
+                    showWarning('Invalid vault password.');
+                    return;
+                }
+                if (opening !== vaultOpenings) return;
             }
         }
 
@@ -17471,7 +17486,7 @@ async function openVault(vaultId, options) {
         state.currentVaultId = vaultId;
         state.currentFolderId = null;  // Start at root
         state.currentPath = [];  // Empty path array (root)
-        state.setVaultPassword(password, vaultId);
+        state.vaultKey = key;
         state.canWriteCurrentVault = canWrite;
         state.canManageCurrentVault = canManage;
         // For a scoped temp credential, further restrict what's shown to the caps its
@@ -17497,52 +17512,26 @@ async function openVault(vaultId, options) {
         // file rows can show/hide the "Public link" action on first render. Best-effort; never blocks.
         await refreshPublicFileLinkAvailability();
 
-        // Load vault files — this validates the password. If it fails (wrong /
-        // changed password), do NOT show the vault view.
-        let changed = false;
+        // Load vault files. If they cannot be read, do NOT show the vault view.
         let busy = false;
-        const stayedBusy = () => { busy = true; };
-        let loaded = await loadVaultFiles(remembered ? { stayedBusy, refused: (e) => {
-            changed = !!e && VAULT_PASSWORD_REFUSED.test(e.message || '');
-            return changed;
-        } } : { stayedBusy });
+        const loaded = await loadVaultFiles({ stayedBusy: () => { busy = true; } });
         if (opening !== vaultOpenings) return;
         if (options && options.still && !options.still()) {
             notOpened();
             return;
         }
-        if (changed) {
-            // The password remembered for this vault is not its password any more: the new one is asked for.
-            const typed = await showPrompt("This vault's password was changed. Enter the new one to unlock it.",
-                `Unlock "${vault.name}"`, { password: true, placeholder: 'Vault password' });
-            // What was typed is for this vault, not for one that was opened meanwhile.
-            if (opening !== vaultOpenings) return;
-            if (typed && state.currentVault === vault) {
-                state.setVaultPassword(typed, vaultId);
-                loaded = await loadVaultFiles({ stayedBusy });
-                if (opening !== vaultOpenings) return;
-            } else {
-                showWarning('Vault unlock cancelled');
-            }
-        }
         if (!loaded) {
             const here = state.currentVault === vault;       // else the person has left it meanwhile
-            if (vault.has_password && !busy) state.forgetVaultPassword(vaultId);
             notOpened();
             if (busy && here) offerVaultAgain(vault, again);
             return;
-        }
-        if (vault.has_password) {
-            // Remember the password for the unlock window so leaving and re-entering
-            // (or a refresh) within that window doesn't re-prompt. We do NOT lock a
-            // vault that's already open — the window only governs re-entry.
-            state.rememberVaultPassword(vaultId, state.vaultPasswordOf(vaultId), vault.unlock_remember_minutes);
         }
 
         // Hide the controls the caller can't use (capabilities set above, before the files were drawn).
         applyVaultViewPermissions(isOwner, canWrite, canManage);
         state.unlockedVaultId = vault.id;
         uploadManager.vaultUnlocked(vault.id);
+        watchVaultKey();
         startVaultAccessWatch(vaultId);
         // Zero-knowledge: tell a key holder if the vault owes a key rotation. Not awaited, so the
         // extra request never holds up the open; it clears any notice from the previous vault.
@@ -17586,8 +17575,8 @@ async function openVault(vaultId, options) {
     }
 }
 
-// Load files in current vault. ``how.password``: list them with this password, and keep it for the vault once the
-// server took it. ``how.refused(error)``: told why they were not listed; answering true, it has said so itself.
+// Load files in current vault. ``how.typed``: the vault's password was typed for this list just now.
+// ``how.refused(error)``: told why they were not listed; answering true, it has said so itself.
 // ``how.stayedBusy()``: told that the vault was busy to the last, which whoever asked says.
 // A newer list gives up the one before it (listQuestion), and the watch's question on its way too: a caller whose list
 // was given up for a newer one of the same vault is answered what the newer one is.
@@ -17604,15 +17593,15 @@ function loadVaultFiles(how = {}) {
     }
     const vaultId = state.currentVault.id;
     const folder = state.currentFolderId || null;
-    // A list asked for with a password typed just now is given up only by another one with a typed password, or for
+    // A list asked for after a password was typed is given up only by another one after a typed password, or for
     // another vault or folder: a plain one waits for it and takes its answer.
     const before = state.filesListing;
-    if (before && !before.over && before.typed && !how.password && before.vaultId === vaultId
+    if (before && !before.over && before.typed && !how.typed && before.vaultId === vaultId
             && before.folder === folder) return before.run;
     const q = listQuestion('files', 'vault-view');
     const watching = _listQuestions.get('watch');
     if (watching) watching.giveUp();
-    const listing = { q, vaultId, folder, typed: !!how.password, over: false, asked: performance.now() };
+    const listing = { q, vaultId, folder, typed: !!how.typed, over: false, asked: performance.now() };
     state.filesListing = listing;
     listing.run = _listVaultFiles(how, q).finally(() => { q.over(); listing.over = true; });
     return listing.run;
@@ -17696,13 +17685,7 @@ async function _listVaultFiles(how, q) {
             url += `?folder_id=${state.currentFolderId}`;
         }
         
-        // Build headers with vault password (NOT in URL for security)
-        const headers = {};
-        const password = how.password || state.vaultPassword;
-        if (state.currentVault.has_password && password) {
-            headers['X-Vault-Password'] = password;
-        }
-        
+        const headers = vaultPasswordHeader(vault);
         const shown = state.unlockedVaultId === vault.id;   // a refusal of what is on screen is put in words below
         const onBusy = () => { if (wanted() && !q.gone) stillComing = filesStillComing(vault) || stillComing; };
         const data = await apiRequest(url,
@@ -17710,7 +17693,6 @@ async function _listVaultFiles(how, q) {
         if (!wanted()) return true;
         if (!data || !Array.isArray(data.items)) throw listNotWhole();
         if (state.filesTooLong && state.filesTooLong.key === filesKeyOf(vault.id, folder)) state.filesTooLong = null;
-        if (how.password && state.currentVault === vault) state.setVaultPassword(how.password);
         if (folder) goneLineOver();    // the line said the person is back at the top
 
         // Baseline for the live-change watcher, computed on the RAW server response (the
@@ -17808,7 +17790,6 @@ async function _listVaultFiles(how, q) {
         // 3. Wrong / missing vault password
         if (error.message && (error.message.includes('password') || error.message.includes('Password') || error.message.includes('Unauthorized') || error.message.includes('401'))) {
             showWarning('Invalid vault password.');
-            state.setVaultPassword(null);
             return false;
         }
 
@@ -17979,8 +17960,7 @@ async function openFileInfo(fileId, fileName) {
     if (body) { const sp = document.createElement('div'); sp.className = 'spinner'; body.replaceChildren(sp); }
     openModal('file-info-modal');
     try {
-        const headers = {};
-        if (state.currentVault && state.currentVault.has_password && state.vaultPassword) headers['X-Vault-Password'] = state.vaultPassword;
+        const headers = vaultPasswordHeader(state.currentVault);
         const info = await apiRequest(`/vaults/${state.currentVault.id}/files/${fileId}/info`, { headers });
         renderFileInfo(body, info, fileName);
     } catch (e) {
@@ -18295,8 +18275,7 @@ function runFileAction(action, id, name) {
 // server-side content hash). Reuses the gated /info endpoint.
 async function copyFileHash(fileId, fileName) {
     try {
-        const headers = {};
-        if (state.currentVault && state.currentVault.has_password && state.vaultPassword) headers['X-Vault-Password'] = state.vaultPassword;
+        const headers = vaultPasswordHeader(state.currentVault);
         const info = await apiRequest(`/vaults/${state.currentVault.id}/files/${fileId}/info`, { headers });
         if (info.checksum_sha256) { await navigator.clipboard.writeText(info.checksum_sha256); showToast('SHA-256 copied to clipboard', 'success'); }
         else showToast(info.is_zero_knowledge ? 'Hash is unavailable for a zero-knowledge vault.' : 'Hash is unavailable for this file.', 'info');
@@ -18825,11 +18804,6 @@ function _ciShowMixedModal() {
     openModal('ci-mixed-modal');
 }
 
-function _vaultPasswordFor(vaultId) {
-    // The password given for this vault, else any per-vault remembered unlock (null if neither).
-    return state.vaultPasswordOf(vaultId) || state.getRememberedVaultPassword(vaultId) || null;
-}
-
 // Paste/move the selected staged items into the vault and folder that are open, or the ones a dialog was opened for
 // (``into``, as _pasteInto gives them). verb: 'copy' (only the selected copy items), 'move' (only the selected move
 // items), 'both' (all selected), or 'all' (every staged item, ignoring selection). Each entry either stays staged
@@ -18999,9 +18973,7 @@ async function runMoveToVault() {
     if (!mayChangeVault(srcVault, 'move its files')) return;
     const btn = document.getElementById('mtv-move');
     btn.disabled = true;
-    const headers = {};
-    const srcPw = _vaultPasswordFor(srcVault.id);
-    if (srcPw) headers['X-Vault-Password'] = srcPw;
+    const headers = vaultPasswordHeader(srcVault);
     let ok = 0;
     let gone = false;
     const failures = [];
@@ -19074,18 +19046,21 @@ async function pasteMoveCopy(verb, into) {
     let ok = 0;
     const failures = [];
     const remove = new Set();  // succeeded AND not kept -> leave the list
+    // Each vault's key is asked for once. One that was refused has nothing any more, so it is not sent again.
+    const keys = new Map();
+    const headersOf = async (vaultId, other) => {
+        if (!keys.has(vaultId)) keys.set(vaultId, await vaultKeyFor(vaultId));
+        const key = keys.get(vaultId);
+        return key ? key.headers(other) : {};
+    };
     for (const entry of targets) {
         const isFolder = entry.type === 'folder';
         const base = `/vaults/${entry.sourceVaultId}/${isFolder ? 'folders' : 'files'}/${entry.id}/${entry.action}`;
         const body = isFolder
             ? { dest_vault_id: destVaultId, dest_parent_folder_id: destFolderId }
             : { dest_vault_id: destVaultId, dest_folder_id: destFolderId };
-        const headers = {};
-        const srcPw = _vaultPasswordFor(entry.sourceVaultId);
-        if (srcPw) headers['X-Vault-Password'] = srcPw;
-        const destPassword = _vaultPasswordFor(destVaultId);   // asked each time: one refused is not sent again
-        if (destPassword) headers['X-Dest-Vault-Password'] = destPassword;
         try {
+            const headers = { ...await headersOf(entry.sourceVaultId), ...await headersOf(destVaultId, true) };
             const resp = await _pasteOne(entry.name, base, body, headers);
             ok++;
             if (entry.keepAfter) {
@@ -19175,20 +19150,12 @@ async function bulkDownloadFiles() {
     // All of them as they are now: the vault may be left before the last one's turn, and the rest still comes.
     const files = Array.from(state.selectedFileIds || []).map(fileAsked)
         .filter((of) => of.item && of.item.type !== 'folder');
-    await keepingPasswords(files, async () => {
-        for (const of of files) {
-            await downloadFile(of.item.id, of.item.name, of);
-            await new Promise(r => setTimeout(r, 300));
-            // Signed out, or the vault's password was refused and no other is known: nothing more is asked for.
-            if (_pageEnded || (of.vault.has_password && !downloadHeaders(of)['X-Vault-Password'])) return;
-        }
-    });
-}
-
-// The password held for a vault, as the header its requests carry (none, when it has none or none is held).
-function vaultPasswordHeader(vault) {
-    const password = vault.has_password ? state.vaultPasswordOf(vault.id) : null;
-    return password ? { 'X-Vault-Password': password } : {};
+    for (const of of files) {
+        await downloadFile(of.item.id, of.item.name, of);
+        await new Promise(r => setTimeout(r, 300));
+        // Signed out, or the vault asks for its password again: nothing more is asked for.
+        if (_pageEnded || (of.vault.has_password && !of.key.value)) return;
+    }
 }
 
 async function bulkDeleteFiles() {
@@ -21216,12 +21183,10 @@ async function zkMaybeDecryptBlob(blob, vault, keyVersion = null, fileId = null)
 // going to deliver it.
 const ZK_RESUME_ATTEMPTS = 3;
 
-// What the requests of a download (`of`, see fileAsked) carry: the token of now, and the password of the download's own
-// vault, never the open one's: the one held for that vault now, as it may have been changed or set since the press, and
-// the one of the press where none is held any more.
+// What the requests of a download (`of`, see fileAsked) carry: the token of now, and what the download's own vault,
+// never the open one, gave for its password last.
 function downloadHeaders(of) {
-    const password = of.vault.has_password ? _vaultPasswordFor(of.vault.id) || of.password : null;
-    return { ...authHeaders(authToken), ...(password ? { 'X-Vault-Password': password } : {}) };
+    return { ...authHeaders(authToken), ...of.key.headers() };
 }
 
 // --- streaming download sink ------------------------------------------------------------------
@@ -22428,34 +22393,20 @@ async function readResponseWithProgress(response, onProgress) {
     return new Blob(chunks, { type: response.headers.get('Content-Type') || 'application/octet-stream' });
 }
 
-// What a download needs of the page, taken when it is asked for and kept to its end: the file's vault, that vault's
-// password, the file as the list shows it, and the key it was stored under. By the time its turn comes, or an answer,
-// the page may show another vault, or none.
+// What a download needs of the page, taken when it is asked for and kept to its end: the file's vault, that vault's key
+// for its password, the file as the list shows it, and the key it was stored under. By the time its turn comes, or an
+// answer, the page may show another vault, or none.
 function fileAsked(fileId) {
     const vault = state.currentVault;
     const listed = (state.currentFiles || []).find(i => i.id === fileId);
     return {
-        vault, password: vault ? _vaultPasswordFor(vault.id) : null,
+        vault, key: vault ? VaultReceipts.keyOf(vault.id) : null,
         item: listed ? { ...listed } : null, keyVersion: zkFileKeyVersion(fileId),
     };
 }
 
-// Runs `run` while `files` (each from fileAsked) keep their vault's password. One the server refuses meanwhile, whoever
-// sent it, is let go of: a file that still waits for its turn does not send it again.
-async function keepingPasswords(files, run) {
-    const refused = (e) => files.forEach((of) => {
-        if (of.vault && of.vault.id === e.detail.vaultId && e.detail.is(of.password)) of.password = null;
-    });
-    document.addEventListener('dockvault:vault-password-refused', refused);
-    try {
-        return await run();
-    } finally {
-        document.removeEventListener('dockvault:vault-password-refused', refused);
-    }
-}
-
 async function downloadFile(fileId, fileName, of = fileAsked(fileId)) {
-    return keepingPasswords([of], () => transferGate.run(() => _downloadFile(fileId, fileName, of)));
+    return transferGate.run(() => _downloadFile(fileId, fileName, of));
 }
 
 // The downloads under way in this session: logout aborts them all.
@@ -22582,7 +22533,9 @@ async function _downloadFile(fileId, fileName, of = fileAsked(fileId)) {
                 // The browser may show nothing at all for an aborted stream -- measured on
                 // Firefox -- so the app has to say it itself or the user sees silence.
                 showError(`Download of "${fileName}" failed part-way. `
-                          + `Any partial file in your downloads is incomplete.`);
+                          + `Any partial file in your downloads is incomplete.`
+                          + (vault.has_password && !of.key.value
+                              ? " Its vault asks for the password again: type it, then download the file again." : ''));
                 return;
             }
             // streamed === false: streaming was not possible at runtime, nothing written. As in the
@@ -22679,6 +22632,7 @@ async function _downloadRefusal(response, headers, vault) {
 // nothing decrypted is ever written to disk.
 let _previewUrl = null;
 let _previewSealed = false; // whether what the window shows is out of a zero-knowledge vault
+let _previewOfVault = null; // the vault its file is in, where it was opened from there
 let _previewAsked = 0;      // counts the previews opened and closed: the window shows the last one alone
 
 // The type a preview's object URL is minted under. It keeps the stored type only when that type
@@ -22998,9 +22952,9 @@ function _renderPdfNotInline(bodyEl) {
 // Range request, read at most TEXT_WINDOW_FETCH_BYTES, then cancel the rest so nothing more is
 // buffered. Shows the window in a <pre> with a note that it is truncated. A trailing multi-byte UTF-8
 // character that the byte window split is dropped by the lenient decoder rather than shown as junk.
-async function _renderTextWindow(bodyEl, fileId, fileName, fsize, headers, vaultId, shown = () => true) {
+async function _renderTextWindow(bodyEl, fileId, fileName, fsize, headersNow, vaultId, shown = () => true) {
     const win = TEXT_WINDOW_FETCH_BYTES;
-    const h = { ...headers, 'Range': `bytes=0-${win - 1}` };
+    const h = { ...headersNow(), 'Range': `bytes=0-${win - 1}` };
     // The preview route: served inline and never cached, recorded as a preview, and open to a view-only
     // share's recipient when the share lets view-only recipients view files; otherwise every gate is a download's.
     const resp = await _fetchWhenFree(`${API_BASE}/vaults/${vaultId || state.currentVault.id}/files/${fileId}/preview`, { headers: h }, shown);
@@ -23057,7 +23011,7 @@ const RENDERABLE_PREVIEW_EXTS = new Set([
 // Build a raw-text preview with a "Render" toggle. Raw shows a <pre>; "Render" fetches the SERVER's
 // sanitized, CSP-locked document and shows it in a fully sandboxed iframe. The iframe is created
 // lazily on first Render and reused; toggling only flips which of {<pre>, <iframe>} is visible.
-function _buildRenderablePreview(fileId, fileName, pre, headers, inVault) {
+function _buildRenderablePreview(fileId, fileName, pre, headersNow, inVault) {
     const container = document.createElement('div');
     container.className = 'preview-render-container';
     const toolbar = document.createElement('div');
@@ -23085,7 +23039,7 @@ function _buildRenderablePreview(fileId, fileName, pre, headers, inVault) {
         try {
             if (!frame) {
                 const r = await fetchFromVault(
-                    `${API_BASE}/vaults/${vaultId}/files/${fileId}/preview-render`, { headers });
+                    `${API_BASE}/vaults/${vaultId}/files/${fileId}/preview-render`, { headers: headersNow() });
                 if (!r.ok) {
                     let msg = 'This file could not be rendered.';
                     try { const e = await r.json(); if (typeof e.detail === 'string') msg = e.detail; } catch (_) {}
@@ -23116,7 +23070,7 @@ function _buildRenderablePreview(fileId, fileName, pre, headers, inVault) {
 }
 
 // src: where the file is when it is not in the open vault (a file in a chat, static/js/chat.js): {vault: {id,
-// has_password, type}, password, size, download (a function, or null when there is none), go: {label, icon, run} (a
+// has_password, type}, key, size, download (a function, or null when there is none), go: {label, icon, run} (a
 // button beside Download that takes the person to the file)}. Without src the file is in the open vault.
 async function openFilePreview(fileId, fileName, mime, src) {
     const modal = document.getElementById('file-preview-modal');
@@ -23127,8 +23081,11 @@ async function openFilePreview(fileId, fileName, mime, src) {
     const shown = () => asked === _previewAsked && askedIn === _sessionsEnded;
     const of = fileAsked(fileId);
     const pv = (src && src.vault) || of.vault;
-    const pvPassword = src ? src.password : state.vaultPassword;
+    const pvKey = src ? src.key : of.key;
+    // For the session and with the receipt of the moment it is sent: the window may stay open for hours.
+    const headersNow = () => ({ ...authHeaders(authToken), ...(pvKey ? pvKey.headers() : {}) });
     _previewSealed = isZkVault(pv);
+    _previewOfVault = src ? null : pv.id;
     const mayDownload = src ? typeof src.download === 'function' : vaultCapAllowed('file.download');
     document.getElementById('file-preview-title').textContent = fileName;
     _previewGoButton(src && src.go);
@@ -23145,9 +23102,8 @@ async function openFilePreview(fileId, fileName, mime, src) {
         // without the download capability, never downloads through the download route; a preview still sends the
         // file, and a view-only recipient previews only when the share lets view-only recipients view files).
         dlBtn.style.display = mayDownload ? '' : 'none';
-        // Of the vault the preview is of, whatever opened below it, with the password held for it now where it is open.
-        dlBtn.onclick = src ? () => src.download() : () => downloadFile(fileId, fileName,
-            { ...of, password: isOpenVault(pv) ? _vaultPasswordFor(pv.id) : of.password });
+        // Of the vault the preview is of, whatever opened below it.
+        dlBtn.onclick = src ? () => src.download() : () => downloadFile(fileId, fileName, of);
     }
     modal.classList.add('active');
     if (viaShareNoPreview(pv)) {
@@ -23159,9 +23115,6 @@ async function openFilePreview(fileId, fileName, mime, src) {
     }
 
     try {
-        const headers = { ...authHeaders(authToken) };
-        if (pv.has_password && pvPassword) headers['X-Vault-Password'] = pvPassword;
-
         // Bound memory BEFORE fetching the body. Type + size come from the listing meta + name/MIME,
         // so we can decide without loading anything: a large media/image/PDF is refused for inline
         // preview (download it, where there is a Download button), and a big text file on a Standard
@@ -23186,7 +23139,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
         }
         const _isTextish = !_previewNeverText(_mt0) && (_mt0.startsWith('text/') || WINDOWABLE_TEXT_EXTS.has(_ext0));
         if (_isTextish && _fsize > TEXT_PREVIEW_WINDOW_BYTES && !isZkVault(pv)) {
-            await _renderTextWindow(bodyEl, fileId, fileName, _fsize, headers, pv.id, shown);
+            await _renderTextWindow(bodyEl, fileId, fileName, _fsize, headersNow, pv.id, shown);
             return;
         }
         if (_fsize > TEXT_PREVIEW_WINDOW_BYTES && _previewTextAlone(_previewKinds(_mt0, _ext0))) {
@@ -23208,7 +23161,8 @@ async function openFilePreview(fileId, fileName, mime, src) {
         // The preview route: served inline and never cached, recorded as a preview, and open to a view-only
         // share's recipient when the share lets view-only recipients view files; otherwise every gate is a
         // download's.
-        const resp = await _fetchWhenFree(`${API_BASE}/vaults/${pv.id}/files/${fileId}/preview`, { headers }, shown);
+        const resp = await _fetchWhenFree(`${API_BASE}/vaults/${pv.id}/files/${fileId}/preview`,
+            { headers: headersNow() }, shown);
         if (!shown()) return;
         if (!resp.ok) throw await _previewRefusal(resp);
         // A file whose size was not known before the request (it is not in the loaded listing): the answer says how
@@ -23255,7 +23209,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
             // The rendered document comes from the download path, so it is offered only where a download is
             // allowed (a view-only share recipient keeps the raw text).
             if (RENDERABLE_PREVIEW_EXTS.has(ext) && !isZkVault(pv) && mayDownload) {
-                bodyEl.replaceChildren(_buildRenderablePreview(fileId, fileName, pre, headers, pv.id));
+                bodyEl.replaceChildren(_buildRenderablePreview(fileId, fileName, pre, headersNow, pv.id));
             } else {
                 bodyEl.replaceChildren(pre);
             }
@@ -23758,7 +23712,7 @@ function openAccountFromHash() {
 async function _nameRestoredFolders() {
     const vault = state.currentVault, path = state.currentPath;
     if (!vault || vault.type === 'zero_knowledge' || path.every((folder) => folder.name)) return;
-    const headers = vault.has_password && state.vaultPassword ? { 'X-Vault-Password': state.vaultPassword } : {};
+    const headers = vaultPasswordHeader(vault);
     let above = null;
     for (const folder of path) {
         try {
@@ -23873,15 +23827,11 @@ async function refreshFilesIfChanged(how = {}) {
     try {
         let url = `${API_BASE}/vaults/${vault.id}/files`;
         if (folder) url += `?folder_id=${folder}`;
-        const headers = { ...authHeaders(authToken) };
-        if (vault.has_password && state.vaultPassword) {
-            headers['X-Vault-Password'] = state.vaultPassword;
-        }
+        const headers = { ...authHeaders(authToken), ...vaultPasswordHeader(vault) };
         if (watch.tag && watch.tagOf === state.lastFilesSignature) {
             headers['If-None-Match'] = watch.tag;
         }
-        // Refused for the password, the vault is covered and this watch ends (coverVault): sent again every few
-        // seconds, the old password would lock the person out of the vault in half a minute.
+        // Refused for the password, the vault is covered and this watch ends (coverVault).
         const resp = await fetchFromVault(url, { headers, signal: q.signal });
         if (!here()) return;
         if (resp.status === 403 || resp.status === 404) {
@@ -24049,9 +23999,10 @@ async function openVaultRefused(vaultId, here) {
 async function askOpenVault(vaultId, here) {
     try {
         // 'X-Access-Check': nobody opens the vault with this. Without it a vault left open in a background tab would
-        // stamp its own "last viewed" three times a minute and stay at the top of that ordering.
-        const resp = await fetch(`${API_BASE}/vaults/${vaultId}`,
-            { headers: { ...authHeaders(authToken), 'X-Access-Check': '1' } });
+        // stamp its own "last viewed" three times a minute and stay at the top of that ordering. The receipt goes with
+        // it: refused, the vault is covered, also while the page shows something else of it than its files.
+        const resp = await fetchFromVault(`${API_BASE}/vaults/${vaultId}`,
+            { headers: { ...authHeaders(authToken), 'X-Access-Check': '1', ...vaultPasswordHeader({ id: vaultId }) } });
         if (!here()) return 0;
         if (resp.ok && state.vaultCovered === 'password') {
             // Covered, and its password was taken off meanwhile: there is nothing left to ask for.
@@ -24068,19 +24019,98 @@ async function askOpenVault(vaultId, here) {
     } catch (_) { return 0; }   // the network, or a page that is not the vault's: asked again later
 }
 
-// ---- An open vault whose password changed ----------------------------------------------------------------------
+// ---- An open vault that asks for its password again --------------------------------------------------------------
 
-// Hide what the page shows of the open vault and ask for its new password, in the page and not in a dialog: nothing
-// the person is doing elsewhere (a dialog, a call, a message being written) is closed, and the focus stays where it is.
-// ``changed``: the password this page had was refused; otherwise the vault had none, and has one now.
-function coverVault(changed) {
-    if (!state.currentVault || state.vaultCovered) return;
-    state.setVaultPassword(null);
-    state.currentVault.has_password = true;
-    const snap = (state.allVaults || []).find(v => v.id === state.currentVault.id);
+// Why, by what the vault said (``reason``), or what the page knows itself: the title and the sentence of the cover.
+const VAULT_COVERS = {
+    password_changed: () => ["This vault's password was changed", 'Enter the new password to go on.'],
+    new: () => ['This vault now has a password', 'Enter the password to go on.'],
+    latest_end: (hours) => ["Type this vault's password again",
+        `It is ${hours} hours since you typed this vault's password. Type it again to go on.`],
+    refused: () => ["Type this vault's password again", 'Enter the password to go on.'],
+};
+
+// Hide what the page shows of the open vault and ask for its password, in the page and not in a dialog: nothing the
+// person is doing elsewhere (a dialog, a call, a message being written) is closed, and the focus stays where it is. A
+// file of the vault that is shown is closed.
+function coverVault(why, hours) {
+    const vault = state.currentVault;
+    if (!vault || state.vaultCovered) return;
+    const key = state.vaultKeyOf(vault.id);
+    if (key) key.clear();
+    vault.has_password = true;
+    const snap = (state.allVaults || []).find(v => v.id === vault.id);
     if (snap) snap.has_password = true;
-    putVaultCover('password', changed ? "This vault's password was changed" : 'This vault now has a password',
-        changed ? 'Enter the new password to go on.' : 'Enter the password to go on.');
+    const preview = document.getElementById('file-preview-modal');
+    if (_previewOfVault === vault.id && preview && preview.classList.contains('active')) {
+        preview.classList.remove('active');
+        closeFilePreview();
+    }
+    const typed = stayInOver();             // begun in the line that asked a minute before
+    putVaultCover('password', ...(VAULT_COVERS[why] || VAULT_COVERS.refused)(hours));
+    if (typed) {
+        const field = document.getElementById('vault-covered-password');
+        field.value = typed.text;
+        if (typed.focused) field.focus();
+    }
+}
+
+// In the last minute before the password is asked for: a line with a field for it, in the dialog that is open where
+// there is one. It takes the focus from nothing, and goes when the password was given, or with the vault.
+let _stayLine = null;
+
+function askToStayIn(vault) {
+    if (_stayLine) return;
+    const line = _ownForm('alert alert-warning stay-line');
+    const label = _el('label', null, "Type the vault's password to stay in");
+    label.htmlFor = 'stay-line-password';
+    const field = document.createElement('input');
+    field.type = 'password';
+    field.id = 'stay-line-password';
+    field.className = 'form-control';
+    field.autocomplete = 'one-time-code';
+    field.setAttribute('autocapitalize', 'off');
+    field.setAttribute('autocorrect', 'off');
+    field.spellcheck = false;
+    field.setAttribute('aria-describedby', 'stay-line-says');
+    const go = _el('button', 'btn btn-primary btn-sm', 'Stay in');
+    go.type = 'submit';
+    const says = _el('span', 'stay-line-says', '');
+    says.id = 'stay-line-says';
+    says.setAttribute('role', 'status');
+    line.append(label, field, go, says);
+    line.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!field.value || go.disabled) return;
+        go.disabled = true;
+        says.textContent = '';
+        try {
+            await vaultKeyFrom(vault.id, { password: field.value });
+            if (_stayLine === line) stayInOver();
+        } catch (error) {
+            const said = (error && error.message) || '';
+            says.textContent = VAULT_PASSWORD_REFUSED.test(said) ? VAULT_PASSWORD_WRONG : said || 'Try again.';
+        } finally {
+            go.disabled = false;
+        }
+    });
+    _stayLine = line;
+    const dialog = window.Dialogs && window.Dialogs.top();
+    const box = dialog ? dialog.querySelector('.modal-content') || dialog : document.querySelector('.main-content');
+    const head = dialog && box.querySelector('.modal-header');
+    if (head) head.insertAdjacentElement('afterend', line);
+    else if (box) box.insertAdjacentElement('afterbegin', line);
+}
+
+// The line goes. What was typed in it, and whether the person is typing there now; null where nothing was.
+function stayInOver() {
+    const line = _stayLine;
+    _stayLine = null;
+    if (!line) return null;
+    const field = line.querySelector('input'), focused = document.activeElement === field;
+    const text = field.value;
+    line.remove();
+    return text || focused ? { text, focused } : null;
 }
 
 function putVaultCover(why, title, text) {
@@ -24126,14 +24156,27 @@ function coverSealedVault() {
     if (path) path.replaceChildren();   // the names of the folders; the list brings them back
 }
 
-// The key is back: the vault is read again and stands as it stood, with the dialogs that were open over it.
+// The key is back: the vault is read again and stands as it stood, with the dialogs that were open over it. Where its
+// password is no good any more (it was changed meanwhile, or its time is over), that is asked for next.
 async function uncoverSealedVault() {
     const vault = state.currentVault, folder = state.currentFolderId, ended = _sessionsEnded;
     const says = document.getElementById('vault-covered-error');
     const here = () => ended === _sessionsEnded && state.vaultCovered === 'key' && state.currentVault === vault
         && zkKeyUnlocked();
+    const back = () => {
+        const dialogs = document.querySelectorAll('.modal.under-vault-cover');
+        dialogs.forEach(dialog => dialog.classList.remove('under-vault-cover'));
+        return dialogs;
+    };
     const refused = (e) => {
-        if (here()) says.textContent = (e && e.message) || 'The vault could not be opened. Try again.';
+        if (!here()) return true;
+        if (VAULT_PASSWORD_REFUSED.test((e && e.message) || '')) {
+            back();
+            state.vaultCovered = false;
+            coverVault(e.reason || (vault.has_password ? 'refused' : 'new'), e.hours);
+        } else {
+            says.textContent = (e && e.message) || 'The vault could not be opened. Try again.';
+        }
         return true;
     };
     says.textContent = '';
@@ -24142,11 +24185,11 @@ async function uncoverSealedVault() {
     // The folder that was open is gone meanwhile: the top of the vault is listed.
     if (!loaded && here() && folder && !state.currentFolderId) loaded = await list();
     if (!loaded || !here()) return;
-    const dialogs = document.querySelectorAll('.modal.under-vault-cover');
-    dialogs.forEach(dialog => dialog.classList.remove('under-vault-cover'));
+    const dialogs = back();
     uncoverVault();
     state.unlockedVaultId = vault.id;
     startVaultFileWatch();
+    watchVaultKey();
     const last = dialogs[dialogs.length - 1];
     const field = last && (last.querySelector('input:not([type="hidden"]), textarea, select')
         || last.querySelector('button'));
@@ -24160,6 +24203,7 @@ function uncoverVault() {
         dialog.classList.remove('under-vault-cover', 'active'));
     state.vaultCovered = false;
     state.unlockedVaultId = null;
+    stayInOver();
     const view = document.getElementById('vault-view-section');
     if (view) view.classList.remove('vault-is-covered');
     const cover = document.getElementById('vault-covered');
@@ -24168,8 +24212,8 @@ function uncoverVault() {
     if (field) field.value = '';
 }
 
-// Unlock the covered vault with the password typed into the cover ('' when it has none any more). It is sent once;
-// refused, the cover says so and stays.
+// Unlock the covered vault with the password typed into the cover ('' when it has none any more). Refused, the cover
+// says so and stays.
 async function openCoveredVault(typed) {
     const vault = state.currentVault;
     if (!vault || !state.vaultCovered || state.vaultCovered === 'key') return;
@@ -24183,26 +24227,31 @@ async function openCoveredVault(typed) {
     const refused = (e) => {
         if (!here()) return true;
         const said = (e && e.message) || '';
-        says.textContent = VAULT_PASSWORD_REFUSED.test(said) ? 'That is not the password of this vault.'
+        says.textContent = VAULT_PASSWORD_REFUSED.test(said) ? VAULT_PASSWORD_WRONG
             : (said || 'The vault could not be opened. Try again.');
         return true;
     };
     try {
         const folder = state.currentFolderId;
-        let loaded = await loadVaultFiles({ uncovering: true, password: typed, refused });
+        if (typed) {
+            try { await vaultKeyFrom(vault.id, { password: typed }); } catch (e) { refused(e); return; }
+            if (!here()) return;
+        }
+        let loaded = await loadVaultFiles({ uncovering: true, typed: true, refused });
         // The folder that was open is gone: the password was right, and the top of the vault is listed.
         if (!loaded && here() && folder && !state.currentFolderId) {
-            loaded = await loadVaultFiles({ uncovering: true, password: typed, refused });
+            loaded = await loadVaultFiles({ uncovering: true, typed: true, refused });
         }
         if (!loaded || !here()) return;
         uncoverVault();
         state.unlockedVaultId = vault.id;
-        if (typed) state.rememberVaultPassword(vault.id, typed, vault.unlock_remember_minutes);
         startVaultFileWatch();
-        // The tab that was open, read again: what it held was asked for with the old password.
+        watchVaultKey();
+        // The tab that was open, read again: its answers may have been refused meanwhile.
         const tab = document.querySelector('[data-vault-tab].active');
         if (tab && tab.getAttribute('data-vault-tab') !== 'files') tab.click();
         uploadManager.vaultUnlocked(vault.id);
+        await zkRefreshOpenVaultHeader();
     } finally {
         go.disabled = false;
     }
@@ -24219,7 +24268,7 @@ function closeVault() {
     state.currentVaultId = null;
     state.currentFolderId = null;
     state.currentPath = [];
-    state.clearVaultPassword();
+    state.vaultKey = null;
     uncoverVault();
     // Back to the section this vault was opened FROM. It was hardcoded to the vault list, so
     // leaving a drop vault opened from Upload links dropped the person onto a page they had never
@@ -24611,6 +24660,7 @@ const transferGate = new TransferGate(5);
 
 const uploadManager = {
     items: new Map(),   // uploadId -> item
+    _openings: new Map(),       // vault id -> the opening that is on its way (_openByWhatIsKept)
     // What COMMITTED: the name each finished upload held, and when (see _noteLanded). A finished
     // row leaves `items` a few seconds later, and so does a cancelled one -- so "gone" cannot tell
     // a later replacement whether the upload it meant to replace finished first or was cancelled.
@@ -24638,6 +24688,7 @@ const uploadManager = {
         this._aborts.clear();
         try { this.items.clear(); } catch (_) {}
         this.preparing.clear();     // the next person's files wait for nobody else's (uploadFiles)
+        this._openings.clear();
         // What landed names files of the account that just signed out. `seq` is NOT reset: it
         // only ever has to keep counting upwards.
         this._landed = [];
@@ -24646,12 +24697,18 @@ const uploadManager = {
         if (tray) tray.remove();
     },
 
-    // The password held for the upload's own vault, whatever vault is open by now. The one typed for the open vault goes
-    // only to that vault: an upload into another one (the chat's, into the person's main vault, or a row left running
-    // after moving to another vault) is never sent it.
+    // What the upload's own vault gave for its password last, whatever vault is open by now. The open vault's goes only
+    // to that vault: an upload into another one (the chat's, into the person's main vault, or a row left running after
+    // moving to another vault) is never sent it.
     _vaultHeaders(vaultId) {
-        const password = _vaultPasswordFor(vaultId);
-        return { ...authHeaders(authToken), ...(password ? { 'X-Vault-Password': password } : {}) };
+        return { ...authHeaders(authToken), ...VaultReceipts.keyOf(vaultId).headers() };
+    },
+
+    // A row of the tray. It keeps the key of its vault for as long as it is there, so an upload goes on when the vault
+    // is left.
+    _add(id, it) {
+        it.key = VaultReceipts.keyOf(it.vaultId);
+        this.items.set(id, it);
     },
 
     _newId() { return `up_${Date.now()}_${++this.seq}`; },
@@ -24748,7 +24805,7 @@ const uploadManager = {
                         ...minted.filter(m => m.name === (name || file.name)).map(m => m.id)] } } : null;
             minted.push({ name: name || file.name, id });
             const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
-            this.items.set(id, {
+            this._add(id, {
                 id, order: this.seq, vaultId, folderId,
                 // When it was dropped, by this machine's clock: a stand-in for the server's word on
                 // when its session was opened, which replaces it then. Without it a row that never
@@ -24804,7 +24861,7 @@ const uploadManager = {
     noteSkipped(names, place) {
         if (!names.length) return;
         const id = this._newId();
-        this.items.set(id, { id, order: this.seq, vaultId: place.vaultId, folderId: place.folderId,
+        this._add(id, { id, order: this.seq, vaultId: place.vaultId, folderId: place.folderId,
             fileName: names.length === 1 ? names[0] : `${names.length} files`, skipped: names,
             totalSize: 0, totalChunks: 0, received: new Set(), sessionId: null,
             status: 'skipped', error: null, paused: false, cancelled: true });
@@ -24818,7 +24875,7 @@ const uploadManager = {
         for (const file of files) {
             const id = this._newId();
             rows.set(file, id);
-            this.items.set(id, { id, order: this.seq, vaultId: place.vaultId, folderId: place.folderId,
+            this._add(id, { id, order: this.seq, vaultId: place.vaultId, folderId: place.folderId,
                 fileName: file.name, totalSize: file.size || 0, totalChunks: 0,
                 received: new Set(), sessionId: null, status: 'waiting', why,
                 error: null, paused: false, cancelled: false });
@@ -24905,7 +24962,7 @@ const uploadManager = {
                     // note of the attempt and the per-frame MACs. Continuing needs the FILE again;
                     // it is checked against those MACs before the old token is reused.
                     const id = this._newId();
-                    this.items.set(id, {
+                    this._add(id, {
                         id, order: this.seq, restored: true, startedAt: this._serverMs(s.created_at),
                         file: null, zkPlain: null, zkStream: null, zkPipelined: true,
                         zkResume: rec.resume, frameMacs: null, replaces: null,
@@ -24929,7 +24986,7 @@ const uploadManager = {
                 }
                 if (rec && rec.blob) {
                     const id = this._newId();
-                    this.items.set(id, {
+                    this._add(id, {
                         id, order: this.seq, restored: true, startedAt: this._serverMs(s.created_at),
                         file: rec.blob, vaultId, folderId: s.folder_id || null,
                         // Neither side has a plaintext name to offer: the server never had one
@@ -24964,7 +25021,7 @@ const uploadManager = {
                 // No local ciphertext (different device/browser, or storage cleared): surface it
                 // as resumable-but-stuck; resume() explains it can't be replayed here.
                 const id = this._newId();
-                this.items.set(id, {
+                this._add(id, {
                     id, order: this.seq, restored: true, startedAt: this._serverMs(s.created_at),
                     file: null, vaultId, folderId: s.folder_id || null,
                     fileName: s.file_name || '(encrypted upload)', totalSize: s.total_size,
@@ -24978,7 +25035,7 @@ const uploadManager = {
 
             // Standard vault: resumable by re-selecting the source file.
             const id = this._newId();
-            this.items.set(id, {
+            this._add(id, {
                 id, order: this.seq, restored: true, startedAt: this._serverMs(s.created_at),
                 file: null, vaultId, folderId: s.folder_id || null,
                 fileName: s.file_name, totalSize: s.total_size,
@@ -25241,7 +25298,21 @@ const uploadManager = {
         // queue a second run behind the first, to start after it had finished.
         if (it._pending) return;
         it._pending = true;
-        return transferGate.run(() => this._run(id));
+        const run = () => transferGate.run(() => this._run(id));
+        // Into a vault that is not the open one: opened by what the tab keeps of an earlier opening, if anything.
+        return !it.key.value && VaultReceipts.stored(it.vaultId) ? this._openByWhatIsKept(it.vaultId).then(run) : run();
+    },
+
+    // Asked once for all the uploads that wait for the same vault. Refused, or no answer: the upload's own request
+    // says so.
+    _openByWhatIsKept(vaultId) {
+        let asked = this._openings.get(vaultId);
+        if (!asked) {
+            asked = vaultKeyKept(vaultId, { store: false }).catch(() => null)
+                .finally(() => this._openings.delete(vaultId));
+            this._openings.set(vaultId, asked);
+        }
+        return asked;
     },
 
     async _run(id) {
@@ -25577,11 +25648,11 @@ const uploadManager = {
                 : "The server's answer did not arrive, so it is not known whether the file was stored. Look for it "
                     + 'in the folder. Resume asks again, and nothing is stored twice.';
             if (err.reason === 'folder_gone' || err.reason === 'vault_gone') await this._placeIsGone(it, err.reason);
-            // Refused for the vault's password, which changed while this ran: it goes on once the new one is given.
+            // Refused for the vault's password, which is asked for again: it goes on once that is given.
             it.needsPassword = VAULT_PASSWORD_REFUSED.test(it.error);
             if (it.needsPassword && state.vaultCovered && state.currentVault
                     && String(state.currentVault.id) === String(it.vaultId)) {
-                it.error = "The vault's password was changed. Enter the new one, and this upload goes on.";
+                it.error = "The vault asks for its password. Type it, and this upload goes on.";
             } else if (it.needsPassword && !isOpenVault({ id: it.vaultId })) {
                 it.error = "The vault's password is needed. Open the vault again, and this upload goes on.";
             }
@@ -27535,7 +27606,12 @@ function isOpenVault(vault) {
 // What is chosen beside a name, or in a dialog, is for the vault that was shown there (``vault``), never for the one that
 // happens to be open when it is pressed. With another one open nothing is sent, and the page says so.
 function mayChangeVault(vault, todo) {
-    if (isOpenVault(vault)) return true;
+    if (isOpenVault(vault)) {
+        if (!state.vaultCovered) return true;
+        showError(state.vaultCovered === 'key' ? 'This vault is locked. Unlock it, then try again.'
+            : 'This vault asks for its password. Type it, then try again.');
+        return false;
+    }
     showError(`"${vault.name}" is no longer the open vault, so nothing was changed. Open it again to ${todo}.`);
     return false;
 }
@@ -27588,13 +27664,7 @@ async function loadVaultPermissions() {
     listsAccessTo(vault, tbody, waiting);
 
     try {
-        // Build headers with vault password if needed
-        const headers = {};
-        if (state.currentVault.has_password && state.vaultPassword) {
-            headers['X-Vault-Password'] = state.vaultPassword;
-        }
-        
-        const permissions = await apiRequest(`/vaults/${vault.id}/permissions`, { headers, whenFree: true });
+        const permissions = await apiRequest(`/vaults/${vault.id}/permissions`, { whenFree: true });
         if (!isOpenVault(vault)) return;
 
         if (!permissions || permissions.length === 0) {
@@ -27692,13 +27762,8 @@ const VAULT_LEVELS = { read: 'Read only', write: 'Read & write', manage: 'Manage
 async function changeVaultPermissionLevel(userId, level, vault) {
     if (!mayChangeAccessOf(vault)) return;
     try {
-        const headers = {};
-        if (vault.has_password && state.vaultPassword) {
-            headers['X-Vault-Password'] = state.vaultPassword;
-        }
         await apiRequest(`/vaults/${vault.id}/permissions`, {
             method: 'POST',
-            headers,
             body: JSON.stringify({ user_id: userId, level })
         });
         showSuccess(`Access updated to ${VAULT_LEVELS[level]}`);
@@ -28071,8 +28136,6 @@ async function openVaultGrantModal() {
     if (levelSel && levelSel.value === 'manage' && !isOwnerOrAdmin) levelSel.value = 'read';
     modal.classList.add('active');
     try {
-        const headers = {};
-        if (vault.has_password && state.vaultPassword) headers['X-Vault-Password'] = state.vaultPassword;
         // Non-admins can't read the admin-only /users list; the recipient picker searches the
         // scoped /users/search endpoint on input instead of preloading the whole directory. The
         // department filter is populated from the CALLER's own groups (the /groups list is
@@ -28082,7 +28145,7 @@ async function openVaultGrantModal() {
                 ? Promise.resolve({ groups: currentUser.groups })
                 : apiRequest('/users/me', { silent: true }).catch(() => ({ groups: [] })),
             // Refused it: whoever may give access without seeing who has it still may. No answer: not known yet.
-            apiRequest(`/vaults/${vault.id}/permissions`, { headers, silent: true, whenFree: true })
+            apiRequest(`/vaults/${vault.id}/permissions`, { silent: true, whenFree: true })
                 .catch((e) => { if (e && e.status === 403) return []; throw e; })
         ]);
         if (vaultGrantState.opened !== opened) return;
@@ -28562,35 +28625,36 @@ async function deleteVault(vaultId) {
     );
     if (!confirmed) return;
 
-    // The real route is POST /vaults/{id}/delete (there is no DELETE /vaults/{id}).
-    // A password-protected vault needs its password proven for the destructive delete; send it
-    // via the X-Vault-Password header (matching every other password-gated vault route). Reuse
-    // the password held for this very vault; otherwise (e.g. the card trash button on a vault we
-    // haven't unlocked) prompt for it.
-    const headers = {};
-    if (vault && vault.has_password) {
-        let pw = state.vaultPasswordOf(vaultId);
-        if (!pw) {
-            pw = await showPrompt(
+    // The real route is POST /vaults/{id}/delete (there is no DELETE /vaults/{id}). A vault with a password asks for
+    // the password itself, open or not: what the page has for the open one opens it and does not delete it. Mistyped,
+    // the question stays and says so.
+    let problem = null;
+    for (;;) {
+        const headers = {};
+        if (vault && vault.has_password) {
+            const typed = await showPrompt(
                 `${vault.name ? `"${vault.name}"` : 'This vault'} is password-protected. Enter its password to `
                     + 'permanently delete it.',
                 'Vault password',
-                { password: true }
+                { password: true, problem }
             );
-            if (pw === null) return; // cancelled
+            if (typed === null) return; // cancelled
+            if (!typed) { problem = "Type the vault's password."; continue; }
+            headers['X-Vault-Password'] = typed;
         }
-        headers['X-Vault-Password'] = pw;
-    }
-
-    try {
-        await apiRequest(`/vaults/${vaultId}/delete`, {
-            method: 'POST',
-            headers
-        });
-        showSuccess('Vault deleted successfully');
-        loadVaults();
-    } catch (error) {
-        showError(failedTo('delete vault', error));
+        try {
+            await apiRequest(`/vaults/${vaultId}/delete`, { method: 'POST', headers });
+            VaultReceipts.forget(vaultId);
+            showSuccess('Vault deleted successfully');
+            loadVaults();
+        } catch (error) {
+            if (vault && vault.has_password && /^Invalid vault password/.test(error.message || '')) {
+                problem = VAULT_PASSWORD_WRONG;
+                continue;
+            }
+            showError(failedTo('delete vault', error));
+        }
+        return;
     }
 }
 
@@ -28680,6 +28744,7 @@ async function handleChangeVaultPassword(e) {
         return;
     }
     
+    changingPasswordOf = vault.id;          // what the page holds is refused from the change on
     try {
         await apiRequest(`/vaults/${vault.id}/password`, {
             method: 'PUT',
@@ -28689,16 +28754,22 @@ async function handleChangeVaultPassword(e) {
             })
         });
         
-        // Update local state + the remembered password so the new one is reused
-        // (and a removed password is forgotten).
         for (const copy of copiesOfVault(vault)) copy.has_password = !!newPassword;
         // Keep the vaults-grid snapshot in sync so a later card action (e.g. delete)
         // reads the correct has_password without a full reload.
         const snap = (state.allVaults || []).find(v => v.id === vault.id);
         if (snap) snap.has_password = !!newPassword;
-        if (isOpenVault(vault)) state.setVaultPassword(newPassword || null, vault.id);
-        if (newPassword) state.rememberVaultPassword(vault.id, newPassword, vault.unlock_remember_minutes);
-        else state.forgetVaultPassword(vault.id);
+        VaultReceipts.keyOf(vault.id).clear();
+        VaultReceipts.forget(vault.id);
+        if (newPassword && isOpenVault(vault)) {
+            // The person has just typed it: the vault goes on with it. Where it does not come, the vault asks.
+            try {
+                await vaultKeyFrom(vault.id, { password: newPassword });
+                watchVaultKey();
+            } catch (_) {
+                if (isOpenVault(vault)) coverVault('refused');
+            }
+        }
 
         showSuccess(newPassword ? 'Vault password changed successfully' : 'Vault password removed');
         if (vaultForms.password === asked) document.getElementById('change-vault-password-form').reset();
@@ -28707,6 +28778,8 @@ async function handleChangeVaultPassword(e) {
     } catch (error) {
         console.error('Failed to change password:', errorKind(error));
         showError(error.message || 'Failed to change vault password');
+    } finally {
+        if (changingPasswordOf === vault.id) changingPasswordOf = null;
     }
 }
 
@@ -28776,18 +28849,15 @@ async function handleSetExpiry(e) {
         // Trust the server's stored window (clamped to 0 when the org floor is set), not the submitted one.
         const effectiveUrm = (saved && typeof saved.unlock_remember_minutes === 'number') ? saved.unlock_remember_minutes : urm;
 
-        // Update local state + drop any remembered password so the new window applies.
         for (const copy of copiesOfVault(vault)) {
             copy.expire_files_after_days = expireValue > 0 ? expireValue : null;
             copy.expire_files_unit = expireValue > 0 ? expireUnit : 'days';
             copy.unlock_remember_minutes = effectiveUrm;
             if (newSizeBytes != null) copy.size_limit = newSizeBytes;
         }
-        // Re-base the remember window on the new policy (applies to the next
-        // re-entry; the currently-open vault stays open either way).
-        const password = _vaultPasswordFor(vault.id);
-        state.forgetVaultPassword(vault.id);
-        if (vault.has_password && password) state.rememberVaultPassword(vault.id, password, effectiveUrm);
+        // What the tab keeps follows the new time (the open vault stays open either way).
+        if (effectiveUrm === 0) VaultReceipts.forget(vault.id);
+        else if (isOpenVault(vault)) renewVaultKey(vault);
 
         showSuccess('Vault policies saved');
 
@@ -31862,7 +31932,7 @@ function cleanupPreviousView(newSection) {
         state.currentVaultId = null;
         state.currentFolderId = null;
         state.currentPath = [];
-        state.clearVaultPassword();
+        state.vaultKey = null;
         uncoverVault();
     }
 }
@@ -31989,8 +32059,8 @@ async function enterAuthedSession() {
 // Where they do not come (a busy vault, its limit of tries, a fault, no answer at all) they are asked for again
 // (``late``) and applied when they come, the skin with the next load of the page: a page somebody works in is not
 // loaded anew under them. Until then the page takes the careful side of
-// what the person may have chosen: it stores no vault password anew (what the tab holds stays: not known is not
-// "never"), and hides the text of notes.
+// what the person may have chosen: it lets no browser keep a vault's new password (what the tab holds stays: not known
+// is not "never", and the vault itself gives nothing to keep where it is), and hides the text of notes.
 async function applyServerPreferences(late = false) {
     if (!authToken) return false;
     const asked = _sessionsEnded;
@@ -32004,7 +32074,7 @@ async function applyServerPreferences(late = false) {
     if (!known) {
         if (!late) {
             state.neverRememberVaultPassword = false;
-            state.undecidedVaults = {};
+            state.rememberChoiceUnknown = true;
             state.notesHideText = true;
         }
         // A refusal of the session itself is no fault: asked again, it would be refused again.
@@ -32013,7 +32083,10 @@ async function applyServerPreferences(late = false) {
         }
     }
     if (known) applyAccountChoices(prefs);
-    if (!late) await loadSessionRules();
+    if (!late) {
+        await loadSessionRules();
+        await giveEarlierPasswords();
+    }
     if (asked !== _sessionsEnded || !known) return false;
     return applyAccountLook(prefs, late);
 }
