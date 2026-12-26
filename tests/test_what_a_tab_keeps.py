@@ -37,7 +37,7 @@ KEPT = {"dv_vault_receipts": STANDS, "dv_nav": '{"section":"vault","vaultId":"v1
         "something a later version keeps": "x"}
 FOR_THE_SIGN_IN = {"dv_signed_out_reason": "r", "dv_signed_out_told": "1", "dv_ended_as": '{"who":"anna"}',
                    "dv_sso_flow": "{}",
-                   "dv_sso_finishing": "{}"}
+                   "dv_sso_finishing": "{}", "dv_quiet_ended": "1"}
 # What is carried over of all that: the place, as ids, for a sign-in of the same account.
 PLACE = {"who": "anna", "name": None, "putAway": True, "place": {"hash": "", "nav": {
     "section": "vault", "vaultId": "v1", "folderId": "f2", "from": "vaults", "path": [{"id": "f1"}, {"id": "f2"}]}}}
@@ -304,3 +304,49 @@ def test_the_page_files_loop_guard_stays_when_the_store_is_emptied_for_another_s
     got = _load({"authToken": BEN}, dict(held))
     assert "dv_vault_receipts" not in got                                      # another sign-in's data is cleared
     assert got.get("dockvault.page_files") == "again"                         # the loop guard stays
+
+
+# Every key the page's scripts write into the tab's store that goes with the sign-in it was kept in, and why nothing is
+# lost by that. A key that is needed by a page nobody is signed in to belongs to STAYS in tab-store.js instead.
+GOES = {
+    "dv_vault_receipts": "opens vaults", "dv_nav": "its place alone is carried over, in dv_ended_as",
+    "dv_upload_choices": "names files and vaults", "dockvault.chat.active": "a conversation",
+    "dockvault.chat.float": "a conversation", "dv_room": "a room",
+    # Here only where the browser gives the page no local storage: of the sign-in, or a hint for the next one.
+    "authProofOwed": "of one sign-in", "passkeyUsedHere": "a hint", "passkeyLeads": "a hint", "passkeysHere": "a hint"}
+
+
+def _written_into_the_tab() -> dict:
+    """{key: the scripts that write it}: into sessionStorage by that name, by another name the script gives it, or by
+    app.js's ``storage``, which takes it where the browser gives no local storage."""
+    keys, unread = {}, []
+    for script in sorted((STATIC / "js").glob("*.js")):
+        if script == TAB_STORE:
+            continue                                                    # its own two are checked above
+        text = re.sub(r"(?m)^\s*(//|\*|/\*).*$", "", script.read_text(encoding="utf-8"))
+        named = "|".join(re.findall(r"(\w+) = \(\) => sessionStorage", text)) or "sessionStorage"
+        for word in re.findall(rf"(?:\bsessionStorage\.setItem|\bstorage\.setItem|(?:{named})\(\)\.setItem"
+                               rf"|\bwrite\((?:{named}),)\(?\s*([^,)\s]+)", text):
+            if word == "key" and script.name in ("app.js", "quiet-sign-in.js"):
+                continue                                                # the helper itself: its callers are read
+            literal = re.fullmatch(r"'([^']+)'", word) or re.search(rf"\b{re.escape(word)} = '([^']+)'", text)
+            if literal:
+                keys.setdefault(literal[1], []).append(script.name)
+            else:
+                unread.append((script.name, word))
+        # Nobody else holds the store itself: a name given to it in another way would not be read here.
+        bare = re.findall(r".{0,30}\bsessionStorage\b(?!\.)", text)
+        assert all("() => sessionStorage" in one for one in bare), (script.name, bare)
+    assert unread == [], unread
+    return keys
+
+
+def test_every_key_written_into_the_tab_stays_or_is_known_to_go_with_the_sign_in():
+    """After a sign-out a page of nobody finds the first kind, and nothing else. A key somebody adds is named here or in
+    STAYS: the one that said "a session ended here" was in neither, and the reload lost it. Mutation: it taken out of
+    STAYS again: caught."""
+    written = _written_into_the_tab()
+    assert {"dv_quiet_ended", "dv_signed_out_reason", "dv_sso_flow", "dockvault.page_files"} <= set(written)
+    assert set(GOES) <= set(written), "one that nobody writes any more"
+    left = _load({}, dict.fromkeys(written, "x"))
+    assert set(left) == set(written) - set(GOES), written

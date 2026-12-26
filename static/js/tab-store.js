@@ -29,6 +29,9 @@ var DockVaultTab = (function () {
         'authToken', 'authTokenAt', 'authRenewalRefused', 'currentUser', 'userPermissions', 'isScopedTemp',
         // why the sign-in screen is shown, where the tab was (ids), and a sign-in under way at a provider
         'dv_signed_out_reason', 'dv_signed_out_told', 'dv_ended_as', 'dv_sso_flow', 'dv_sso_finishing',
+        // a session ended in this tab, so nobody is signed in by itself here (static/js/quiet-sign-in.js); it says
+        // no more than that, and the next sign-in removes it
+        'dv_quiet_ended',
         // the page-files notice's loop guard: its only use, telling a reload from a first load, is of this tab,
         // not of one sign-in, so it stays when another sign-in's data goes
         'dockvault.page_files'];

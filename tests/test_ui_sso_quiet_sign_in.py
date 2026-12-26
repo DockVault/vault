@@ -294,6 +294,24 @@ def test_a_page_whose_session_ran_out_waits_for_continue_through_a_reload(page: 
     assert len(company.starts) == 2 and company.tries == []                       # an ordinary sign-in, with a press
 
 
+@pytest.mark.parametrize("ends", ["ran_out", "not_reached", "ended"])
+def test_whoever_reloads_a_page_that_ended_is_not_signed_in_as_the_person_before(page: Page, company, ends):
+    """The provider still knows that person and would let them in at once, with nothing pressed. Mutation: what the tab
+    keeps of the end emptied at the reload with what belongs to the sign-in (static/js/tab-store.js): caught."""
+    _press(page)
+    page.evaluate("(code) => { logout(undefined, SIGNED_OUT_REASONS[code]); }", ends)
+    _sign_in_page(page)
+    for _ in range(3):
+        page.reload()
+        page.wait_for_timeout(2500)                     # a try takes less: to the provider, and back with its yes
+        assert company.tries == [] and company.redeemed == [], "the page asked the provider by itself"
+        _sign_in_page(page)
+    assert _kept(page), "there was a note to try with"
+    page.locator(f".sso-sign-in-btn[data-provider='{PROVIDER}']").click()
+    _in(page)
+    assert len(company.starts) == 2 and company.tries == []
+
+
 # --------------------------------------------------------------------------- the provider
 
 def test_a_no_of_the_provider_shows_the_sign_in_page_without_a_word_once(page: Page, company):
