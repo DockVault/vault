@@ -247,11 +247,7 @@
 .cal-open small .icon { width: 13px; height: 13px; }
 .cal .cal-agenda-row .cal-join { min-height: 32px; padding: 0 .8rem; font-size: 13px; }
 .cal-nothing { max-width: none; margin: 0; padding: .6rem .9rem; border-top: 1px solid var(--surface-3); color: var(--text-tertiary); }
-.cal .cal-later {
-    display: block; width: 100%; min-height: 40px; border: 0; border-top: 1px solid var(--surface-3); background: none;
-    font-size: var(--text-sm); font-weight: 600; color: var(--text-secondary); cursor: pointer;
-}
-.cal .cal-later:hover { background: var(--surface-1); color: var(--text-primary); }
+.cal .cal-later { display: block; min-height: 40px; margin: .75rem auto; padding-inline: 1rem; }
 
 .cal-strip { display: grid; grid-template-columns: repeat(7, 1fr); margin-bottom: var(--space-sm); }
 .cal .cal-strip button {
@@ -443,8 +439,13 @@
 .cal-swatch { display: block; width: 14px; height: 14px; border-radius: 3px; background: var(--k); }
 .cal-mine { display: flex; flex-wrap: wrap; gap: .5rem 1rem; }
 .cal-mine .cal-f { flex: 1 1 9rem; margin: 0; }
+.cal-mine .cal-f:first-child { flex-basis: 15rem; }    /* the reminder says a whole sentence */
 .cal-answer { display: grid; flex: 1 1 100%; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; }
-.cal-answer .cal-answers { grid-column: 1 / -1; }
+.cal-answer .cal-answers, .cal-answer input { grid-column: 1 / -1; }
+.cal-own h4 { margin: 0 0 .5rem; font-size: var(--text-sm); color: var(--text-secondary); }
+.cal-form .cal-own { padding-top: .85rem; border-top: 1px solid var(--surface-3); }
+.cal-theirs { margin-bottom: .85rem; }
+.cal-organiser { margin-bottom: .35rem; }
 .cal-answer :is(input, select) { min-width: 0; min-height: 38px; padding: .4rem .6rem; border: 1px solid var(--surface-4); border-radius: var(--radius-md); background: var(--surface-0); color: var(--text-primary); font: inherit; }
 .cal-answer :is(input, select):focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: -1px; }
 .cal-foot { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; }
@@ -476,6 +477,7 @@
 .cal-form .cal-below { display: block; margin: 0 0 .85rem; }
 .cal-form .cal-use { margin: -.35rem 0 .85rem; }
 .cal-f-row em { font-style: normal; color: var(--text-secondary); }
+.cal-f-row .cal-zone { font-size: var(--text-xs); color: var(--text-tertiary); }
 .cal-inside :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { width: 100%; min-height: 38px; padding: .4rem .6rem; border: 1px solid var(--surface-4); border-radius: var(--radius-md); background: var(--surface-0); color: var(--text-primary); font: inherit; }
 .cal-inside .cal-f-row :is(input:not([type="checkbox"]), select) { flex: 1 1 0; width: auto; min-width: 84px; }
 .cal-inside .cal-find-controls :is(input:not([type="checkbox"]), select) { width: auto; }
@@ -492,8 +494,11 @@
 .cal-inside .cal-icons .cal-icon { width: 100%; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-primary); cursor: pointer; }
 .cal-inside .cal-icons .cal-icon:hover { background: var(--surface-3); }
 .cal-inside .cal-icons .cal-icon[aria-selected="true"] { background: var(--brand-glow); box-shadow: inset 0 0 0 2px var(--brand-secondary); }
-.cal-who-line { display: flex; gap: .4rem; align-items: center; }
-.cal-who-line .icon { width: 14px; height: 14px; }
+.cal-opens { margin-bottom: .85rem; }
+.cal-opens p { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: 0; }
+.cal-opens .icon { width: 14px; height: 14px; }
+.cal-opens-more { margin-top: .4rem; }
+.cal-opens-more small { margin-top: .3rem; }
 .cal-votes li { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
 .cal-found { display: grid; }
 .cal-found-one { display: flex; gap: .6rem; align-items: center; width: 100%; min-height: 40px; padding: .3rem .5rem; border: 0; border-radius: var(--radius-md); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }

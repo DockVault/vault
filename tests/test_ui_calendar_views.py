@@ -455,9 +455,13 @@ def test_the_agenda_leaves_empty_days_out_but_not_today(opened):
                 event("2027-02-10", "10:00", "11:00", "Too far")], view="agenda")
     assert page.locator(".cal-agenda h3").all_inner_texts() == [
         "Today, Wednesday 20 January", "Saturday 23 January", "Tuesday 9 February"]
-    expect(page.locator(".cal-nothing")).to_have_text("Nothing planned")
-    page.get_by_role("button", name="Go on after 9 February").click()
-    assert page.locator(".cal-agenda h3").all_inner_texts() == ["Wednesday 10 February"]
+    # Between them one line says until when nothing is planned: the day by its name in the first week, then its date.
+    assert page.locator(".cal-agenda > :is(h3, p)").all_inner_texts() == [
+        "Today, Wednesday 20 January", "Nothing planned until Saturday", "Saturday 23 January",
+        "Nothing planned until 9 February", "Tuesday 9 February"]
+    page.get_by_role("button", name="Show more, after 9 February").click()
+    assert page.locator(".cal-agenda > :is(h3, p)").all_inner_texts() == [
+        "Wednesday 10 February", "Nothing planned until 2 March"]
 
 
 def test_no_more_than_62_days_are_ever_asked_for(opened):

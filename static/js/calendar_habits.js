@@ -22,7 +22,8 @@
     const words = () => window.CalendarViews.words;
     const MONDAY = '2024-01-01';
     const NAMES = ['working_days', 'work_from', 'work_to', 'zone', 'pause_minutes', 'reminder_minutes', 'busy_shown'];
-    const EARLY = [['0', 'No'], ['5', '5 minutes'], ['10', '10 minutes'], ['15', '15 minutes']];
+    const EARLY = [['0', 'No'], ['5', '5 minutes early'], ['10', '10 minutes early'],
+        ['15', '15 minutes early']];
     const spoken = (zone) => zone.replace(/_/g, ' ');
 
     function withValue(options, value, text) {
@@ -54,7 +55,7 @@
         const to = input('time', clockOf(H.work_to), 'To');
         const zone = select([['', `As on this device (${spoken(O.zone)})`],
             ...zones(H.zone).map((one) => [one, spoken(one)])], H.zone || '');
-        const early = select(withValue(EARLY, H.pause_minutes, `${H.pause_minutes} minutes`), H.pause_minutes);
+        const early = select(withValue(EARLY, H.pause_minutes, `${H.pause_minutes} minutes early`), H.pause_minutes);
         const remind = select(withValue(REMIND.slice(1), H.reminder_minutes, `${H.reminder_minutes} minutes before`),
             H.reminder_minutes);
         // Without a zone the server cannot tell when a whole day begins for them, and it is not told one unasked.
@@ -66,8 +67,8 @@
         }, `Use ${spoken(O.zone)}`);
         function sayDays() {
             dayNote.replaceChildren(zone.value ? 'Whole days are counted from when you begin to work.'
-                : 'You are not reminded of whole days, because the vault does not know your time zone. Whoever looks '
-                    + 'for a time with you sees it too.');
+                : 'To be reminded of whole days, tell the vault your time zone. Whoever looks for a time with you sees '
+                    + 'it too.');
             useIt.hidden = Boolean(zone.value);
         }
         const shown = input('checkbox', '');
@@ -111,14 +112,13 @@
                     'Whoever looks for a time with you sees your working hours and your time zone.')),
                 group('What others see', el('label', 'checkbox-label', shown, el('span', null,
                     'Others see when I am busy')), el('small', null, 'They see the times and never what they are for. '
-                    + 'Turned off, they see that your times are not shown.'))),
+                    + 'Turned off, people see that you do not share your times.'))),
             el('div', null,
-                field('My events end early', early, el('small', null,
+                field('End meetings early', early, el('small', null,
                     'So there is a break before the next one. You can turn it off for each event.')),
                 field('Remind me', remind, el('small', null, 'Each event can have its own. Of an invitation you have '
                     + 'not answered you are reminded only once.')), dayNote, useIt,
-                O.kinds ? group('Your kinds of events', O.kinds, el('small', null,
-                    'Only you see them, and they are encrypted.')) : null,
+                O.kinds ? group('Your categories', O.kinds, el('small', null, 'Only you see them.')) : null,
                 O.files ? group('Calendar files', O.files) : null,
                 O.left.events.length ? group('Events you left', gone, older, el('small', null,
                     'As they were when you left. What they are about stands only in the event itself.')) : null,

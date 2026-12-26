@@ -1062,7 +1062,7 @@ def test_an_answer_and_a_place_in_an_event_go_with_the_account(w, monkeypatch):
 
 # --------------------------------------------------------------------------- one's own calendar
 
-STARTS = {"working_days": 31, "work_from": 540, "work_to": 1020, "zone": None, "pause_minutes": 5,
+STARTS = {"working_days": 31, "work_from": 540, "work_to": 1020, "zone": None, "pause_minutes": 0,
           "reminder_minutes": 10, "busy_shown": True}
 
 

@@ -18,7 +18,7 @@
     const { el, button, input, select, field, group } = F.parts;
     const words = () => window.CalendarViews.words;
     const SHOWN = 100;                              // events of a long list that are drawn at first
-    const READABLE = 'Whoever has the file can read it, also events that nobody else can open here.';
+    const READABLE = 'Anyone who gets this file can read the event.';
 
     const line = (text, cls) => el('p', cls || null, text);
     const some = (n, one, many) => `${n.toLocaleString('en')} ${n === 1 ? one : many}`;
@@ -195,7 +195,7 @@
                 found.out.length ? folded(`Left out: ${some(found.out.length, 'event', 'events')}`,
                     found.out.map((one) => () => left(one))) : null,
                 events.length ? group('What comes in', list(events.map((_, i) => () => row(events[i])))) : null);
-            return { title: 'What is in the file', wide: true, box, focus: opens.focus,
+            return { title: 'What is in the file', wide: true, box, focus: bring.disabled ? null : bring,
                 foot: [button('btn btn-secondary', () => W.back(), 'Go back'), bring] };
         }
 
@@ -224,21 +224,11 @@
 
         // "Who can open this?", asked before the first word is saved, as for every event.
         function whoOpens() {
-            const { choices, proposed } = readers;
-            const lone = choices.find((one) => one.readers === proposed) || choices[0];
-            const who = choices.length > 1 ? select(choices.map((one) => [one.readers, one.line]), lone.readers) : null;
-            const chosen = () => (who ? choices.find((one) => one.readers === who.value) : lone);
-            const more = el('small', null, chosen().more);
-            if (who) who.addEventListener('change', () => { more.textContent = chosen().more; });
-            const node = who ? field('Who can open this?', who, more)
-                : el('div', 'cal-f', el('span', null, 'Who can open this?'),
-                    el('div', 'cal-who-line', words().icon('lock'), lone.line), more);
-            node.classList.add('cal-opens');
-            return { node, focus: who, value: () => chosen().readers };
+            return F.opensPart({ choices: readers.choices, value: readers.proposed, alone: () => true });
         }
 
         async function save(events, found, who) {
-            const got = await behind('Bringing in your events', 'Your events are encrypted and saved …', (w) => {
+            const got = await behind('Bringing in your events', 'Your events are saved …', (w) => {
                 w.told(0, events.length);
                 return desk.bringIn(events, { readers: who, told: w.told, stopped: w.stopped });
             }, true);
@@ -292,7 +282,7 @@
         return el('div', null,
             el('div', 'cal-f-row', button('btn btn-secondary btn-sm', () => W.go(intro()), 'Bring in a file'),
                 button('btn btn-secondary btn-sm', all, 'Save my events as a file')),
-            el('small', null, `The file has the events you made. ${READABLE}`), said);
+            el('small', null, 'The file has the events you made. Anyone who gets it can read them.'), said);
     }
 
     const asWritten = ({ event, words: has }) => ({

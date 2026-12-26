@@ -48,8 +48,8 @@ registry.register(registry.SettingSpec(
 registry.register(registry.SettingSpec(
     key=READERS, kind="enum", default=PROPOSED, env=READERS, choices=readers.CHOICES, group=GROUP, page=PAGE,
     since=SINCE, level=registry.ESSENTIAL, label="Who can open events",
-    help=("Vault: an event's people and the server can read it, and an approved investigation too. Nobody else: only "
-          "its people can. Applies when an event is made or changed; the others stay as they are. The server always "
+    help=("Vault: an event's people and administrators can read it, and an approved investigation too. Nobody else: "
+          "only its people can. Applies when an event is made or changed; the others stay as they are. The vault always "
           "knows when an event is and who is invited."),
     step_up=STEP_UP))
 registry.register(registry.SettingSpec(

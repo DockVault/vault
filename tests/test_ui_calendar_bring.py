@@ -411,7 +411,9 @@ def test_who_can_open_them_is_asked_where_there_is_a_choice(people):  # noqa: F8
     people.w.rule("choose_nobody")
     page = Page(people, "ada").open()
     box = _look(page, _file(_event("Dentist")))
-    who = box.get_by_label("Who can open this?")
+    expect(box.locator(".cal-opens p")).to_contain_text("Only you can read it.")
+    box.get_by_role("button", name="Change who can open this").click()
+    who = box.get_by_label("Who can open this?", exact=True)
     expect(who).to_be_focused()
     expect(who).to_have_value("nobody")
     who.select_option("server")
@@ -447,7 +449,7 @@ def test_a_key_that_is_locked_meanwhile_ends_it_and_the_window_says_so(people): 
     assert kept in (20, 40)
     expect(_count(page)).to_have_text(f"{kept} events came in.")
     page.titled("Not all of them came in")
-    expect(page.window).to_contain_text("Your key is not open")
+    expect(page.window).to_contain_text("This is locked, so it cannot be done. Unlock it and try again.")
     expect(page.window).to_contain_text(f"{50 - kept} events are not saved.")
 
 
@@ -486,7 +488,7 @@ def test_ones_own_events_come_back_from_a_file_as_they_were(people):  # noqa: F8
     people.save("bob", people.new("bob", "ada", title="Bob's"))
     page = Page(people, "ada").open()
     page.root.get_by_role("button", name="Calendar settings").click()
-    expect(page.window).to_contain_text("Whoever has the file can read it, also events that nobody else can open here.")
+    expect(page.window).to_contain_text("The file has the events you made. Anyone who gets it can read them.")
     name, text = _saved(people, page.window.get_by_role("button", name="Save my events as a file").click)
     assert name == "calendar-2027-03-01.ics" and text.count("BEGIN:VEVENT") == 2
     assert not [word for word in ("Bob", "bob", "Not this one", "Called off") if word in text]

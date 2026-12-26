@@ -93,10 +93,28 @@ def test_an_event_over_several_days_keeps_its_length_and_ends_after_it_begins(fo
 def test_ending_early_is_offered_for_hours_and_not_for_whole_days(form):
     page = form({"when": [{"day": "2027-03-01", "clock": "09:00"}]}, habits={"pause": 5, "minutes": 60})
     assert form.draft()["when"][0]["minutes"] == 55, "as long as they like it, less the end"
-    early = page.get_by_label("End 5 minutes early")
+    early = page.get_by_label("9:00 AM to 10:00 AM, ends 5 minutes early")
     assert early.is_visible() and early.is_checked()
     page.get_by_label("Whole days", exact=True).check()
-    assert not early.is_visible()
+    assert not page.get_by_label(re.compile("minutes early")).is_visible()
+
+
+@pytest.mark.parametrize("clock, minutes, typed, ticked", [
+    ("09:00", 55, "10:00", True), ("09:00", 60, "10:00", False), ("23:00", 55, "00:00", True),
+    ("09:00", 50, "09:50", False), ("09:05", 55, "10:00", False), ("09:00", 5, "09:05", False)])
+def test_an_event_that_ends_early_is_shown_with_the_end_it_was_planned_with(form, clock, minutes, typed, ticked):
+    page = form({"when": [{**START["when"][0], "clock": clock, "minutes": minutes}]}, habits={"pause": 5, "minutes": 60})
+    assert page.get_by_label("To", exact=True).input_value() == typed
+    assert page.get_by_label(re.compile("minutes early")).is_checked() is ticked
+    assert form.draft()["when"][0]["minutes"] == minutes, "opened and saved, it lasts as long as before"
+
+
+def test_what_is_typed_is_what_the_event_gets(form):
+    page = form({"when": [{"day": "2027-03-01", "clock": "09:00"}]})
+    page.get_by_label("To", exact=True).fill("11:00")
+    page.get_by_label("Title").click()
+    assert form.draft()["when"][0]["minutes"] == 120
+    assert not page.get_by_label(re.compile("minutes early")).is_visible(), "nobody asked for that"
 
 
 def test_the_times_of_a_vote_are_in_order_and_one_can_be_taken_out(form):
@@ -118,6 +136,7 @@ def test_days_are_written_with_their_names(form):
     page = form({"when": [late]})
     assert page.get_by_text("It ends on Tuesday, March 2.").is_visible()
     page.evaluate("(times) => window.form.setVote(times, 45)", [at("2027-03-03", "09:00")])
+    assert page.get_by_text("Athens time.").is_visible()
     assert page.locator(".cal-votes").inner_text().split() == ["Wednesday,", "March", "3,", "9:00", "AM"]
 
 
@@ -145,8 +164,47 @@ def test_a_button_pressed_right_after_writing_still_does_what_it_says(form):
 def test_who_can_open_it_is_what_the_event_says_and_not_what_a_new_one_starts_with(form):
     form({"readers": "server"})
     assert form.draft()["readers"] == "server"
-    form()
+    page = form()
     assert form.draft()["readers"] == "nobody"
+    said, more = page.locator(".cal-opens p span"), page.get_by_label("Who can open this?", exact=True)
+    assert said.inner_text() == "Only you can read it." and not more.is_visible()
+    page.evaluate("() => window.form.join([{ id: 'b-bob', name: 'bob' }])")
+    assert said.inner_text() == "Only the people in it."
+    page.get_by_role("button", name="Change who can open this").click()
+    more.select_option("server")
+    assert said.inner_text() == "The people in it and the vault." and page.get_by_text("One", exact=True).is_visible()
+    # Where the vault has decided there is nothing to change, and still something to read.
+    page = form(readers={"proposed": "server", "choices": [{"readers": "server", "line": "All of them", "more": "Two"}]})
+    assert not page.get_by_text("Two", exact=True).is_visible()
+    page.get_by_role("button", name="More about who can open this").click()
+    assert page.get_by_text("Two", exact=True).is_visible() and more.count() == 0
+
+
+def test_what_the_invited_may_do_is_asked_once_somebody_is(form):
+    page = form()
+    ticks = [page.get_by_label("Show everybody who is invited"), page.get_by_label("People may suggest another time")]
+    assert [tick.is_visible() for tick in ticks] == [False, False]
+    page = form({"people": [BOB]})
+    assert [tick.is_visible() for tick in ticks] == [True, True]
+    y = [page.locator(sel).bounding_box()["y"] for sel in (".cal-people", ".cal-theirs", ".cal-opens", ".cal-own")]
+    assert y == sorted(y)
+
+
+@pytest.mark.parametrize("day, said", [
+    (1, "1st"), (2, "2nd"), (3, "3rd"), (4, "4th"), (11, "11th"), (12, "12th"), (13, "13th"), (21, "21st"), (22, "22nd"),
+    (23, "23rd"), (30, "30th"), (31, "31st")])
+def test_the_day_of_the_month_is_written_as_one_says_it(form, day, said):
+    page = form()
+    assert page.evaluate("(on) => CalendarForm.repeatText({ every: 'month', step: 1, on, count: 3 })", day) == (
+        f"Every month on the {said}, 3 times")
+
+
+def test_when_one_is_reminded_is_said_with_the_time_of_the_setting(form):
+    for minutes, said in ((10, "10 minutes before (my setting)"), (-1, "Not at all (my setting)"),
+                          (25, "25 minutes before (my setting)")):
+        page = form(habits={"pause": 0, "minutes": 60, "remind": minutes})
+        assert page.get_by_label("Remind me").locator("option").first.inner_text() == said
+    assert page.get_by_role("group", name="Only for you").get_by_label("Remind me").count() == 1
 
 
 def test_a_time_this_page_cannot_work_with_is_handed_back_as_it_was(form):

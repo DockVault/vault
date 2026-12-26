@@ -189,7 +189,7 @@ def test_an_icon_this_page_does_not_know_is_kept_when_the_event_is_changed(win, 
     win.open("ada", id_)
     win.title("Lunch")
     expect(win.box.locator(IN_A_TILE)).to_have_count(0)
-    win.press("Change")
+    win.press("Edit")
     win.box.get_by_label("Title").fill("Dinner")
     win.press("Save")
     win.closed()

@@ -56,7 +56,7 @@
     const swatch = (colour) => el('i', `cal-swatch cal-k-${colour}`);
     // One kind as a row: its colour, its name. `value()`: { name, colour }, or null where it has no name.
     function row(kind) {
-        const name = input('text', kind.name, 'Name of the kind');
+        const name = input('text', kind.name, 'Name of the category');
         name.maxLength = LONGEST;
         name.placeholder = 'Name';
         name.autocomplete = 'off';
@@ -69,7 +69,7 @@
             value: () => (name.value.trim() ? { name: name.value.trim(), colour: colour.value } : null),
         };
     }
-    const NAMELESS = 'Give each kind a name.';
+    const NAMELESS = 'Give each category a name.';
     const freeColour = (kinds) => (COLOURS.find(([key]) => !kinds.some((kind) => kind.colour === key)) || ['blue'])[0];
 
     function one(own) {
@@ -94,7 +94,7 @@
             draw();
             rows[rows.length - 1].name.focus();
             edited();
-        }, words().icon('plus'), 'Add a kind');
+        }, words().icon('plus'), 'Add a category');
         function draw() {
             place.replaceChildren(...rows.map((r, n) => {
                 const out = button('btn-icon', () => {
@@ -104,7 +104,7 @@
                     (rows.length ? rows[Math.min(n, rows.length - 1)].name : more).focus();
                     edited();
                 }, words().icon('x'));
-                out.setAttribute('aria-label', `Remove ${r.name.value || 'this kind'}`);
+                out.setAttribute('aria-label', `Remove ${r.name.value || 'this category'}`);
                 return el('li', 'cal-kind', ...r.nodes, out);
             }));
             more.hidden = rows.length >= MOST;
@@ -137,7 +137,7 @@
         function show(now, id) {
             has = now.kinds.some((kind) => kind.id === id) ? id : '';
             const options = [['', 'None'], ...now.kinds.map((kind) => [kind.id, kind.name])];
-            if (now.kinds.length < MOST) options.push([ANOTHER, 'Another kind …']);
+            if (now.kinds.length < MOST) options.push([ANOTHER, 'New category …']);
             node.replaceChildren(...options.map(([key, text]) => new Option(text, key, false, key === has)));
         }
         show(own, has);
@@ -152,7 +152,7 @@
             changed(has);
         });
         return {
-            node: field('Kind', node, el('small', null, 'Only you see it.')), select: node, show, value: () => has,
+            node: field('Category', node), select: node, show, value: () => has,
         };
     }
 

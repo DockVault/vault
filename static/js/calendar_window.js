@@ -62,25 +62,25 @@
     }
     const placeOf = (zone) => zone.split('/').pop().replace(/_/g, ' ');
     const FAILED = {
-        locked: 'Your key is not open, so this cannot be done. Open it and try again.',
-        readers: 'What the server says about who can open this is not what the event itself says. Nothing was saved.',
+        locked: 'This is locked, so it cannot be done. Unlock it and try again.',
+        readers: 'What the vault says about who can open this is not what the event itself says. Nothing was saved.',
         unopened: 'This event cannot be opened here, so this cannot be done.',
         strange: 'This page cannot work with when this event is. Nothing was saved.',
         unknown: 'No answer came, so it may be saved or not. Try again: the page looks first.',
-        answer: 'The answer of the server makes no sense, so nothing of it is shown.',
-        kinds: 'Your kinds of events cannot be opened here, so nothing was changed. See Calendar settings.',
+        answer: 'The answer of the vault makes no sense, so nothing of it is shown.',
+        kinds: 'Your categories cannot be opened here, so nothing was changed. See Calendar settings.',
         gone: 'This event is gone, or you are no longer in it.',
-        no_note: 'The organiser has no key, so only yes, maybe or no can be sent.',
+        no_note: 'The organiser cannot read notes yet, so only yes, maybe or no can be sent.',
     };
     const failure = (error) => FAILED[error.why] || error.message || 'This could not be done.';
     const CLOSED = {
-        locked: 'Your key is not open.',
-        no_key: 'Nobody has given your key this event yet. The organiser can.',
+        locked: 'This is locked. Your passphrase opens it.',
+        no_key: 'You cannot read this yet. The organiser can let you.',
         later: 'This was written by a newer version of this page. Reload the page.',
         damaged: 'This cannot be opened: it is not what was saved, or not for this event.',
-        vault: 'The vault\'s copy of the key cannot be opened.',
+        vault: 'The vault cannot open this for you.',
     };
-    const OWN_KEY = ['This browser\'s key cannot open it: it was saved for another key of yours.',
+    const OWN_KEY = ['This cannot be opened here: it was saved before you set up your passphrase anew.',
         'Look on your other devices first. Where it still opens, copy what it says. If it opens nowhere, write it '
         + 'anew: what was in it is lost then.'];
     const ANSWERS = [['yes', 'Yes'], ['maybe', 'Maybe'], ['no', 'No']];
@@ -91,17 +91,17 @@
         const who = listed(people.map(nameOf));
         return {
             readers:
-                'The server names other people who can open this than the event does. Do not write anything in it.',
+                'The vault names other people who can open this than the event does. Do not write anything in it.',
             cancelled: 'Cancelled, says the vault. The organiser has not said so in the event itself.',
-            state: 'The server says something else about how far this event is than the event does.',
-            times: 'The server has other times for this event than the ones written in it. These are the event\'s.',
-            seen: 'The server says something else about who sees the invited than the event does.',
-            series: 'The server says something else about the series this belongs to than the event does.',
+            state: 'The vault says something else about how far this event is than the event does.',
+            times: 'The vault has other times for this event than the ones written in it. These are the event\'s.',
+            seen: 'The vault says something else about who sees the invited than the event does.',
+            series: 'The vault says something else about the series this belongs to than the event does.',
             older: 'You have seen a newer state of this event on this device. This one is older.',
             list: 'Your own list of who can open this does not fit this event.',
             later: `Added after the event was last saved, says the vault: ${who}.`,
             gone: `In the event, but not any more for the vault: ${who}.`,
-            unlisted: `Not on your own list, says the vault: ${who}. They have no key from you.`,
+            unlisted: `Not on your own list, says the vault: ${who}. You have not let them read it.`,
         }[what];
     }
 
@@ -223,9 +223,9 @@
                 if (!edited) { away(); return; }
                 if (top().leaves) { back(); return; }
                 go({
-                    title: 'Close without saving?', box: el('div', 'cal-ask', line('What you wrote is lost.')),
+                    title: 'Leave without saving?', box: el('div', 'cal-ask', line('What you wrote is lost.')),
                     leaves: true, foot: [button('btn btn-secondary', () => back(), 'Go back'),
-                        button('btn btn-danger', away, 'Close')],
+                        button('btn btn-danger', away, 'Leave')],
                 });
             }
             const leaveAll = () => leave(steps.some((one) => one.edited), close);
@@ -409,7 +409,7 @@
                 if (sheet.why === 'locked') {
                     inside.push(button('btn btn-primary btn-sm', () => W.run(async () => {
                         if (await O.unlock()) await again();
-                    }), 'Open your key'));
+                    }), 'Unlock'));
                 }
                 box.append(part('lock', ...inside));
             }
@@ -420,23 +420,24 @@
                 box.append(list);
             }
             const place = w && w.place && !cancelled ? line(w.place) : null;
-            if (place) box.append(part('globe', place));
+            if (place) box.append(part('map-pin', place));
             if (w && w.text && !cancelled) box.append(part('file-text', el('p', 'cal-text', w.text)));
 
             // Who is in it, and what they say.
             const people = el('ul', 'cal-people');
             people.setAttribute('aria-label', 'Invited');
-            const organiser = event.organiser_deleted ? 'The organiser\'s account was deleted.'
-                : event.own || cancelled ? null : `${W.nameOf(event.organiser)} invites you.`;
             if (others.length || !event.own) {
                 const count = event.invited === null ? 'Only the organiser can see who is invited.'
                     : `${event.invited} invited`;
-                const inside = [line(count), organiser && el('small', null, organiser),
-                    el('small', 'cal-counts'), people];
-                if (event.own && !event.people_visible) {
-                    inside.splice(1, 0, el('small', null, 'Only you can see who is invited.'));
-                }
-                box.append(part('users', ...inside));
+                // The organiser stands apart: they are not one of those invited.
+                const theirs = el('ul', 'cal-people cal-organiser', event.organiser_deleted
+                    ? el('li', 'cal-person', 'The organiser\'s account was deleted.')
+                    : el('li', 'cal-person', F.face(W.nameOf(event.organiser)), el('div', null, event.own
+                        ? `${W.nameOf(me.id)} (you)` : `${W.nameOf(event.organiser)} invited you.`),
+                    el('small', 'cal-state', 'Organiser')));
+                theirs.setAttribute('aria-label', 'Organiser');
+                box.append(part('users', theirs, line(count), event.own && !event.people_visible
+                    ? el('small', null, 'Only you can see who is invited.') : null, el('small', 'cal-counts'), people));
             }
             const left = event.left || [];
             if (left.length && !cancelled) {
@@ -448,23 +449,21 @@
             if (cancelled) return goneSheet(W, sheet, { box, foot, top, others, does });
             if (event.own && others.some((one) => one.stale)) {
                 const ids = others.filter((one) => one.stale).map((one) => one.id);
-                const have = ids.length === 1 ? 'has a key' : 'have keys';
-                box.append(says('key', line(`${listed(ids.map(W.nameOf))} ${have} that `
-                    + 'cannot open this event yet.'),
+                box.append(says('lock', line(`${listed(ids.map(W.nameOf))} cannot read this event yet.`),
                     button('btn btn-secondary btn-sm', () => does((said) => desk.giveKeys(sheet, ids, said)),
-                        'Let them open it')));
+                        'Let them read it')));
             }
 
             // Who can open it.
             const who = (O.readers.choices.find((one) => one.readers === event.readers) || {}).line
-                || (event.readers === 'server' ? 'The people in it, and the server' : 'Only the people in it');
-            box.append(part('lock', el('p', null, el('span', 'cal-soft', 'Who can open this? '), who),
-                sheet.by === 'vault' ?
-                    el('small', null, 'Opened by the vault for you, not with a key of your own.') : null));
+                || (event.readers === 'server' ? 'Administrators can read it' : 'Only the people invited can read it');
+            box.append(part('lock', line(`${event.readers === 'nobody' && event.own && !others.length
+                ? 'Only you can read it' : who}.`),
+            sheet.by === 'vault' ? el('small', null, 'The vault opened it for you.') : null));
 
             // For this person alone.
             const me_ = event.people.find((one) => one.id === me.id);
-            const mine = F.mineFields(event.mine, O.habits.told, { months: !event.times.length,
+            const mine = F.mineFields(event.mine, O.habits.told, { months: !event.times.length, usual: O.habits.remind,
                 unanswered: !event.own && Boolean(me_) && !answerOf(event, me_, at) });
             mine.wholeDay(event.all_day);
             const kept = el('small');
@@ -473,14 +472,14 @@
                 node.addEventListener('change', () => W.run(async () => {
                     await desk.keepMine(event.id, mine.value());
                     saved(event.id);
-                    kept.textContent = 'Saved, for you alone.';
+                    kept.textContent = 'Saved.';
                 }));
             }
             const kind = kindField(W, K.keyOf(event), (id) => W.run(async () => {
                 await keepKinds(K.given(K.keyOf(event), id));
-                kept.textContent = 'Saved, for you alone.';
+                kept.textContent = 'Saved.';
             }));
-            box.append(part('bell', el('div', 'cal-mine', ...mine.nodes, kind && kind.node), kept));
+            box.append(part('bell', F.onlyMine(...mine.nodes, kind && kind.node), kept));
 
             if (w && event.state === 'planned') {
                 box.append(part('download', button('btn btn-secondary btn-sm', () => W.run(async () => {
@@ -500,13 +499,11 @@
                     foot.push(button('btn btn-primary', () => {
                         if (isSeries && canSplit(w)) W.go(whichStep(W, sheet, at, times));
                         else W.go(formStep(W, { sheet }));
-                    }, w ? 'Change' : 'Write it anew'));
+                    }, w ? 'Edit' : 'Write it anew'));
                 }
             } else {
                 box.append(el('div', 'cal-part', el('span'), el('div', 'cal-leave',
-                    button('cal-quiet', () => W.go(leaveStep(W, sheet, at)), 'Leave this event'),
-                    button('cal-quiet', () => W.go(leaveAllStep(W, event)),
-                        `Remove everything from ${W.names.get(event.organiser) || 'this person'}`))));
+                    button('cal-quiet', () => W.go(leaveStep(W, sheet, at)), 'Leave this event'))));
             }
             if (others.length) {
                 desk.notes(sheet).then((notes) => drawPeople(W, sheet, at, people, notes, take), () => {
@@ -567,21 +564,21 @@
         function drawPeople(W, sheet, at, list, notes, take, cancelled = false) {
             const { event, words: w } = sheet;
             const named = (person) => (person.id === me.id ? `${W.nameOf(me.id)} (you)` : W.nameOf(person.id));
+            const invited = event.people.filter((person) => person.id !== event.organiser);
             if (cancelled) {
-                list.replaceChildren(...event.people.map((person) => el('li', 'cal-person', F.face(W.nameOf(person.id)),
-                    el('div', null, named(person)),
-                    el('small', 'cal-state', person.id === event.organiser ? 'Organiser' : ''))));
+                list.replaceChildren(...invited.map((person) => el('li', 'cal-person', F.face(W.nameOf(person.id)),
+                    el('div', null, named(person)))));
                 return;
             }
             const count = { yes: 0, maybe: 0, no: 0, open: 0 };
-            const rows = event.people.map((person) => {
-                const its = person.id === event.organiser ? null : answerOf(event, person, at);
-                if (person.id !== event.organiser) count[its ? its.answer : 'open'] += 1;
+            const rows = invited.map((person) => {
+                const its = answerOf(event, person, at);
+                count[its ? its.answer : 'open'] += 1;
                 const note = notes && its && notes.find((one) => one.person === person.id && one.time === its.time);
                 const about = [];
                 const canSee = event.own || person.id === me.id;
                 if (event.readers === 'nobody' && sheet.list && sheet.list[person.id] === null && !person.stale) {
-                    about.push(el('small', null, 'Cannot read it: no key yet.'));
+                    about.push(el('small', null, 'Cannot read it until they set up their passphrase.'));
                 }
                 if (person.missing) {
                     about.push(el('small', null,
@@ -601,10 +598,9 @@
                             () => take(note.proposes, person.id, note.number), 'Take this time'));
                     }
                 } else if (suggested) about.push(el('small', null, 'Suggests another time.'));
-                const name = named(person);
-                const state = person.id === event.organiser ? 'Organiser' : its ? SAID[its.answer] : 'Not answered';
                 return el('li', 'cal-person', F.face(W.nameOf(person.id), its ? `is-${its.answer}` : ''),
-                    el('div', null, name, ...about), el('small', 'cal-state', state));
+                    el('div', null, named(person), ...about),
+                    el('small', 'cal-state', its ? SAID[its.answer] : 'Not answered'));
             });
             list.replaceChildren(...rows);
             const text = [[count.yes, 'yes'], [count.maybe, 'maybe'], [count.no, 'no'], [count.open, 'not answered']]
@@ -617,6 +613,7 @@
         // event of its own.
         const canSplit = (w) => Boolean(w) && !w.months && D.workable(w);
 
+        const NOTE = 'A note for the organiser (optional)';
         function answerPart(W, sheet, at, isSeries, does) {
             const { event } = sheet;
             const mine = event.people.find((one) => one.id === me.id);
@@ -631,8 +628,8 @@
             const words_ = el('input');
             words_.type = 'text';
             words_.maxLength = 1000;
-            words_.placeholder = 'A word with it, for the organiser alone';
-            words_.setAttribute('aria-label', 'A word with your answer, for the organiser alone');
+            words_.placeholder = NOTE;
+            words_.setAttribute('aria-label', NOTE);
             const row = el('div', 'cal-answers', ...ANSWERS.map(([word, text]) => {
                 const on = Boolean(its) && its.answer === word;
                 const b = button(`btn btn-secondary${on ? ' is-on' : ''}`, () => does((said) => desk.answer(sheet,
@@ -671,17 +668,17 @@
             };
             const day = field('date', l.day, 'Day');
             const from = field('time', l.clock, 'From');
-            const text = field('text', '', 'A word with it');
+            const text = field('text', '', NOTE);
             text.maxLength = 1000;
-            text.placeholder = 'A word with it';
+            text.placeholder = NOTE;
             const answer = el('select');
-            answer.setAttribute('aria-label', 'To the time as it is');
-            answer.append(new Option('The time as it is: no', 'no'), new Option('The time as it is: maybe', 'maybe'));
+            answer.setAttribute('aria-label', 'And the time as it is');
+            answer.append(new Option('I cannot come at the time as it is', 'no'),
+                new Option('Maybe I can come at the time as it is', 'maybe'));
             return {
                 title: 'Suggest another time',
                 box: el('div', 'cal-ask cal-form', el('div', 'cal-f-row', day, from),
-                    line(`It is as long as before, ${some(Math.round((end - start) / 60), 'minute', 'minutes')}. `
-                        + 'Only the organiser sees it, and nothing changes until they take it.', 'cal-soft'),
+                    line('Only the organiser sees it, and nothing changes until they take it.', 'cal-soft'),
                 answer, text),
                 foot: [button('btn btn-secondary', () => W.back(), 'Go back'), button('btn btn-primary', () => {
                     if (!T.isDay(day.value) || !T.isClock(from.value)) {
@@ -755,15 +752,32 @@
 
         function leaveStep(W, sheet, at) {
             const { event } = sheet;
+            const who = W.names.get(event.organiser) || 'this person';
+            const all = F.parts.input('checkbox', '');
+            const about = el('small', null, `You leave every event ${who} made, also those that are cancelled or over. `
+                + 'You can come back to each one in the calendar settings. New invitations still come.');
+            about.hidden = true;
+            all.addEventListener('change', () => { about.hidden = !all.checked; });
             const more = event.series ? 'You leave the whole series.'
                 : sheet.event.times.length > 1 ? 'You leave all its times.' : null;
             return {
                 title: 'Leave this event?',
                 box: el('div', 'cal-ask', line('It goes out of your calendar, and the organiser sees that you left. '
                     + 'Only you can come back, as long as the organiser lets you and can still reach you.'),
-                more && line(more)),
+                more && line(more), el('label', 'checkbox-label', all, el('span', null,
+                    `Also remove all other events from ${who}`)), about),
                 foot: [button('btn btn-secondary', () => W.back(), 'Stay'),
                     button('btn btn-danger', () => W.run(async () => {
+                    if (all.checked) {
+                        const count = await desk.leaveAll(event.organiser);
+                        saved(event.id);
+                        W.show({
+                            title: 'Removed',
+                            box: el('div', 'cal-ask', line(`You left ${some(count, 'event', 'events')}.`)),
+                            foot: [button('btn btn-primary', () => W.close(), 'Close')],
+                        });
+                        return;
+                    }
                     await desk.leave(event.id);
                     saved(event.id);
                     W.show({
@@ -779,28 +793,6 @@
             };
         }
 
-        // For somebody whose calendar another person fills.
-        function leaveAllStep(W, event) {
-            const who = W.names.get(event.organiser) || 'this person';
-            return {
-                title: `Remove everything from ${who}?`,
-                box: el('div', 'cal-ask', line(`You leave every event ${who} made, also those that are cancelled `
-                    + 'or over. They go out of your calendar, and the organiser sees that you left.'),
-                    line('You can come back to each one under Settings in the calendar, as long as the organiser lets '
-                        + 'you and can still reach you. New invitations still come.')),
-                foot: [button('btn btn-secondary', () => W.back(), 'Keep them'),
-                    button('btn btn-danger', () => W.run(async () => {
-                        const count = await desk.leaveAll(event.organiser);
-                        saved(event.id);
-                        W.show({
-                            title: 'Removed',
-                            box: el('div', 'cal-ask', line(`You left ${some(count, 'event', 'events')}.`)),
-                            foot: [button('btn btn-primary', () => W.close(), 'Close')],
-                        });
-                    }), 'Remove them')],
-            };
-        }
-
         // ---- writing it ----
 
         // Which times of a series are changed.
@@ -808,7 +800,7 @@
             const time = times.find((one) => one[0] === at);
             const pick = choice(SCOPE(time, times, sheet.event, O.zone));
             return {
-                title: 'Change this event', box: el('div', 'cal-ask', pick.box),
+                title: 'Edit this event', box: el('div', 'cal-ask', pick.box),
                 foot: [button('btn btn-secondary', () => W.back(), 'Go back'), button('btn btn-primary', () => {
                     const which = pick.value();
                     W.go(formStep(W, which === 'one' ? { sheet, one: time }
@@ -918,8 +910,8 @@
             const invites = () => form.people().length > 1;
             const send = button('btn btn-primary', save, 'Save');
             const step = {
-                title: !sheet ? 'New event' : one ? 'Change this time' : cut ? 'Change from here on' : 'Change event',
-                wide: true, box, foot: [button('btn btn-secondary', () => W.made.close(), 'Cancel'), send],
+                title: !sheet ? 'New event' : one ? 'Edit this time' : cut ? 'Edit from here on' : 'Edit event',
+                wide: true, box, foot: [button('btn btn-secondary', () => W.made.close(), 'Close'), send],
             };
             // Written only when it is another word: Safari forgets a press on a button whose text is replaced.
             const label = () => {
@@ -990,7 +982,7 @@
                         const as = (list) => JSON.stringify(list);
                         O.moved(when, async () => {
                             const now = await desk.readOne(id);
-                            if (!now.words) throw new Error('Unlock your key first, then move the event back.');
+                            if (!now.words) throw new Error('Unlock first, then move the event back.');
                             if (as(now.words.when) !== as([moved])) {
                                 throw new Error('This event was changed again meanwhile. It stays as it is.');
                             }
@@ -1039,8 +1031,8 @@
         function kindStep(W, its) {
             const one = K.one(O.kinds.now().words);
             return {
-                title: 'Another kind of event', box: el('div', 'cal-ask', one.node,
-                    line('Only you see your kinds. They are encrypted, and in Calendar settings you change them.')),
+                title: 'New category', box: el('div', 'cal-ask', one.node,
+                    line('Only you see your categories. In the calendar settings you change them.')),
                 foot: [button('btn btn-secondary', () => W.back(), 'Go back'), button('btn btn-primary', async () => {
                     const got = one.value();
                     if (got.says) { W.say(got.says); return; }
@@ -1059,7 +1051,7 @@
             if (!sheet) return null;
             const only = (...inside) => ({ node: el('div', 'cal-ask', ...inside), value: () => ({ change: null }) });
             if (sheet.why === 'locked') {
-                return only(line('They are encrypted, and your key is locked.'),
+                return only(line('They are locked. Your passphrase opens them.'),
                     button('btn btn-secondary btn-sm', () => W.run(async () => {
                         if (!await O.unlock()) return;
                         const [book, left] = await Promise.all([desk.kinds(), desk.left()]);
@@ -1069,7 +1061,7 @@
             const edited = () => W.edited();
             if (readable(sheet)) return K.list({ words: sheet.words, edited });
             const place = el('div');
-            let its = only(line(sheet.words ? 'The server shows an older state of them than this browser has seen.'
+            let its = only(line(sheet.words ? 'The vault shows an older state of them than this browser has seen.'
                 : 'They cannot be opened here. If you have another device where they can be, look there first.'),
             button('btn btn-secondary btn-sm', () => {
                 its = K.list({ words: sheet.words || K.NONE, edited });
@@ -1119,7 +1111,7 @@
                 });
             }, 'Save');
             return { title: 'Calendar settings', wide: true, box,
-                foot: [button('btn btn-secondary', () => W.made.close(), 'Cancel'), save] };
+                foot: [button('btn btn-secondary', () => W.made.close(), 'Close'), save] };
         }
 
         return Object.freeze({ look, create, move, settings });
@@ -1134,7 +1126,7 @@
     });
     const LOST = {
         older: 'You have seen a newer state of this event on this device. What was changed since is lost.',
-        no_key: 'You have no key that opens what is there now. It is lost.',
+        no_key: 'You cannot open what is there now. It is lost.',
         later: 'What is there now was written by a newer version of this page. It is lost.',
     };
     function out(title, texts) {
@@ -1145,15 +1137,15 @@
     }
     function keyText({ fingerprint, set_up: setUp }) {
         const since = setUp ? `, set up ${words().dayText(setUp.slice(0, 10), DATE)}` : '';
-        return el('p', 'cal-print', el('span', null, `Key ${fingerprint}`), since);
+        return el('p', 'cal-print', el('span', null, `Number ${fingerprint}`), since);
     }
     const QUESTIONS = {
         over: plain('over', 'Write over what is there?', ({ why }) => [
             LOST[why] || 'What is there now cannot be opened here. It is lost.',
             'Nobody can bring it back.'], 'Write over it', true),
-        fewer: plain('fewer', 'Leave the server out?', () => [
-            'The server could read this until now. Older backups may still open it.',
-            'From now on only the people in it can open what you write.'], 'Leave it out'),
+        fewer: plain('fewer', 'Leave administrators out?', () => [
+            'Administrators could read this until now. Older backups may still open it.',
+            'From now on only the people invited can read what you write.'], 'Leave them out'),
         shown: plain('seen', 'Show who is invited?', () => ['Everybody invited will see who else is invited.'],
             'Show it'),
         hidden: plain('seen', 'Hide who is invited?', () => [
@@ -1179,11 +1171,11 @@
             + 'else can bring them back. When you save, they are taken out and cannot come back by themselves either, '
             + 'unless you let them.'),
         organiser: ({ key }, nameOf) => ({
-            title: 'The organiser has another key',
-            box: [line('This event came with another key of the organiser than the one the server names now. Whose key '
-                + 'it is, is the server\'s word. If it matters, compare the number with them first.'), keyText(key),
+            title: 'Is this still the organiser?',
+            box: [line('The vault shows another number for the organiser now than the one this event came with. '
+                + `That it is theirs is only the vault's word. If it matters, ask them for it first. ${WHERE}`), keyText(key),
             key.flagged ? el('p', 'is-warning', FLAGGED) : null].filter(Boolean),
-            yes: 'It is theirs, send it', take: (said) => { said.organiser = key.sha384; },
+            yes: 'It is them, send it', take: (said) => { said.organiser = key.sha384; },
         }),
         keys: ({ people: them }, nameOf) => {
             const people = [...them].sort((a, b) => nameOf(a.id).localeCompare(nameOf(b.id)));
@@ -1192,29 +1184,30 @@
                 const name = nameOf(one.id);
                 if (one.is === 'none') {
                     return el('li', 'cal-key', el('b', null, name),
-                        line('Has no key yet, so they see when it is and not what is written.', 'cal-soft'));
+                        line('Has not set up a passphrase yet, so they see when it is and not what is written.',
+                            'cal-soft'));
                 }
                 const tick = el('input');
                 tick.type = 'checkbox';
                 tick.checked = one.is === 'new' && !one.flagged;
                 ticks.set(one.id, tick);
                 return el('li', 'cal-key', el('b', null, name), keyText(one),
-                    one.is === 'changed' ? el('p', 'is-warning', 'This is another key than the one you said yes to.')
+                    one.is === 'changed' ? el('p', 'is-warning', 'This is another number than the one you said yes to.')
                         : null,
                     one.flagged ? el('p', 'is-warning', FLAGGED) : null,
-                    el('label', 'checkbox-label', tick, el('span', null, `${name} can open it with this key`)));
+                    el('label', 'checkbox-label', tick, el('span', null, `${name} can read it`)));
             });
             const [fresh, some_] = [['new'], ['new', 'changed']].map((which) => people
                 .filter((one) => which.includes(one.is)).map((one) => nameOf(one.id)));
             const one = some_.length === 1;
             return {
-                title: !some_.length ? 'Somebody has no key yet' : one ? 'Whose key is this?'
-                    : 'Whose keys are these?',
+                title: !some_.length ? 'Somebody cannot read it yet' : one ? `Is this ${some_[0]}?`
+                    : 'Are these the right people?',
                 box: [some_.length ? line([
                     fresh.length && `${listed(fresh)} ${fresh.length === 1 ? 'gets' : 'get'} one of your events `
                         + 'for the first time.',
-                    `The server says ${one ? `this is ${some_[0]}'s key` : 'these are their keys'}. If it matters, `
-                        + `compare the ${one ? `number with ${some_[0]}` : 'numbers with them'} first.`,
+                    `The number ${one ? 'is' : 'of each is'} theirs alone, says the vault. If it matters, ask `
+                        + `${one ? some_[0] : 'them'} for it first. ${WHERE}`,
                 ].filter(Boolean).join(' ')) : null,
                 el('ul', 'cal-keys', ...rows),
                 some_.length ? line('Whoever you leave out sees when it is, and not what is written.', 'cal-soft')
@@ -1230,11 +1223,10 @@
         },
     };
     const HALF = 'The new series is saved. The old one still has these times too: press again to end it there.';
-    const FLAGGED = 'Set up within 14 days after an administrator changed this account\'s sign-in '
-        + 'details, or while its '
-        + 'password was one an administrator chose. Whoever sets up a key first owns it: check this '
-            + 'fingerprint with the '
-        + 'person before they can open this.';
+    const FLAGGED = 'Made within 14 days after an administrator changed how this person signs in, or while their '
+        + 'password was one an administrator chose. Somebody else may have made it: ask the person for their number '
+        + 'before they can read this.';
+    const WHERE = 'It stands under "Your account", as "Key fingerprint".';
 
     window.CalendarWindow = Object.freeze({ make, answerOf, failure });
 }());

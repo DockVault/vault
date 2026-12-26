@@ -64,13 +64,13 @@ OLD_PAGE = "This page is older than the vault's rule. Reload it."
 OTHER_READERS = "Who can open this was changed meanwhile. Reload the page before you save."
 NOT_ALLOWED = {
     SERVER: "On this vault only the people themselves may be able to open this. Reload the page and save it again.",
-    NOBODY: "On this vault the server must be able to open this too. Reload the page and save it again.",
+    NOBODY: "On this vault administrators must be able to read this too. Reload the page and save it again.",
 }
-COPY_NEEDED = "The server was not given the key it needs to open this. Reload the page and save it again."
-COPY_NOT_WANTED = "The server was given a key it must not have. Reload the page and save it again."
-COPY_DOES_NOT_FIT = "The key the server was given does not open this. Reload the page and save it again."
-CANNOT_OPEN_SAYS = ("The vault's copy of the key cannot be opened. The people who have a key of their own can still "
-                    "read this.")
+COPY_NEEDED = "This came without what administrators need to read it. Reload the page and save it again."
+COPY_NOT_WANTED = ("This came with what administrators could read it with, and they must not. Reload the page and "
+                   "save it again.")
+COPY_DOES_NOT_FIT = "What came with this for administrators does not open it. Reload the page and save it again."
+CANNOT_OPEN_SAYS = "The vault cannot open this. The people in it can still read it."
 
 
 class ReadersRefused(Exception):
@@ -121,15 +121,16 @@ def rule(kind: str, person=None) -> Rule:
 
 # --------------------------------------------------------------------------- what a page shows
 
-_WHO = {SERVER: "The people in it, and the server", NOBODY: "Only the people in it"}
+_WHO = {SERVER: "Administrators can read it", NOBODY: "Only the people invited can read it"}
 _MORE = {
-    SERVER: "The server can read this. So can whoever runs it. In an approved investigation an auditor can read it.",
-    NOBODY: "The server cannot read this, and nobody can open it for you. Without your passphrase or your recovery key "
-            "it is lost.",
+    SERVER: "The people invited, administrators of this vault and, in an approved investigation, an auditor can read "
+            "it.",
+    NOBODY: "Administrators cannot read it, and nobody can open it for you. Without your passphrase or your recovery "
+            "key it is lost.",
 }
 # A person's own labels, on the items of either kind: they have no copy, whatever the setting says.
 OWN_LABELS = "Your own labels: only you."
-FEWER = "The server could read this until now. Older backups may still open it."
+FEWER = "Administrators could read this until now. Older backups may still open it."
 
 
 def who_can_open(readers: str) -> dict:

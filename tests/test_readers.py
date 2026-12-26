@@ -117,11 +117,14 @@ def test_every_value_of_the_setting_has_a_rule_and_each_kind_its_own(rules):
 
 def test_the_page_says_plainly_who_can_open_it():
     server, nobody = readers.who_can_open("server"), readers.who_can_open("nobody")
-    assert "and the server" in server["line"] and "The server can read this" in server["more"]
-    assert "auditor" in server["more"] and "whoever runs it" in server["more"]
-    assert server["line"] != nobody["line"] and "Only the people" in nobody["line"]
-    assert "cannot read this" in nobody["more"] and "it is lost" in nobody["more"]
-    assert readers.FEWER == "The server could read this until now. Older backups may still open it."
+    assert server["line"] == "Administrators can read it" and nobody["line"] == "Only the people invited can read it"
+    assert "auditor" in server["more"] and "administrators" in server["more"]
+    assert "Administrators cannot read it" in nobody["more"] and "it is lost" in nobody["more"]
+    assert readers.FEWER == "Administrators could read this until now. Older backups may still open it."
+    # The words of a program's insides are for nobody who writes down a lunch.
+    said = [*server.values(), *nobody.values(), readers.FEWER, readers.CANNOT_OPEN_SAYS, readers.COPY_NEEDED,
+            readers.COPY_NOT_WANTED, readers.COPY_DOES_NOT_FIT, *readers.NOT_ALLOWED.values()]
+    assert not [one for one in said if " server" in one or "encrypt" in one or " key" in one.replace("recovery key", "")]
     assert readers.MARKS == {"nobody": 0, "server": 1}
 
 
@@ -287,7 +290,7 @@ def test_a_copy_that_does_not_open_is_not_a_missing_one(w, monkeypatch):
     assert _open(w, kept, none) == {kept.id: KEY, none.id: readers.MISSING}
     monkeypatch.setattr(security.settings, "encryption_key", security.settings.encryption_key + "x")
     assert _open(w, kept, none) == {kept.id: readers.CANNOT_OPEN, none.id: readers.MISSING}
-    assert readers.CANNOT_OPEN != readers.MISSING and "cannot be opened" in readers.CANNOT_OPEN_SAYS
+    assert readers.CANNOT_OPEN != readers.MISSING and "The vault cannot open this" in readers.CANNOT_OPEN_SAYS
     last = _audited(w)[-1]["details"]
     assert (last["count"], last["item_ids"], last["failed"]) == (0, [], 1)
 

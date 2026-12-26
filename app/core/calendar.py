@@ -71,7 +71,7 @@ IS_CANCELLED = "This event was cancelled."
 NO_ORGANISER = "The organiser's account was deleted. Nobody can change this event or answer it any more."
 NOT_INVITED = "Some of these people cannot be invited. Take them out and save again."
 HAS_LEFT = "Somebody has left this event. Only they can come back. Take them out and save again."
-KEYS_CHANGED = "Somebody's encryption key is another one by now. Nothing was saved. Save again."
+KEYS_CHANGED = "Somebody set up their passphrase anew meanwhile. Nothing was saved. Save again."
 NO_WAY_BACK = "You cannot come back to this event."
 NOT_SAVED = "Nothing was saved: somebody's account, or the series, was deleted at this moment. Reload the page."
 NOT_A_TEXT = "This is not an event as the calendar page writes it. Nothing was saved."
@@ -505,7 +505,7 @@ def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[
     if save.people.get(user.id) is None:
         if keys_of(db, [user.id]):
             raise CalendarError(422, NOT_A_TEXT, "not_sealed")
-        raise CalendarError(422, "Set up your encryption key first.", "no_key")
+        raise CalendarError(422, "Set up your passphrase first.", "no_key")
     if len(save.people) > MOST_PEOPLE:
         raise CalendarError(422, f"An event can have at most {MOST_PEOPLE} people.", "too_many_people")
     is_new = event.sealed_text is None

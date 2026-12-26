@@ -706,7 +706,7 @@
             const name = longDay(day);
             const head = el('h3', is.startsWith('Today') ? 'is-today' : '', is + name);
             const things = on(day);
-            if (!things.length) return [head, el('p', 'cal-nothing', 'Nothing planned')];
+            if (!things.length) return [head];
             const list = el('ul', 'cal-rows');
             for (const t of things) list.append(agendaRow(t, day));
             return [head, list];
@@ -742,11 +742,24 @@
         }
         function drawAgenda(list) {
             const card = el('div', 'cal-card cal-agenda');
-            // Today is always there, also when it is empty; of the other days those with something.
-            for (const day of list) if (day === today() || on(day).length) card.append(...agendaDay(day));
             const until = dayText(list[list.length - 1], { day: 'numeric', month: 'long' });
-            if (!card.childNodes.length) card.append(el('p', 'cal-nothing', `Nothing planned until ${until}`));
-            const later = button('cal-later', `Go on after ${until}`, () => {
+            // Today is always there, also when it is empty; of the other days those with something. The days between
+            // are one line, which says until when nothing is planned.
+            let free = false;
+            const gap = (to) => {
+                if (free) card.append(el('p', 'cal-nothing', `Nothing planned until ${to}`));
+                free = false;
+            };
+            for (const [n, day] of list.entries()) {
+                const has = on(day).length > 0;
+                if (has && free) {
+                    gap(n < 7 ? dayText(day, { weekday: 'long' }) : dayText(day, { day: 'numeric', month: 'long' }));
+                }
+                if (has || day === today()) card.append(...agendaDay(day));
+                free = !has;
+            }
+            gap(until);
+            const later = button('cal-later btn btn-secondary btn-sm', `Show more, after ${until}`, () => {
                 go(T.addDays(S.day, AGENDA_DAYS));
             });
             later.dataset.key = 'later';

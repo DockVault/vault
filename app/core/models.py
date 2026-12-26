@@ -5947,7 +5947,7 @@ class CalendarBook(Base):
     work_from = Column(Integer, nullable=False, default=540)
     work_to = Column(Integer, nullable=False, default=1020)
     zone = Column(String(64), nullable=True)
-    pause_minutes = Column(Integer, nullable=False, default=5)
+    pause_minutes = Column(Integer, nullable=False, default=0)
     reminder_minutes = Column(Integer, nullable=False, default=10)
     busy_shown = Column(Boolean, nullable=False, default=True)
     invited_on = Column(Date, nullable=True)

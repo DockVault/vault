@@ -702,7 +702,7 @@ def test_a_later_sign_in_still_knows_whose_key_was_taken(people):  # noqa: F811
         page.window.locator(".cal-found-one", has_text="bob").click()
         page.window.get_by_role("button", name="Send invitations").click()
     write("First")
-    page.titled("Whose key is this?")
+    page.titled("Is this bob?")
     page.window.get_by_role("button", name="Save", exact=True).click()
     expect(page.event("First")).to_be_visible()
     expect(page.window).to_have_count(0)

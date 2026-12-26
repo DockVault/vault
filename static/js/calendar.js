@@ -146,7 +146,7 @@
         return {
             zone: book.zone && T.zoneKnown(book.zone) ? book.zone : deviceZone(),
             workdays: [1, 2, 3, 4, 5, 6, 7].filter((n) => book.working_days & (1 << (n - 1))),
-            from: book.work_from, to: book.work_to, pause: book.pause_minutes,
+            from: book.work_from, to: book.work_to, pause: book.pause_minutes, remind: book.reminder_minutes,
             told: Boolean(book.zone),               // the server knows the zone, and so when their day begins
         };
     }
@@ -229,7 +229,7 @@
     const windows = () => window.CalendarWindow.make({
         desk: C.desk, me: { id: C.config.me, name: currentUser.username }, zone: C.habits.zone,
         readers: C.config.readers,
-        habits: { minutes: 60, pause: C.habits.pause, from: C.habits.from, to: C.habits.to,
+        habits: { minutes: 60, pause: C.habits.pause, remind: C.habits.remind, from: C.habits.from, to: C.habits.to,
             working: C.habits.workdays.length > 0, told: C.habits.told, keptDays: C.config.limits.kept_days },
         search: async (text) => (await api('GET', `/chat/people?q=${encodeURIComponent(text)}`)).people
             .map((one) => ({ id: one.id, name: one.username })),
@@ -474,7 +474,7 @@
         const out = [];
         if (C.failed) out.push(note('alert-triangle', C.failed, act('Try again', load)));
         if (sheets.some((sheet) => sheet.why === 'locked')) {
-            out.push(note('lock', 'Your key is locked. You see when something is, and not what.',
+            out.push(note('lock', 'Your calendar is locked. You see when something is, and not what.',
                 act('Unlock', unlock)));
         }
         // An event that tells the server only its months has its days in its text.
