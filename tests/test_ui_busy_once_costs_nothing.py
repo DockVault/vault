@@ -152,7 +152,7 @@ def test_a_vault_busy_for_every_question_of_a_sign_in_costs_nothing_either(page:
         page.wait_for_timeout(200)
     assert _menu(page) == whole, (whole - _menu(page), _menu(page) - whole)
     assert {path: len(asked) for path, asked in questions.items() if len(asked) < 2} == {}
-    page.wait_for_function("() => state.undecidedVaults === null && !state.neverRememberVaultPassword", timeout=LATE)
+    page.wait_for_function("() => !state.rememberChoiceUnknown && !state.neverRememberVaultPassword", timeout=LATE)
     expect(page.locator("#dashboard-section")).to_be_visible()
 
 

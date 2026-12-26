@@ -515,8 +515,9 @@ def test_signing_out_drops_what_the_panel_held(page: Page, pair, admin, errors):
     panel.locator(".chat-picker-folder", has_text="Docs").click()
     expect(panel.locator(".chat-vault-file", has_text="plan.txt")).to_be_visible()
     token = page.evaluate(DRAG_ROW, "plan.txt")                               # a drag under way: never ended
-    held = page.evaluate("(t) => window.ChatPicker.dragged(t)", token)
-    assert held and held["name"] == "plan.txt" and held.get("password"), held      # the drag carries the password
+    held = page.evaluate("""(t) => { const d = window.ChatPicker.dragged(t);
+        return d && [d.name, Object.keys(d.key.headers()), 'password' in d]; }""", token)
+    assert held == ["plan.txt", ["X-Vault-Receipt"], False], held                  # the drag carries the vault's key
     page.evaluate("() => window.Chat.reset()")
     assert page.evaluate("(t) => window.ChatPicker.dragged(t)", token) is None
     assert page.evaluate("""() => { const p = document.getElementById('chat-vault-panel');
