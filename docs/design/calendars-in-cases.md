@@ -16,10 +16,10 @@ case, as any widening does; narrowing can leave one out.
 The case's dates ("files from", "files to") choose events by when they take place, never by when they were written or
 changed: an event counts when one of its times falls inside, and is then shown whole.
 
-The approval writes down which events the person is in, and from when to when (`compliance_case_events`: ids, dates and
-version numbers, never what an event says). The database keeps the record true from then on: an event they are invited to
-later is added, one they leave is ended. Somebody who left an event is recorded with the last version that stood while
-they were in it.
+The approval writes down which events the person is in, and from when to when (`compliance_case_events`: ids, dates
+and version numbers, never what an event says). The database keeps the record true from then on: an event they are
+invited to later is added, one they leave is ended. Somebody who left an event is recorded with the last version that
+stood while they were in it.
 
 ## 2. Reading
 
@@ -46,27 +46,27 @@ A case that covers calendars and allows exports can put them in the archive, one
 without. Under `calendars/` each has three files, made from one reading of its events:
 
 - `.json`: everything section 2 shows of each event, with what was written with its answers, for a machine.
-- `.txt`: the same, for a person. What somebody wrote is indented, and a title stands on one line, so it cannot pass for
-  another event. Of an event with many times it lists the first 20 and says how many more there are.
-- `.ics`: the events that have words, as a calendar program reads them. Each time stands in it by itself, in UTC. What an
-  event says is written with its first time alone. Who is in it and what they answered is in the other two.
+- `.txt`: the same, for a person. What somebody wrote is indented, and a title stands on one line, so it cannot pass
+  for another event. Of an event with many times it lists the first 20 and says how many more there are.
+- `.ics`: the events that have words, as a calendar program reads them. Each time stands in it by itself, in UTC. What
+  an event says is written with its first time alone. Who is in it and what they answered is in the other two.
 
 A long calendar goes on in further files ("part 2"), so the export's memory stays bounded and each key is opened once.
 
 **An event only its people can read is never copied out**, not even as it is encrypted, and neither is a key of
 anybody. A copy outside the vault would open for whoever has a key of one of its people one day, long after the event
-is deleted, and nobody who chose "Nobody else" was told of that. The `.json` names the text instead: `text_sha384`, the
-SHA-384 of the text as the vault holds it, `text_bytes`, its size, and `text_revision`, which version it is. That is what
-matters to a case: which text it was. Whoever is in the event can open it at the vault, and the digest shows whether a
-text handed over is the one that was there. The same holds for a note written with an answer, and for a text the vault's
-copy of the key does not open.
+is deleted, and nobody who chose "Nobody else" was told of that. The `.json` names the text instead: `text_sha384`,
+the SHA-384 of the text as the vault holds it, `text_bytes`, its size, and `text_revision`, which version it is. That
+is what matters to a case: which text it was. Whoever is in the event can open it at the vault, and the digest shows
+whether a text handed over is the one that was there. The same holds for a note written with an answer, and for a text
+the vault's copy of the key does not open.
 
-The manifest lists each calendar with whose it is, how many events it has, how many of them could not be opened, how many
-were changed after the person had left or deleted since the case began, and the SHA-256 of its files. An event deleted
-while the export runs is left out and counted (`gone_meanwhile`).
+The manifest lists each calendar with whose it is, how many events it has, how many of them could not be opened, how
+many were changed after the person had left or deleted since the case began, and the SHA-256 of its files. An event
+deleted while the export runs is left out and counted (`gone_meanwhile`).
 
-The case, and whose calendars it covers, are checked before every page of events: an export stops when the access ends or
-the calendar leaves the case, and is recorded as stopped. Each page is recorded before a key is opened
+The case, and whose calendars it covers, are checked before every page of events: an export stops when the access ends
+or the calendar leaves the case, and is recorded as stopped. Each page is recorded before a key is opened
 (`case_calendar_exported`: the export, whose calendar, which events).
 
 ## 4. Who is told
@@ -85,3 +85,22 @@ the calendar leaves the case, and is recorded as stopped. Each page is recorded 
 - What was deleted before the case was approved is not recorded, and what is deleted after is counted alone.
 - The digest of a text says nothing about what is in it. It proves that a text is the same one, not who wrote it.
 - Where a deployment has no compliance cases, none of this is reachable.
+
+## 6. Meant so
+
+What can look like an omission and is none:
+
+- **No text and no key of an event only its people can read, anywhere in an export** (section 3). The digest stands in
+  its place on purpose.
+- **Own calendars are neither read nor kept** (section 5).
+- **An event is left out and counted** rather than shown without its words, where it was changed after the person had
+  left it: a case that showed the later text would say they saw it.
+- **A hidden list of the invited stays hidden from the auditor** in an invited person's calendar. The organiser's own
+  calendar shows it.
+- **The others in an event are not told** that a calendar they appear in was read.
+- **An export has no line about events that came since it began.** Those of the case when it began are what it carries;
+  the ones that went meanwhile are counted.
+- **A case shown as suspended still follows the person** into events and out of them. Nobody reads meanwhile, and when
+  access is on again nothing is missing.
+- **The times in the `.ics` have no time zone and no rule of repetition.** The vault works out no rule and no
+  zone: it lists the moments of a series, which is what a case asks for, and a calendar program shows each one right.
