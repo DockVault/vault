@@ -21,7 +21,7 @@ Licensed under **AGPL-3.0** — self-host it freely.
   check it, is in the [hardening guide](docs/guides/hardening.md#what-zero-knowledge-covers-and-what-it-does-not).
 - **Temporary, scoped credentials** — hand out time-limited, least-privilege access to a
   vault or path.
-- **Chats, secure rooms and calls** — messages and files between people of the vault, rooms with people from
+- **Chats, secure rooms and calls**: messages and files between people of the vault, rooms with people from
   outside, and audio and video calls encrypted from browser to browser. Calls are experimental and off until an
   administrator turns them on; the [design](docs/design/calls.md) says how they work.
 - **Organizational groups**, role-based access, and an audit log.
