@@ -102,12 +102,10 @@ def _person(c, name, **own):
 _CREATE = textwrap.dedent('''
     import json, os, sys, time
     sys.path[:0] = [{root!r}, {tests!r}]
-    from _bare_api_env import set_bare_api_env
+    from _bare_api_env import start_a_test_process
     os.environ["DATABASE_URL"] = {url!r}
     os.environ["FILE_STORAGE_PATH"] = {storage!r}
-    set_bare_api_env()
-    from app.core.config import initialize_runtime
-    initialize_runtime(interactive=False)
+    start_a_test_process()
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from app.core import account_limits
@@ -195,12 +193,10 @@ def test_two_vaults_made_at_once_at_the_vault_count_make_one(pg_url, tmp_path):
 _SPEND = textwrap.dedent('''
     import asyncio, json, os, sys, time, uuid
     sys.path[:0] = [{root!r}, {tests!r}]
-    from _bare_api_env import set_bare_api_env
+    from _bare_api_env import start_a_test_process
     os.environ["DATABASE_URL"] = {url!r}
     os.environ["FILE_STORAGE_PATH"] = {storage!r}
-    set_bare_api_env()
-    from app.core.config import initialize_runtime
-    initialize_runtime(interactive=False)
+    start_a_test_process()
     from types import SimpleNamespace
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
@@ -373,12 +369,10 @@ def test_two_vaults_grown_at_once_allocate_no_more_than_the_storage_limit(pg_url
 _ZK_RACE = textwrap.dedent('''
     import json, os, sys, time
     sys.path[:0] = [{root!r}, {tests!r}]
-    from _bare_api_env import set_bare_api_env
+    from _bare_api_env import start_a_test_process
     os.environ["DATABASE_URL"] = {url!r}
     os.environ["FILE_STORAGE_PATH"] = {storage!r}
-    set_bare_api_env()
-    from app.core.config import initialize_runtime
-    initialize_runtime(interactive=False)
+    start_a_test_process()
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from app.api import api_server as api

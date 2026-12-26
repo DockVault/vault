@@ -24,6 +24,9 @@ A throwaway database serves plain text (it has no certificate), so the vault mad
 INTERNAL_TLS off whatever the stack's says. Its cache is then the stack's, which serves TLS only while
 the stack's INTERNAL_TLS is on: the vault serves without it, and what is checked here is the database.
 
+The vault made here is a company one, with SFTP, whatever the stack's DEPLOYMENT_PROFILE says: a personal deployment
+offers no SFTP and refuses to start one.
+
 Two cases run with INTERNAL_TLS on, where the stack's is on too. In one, the throwaway database serves TLS with a
 certificate of an authority made here for its name, and the vault trusts that authority and the stack's (for the
 stack's cache), so it waits for the database and then reaches it over encrypted connections. In the other, the
@@ -125,7 +128,8 @@ class _Pair:
         env = []
         replaced = tuple(entry.split("=", 1)[0] + "=" for entry in extra_env)
         for entry in self.api["Config"]["Env"]:
-            if entry.startswith(("HOSTNAME=", "PGPASSWORD=", "INTERNAL_TLS=", *replaced)):
+            if entry.startswith(("HOSTNAME=", "PGPASSWORD=", "INTERNAL_TLS=", "DEPLOYMENT_PROFILE=", "ADMIN_SURFACE=",
+                                 *replaced)):
                 continue
             if entry.startswith("DATABASE_URL="):
                 url = urlsplit(entry.split("=", 1)[1])

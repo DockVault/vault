@@ -96,12 +96,10 @@ def _person(c, name):
 _ASK = textwrap.dedent('''
     import json, os, sys, time, uuid
     sys.path[:0] = [{root!r}, {tests!r}]
-    from _bare_api_env import set_bare_api_env
+    from _bare_api_env import start_a_test_process
     os.environ["DATABASE_URL"] = {url!r}
     os.environ["FILE_STORAGE_PATH"] = {storage!r}
-    set_bare_api_env()
-    from app.core.config import initialize_runtime
-    initialize_runtime(interactive=False)
+    start_a_test_process()
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from app.core import contacts
@@ -183,12 +181,10 @@ def test_two_people_asking_each_other_at_once_become_one_contact(pg_url, tmp_pat
 _ACT = textwrap.dedent('''
     import json, os, sys, time, uuid
     sys.path[:0] = [{root!r}, {tests!r}]
-    from _bare_api_env import set_bare_api_env
+    from _bare_api_env import start_a_test_process
     os.environ["DATABASE_URL"] = {url!r}
     os.environ["FILE_STORAGE_PATH"] = {storage!r}
-    set_bare_api_env()
-    from app.core.config import initialize_runtime
-    initialize_runtime(interactive=False)
+    start_a_test_process()
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from app.core import contacts

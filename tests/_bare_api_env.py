@@ -24,6 +24,10 @@ INTERNAL_TLS is off. A test that starts the runtime in a process of its own read
 process reads cwd/.env), and the .env of a stack set up by dockvault.py, or of a CI stack, says INTERNAL_TLS=on: that
 line is for the stack's containers, which hold the authority at /app/tls. A process on the host has no authority there,
 and the databases such a test opens are its own, without TLS; with the line it was refused at start.
+
+start_a_test_process() goes the whole way: the runtime of a process a test starts, on that process's environment
+alone. The .env of the stack under test says what that stack is (a personal deployment offers no calls and names no
+case, say), and a test that asks a database of its own means the app as it is without such lines.
 """
 import base64
 import os
@@ -42,3 +46,11 @@ def set_bare_api_env():
         "INTERNAL_TLS": "off",
     }.items():
         os.environ.setdefault(key, value)
+
+
+def start_a_test_process():
+    """The app's runtime in a process a test started: the minimal environment above and what the test put in that
+    process's environment, never the .env in the folder it runs in."""
+    set_bare_api_env()
+    from app.core.config import initialize_runtime
+    return initialize_runtime(dotenv_path=os.devnull, interactive=False)

@@ -36,12 +36,10 @@ MIB = 1024 ** 2
 _LINK = textwrap.dedent('''
     import asyncio, json, os, sys, time
     sys.path[:0] = [{root!r}, {tests!r}]
-    from _bare_api_env import set_bare_api_env
+    from _bare_api_env import start_a_test_process
     os.environ["DATABASE_URL"] = {url!r}
     os.environ["FILE_STORAGE_PATH"] = {storage!r}
-    set_bare_api_env()
-    from app.core.config import initialize_runtime
-    initialize_runtime(interactive=False)
+    start_a_test_process()
     from types import SimpleNamespace
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
