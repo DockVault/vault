@@ -437,8 +437,8 @@ def test_the_notes_row_names_the_revision_0_41_0_added():
 
 
 def test_the_notes_row_and_the_list_name_what_an_encrypted_note_keeps():
-    added = _row_of("notes").split("**New in 0.42.0:**")[1]
-    listed = _text().split("## What 0.42.0 added")[1]
+    added = _row_of("notes").split("**New in 0.43.0:**")[1]
+    listed = _text().split("## What 0.43.0 added")[1]
     for column in ("sealed_key", "sealed_text", "sealed_key_sha384", "sealed_revision", "sealed_at"):
         assert f"`{column}`" in added and f"`notes.{column}`" in listed, column
 

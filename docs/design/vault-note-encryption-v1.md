@@ -1,6 +1,6 @@
 # Notes encrypted in the browser: the format
 
-**Status: format fixed, in use from 0.42.0 on** where a deployment offers it (`NOTES_ENCRYPTION`) and a person chooses
+**Status: format fixed, in use from 0.43.0 on** where a deployment offers it (`NOTES_ENCRYPTION`) and a person chooses
 it. The browser's library (`static/js/ecc_crypto.js`) reads and writes it and the vectors in
 `tests/fixtures/crypto/note-v1/` pin it.
 

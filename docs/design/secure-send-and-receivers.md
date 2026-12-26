@@ -48,7 +48,7 @@ Settings → Sharing · Audience: self-hosters + admins + whoever builds it
 External file exchange in two directions, both built on primitives that already exist:
 
 - **Outbound — "secure send".** The anonymous public-link engine today carries *text only*: a
-  `NoteLink` is a frozen `title_snapshot`/`body_snapshot` of a note, redeemed at `/l/{token}` (since 0.42.0 the copy can
+  `NoteLink` is a frozen `title_snapshot`/`body_snapshot` of a note, redeemed at `/l/{token}` (since 0.43.0 the copy can
   be encrypted in the owner's browser: [Note encryption](vault-note-encryption-v1.md)). This
   document extends that engine to **files and folders**, keeps its tags, tighten-only policy, kill
   switch, revoke and admin oversight, and folds the result into the existing **Shared** page rather

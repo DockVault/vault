@@ -15,7 +15,7 @@ from app.core import settings_registry as registry
 
 GROUP = "notes"
 PAGE = "accounts"
-SINCE = "0.42.0"
+SINCE = "0.43.0"
 STEP_UP = "admin.people.write"
 
 KEY = "notes_encryption"
@@ -36,7 +36,7 @@ registry.register(registry.SettingSpec(
     key=KEY, kind="enum", default=OFF, env=KEY, choices=CHOICES, group=GROUP, page=PAGE, since=SINCE,
     level=registry.ESSENTIAL, label="Encrypted notes",
     help=("People with an encryption key can have their notes encrypted in the browser, so the server cannot read "
-          "them. While an encrypted note exists, this deployment cannot go back to 0.41 or older."),
+          "them. While an encrypted note exists, this deployment cannot go back to 0.42 or older."),
     step_up=STEP_UP))
 
 

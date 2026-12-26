@@ -33,7 +33,7 @@ WORDS = {"title": ne.PLACEHOLDER_TITLE, "body": ne.PLACEHOLDER_BODY}
 
 @pytest.fixture
 def make(monkeypatch):
-    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.42.0")
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.43.0")
     with kept_database() as (factory, _engine):
         yield factory
 
@@ -135,10 +135,10 @@ def test_an_earlier_release_refuses_to_start_on_it_and_is_told_the_way_back(db):
     _note(db, owner, "encrypted")
     for version in ("0.40.0", "0.41.0", "0.41.9"):
         assert marker.KEY in {r.key for r in dr.unmet(dr.read_requirements(db.connection()), version)}
-    assert marker.KEY not in {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.42.0")}
+    assert marker.KEY not in {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.43.0")}
     reason, undo = rbm.texts(marker.KEY)
-    assert "release before 0.42.0 cannot show them" in reason
-    assert undo.startswith("Only the people themselves can undo it: ask each of them") and "DockVault 0.42.0" in undo
+    assert "release before 0.43.0 cannot show them" in reason
+    assert undo.startswith("Only the people themselves can undo it: ask each of them") and "DockVault 0.43.0" in undo
 
 
 def test_what_the_marker_says_reads_the_rows_is_there():

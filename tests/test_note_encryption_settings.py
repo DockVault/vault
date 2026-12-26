@@ -51,13 +51,13 @@ def test_it_is_a_managed_setting_on_accounts_and_access_and_off_after_an_update(
     reg.all_specs()
     spec = reg.spec_for(nes.KEY)
     assert (spec.kind, spec.default, spec.env, spec.page, spec.group, spec.step_up, spec.since, spec.choices) == (
-        "enum", "off", "notes_encryption", "accounts", "notes", "admin.people.write", "0.42.0", ("off", "offer"))
+        "enum", "off", "notes_encryption", "accounts", "notes", "admin.people.write", "0.43.0", ("off", "offer"))
     assert spec.lockable and spec.editable == reg.ADMIN
     assert config_module.Settings.model_fields["notes_encryption"].default == "off"
     assert nes.offered() is False
     assert spec.help == (
         "People with an encryption key can have their notes encrypted in the browser, so the server cannot read them. "
-        "While an encrypted note exists, this deployment cannot go back to 0.41 or older.")
+        "While an encrypted note exists, this deployment cannot go back to 0.42 or older.")
 
 
 def test_the_env_line_a_saved_value_and_a_lock_decide_as_for_the_other_settings(monkeypatch):

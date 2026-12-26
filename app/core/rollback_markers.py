@@ -69,7 +69,7 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 - ``older-releases-refuse-version-3-wraps``: a version-3 key wrap of any kind exists (app/core/pq_key_wraps_marker.py).
   A release with no reader of them serves none and leaves them behind.
 - ``older-releases-refuse-encrypted-notes``: a note its owner's browser encrypted exists
-  (app/core/note_encryption_marker.py). A release before 0.42.0 shows placeholder text in its place.
+  (app/core/note_encryption_marker.py). A release before 0.43.0 shows placeholder text in its place.
 
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
 ``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
