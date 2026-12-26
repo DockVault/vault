@@ -18,12 +18,19 @@ is kept, as the event was until then (`chat-holds-and-export.md`, section 3.1). 
 calendar too; it reads nothing, and only keeps.
 
 The case's dates ("files from", "files to") choose events by when they take place, never by when they were written or
-changed: an event counts when one of its times falls inside, and is then shown whole.
+changed: an event counts when one of its times falls inside, and is then shown whole. The dates are days in UTC, as
+all dates of a case are.
 
 The approval writes down which events the person is in, and from when to when (`compliance_case_events`: ids, dates
 and version numbers, never what an event says). The database keeps the record true from then on: an event they are
 invited to later is added, one they leave is ended. Somebody who left an event is recorded with the last version that
 stood while they were in it.
+
+An event can be moved after the case began, and then no longer takes place within its dates. So that this cannot pass
+unseen, the database keeps when a version took place at the moment that version goes, because the event is saved again
+or deleted: its times as far as they fall within the dates of a case that covers it (`compliance_case_event_times`:
+when, never what it says). It is written then and not at the approval, so that it also covers what came later, and
+nothing is copied of an event that nobody touches. Beside it stands when an event was closed to administrators.
 
 ## 2. Reading
 
@@ -39,6 +46,14 @@ month at a time. An event is shown as that person sees it, not more:
   person alone. It is asked for event by event.
 - Of an event the person has left, the text only while it is the one that stood when they went, and nobody else in it.
   One that was changed since is counted, not shown: its text is not one they saw. One deleted since is counted too.
+  Both counts are of events that took place within the case's dates. Where that is not known, because the change came
+  before the database kept such times, they are counted by themselves.
+- **An event that was moved out of the case's dates stays in the list**, in the month it was in, without its text: when
+  it took place, when it was moved and when it is now. What it says now belongs to a time the case does not cover. The
+  same for a series that lost its one time within the dates.
+- An event changed after the case began, or sealed again for its people only, says so with the date.
+- Where the vault was told only the months of an event, its text says when it is. One that turns out to take place
+  outside the case's dates is counted and not shown.
 
 Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows what the hold kept, by the same rules:
 
@@ -57,8 +72,11 @@ Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows wh
   first as a live one is.
 
 Each reading is recorded before a key is opened (`case_calendar_viewed`: whose calendar, which events, how many), and
-counts in the hourly limit on views; the opening of the vault's copies is recorded by itself (`item_copies_opened`),
-under the case. The list of calendars is recorded too (`case_calendars_listed`, once in ten minutes).
+counts in the hourly limit on views. After the record, whether an event may be shown is looked at again, and its text
+and key are read as of that same moment: what was deleted, moved or left in between is judged as it is then, and what is
+gone is counted (`gone`). A text the person never had is not shown even for an instant. The opening of the vault's
+copies is recorded by itself (`item_copies_opened`), under the case. The list of calendars is recorded too
+(`case_calendars_listed`, once in ten minutes).
 
 ## 3. Export
 
@@ -66,10 +84,12 @@ A case that covers calendars and allows exports can put them in the archive, one
 without. Under `calendars/` each has three files, made from one reading of its events:
 
 - `.json`: everything section 2 shows of each event, with what was written with its answers, for a machine.
-- `.txt`: the same, for a person. What somebody wrote is indented, and a title stands on one line, so it cannot pass
-  for another event. Of an event with many times it lists the first 20 and says how many more there are.
+- `.txt`: the same, for a person. What somebody wrote is indented, and a title stands on one line, so it cannot pass for
+  another event, in quotation marks; marks that turn the direction of writing are taken out. Of an event with many times
+  it lists the first 20 and says how many more there are.
 - `.ics`: the events that have words, as a calendar program reads them. Each time stands in it by itself, in UTC. What
-  an event says is written with its first time alone. Who is in it and what they answered is in the other two.
+  an event says is written with its first time alone, and where the person had left it, that they had and when. Who is
+  in it and what they answered is in the other two.
 
 A long calendar goes on in further files ("part 2"), so the export's memory stays bounded and each key is opened once.
 
@@ -86,10 +106,14 @@ notes, marked with when and why they went. The `.txt` says when an event was del
 by an earlier version; the `.ics` leaves both out: a deleted event would stand in a calendar as if it took place, and a
 version that no longer stands where it is now.
 
-The manifest lists each calendar with whose it is, how many events it has, how many of them could not be opened, how
-many were changed after the person had left or deleted since the case began, and the SHA-256 of its files. An event
-deleted while the export runs is left out and counted (`gone_meanwhile`); under a legal hold it is not gone but kept,
-and comes out as deleted.
+The manifest lists each calendar with whose it is, the SHA-256 of its files, and in numbers what a reader of it has to
+know: how many events it has (`events`) and could not open (`not_opened`), how many of them were moved out of the case's
+dates (`moved_out`), changed (`changed_after_approval`) or closed to administrators (`closed_after_approval`) after the
+case began; and how many are not in it: deleted (`deleted_since`), changed after the person had left (`changed_since`),
+either without it being known whether they took place within the dates (`unknown_since`), gone while the export ran
+(`gone_meanwhile`), and found outside the dates once open (`outside_dates`). The archive's README says each in a line.
+Under a legal hold an event deleted while the export runs is not gone but kept, and comes out as deleted; one shown by
+a kept version within the dates while it is now outside them counts in `moved_out`.
 
 The case, and whose calendars it covers, are checked before every page of events: an export stops when the access ends
 or the calendar leaves the case, and is recorded as stopped. Each page is recorded before a key is opened
@@ -110,8 +134,11 @@ or the calendar leaves the case, and is recorded as stopped. Each page is record
   case or by a hold. It is encrypted for that person alone and the vault never has a key of it, so what was read or kept
   would be a text that nobody but that person can open; and it is about how they see their events, not about what was
   planned with others. Their working hours and time zone, which the vault does know, are settings and no event.
-- What was deleted before the case was approved is not recorded. What is deleted after is counted alone, unless a legal
-  hold keeps it: then it is shown as it was kept. A case only reads, and keeps nothing of its own.
+- What was deleted before the case was approved is not recorded, and what is deleted after is counted alone, unless a
+  legal hold keeps it: then it is shown as it was kept. What was
+  moved out of the dates before the approval is outside the case, and nothing says that it was moved.
+- Calendars of a case are read one after the other, in the line and the memory of the calendar's own long answers. When
+  others wait there too, the page waits its turn.
 - The digest of a text says nothing about what is in it. It proves that a text is the same one, not who wrote it.
 - Where a deployment has no compliance cases, none of this is reachable.
 
@@ -123,10 +150,11 @@ What can look like an omission and is none:
   its place on purpose.
 - **Own calendars are neither read nor kept** (section 5).
 - **An event is left out and counted** rather than shown without its words, where it was changed after the person had
-  left it: a case that showed the later text would say they saw it. Under a legal hold it is shown as they saw it.
-- **An event moved out of the case's dates while a hold stands is still in the case**, by the version that stood within
-  them, and that version is what is shown. Of the event as it is now the case says only that it was moved, when to, and
-  whether it was changed since.
+  left it: a case that showed the later text would say they saw it.
+  Under a legal hold it is shown as they saw it.
+- **An event moved out of the dates is listed without what it says now.** The approver allowed the case's dates and
+  nothing else. Where a hold keeps the version that stood within them, that version is what is shown, whole, and the
+  record says that the event counts by it: otherwise moving a meeting would be a way out of a hold.
 - **A hidden list of the invited stays hidden from the auditor** in an invited person's calendar. The organiser's own
   calendar shows it.
 - **The others in an event are not told** that a calendar they appear in was read.
