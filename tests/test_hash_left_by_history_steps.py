@@ -73,17 +73,18 @@ function navigate(navigationType, url, hashChange, userInitiated) {
     for (const fn of navigateListeners) fn({ navigationType, hashChange, userInitiated, destination: { url } });
 }
 function stand(navigationType) { for (const fn of entryListeners) fn({ navigationType }); }
+let pressed = false;               // WebKit: a page's own write after a press is said to be the person's
 const history = {
     get state() { return entries[at].state; },
     replaceState(state, _title, url) {
         const to = abs(url);
-        navigate('replace', to, false, false);
+        navigate('replace', to, false, pressed);
         entries[at] = { url: to, state };
         stand('replace');
     },
     pushState(state, _title, url) {
         const to = abs(url);
-        navigate('push', to, false, false);
+        navigate('push', to, false, pressed);
         entries = entries.slice(0, at + 1);
         entries.push({ url: to, state });
         at += 1;
@@ -198,6 +199,16 @@ if (scenario === 'own-write-then-silent-step') {
     at = 1;
     link('/#activity?q=pasted', 'push', false);
     step(-2, true);
+} else if (scenario === 'pasted-in-webkit-after-a-press' || scenario === 'back-in-webkit-after-a-press') {
+    // The page writes the address it shows once more after a press, as the filters of a search do. Then a link pasted
+    // in, or a step back to an earlier page's entry at that same address.
+    entries = [{ url: SHOWN, state: null }, { url: SHOWN, state: dvHistoryState({}) }];
+    at = 1;
+    pressed = true;
+    history.replaceState(dvHistoryState({}), '', SHOWN);
+    pressed = false;
+    if (scenario.startsWith('pasted')) link('/#activity?q=pasted', 'push', false);
+    else step(-1, false);
 } else if (scenario === 'replace-link') {
     link('/#activity?q=pasted', 'replace');
 } else if (scenario === 'announced-back') {
@@ -295,7 +306,8 @@ def test_the_pages_own_push_does_not_speak_for_a_step_to_an_earlier_entry_at_its
 
 @pytest.mark.parametrize("signed_in", [True, False])
 def test_a_kind_speaks_only_for_the_address_it_went_to(signed_in):
-    assert _run(True, signed_in, "navigation-that-never-arrived") == _dropped(signed_in)
+    # The browser says that it was a step back, so there is nothing to say about a link either.
+    assert _run(True, signed_in, "navigation-that-never-arrived") == _dropped(signed_in, said=0)
 
 
 @pytest.mark.parametrize("signed_in", [True, False])
@@ -314,6 +326,13 @@ def test_a_link_pasted_into_a_browser_that_reports_only_the_entry_is_kept():
     assert _run(True, True, "pasted-in-webkit") == {"href": HOME + "#activity?q=pasted", "ours": True}
     assert _run(True, False, "pasted-in-webkit") == {
         "href": HOME, "ours": False, "afterSignIn": HOME + "#activity?q=pasted"}
+
+
+def test_the_pages_own_write_after_a_press_speaks_for_nothing_that_comes_later():
+    """WebKit says that the person made it. Mutation: it is still believed once the browser stands on another entry:
+    the link pasted then was not opened, and the step back was kept."""
+    assert _run(True, True, "pasted-in-webkit-after-a-press") == {"href": HOME + "#activity?q=pasted", "ours": True}
+    assert _run(True, True, "back-in-webkit-after-a-press") == _dropped(True, said=0)
 
 
 def test_a_step_back_after_such_a_link_leaves_the_address():

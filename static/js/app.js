@@ -3002,14 +3002,17 @@ try {
     if (window.navigation && typeof window.navigation.addEventListener === 'function') {
         window.navigation.addEventListener('navigate', (event) => {
             const to = event.destination && event.destination.url;
-            // This takes the browser to report a page's own pushState and replaceState with hashChange false, as
-            // Chromium does, even when they move the hash, and never as userInitiated (no script write is).
+            // This takes the browser to report a page's own pushState and replaceState with hashChange false, even when
+            // they move the hash. Chromium never says userInitiated of them, WebKit does after a press.
             const again = event.userInitiated === true && to === location.href;
             const kept = to && (event.hashChange === true || again);
             _lastNavigation = kept ? { how: event.navigationType || '', to: String(to) } : null;
         });
         window.navigation.addEventListener('currententrychange', (event) => {
             _lastEntry = { how: event.navigationType || '', to: location.href };
+            // The entry is the newer word: what was said of another address, or of another kind of move, is over.
+            const last = _lastNavigation;
+            if (last && (last.to !== _lastEntry.to || last.how !== _lastEntry.how)) _lastNavigation = null;
         });
     }
 } catch (_) { /* no Navigation API: only a link tapped in the page is known as one (_lastTap) */ }
