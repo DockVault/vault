@@ -104,6 +104,16 @@
 .group-call-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 .group-call-tile.is-fill .group-call-video, .group-call-tile.is-self .group-call-video { object-fit: cover; }
 .group-call-tile:not(.is-self) { cursor: pointer; }
+/* The tile as a button, for the keyboard: a press by hand goes through it to the tile. Its ring lies inside, since the
+   tile cuts off what is over its edge, with a dark line beside it for a bright picture. */
+.group-call-look {
+    position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 11px;
+    background: none; pointer-events: none;
+}
+.group-call-look[hidden] { display: none; }
+.group-call-look:focus-visible {
+    outline: 3px solid #5eead4; outline-offset: -4px; box-shadow: inset 0 0 0 6px rgba(11, 17, 24, .88);
+}
 .group-call-video.is-mirror { transform: scaleX(-1); }
 .group-call-video[hidden] { display: none; }
 .group-call-avatar { width: 72px; height: 72px; font-size: 1.5rem; }

@@ -859,6 +859,30 @@ def test_a_wide_picture_fills_a_wide_tile_is_whole_in_an_upright_one_and_a_tap_s
     b.wait_for_function(fitted, arg=[tile + " video", "contain"], timeout=5000)
     b.locator(tile).click()
     b.wait_for_function(fitted, arg=[tile + " video", fit], timeout=5000)
+    # By keyboard: the tile is a button where a press changes the picture, and says whose it is and what it does.
+    look = b.locator(tile + " .group-call-look")
+    if fit == "contain":
+        expect(look).to_be_hidden()
+    else:
+        whole = b.get_by_role("button", name=f"{ada['_username']}: show the whole picture", exact=True)
+        for key in ("Enter", "Space"):
+            whole.focus()
+            b.keyboard.press("Shift+Tab")
+            b.keyboard.press("Tab")
+            expect(whole).to_be_focused()
+            assert look.evaluate("(n) => getComputedStyle(n).outlineColor") == "rgb(94, 234, 212)"
+            b.keyboard.press(key)
+            b.wait_for_function(fitted, arg=[tile + " video", "contain"], timeout=5000)
+            again = b.get_by_role("button", name=f"{ada['_username']}: fill the tile again", exact=True)
+            expect(again).to_be_focused()
+            b.keyboard.press(key)
+            b.wait_for_function(fitted, arg=[tile + " video", fit], timeout=5000)
+        # The picture goes while its button has the keyboard: the call keeps it.
+        expect(whole).to_be_focused()
+        a.locator(".group-call-stage").get_by_role("button", name="Turn the camera off").click()
+        expect(look).to_be_hidden(timeout=10000)
+        expect(b.locator(".group-call-stage")).to_be_focused()
+        assert b.locator(tile).get_attribute("title") == "", "a tap there changes nothing"
     for page in (a, b):
         page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
     assert errors == [], errors

@@ -2275,13 +2275,30 @@
     // tile, filled, would be cut to its middle and look zoomed in; so would an upright phone's picture in a tile about
     // as wide as it is high, as two people's tiles side by side on a laptop are). Once the tile is tapped, the picture
     // is shown whole until it is tapped again. A screen shown is always shown whole.
+    // The tile's button does the same by keyboard, and is there while a press changes something.
     function fitTile(t) {
-        const v = t.video, box = t.tile;
+        const v = t.video, box = t.tile, whole = box.classList.contains('is-whole');
         const pw = v.videoWidth, ph = v.videoHeight, tw = box.clientWidth, th = box.clientHeight;
-        const fill = !!(pw && ph && tw && th) && !box.classList.contains('is-whole')
-            && !box.classList.contains('is-screen') && (pw >= ph) === (tw >= th)
+        const alike = !!(pw && ph && tw && th) && !box.classList.contains('is-screen') && (pw >= ph) === (tw >= th)
             && Math.max(pw / ph, tw / th) / Math.min(pw / ph, tw / th) <= FILL_MOST;
-        box.classList.toggle('is-fill', fill);
+        box.classList.toggle('is-fill', alike && !whole);
+        if (!t.look) return;
+        const none = v.hidden || !alike;
+        if (none && document.activeElement === t.look) keepKeys(box);
+        t.look.hidden = none;
+        const says = whole ? 'fill the tile again' : 'show the whole picture';
+        if (t.look.dataset.says !== says) {
+            t.look.dataset.says = says;
+            t.look.setAttribute('aria-label', `${t.look.dataset.who}: ${says}`);
+        }
+        const tip = none ? '' : `Tap to ${says}`;
+        if (box.title !== tip) box.title = tip;
+    }
+
+    // What has the keyboard is about to go: the call keeps it, not the page behind it.
+    function keepKeys(tile) {
+        const stage = tile.closest('.group-call-stage');
+        if (stage) stage.focus({ preventScroll: true });
     }
 
     function makeTile(call, userId, self) {
@@ -2313,7 +2330,15 @@
             signal.hidden = true;
             cap.appendChild(signal);
         }
-        tile.append(video, avatar, cap);
+        // For the keyboard: a press on the tile itself goes to the tile, which a hand moves the small window by.
+        let look = null;
+        if (!self) {
+            look = el('button', 'group-call-look');
+            look.type = 'button';
+            look.dataset.who = nameOf(call.conversationId, userId);
+            look.hidden = true;
+        }
+        tile.append(video, avatar, ...(look ? [look] : []), cap);
         // The pair cannot connect: said plainly, with one button that tries that pair again.
         let note = null;
         if (!self) {
@@ -2335,7 +2360,7 @@
             tile.appendChild(audio);
         }
         call.grid.appendChild(tile);
-        const t = { tile, video, avatar, mic, weak, audio, note, shown, signal };
+        const t = { tile, video, avatar, mic, weak, audio, note, shown, signal, look };
         if (self) {
             video.srcObject = call.local;
             video.classList.add('is-mirror');
@@ -2344,9 +2369,8 @@
             // (fitTile); a tap shows it whole, or fills it again.
             video.addEventListener('resize', () => fitTile(t));
             video.addEventListener('loadedmetadata', () => fitTile(t));
-            tile.title = 'Tap to show the whole picture, or to fill the tile again';
             tile.addEventListener('click', (e) => {
-                if (e.target.closest('button, .group-call-check')) return;
+                if (e.target.closest('button:not(.group-call-look), .group-call-check')) return;
                 tile.classList.toggle('is-whole');
                 fitTile(t);
             });
@@ -2381,6 +2405,7 @@
         call.tiles.forEach((t, key) => {
             if (key === 'self' || people.has(key)) return;
             if (call.tileSizes) call.tileSizes.unobserve(t.tile);
+            if (t.tile.contains(document.activeElement)) keepKeys(t.tile);
             t.tile.remove();
             call.tiles.delete(key);
         });
