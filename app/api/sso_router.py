@@ -290,11 +290,11 @@ def _limit_start(client_ip: str) -> None:
 def _limit_quiet_start(client_ip: str, note: str) -> None:
     """The limits of the sign-ins browsers make by themselves: wide for an address, a company's whole morning comes
     from one, and narrow for one browser's note. Apart from :func:`_limit_start`, so they use up no press."""
-    from app.core import sign_in_lockout
+    from app.core import addresses
     from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable, retry_after_seconds
     window = quiet_sign_in.WINDOW_SECONDS
     for who, limit, prefix in (
-            (sign_in_lockout.source_of(client_ip), quiet_sign_in.LIMIT_FOR_AN_ADDRESS, "sso_quiet_start"),
+            (addresses.throttle_subject(client_ip), quiet_sign_in.LIMIT_FOR_AN_ADDRESS, "sso_quiet_start"),
             (hashlib.sha256(note.encode("ascii")).hexdigest(), quiet_sign_in.LIMIT_FOR_A_NOTE, "sso_quiet_note")):
         try:
             allowed, _, reset = _rl.check_rate_limit(identifier=who, limit=limit, window=window, prefix=prefix,

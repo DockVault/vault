@@ -24771,9 +24771,8 @@ async def _receiver_finish(token: str, session_id, request, db, via: Optional[st
 
     # GATE 1 — admit the assembling half on the anon-inbound budget, under the address it comes from, so one
     # address cannot hold every anon-upload place while others wait: the link download's rule, on this budget.
-    from app.core.net_utils import current_client_ip
     try:
-        transfer_slot = await receiver_transfer_admission.acquire(_link_place_key(current_client_ip()), link=True)
+        transfer_slot = await receiver_transfer_admission.acquire(_link_place_key(get_client_ip(request)), link=True)
     except TransferBusy as busy:
         raise _busy_response(busy)
 
