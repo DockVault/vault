@@ -296,6 +296,7 @@ def test_every_compliance_action_is_in_its_own_category():
                  "held_file_purged", "hold_blocked_delete", "audit_name_revealed", "owner_notice_written",
                  "owner_notice_email_failed", "case_names_viewed", "auditor_events_viewed", "case_access_ended",
                  "owner_notice_seen", "owner_access_unlocked", "case_chats_listed", "case_chat_viewed",
-                 "case_chat_exported", "case_chats_covered", "case_events_covered", "item_copies_opened"):
+                 "case_chat_exported", "case_chats_covered", "case_events_covered", "item_copies_opened",
+                 "case_calendars_listed", "case_calendar_viewed"):
         assert name in names, name
-    assert len(names) == 54
+    assert len(names) == 56

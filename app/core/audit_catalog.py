@@ -642,6 +642,8 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("case_chats_listed", "compliance", "Conversations listed in a case", "info"),
     AuditAction("case_chat_viewed", "compliance", "Chat messages read in a case", "notice"),
     AuditAction("case_chat_exported", "compliance", "Chat messages exported from a case", "notice"),
+    AuditAction("case_calendars_listed", "compliance", "Calendars listed in a case", "info"),
+    AuditAction("case_calendar_viewed", "compliance", "Calendar events read in a case", "notice"),
     AuditAction("case_search", "compliance", "Searched in a case", "info"),
     AuditAction("case_names_viewed", "compliance", "Names shown for a case", "info"),
     AuditAction("case_vault_unlocked", "compliance", "Vault unlocked in a case", "notice"),

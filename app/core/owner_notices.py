@@ -180,6 +180,7 @@ class Facts:
     conversations: int = 0  # exported
     rooms: int = 0          # how many of ``vaults`` are a secure room's, whose admins are told as an owner is
     calendar: bool = False  # the case covers their calendar (app/core/case_events.py)
+    events_read: int = 0
 
 
 def _plural(n: int, one: str, many: Optional[str] = None) -> str:
@@ -274,7 +275,9 @@ def notice_text(f: Facts) -> tuple:
         lines = [f"{case}: access to {subject} ended."
                  if f.kind == ACCESS_ENDED else f"{case} was closed by {_who(f.by)}.",
                  f"Files opened: {f.files_opened}. "
-                 + (f"Conversations read: {f.chats_read}. " if chats else "") + f"Exports: {f.exports}."]
+                 + (f"Conversations read: {f.chats_read}. " if chats else "")
+                 + (f"Events of your calendar read: {f.events_read}. " if f.calendar else "")
+                 + f"Exports: {f.exports}."]
         if f.hold and (f.vaults or chats):
             lines.append(f"A legal hold still keeps {'what is ' if chats else 'files '}{kept} until it is released.")
         elif not f.hold:
@@ -371,7 +374,7 @@ def facts(db, case, kind: str, details: Optional[Mapping] = None) -> Facts:
                  password_override=bool(case.password_override), vaults=int(d.get("vaults") or 0),
                  zero_knowledge=int(d.get("zero_knowledge") or 0), with_password=int(d.get("with_password") or 0),
                  hold=bool(d.get("hold")), rooms=int(d.get("rooms") or 0), chats=d.get("chats"),
-                 calendar=bool(d.get("calendar")),
+                 calendar=bool(d.get("calendar")), events_read=int(d.get("events_read") or 0),
                  chats_read=int(d.get("chats_read") or 0), conversations=int(d.get("conversations") or 0),
                  purge_after=when("purge_after"), files_opened=int(d.get("files_opened") or 0),
                  exports=int(d.get("exports") or 0), files=int(d.get("files") or 0), contact=contact(db))

@@ -1032,7 +1032,7 @@ def _with_beside(db, case, counts: dict, *, chats=None, calendars=None, summary:
     case covers, or ``chats`` and ``calendars`` when given."""
     from app.core import case_chats, case_events
     counts = case_chats.with_chats(db, case, counts, whose=chats, summary=summary, **alone)
-    return case_events.with_calendars(db, case, counts, whose=calendars, **alone)
+    return case_events.with_calendars(db, case, counts, whose=calendars, summary=summary, **alone)
 
 
 def close(db, case, *, by, reason: str, now: Optional[datetime] = None):

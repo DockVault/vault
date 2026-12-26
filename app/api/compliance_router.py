@@ -1289,6 +1289,9 @@ def unlock_my_vault_names(vault_id: uuid.UUID, body: OwnerUnlock, request: Reque
 #     POST /compliance/cases/{id}/vaults/{vault_id}/unlock      {password}: a 15-minute receipt for that vault
 #     GET  /compliance/cases/{id}/chats                         the conversations the case covers
 #     GET  /compliance/cases/{id}/chats/{chat_id}?after=&before=  a page of one (app/core/case_chat_access.py)
+#     GET  /compliance/cases/{id}/calendars                     whose calendars it covers, how many events in each month
+#     GET  /compliance/cases/{id}/calendars/{person}?month=&offset=  a month's events (app/core/case_calendar_access.py)
+#     GET  /compliance/cases/{id}/calendars/{person}/events/{event}/notes?after=  what was written with its answers
 #     POST /compliance/cases/{id}/search                        {q, mode?, vault_id?}: file names
 #
 # The receipts of unlocked vaults come back in X-Case-Unlock ("<vault id>=<receipt>", comma-separated). Every
@@ -1380,6 +1383,51 @@ def case_chat_page(case_id: uuid.UUID, chat_id: uuid.UUID, response: Response,
         return case_chat_access.page(db, case_id, current_user, chat_id, after=after, before=before, limit=limit)
     except case_access.Refused as refused:
         _read_refused(db, case_id, current_user, refused, resource_type="chat", resource_id=chat_id)
+
+
+@router.get("/compliance/cases/{case_id}/calendars")
+def case_calendar_list(case_id: uuid.UUID, response: Response, current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """Whose calendars the case covers, and how many of their events take place in each month."""
+    from app.core import case_access, case_calendar_access
+    limit_statements(db)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return case_calendar_access.listing(db, case_id, current_user)
+    except case_access.Refused as refused:
+        _read_refused(db, case_id, current_user, refused)
+
+
+@router.get("/compliance/cases/{case_id}/calendars/{person_id}")
+def case_calendar_month(case_id: uuid.UUID, person_id: uuid.UUID, response: Response,
+                        month: int = Query(..., ge=200001, le=219912), offset: int = Query(0, ge=0, le=10_000_000),
+                        current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The events of one covered person in a month (202612), as that person sees them. Every page is recorded, and
+    counts as a file opened does against the hourly limit."""
+    from app.core import case_access, case_calendar_access
+    limit_statements(db)
+    response.headers["Cache-Control"] = "no-store"
+    if not 1 <= month % 100 <= 12:
+        raise HTTPException(status_code=422, detail="No such month.")
+    try:
+        return case_calendar_access.page(db, case_id, current_user, person_id, month, offset=offset)
+    except case_access.Refused as refused:
+        _read_refused(db, case_id, current_user, refused, resource_type="calendar", resource_id=person_id)
+
+
+@router.get("/compliance/cases/{case_id}/calendars/{person_id}/events/{event_id}/notes")
+def case_calendar_notes(case_id: uuid.UUID, person_id: uuid.UUID, event_id: uuid.UUID, response: Response,
+                        after: Optional[uuid.UUID] = Query(None), current_user: User = Depends(get_current_user),
+                        db: Session = Depends(get_db)):
+    """What was written with the answers to one event, as the covered person can read it. Recorded and counted as a
+    month of the calendar is."""
+    from app.core import case_access, case_calendar_access
+    limit_statements(db)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return case_calendar_access.notes(db, case_id, current_user, person_id, event_id, after=after)
+    except case_access.Refused as refused:
+        _read_refused(db, case_id, current_user, refused, resource_type="calendar", resource_id=person_id)
 
 
 @router.get("/compliance/cases/{case_id}/files/{file_id}")

@@ -230,7 +230,7 @@ _IDENTIFIER_KEYS = (
     "export_id", "file_count", "manifest_sha256", "missing", "unreadable", "left_case", "mismatched",
     "partial_file_id",
     # names shown on the Activity page because of a case: how many events, and a digest of their ids (never a name)
-    "events", "events_digest",
+    "events", "notes", "events_digest",
     # a recorded name revealed outside a case: the event, and the reason's category from a fixed list (its text is
     # sealed in compliance_reveals, never here)
     "event_id", "reason_category",

@@ -400,11 +400,13 @@ def _recent(db, case, user, action: str, resource_id: str, now: datetime) -> boo
 
 
 def views_in_last_hour(db, user, now: datetime) -> int:
-    """What the auditor opened in the last hour: files, and pages of conversations (app/core/case_chats.py)."""
+    """What the auditor opened in the last hour: files, and pages of conversations and of calendars
+    (app/core/case_chats.py, app/core/case_events.py)."""
     from sqlalchemy import func
     from app.core.models import AuditLog
     return int(db.query(func.count(AuditLog.id)).filter(
-        AuditLog.user_id == user.id, AuditLog.action.in_(("case_file_viewed", "case_chat_viewed")),
+        AuditLog.user_id == user.id, AuditLog.action.in_(
+            ("case_file_viewed", "case_chat_viewed", "case_calendar_viewed")),
         AuditLog.status == "success",
         AuditLog.timestamp >= now - timedelta(hours=1)).scalar() or 0)
 

@@ -2,8 +2,9 @@
 
 A case asks for a person's calendar by a scope item of its own (``person_events``), never because it asks for their
 vaults or their chats. The approval writes a row of ``compliance_case_events`` for each time that person was in an
-event, its organiser among its people; the database keeps those rows true from then on (app/core/kept_calendar.py). What a case
-reads is those rows, as long as the scope item they came through stands: a narrowing takes it away, and the rows stay.
+event, its organiser among its people; the database keeps those rows true from then on (app/core/kept_calendar.py).
+What a case reads is those rows, as long as the scope item they came through stands: a narrowing takes it away, and the
+rows stay.
 
 The record is of who was in which event, never of what it says. Somebody who left an event is recorded with the last
 revision of it that stood while they were in it, so that a text written later is never shown as one they saw.
@@ -13,7 +14,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import timedelta
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from app.core import case_cover
 from app.core import case_rules as rules
@@ -21,6 +22,9 @@ from app.core import case_rules as rules
 logger = logging.getLogger(__name__)
 
 COVERED = "case_events_covered"         # the audit row of a cover written after an upgrade (cover_unrecorded)
+# The audit rows of a calendar read (app/core/case_calendar_access.py) and of one written into an export
+# (app/core/case_export.py): whose it is, their resource, and which events, in their details (item_ids).
+VIEWED, EXPORTED = "case_calendar_viewed", "case_calendar_exported"
 WORD = "events"                         # how many events a step covered, in the details of its audit row
 
 # As for the chats (app/core/case_chats.py): shorter than the database's deadlock_timeout, so that a save, an answer or
@@ -28,6 +32,7 @@ WORD = "events"                         # how many events a step covered, in the
 LOCK_WAIT_MS, LOCK_TRIES = 400, 20
 Busy = case_cover.Busy
 
+READS_SHOWN = 200                       # on a person's own page
 NOT_KNOWN = 0                           # last_revision: they were in it, and which text stood then is not known
 # The same going, told by the clock of the application and by that of the database.
 SAME_MOMENT = timedelta(minutes=1)
@@ -66,12 +71,41 @@ def ever(db, case) -> List[uuid.UUID]:
 
 # --------------------------------------------------------------------------- who is told, and who may know whose
 
-def with_calendars(db, case, counts: dict, *, whose: Optional[List[uuid.UUID]] = None, **alone) -> dict:
+def with_calendars(db, case, counts: dict, *, whose: Optional[List[uuid.UUID]] = None, summary: bool = False,
+                   **alone) -> dict:
     """``counts`` ({person: what their notice counts}) with ``calendar`` for each person whose calendar the case covers;
-    one told of nothing else counts no vault, and the rest of their notice is ``alone``. As case_chats.with_chats."""
-    for person in subjects(db, case) if whose is None else whose:
-        counts.setdefault(str(person), {"vaults": 0, **alone})["calendar"] = True
+    one told of nothing else counts no vault, and the rest of their notice is ``alone``. ``summary``: with how many of
+    their events were read or exported. As case_chats.with_chats."""
+    whose = subjects(db, case) if whose is None else whose
+    read = events_read(db, case) if summary and whose else {}
+    for person in whose:
+        counts.setdefault(str(person), {"vaults": 0, **alone}).update(
+            calendar=True, **({"events_read": read.get(str(person), 0)} if summary else {}))
     return counts
+
+
+def _reads(db, case):
+    """The audit rows of what was read or exported of the calendars under ``case``, newest first."""
+    from app.core.models import AuditLog
+    return db.query(AuditLog).filter(AuditLog.case_id == case.id, AuditLog.action.in_((VIEWED, EXPORTED)),
+                                     AuditLog.status == "success").order_by(AuditLog.timestamp.desc())
+
+
+def events_read(db, case) -> Dict[str, int]:
+    """{person (text): how many of their events were read or exported}, each once."""
+    found: Dict[str, set] = {}
+    for row in _reads(db, case):
+        found.setdefault(row.resource_id, set()).update((row.details or {}).get("item_ids") or ())
+    return {person: len(ids) for person, ids in found.items()}
+
+
+def read_of(db, case, user_id) -> list:
+    """Each time ``user_id``'s calendar was read or exported under ``case``, newest first: when, and how many events.
+    ``notes``: what was written with the answers to an event was read."""
+    from app.core.models import AuditLog
+    return [{"at": row.timestamp.isoformat() + "Z", "events": int((row.details or {}).get("events") or 0),
+             "notes": bool((row.details or {}).get("notes")), "exported": row.action == EXPORTED}
+            for row in _reads(db, case).filter(AuditLog.resource_id == str(user_id)).limit(READS_SHOWN)]
 
 
 def cases_telling(db, user_id) -> list:
