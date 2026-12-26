@@ -124,7 +124,7 @@ from app.config.branding import branding
 from app.services.auth_service import AuthService, InvalidCredentialsError, AccountLockedError, SessionLimitExceededError, RateLimitExceededError as AuthRateLimitExceededError
 from app.services.auth_service import SignInThroughProviderError
 from app.core.authorization import PermissionService, PermissionDeniedError, ResourceNotFoundError, AuthorizationError
-from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, NameTakenError, DestinationGoneError, SourceChangedError, _name_match_filter, is_refundable_serve_failure
+from app.services.vault_service import VaultService, PasswordRequiredError, InvalidPasswordError, FileTooLargeError, StorageLimitExceeded, RateLimitExceededError, FileNotFoundError, FileServiceError, VaultNotFoundError, FolderNotFoundError, DuplicateNameError, NameTakenError, DestinationGoneError, RenamedMeanwhileError, SourceChangedError, _name_match_filter, is_refundable_serve_failure
 from app.services.vault_service import require_file_scope, require_folder_scope, require_item_scope, require_download_scope, require_preview_scope, folder_ancestry, filter_listing_for_scope, folder_is_navigable, named_in_listing
 from app.services.vault_service import made_way, name_as_kept, said_when_its_vault_went, vault_is_gone
 from app.core import live_session
@@ -35447,11 +35447,19 @@ class CarriedFile(BaseModel):
 
 
 class CarriedOver(BaseModel):
-    """The copy the browser stored of a file, and how long the file was when it began, as a person knows it."""
+    """The copy the browser stored of a file, how long the file was when it began, as a person knows it, and which name
+    the copy got: ``name_mark`` as carry_file answered it, without which nothing is moved."""
     dest_vault_id: uuid.UUID
     new_file_id: uuid.UUID
     size: int = Field(ge=0)
     action: Literal["copy", "move"]
+    name_mark: Optional[str] = Field(None, max_length=64)
+
+    @model_validator(mode="after")
+    def _a_move_says_which_name(self):
+        if self.action == "move" and not self.name_mark:
+            raise ValueError("name_mark is needed for a move")
+        return self
 
 
 def _may_carry(db, vault_service, user, vault_id, file_id, body, source_password, dest_password, *, folder=None):
@@ -35496,8 +35504,8 @@ async def carry_file(
     x_dest_vault_password: Optional[str] = Header(None),
 ):
     """Whether the browser may copy or move this file to another vault itself, as it does where one of the two is
-    zero-knowledge (app/core/carried_files.py), and what it has to know to read it: how long the file is as a person
-    knows it and as it is stored, and under which of the vault's keys. The bytes are then read by the download route
+    zero-knowledge (app/core/carried_files.py), and what it has to know to read it and to name the copy: how long the file
+    is as a person knows it and as it is stored, under which of the vault's keys, and what it is called now. The bytes are then read by the download route
     and stored by an upload, each with its own checks. A file that leaves for an ordinary vault is recorded here,
     before its first byte is read, so that the people of its vault see it whatever becomes of the copy."""
     vault_service = VaultService(db, PermissionService(db))
@@ -35516,7 +35524,12 @@ async def carry_file(
         closed = carried_files.zero_knowledge(source)
         answer = {"size": long.plain, "stored_size": long.stored,
                   "key_version": (meta.get("key_version") or 1) if closed else None,
-                  "mime_type": None if closed else file.mime_type}
+                  "mime_type": None if closed else file.mime_type,
+                  # As it is called now, which may not be what it was called when it was picked. A sealed name is
+                  # opened by the browser, with the key that ``key_version`` names.
+                  "name": None if closed and file.enc_name else file.original_name,
+                  "enc_name": file.enc_name if closed else None,
+                  "name_mark": carried_files.name_mark(file.enc_name, file.original_name)}
         return answer, closed and not carried_files.zero_knowledge(dest)
 
     answer, leaves = await _admitted_off_the_loop(db, _admitted, current_user)
@@ -35546,9 +35559,10 @@ async def file_was_carried(
     """The browser stored its copy of this file in another vault (carry_file): it is recorded, and for a move the
     original is removed, as any deletion removes a file (a legal hold keeps it, as moved).
 
-    Removed only while the copy stands, decided in the one transaction that deletes the original, and only when the
-    server finds the copy, the original and what the browser read all equally long. Otherwise nothing is removed and
-    the answer is a 409 that says so: ``sizes_differ``, ``original_changed`` or ``copy_gone``. An original that is
+    Removed only while the copy stands and the original still has the name the copy got, both decided in the one
+    transaction that deletes the original, and only when the server finds the copy, the original and what the browser
+    read all equally long. Otherwise nothing is removed and the answer is a 409 that says so: ``sizes_differ``,
+    ``original_changed``, ``renamed`` or ``copy_gone``. An original that is
     gone already (somebody else moved or deleted it, or this is the second try of a request whose answer was lost) is
     said in the answer (``already_gone``)."""
     vault_service = VaultService(db, PermissionService(db))
@@ -35622,6 +35636,7 @@ async def file_was_carried(
     try:
         await _deleted_off_the_loop(db, vault_service.deletion_of_file(
             file_id, current_user, reason="moved", while_stands=(body.dest_vault_id, body.new_file_id),
+            still_named=lambda enc_name, name: carried_files.name_mark(enc_name, name) == body.name_mark,
             gone_now=_gone_now))
     except FileNotFoundError:                   # between the look above and the deletion
         db.rollback()
@@ -35629,6 +35644,8 @@ async def file_was_carried(
             # It stands, moved out of what a limited credential reaches.
             raise HTTPException(status_code=404, detail="File not found in this vault") from None
         return _gone_already()
+    except RenamedMeanwhileError:
+        raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.RENAMED, {"reason": "renamed"}) from None
     except DestinationGoneError:
         db.rollback()
         raise RefusedWithMore(status.HTTP_409_CONFLICT, carried_files.NO_COPY, {"reason": "copy_gone"}) from None

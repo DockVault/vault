@@ -15,7 +15,8 @@
  *   BetweenVaults.RemoteFile             -> a file of another vault, read as the uploader reads one from the computer.
  *
  * What holds whatever happens in between: the original stays until the server has the whole copy and says that both are
- * equally long. A closed tab, a lost connection or a phone put to sleep leaves the original, or both, never neither.
+ * equally long, and that the original still has the name the copy got. A closed tab, a lost connection or a phone put
+ * to sleep leaves the original, or both, never neither.
  *
  * The rules (who may take a file, where it may go, whether files may leave a zero-knowledge vault for an ordinary one)
  * are the server's: POST /vaults/{id}/files/{id}/carry before, and .../carried after.
@@ -423,7 +424,7 @@
     // What opens the vault a file comes from and the one it goes to, where they have a password: ``headers`` for a
     // request about both, ``from`` for reading the file. The one place here that asks the page for them; asked for each
     // request, since a password can change while a copy runs. ``typed`` is what the person typed for this paste, by
-    // vault (askFor): kept with the paste and nowhere else, so neither vault is opened by it.
+    // vault (askFor): kept with the paste and nowhere else.
     async function passwords(entry, into, typed) {
         const of = (id) => _vaultPasswordFor(id) || (typed.get(id) || {}).password || null;
         const from = of(entry.sourceVaultId);
@@ -551,10 +552,11 @@
         if (!answer.size && !isZk(into.vault)) {        // an upload of nothing is refused there, in program words
             throw final('the file is empty, and an ordinary vault takes no empty files.');
         }
+        const name = await nameNow(entry, answer);
         const file = new RemoteFile({
             of: { vault: from ? { ...entry.sourceVault, has_password: true } : entry.sourceVault, password: from,
                   item: null, keyVersion: answer.key_version },
-            id: entry.id, name: entry.name, type: answer.mime_type || entry.mime || '',
+            id: entry.id, name, type: answer.mime_type || entry.mime || '',
             size: answer.size, stored: answer.stored_size,
             askPassword: async (refused) => {
                 const its = typed.get(entry.sourceVaultId);          // typed for another file of the paste meanwhile
@@ -564,7 +566,8 @@
                 return typed.get(entry.sourceVaultId).password;
             },
         });
-        const staged = { ...entry };         // the staged one may be pasted again, or changed, before this is through
+        // The staged one may be pasted again, or changed, before this is through.
+        const staged = { ...entry, name, nameMark: answer.name_mark };
         file.doing = move ? 'Moving' : 'Copying';
         file.finishing = move ? 'Removing the original…' : 'Finalising…';
         file.asked = 0;
@@ -590,6 +593,19 @@
         return file;
     }
 
+    // What the file is called now: it may have been renamed since it was picked, and a copy that got the old name would
+    // be all that is left of a moved one.
+    async function nameNow(entry, answer) {
+        if (!answer.enc_name) return answer.name || entry.name;
+        const { id } = entry.sourceVault;
+        try {
+            const dek = await zkGetVaultDek(id, answer.key_version);
+            return await eccLib().decryptName(answer.enc_name, dek, id, 'name', answer.key_version, entry.id);
+        } catch (_) {
+            throw final('its name could not be read, so it was left where it is. Unlock its vault, then paste again.');
+        }
+    }
+
     // Somebody pressed a button for it: they are asked, also where they gave no password before.
     function askAnew(typed) {
         for (const its of typed.values()) Object.assign(its, { asked: 0, over: null });
@@ -611,7 +627,8 @@
         const tell = (held) => {
             file.asked += 1;
             return _pasteOne(entry.name, `/vaults/${entry.sourceVaultId}/files/${entry.id}/carried`,
-                { dest_vault_id: into.vault.id, new_file_id: newId, size: file.size, action: entry.action },
+                { dest_vault_id: into.vault.id, new_file_id: newId, size: file.size, action: entry.action,
+                  name_mark: entry.nameMark },
                 held.headers);
         };
         for (let tries = 0; ; tries++) {

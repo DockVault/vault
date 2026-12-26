@@ -7,7 +7,8 @@ the browser reads the file (the download route), opens or encrypts it, and store
 * before, POST /vaults/{vault_id}/files/{file_id}/carry: whether this may be done at all (carry_refusal), and how long
   the file is, as stored and as a person knows it;
 * after, POST .../carried: the copy is stored. It is recorded, and for a move the original is removed, only while the
-  copy stands and only when the server itself finds the two equally long (lengths).
+  copy stands, only when the server itself finds the two equally long (lengths), and only while the original has the
+  name the copy got (name_mark).
 
 The second one gives nobody a right they lack: removing the original asks for the same rights as deleting it. Its checks
 are there so that a copy that ended half way, or was made of another file, does not cost anyone the only whole one. They
@@ -17,6 +18,7 @@ What a person who downloads a file and uploads it by hand can do is not stopped 
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from datetime import datetime, timedelta
 from typing import NamedTuple, Optional
@@ -39,6 +41,7 @@ SIZES_DIFFER = ("The copy is not as long as the original, so nothing was removed
                 "copy and try again.")
 CHANGED = "The original is not the file that was copied any more, so nothing was removed. Both are still there."
 NO_COPY = "The copy is not in the vault it went to any more, so nothing was removed. The file is still where it was."
+RENAMED = "It was renamed while it was being copied, so nothing was removed. Both are still there."
 BOTH_GONE = ("Neither the original nor the copy is there any more. Somebody may have moved or deleted them since the "
              "file was copied.")
 
@@ -46,6 +49,11 @@ BOTH_GONE = ("Neither the original nor the copy is there any more. Somebody may 
 class Lengths(NamedTuple):
     stored: int                 # as the server keeps and sends it
     plain: int                  # as a person knows it
+
+
+def name_mark(enc_name, name) -> str:
+    """What tells one name of a file from its next: made of its row's own values, the sealed name where there is one."""
+    return hashlib.sha256((enc_name or name or "").encode("utf-8", "surrogatepass")).hexdigest()[:32]
 
 
 def zero_knowledge(vault) -> bool:

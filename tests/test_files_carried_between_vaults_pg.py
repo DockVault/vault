@@ -23,7 +23,7 @@ from test_rooms_core import _me, _own_vault, _vault_of, deal, place  # noqa: F40
 from app.api import api_server as api
 from app.core import carried_files, endpoint_permissions, zero_knowledge_leaving_settings as leaving
 from app.core import models as m
-from app.core.authorization import PermissionDeniedError
+from app.core.authorization import PermissionDeniedError, PermissionService
 from app.services import vault_service as vs
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -113,12 +113,44 @@ def _ask(w, route, vault, fid, body, who=None, session=None, limited=None, passw
 
 
 def _carry(w, vault, fid, dest, action="copy", who=None, **asked):
-    return _ask(w, api.carry_file, vault, fid, api.CarriedFile(dest_vault_id=dest, action=action), who, **asked)
+    answer = _ask(w, api.carry_file, vault, fid, api.CarriedFile(dest_vault_id=dest, action=action), who, **asked)
+    if isinstance(answer, dict):
+        MARKS[fid] = answer["name_mark"]
+    return answer
 
 
-def _carried(w, vault, fid, dest, new, size, action="move", who=None, session=None, **asked):
+MARKS = {}                  # what the last _carry of a file answered for its name, as a page keeps it
+
+
+def _mark(w, fid):
+    """The mark a page would send: of the last answer, or without one of the name as it stands."""
+    if fid in MARKS:
+        return MARKS[fid]
+    with w.engine.connect() as c:
+        row = c.execute(text("SELECT enc_name, original_name FROM files WHERE id = :f"), {"f": fid}).first()
+    return carried_files.name_mark(*(row or (None, None)))
+
+
+def _carried(w, vault, fid, dest, new, size, action="move", who=None, session=None, mark=None, **asked):
     return _ask(w, api.file_was_carried, vault, fid,
-                api.CarriedOver(dest_vault_id=dest, new_file_id=new, size=size, action=action), who, session, **asked)
+                api.CarriedOver(dest_vault_id=dest, new_file_id=new, size=size, action=action,
+                                name_mark=mark or _mark(w, fid)), who, session, **asked)
+
+
+def _named(w, fid, session=None, **values):
+    """The name columns of the file's row set to ``values``."""
+    if session is not None:
+        session.query(m.File).filter(m.File.id == fid).update(values)
+        return
+    with w.factory() as db:
+        db.query(m.File).filter(m.File.id == fid).update(values)
+        db.commit()
+
+
+def _renamed(w, vault, fid, name):
+    """Renamed as a person renames it in an ordinary vault."""
+    with w.factory() as db:
+        vs.VaultService(db, PermissionService(db)).rename_file(fid, name, _me(db, w.otto))
 
 
 def _actions(w, *names):
@@ -134,10 +166,14 @@ ROWS = ("file_copy", "file_move", "file_leaving_zero_knowledge", "file_copied_to
 # --------------------------------------------------------------------------- before the copy
 
 def test_what_the_browser_is_told_to_read_a_file(w):
+    """Mutation: the sealed name's plain stand-in answered as the name of the file: caught."""
+    _named(w, w.secret, enc_name="zk1:sealed", original_name=None)
     assert _carry(w, w.sealed, w.secret, w.plain) == {
-        "size": 10000, "stored_size": 28 + 10000 + 3 * 28, "key_version": 3, "mime_type": None}
+        "size": 10000, "stored_size": 28 + 10000 + 3 * 28, "key_version": 3, "mime_type": None,
+        "name": None, "enc_name": "zk1:sealed", "name_mark": carried_files.name_mark("zk1:sealed", None)}
     assert _carry(w, w.plain, w.file, w.sealed) == {
-        "size": 64, "stored_size": 64, "key_version": None, "mime_type": "application/pdf"}
+        "size": 64, "stored_size": 64, "key_version": None, "mime_type": "application/pdf",
+        "name": "contract.pdf", "enc_name": None, "name_mark": MARKS[w.file]}
 
 
 def test_leaving_for_an_ordinary_vault_is_in_the_activity_before_a_byte_is_read_and_the_rest_is_not(w):
@@ -474,6 +510,39 @@ def test_a_server_killed_at_any_step_of_the_removal_leaves_the_file_somewhere(w,
     # Asked again, as the page does when no answer came: the move ends.
     answer = _carried(w, w.plain, w.file, w.sealed, copy, 64)
     assert answer.get("already_gone", False) is saved and _live(w, w.file) == 0
+
+
+def test_a_name_given_since_the_copy_began_keeps_the_original_and_the_copy(w):
+    """The new name is nowhere but on the original. Asked again, the file is moved with it. Mutations: the name not
+    compared; a move that names none let through: caught."""
+    before = _carry(w, w.plain, w.file, w.sealed, "move")
+    copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    _renamed(w, w.plain, w.file, "Contract signed.pdf")
+    assert _carried(w, w.plain, w.file, w.sealed, copy, 64) == (409, "renamed")
+    assert (_live(w, w.file), _live(w, copy)) == (1, 1) and w.blob.exists()
+    assert _actions(w, *ROWS) == []
+    # A copy is as good with the old name: nothing is removed for it.
+    assert _carried(w, w.plain, w.file, w.sealed, copy, 64, "copy")["message"] == "File copied"
+    now = _carry(w, w.plain, w.file, w.sealed, "move")
+    assert (before["name"], now["name"]) == ("contract.pdf", "Contract signed.pdf")
+    assert _carried(w, w.plain, w.file, w.sealed, copy, 64)["message"] == "File moved"
+    with pytest.raises(ValueError, match="name_mark"):
+        api.CarriedOver(dest_vault_id=w.sealed, new_file_id=copy, size=64, action="move")
+
+
+def test_a_rename_that_is_being_saved_is_waited_for(w):
+    """Mutation: the name looked at before the row is locked: the move removes a file that has its new name, caught."""
+    _named(w, w.secret, enc_name="zk1:old")
+    other = _sealed_vault(w, w.otto, "Another")
+    _carry(w, w.sealed, w.secret, other, "move")
+    copy, _blob = _put(w, other, w.otto, _sealed_bytes(10000))
+    with w.factory() as renaming:
+        _named(w, w.secret, renaming, enc_name="zk1:new")
+        move = _Run(lambda: _carried(w, w.sealed, w.secret, other, copy, 10000))
+        _waits(move)
+        renaming.commit()
+    assert move.done() == (409, "renamed")
+    assert (_live(w, w.secret), _live(w, copy)) == (1, 1)
 
 
 def test_a_held_vault_keeps_the_original_of_a_move_and_says_that_it_was_moved(held):  # noqa: F811

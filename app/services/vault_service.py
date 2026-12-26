@@ -293,6 +293,10 @@ class StorageLimitExceeded(FileTooLargeError):
         self.cap = cap
 
 
+class RenamedMeanwhileError(FileServiceError):
+    """The file a move was to remove has another name now than the one its copy got (deletion_of_file, still_named)."""
+
+
 class DestinationGoneError(FileServiceError):
     """The folder or the vault a file was being stored into, or the account it was being stored for,
     was deleted before the file's row was written. Nothing is stored: finalize_streaming_upload rolls
@@ -3020,7 +3024,7 @@ class VaultService:
                                             still_in=still_in))
 
     def deletion_of_file(self, file_id: uuid.UUID, user: User, *, reason: str = "deleted", while_stands=None,
-                         still_in=None, noted=False, gone_now=lambda: None):
+                         still_in=None, noted=False, gone_now=lambda: None, still_named=None):
         """
         Securely delete a file, in steps: a generator that first yields the writing of a note (a
         removal_notes.Noting), then deletes the row, commits, and yields the function that overwrites and removes the
@@ -3039,6 +3043,8 @@ class VaultService:
                 would leave a gap between the two in which both files went.
             still_in: asked, once nobody can move the file any more, with the id of the folder it lies in then
                 (None: the vault itself). A file for which it says no was moved away and is "not found".
+            still_named: asked under the lock with the sealed name and the plain one of the file's row. A file for
+                which it says no was renamed and stays: RenamedMeanwhileError.
             noted: the caller has noted this file with others.
             gone_now: called as soon as the row is gone, for whoever records it: whoever stops while the bytes go
                 does not come back here.
@@ -3071,7 +3077,7 @@ class VaultService:
         # is not found.
         vault_id = file.vault_id
         self.db.query(Vault.id).filter(Vault.id == vault_id).with_for_update(key_share=True).first()
-        locked = (self.db.query(File.size_bytes, File.storage_path, File.folder_id)
+        locked = (self.db.query(File.size_bytes, File.storage_path, File.folder_id, File.enc_name, File.original_name)
                   .filter(File.id == file_id).with_for_update().first())
         # It may also have been moved since it was looked up: out of the folder that is being deleted, or out of what
         # a limited credential reaches. Then it is no longer the file that was to go.
@@ -3080,6 +3086,9 @@ class VaultService:
         reach = scope_ids(user, vault_id)
         if reach is not None and not id_in_scope(reach, file_id, folder_ancestry(self.db, vault_id, locked.folder_id)):
             raise FileNotFoundError("File not found")
+        if still_named is not None and not still_named(locked.enc_name, locked.original_name):
+            self.db.rollback()
+            raise RenamedMeanwhileError("The file was renamed meanwhile")
         if while_stands is not None:
             # FOR KEY SHARE: whoever deletes the copy, its vault's deletion among them, waits for this transaction, or
             # this one waits for theirs and finds no copy. Not the copy's vault's row: a deletion of both vaults at once
