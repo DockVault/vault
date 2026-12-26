@@ -94,7 +94,8 @@
 
     const FIELDS = {
         event: {
-            title: isText, text: isText, place: isText, when: listOf(isEntered, 1), times: isTimes,
+            title: isText, text: isText, place: isText, icon: like(/^([a-z-]{1,20})?$/), when: listOf(isEntered, 1),
+            times: isTimes,
             months: orNull((v) => row(isMonth, isMonth)(v) && v[0] <= v[1]), all_day: isFlag, people_visible: isFlag,
             may_propose: isFlag, state: one(...STATES), vote_ends: orNull(from(0)),
             people: orNull((v) => listOf(isId, 1)(v) && rising(v, (id) => id)), series: orNull(isId),

@@ -60,7 +60,7 @@ WEEK = 604_800
 WEEKLY = {"day": "2027-03-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens",
           "rule": {"every": "week", "step": 1, "days": [1], "weekStart": 1, "count": 3}}
 LUNCH = {
-    "title": "Lunch \u2028 \U0001f35c \u007f\t\"\\", "text": "line\nline", "place": "", "when": [WEEKLY],
+    "title": "Lunch \u2028 \U0001f35c \u007f\t\"\\", "text": "line\nline", "place": "", "icon": "lunch", "when": [WEEKLY],
     "times": [[START, START + 3600, 0], [START + WEEK, START + WEEK + 3600, 1],
               [START + 2 * WEEK, START + 2 * WEEK + 3600, 2]],
     "months": None, "all_day": False, "people_visible": True, "may_propose": True, "state": "planned",
@@ -115,6 +115,8 @@ def _good() -> list:
 
     add("a weekly event, one time left out and one with an event of its own", "event", LUNCH, copies=1)
     add("the event of one time of a series", "event", {**ONE, "series": SERIES, "replaces": START + 2 * WEEK})
+    add("no icon", "event", {**ONE, "icon": ""})
+    add("an icon of a later page, as long as one can be", "event", {**ONE, "icon": "a-very-long-one-more"})
     add("a vote", "event", {**ONE, "state": "vote", "vote_ends": START - 86400,
                             "when": [ONE["when"][0], {**ONE["when"][0], "day": "2027-03-02"}],
                             "times": [[START, START + 3600, 0], [START + 86400, START + 90000, 0]]})
@@ -258,6 +260,9 @@ def _bad() -> list:
     event("a rule it does not know", "unsupported", when=[{**entry, "rule": {**rule, "every": "quarter"}}])
     event("a state that is no text", "damaged", state=1)
     event("a title that is a number", "damaged", title=5)
+    for name, icon in (("with a capital", "Lunch"), ("with a digit", "lunch-2"), ("of 21 letters", "x" * 21),
+                       ("that is null", None), ("with a new line after it", "lunch\n"), ("that is a list", ["lunch"])):
+        event(f"an icon {name}", "damaged", icon=icon)
     event("nothing in when", "damaged", when=[])
     event("an empty entry in when", "damaged", when=[{}])
     event("an entry that is no object", "damaged", when=[5])

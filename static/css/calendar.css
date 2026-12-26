@@ -143,6 +143,14 @@
 .cal-ev small.cal-where { font-family: var(--font-sans); }
 .cal-ev .icon { flex: none; width: 12px; height: 12px; }
 .cal-ev b .icon { width: 11px; height: 11px; margin-right: 3px; vertical-align: -1px; }
+/* the organiser's icon before the title; in a narrow tile the title has all of it */
+.cal :is(.cal-ev b, .cal-band span, .cal-line span, .cal-open b) > .cal-its-icon { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; }
+.cal .cal-open b > .cal-its-icon { width: 15px; height: 15px; margin-right: 6px; }
+.cal-slot { container: cal-tile / inline-size; }
+.cal .cal-band, .cal .cal-line { container: cal-row / inline-size; }
+@container cal-tile (width < 88px) { .cal .cal-its-icon.cal-its-icon.cal-its-icon { display: none; } }
+@container cal-row (width < 72px) { .cal .cal-its-icon.cal-its-icon.cal-its-icon { display: none; } }
+.cal-window .modal-header h3 > .cal-its-icon { margin-right: .5rem; color: var(--text-secondary); }
 .cal .is-maybe:is(.cal-ev, .cal-band) {
     background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--k) 17%, var(--surface-0)) 0 5px, var(--surface-0) 5px 10px);
 }
@@ -471,6 +479,17 @@
 .cal-inside .cal-find-controls :is(input:not([type="checkbox"]), select) { width: auto; }
 .cal-inside :is(input, select, textarea):focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: -1px; }
 .cal-inside .is-big input { font-size: var(--text-xl); font-weight: 600; }
+.cal-f-titled { display: flex; gap: .4rem; align-items: stretch; }
+.cal-f-titled input { flex: 1 1 0; min-width: 0; }
+.cal-inside .cal-icon { display: grid; place-items: center; width: 44px; min-width: 44px; min-height: 44px; padding: 0; }
+.cal-inside .cal-icon .icon { width: 20px; height: 20px; }
+.cal-inside .cal-icon.is-none { border-style: dashed; color: var(--text-tertiary); }
+.cal-icons { display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); gap: 2px; margin-top: .4rem; padding: .3rem;
+    border: 1px solid var(--surface-3); border-radius: var(--radius-md); background: var(--surface-1); }
+.cal-icons[hidden] { display: none; }
+.cal-inside .cal-icons .cal-icon { width: 100%; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-primary); cursor: pointer; }
+.cal-inside .cal-icons .cal-icon:hover { background: var(--surface-3); }
+.cal-inside .cal-icons .cal-icon[aria-selected="true"] { background: var(--brand-glow); box-shadow: inset 0 0 0 2px var(--brand-secondary); }
 .cal-who-line { display: flex; gap: .4rem; align-items: center; }
 .cal-who-line .icon { width: 14px; height: 14px; }
 .cal-votes li { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }

@@ -194,6 +194,78 @@
         return node;
     }
 
+    // The icon of the event: a button, and the grid of all of them it opens, where the arrow keys go from one to the
+    // next. One this page does not know stays the event's until another is chosen.
+    function iconPart(given, chosen) {
+        const I = window.CalendarIcons;
+        let value = given;
+        const grid = el('div', 'cal-icons');
+        grid.id = `cal-field-${count += 1}`;
+        grid.hidden = true;
+        grid.setAttribute('role', 'listbox');
+        grid.setAttribute('aria-label', 'Icon');
+        const opener = button('btn btn-secondary cal-icon', () => (grid.hidden ? open() : shut()));
+        opener.setAttribute('aria-haspopup', 'listbox');
+        opener.setAttribute('aria-controls', grid.id);
+        const all = [{ id: '', name: 'None' }, ...I.ALL].map(({ id, name }) => {
+            const b = button('cal-icon', () => {
+                if (value !== id) { value = id; chosen(); }
+                shut();
+                opener.focus();
+            }, I.draw(id) || words().icon('ban'));
+            b.setAttribute('role', 'option');
+            b.setAttribute('aria-label', name);
+            b.title = name;
+            b.dataset.icon = id;
+            return b;
+        });
+        grid.append(...all);
+        function draw() {
+            const name = I.nameOf(value) || (value ? 'one this page does not know' : 'none');
+            opener.replaceChildren(I.draw(value) || words().icon('plus'));
+            opener.classList.toggle('is-none', !I.nameOf(value));
+            opener.title = value ? `Icon: ${name}` : 'Choose an icon';
+            opener.setAttribute('aria-label', `Icon: ${name}`);
+            opener.setAttribute('aria-expanded', String(!grid.hidden));
+            for (const b of all) b.setAttribute('aria-selected', String(b.dataset.icon === value));
+            stand(all.find((b) => b.dataset.icon === value) || all[0]);
+        }
+        function stand(on) { for (const b of all) b.tabIndex = b === on ? 0 : -1; }
+        function open() {
+            grid.hidden = false;
+            draw();
+            all.find((b) => b.tabIndex === 0).focus();
+        }
+        function shut() {
+            grid.hidden = true;
+            draw();
+        }
+        grid.addEventListener('keydown', (event) => {
+            const at = all.indexOf(event.target);
+            const across = all.filter((b) => b.offsetTop === all[0].offsetTop).length;
+            const to = { ArrowRight: at + 1, ArrowLeft: at - 1, ArrowDown: at + across, ArrowUp: at - across,
+                Home: 0, End: all.length - 1 }[event.key];
+            if (event.key === 'Escape') {               // the grid alone, not the window it is in
+                event.preventDefault();
+                shut();
+                opener.focus();
+            } else if (event.key === 'Tab') shut();
+            else if (to !== undefined) {
+                event.preventDefault();
+                if (!all[to]) return;
+                stand(all[to]);
+                all[to].focus();
+            }
+        });
+        draw();
+        // After a press elsewhere in the form, and not at its beginning: what is below moves up, away from the press.
+        const pressed = (event) => {
+            const on = event.composedPath();            // the picture that was pressed may have been drawn anew
+            if (!grid.hidden && !on.includes(grid) && !on.includes(opener)) shut();
+        };
+        return { button: opener, grid, pressed, value: () => value };
+    }
+
     // ---- the form ----
 
     function mount(root, O) {
@@ -232,6 +304,11 @@
         title.autocomplete = 'off';
         const titleField = field('Title', title);
         titleField.classList.add('is-big');
+        const icon = iconPart(S.icon || '', () => { if (O.edited) O.edited(); });
+        const titled = el('div', 'cal-f-titled');
+        title.replaceWith(titled);
+        titled.append(icon.button, title);
+        titleField.append(icon.grid);
 
         // ---- when ----
         const day = input('date', first.day || today, 'Day');
@@ -503,6 +580,7 @@
                     tick(propose, 'They may suggest another time')));
         box.addEventListener('input', (event) => { if (event.target.type !== 'date' && O.edited) O.edited(); });
         box.addEventListener('change', (event) => { if (event.target !== search) changed(); });
+        box.addEventListener('click', icon.pressed);
         if (who) who.addEventListener('change', saysWho);
         if (O.strange) {
             for (const node of [...when.querySelectorAll('input'), rep, endKind, endDay, endCount])
@@ -553,7 +631,8 @@
             }
             return {
                 draft: {
-                    title: title.value.trim(), text: text.value, place: place.value.trim(), when: list,
+                    title: title.value.trim(), text: text.value, place: place.value.trim(), icon: icon.value(),
+                    when: list,
                     state: votes ? 'vote' : 'planned', vote_ends: voteEnd, people_visible: visible.checked,
                     may_propose: propose.checked, people: invited.map((p) => p.id), readers: chosen().readers, months,
                 },

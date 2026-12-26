@@ -38,8 +38,8 @@ BEFORE_THE_WORDS = FIXED + 1 + 8 + 4
 MOST_SAVED_AT = 8_640_000_000_000_000
 MOST_NUMBER = 2 ** 53 - 1
 DEEPEST = 8                         # lists and objects within each other, the words themselves the first
-EVENT_FIELDS = ("title", "text", "place", "when", "times", "months", "all_day", "people_visible", "may_propose",
-                "state", "vote_ends", "people", "series", "replaces")
+EVENT_FIELDS = ("title", "text", "place", "icon", "when", "times", "months", "all_day", "people_visible",
+                "may_propose", "state", "vote_ends", "people", "series", "replaces")
 DAY = 86_400
 NOTE_FIELDS = ("answer", "time", "revision", "text", "proposes")
 

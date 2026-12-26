@@ -21,8 +21,9 @@ under a new key at every save. The key words MUST, MUST NOT, SHOULD and MAY are 
 - **Of every text:** its size in the steps of section 3. The server knows the times and the people, so from many saves
   it can work out about how long the words are, not what they are.
 
-It shows who is busy with this, and sends reminders. The title, the text, the place, the notes, the names of kinds, the
-event's time zone and its repeat rule stand in the encrypted texts alone. The rule can be guessed from the times.
+It shows who is busy with this, and sends reminders. The title, the icon, the text, the place, the notes, the names of
+kinds, the event's time zone and its repeat rule stand in the encrypted texts alone. The rule can be guessed from the
+times.
 
 **What the server is told of an event stands in the event's text as well**, but for who can read it (a byte beside the
 words, section 3) and the moments of the saves. So a page compares the two. A server that moves a meeting, cancels it,
@@ -96,6 +97,7 @@ reader writes what it read again and compares the bytes. So two readers never se
 | Field | | A writer |
 |---|---|---|
 | `title`, `text`, `place` | text | at most 12,000 bytes together, as JSON spells them with their quotes |
+| `icon` | text: empty for none, else 1 to 20 letters `a` to `z` and `-` (below) | |
 | `when` | a list of what the organiser entered (below), at least one; exactly one where `state` is `"planned"`, and in a vote one for each of `times` and without `rule` | |
 | `times` | every time of the event, at least one: `[start, end, what]`, in ascending order of `start` and no two with the same. `start` and `end` are seconds since 1970-01-01T00:00Z, from 0 on, `end` not before `start`; for whole days midnight UTC of the first day and of the day after the last: multiples of 86,400, `end` after `start`. `what`: `0` it takes place, `1` it is left out, `2` it has an event of its own. In a vote always `0` | at most 400, in a vote 10 |
 | `months` | `null`, or a list of two where the server is told no times: the first and the last month, each as year times 100 plus month, 190001 to 219912. `null` in a vote. Where it is not `null`, no time has an event of its own | |
@@ -108,6 +110,9 @@ reader writes what it read again and compares the bytes. So two readers never se
 **`times` counts for everybody**: it is what is shown, reminded of and compared. `when` is for the organiser's form and
 for the words about how an event repeats. Two browsers can work out other moments from one `when`, because their time
 zone data differ. A form that works out other times than `times` says so before it saves.
+
+**`icon`** is the name of a small picture the page draws before the title (`static/js/calendar_icons.js`). A page that
+does not know the name shows none, opens the event all the same, and keeps the name when it saves the event anew.
 
 **A time is named by its start**, never by its place in the list. An event that stands for one time of a series is made,
 or deleted, in one request with the series saved anew, whose `times` say `2` there from then on, or no longer. A change

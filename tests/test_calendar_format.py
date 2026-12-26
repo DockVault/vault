@@ -28,7 +28,7 @@ ADA, BOB, EVENT, SERIES = (str(uuid.UUID(int=n << 100 | 7)) for n in (1, 2, 3, 4
 SAVED = 1_800_000_000_000
 START = 1_803_884_400
 WORDS = {
-    "title": "Lunch \u2028 \U0001F35C \u007f\t\"\\", "text": "line\nline", "place": "",
+    "title": "Lunch \u2028 \U0001F35C \u007f\t\"\\", "text": "line\nline", "place": "", "icon": "lunch",
     "when": [{"day": "2027-03-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens",
               "rule": {"every": "week", "step": 1, "days": [1], "weekStart": 1, "count": 2}}],
     "times": [[START, START + 3600, 0], [START + 604800, START + 608400, 2]], "months": None, "all_day": False,
@@ -233,7 +233,8 @@ def test_lists_within_lists_without_end_are_damaged_and_no_crash():
     {"times": [[START, START, True]]}, {"times": [[START, START, 0, 0]]}, {"when": [{**WORDS["when"][0], "x": 1}]},
     {"months": [1]}, {"all_day": 1}, {"state": "held"}, {"vote_ends": START}, {"people": []}, {"people": [BOB, ADA]},
     {"people": [ADA, ADA]}, {"people": [ADA.replace("0", "A")]}, {"series": "x"}, {"replaces": "1"}, {"call": None},
-    {"text": "x" * 40960}, {"text": "x" * 12000}, {"place": "\u0001" * 2000}])
+    {"icon": "Lunch"}, {"icon": "x" * 21},
+    {"icon": None}, {"icon": "lunch\n"}, {"text": "x" * 40960}, {"text": "x" * 12000}, {"place": "\u0001" * 2000}])
 def test_the_page_writes_nothing_the_format_does_not_have(change):
     assert _node([("block", "event", {**WORDS, **change}, 0, SAVED)]) == ["INVALID_INPUT"]
 
@@ -263,7 +264,7 @@ def test_a_sealed_text_is_known_by_its_first_bytes_and_its_size():
 def test_all_that_is_allowed_fits_and_no_more_is_written():
     days = [f"{2027 + n // 336}-{n // 28 % 12 + 1:02}-{n % 28 + 1:02}" for n in range(400)]
     ids = sorted(str(uuid.UUID(int=n << 90)) for n in range(1, 10002))
-    event = {**WORDS, "title": "\u0001" * 1000, "text": "\u03b1" * 2990, "place": "x" * 14,
+    event = {**WORDS, "title": "\u0001" * 1000, "text": "\u03b1" * 2990, "place": "x" * 14, "icon": "i" * 20,
              "when": [{**WORDS["when"][0], "without": days[:399]}], "people": ids[:200],
              "times": [[START + n * 86400, START + n * 86400 + 3600, 1] for n in range(400)]}
     note = {**NOTE, "text": "\u0001" * 599 + "abcd"}

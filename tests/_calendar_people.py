@@ -144,8 +144,8 @@ class People:
 
     def new(self, name, *invited, **more):
         """The draft of an event of an hour on 1 March 2027 at nine in Athens."""
-        return {"id": self.run(name, "desk.newId()"), "title": "Lunch", "text": "", "place": "", "state": "planned",
-                "when": [{"day": "2027-03-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}],
+        return {"id": self.run(name, "desk.newId()"), "title": "Lunch", "text": "", "place": "", "icon": "",
+                "state": "planned", "when": [{"day": "2027-03-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}],
                 "vote_ends": None, "people_visible": True, "may_propose": True, "readers": "nobody",
                 "people": [self.id[one] for one in invited], **more}
 

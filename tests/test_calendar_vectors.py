@@ -182,7 +182,9 @@ def test_the_server_opens_every_good_text_and_finds_what_was_sent_beside_it():
 # What the server was not told it does not look at: a page's reader refuses these, and a page reads back what it wrote.
 NOT_LOOKED_AT = {
     "a name in when it does not know", "a name in a rule it does not know", "a rule it does not know",
-    "a title that is a number", "nothing in when", "an empty entry in when", "an entry that is no object",
+    "a title that is a number", "an icon with a capital", "an icon with a digit", "an icon of 21 letters",
+    "an icon that is null", "an icon with a new line after it", "an icon that is a list",
+    "nothing in when", "an empty entry in when", "an entry that is no object",
     "an entry in another order", "a clock there is not", "an entry of whole days in an event of hours",
     "a rule without an end", "a rule with two ends", "a fifth Monday", "two entries in a planned event",
     "a week without days", "an eighth day of the week", "a week that starts on day 0", "a rule for no times",

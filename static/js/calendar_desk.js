@@ -412,7 +412,7 @@
         }
 
         /*
-         * `draft`: { id, base, title, text, place, when, state, vote_ends, people_visible, may_propose, people,
+         * `draft`: { id, base, title, text, place, icon, when, state, vote_ends, people_visible, may_propose, people,
          * readers, months, series, quiet }. `base` is the sheet it changes; `series` is { sheet, start } for an event
          * that is to stand for one time of a series. `quiet` asks nothing about keys, and gives none where there is a
          * question.
@@ -456,7 +456,7 @@
             const part = base ? base.event
                 : { series: its ? its.sheet.event.id : null, replaces: its ? its.start : null };
             return { drops, words: {
-                title: draft.title, text: draft.text, place: draft.place, when, times,
+                title: draft.title, text: draft.text, place: draft.place, icon: draft.icon || '', when, times,
                 months: !draft.months ? null : untouched ? draft.months : monthsOf(times),
                 all_day: Boolean(when[0].allDay), people_visible: draft.people_visible, may_propose: draft.may_propose,
                 state: draft.state, vote_ends: draft.state === 'vote' ? draft.vote_ends : null,
@@ -468,9 +468,9 @@
         function draftOf(sheet, changes = {}) {
             const { words } = sheet;
             if (!words) throw problem(sheet.why === 'locked' ? 'locked' : 'unopened');
-            const { title, text, place, when, state, vote_ends, people_visible, may_propose, months } = words;
-            return { ...asIs(sheet), title, text, place, when, state, vote_ends, people_visible, may_propose, months,
-                ...changes };
+            const { title, text, place, icon, when, state, vote_ends, people_visible, may_propose, months } = words;
+            return { ...asIs(sheet), title, text, place, icon, when, state, vote_ends, people_visible, may_propose,
+                months, ...changes };
         }
 
         // The words of a series whose time `start` is left out, has an event of its own, or takes place again.
@@ -703,9 +703,9 @@
         }
 
         /*
-         * Saves `events` of a file as this person's own, each { title, text, place, when, free }, and nobody is
-         * invited. They go to the server up to 20 at once, all of them or none. A request whose answer was lost is
-         * sent again as it is, which saves nothing twice. { in: how many came in, out: [{ event, says }], stopped,
+         * Saves `events` of a file as this person's own, each { title, text, place, when, free }. They have no icon,
+         * and nobody is invited. They go to the server up to 20 at once, all of them or none. A request whose answer
+         * was lost is sent again as it is, which saves nothing twice. { in: how many came in, out: [{ event, says }], stopped,
          * error }, where `error` is why the rest was left. `about`: { readers, told, stopped }.
          */
         async function bringIn(events, about) {

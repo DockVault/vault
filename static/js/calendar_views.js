@@ -10,6 +10,7 @@
  *     { id, from, to }            moments, or { id, allDay: true, first, last } as days ('2027-01-20')
  *     title                       null while the key is locked: the views then say "Busy", its times and whether it
  *                                 is cancelled, and nothing more whatever else the item holds
+ *     icon                        the organiser's (static/js/calendar_icons.js), or ''
  *     kind, called                its colour, one of KINDS, and what the person calls this kind of event
  *     place, room, call, join     what is written under the title; `join`: the call can be joined now
  *     answer                      'ask' (not answered yet), 'maybe', 'no', or nothing
@@ -384,6 +385,9 @@
 
         const known = (t) => typeof t.item.title === 'string';
         const nameOf = (t) => (known(t) ? t.item.title : 'Busy');
+        // The organiser's icon stands before the title; where there is no room for both, the title stays (calendar.css).
+        const titled = (t) => [known(t) && window.CalendarIcons.draw(t.item.icon),
+            nameOf(t)].filter(Boolean);
         const kindOf = (t) => (known(t) ? `cal-k-${KINDS.includes(t.item.kind) ? t.item.kind : 'grey'}` : 'cal-shut');
         function stateOf(t) {
             const answer = known(t) && { ask: 'is-ask', maybe: 'is-maybe', no: 'is-no' }[t.item.answer];
@@ -397,8 +401,8 @@
         // All that the picture says, in words.
         function label(t) {
             const i = t.item;
-            const more = known(t) ? [i.called, i.place, i.room && `room ${i.room}`, i.call && 'call',
-                i.private && 'private',
+            const more = known(t) ? [window.CalendarIcons.nameOf(i.icon), i.called, i.place,
+                i.room && `room ${i.room}`, i.call && 'call', i.private && 'private',
                 !i.gone && { ask: 'not answered yet', maybe: 'maybe', no: 'you said no' }[i.answer]] : [];
             return [nameOf(t), whenText(t), ...more, i.gone && 'cancelled'].filter(Boolean).join(', ');
         }
@@ -496,7 +500,9 @@
                 b.style.gridRow = p.at + 1;
                 b.classList.toggle('from-before', p.t.first < list[p.a]);
                 b.classList.toggle('goes-on', p.t.last > list[p.b - 1]);
-                b.append(el('span', '', nameOf(p.t)));
+                const name = el('span', '');
+                name.append(...titled(p.t));
+                b.append(name);
                 b.dataset.at = list[p.a];
                 row.append(b);
             }
@@ -554,7 +560,7 @@
             b.classList.toggle('one-line', tall < 62 || p.wide < p.of);
             const name = el('b', '');
             if (i.private && known(t)) name.append(icon('lock'));
-            name.append(nameOf(t));
+            name.append(...titled(t));
             b.append(name);
             const joins = i.join && known(t) && !i.gone;
             const narrow = p.wide < p.of || (joins && view() !== 'day');
@@ -638,14 +644,18 @@
             b.tabIndex = -1;
             b.classList.toggle('from-before', !first || p.t.first < begins);
             b.classList.toggle('goes-on', i < p.b - 1 || p.t.last > T.addDays(begins, 6));
-            b.append(el('span', '', first ? nameOf(p.t) : ' '));
+            const name = el('span', '');
+            name.append(...(first ? titled(p.t) : [' ']));
+            b.append(name);
             if (!first) b.setAttribute('aria-hidden', 'true');
             return b;
         }
         function monthLine(t) {
             const b = eventButton(t, 'cal-line');
             b.tabIndex = -1;
-            b.append(el('i', ''), el('span', '', nameOf(t)), el('time', '', clockText(t.a)));
+            const name = el('span', '');
+            name.append(...titled(t));
+            b.append(el('i', ''), name, el('time', '', clockText(t.a)));
             return b;
         }
 
@@ -669,7 +679,9 @@
             const b = button('cal-open', '', () => open(t, b), label(t));
             b.dataset.key = `event ${i.id} ${day}`;
             thing.set(b, t);
-            b.append(el('b', '', nameOf(t)));
+            const name = el('b', '');
+            name.append(...titled(t));
+            b.append(name);
             const said = i.gone ? 'Cancelled'
                 : known(t) && { ask: 'Not answered yet', maybe: 'Maybe', no: 'You said no' }[i.answer];
             const sub = el('small', '');

@@ -246,8 +246,16 @@ def test_an_answer_that_comes_after_a_later_one_changes_nothing(people):  # noqa
 
 # ---- the key ----
 
+# The page as it stands, without its scripts: the names of the icons, "Lunch or coffee" among them, are in one.
+WHOLE = """() => {
+    const page = document.documentElement.cloneNode(true);
+    page.querySelectorAll('script').forEach((one) => one.remove());
+    return page.outerHTML;
+}"""
+
+
 def test_while_the_key_is_locked_nothing_of_an_event_is_on_the_page(people):  # noqa: F811
-    people.save("ada", people.new("ada", text="The marked word", place="Pier 4"))
+    people.save("ada", people.new("ada", text="The marked word", place="Pier 4", icon="lunch"))
     page = Page(people, "ada").open()
     expect(page.event("Lunch")).to_be_visible()
     page.event("Lunch").click()
@@ -256,8 +264,8 @@ def test_while_the_key_is_locked_nothing_of_an_event_is_on_the_page(people):  # 
     page.settled()
     expect(page.window).to_have_count(0)
     expect(page.event("Busy")).to_be_visible()
-    whole = people.page.content()
-    assert not [word for word in ("Lunch", "The marked word", "Pier 4") if word in whole]
+    whole = people.page.evaluate(WHOLE)
+    assert not [word for word in ("Lunch", "The marked word", "Pier 4", "cal-its-icon") if word in whole]
     page.beside.get_by_role("button", name="Unlock").click()
     expect(page.event("Lunch")).to_be_visible()
     expect(page.beside).to_be_empty()
@@ -662,7 +670,7 @@ def test_an_event_changed_many_times_over_makes_no_page_look_as_often(people):  
 # ---- what is remembered, and signing out ----
 
 def test_signing_out_leaves_nothing_on_the_page_and_no_word_in_the_browser(people):  # noqa: F811
-    people.save("ada", people.new("ada", "bob", text="The marked word"))
+    people.save("ada", people.new("ada", "bob", text="The marked word", icon="lunch"))
     page = Page(people, "ada").open()
     page.event("Lunch").click()
     page.titled("Lunch")
@@ -670,7 +678,8 @@ def test_signing_out_leaves_nothing_on_the_page_and_no_word_in_the_browser(peopl
     expect(page.window).to_have_count(0)
     expect(page.root).to_be_empty()
     assert people.page.evaluate("() => document.getElementById('nav-calendar').style.display") == "none"
-    assert "The marked word" not in people.page.content() and "Lunch" not in people.page.content()
+    whole = people.page.evaluate(WHOLE)
+    assert not [word for word in ("Lunch", "The marked word", "cal-its-icon") if word in whole]
     kept = people.page.evaluate("() => ({ ...localStorage })")
     assert list(kept) == [f"dv-calendar-seen:{people.id['ada']}"]
     uuid, mark = r"[0-9a-f-]{36}", "[0-9a-f]{32}"

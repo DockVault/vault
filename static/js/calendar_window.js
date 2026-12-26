@@ -134,7 +134,7 @@
 
             const top = () => steps[steps.length - 1];
             function draw(step) {
-                heading.textContent = step.title;
+                heading.replaceChildren(...[window.CalendarIcons.draw(step.icon), step.title].filter(Boolean));
                 made.modal.querySelector('.modal-content').classList.toggle('is-wide', Boolean(step.wide));
                 place.replaceChildren(step.box);
                 made.foot.replaceChildren(...(step.foot || []));
@@ -470,7 +470,7 @@
             }
             // An answer that was just given has the focus again: it is said with its name.
             const answers = (foot[0] || box).querySelector('.cal-answers');
-            return { title: (w && w.title) || 'Event', box, foot,
+            return { title: (w && w.title) || 'Event', icon: w && w.icon, box, foot,
                 about: [...top.querySelectorAll('p'), ...place ? [place] : []],
                 focus: event.own ? foot[foot.length - 1]
                     : answers && (answers.querySelector('[aria-pressed="true"]') || answers.querySelector('button')) };

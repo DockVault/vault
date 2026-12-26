@@ -442,7 +442,7 @@
             const item = {
                 id: times.length > 1 ? `${e.id} ${start}` : e.id, event: e.id, start, answer, gone, own: may,
                 title: w ? w.title : sheet.why === 'locked' ? null : CLOSED,
-                place: w ? w.place : '', kind: own ? own.colour : 'teal', called: own && own.name,
+                place: w ? w.place : '', icon: w ? w.icon : '', kind: own ? own.colour : 'teal', called: own && own.name,
                 private: e.own && e.people.length === 1,
             };
             if (e.all_day) {

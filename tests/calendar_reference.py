@@ -45,6 +45,7 @@ class Damaged(ValueError):
 # --------------------------------------------------------------------------- what the words may be
 
 UUID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+ICON = re.compile(r"[a-z-]{1,20}")
 HASH = re.compile(r"[0-9a-f]{96}")
 DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
@@ -121,6 +122,7 @@ def is_entry(value) -> bool:
 
 def is_event(words) -> bool:
     if not (all(is_text(words[name]) for name in ("title", "text", "place"))
+            and (words["icon"] == "" or matches(ICON)(words["icon"]))
             and list_of(is_entry, 1)(words["when"])
             and list_of(is_time, 1)(words["times"]) and rising(time[0] for time in words["times"])
             and (words["months"] is None or is_months(words["months"]))
@@ -199,8 +201,8 @@ class Text:
 
 TEXTS = {
     "event": Text(b"DVC1", 40 * KIB, (0, 1), (
-        "title", "text", "place", "when", "times", "months", "all_day", "people_visible", "may_propose", "state",
-        "vote_ends", "people", "series", "replaces"), is_event),
+        "title", "text", "place", "icon", "when", "times", "months", "all_day", "people_visible", "may_propose",
+        "state", "vote_ends", "people", "series", "replaces"), is_event),
     "note": Text(b"DVA1", 4 * KIB, (0, 1), ("answer", "time", "revision", "text", "proposes"), is_note),
     "own": Text(b"DVB1", 512 * KIB, (0,), ("kinds", "of"), is_own),
     "list": Text(b"DVR1", 40 * KIB, (0,), ("revision", "text", "people"), is_list),

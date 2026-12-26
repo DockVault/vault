@@ -9,7 +9,7 @@ from _calendar_page import ROOT, at
 
 pytestmark = [pytest.mark.ui]
 
-SCRIPTS = ("calendar_time.js", "calendar_views.js", "calendar_form.js")
+SCRIPTS = ("calendar_time.js", "calendar_icons.js", "calendar_views.js", "calendar_form.js")
 BOB = "b-bob"
 START = {"title": "Lunch", "people": [], "readers": None,
          "when": [{"day": "2027-03-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}]}
