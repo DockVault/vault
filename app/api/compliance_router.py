@@ -1175,9 +1175,9 @@ def vault_picker(owner: str = Query(..., min_length=1, max_length=255),
                                          resource_type="user", resource_id=str(person.id),
                                          details={"vaults": len(out)}))
         db.commit()
-    from app.core import case_chats
+    from app.core import case_chats, case_events
     return {"owner": {"id": str(person.id), "username": person.username}, "vaults": out,
-            **case_chats.to_pick(db, current_user, person)}
+            **case_chats.to_pick(db, current_user, person), "calendar": case_events.to_pick(db, person)}
 
 
 # --------------------------------------------------------------------------- a vault's owner

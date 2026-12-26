@@ -43,6 +43,14 @@ def items(db, case) -> list:
     return [rules.ScopeItem(rules.PERSON_EVENTS, who) for who in subjects(db, case)]
 
 
+def to_pick(db, person) -> int:
+    """How many events ``person`` is in: what a case could cover of their calendar, for choosing."""
+    from sqlalchemy import func
+    from app.core.models import CalendarPerson
+    return int(db.query(func.count()).select_from(CalendarPerson).filter(CalendarPerson.user_id == person.id)
+               .scalar() or 0)
+
+
 def subjects(db, case) -> List[uuid.UUID]:
     """Whose calendars ``case`` covers now (or asks for, while it waits)."""
     from app.core.models import ComplianceCaseScope as S

@@ -385,6 +385,14 @@ def test_whose_calendars_a_case_covers_is_said_to_who_may_know(db, people):  # n
 
 # --------------------------------------------------------------------------- the routes
 
+def test_the_events_somebody_is_in_are_counted_for_choosing_and_no_others(db, people):  # noqa: F811
+    left = _event(db, people.otto, people.olga)
+    for event in (_event(db, people.olga), _event(db, people.otto, people.olga), _event(db, people.otto)):
+        assert event.id
+    _gone(db, left, people.olga, since=THEN)
+    assert (ce.to_pick(db, people.olga), ce.to_pick(db, people.otto), ce.to_pick(db, people.uma)) == (2, 3, 0)
+
+
 def test_the_routes_take_the_calendars_beside_the_vaults(db, people, monkeypatch):  # noqa: F811
     monkeypatch.setattr(cr, "STEP_UP_HOLD_PLACE", lambda *_a, **_k: None)
     monkeypatch.setattr(cr, "_code_session", lambda: contextlib.nullcontext(db))

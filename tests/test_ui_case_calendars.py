@@ -1,0 +1,256 @@
+"""Calendars in a compliance case, in a real browser (static/js/compliance.js): the auditor finds a person's calendar
+beside their vaults and asks for it; the approver reads whose calendar it is; the auditor reads a month of it in the
+workspace, an event that only its people can open too, and what was written with an answer; the person sees on Access to
+my vaults that it was read. Then a phone, one screen at a time, and a narrowing.
+
+The events are written into the stack's database as a page and the server would leave them, their texts sealed here.
+Waits are on state, never on time (the timing rules of the browser tests).
+"""
+import base64
+import json
+import os
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from playwright.sync_api import Browser, expect
+
+import calendar_reference as ref
+from _account_change_helpers import in_api_container
+from _auditor_helpers import forget_grants, grant_right, new_auditor_account, two_admins
+from _owner_notice_helpers import approved_case, forget_cases, owner_with_vault
+from conftest import BASE_URL
+from test_ui_compliance import (
+    JUSTIFICATION, NOTE, PHONE, _close, _compliance, _confirm_dialog, _errors, _fits, _login, _page, _step_up)
+
+pytestmark = pytest.mark.ui
+
+NOW = datetime.now(timezone.utc)
+HERE = NOW.replace(day=10, hour=9, minute=0, second=0, microsecond=0)
+NEXT = (HERE.replace(day=1) + timedelta(days=40)).replace(day=10, hour=0)
+WORDS = dict(title="", text="", place="", icon="", when=[], times=[], months=None, all_day=False, people_visible=True,
+             may_propose=True, state="planned", vote_ends=None, people=None, series=None, replaces=None, asked=1,
+             along=None, beside=[])
+
+SEED = """
+import base64, json, uuid
+from datetime import datetime, timedelta
+from app.core import models as m
+from app.core.database import SessionLocal
+from app.core.security import seal_item_key
+given = json.loads({given!r})
+db = SessionLocal()
+moment = lambda s: datetime(1970, 1, 1) + timedelta(seconds=s)
+def copy(kind, id_, text, key):
+    db.add(m.ItemKeyCopy(kind=kind, item_id=id_, number=1, holder="server", sealed_key=seal_item_key(
+        base64.b64decode(key), text, kind=kind, item_id=id_, number=1, holder="server")))
+for e in given["events"]:
+    id_, by, text = uuid.UUID(e["id"]), uuid.UUID(e["by"]), base64.b64decode(e["text"])
+    start, end = moment(e["times"][0][0]), moment(e["times"][-1][1])
+    db.add(m.CalendarEvent(id=id_, organiser_id=by, made_by=by, revision=1, readers=e["readers"], sealed_text=text,
+                           text_sha384="0" * 96, month_from=start.year * 100 + start.month,
+                           month_to=end.year * 100 + end.month, changed_at=datetime.utcnow(), all_day=e["all_day"],
+                           people_visible=e["visible"]))
+    db.flush()
+    db.add_all([m.CalendarTime(event_id=id_, starts_at=moment(a), ends_at=moment(b), what=w) for a, b, w in e["times"]])
+    db.add_all([m.CalendarPerson(event_id=id_, user_id=uuid.UUID(who), added_at=datetime.utcnow())
+                for who in e["people"]])
+    if e["readers"] == "server":
+        copy("event", id_, text, e["key"])
+for a in given["answers"]:
+    id_, note = uuid.UUID(a["id"]), base64.b64decode(a["text"])
+    db.add(m.CalendarAnswer(id=id_, event_id=uuid.UUID(a["event"]), user_id=uuid.UUID(a["by"]), answer=a["answer"],
+                            revision=1, number=1, time_at=moment(-1), readers="server", sealed_note=note,
+                            sealed_organiser_key="k", organiser_key_sha384="0", sealed_own_key="k",
+                            own_key_sha384="0", sender_key="s"))
+    copy("answer", id_, note, a["key"])
+db.commit()
+"""
+
+
+def _sealed(kind, words, by, thing, copies):
+    key = os.urandom(32)
+    block = ref.make_block(kind, ref.spell(words), copies=copies, saved_at=0)
+    text = ref.seal_text(key, block, by, thing, 1, blob_id=os.urandom(16), nonce=os.urandom(12))
+    return {"text": base64.b64encode(text).decode(), "key": base64.b64encode(key).decode()}
+
+
+def _event(by, *people, at, long=timedelta(hours=1), readers="server", **words):
+    id_, start = str(uuid.uuid4()), int(at.timestamp())
+    said = {**WORDS, "times": [[start, start + int(long.total_seconds()), 0]], **words}
+    return {"id": id_, "by": by, "people": [by, *people], "times": said["times"], "readers": readers,
+            "all_day": said["all_day"], "visible": said["people_visible"],
+            **_sealed("event", said, by, id_, 1 if readers == "server" else 0)}
+
+
+def _answer(event, by, answer, text):
+    id_ = str(uuid.uuid4())
+    words = dict(answer=answer, time=-1, revision=1, to=None, text=text, proposes=None)
+    return {"id": id_, "event": event["id"], "by": by, "answer": answer, **_sealed("note", words, by, event["id"], 1)}
+
+
+@pytest.fixture(scope="module")
+def world(admin):
+    with two_admins(admin) as admins:
+        uma, uma_c, codes = new_auditor_account(admin)
+        grant_right(admins, uma["id"])
+        olga, olga_c, vid = owner_with_vault(admin)
+        otto = admin.create_user()
+        made = []
+        budget = _event(otto["id"], olga["id"], at=HERE, title="Budget", text="Bring the figures", place="Room 4")
+        closed = _event(otto["id"], olga["id"], at=HERE + timedelta(days=1), readers="nobody", title="Not for you")
+        quiet = _event(otto["id"], olga["id"], at=HERE + timedelta(days=2), title="Farewell", people_visible=False)
+        away = _event(olga["id"], at=NEXT, long=timedelta(days=2), title="Away", all_day=True)
+        given = {"events": [budget, closed, quiet, away],
+                 "answers": [_answer(budget, olga["id"], "maybe", "I may be late")]}
+        try:
+            in_api_container(SEED.format(given=json.dumps(given)))
+            yield {"admins": admins, "uma": uma, "uma_c": uma_c, "codes": codes, "olga": olga, "otto": otto,
+                   "vid": vid, "budget": budget, "closed": closed, "quiet": quiet, "away": away, "cases": made}
+        finally:
+            forget_cases(made, [vid])
+            forget_grants(uma["id"])
+            for u in (olga, otto):
+                try:
+                    admin.delete_user(u["id"])
+                except Exception:  # noqa: BLE001 -- best-effort cleanup
+                    pass
+
+
+def _row(page, event):
+    return page.locator(f'.cmp-calendar-event[data-event-id="{event["id"]}"]')
+
+
+def test_a_calendar_is_asked_for_approved_and_read(browser: Browser, world):
+    uma, codes, olga, otto = world["uma"], world["codes"], world["olga"], world["otto"]
+    bob, _bob_c, bob_codes = world["admins"]["bob"]
+    u, b, o = (_page(browser, "v2", at=BASE_URL) for _ in range(3))
+    try:
+        # Asked for: by itself it is read, never held; the preview says what the person will be told.
+        _login(u, uma, codes)
+        _compliance(u)
+        u.locator(".cmp-new-case").click()
+        sheet = u.locator("#cmp-new-case.active")
+        sheet.locator("select").nth(0).select_option("internal_investigation")
+        sheet.locator("select").nth(1).select_option("legal_obligation")
+        sheet.locator("textarea").nth(0).fill(JUSTIFICATION)
+        sheet.locator("textarea").nth(1).fill(NOTE)
+        sheet.locator(".cmp-pick-row input").fill(olga["_username"])
+        sheet.locator(".cmp-pick").click()
+        calendar = sheet.locator(f'.cmp-vault-picker input[data-picks="person_events:{olga["id"]}"]')
+        expect(calendar).to_be_visible(timeout=15000)
+        expect(sheet.locator(".cmp-check", has_text="Their calendar")).to_contain_text("4 events")
+        calendar.check()
+        hold = sheet.locator(".cmp-check", has_text="Place a legal hold").locator("input")
+        expect(hold).to_be_disabled()
+        expect(sheet.locator(".cmp-new-summary")).to_contain_text(
+            f"asks to read the calendar of {olga['_username']} for")
+        expect(sheet.locator(".cmp-preview")).to_contain_text("Each time a calendar is read it is listed")
+        sheet.locator(f'.cmp-picked-row[data-picked="person_events:{olga["id"]}"] button').click()
+        expect(calendar).not_to_be_checked()
+        calendar.check()
+        sheet.locator(f'.cmp-vault-picker input[data-vault-id="{world["vid"]}"]').check()
+        expect(sheet.locator(".cmp-preview")).to_contain_text("Every file opened, and each time a calendar is read,")
+        sheet.locator(".cmp-send").scroll_into_view_if_needed()
+        sheet.locator(".cmp-send").click()
+        _step_up(u, uma, codes)
+        head = u.locator(".cmp-case .cmp-case-head .cmp-status")
+        expect(head).to_have_attribute("data-status", "pending", timeout=15000)
+        case_id = u.locator(".cmp-case").get_attribute("data-case-id")
+        world["cases"].append(case_id)
+
+        # bob reads whose calendar, and approves.
+        _login(b, bob, bob_codes)
+        _compliance(b)
+        b.locator(f'.cmp-case-row[data-case-id="{case_id}"]').click()
+        expect(b.locator(".cmp-case-calendars")).to_contain_text(olga["_username"], timeout=15000)
+        expect(b.locator(".cmp-summary-line")).to_contain_text("read the calendar of " + olga["_username"])
+        b.locator(".cmp-approve").click()
+        expect(b.locator("#confirm-modal.active")).to_contain_text("open the files and read the calendars.")
+        _confirm_dialog(b)
+        _step_up(b, bob, bob_codes)
+        expect(b.locator(".cmp-case-head .cmp-status")).to_have_attribute("data-status", "active", timeout=15000)
+
+        # uma reads this month of it.
+        _compliance(u)
+        u.locator(f'.cmp-case-row[data-case-id="{case_id}"]').click()
+        u.locator(".cmp-open-ws").click()
+        u.locator('.cmp-ws-tab[data-tab="calendars"]').click()
+        u.locator(f'.cmp-calendar-item[data-person-id="{olga["id"]}"]').click()
+        budget = _row(u, world["budget"])
+        expect(budget).to_contain_text("Bring the figures", timeout=15000)
+        for text in ("Budget", "Room 4", otto["_username"], olga["_username"] + " (maybe)"):
+            expect(budget).to_contain_text(text)
+        closed = _row(u, world["closed"])
+        expect(closed).to_contain_text("An event that only its people can read")
+        expect(closed).to_contain_text(olga["_username"] + " (no answer)")
+        expect(closed).not_to_contain_text("Not for you")
+        expect(_row(u, world["quiet"])).to_contain_text("Who else is invited is shown to the organiser only")
+        expect(_row(u, world["quiet"])).not_to_contain_text(olga["_username"])
+        expect(u.locator(".cmp-ws-calendars .cmp-watermark")).to_contain_text(uma["_username"])
+        budget.locator(".cmp-calendar-notes-open").click()
+        expect(budget.locator(".cmp-calendar-note")).to_contain_text("I may be late")
+
+        # The month after, by its button: whole days are the days they were written as.
+        expect(u.locator(".cmp-calendar-before")).to_be_disabled()
+        u.locator(".cmp-calendar-after").click()
+        away = _row(u, world["away"])
+        expect(away).to_contain_text("Away")
+        expect(away.locator(".cmp-calendar-time")).to_contain_text("all day")
+        expect(budget).to_have_count(0)
+        expect(u.locator(".cmp-calendar-after")).to_be_disabled()
+
+        # olga sees each reading on her page.
+        _login(o, olga)
+        o.evaluate("() => openMyAccess()")
+        card = o.locator(f'#my-access-modal .my-access-case[data-case-id="{case_id}"]')
+        expect(card.locator(".my-access-calendar-covers")).to_contain_text("It covers the events you are in",
+                                                                            timeout=15000)
+        reads = card.locator(".my-access-calendar-read")
+        expect(reads).to_have_count(3)
+        expect(reads.nth(0)).to_contain_text("1 event read")
+        expect(reads.nth(1)).to_contain_text("what was written with the answers to 1 event read")
+        expect(reads.nth(2)).to_contain_text("3 events read")
+        for p in (u, b, o):
+            assert _errors(p) == [], _errors(p)
+    finally:
+        for p in (u, b, o):
+            _close(p)
+
+
+@pytest.mark.parametrize("ui", ["v2", "v1"])
+def test_a_case_of_calendars_alone_on_a_phone(browser: Browser, world, ui):
+    olga, otto = world["olga"], world["otto"]
+    case = approved_case(world["admins"], (world["uma"], world["uma_c"], world["codes"]), [], hold=False,
+                         scope=[{"kind": "person_events", "target_id": who["id"]} for who in (olga, otto)])
+    world["cases"].append(case["id"])
+    page = _page(browser, ui, PHONE, at=BASE_URL)
+    try:
+        _login(page, world["uma"], world["codes"])
+        _compliance(page, drawer=True)
+        page.locator(f'.cmp-case-row[data-case-id="{case["id"]}"]').click()
+        expect(page.locator(".cmp-case-calendars")).to_be_visible(timeout=15000)
+        _fits(page)
+        page.locator(".cmp-open-ws").click()
+        expect(page.locator(".cmp-ws-calendars .cmp-chat-list")).to_be_visible(timeout=15000)
+        expect(page.locator('.cmp-ws-tab[data-tab="files"]')).to_have_count(0)
+        page.locator(f'.cmp-calendar-item[data-person-id="{olga["id"]}"]').click()
+        expect(_row(page, world["budget"])).to_contain_text("Budget", timeout=15000)
+        expect(page.locator(".cmp-ws-calendars .cmp-chat-list")).to_be_hidden()
+        _fits(page)
+        page.locator(".cmp-ws-calendars .cmp-chat-back").click()
+        expect(page.locator(".cmp-ws-calendars .cmp-chat-list")).to_be_visible()
+        expect(page.locator(".cmp-calendar-read")).to_be_hidden()
+
+        # Narrowed to otto's: olga's is read no more.
+        page.locator(".cmp-ws .cmp-back, .cmp-ws-head button").first.click()
+        page.locator(".cmp-narrow").click()
+        sheet = page.locator("#cmp-narrow-sheet.active")
+        sheet.locator(f'input[data-calendar-of="{olga["id"]}"]').uncheck()
+        _fits(page)
+        sheet.get_by_role("button", name="Narrow", exact=True).click()
+        expect(sheet).to_have_count(0, timeout=15000)
+        expect(page.locator(".cmp-case-calendars dt")).to_have_text([otto["_username"]], timeout=15000)
+        assert _errors(page) == [], _errors(page)
+    finally:
+        _close(page)

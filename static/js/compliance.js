@@ -246,12 +246,22 @@
         return box;
     }
 
-    // That a case covers their calendar.
+    // That a case covers their calendar, and each time the auditor read some of it: when, and how many events.
     function ownCalendar(c) {
         const box = el('div', 'my-access-calendar');
         box.appendChild(el('div', 'text-tertiary text-sm', 'Your calendar in it'));
         box.appendChild(el('div', 'my-access-calendar-covers', (c.calendar_now ? 'It covers ' : 'It covered ')
             + 'the events you are in, your own and those you are invited to.'));
+        const reads = c.calendar_read || [];
+        if (!reads.length) box.appendChild(el('div', 'text-sm', 'No events read or exported so far.'));
+        reads.forEach((r) => {
+            const line = el('div', 'my-access-calendar-read text-sm');
+            const events = r.events + (r.events === 1 ? ' event' : ' events');
+            line.append(el('span', 'my-access-when', when(r.at)), el('span', null, ' '
+                + (r.notes && !r.exported ? 'what was written with the answers to ' + events + ' read'
+                    : events + (r.exported ? ' exported' : ' read'))));
+            box.appendChild(line);
+        });
         return box;
     }
 
@@ -1082,29 +1092,37 @@
 
     function roomLabel(r) { return r.name ? 'the room “' + r.name + '”' : 'the secure room ' + String(r.room_id || r.id).slice(0, 8); }
 
+    const andList = (xs) => (xs.length > 1 ? xs.slice(0, -1).join(', ') + ' and ' : '') + xs[xs.length - 1];
+
+    // Whose calendars a case covers: "the calendars of olga and otto".
+    function calendarsOfText(of) {
+        const whose = (of || []).map((p) => p.username || 'an account since deleted');
+        return whose.length ? 'the calendar' + (whose.length > 1 ? 's' : '') + ' of ' + andList(whose) : 'calendars';
+    }
+
     // Whose chats a case covers, in words: "the chats of olga and otto, and the channels of the room “Iris”".
     function chatsOfText(of) {
         // A hold's view marks each person or room the case no longer reads (its hold keeps their chats all the same).
         const gone = (x, text) => text + (x.no_longer_read ? ' (held, no longer read by the case)' : '');
         const people = ((of || {}).people || []).map((p) => gone(p, p.username || 'an account since deleted'));
         const rooms = ((of || {}).rooms || []).map((r) => gone(r, roomLabel(r)));
-        const and = (xs) => (xs.length > 1 ? xs.slice(0, -1).join(', ') + ' and ' : '') + xs[xs.length - 1];
         const out = [];
-        if (people.length) out.push('the chats of ' + and(people));
-        if (rooms.length) out.push('the channels of ' + and(rooms));
+        if (people.length) out.push('the chats of ' + andList(people));
+        if (rooms.length) out.push('the channels of ' + andList(rooms));
         return out.length ? out.join(', and ') : 'chats';
     }
 
     function summaryLine(c) {
         const owners = Array.from(new Set((c.vaults || []).map((v) => v.owner).filter(Boolean)));
         const asks = [];
-        if ((c.vaults || []).length || !c.chats) {
+        if ((c.vaults || []).length || !(c.chats || c.calendars)) {
             asks.push('view files' + (c.can_export ? ' and export copies' : '') + ' in ' + plural((c.vaults || []).length, 'vault')
                 + (owners.length ? ' of ' + owners.join(', ') : ''));
         }
-        if (c.chats) asks.push('read ' + (c.can_export ? 'and export ' : '') + chatsOfText(c.chats_of));
+        const reads = [c.chats && chatsOfText(c.chats_of), c.calendars && calendarsOfText(c.calendars_of)].filter(Boolean);
+        if (reads.length) asks.push('read ' + (c.can_export ? 'and export ' : '') + reads.join(', and '));
         let text = (c.auditor || 'The auditor') + ' asks to ' + asks.join(', and to ') + ' for ' + plural(c.access_days || 0, 'day');
-        if (c.files_from || c.files_to) text += ', ' + (c.chats ? 'files and messages' : 'files') + ' from ' + (day(c.files_from) || 'the start') + ' to ' + (day(c.files_to) || 'now');
+        if (c.files_from || c.files_to) text += ', ' + andList(['files', c.chats && 'messages', c.calendars && 'events'].filter(Boolean)) + ' from ' + (day(c.files_from) || 'the start') + ' to ' + (day(c.files_to) || 'now');
         text += '. Purpose: ' + (PURPOSES[c.purpose] || c.purpose) + '. Legal basis: ' + (BASES[c.legal_basis] || c.legal_basis)
             + (c.lia_reference ? ' (assessment ' + c.lia_reference + ')' : '') + '.';
         if (c.special_category) text += ' Special-category data, Art. 9(2)' + (ART9[c.art9_condition] ? ' ' + ART9[c.art9_condition] : '') + '.';
@@ -1163,7 +1181,7 @@
     }
 
     const PEOPLE_WHY = { named: 'named in the request', owner: 'owns a vault in it, or is an admin of its room',
-        custodian: 'all their vaults, or their chats, are in it' };
+        custodian: 'all their vaults, their chats or their calendar are in it' };
 
     function drawCase(c, holds) {
         const r = root();
@@ -1224,6 +1242,17 @@
                 ]));
             } else card.appendChild(el('p', 'text-sm', 'The case covers chats.'));
             card.appendChild(el('p', 'text-secondary text-sm', 'The people whose chats they are, and a room\'s admins, are told as a vault\'s owner is. The others in a conversation are not.'));
+            page.appendChild(card);
+        }
+        if (c.calendars) {
+            const card = el('section', 'card cmp-card cmp-case-calendars');
+            card.appendChild(el('h3', 'cmp-h', 'Calendars'));
+            const whose = c.calendars_of || [];
+            if (whose.length) {
+                card.appendChild(lines(whose.map((p) => [p.username || 'an account since deleted',
+                    'the events they are in, their own and those they are invited to'])));
+            } else card.appendChild(el('p', 'text-sm', 'The case covers calendars.'));
+            card.appendChild(el('p', 'text-secondary text-sm', 'The people whose calendars they are are told as a vault\'s owner is. The others in an event are not.'));
             page.appendChild(card);
         }
         const vcard = el('section', 'card cmp-card cmp-vaults');
@@ -1295,7 +1324,8 @@
         if (may.approve && may.approve.may) {
             bar.appendChild(button('Approve', 'btn-primary cmp-approve', () => run(async () => {
                 const sure = typeof showConfirm === 'function' ? await showConfirm(
-                    'Approve case access as described? The owners are told at once, and the auditor can open the files' + (c.chats ? ' and read the chats.' : '.'),
+                    'Approve case access as described? The owners are told at once, and the auditor can open the files'
+                        + (c.chats || c.calendars ? ' and read the ' + [c.chats && 'chats', c.calendars && 'calendars'].filter(Boolean).join(' and the ') : '') + '.',
                     'Approve the case', null, 'Approve') : true;
                 if (!sure) throw problem(0, null, 'Not approved.');
                 await cmp('/compliance/cases/' + c.id + '/approve', { method: 'POST', headers: version });
@@ -1386,6 +1416,13 @@
             chatBoxes.push(ch.box);
             s.body.appendChild(ch.label);
         });
+        const calendarBoxes = [];
+        (c.calendars_of || []).forEach((p) => {
+            const ch = check('Calendar of ' + (p.username || 'an account since deleted'), true);
+            ch.box.dataset.calendarOf = p.user_id;
+            calendarBoxes.push(ch.box);
+            s.body.appendChild(ch.label);
+        });
         const from = input('date', { value: c.files_from ? c.files_from.slice(0, 10) : '' });
         const to = input('date', { value: c.files_to ? c.files_to.slice(0, 10) : '' });
         s.body.append(field('Files from', from), field('Files to', to));
@@ -1394,13 +1431,16 @@
         const go = button('Narrow', 'btn-primary', async () => {
             const kept = boxes.filter((b) => b.checked).map((b) => ({ kind: 'vault', target_id: b.dataset.vaultId }));
             const chats = chatBoxes.filter((b) => b.checked).map((b) => ({ kind: b.dataset.chatKind, target_id: b.dataset.targetId }));
-            if (!kept.length && !chats.length) {
-                fail(problem(0, null, 'Keep at least one vault' + (chatBoxes.length ? ' or chat' : '') + ', or close the case.'), msg);
+            const calendars = calendarBoxes.filter((b) => b.checked).map((b) => ({ kind: 'person_events', target_id: b.dataset.calendarOf }));
+            if (!kept.length && !chats.length && !calendars.length) {
+                fail(problem(0, null, 'Keep at least one vault' + (chatBoxes.length ? ' or chat' : '')
+                    + (calendarBoxes.length ? ' or calendar' : '') + ', or close the case.'), msg);
                 return;
             }
             const body = {};
             if (boxes.length) body.scope = kept;
             if (chatBoxes.length) body.chats = chats;
+            if (calendarBoxes.length) body.calendars = calendars;
             if (from.value) body.files_from = from.value + 'T00:00:00Z';
             if (to.value) body.files_to = to.value + 'T23:59:59Z';
             go.disabled = true;
@@ -1423,20 +1463,24 @@
         const until = new Date(Date.now() + days * 86400000);
         const who = (signedInUser() && signedInUser().username) || 'the auditor';
         const does = [];
-        if (f.vaults || !f.chats) does.push('view files' + (f.export ? ' and export copies' : ''));
-        if (f.chats) does.push('read ' + (f.export ? 'and export ' : '') + 'chats');
+        const read = [f.chats && 'chats', f.calendars && 'calendars'].filter(Boolean);
+        const times = [f.chats && 'messages', f.calendars && 'a calendar'].filter(Boolean).join(' or ')
+            + (f.calendars ? ' is read' : ' are read');
+        if (f.vaults || !read.length) does.push('view files' + (f.export ? ' and export copies' : ''));
+        if (read.length) does.push('read ' + (f.export ? 'and export ' : '') + read.join(' and '));
         return 'Case (number given at approval) · Purpose: ' + (PURPOSES[f.purpose] || '-').toLowerCase() + ' · Legal basis: '
             + (BASES[f.legal_basis] || '-').toLowerCase() + '. ' + who + ' (auditor) can ' + does.join(', and ')
             + ' until about ' + until.toLocaleDateString(undefined, { dateStyle: 'medium' }) + '. '
             + (f.hold ? 'A legal hold keeps files deleted from your vaults' + (f.chats ? ', and messages deleted or changed,' : '')
                 + ' until the case ends. ' : '')
-            + (f.chats ? (f.vaults ? 'Every file opened, and each time messages are read,' : 'Each time messages are read it') : 'Every file opened')
+            + (read.length ? (f.vaults ? 'Every file opened, and each time ' + times + ',' : 'Each time ' + times + ' it') : 'Every file opened')
             + ' is listed on Access to my vaults, as it happens.'
             + (f.note ? ' The auditor\'s note: “' + f.note + '”' : '');
     }
 
-    // What else of the person found may be chosen: their chats; of each secure room they are in, its vaults (with
-    // ``rooms``) and its channels. ``also`` holds the chosen ones, by 'kind:id'. Where both are offered, a room's
+    // What else of the person found may be chosen: their chats; their calendar (with ``rooms``: for a case, not for a
+    // hold placed on its own); of each secure room they are in, its vaults (with ``rooms``) and its channels.
+    // ``also`` holds the chosen ones, by 'kind:id'. Where both are offered, a room's
     // channels chosen without its vaults say that a hold keeps the files the channels point at, which the case opens
     // only with the vaults.
     function alsoPicker(out, rooms, also, changed) {
@@ -1458,6 +1502,10 @@
         if (out.chats) {
             nodes.push(add('person_chats', out.owner.id, 'Their chats · ' + plural(out.chats, 'conversation'),
                 'Chats of ' + who, 'the chats of ' + who, out.chats));
+        }
+        if (rooms && out.calendar) {
+            nodes.push(add('person_events', out.owner.id, 'Their calendar · ' + plural(out.calendar, 'event'),
+                'Calendar of ' + who, 'the calendar of ' + who, out.calendar));
         }
         (out.rooms || []).forEach((r) => {
             if (!r.channels && !(rooms && r.vaults)) return;
@@ -1523,22 +1571,25 @@
         (prefill.vaults || []).forEach((v) => scope.set(String(v.id), { owner: v.owner || null, label: v.label || ('Vault ' + String(v.id).slice(0, 8)) }));
 
         const given = Array.from(scope.keys()).join();
-        const also = new Map();      // 'kind:id' -> {kind, id, label, words, count}: a room's vaults, its channels, a person's chats
-        const chatsIn = () => Array.from(also.values()).filter((a) => a.kind !== 'room');
+        const also = new Map();      // 'kind:id' -> {kind, id, label, words, count}: a room's vaults, its channels, a person's chats, their calendar
+        const readIn = () => Array.from(also.values()).filter((a) => a.kind !== 'room');
+        const calendarsIn = () => readIn().filter((a) => a.kind === 'person_events');
+        const chatsIn = () => readIn().filter((a) => a.kind !== 'person_events');
         const vaultsIn = () => scope.size + Array.from(also.values()).filter((a) => a.kind === 'room').reduce((n, a) => n + a.count, 0);
 
         const sumLine = el('p', 'cmp-summary-line cmp-new-summary');
         const msg = el('div');
         function state() {
             return { purpose: purpose.value, legal_basis: basis.value, days: days.value, export: exp.box.checked,
-                hold: hold.box.checked, note: note.value.trim(), vaults: vaultsIn() > 0, chats: chatsIn().length > 0 };
+                hold: hold.box.checked, note: note.value.trim(), vaults: vaultsIn() > 0, chats: chatsIn().length > 0,
+                calendars: calendarsIn().length > 0 };
         }
         function redraw() {
             liaField.hidden = basis.value !== 'legitimate_interests';
             art9Field.hidden = !art9.box.checked;
             if (!holdTouched) hold.box.checked = ['internal_investigation', 'litigation_hold', 'regulator_request', 'security_incident'].includes(purpose.value)
-                && (vaultsIn() > 0 || !chatsIn().length);       // a hold names a vault: chats on their own are only read
-            hold.box.disabled = !vaultsIn() && chatsIn().length > 0;
+                && (vaultsIn() > 0 || !readIn().length);        // a hold names a vault: chats on their own are only read
+            hold.box.disabled = !vaultsIn() && readIn().length > 0;
             if (hold.box.disabled) hold.box.checked = false;
             preview.replaceChildren(el('div', 'text-tertiary text-sm', 'What the owners will read'), el('div', 'cmp-preview-text', ownerPreview(state())));
             picked.replaceChildren();
@@ -1564,8 +1615,8 @@
             Dialogs.unsaved(s.modal, also.size > 0 || Array.from(scope.keys()).join() !== given
                 || !!(finds && finds.people().length));
             const asks = [];
-            if (vaultsIn() || !chatsIn().length) asks.push('view files' + (exp.box.checked ? ' and export copies' : '') + ' in ' + plural(vaultsIn(), 'vault'));
-            if (chatsIn().length) asks.push('read ' + (exp.box.checked ? 'and export ' : '') + chatsIn().map((a) => a.words).join(', and '));
+            if (vaultsIn() || !readIn().length) asks.push('view files' + (exp.box.checked ? ' and export copies' : '') + ' in ' + plural(vaultsIn(), 'vault'));
+            if (readIn().length) asks.push('read ' + (exp.box.checked ? 'and export ' : '') + readIn().map((a) => a.words).join(', and '));
             sumLine.textContent = 'The approver will read: ' + ((signedInUser() && signedInUser().username) || 'you') + ' asks to '
                 + asks.join(', and to ') + ' for '
                 + plural(parseInt(days.value, 10) || 14, 'day') + '. Purpose: ' + (PURPOSES[purpose.value] || '–') + '. Legal basis: '
@@ -1609,7 +1660,7 @@
         byOwner.append(pickRow);
         const putAway = findsAccount(byOwner, pickOwner, find);
         const pickerBox = el('div', 'cmp-picker-box');
-        pickerBox.append(field('Vaults and chats: find them by their owner', byOwner,
+        pickerBox.append(field('Vaults, chats and calendars: find them by their owner', byOwner,
             'Each search is recorded. A name shows only where you can read the vault, or are in the room, already.'));
 
         const grid = el('div', 'cmp-form-grid');
@@ -1619,7 +1670,7 @@
                 'Named here, they cannot approve it, and the case is kept from them.'),
             field('Note to the owners', note), preview, pickerBox, picked);
         const grid2 = el('div', 'cmp-form-grid');
-        grid2.append(field('Files from', from, 'Messages too.'), field('Files to', to, 'Messages too.'), field('Days of access', days));
+        grid2.append(field('Files from', from, 'Messages too, and events by when they take place.'), field('Files to', to, 'Messages and events too.'), field('Days of access', days));
         s.body.append(grid2, exp.label, override.label, hold.label, sumLine, msg);
         const send = button('Ask for approval', 'btn-primary cmp-send', async () => {
             const body = {
@@ -1636,7 +1687,7 @@
             if (from.value) body.files_from = from.value + 'T00:00:00Z';
             if (to.value) body.files_to = to.value + 'T23:59:59Z';
             if (!body.purpose || !body.legal_basis) { fail(problem(0, null, 'Choose the purpose and the legal basis.'), msg); return; }
-            if (!body.scope.length) { fail(problem(0, null, 'Choose at least one vault, or someone\'s chats.'), msg); return; }
+            if (!body.scope.length) { fail(problem(0, null, 'Choose at least one vault, or someone\'s chats or calendar.'), msg); return; }
             send.disabled = true;
             try {
                 const out = await cmp('/compliance/cases', { json: body });
@@ -2003,8 +2054,9 @@
         const tools = el('div', 'cmp-ws-tools');
         const tabFiles = button('Files', 'btn-secondary cmp-ws-tab', () => switchTab('files'), { 'data-tab': 'files' });
         const tabLog = button('Case log', 'btn-secondary cmp-ws-tab', () => switchTab('log'), { 'data-tab': 'log' });
-        if (WS.vaults.length || !c.chats) tools.appendChild(tabFiles);
+        if (WS.vaults.length || !(c.chats || c.calendars)) tools.appendChild(tabFiles);
         if (c.chats) tools.appendChild(button('Chats', 'btn-secondary cmp-ws-tab', () => switchTab('chats'), { 'data-tab': 'chats' }));
+        if (c.calendars) tools.appendChild(button('Calendars', 'btn-secondary cmp-ws-tab', () => switchTab('calendars'), { 'data-tab': 'calendars' }));
         tools.appendChild(tabLog);
         if (c.can_export) tools.appendChild(button('Export…', 'btn-secondary cmp-ws-export', () => openExport()));
         if (c.you_may && c.you_may.close && c.you_may.close.may) {
@@ -2032,14 +2084,17 @@
         const chats = el('section', 'cmp-ws-chats');
         chats.setAttribute('aria-label', 'Chats');
         chats.hidden = true;
-        main.append(tree, files, viewer, chats, log);
+        const calendars = el('section', 'cmp-ws-calendars');
+        calendars.setAttribute('aria-label', 'Calendars');
+        calendars.hidden = true;
+        main.append(tree, files, viewer, chats, calendars, log);
         ws.appendChild(main);
         r.replaceChildren(ws);
         drawTree();
         drawFiles();
         drawViewer(null);
         layoutWorkspace();
-        if (c.chats && !WS.vaults.length) switchTab('chats');
+        if ((c.chats || c.calendars) && !WS.vaults.length) switchTab(c.chats ? 'chats' : 'calendars');
     }
 
     function switchTab(tab) {
@@ -2049,9 +2104,11 @@
         ws.querySelectorAll('.cmp-ws-tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
         ws.querySelector('.cmp-ws-log').hidden = tab !== 'log';
         ws.querySelector('.cmp-ws-chats').hidden = tab !== 'chats';
+        ws.querySelector('.cmp-ws-calendars').hidden = tab !== 'calendars';
         ['.cmp-ws-tree', '.cmp-ws-files', '.cmp-ws-viewer'].forEach((s) => { ws.querySelector(s).hidden = tab !== 'files'; });
         if (tab === 'log') loadLog();
         if (tab === 'chats' && !WS.chats) loadChats();
+        if (tab === 'calendars' && !WS.calendars) loadCalendars();
     }
 
     function drawTree() {
@@ -2487,6 +2544,210 @@
         switchTab('files');
         drawFiles();
         pickFile(0);
+    }
+
+    // ---- the case's calendars ----------------------------------------------------------------------------------------
+
+    const ANSWERS = { yes: 'yes', no: 'no', maybe: 'maybe' };
+    const TAKES_PLACE = 0;                       // a time of an event; any other is left out, or an event of its own
+    const TIMES_SHOWN = 10;
+
+    const monthStart = (m) => Date.UTC(Math.floor(m / 100), m % 100 - 1, 1);
+    const monthName = (m) => new Date(monthStart(m)).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+    // A time, [first second, last, …], in words. Whole days are kept as days of UTC, whoever reads them.
+    function timeText(time, allDay) {
+        const from = new Date(time[0] * 1000), to = new Date((allDay ? time[1] - 1 : time[1]) * 1000);
+        if (allDay) {
+            const d = (x) => x.toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+            return d(from) + (d(to) === d(from) ? '' : ' to ' + d(to)) + ', all day';
+        }
+        const same = from.toDateString() === to.toDateString();
+        return when(from.toISOString()) + ' to '
+            + (same ? to.toLocaleTimeString(undefined, { timeStyle: 'short' }) : when(to.toISOString()));
+    }
+
+    function calendarFacts(p) {
+        return [plural(p.events, 'event'), p.changed && p.changed + ' changed since', p.deleted && p.deleted + ' deleted since']
+            .filter(Boolean).join(' · ');
+    }
+
+    async function loadCalendars() {
+        const box = document.querySelector('.cmp-ws-calendars');
+        if (!box || !WS) return;
+        const ws = WS;
+        box.replaceChildren(el('p', 'text-secondary', 'Loading the calendars…'));
+        let out;
+        try { out = await cmp('/compliance/cases/' + ws.c.id + '/calendars'); } catch (e) { if (WS === ws) fail(e, box); return; }
+        if (WS !== ws) return;
+        ws.calendars = out.calendars || [];
+        const list = el('nav', 'cmp-chat-list');
+        list.setAttribute('aria-label', 'Whose calendar');
+        ws.calendars.forEach((p) => {
+            const b = button('', 'btn-link cmp-chat-item cmp-calendar-item', () => openCalendar(p));
+            b.dataset.personId = p.id;
+            b.append(el('strong', null, p.username || 'a deleted account'), el('span', 'text-tertiary text-sm', calendarFacts(p)));
+            list.appendChild(b);
+        });
+        if (!ws.calendars.length) list.appendChild(el('p', 'text-secondary text-sm cmp-empty', 'No calendars.'));
+        const pane = el('div', 'cmp-chat-read cmp-calendar-read');
+        pane.appendChild(el('p', 'text-secondary', 'Choose a calendar. Reading it is recorded, and the person whose calendar it is sees it on their page.'));
+        box.replaceChildren(list, pane);
+        box.dataset.reading = '';
+    }
+
+    // One person's calendar, a month at a time: this month where something is in it, else the last one before it.
+    function openCalendar(p) {
+        const box = document.querySelector('.cmp-ws-calendars');
+        if (!box || !WS) return;
+        box.dataset.reading = p.id;
+        box.querySelectorAll('.cmp-calendar-item').forEach((b) => b.classList.toggle('active', b.dataset.personId === p.id));
+        const head = el('div', 'cmp-chat-head');
+        head.append(button('← Calendars', 'btn-secondary cmp-chat-back', () => { box.dataset.reading = ''; }),
+            el('strong', null, p.username || 'a deleted account'));
+        const pane = box.querySelector('.cmp-calendar-read');
+        const missing = [];
+        if (p.changed) missing.push((p.changed === 1 ? 'One event was' : p.changed + ' events were') + ' changed after they left it: what it says now they never saw, so it is not shown.');
+        if (p.deleted) missing.push((p.deleted === 1 ? 'One event was' : p.deleted + ' events were') + ' deleted.');
+        const note = missing.length ? [el('p', 'text-secondary text-sm cmp-calendar-missing', missing.join(' '))] : [];
+        if (!p.months.length) {
+            pane.replaceChildren(head, ...note, el('p', 'text-secondary cmp-empty', 'No events that the case can show.'));
+            return;
+        }
+        const pick = select({}, '');
+        pick.setAttribute('aria-label', 'Month');
+        pick.classList.add('cmp-calendar-month');
+        p.months.forEach(([m, n]) => {
+            const o = el('option', null, monthName(m) + ' · ' + plural(n, 'event'));
+            o.value = String(m);
+            pick.appendChild(o);
+        });
+        const step = (by) => { pick.selectedIndex += by; show(); };
+        const before = button('Earlier month', 'btn-secondary cmp-calendar-before', () => step(-1));
+        const after = button('Later month', 'btn-secondary cmp-calendar-after', () => step(1));
+        head.append(before, pick, after);
+        const msg = el('div');
+        const stage = el('div', 'cmp-chat-stage');
+        pane.replaceChildren(head, ...note, el('p', 'text-tertiary text-sm', 'Times are in your time zone. The months are those of UTC, so an event close to midnight may stand in the month beside.'), msg, stage);
+        function show() {
+            before.disabled = pick.selectedIndex <= 0;
+            after.disabled = pick.selectedIndex >= pick.options.length - 1;
+            showMonth(p, Number(pick.value), stage, msg);
+        }
+        pick.addEventListener('change', show);
+        const now = new Date();
+        const today = now.getUTCFullYear() * 100 + now.getUTCMonth() + 1;
+        pick.selectedIndex = Math.max(0, p.months.filter(([m]) => m <= today).length - 1);
+        show();
+    }
+
+    async function showMonth(p, month, stage, msg) {
+        const ws = WS;
+        const seq = ws.calendarSeq = (ws.calendarSeq || 0) + 1;
+        const base = '/compliance/cases/' + ws.c.id + '/calendars/' + encodeURIComponent(p.id);
+        const rows = el('div', 'cmp-calendar-rows');
+        const more = button('More events', 'btn-secondary cmp-calendar-more', () => load());
+        more.hidden = true;
+        stage.replaceChildren(rows, more);
+        let offset = 0;
+        async function load() {
+            more.disabled = true;
+            let out;
+            try { out = await cmp(base + '?month=' + month + (offset ? '&offset=' + offset : '')); }
+            catch (e) { if (WS === ws && ws.calendarSeq === seq) { fail(e, msg); more.disabled = false; } return; }
+            if (WS !== ws || ws.calendarSeq !== seq) return;
+            msg.replaceChildren();
+            const first = !offset;
+            rows.append(...(out.events || []).map((e) => calendarEvent(p, e, month, base)));
+            if (!rows.children.length) rows.appendChild(el('p', 'text-secondary text-sm', 'No events in this month.'));
+            offset = out.more || 0;
+            more.disabled = false;
+            more.hidden = !out.more;
+            if (first) watermark(stage);
+        }
+        await load();
+    }
+
+    const NO_WORDS = {
+        people_only: 'Only the people in it can read what it says. Shown is what the vault itself knows: when it is, and who is in it.',
+        cannot_open: 'What it says could not be opened. Shown is what the vault itself knows: when it is, and who is in it.',
+    };
+
+    // An answer to the whole event, or to one of its times: "yes", "no for 3 May 2027, 09:00 to 10:00".
+    function answersText(answers, e) {
+        if (!answers.length) return 'no answer';
+        const said = answers.map((a) => {
+            const time = a.time < 0 ? null : (e.times || []).find((t) => t[0] === a.time) || [a.time, a.time];
+            return (ANSWERS[a.answer] || a.answer) + (time ? ' for ' + (time[1] > time[0] ? timeText(time, e.all_day) : when(new Date(time[0] * 1000).toISOString())) : '')
+                + (a.suggests ? ', suggested another time' : '');
+        });
+        return said.slice(0, TIMES_SHOWN).join('; ') + (said.length > TIMES_SHOWN ? '; and ' + (said.length - TIMES_SHOWN) + ' more' : '');
+    }
+
+    function calendarEvent(p, e, month, base) {
+        const row = el('div', 'cmp-chat-msg cmp-calendar-event');
+        row.dataset.eventId = e.id;
+        const head = el('div', 'cmp-chat-who');
+        head.appendChild(el('strong', null, e.title || (e.why === 'people_only' ? 'An event that only its people can read'
+            : (e.why ? 'An event that could not be opened' : 'No title'))));
+        const marks = [];
+        if (e.state === 'cancelled') marks.push('cancelled');
+        else if (e.cancelled_from) marks.push('cancelled from ' + when(new Date(e.cancelled_from * 1000).toISOString()));
+        if (e.state === 'vote') marks.push('a vote on the time');
+        if (e.left_at) marks.push((p.username || 'they') + ' was in it until ' + when(e.left_at));
+        if (marks.length) head.appendChild(el('span', 'cmp-chat-mark text-sm', marks.join(' · ')));
+        row.appendChild(head);
+        const taking = (e.times || []).filter((t) => t[2] === TAKES_PLACE);
+        const times = taking.length ? taking : (e.times || []);
+        const from = monthStart(month) / 1000, to = monthStart(month % 100 < 12 ? month + 1 : month + 89) / 1000;
+        const here = times.filter((t) => t[0] < to && Math.max(t[0], t[1] - 1) >= from);
+        here.slice(0, TIMES_SHOWN).forEach((t) => row.appendChild(el('div', 'cmp-calendar-time text-sm', timeText(t, e.all_day))));
+        const rest = times.length - Math.min(here.length, TIMES_SHOWN);
+        if (rest) row.appendChild(el('div', 'text-tertiary text-sm', 'And ' + plural(rest, 'other time') + '.'));
+        if (!times.length) row.appendChild(el('div', 'text-sm', 'Between ' + monthName(e.months[0]) + ' and ' + monthName(e.months[1]) + '. The vault was not told when.'));
+        const facts = [];
+        if (e.place) facts.push(['Where', e.place]);
+        facts.push(['Organised by', e.organiser.username || 'a deleted account']);
+        if (e.people) facts.push(['In it', e.people.map((x) => (x.username || 'a deleted account') + (x.id === e.organiser.id ? '' : ' (' + answersText(x.answers, e) + ')')).join(', ')]);
+        else if (e.answers) facts.push(['Their answer', answersText(e.answers, e)]);
+        row.appendChild(lines(facts));
+        if (e.people_why === 'hidden') row.appendChild(el('p', 'text-tertiary text-sm', 'Who else is invited is shown to the organiser only, and so not here.'));
+        if (e.text) row.appendChild(el('div', 'cmp-chat-text', e.text));
+        if (e.why) row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-why', NO_WORDS[e.why] || NO_WORDS.cannot_open));
+        const own = e.organiser.id === p.id;
+        if (own ? (e.people || []).some((x) => x.answers.length)
+            : (e.answers || ((e.people || []).find((x) => x.id === p.id) || {}).answers || []).length) row.appendChild(eventNotes(p, e, base, own));
+        return row;
+    }
+
+    // What was written with the answers: asked for event by event, since each is a read of its own.
+    function eventNotes(p, e, base, own) {
+        const box = el('div', 'cmp-calendar-notes');
+        const msg = el('div');
+        const open = button(own ? 'What was written with the answers' : 'What they wrote with their answer', 'btn-link cmp-calendar-notes-open', () => load(null));
+        const rows = el('div');
+        async function load(after) {
+            open.disabled = true;
+            let out;
+            try { out = await cmp(base + '/events/' + encodeURIComponent(e.id) + '/notes' + (after ? '?after=' + after : '')); }
+            catch (err) { fail(err, msg); open.disabled = false; return; }
+            msg.replaceChildren();
+            rows.append(...(out.notes || []).map((n) => {
+                const line = el('div', 'cmp-calendar-note text-sm');
+                line.appendChild(el('strong', null, n.username || 'a deleted account'));
+                line.appendChild(el('span', 'cmp-chat-text', ' (' + answersText([n], e) + '): '
+                    + (n.why ? (n.why === 'people_only' ? 'only its people can read this' : 'could not be opened')
+                        : [n.text, n.proposes && 'suggests ' + timeText(n.proposes, e.all_day)].filter(Boolean).join(' · '))));
+                return line;
+            }));
+            if (out.more) {
+                const next = button('More', 'btn-link', () => { next.remove(); load(out.more); });
+                rows.appendChild(next);
+            } else if (!rows.children.length) rows.appendChild(el('p', 'text-secondary text-sm', 'Nothing was written.'));
+            open.hidden = true;
+        }
+        box.append(open, msg, rows);
+        return box;
     }
 
     // ---- export ----------------------------------------------------------------------------------------------------

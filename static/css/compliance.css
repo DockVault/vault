@@ -106,11 +106,11 @@
 .compliance .cmp-watermark span { padding: 18px 24px; white-space: nowrap; }
 
 /* The case's conversations: the list, and the messages of the one open. */
-.compliance .cmp-ws-chats {
+.compliance .cmp-ws-chats, .compliance .cmp-ws-calendars {
     grid-column: 1 / -1; display: grid; grid-template-columns: minmax(200px, 300px) minmax(0, 1fr);
     gap: var(--space-md); align-items: start;
 }
-.compliance .cmp-ws-chats[hidden] { display: none; }
+.compliance .cmp-ws-chats[hidden], .compliance .cmp-ws-calendars[hidden] { display: none; }
 .compliance .cmp-chat-list { display: flex; flex-direction: column; min-width: 0; }
 .compliance .cmp-chat-item {
     display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 6px; text-align: left;
@@ -135,6 +135,9 @@
 .compliance .cmp-chat-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .compliance .cmp-chat-mark { margin-left: 8px; color: var(--text-secondary); }
 .compliance .cmp-chat-was { padding-left: 12px; }
+/* A calendar the case covers, in the same two columns: whose, and the events of a month. */
+.compliance .cmp-calendar-month { width: auto; max-width: 100%; }
+.compliance .cmp-calendar-event { overflow-wrap: anywhere; }
 .cmp-pick-room { margin-top: 6px; color: var(--text-secondary); }
 
 @media (max-width: 1100px) {
@@ -150,10 +153,11 @@
 .compliance .cmp-ws.cmp-ws-phone[data-screen="file"] .cmp-ws-files { display: none; }
 .compliance .cmp-ws.cmp-ws-phone .cmp-ws-tools { margin-left: 0; }
 .compliance .cmp-ws.cmp-ws-phone .cmp-keys { display: none; }
-.compliance .cmp-ws.cmp-ws-phone .cmp-ws-chats { grid-template-columns: minmax(0, 1fr); }
+.compliance .cmp-ws.cmp-ws-phone .cmp-ws-chats,
+.compliance .cmp-ws.cmp-ws-phone .cmp-ws-calendars { grid-template-columns: minmax(0, 1fr); }
 .compliance .cmp-ws.cmp-ws-phone .cmp-chat-back { display: inline-flex; }
-.compliance .cmp-ws.cmp-ws-phone .cmp-ws-chats:not([data-reading=""]) .cmp-chat-list { display: none; }
-.compliance .cmp-ws.cmp-ws-phone .cmp-ws-chats[data-reading=""] .cmp-chat-read { display: none; }
+.compliance .cmp-ws.cmp-ws-phone :is(.cmp-ws-chats, .cmp-ws-calendars):not([data-reading=""]) .cmp-chat-list { display: none; }
+.compliance .cmp-ws.cmp-ws-phone :is(.cmp-ws-chats, .cmp-ws-calendars)[data-reading=""] .cmp-chat-read { display: none; }
 
 @media (max-width: 640px) {
     /* Tables become cards: each cell on its own line, its column's name before it. */
