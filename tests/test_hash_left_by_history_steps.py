@@ -283,14 +283,14 @@ def _dropped(signed_in: bool, said: int = 1) -> dict:
 
 @pytest.mark.parametrize("signed_in", [True, False])
 def test_a_kind_left_by_the_pages_own_write_does_not_keep_an_earlier_entrys_hash(signed_in):
-    assert _run(True, signed_in, "own-write-then-silent-step") == _dropped(signed_in)
+    assert _run(True, signed_in, "own-write-then-silent-step") == _dropped(signed_in, said=0)
 
 
 @pytest.mark.parametrize("signed_in", [True, False])
 def test_the_pages_own_push_does_not_speak_for_a_step_to_an_earlier_entry_at_its_address(signed_in):
     got = _run(True, signed_in, "own-write-same-address")
     assert got.pop("written") is True
-    assert got == _dropped(signed_in)
+    assert got == _dropped(signed_in, said=0)
 
 
 @pytest.mark.parametrize("signed_in", [True, False])
@@ -302,7 +302,7 @@ def test_a_kind_speaks_only_for_the_address_it_went_to(signed_in):
 def test_a_kind_is_spent_on_the_first_step_that_reads_it(signed_in):
     got = _run(True, signed_in, "kind-read-at-a-hashless-entry")
     assert got.pop("between") == HOME
-    assert got == _dropped(signed_in)
+    assert got == _dropped(signed_in, said=0)
 
 
 @pytest.mark.parametrize("how", ["link", "replace-link"])
@@ -317,7 +317,7 @@ def test_a_link_pasted_into_a_browser_that_reports_only_the_entry_is_kept():
 
 
 def test_a_step_back_after_such_a_link_leaves_the_address():
-    assert _run(True, True, "pasted-in-webkit-then-back") == _dropped(True)
+    assert _run(True, True, "pasted-in-webkit-then-back") == _dropped(True, said=0)
 
 
 def test_a_link_followed_on_the_sign_in_screen_waits_for_the_sign_in():
@@ -373,12 +373,12 @@ def test_enter_in_the_address_bar_on_the_address_shown_on_the_sign_in_screen_wai
 def test_the_pages_own_push_at_the_address_it_shows_does_not_speak_for_a_step_there(signed_in):
     got = _run(True, signed_in, "own-push-at-the-address-shown")
     assert got.pop("written") is True
-    assert got == _dropped(signed_in)
+    assert got == _dropped(signed_in, said=0)
 
 
 @pytest.mark.parametrize("signed_in", [True, False])
 def test_the_persons_move_with_no_hash_change_speaks_only_for_the_address_shown(signed_in):
-    assert _run(True, signed_in, "person-went-elsewhere-and-never-arrived") == _dropped(signed_in)
+    assert _run(True, signed_in, "person-went-elsewhere-and-never-arrived") == _dropped(signed_in, said=0)
 
 
 @pytest.mark.parametrize("signed_in", [True, False])
