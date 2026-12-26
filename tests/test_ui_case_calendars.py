@@ -168,7 +168,8 @@ def test_a_calendar_is_asked_for_approved_and_read(browser: Browser, world):
         _compliance(b)
         b.locator(f'.cmp-case-row[data-case-id="{case_id}"]').click()
         expect(b.locator(".cmp-case-calendars")).to_contain_text(olga["_username"], timeout=15000)
-        expect(b.locator(".cmp-summary-line")).to_contain_text("read the calendar of " + olga["_username"])
+        expect(b.locator(".cmp-summary-line")).to_contain_text(
+            "to read and export the calendar of " + olga["_username"])
         b.locator(".cmp-approve").click()
         expect(b.locator("#confirm-modal.active")).to_contain_text("open the files and read the calendars.")
         _confirm_dialog(b)
