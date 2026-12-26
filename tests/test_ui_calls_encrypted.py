@@ -633,21 +633,33 @@ CREDENTIAL_ENDED = """() => {
     };
 }"""
 SERVERS = "() => window.Calls._state.call.pc.getConfiguration().iceServers.map((one) => one.username)"
+# Whether the browser itself ends the encryption of the connection there is now. A connection it ended is replaced.
+WATCH_THE_LINE = """() => {
+    const { transport } = window.Calls._state.call.pc.getSenders()[0];
+    window.__endedByTheBrowser = false;
+    transport.addEventListener('statechange', () => {
+        if (transport.state === 'failed') window.__endedByTheBrowser = true;
+    });
+}"""
 
 
 @pytest.mark.parametrize("how", ["another network", "ended"])
 def test_a_connection_late_in_a_long_call_has_a_credential_of_the_relay_that_holds(two, how):  # noqa: F811
     """New addresses for the connection there is, and a new connection. The browsers take the new servers on a
-    connection whose frames go through the worker as well."""
+    connection whose frames go through the worker as well. Firefox now and then ends the connection's encryption over
+    new addresses; then a new connection is right."""
     a, b, cid = two()
     _call(a, b, cid)
     line = a.evaluate(WIRE)["line"]
+    a.evaluate(WATCH_THE_LINE)
+    b.evaluate(WATCH_THE_LINE)
     a.evaluate(CREDENTIAL_ENDED)
     a.evaluate(CONNECTION_ENDS if how == "ended" else "() => window.dispatchEvent(new Event('online'))")
     wait_until_true(a, f"() => ({SERVERS})().includes('given-anew')", timeout=15000)
     _sound_is_back(a, b)
     assert a.evaluate(SERVERS) == ["given-anew"] and a.evaluate("() => window.__asked") == 1
-    assert (a.evaluate(WIRE)["line"] != line) == (how == "ended")
+    by_itself = any(page.evaluate("() => window.__endedByTheBrowser") for page in (a, b))
+    assert (a.evaluate(WIRE)["line"] != line) == (how == "ended" or by_itself)
 
 
 @every_pair
