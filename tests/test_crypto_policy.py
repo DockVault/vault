@@ -288,7 +288,57 @@ def test_an_explicit_list_that_leaves_out_a_suite_this_build_writes_names_the_su
     assert reg.notices(env) == [
         "crypto_allowed_suites leaves out dv-jwt-hs256, which this build writes for session-token: a writer would "
         "have no suite of its own to choose. Add dv-jwt-hs256 to CRYPTO_ALLOWED_SUITES in .env, or set it to default "
-        "(reported only in this release: nothing reads the crypto policy yet)"]
+        "(reported only in this release: beside calls, nothing reads it yet)"]
+
+
+CALL_SUITES = ("dv-key-mlkem1024-p384-cg", "dv-call-half-mlkem1024-p384-v1", "dv-call-secret-sha384-gcm-v1",
+               "dv-call-frame-sframe-gcm-v1", "dv-call-check-sha384-v1")
+
+
+def test_what_a_call_is_encrypted_with_is_read_from_the_registry_and_allowed_by_default(env):
+    assert cp.call_suites() == CALL_SUITES
+    assert cp.calls_allowed() and cp.calls_problem(["default"]) is None
+    env.crypto_allowed_suites = ALL_ALLOWED
+    assert cp.calls_allowed() and reg.notices(env) == [] and cp.mismatches() == []
+
+
+@pytest.mark.parametrize("name", CALL_SUITES)
+def test_a_list_that_leaves_out_what_a_call_is_encrypted_with_turns_calls_off_and_says_so_at_the_start(env, name):
+    """Whoever may use the chat is refused with a sentence, and the vault starts: calls are off, nothing else is."""
+    from app.core import calls, chat
+    from app.core import chat_settings as cs
+
+    user = types.SimpleNamespace()
+    env.crypto_allowed_suites = ALL_ALLOWED.replace(f"{name},", "", 1)
+    assert not cp.calls_allowed() and _crypto_problems() == []
+    said = (f"crypto_allowed_suites leaves out {name}, which calls are encrypted with: nobody can make or take a call "
+            "on this vault. For calls, add it to CRYPTO_ALLOWED_SUITES in .env, or set it to default")
+    assert reg.notices(env) == [said] and cp.report()["mismatches"] == [said]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(chat, "refusal", lambda u: None)
+        patch.setattr(cs, "value", lambda key: True)
+        assert calls.refusal(user) == calls.CALLS_NOT_ALLOWED
+        with pytest.raises(chat.ChatError) as refused:
+            calls.require(user)
+        assert (refused.value.status, str(refused.value)) == (403, calls.CALLS_NOT_ALLOWED)
+        patch.setattr(cp, "IN_EFFECT", True)       # once the policy decides more than calls, this still starts
+        assert _crypto_problems() == [] and reg.notices(env) == [said]
+        env.crypto_allowed_suites = ALL_ALLOWED
+        assert calls.refusal(user) is None
+
+
+def test_a_list_from_before_calls_were_encrypted_names_all_that_is_missing_at_once(env):
+    env.crypto_allowed_suites = ",".join(n for n in ALL_ALLOWED.split(",") if not n.startswith("dv-call-"))
+    assert reg.notices(env) == [
+        f"crypto_allowed_suites leaves out {', '.join(CALL_SUITES[1:])}, which calls are encrypted with: nobody can "
+        "make or take a call on this vault. For calls, add them to CRYPTO_ALLOWED_SUITES in .env, or set it to "
+        "default"]
+
+
+def test_the_env_example_names_what_a_call_needs():
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    about = text[text.index("# The suites the vault may write: default"):text.index("# CRYPTO_ALLOWED_SUITES=default")]
+    assert [name for name in CALL_SUITES if name not in about] == []
 
 
 def test_a_later_registry_that_adds_a_preferred_suite_or_raises_the_floor_does_not_stop_the_start(env, monkeypatch):
@@ -360,7 +410,8 @@ def test_a_post_quantum_level_is_usable_only_with_every_suite_of_it(env, monkeyp
 def test_the_panel_says_of_the_allowed_suites_what_this_release_may_write():
     """Not more: a list that promised the post-quantum suites would be read as if they were in use."""
     said = reg.spec_for(cp.ALLOWED_SUITES).help
-    assert said == ("default: every suite of the registry this release may write. Recorded and reported only in this "
+    assert said == ("default: every suite of the registry this release may write. A list that leaves out a suite calls "
+                    "are encrypted with turns calls off. For everything else it is recorded and reported only in this "
                     "release: it takes effect with the post-quantum writer.")
 
 
@@ -432,8 +483,9 @@ def _imports_of_the_policy(path: Path):
 
 
 # The modules that read the policy to choose what to write, and what each reads: a person's first post-quantum key
-# is refused unless CRYPTO_REWRAP sets first keys up (rewrap design, section 5).
-READERS = {"app/services/hybrid_keys.py"}
+# is refused unless CRYPTO_REWRAP sets first keys up (rewrap design, section 5); and nobody calls where the list of
+# suites leaves out one a call is encrypted with.
+READERS = {"app/services/hybrid_keys.py", "app/core/calls.py"}
 
 
 def test_only_the_listed_modules_read_the_policy_to_choose_what_to_write():
@@ -444,6 +496,8 @@ def test_only_the_listed_modules_read_the_policy_to_choose_what_to_write():
     assert found == READERS, found
     reads = (ROOT / "app/services/hybrid_keys.py").read_text(encoding="utf-8")
     assert "crypto_policy.REWRAP" in reads and reads.count("crypto_policy.") == 1
+    calls = (ROOT / "app/core/calls.py").read_text(encoding="utf-8")
+    assert "crypto_policy.calls_allowed()" in calls and calls.count("crypto_policy.") == 1
     probe = ROOT / "tests" / "test_crypto_policy.py"
     assert list(_imports_of_the_policy(probe)), "the scan sees an import of the policy"
 
@@ -575,6 +629,15 @@ def test_status_says_which_lines_env_sets_and_that_they_are_reported_only(monkey
     assert _status(monkeypatch, tmp_path, dv, {"CRYPTO_PROFILE": "cnsa2"}) == [
         ["grey", "  Crypto policy: set in .env: CRYPTO_PROFILE=cnsa2. Checked and reported only in this release, to "
                  "take effect with the post-quantum writer: CRYPTO_PROFILE."]]
+
+
+def test_status_says_what_a_list_of_suites_means_for_calls(monkeypatch, tmp_path):
+    dv = _dockvault()
+    [(colour, line)] = _status(monkeypatch, tmp_path, dv, {"CRYPTO_ALLOWED_SUITES": "dv-key-p384"})
+    assert colour == "grey" and ("CRYPTO_ALLOWED_SUITES takes effect for calls: a list that leaves out what calls are "
+                                 "encrypted with turns them off") in line
+    [(_, line)] = _status(monkeypatch, tmp_path, dv, {"CRYPTO_ALLOWED_SUITES": "default"})
+    assert "for calls" not in line
 
 
 def test_status_says_in_red_a_switch_the_vault_refuses_to_start_with(monkeypatch, tmp_path):

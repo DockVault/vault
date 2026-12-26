@@ -214,6 +214,15 @@ def _bad_hpke_proof_label(d): p = _hpke_proof_ready(d); p["label"] = "MLKEM1024-
 def _bad_hpke_proof_info_label_of_a_wrap(d):
     _hpke_ready(d)
     _hpke_proof_ready(d, info_label="dv-w3-direct")
+def _bad_hpke_half_wrap_params(d):
+    _suite(d, "dv-call-half-mlkem1024-p384-v1")["params"] = {
+        "version": 3, "purpose": 1, "info_label": "dv-call-half", "length": 1721}
+def _bad_hpke_half_challenge(d):
+    _suite(d, "dv-call-half-mlkem1024-p384-v1")["params"] = {"info_label": "dv-call-half", "challenge_length": 32}
+def _bad_hpke_half_short(d): _suite(d, "dv-call-half-mlkem1024-p384-v1")["params"]["half_length"] = 15
+def _bad_hpke_half_long(d): _suite(d, "dv-call-half-mlkem1024-p384-v1")["params"]["half_length"] = 65
+def _bad_hpke_half_info_label_of_a_wrap(d):
+    _suite(d, "dv-call-half-mlkem1024-p384-v1")["params"]["info_label"] = "dv-w3-direct"
 def _bad_hpke_label(d): w = _hpke_ready(d); w["label"] = "MLKEM1024-P384-DIRECT"; w["label_field"] = "x.y"
 def _bad_hpke_no_params(d): _hpke_ready(d)["params"] = {}
 def _bad_hpke_version(d): _hpke_ready(d, version=2)
@@ -306,7 +315,8 @@ BROKEN = {
     "two_writers": (_bad_two_writers, 'the kind "wrap-direct" has one writer'),
     "order": (_bad_order, "suites must be listed in the order of their ids"),
     "hpke_no_body": (_bad_hpke_no_body, "a wrap in use that seals to a key_suite names its body"),
-    "hpke_kind": (_bad_hpke_kind, "a body of hpke is for a wrap kind with a version-3 form, or a proof"),
+    "hpke_kind": (_bad_hpke_kind,
+                  "a body of hpke is for a wrap kind with a version-3 form, a proof or half of a call's secret"),
     "hpke_proof_wrap_params": (_bad_hpke_proof_wrap_params,
                                "a proof whose body is hpke has params challenge_length and info_label only"),
     "hpke_proof_extra": (_bad_hpke_proof_extra,
@@ -315,6 +325,15 @@ BROKEN = {
                                 "a proof whose body is hpke has params challenge_length and info_label only"),
     "hpke_proof_no_info_label": (_bad_hpke_proof_no_info_label,
                                  "a proof whose body is hpke has params challenge_length and info_label only"),
+    "hpke_half_wrap_params": (_bad_hpke_half_wrap_params,
+                              "half of a call's secret whose body is hpke has params half_length and info_label only"),
+    "hpke_half_challenge": (_bad_hpke_half_challenge,
+                            "half of a call's secret whose body is hpke has params half_length and info_label only"),
+    "hpke_half_short": (_bad_hpke_half_short, "params.half_length is a whole number from 16 to 64"),
+    "hpke_half_long": (_bad_hpke_half_long, "params.half_length is a whole number from 16 to 64"),
+    "hpke_half_info_label_of_a_wrap": (_bad_hpke_half_info_label_of_a_wrap,
+                                       'the info_label "dv-w3-direct" names both "dv-call-half-mlkem1024-p384-v1" and '
+                                       '"dv-wrap-direct-mlkem1024-p384-v3"'),
     "hpke_proof_short": (_bad_hpke_proof_short, "params.challenge_length is a whole number from 16 to 64"),
     "hpke_proof_long": (_bad_hpke_proof_long, "params.challenge_length is a whole number from 16 to 64"),
     "hpke_proof_text": (_bad_hpke_proof_text, "params.challenge_length is a whole number from 16 to 64"),

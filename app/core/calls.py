@@ -51,6 +51,7 @@ from typing import NamedTuple, Optional
 from app.core import call_keys
 from app.core import chat
 from app.core import chat_settings as cs
+from app.core import crypto_policy
 
 AUDIO = "audio"
 VIDEO = "video"
@@ -115,6 +116,9 @@ MAX_ROUNDS = 30
 
 NOT_FOUND = "No such call."
 CALLS_OFF = "Calls are turned off on this vault."
+# The operator's list of what the vault may encrypt with (CRYPTO_ALLOWED_SUITES) leaves out what a call needs.
+CALLS_NOT_ALLOWED = ("Calls cannot be made on this vault: its encryption rules do not allow what calls are encrypted "
+                     "with. Your administrator can change that.")
 
 
 class Ring(NamedTuple):
@@ -148,6 +152,8 @@ def refusal(user) -> Optional[str]:
         return why
     if not cs.value(cs.CALLS):
         return CALLS_OFF
+    if not crypto_policy.calls_allowed():
+        return CALLS_NOT_ALLOWED
     return None
 
 

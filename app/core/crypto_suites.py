@@ -55,11 +55,14 @@ BODIES = ("hpke", "kem-dem")
 # never above the ceiling. Its info_label keeps the label rule of that document's section 5.1.
 HPKE_PURPOSES = {"wrap-direct": 1, "wrap-team": 2, "wrap-teampriv": 3, "wrap-index": 5, "wrap-linktoken": 6}
 HPKE_MAX_WRAP = 8192
-# A proof whose body is "hpke" is a proof of possession (that document's section 5.4): the server seals a fresh
-# challenge to the key, so it has no header, purpose or size, only its info_label and the challenge's length.
+# Two kinds seal one short random value with "hpke", so a suite of theirs has no header, purpose or size, only its
+# info_label and that value's length: a proof of possession (that document's section 5.4: the server seals a fresh
+# challenge to the key), and half of the secret two browsers in a call share (docs/design/calls.md). Each with what
+# a message calls it.
 HPKE_PROOF = "proof"
-HPKE_PROOF_PARAMS = ("challenge_length", "info_label")
-HPKE_CHALLENGE_LENGTHS = (16, 64)
+HPKE_CALL_HALF = "call-half"
+HPKE_SHORT = {HPKE_PROOF: ("challenge_length", "a proof"), HPKE_CALL_HALF: ("half_length", "half of a call's secret")}
+HPKE_SHORT_LENGTHS = (16, 64)
 HPKE_MAX_INFO_LABEL = 15
 _INFO_LABEL = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
@@ -431,12 +434,13 @@ def _parse_suite(obj, index: int, kinds) -> Suite:
 
 def _check_hpke(where: str, kind: str, label, params) -> None:
     """What a suite whose body is hpke must say before it is read (the hybrid wrap design, section 12)."""
-    if kind not in HPKE_PURPOSES and kind != HPKE_PROOF:
-        raise RegistryError(f"{where}: a body of hpke is for a wrap kind with a version-3 form, or a proof")
+    if kind not in HPKE_PURPOSES and kind not in HPKE_SHORT:
+        raise RegistryError(f"{where}: a body of hpke is for a wrap kind with a version-3 form, a proof or half of a "
+                            "call's secret")
     if label is not None:
         raise RegistryError(f"{where}: a body of hpke has no label (a row names its suite by id)")
-    if kind == HPKE_PROOF:
-        _check_hpke_proof(where, params)
+    if kind in HPKE_SHORT:
+        _check_hpke_short(where, kind, params)
         return
     if params.get("version") != 3 or not _is_int(params.get("version")):
         raise RegistryError(f"{where}: a body of hpke has params.version 3")
@@ -451,14 +455,15 @@ def _check_hpke(where: str, kind: str, label, params) -> None:
                             f"{HPKE_MAX_WRAP}")
 
 
-def _check_hpke_proof(where: str, params) -> None:
-    """A proof of possession sealed with hpke gives its info_label and the length of its challenge, nothing else."""
-    if sorted(params) != sorted(HPKE_PROOF_PARAMS):
-        raise RegistryError(f"{where}: a proof whose body is hpke has params challenge_length and info_label only")
+def _check_hpke_short(where: str, kind: str, params) -> None:
+    """A short random value sealed with hpke gives its info_label and the value's length, nothing else."""
+    param, what = HPKE_SHORT[kind]
+    if sorted(params) != [param, "info_label"]:
+        raise RegistryError(f"{where}: {what} whose body is hpke has params {param} and info_label only")
     _check_info_label(where, params["info_label"])
-    low, high = HPKE_CHALLENGE_LENGTHS
-    if not _is_int(params["challenge_length"]) or not low <= params["challenge_length"] <= high:
-        raise RegistryError(f"{where}: params.challenge_length is a whole number from {low} to {high}")
+    low, high = HPKE_SHORT_LENGTHS
+    if not _is_int(params[param]) or not low <= params[param] <= high:
+        raise RegistryError(f"{where}: params.{param} is a whole number from {low} to {high}")
 
 
 def _check_info_label(where: str, info_label) -> None:

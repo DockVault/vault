@@ -76,7 +76,10 @@ PINNED = {
     "0x0313": ("dv-content-server-gcm-0x20", "content-server", None),
     "0x0314": ("dv-content-server-gcm-sha384", "content-server", None),
     "0x0321": ("dv-content-staging-gcm-v1", "content-staging", None),
+    "0x0261": ("dv-call-half-mlkem1024-p384-v1", "call-half", None),
+    "0x0262": ("dv-call-secret-sha384-gcm-v1", "call-secret", None),
     "0x0331": ("dv-push-message-aes128gcm", "push-message", None),
+    "0x0341": ("dv-call-frame-sframe-gcm-v1", "call-frame", None),
     "0x0401": ("dv-name-zk-gcm-v1", "name-zk", "zk1:"),
     "0x0402": ("dv-name-zk-gcm-v2", "name-zk", "zk2:"),
     "0x0411": ("dv-name-index-zk-dek-v1", "name-index-zk", None),
@@ -100,6 +103,7 @@ PINNED = {
     "0x0721": ("dv-fingerprint-p384-sha256", "fingerprint", None),
     "0x0722": ("dv-fingerprint-p384-raw-sha256", "fingerprint", None),
     "0x0723": ("dv-fingerprint-sha384", "fingerprint", None),
+    "0x0724": ("dv-call-check-sha384-v1", "call-check", None),
     "0x0731": ("dv-pkce-s256", "pkce", "S256"),
     "0x0801": ("dv-seal-name-server-v1", "field-seal", None),
     "0x0802": ("dv-seal-note-v1", "field-seal", "nenc1:"),
@@ -280,6 +284,9 @@ IN_USE = {
     "0x0721": ("dv-key-p384", (("hash", "SHA-256"),), {}),
     "0x0722": ("dv-key-p384", (("hash", "SHA-256"),), {}),
     "0x0723": (None, (("hash", "SHA-384"),), {"shown_bytes": 20}),
+    "0x0724": (None, (("hash", "SHA-384"),),
+               {"people_label": "dv-call-people v1", "promise_label": "dv-call-check v1",
+                "code_label": "dv-call-code v1", "digits": 8}),
     "0x0731": (None, (("hash", "SHA-256"),), {}),
     "0x0801": (None, (("kdf", "HKDF-SHA256"), ("aead", "AES-256-GCM")),
                {"root_salt": "dockvault-name-enc-key-v1", "root_info": "filename-mime",
@@ -348,6 +355,15 @@ IN_USE = {
     "0x0c22": (None, (("signature", "RSASSA-PSS with SHA-256"), ("hash", "SHA-256")),
                {"jose_alg": "PS256", "rsa_min_bits": 2048}),
     "0x0c23": (None, (("signature", "ECDSA P-256 with SHA-256"), ("hash", "SHA-256")), {"jose_alg": "ES256"}),
+    "0x0261": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"),
+                                            ("aead", "AES-256-GCM")),
+               {"info_label": "dv-call-half", "half_length": 32}),
+    "0x0262": (None, (("kdf", "HKDF-SHA384"), ("hash", "SHA-384"), ("aead", "AES-256-GCM")),
+               {"pair_label": "dv-call-pair v1", "secret_label": "dv-call-secret v1",
+                "list_label": "dv-call-list v1", "mark_label": "dv-call-mark v1",
+                "secret_length": 32, "mark_length": 16}),
+    "0x0341": (None, (("kdf", "HKDF-SHA384"), ("kdf", "HKDF-SHA512"), ("aead", "AES-256-GCM")),
+               {"direct_label": "dv-call-direct v1", "sender_label": "dv-call-sender v1", "sframe_suite": 5}),
     "0x0331": (None, (("kem", "ECDH P-256"), ("kdf", "HKDF-SHA256"), ("aead", "AES-128-GCM")),
                {"content_encoding": "aes128gcm", "record_content_bytes": 1024}),
     "0x0c31": (None, (("kdf", "HKDF-SHA256"), ("signature", "ECDSA P-256 with SHA-256")),
@@ -374,6 +390,9 @@ BODIES = {
     "0x0232": "hpke",
     "0x0241": "kem-dem",
     "0x0242": "hpke",
+    # Half of the secret two browsers in a call share, sealed to the key the other made for the call: not a wrap
+    # (the registry's HPKE_CALL_HALF).
+    "0x0261": "hpke",
     # A proof of possession sealed to a hybrid key: the challenge, not a wrap (the registry's HPKE_PROOF).
     "0x0705": "hpke",
 }
@@ -673,14 +692,14 @@ def test_every_body_is_pinned_and_none_changed():
 
 
 def test_every_wrap_in_use_to_a_key_names_its_body_and_nothing_else_does():
-    """A wrap to a recipient's key is opened by the code its body picks; a suite of any other shape has none, but a
-    proof of possession in use that seals its challenge to a hybrid key with HPKE (the registry's HPKE_PROOF), whose
-    body is "hpke" and nothing else."""
+    """A wrap to a recipient's key is opened by the code its body picks; a suite of any other shape has none, but one
+    in use that seals one short random value to a hybrid key with HPKE (the registry's HPKE_SHORT: the challenge of a
+    proof of possession, half of a call's secret), whose body is "hpke" and nothing else."""
     for s in crypto_suites.REGISTRY.suites:
         wraps_to_a_key = s.usable and s.kind.startswith("wrap-") and s.key_suite is not None
-        sealed_proof = (s.usable and s.kind == crypto_suites.HPKE_PROOF and s.key_suite == "dv-key-mlkem1024-p384-cg"
+        sealed_short = (s.usable and s.kind in crypto_suites.HPKE_SHORT and s.key_suite == "dv-key-mlkem1024-p384-cg"
                         and s.body is not None)
-        if sealed_proof:
+        if sealed_short:
             assert s.body == "hpke", (s.name, s.body)
             continue
         assert (s.body is not None) == wraps_to_a_key, (s.name, s.kind, s.key_suite, s.body)

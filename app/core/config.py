@@ -725,8 +725,9 @@ class Settings(BaseSettings):
     admin_email: str = Field(default="admin@example.com")
     
     # The crypto policy (app/core/crypto_policy.py has each rule; a value it refuses stops the start, naming the
-    # .env line). Only .env sets them. In this release one is read: CRYPTO_REWRAP decides whether people get a
-    # post-quantum key beside their encryption key. The others are checked and reported, and nothing reads them to
+    # .env line). Only .env sets them. In this release two are read: CRYPTO_REWRAP decides whether people get a
+    # post-quantum key beside their encryption key, and a CRYPTO_ALLOWED_SUITES that leaves out a suite calls are
+    # encrypted with turns calls off. The others are checked and reported, and nothing reads them to
     # choose what to write: they take effect with the post-quantum writer. CRYPTO_ALLOWED_SUITES and
     # CRYPTO_REQUIRED_KEY_SUITES: "default" (the registry's own choice) or a comma list of suite names of
     # docs/crypto-suites.json. CRYPTO_PREFERRED_WRAP_SUITE and CRYPTO_MIN_WRAP_SUITE: a level of the registry's

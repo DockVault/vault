@@ -37,6 +37,11 @@ And it lists the two that web push fixes for every browser, each in a kind of it
 encrypted to a browser's keys (`push-message`), and the vault's signature on each request to a push
 service with the key it derives for it (`push-signature`).
 
+The four of a call between browsers have a kind each too: half of the secret two browsers share, sealed to the
+key the other made for that call (`call-half`), the secrets made of the halves (`call-secret`), the frames of
+sound and picture (`call-frame`), and the number people compare aloud (`call-check`). The vault runs none of
+them; the page does (`docs/design/calls.md`).
+
 The registry is data. A suite of a kind that already exists is added by changing the file, not a
 reader (section 9). A suite in use still needs its implementation: the registry describes what the
 code does; it does not make the code do it.
@@ -101,7 +106,7 @@ sealed by a suite of their own) sets `single_writer` to `false`.
 | `label` | no | The text the vault writes into the suite's data to name it (section 6). |
 | `label_field` | with `label` | Where that text is written. |
 | `key_suite` | no | For a wrap or a proof: the name of the `key` suite the recipient or prover holds. |
-| `body` | for a wrap in use that names a `key_suite` | How the wrap is sealed to the recipient's key: `hpke` is one HPKE base-mode seal (RFC 9180), `kem-dem` a key encapsulation followed by the vault's own key derivation and cipher. It picks the code that seals and opens the suite's wraps. Every wrap of the version-1 and version-2 families is `kem-dem`. A body of `hpke` also holds the params of `docs/design/vault-zk-hybrid-wrap-v3.md` section 12, and both readers refuse a registry that leaves one out. |
+| `body` | for a wrap in use that names a `key_suite` | How the wrap is sealed to the recipient's key: `hpke` is one HPKE base-mode seal (RFC 9180), `kem-dem` a key encapsulation followed by the vault's own key derivation and cipher. It picks the code that seals and opens the suite's wraps. Every wrap of the version-1 and version-2 families is `kem-dem`. A body of `hpke` also holds the params of `docs/design/vault-zk-hybrid-wrap-v3.md` section 12, and both readers refuse a registry that leaves one out. The half of a call's secret is sealed the same way and says `hpke` too. |
 | `params` | no | Labels and numbers the construction uses (section 7). |
 | `source` | not when reserved | Repository paths of the files that implement it (section 7). |
 
@@ -132,7 +137,9 @@ are `p384-v1` (version-1 wraps, read and never written), `p384-v2` (the wraps th
   `0x04xx` names, `0x05xx` envelopes, `0x06xx` password hashes, `0x07xx` proofs, key checks,
   fingerprints and the PKCE method, `0x08xx` server seals, `0x09xx` keyed hashes and digests, `0x0axx`
   session tokens and one-time codes, `0x0bxx` the audit chain and local tags, `0x0cxx` signatures,
-  those the vault only verifies included. The grouping carries no meaning and no reader relies on
+  those the vault only verifies included. The suites of a call stand with what they are like: the sealed half
+  and the secrets under `0x026x`, the frames under `0x034x`, the check by voice beside the fingerprints
+  (`0x0724`). The grouping carries no meaning and no reader relies on
   it. `0x0000` and `0xffff` are never ids.
 - **Names** are ASCII and lowercase. **No name is a prefix or a suffix of another**, so a search for
   one name never finds another. That is why the first-generation team private-key wrap is
@@ -265,7 +272,11 @@ work factor below the floor) is warned about at the start, and refused once the 
 defaults are what the vault writes today, and the values that would change a writer (a re-wrap job,
 post-quantum wraps for new vaults, a second key type, the post-quantum switch) are refused until the
 code that does it ships. In this release nothing reads the policy to choose what to write: it is
-checked and reported only (`crypto_policy.current()`, `crypto_policy.report()`).
+checked and reported only (`crypto_policy.current()`, `crypto_policy.report()`). Calls are the exception. They are
+encrypted with the preferred suite of each of the four kinds of a call and the hybrid key type one of them seals to
+(`crypto_policy.call_suites()`), and there is nothing weaker to go on with: a list that leaves one of them out turns
+calls off. Starting, answering and joining are refused with a sentence, the page offers no call, and the start's
+log names what the list leaves out.
 
 **Inventory.** `app/core/crypto_inventory.py` counts the stored keys of every store of
 `app/core/crypto_stores.py` by the suite that wrote them: a label store by a GROUP BY on its label, a suite-id

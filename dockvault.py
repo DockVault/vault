@@ -1947,7 +1947,8 @@ def sftp_kex_status_line(env, profiles):
 # The crypto policy (app/core/crypto_policy.py), set in .env (see .env.example; the admin panel may raise two of them
 # above it), as (config key, .env name, the vault's default): written only when they differ from the default, and
 # kept across a fresh volume set. In this release the vault reads CRYPTO_REWRAP (whether people get a post-quantum
-# key beside their encryption key), and checks and reports the others, and nothing else: they take effect with the
+# key beside their encryption key) and, for calls alone, CRYPTO_ALLOWED_SUITES (a list that leaves out what calls are
+# encrypted with turns calls off), and checks and reports the others, and nothing else: they take effect with the
 # post-quantum writer.
 CRYPTO_ENV_KEYS = (
     ("crypto_allowed_suites", "CRYPTO_ALLOWED_SUITES", "default"),
@@ -1977,8 +1978,8 @@ _CRYPTO_FALSE = ("false", "0", "no", "off", "f", "n")
 def crypto_policy_status_lines(env):
     """What status says about the crypto policy, as [(text, colour)]: nothing when .env sets none of it; a red line
     for each switch set to a value this release refuses to start with; then which lines .env sets, that
-    CRYPTO_REWRAP takes effect, and that the others are checked and reported only. Pure: ``env`` is the parsed
-    .env."""
+    CRYPTO_REWRAP takes effect, what a CRYPTO_ALLOWED_SUITES list means for calls, and that the others are checked and
+    reported only. Pure: ``env`` is the parsed .env."""
     env = env or {}
     named = [(name, str(env.get(name) or "").strip()) for _cfg, name, _default in CRYPTO_ENV_KEYS if name in env]
     if not named:
@@ -1995,6 +1996,9 @@ def crypto_policy_status_lines(env):
     said = "set in .env: %s." % ", ".join("%s=%s" % (n, server_text(v)) for n, v in named)
     if "CRYPTO_REWRAP" in [n for n, _v in named]:
         said += " CRYPTO_REWRAP takes effect in this release."
+    if dict(named).get("CRYPTO_ALLOWED_SUITES") not in (None, "", "default"):
+        said += (" CRYPTO_ALLOWED_SUITES takes effect for calls: a list that leaves out what calls are encrypted with "
+                 "turns them off, and the vault's log says so at its start.")
     rest = [n for n, _v in named if n != "CRYPTO_REWRAP"]
     if rest:
         said += (" Checked and reported only in this release, to take effect with the post-quantum writer: %s."

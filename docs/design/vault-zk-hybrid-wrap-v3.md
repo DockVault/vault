@@ -691,10 +691,12 @@ with the HPKE suite of section 6, so that no two of them can produce the same `i
 | `dv-w3-index` | 11 | 60 | the name-index key wrap, `0x0232` |
 | `dv-w3-link` | 10 | 59 | the link-token wrap, `0x0242` |
 | `dv-w3-pop` | 9 | 58 | the proof that a submitted hybrid key is held, `0x0705` (section 5.4) |
+| `dv-call-half` | 12 | 61 | half of the secret two browsers in a call share, `0x0261` (`docs/design/calls.md`) |
 
 The proof of possession seals a fresh challenge to the very key the direct, team-private, name-index and
 link-token wraps seal to, which is why its label is in this table. Its context is not that of 5.2 but
-its own (5.4). A later construction that seals to a hybrid key with this HPKE suite takes a new label and
+its own (5.4). Half of a call's secret is sealed to a key a browser made for that call alone, under a context of
+its own as well; its label stands here because the construction is the same. A later construction that seals to a hybrid key with this HPKE suite takes a new label and
 adds a row to this table.
 
 ### 5.2 The context
@@ -1471,7 +1473,9 @@ Both registry loaders, the server's (`app/core/crypto_suites.py`) and the browse
   `min_length` and `max_length`: whole numbers from 1 to 8,192, the least not above the most;
 - a suite of kind `proof` whose `body` is `hpke` is a proof of possession (5.4): it has no registry `label`,
   and its `params` hold exactly `info_label` and `challenge_length`, a whole number from 16 to 64;
-- every `info_label`, a wrap's or a proof's, keeps section 5.1: lowercase ASCII letters, digits and
+- a suite of kind `call-half` has the `body` `hpke` and no registry `label`, and its `params` hold exactly
+  `info_label` and `half_length`, a whole number from 16 to 64;
+- every `info_label`, a wrap's, a proof's or a call half's, keeps section 5.1: lowercase ASCII letters, digits and
   hyphens, 1 to 15 bytes; none is another's or a prefix of another's, and none is a registry name or label.
 
 The proof that a submitted hybrid key is held is `0x0705`, `dv-proof-registration-hybrid-v1`, of kind

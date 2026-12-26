@@ -32,11 +32,14 @@ const CryptoSuites = (() => {
         'wrap-direct': 1, 'wrap-team': 2, 'wrap-teampriv': 3, 'wrap-index': 5, 'wrap-linktoken': 6,
     });
     const HPKE_MAX_WRAP = 8192;
-    // A proof whose body is hpke is a proof of possession (section 5.4): only its info_label and the length of
-    // the challenge the server seals.
-    const HPKE_PROOF = 'proof';
-    const HPKE_PROOF_PARAMS = Object.freeze(['challenge_length', 'info_label']);
-    const HPKE_CHALLENGE_LENGTHS = Object.freeze([16, 64]);
+    // Two kinds seal one short random value with hpke, so a suite of theirs has only its info_label and that
+    // value's length: a proof of possession (section 5.4: the challenge the server seals), and half of the
+    // secret two browsers in a call share (docs/design/calls.md). Each with what a message calls it.
+    const HPKE_SHORT = Object.freeze({
+        proof: Object.freeze(['challenge_length', 'a proof']),
+        'call-half': Object.freeze(['half_length', "half of a call's secret"]),
+    });
+    const HPKE_SHORT_LENGTHS = Object.freeze([16, 64]);
     const HPKE_MAX_INFO_LABEL = 15;
     const INFO_LABEL = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
     const SUITE_OPTIONAL = ['label', 'label_field', 'key_suite', 'body', 'params', 'source'];
@@ -199,12 +202,12 @@ const CryptoSuites = (() => {
 
     // What a suite whose body is hpke must say before it is read (the hybrid wrap design, section 12).
     function checkHpke(where, kind, label, params) {
-        if (!has(HPKE_PURPOSES, kind) && kind !== HPKE_PROOF) {
-            fail(`${where}: a body of hpke is for a wrap kind with a version-3 form, or a proof`);
+        if (!has(HPKE_PURPOSES, kind) && !has(HPKE_SHORT, kind)) {
+            fail(`${where}: a body of hpke is for a wrap kind with a version-3 form, a proof or half of a call's secret`);
         }
         if (label !== null) fail(`${where}: a body of hpke has no label (a row names its suite by id)`);
-        if (kind === HPKE_PROOF) {
-            checkHpkeProof(where, params);
+        if (has(HPKE_SHORT, kind)) {
+            checkHpkeShort(where, kind, params);
             return;
         }
         if (params.version !== 3) fail(`${where}: a body of hpke has params.version 3`);
@@ -219,17 +222,18 @@ const CryptoSuites = (() => {
         }
     }
 
-    // A proof of possession sealed with hpke gives its info_label and the length of its challenge, nothing else.
-    function checkHpkeProof(where, params) {
+    // A short random value sealed with hpke gives its info_label and the value's length, nothing else.
+    function checkHpkeShort(where, kind, params) {
+        const [param, what] = HPKE_SHORT[kind];
         const keys = Object.keys(params).sort();
-        if (keys.length !== HPKE_PROOF_PARAMS.length || keys.some((key, i) => key !== HPKE_PROOF_PARAMS[i])) {
-            fail(`${where}: a proof whose body is hpke has params challenge_length and info_label only`);
+        if (keys.length !== 2 || keys[0] !== param || keys[1] !== 'info_label') {
+            fail(`${where}: ${what} whose body is hpke has params ${param} and info_label only`);
         }
         checkInfoLabel(where, params.info_label);
-        const [low, high] = HPKE_CHALLENGE_LENGTHS;
-        const length = params.challenge_length;
+        const [low, high] = HPKE_SHORT_LENGTHS;
+        const length = params[param];
         if (!isWholeNumber(length) || length < low || length > high) {
-            fail(`${where}: params.challenge_length is a whole number from ${low} to ${high}`);
+            fail(`${where}: params.${param} is a whole number from ${low} to ${high}`);
         }
     }
 
@@ -489,7 +493,11 @@ const CryptoSuites = (() => {
     {"name": "oidc-signature", "single_writer": false, "summary": "A signature a single sign-on provider makes on an ID token or a logout token, which the vault verifies. The vault makes none."},
     {"name": "pkce", "single_writer": true, "summary": "The PKCE method: how whoever finishes a sign-in proves it is whoever began it."},
     {"name": "push-message", "single_writer": true, "summary": "A notice the vault sends to a browser through its push service, encrypted to that browser's keys."},
-    {"name": "push-signature", "single_writer": true, "summary": "The signature on each request to a push service that shows it comes from this vault, with the key the vault derives for it."}
+    {"name": "push-signature", "single_writer": true, "summary": "The signature on each request to a push service that shows it comes from this vault, with the key the vault derives for it."},
+    {"name": "call-half", "single_writer": true, "summary": "Half of the secret two browsers in a call share, sealed by each to the key the other made for that call."},
+    {"name": "call-secret", "single_writer": true, "summary": "The secrets of a call, made in the browsers of the people in it: the one each two of them share, and the one everybody in a call through a media server is given."},
+    {"name": "call-frame", "single_writer": true, "summary": "A frame of a call's sound or picture, sealed in the browser it is sent from and opened in the browsers it is for."},
+    {"name": "call-check", "single_writer": true, "summary": "The number the people in a call compare aloud, to see that nobody stands between them."}
   ],
   "suites": [
     {
@@ -685,6 +693,21 @@ const CryptoSuites = (() => {
       "source": ["static/js/ecc_crypto.js"]
     },
     {
+      "id": "0x0261", "name": "dv-call-half-mlkem1024-p384-v1", "kind": "call-half", "status": "preferred",
+      "summary": "Half of the secret two browsers in a call share: 32 random bytes sealed with HPKE to the hybrid key the other browser made for this call. The seal is bound to the call, both people, both keys, the connection's number and, between two people, the sender's connection certificate. Nothing stores it, and the private key goes when the call ends.",
+      "key_suite": "dv-key-mlkem1024-p384-cg", "body": "hpke",
+      "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"info_label": "dv-call-half", "half_length": 32},
+      "source": ["static/js/call_keys.js"]
+    },
+    {
+      "id": "0x0262", "name": "dv-call-secret-sha384-gcm-v1", "kind": "call-secret", "status": "preferred",
+      "summary": "The secrets of a call. Two browsers derive the one they share from both halves, bound to a hash of everything the two seals named. In a call through a media server one browser makes the call's secret and seals it for each other browser under a key derived from the secret the two share and bound to a hash of the list of who is in the call; a mark derived from a secret tells whether two browsers hold the same one.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "hash", "alg": "SHA-384", "spec": "FIPS 180-4"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"pair_label": "dv-call-pair v1", "secret_label": "dv-call-secret v1", "list_label": "dv-call-list v1", "mark_label": "dv-call-mark v1", "secret_length": 32, "mark_length": 16},
+      "source": ["static/js/call_keys.js"]
+    },
+    {
       "id": "0x0301", "name": "dv-content-zk-gcm-legacy", "kind": "content-zk", "status": "legacy-read-only",
       "summary": "The first zero-knowledge content format: one AES-256-GCM operation over the whole file under the data key, a random IV in front, and no associated data.",
       "components": [{"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
@@ -735,6 +758,13 @@ const CryptoSuites = (() => {
       "components": [{"role": "kem", "alg": "ECDH P-256", "spec": "RFC 8291 section 3.1"}, {"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 8291 section 3.4; RFC 5869"}, {"role": "aead", "alg": "AES-128-GCM", "spec": "RFC 8188; NIST SP 800-38D"}],
       "params": {"content_encoding": "aes128gcm", "record_content_bytes": 1024},
       "source": ["app/core/web_push.py"]
+    },
+    {
+      "id": "0x0341", "name": "dv-call-frame-sframe-gcm-v1", "kind": "call-frame", "status": "preferred",
+      "summary": "One frame of a call's sound or picture, sealed as SFrame does with its suite 0x0005: HKDF-SHA512 and AES-256-GCM. The base key of each sender is derived from the call's secret with HKDF-SHA384, bound to the call, the list of who is in it and the sender's key; the seal is bound to the source, so a screen is never taken for a camera.",
+      "components": [{"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "kdf", "alg": "HKDF-SHA512", "spec": "RFC 9605 section 4.4.2; RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "RFC 9605 section 4.5; NIST SP 800-38D"}],
+      "params": {"direct_label": "dv-call-direct v1", "sender_label": "dv-call-sender v1", "sframe_suite": 5},
+      "source": ["static/js/call_frames.worker.js"]
     },
     {
       "id": "0x0401", "name": "dv-name-zk-gcm-v1", "kind": "name-zk", "status": "legacy-read-only",
@@ -895,6 +925,13 @@ const CryptoSuites = (() => {
       "components": [{"role": "hash", "alg": "SHA-384", "spec": "FIPS 180-4"}],
       "params": {"shown_bytes": 20},
       "source": ["static/js/ecc_crypto.js"]
+    },
+    {
+      "id": "0x0724", "name": "dv-call-check-sha384-v1", "kind": "call-check", "status": "preferred",
+      "summary": "The check by voice: every browser in the call first promises a random value by its SHA-384 hash and then shows it; the eight digits all of them show come from a SHA-384 hash over the call, the round, everybody's name and key as this browser holds them, and all the values. Whoever stands between two people makes the numbers differ, all but once in a hundred million rounds.",
+      "components": [{"role": "hash", "alg": "SHA-384", "spec": "FIPS 180-4"}],
+      "params": {"people_label": "dv-call-people v1", "promise_label": "dv-call-check v1", "code_label": "dv-call-code v1", "digits": 8},
+      "source": ["static/js/call_keys.js"]
     },
     {
       "id": "0x0731", "name": "dv-pkce-s256", "kind": "pkce", "status": "preferred",

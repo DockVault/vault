@@ -33,8 +33,10 @@ wrap level or a choice has no rank there.
                                        vault.
     CRYPTO_PROFILE                     default or cnsa2.
 
-In this release one setting is read: CRYPTO_REWRAP, by app/services/hybrid_keys.py, decides whether a person's first
-post-quantum key is set up. The others are checked and reported, and nothing else: no writer reads them to choose
+In this release two settings are read. CRYPTO_REWRAP, by app/services/hybrid_keys.py, decides whether a person's first
+post-quantum key is set up. CRYPTO_ALLOWED_SUITES decides for calls alone: a list that leaves out a suite a call is
+encrypted with (call_suites) turns calls off, with a sentence that says so (calls.refusal), since a call has nothing
+weaker to go on with. The others are checked and reported, and nothing else: no writer reads them to choose
 what to write. They take effect with the post-quantum writer. ``current()`` gives their values in force, resolved
 against the registry, and ``report()`` the same as plain data for a report.
 
@@ -127,6 +129,9 @@ WRITABLE = ("preferred", "allowed")
 KEY_KIND = "key"
 ENVELOPE_KIND = "envelope"
 ENVELOPE_KDF_KIND = "envelope-kdf"
+# The kinds a call between browsers is encrypted with (docs/design/calls.md). A call uses the preferred suite of each,
+# and there is no other.
+CALL_KINDS = ("call-half", "call-secret", "call-frame", "call-check")
 
 
 def _registry():
@@ -250,11 +255,41 @@ def allowed_mismatch(value) -> Optional[str]:
         if why is not None:
             return f"{ALLOWED_SUITES}: {name} {why}"
     for s in reg.suites:
-        if s.status == "preferred" and s.name not in _named(value):
+        # A suite of the calls may be left out: that turns the calls off (calls_problem says so), and nothing else.
+        if s.status == "preferred" and s.kind not in CALL_KINDS and s.name not in _named(value):
             return (f"{ALLOWED_SUITES} leaves out {s.name}, which this build writes for {s.kind}: a writer "
                     f"would have no suite of its own to choose. Add {s.name} to {ALLOWED_SUITES.upper()} in .env, "
                     f"or set it to {DEFAULT}")
     return None
+
+
+def call_suites() -> Tuple[str, ...]:
+    """What a call is encrypted with: the preferred suite of each of CALL_KINDS, and the key type one of them seals
+    to."""
+    reg = _registry()
+    names = []
+    for kind in CALL_KINDS:
+        for suite in reg.preferred(kind):
+            names += [n for n in (suite.key_suite, suite.name) if n is not None and n not in names]
+    return tuple(names)
+
+
+def calls_problem(value) -> Optional[str]:
+    """Why no call can be made with ``value`` for CRYPTO_ALLOWED_SUITES, or None. Unlike the mismatches, this one is
+    in effect."""
+    if _list_problem(ALLOWED_SUITES, value) is not None:
+        return None
+    left_out = [name for name in call_suites() if name not in resolve_allowed(value)]
+    if not left_out:
+        return None
+    return (f"{ALLOWED_SUITES} leaves out {', '.join(left_out)}, which calls are encrypted with: nobody can make or "
+            f"take a call on this vault. For calls, add {'it' if len(left_out) == 1 else 'them'} to "
+            f"{ALLOWED_SUITES.upper()} in .env, or set it to {DEFAULT}")
+
+
+def calls_allowed() -> bool:
+    """Whether the policy in force allows every suite a call is encrypted with. A call never goes on with less."""
+    return calls_problem(registry.resolve(ALLOWED_SUITES)) is None
 
 
 def level_problem(key: str, value) -> Optional[str]:
@@ -371,7 +406,9 @@ _LATER = "Recorded and reported only in this release: it takes effect with the p
 _RAISE = "The .env value is the least this can be: here it may only be raised."
 
 _spec(ALLOWED_SUITES, "list", [DEFAULT], "Suites the vault may write", validate=allowed_problem,
-      help=f"{DEFAULT}: every suite of the registry this release may write. {_LATER}")
+      help=f"{DEFAULT}: every suite of the registry this release may write. A list that leaves out a suite calls are "
+           "encrypted with turns calls off. For everything else it is recorded and reported only in this release: it "
+           "takes effect with the post-quantum writer.")
 _spec(PREFERRED_WRAP_SUITE, "str", DEFAULT_WRAP_LEVEL, "Wrap level new wraps use",
       validate=preferred_level_problem, help=_LATER)
 _spec(MIN_WRAP_SUITE, "str", DEFAULT_WRAP_LEVEL, "Lowest wrap level for a new wrap", validate=min_level_problem,
@@ -447,16 +484,15 @@ def mismatches(values: Optional[dict] = None) -> list:
              preferred_level_mismatch(values.get(PREFERRED_WRAP_SUITE)),
              key_suites_mismatch(values.get(REQUIRED_KEY_SUITES)),
              kdf_cost_mismatch(values.get(ENVELOPE_KDF_COST)) if values.get(ENVELOPE_KDF_COST) is not None else None,
-             _together_mismatch(values.get(PREFERRED_WRAP_SUITE), values.get(ALLOWED_SUITES))]
+             _together_mismatch(values.get(PREFERRED_WRAP_SUITE), values.get(ALLOWED_SUITES)),
+             calls_problem(values.get(ALLOWED_SUITES))]
     return [why for why in found if why is not None]
 
 
 @registry.register_notice
 def _notice(settings) -> list:
     """The start's warnings: each mismatch of the .env values with this build's registry, said and not refused while
-    nothing reads the policy."""
-    if IN_EFFECT:
-        return []
+    nothing reads the policy; and that calls are off for a suite left out, which the policy decides in every release."""
     values = {}
     for key in KEYS:
         spec = registry.spec_for(key)
@@ -464,7 +500,10 @@ def _notice(settings) -> list:
             continue
         raw = registry._from_env(spec, getattr(settings, key, spec.default))
         values[key] = raw if registry.check_value(spec, raw) is None else None
-    return [f"{why} (reported only in this release: nothing reads the crypto policy yet)"
+    no_calls = calls_problem(values.get(ALLOWED_SUITES))
+    if IN_EFFECT:
+        return [no_calls] if no_calls else []
+    return [why if why == no_calls else f"{why} (reported only in this release: beside calls, nothing reads it yet)"
             for why in mismatches(values)]
 
 
