@@ -1,10 +1,10 @@
 /*
  * Calls (app/core/calls.py): audio and video calls between the two people of a direct conversation.
  *
- * The sound, the picture and a shared screen go straight between the two browsers over WebRTC, encrypted by the
- * browsers, or through the deployment's call relay (TURN) when the two cannot reach each other directly; never
- * through the vault's server. The server rings the other person, passes the browsers' setup messages between the
- * two tabs of the call (POST /chat/calls/{id}/signal, and the socket's call frames), and keeps the call's record.
+ * The sound, the picture and a shared screen go straight between the two browsers over WebRTC, or through the
+ * deployment's call relay (TURN) when the two cannot reach each other directly; never through the vault's server. The
+ * server rings the other person, passes the browsers' setup messages between the two tabs of the call
+ * (POST /chat/calls/{id}/signal, and the socket's call frames), and keeps the call's record.
  *
  * - Window.Calls.start(conversationId, 'audio' | 'video') rings the other person from this tab.
  * - An incoming call shows a card in the corner of every page, with Decline, Accept and (for a video call) Accept
@@ -17,10 +17,11 @@
  * and showing a screen only swap what is sent (replaceTrack), with no renegotiation. Mute, camera and screen states
  * travel on a data channel between the two browsers.
  *
- * An encrypted call (static/js/call_crypto.js; made when this page has what its keys need) seals every frame in a
- * worker before the browser sends it, under a secret the two pages make through the vault without the vault learning
- * it. Such a call has a Seal (call.seal: the worker and this tab's keys) and a wire (call.wire: the one connection with
- * the worker on it), and its sign and check (call.sign, static/js/call_sign.js). Its rules:
+ * Every call is encrypted from browser to browser (static/js/call_crypto.js), and a page that cannot do that makes none
+ * and says why. Every frame is sealed in a worker before the browser sends it, under a secret the two pages make
+ * through the vault without the vault learning it. A call has a Seal (call.seal: the worker and this tab's keys), a
+ * wire (call.wire: the one connection with the worker on it), and its sign and check (call.sign, static/js/call_sign.js).
+ * The rules:
  *
  * - The microphone and the pictures go on the connection through put() only, and only once the worker has the secret.
  * - The other side's texts are taken only after the keys module accepted what came with them, and only when they say
@@ -770,8 +771,8 @@
             return;
         }
         if (!cfg.available) { toast(cfg.reason || 'Calls are not available.', 'error'); return; }
-        const mode = window.CallCrypto.mode();
-        if (mode === 'cannot') { toast(window.CallCrypto.UNSUPPORTED, 'error'); return; }
+        const why = lacks();
+        if (why) { toast(why, 'error'); return; }
         if (kind === 'video' && !cfg.video) kind = 'audio';
         const conv = await conversation(conversationId);
         // Called again (or a call taken) while the settings were read: the call begun first goes on, and this one
@@ -781,7 +782,7 @@
         call.muted = muted;
         C.call = call;
         render();
-        if (mode === 'sealed' && !await openSeal(call)) return;
+        if (!await openSeal(call)) return;
         try {
             call.local = await getMedia(kind === 'video');
         } catch (e) {
@@ -799,7 +800,7 @@
         await ended(3000);
         try {
             out = await post(`/chat/conversations/${encodeURIComponent(conversationId)}/calls`,
-                { kind, device: DEVICE, ...speaks(call) });
+                { kind, device: DEVICE, ...speaks() });
         } catch (e) {
             dropFailed(call);
             toast((e && e.message) || 'The call could not be started.', 'error');
@@ -825,12 +826,7 @@
         }
         call.state = 'ringing';
         // The connection is prepared while it rings, so it is made at once on an answer.
-        call.ready = call.seal ? prepareSealed(call) : (async () => {
-            const { pc } = Object.assign(call, makePeer(call));
-            addLines(call);
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-        })();
+        call.ready = prepareSealed(call);
         call.ready.catch(() => { if (C.call === call) hangUp('failed'); });
         window.Sounds.cue('outgoing');
         // Just past the server's ring time, so the server records it as missed (not cancelled).
@@ -1058,6 +1054,8 @@
             ringAgain(id);
             return;
         }
+        const why = lacks();
+        if (why) { toast(why, 'error'); ringAgain(id); return; }
         // Answering a second call hangs up the first, as a phone does: only now that the vault was reached, or a press
         // on a network that is gone would end the one call and not take the other.
         if (first && C.call === first) await hangUp('ended');
@@ -1072,9 +1070,10 @@
         const call = newCall({ role: 'callee', id, conversationId: String(info.conversation_id), kind: info.kind, peer: info.peer, state: 'connecting' });
         C.call = call;
         render();
-        const mode = window.CallCrypto.mode();
-        if (mode === 'cannot') { finish('quiet'); toast(window.CallCrypto.UNSUPPORTED, 'error'); return; }
-        if (mode === 'sealed' && !await openSeal(call)) return;
+        const sealed = await openSeal(call);
+        // Not taken here: it rings on, in this person's other windows too, until one of them takes it or nobody does.
+        if (sealed === false) ringAgain(id);
+        if (!sealed) return;
         try {
             call.local = await getMedia(!!withVideo && cfg.video !== false);
         } catch (e) {
@@ -1093,8 +1092,7 @@
             if (C.call !== call) { stopStream(call.local); return; }
         }
         try {
-            if (call.seal) await prepareSealed(call);
-            else Object.assign(call, makePeer(call));
+            await prepareSealed(call);
         } catch (e) {
             // The connection could not even be set up (a relay address the browser refuses): the call is declined,
             // not left "connecting" with the microphone open.
@@ -1113,7 +1111,7 @@
         let taken;
         try {
             taken = (await press(`/chat/calls/${encodeURIComponent(id)}/answer`,
-                { device: DEVICE, ...speaks(call), ...(call.seal ? { key: call.seal.tab.publicKey } : null) })) || {};
+                { device: DEVICE, ...speaks(), key: call.seal.tab.publicKey })) || {};
             noteVault(call, taken.call);
         } catch (e) {
             dropFailed(call);
@@ -1232,9 +1230,16 @@
         held.forEach((c) => call.pc.addIceCandidate(c).catch(() => {}));
     }
 
-    // ---- an encrypted call
+    // ---- the call's encryption
 
-    // The worker, loaded and tried, before the microphone is asked for. False when there is no use going on.
+    // Why this page makes no call, or null: without the file that knows, there is none either.
+    function lacks() {
+        return window.CallCrypto ? window.CallCrypto.lacks()
+            : 'Calls cannot start: a file is missing. Tell your administrator.';
+    }
+
+    // The worker and what the keys are made with, loaded and tried, before the microphone is asked for. False when there
+    // is no use going on, and the person was told why; null when the call was left meanwhile.
     async function openSeal(call) {
         try {
             call.seal = await window.CallCrypto.Seal.make({
@@ -1250,17 +1255,16 @@
         call.sign = new window.CallSign.TwoPeople(call.peer.username);
         if (C.call === call) return true;
         call.seal.end();
-        return false;
+        return null;
     }
 
     // What this page tells the vault it speaks.
-    function speaks(call) { return call.seal ? { media: { v: window.CallCrypto.VERSION } } : null; }
+    function speaks() { return { media: { v: window.CallCrypto.VERSION } }; }
 
     // Whether the vault made the kind of call this page asked for. A vault that does not know the kind leaves it out;
     // then there is no call, for it would be one without keys.
     function sameKind(call, info) {
-        const v = info && info.media ? info.media.v : null;
-        if (v === (call.seal ? window.CallCrypto.VERSION : null)) return true;
+        if (info && info.media && info.media.v === window.CallCrypto.VERSION) return true;
         toast(window.CallCrypto.OLD_PAGE, 'error');
         hangUp('quiet');
         return false;
@@ -1661,18 +1665,16 @@
         'old-caller': () => 'This page is from before the update. Reload it, then call again.',
     };
 
-    // A page that could take an encrypted call says at once whether this browser and its files can: the caller is told
-    // when nobody who rings can. A browser that cannot offers no Accept.
+    // A page that is rung says at once whether this browser and its files can take the call: the caller is told when
+    // nobody who rings can. A page that cannot offers no Accept.
     async function sayWhetherItCan(id, card, peer) {
-        const { CallCrypto } = window;
-        const mode = CallCrypto.mode();
-        if (mode === 'plain') return;
-        const why = mode === 'cannot' ? CallCrypto.UNSUPPORTED : await CallCrypto.whyNot();
+        const why = lacks() || await window.CallCrypto.whyNot();
         if (why) {
             card.querySelectorAll('.is-accept').forEach((b) => b.remove());
-            card.appendChild(el('div', 'call-incoming-cannot', why !== CallCrypto.UNSUPPORTED ? why
-                : `${peer.username} is calling. This browser can't take encrypted calls. Open DockVault in Chrome or `
-                + 'Edge 141, Firefox 142 or Safari 15.4, or newer.'));
+            card.appendChild(el('div', 'call-incoming-cannot',
+                !window.CallCrypto || why !== window.CallCrypto.UNSUPPORTED ? why
+                    : `${peer.username} is calling. This browser can't take encrypted calls. Open DockVault in Chrome or `
+                    + 'Edge 141, Firefox 142 or Safari 15.4, or newer.'));
         }
         post(`/chat/calls/${encodeURIComponent(id)}/can-take`, { device: DEVICE, can: !why }).catch(() => {});
     }
@@ -2209,16 +2211,6 @@
             who.appendChild(st);
             if (signal) who.appendChild(signal);
             bar.appendChild(who);
-            if (!call.sign) {
-                const lock = el('span', 'call-top-secure');
-                lock.id = 'call-sign';
-                lock.dataset.state = 'plain';
-                lock.appendChild(icon('lock', 'icon-xs'));
-                lock.appendChild(document.createTextNode(' Encrypted between your browsers'));
-                lock.title = 'Sound, picture and screen go between the two browsers, encrypted, and never through '
-                    + 'the vault.';
-                bar.appendChild(lock);
-            }
             bar.appendChild(keyed(roundButton('is-ghost', 'minimize', 'Shrink the call', shrink), 'shrink'));
             frame.appendChild(bar);
         } else {

@@ -64,7 +64,9 @@ function element(tag) {
         toggleAttribute(k, on) { if (on) e.attributes[k] = ''; else delete e.attributes[k]; },
         play: () => Promise.resolve(), pause() {}, load() {},
         addEventListener(type, fn) { e.on[type] = fn; }, removeEventListener() {},
-        querySelector: () => null, querySelectorAll: () => [], contains: () => false, focus() {},
+        querySelector: () => null, contains: () => false, focus() {},
+        querySelectorAll: (q) => e.children.flatMap((c) => [...(` ${c.className} `.includes(` ${q.slice(1)} `) ? [c] : []),
+            ...c.querySelectorAll(q)]),
     };
     return e;
 }
@@ -72,7 +74,8 @@ function element(tag) {
 function tab(name, vault, { slow = null, file = 'calls.js' } = {}) {
     const heard = {};
     const t = { name, asked: [], rings: [], calls: [], closed: [], nobody: [], said: [], broken: null,
-        rungOut: [], hung: { 5: [], 10: [] }, hangs: null };
+        rungOut: [], hung: { 5: [], 10: [] }, hangs: null, lacks: null, breaks: null,
+        opened: 0, told: [] };
     const body = element('body');
     const byId = (node, id) => (node.id === id ? node : node.children.reduce((f, c) => f || byId(c, id), null));
     const listen = (type, fn) => { (heard[type] = heard[type] || []).push(fn); };
@@ -102,6 +105,7 @@ function tab(name, vault, { slow = null, file = 'calls.js' } = {}) {
         currentUser: { id: 'me' }, showToast: (text) => { t.said.push(text); },
         apiRequest: async (path, o) => {
             t.asked.push(path);
+            if (path.endsWith('/can-take')) t.told.push(JSON.parse(o.body).can);
             if (t.unanswered) return new Promise(() => {});
             // A network that swallows the request: nothing comes until the page itself gives it up.
             if (t.hangs && t.hangs(path)) {
@@ -121,15 +125,28 @@ function tab(name, vault, { slow = null, file = 'calls.js' } = {}) {
                 const members = [{ id: 'me', username: 'me' }, { id: 'ada', username: 'ada' }];
                 return { conversation: { id: CID, members } };
             }
+            if (path.endsWith('/answer')) return { call: { media: { v: 1 } } };
             return {};
         },
         Sounds: { cue() {}, quiet() {}, context: () => null, vaultDefault() {} },
         Live: { inCall: (kind, on, has) => { t.calls.push([on, has]); }, ring: (on) => { t.rings.push(on); },
             nobody: () => { t.nobody.push(t.cards().length); }, flash() {} },
         Push: { closeCall: (id) => { t.closed.push(id); } },
-        // A page without what the keys of a call need: its calls are as they were (tests/test_ui_calls_encrypted.py has
-        // the encrypted ones).
-        CallCrypto: { mode: () => 'plain' },
+        // What seals a call (static/js/call_crypto.js, with tests of its own) is pretended: it can, and makes a key.
+        CallCrypto: { VERSION: 1, OLD_PAGE: 'This page is from before the update. Reload it, then call.',
+            lacks: () => t.lacks, whyNot: async () => t.breaks, CannotCall: class extends Error {},
+            Seal: { make: async () => {
+                if (t.breaks) throw new ctx.CallCrypto.CannotCall(t.breaks);
+                return { tab: { publicKey: 'key' }, join: async () => null, end() {}, stop() {} };
+            } } },
+        CallSign: { TwoPeople: class { close() {} stands() {} full() { return element('div'); } small() {} } },
+        GroupCallCrypto: { Mesh: { open: async () => ({ tab: {}, each: [], all: [], way: null, nameOf: () => '',
+            close() {}, begin() {}, sends() {}, speaks: async () => ({ media: { v: 1 }, key: 'key' }) }) } },
+        GroupCallSign: { shownAs: () => new Map(), People: class {
+            constructor() { this.node = element('div'); this.warning = ''; }
+            ready() {} close() {} stands() {} dressOwn() {} } },
+        CallWaiting: { listed: () => [], View: class { constructor() { this.root = element('div'); }
+            to() {} close() {} shows() {} people() {} } },
         // A call is taken as far as the vault's answer: a microphone, and a connection that goes nowhere.
         RTCPeerConnection: class {
             constructor() { this.localDescription = null; }
@@ -141,7 +158,7 @@ function tab(name, vault, { slow = null, file = 'calls.js' } = {}) {
             getTracks() { return []; } getAudioTracks() { return []; } getVideoTracks() { return []; }
         },
     };
-    ctx.navigator.mediaDevices.getUserMedia = async () => new ctx.MediaStream();
+    ctx.navigator.mediaDevices.getUserMedia = async () => { t.opened += 1; return new ctx.MediaStream(); };
     ctx.window = ctx;
     vm.createContext(ctx);
     ['call_connection.js', file].forEach((f) => new vm.Script(SOURCES[f], { filename: f }).runInContext(ctx));
@@ -388,6 +405,73 @@ out({ said: [a.said, b.said, c.said], taken: !!a.Calls._state.call,
       answered: a.asked.filter((p) => p.endsWith('/answer')).length });
 """ % RINGING)
     assert out == {"said": [[], ["They are away."], ["Too many requests."]], "taken": True, "answered": 1}
+
+
+# --------------------------------------------------------------------------- a page that cannot encrypt a call
+
+@pytest.mark.parametrize("known", ["lacks", "breaks"])
+def test_a_page_that_cannot_encrypt_rings_nobody_and_says_why(known):
+    """Known at once (a file that is missing, an older browser), or found as what seals a call is loaded and tried."""
+    out = _node("""
+const a = tab('a', { live: [] });
+a.on('dockvault:signed-in');
+await settle();
+a.%s = 'Not here.';
+await a.Calls.start(CID, 'audio');
+await settle();
+out({ said: a.said, call: !!a.Calls._state.call, opened: a.opened,
+      asked: a.asked.filter((p) => p.endsWith(`/${CID}/calls`)).length });
+""" % known)
+    assert out == {"said": ["Not here."], "call": False, "opened": 0, "asked": 0}
+
+
+@pytest.mark.parametrize("known", ["lacks", "breaks"])
+def test_a_page_that_cannot_encrypt_offers_no_accept_and_tells_the_vault(known):
+    out = _node("""
+const a = tab('a', { live: [%s] });
+a.%s = 'Not here.';
+a.on('dockvault:signed-in');
+await settle();
+const words = (n) => [n.textContent].concat(...n.children.map(words)).filter(Boolean);
+const card = a.Calls._state.incoming.get('c1').node;
+out({ accept: card.querySelectorAll('.is-accept').length, said: words(card).includes('Not here.'), told: a.told });
+""" % (RINGING, known))
+    assert out == {"accept": 0, "said": True, "told": [False]}
+
+
+@pytest.mark.parametrize("known", ["lacks", "breaks"])
+def test_an_accept_that_cannot_be_encrypted_takes_no_call_and_it_rings_on_in_every_window(known):
+    """What it needs went away after the card was shown: another window of the same person may still take it."""
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault), b = tab('b', vault);
+a.on('dockvault:signed-in'); b.on('dockvault:signed-in');
+await settle();
+const told = a.told.slice();
+a.%s = 'Not here.';
+a.press('Accept');
+await new Promise((r) => setTimeout(r, 60));
+out({ told, said: a.said, call: !!a.Calls._state.call, opened: a.opened, cards: [a.cards(), b.cards()],
+      ringing: b.ringing(), answered: a.asked.filter((p) => p.endsWith('/answer')).length });
+""" % (RINGING, known))
+    assert out == {"told": [True], "said": ["Not here."], "call": False, "opened": 0, "cards": [["c1"], ["c1"]],
+                   "ringing": True, "answered": 0}
+
+
+def test_a_vault_that_answers_with_a_call_without_keys_gets_nothing():
+    """One of a release before the calls were encrypted, or one that says so."""
+    out = _node("""
+const vault = { live: [%s] };
+const a = tab('a', vault);
+a.on('dockvault:signed-in');
+await settle();
+const real = a.page.apiRequest;
+a.page.apiRequest = async (path, o) => { const r = await real(path, o); return path.endsWith('/answer') ? {} : r; };
+a.press('Accept');
+await new Promise((r) => setTimeout(r, 60));
+out({ said: a.said, call: !!a.Calls._state.call, ended: a.asked.filter((p) => p.endsWith('/c1/end')).length });
+""" % RINGING)
+    assert out == {"said": ["This page is from before the update. Reload it, then call."], "call": False, "ended": 1}
 
 
 def test_a_tab_that_never_read_the_settings_asks_until_it_has_them():
@@ -687,7 +771,8 @@ def test_the_notice_of_a_group_call_goes_only_once_it_is_joined(way):
     """Until then it is a way into the call. A join given up may have got there all the same: its place is left."""
     out = _node("""
 const way = '%s';
-const call = { id: 'g1', kind: 'audio', state: 'active', max_people: 6, people: [{ user_id: 'ada', device: 'x' }] };
+const call = { id: 'g1', kind: 'audio', state: 'active', max_people: 6, media: { v: 1 },
+    people: [{ user_id: 'ada', device: 'x' }] };
 const t = tab('t', { live: [] }, { file: 'group_calls.js' });
 const chat = { byId: new Map([[CID, { id: CID, kind: 'group', members: [{ id: 'ada', username: 'ada' }] }]]),
     config: { settings: { calls: true, group_calls: true } } };
@@ -738,7 +823,8 @@ def test_a_group_call_that_could_not_be_joined_keeps_its_card_unless_the_vault_s
     """A Join lost with the network asks again who is in the call, which is lost too: the call goes on, and the way
     into it stays, where the bar offered to start another."""
     out = _node("""
-const call = { id: 'g1', kind: 'audio', state: 'active', max_people: 6, people: [{ user_id: 'ada', device: 'x' }] };
+const call = { id: 'g1', kind: 'audio', state: 'active', max_people: 6, media: { v: 1 },
+    people: [{ user_id: 'ada', device: 'x' }] };
 const t = tab('t', { live: [] }, { file: 'group_calls.js' });
 const chat = { byId: new Map([[CID, { id: CID, kind: 'group', members: [{ id: 'ada', username: 'ada' }] }]]),
     config: { settings: { calls: true, group_calls: true } } };

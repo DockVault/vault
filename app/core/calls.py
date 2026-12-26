@@ -1,9 +1,10 @@
 """Audio and video calls between the two people of a direct conversation.
 
-The call runs between the two browsers (WebRTC): sound, picture and screen go from one to the other, encrypted by
-the browsers (DTLS-SRTP), and never through this server. Where the two cannot reach each other directly (a strict
-company network), the media goes through the call relay (TURN, ``CALL_TURN_URLS``), which forwards packets it cannot
-read. The server's part is the call's record and its setup:
+The call runs between the two browsers (WebRTC): sound, picture and screen go from one to the other and never through
+this server, each frame sealed by the page that sends it under a secret the two pages make for this call
+(static/js/call_keys.js; what the server carries of it: app/core/call_keys.py). Where the two cannot reach each other
+directly (a strict company network), the media goes through the call relay (TURN, ``CALL_TURN_URLS``), which forwards
+packets it cannot read. The server's part is the call's record and its setup:
 
 - ``start``: the caller rings the other person. Refused while calls are off (chat_calls_enabled), for video while
   video is off, outside a direct conversation, toward someone the caller may no longer message, while a call is
@@ -282,8 +283,8 @@ def call_dict(call, me_id=None) -> dict:
     party = None
     if me_id is not None:
         party = "caller" if str(call.caller_id) == str(me_id) else "callee"
-    # In an encrypted call: the version its pages speak, and to the caller the key of the tab that answered, so a page
-    # that missed the answer learns it as it learns that tab's name.
+    # The version its pages speak, and to the caller the key of the tab that answered, so a page that missed the answer
+    # learns it as it learns that tab's name. A call begun before the update that brought the keys has neither.
     keys = {}
     if call.media is not None:
         keys = {"media": {"v": call.media}, "peer_key": call.callee_key if party == "caller" else None}
@@ -397,9 +398,9 @@ def answer(db, me, call_id, device: str, media=None, key=None):
     as a start is, so two answers at once in two tabs cannot both put them in a call. Refused too while the person
     answering is ringing someone else (their page hangs that up first), and while the caller is in another call that
     goes on: nobody is ever in two answered calls. Both people's turns are taken, so an answer to a call of each of
-    them at the same moment waits for the other. In an encrypted call (``media``: as for ``start``) the tab answers
-    with its public ``key``, kept for the caller's page while the call goes on. With one page of the two from before
-    the update the call ends (OtherPage)."""
+    them at the same moment waits for the other. The tab answers with the version it speaks (``media``: as for
+    ``start``) and its public ``key``, kept for the caller's page while the call goes on. With one page of the two from
+    before the update the call ends (OtherPage)."""
     from app.core.models import ChatCall
     require(me)
     device = _device(device)

@@ -6,7 +6,7 @@
 //
 //   const ada = await page(vault, 'ada');      signed in, not in a call
 //   await ada.joins();                         starts the call, or joins the one there is
-//   ada.kind = 'plain' | 'cannot';             what this browser can do, before joining
+//   ada.lacks = 'why';                         this page cannot encrypt a call, said before joining
 const { Vault, Connection, fast, rest, run } = require('./mesh_of_tabs.js');
 
 const listeners = {};
@@ -88,7 +88,7 @@ window.RTCPeerConnection = PageConnection;
 
 async function page(vault, who) {
     const it = {
-        who, id: vault.idOf(who), device: null, kind: 'sealed', line: Promise.resolve(), stopped: null,
+        who, id: vault.idOf(who), device: null, lacks: null, line: Promise.resolve(), stopped: null,
         config: { available: true, video: true, screen_share: true, ice_servers: [] }, slow: (ms) => { late = ms; },
         asked: [], toasts: [], opened: 0, made, direct, media: (body) => body.media, before: null,
         // The vault gives this tab a place outside first. ``enters``: before the vault answers its
@@ -134,7 +134,7 @@ async function page(vault, who) {
     } };
     window.showToast = (text) => { it.toasts.push(text); };
     const { CallCrypto } = window;
-    window.CallCrypto = Object.freeze({ ...CallCrypto, mode: () => it.kind });
+    window.CallCrypto = Object.freeze({ ...CallCrypto, lacks: () => it.lacks });
     const devices = {
         getUserMedia: async ({ audio, video }) => {
             it.opened += 1;

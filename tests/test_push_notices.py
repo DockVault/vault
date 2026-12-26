@@ -38,6 +38,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _async_run import run_coroutine  # noqa: E402
+from _call_keyed import V1, key_of  # noqa: E402
 from _fake_push_service import HOST, Browser, push_service  # noqa: E402
 from _lua_redis import LuaRedis  # noqa: E402
 from test_chat_core import _db, _direct, _group, _me, room  # noqa: E402,F401
@@ -124,6 +125,15 @@ class FakeRedis:
         lua = LuaRedis(lambda: self.now)
         lua.values = self.hashes
         return lua.eval(script, numkeys, *keys_and_args)
+
+
+def starting(tab):
+    """What a page of this release asks a call with, and below what it answers or joins one with."""
+    return _chat_router.CallStart(kind="audio", device=tab, media=V1, key=key_of(tab))
+
+
+def joining(tab):
+    return _chat_router.CallDevice(device=tab, media=V1, key=key_of(tab))
 
 
 @pytest.fixture
@@ -733,7 +743,7 @@ def test_the_rings_looks_run_on_one_thread_and_a_look_that_cannot_start_fails_no
     monkeypatch.setattr(threading.Thread, "start", no_thread)
     monkeypatch.setattr(chat_router, "_timer_thread", None)
     with _db(w) as db:
-        out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+        out = chat_router.start_call(w.cid, starting(TAB_A), None,
                                      current_user=_me(db, w.ada), db=db)
     assert json.loads(out.body)["call"]["state"] == "ringing"
 
@@ -1406,7 +1416,7 @@ def test_a_message_a_missed_call_and_a_missed_group_call_each_reach_the_push_ser
         _post(w, w.ada, w.cid, "the words stay in the vault")
         deliver_all()
         with _db(w) as db:
-            out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+            out = chat_router.start_call(w.cid, starting(TAB_A), None,
                                          current_user=_me(db, w.ada), db=db)
             call_id = json.loads(out.body)["call"]["id"]
         deliver_all()                                              # bob's page is not in front: it rings
@@ -1415,7 +1425,7 @@ def test_a_message_a_missed_call_and_a_missed_group_call_each_reach_the_push_ser
                                  current_user=_me(db, w.ada), db=db)
         deliver_all()
         with _db(w) as db:
-            started = chat_router.start_group_call(w.gid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+            started = chat_router.start_group_call(w.gid, starting(TAB_A), None,
                                                    current_user=_me(db, w.ada), db=db)
             group_id = json.loads(started.body)["call"]["id"]
         deliver_all()
@@ -1454,7 +1464,7 @@ def test_a_declined_or_answered_call_is_not_a_missed_one(push, monkeypatch):
     bob, _, _ = _device(w, w.bob)
     for finish in ("answer", "decline"):           # a call declined holds the caller's next one a moment
         with _db(w) as db:
-            out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+            out = chat_router.start_call(w.cid, starting(TAB_A), None,
                                          current_user=_me(db, w.ada), db=db)
             call_id = uuid.UUID(json.loads(out.body)["call"]["id"])
         _deliver(w)                                # it rings
@@ -1462,7 +1472,7 @@ def test_a_declined_or_answered_call_is_not_a_missed_one(push, monkeypatch):
             if finish == "decline":
                 chat_router.decline_call(call_id, None, current_user=_me(db, w.bob), db=db)
             else:
-                chat_router.answer_call(call_id, chat_router.CallDevice(device=TAB_B),
+                chat_router.answer_call(call_id, joining(TAB_B),
                                         current_user=_me(db, w.bob), db=db)
                 chat_router.end_call(call_id, chat_router.CallDevice(device=TAB_B), None,
                                      current_user=_me(db, w.bob), db=db)
@@ -1479,14 +1489,14 @@ def test_a_group_call_is_missed_only_by_the_members_who_never_joined_it(push, mo
     session = _sign_in(w, w.dee)
     dee, _, _ = _device(w, w.dee, session=session)
     with _db(w) as db:
-        started = chat_router.start_group_call(w.gid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+        started = chat_router.start_group_call(w.gid, starting(TAB_A), None,
                                                current_user=_me(db, w.ada), db=db)
         group_id = uuid.UUID(json.loads(started.body)["call"]["id"])
     _deliver(w)                                    # the members are told it started
     with _db(w) as db:
         me = _me(db, w.dee)
         me._session_token = session[1]                         # joined on the device that was told
-        chat_router.join_group_call(group_id, chat_router.CallDevice(device=TAB_B), None, current_user=me, db=db)
+        chat_router.join_group_call(group_id, joining(TAB_B), None, current_user=me, db=db)
     for who, tab in ((w.ada, TAB_A), (w.dee, TAB_B)):              # the last one out ends it
         with _db(w) as db:
             chat_router.leave_group_call(group_id, chat_router.CallDevice(device=tab), None,
@@ -1504,7 +1514,7 @@ def test_a_group_call_joined_on_one_device_replaces_its_notice_on_the_others_and
     phone, _, _ = _device(w, w.dee)
     bob, _, _ = _device(w, w.bob)
     with _db(w) as db:
-        started = chat_router.start_group_call(w.gid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+        started = chat_router.start_group_call(w.gid, starting(TAB_A), None,
                                                current_user=_me(db, w.ada), db=db)
         group_id = uuid.UUID(json.loads(started.body)["call"]["id"])
     start = list(w.jobs)
@@ -1513,7 +1523,7 @@ def test_a_group_call_joined_on_one_device_replaces_its_notice_on_the_others_and
         with _db(w) as db:
             me = _me(db, w.dee)
             me._session_token = session[1]
-            chat_router.join_group_call(group_id, chat_router.CallDevice(device=TAB_B), None, current_user=me, db=db)
+            chat_router.join_group_call(group_id, joining(TAB_B), None, current_user=me, db=db)
         _deliver(w)
         w.redis.now += pn.ONCE_END_SECONDS + 1
     assert [n["kind"] for n in _to(w, laptop)] == ["group_started"]
@@ -1537,7 +1547,7 @@ def test_somebody_who_joins_while_a_group_calls_start_is_being_sent_is_not_rung_
         _device(w, who, session=session if who == w.dee else None)
     phone, _, _ = _device(w, w.dee)
     with _db(w) as db:
-        started = chat_router.start_group_call(w.gid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+        started = chat_router.start_group_call(w.gid, starting(TAB_A), None,
                                                current_user=_me(db, w.ada), db=db)
         group_id = uuid.UUID(json.loads(started.body)["call"]["id"])
     [start] = w.jobs
@@ -1550,7 +1560,7 @@ def test_somebody_who_joins_while_a_group_calls_start_is_being_sent_is_not_rung_
             with _db(w) as db:
                 me = _me(db, w.dee)
                 me._session_token = session[1]
-                chat_router.join_group_call(group_id, chat_router.CallDevice(device=TAB_B), None, current_user=me,
+                chat_router.join_group_call(group_id, joining(TAB_B), None, current_user=me,
                                             db=db)
         return real(sub, notice, **kw)
 
@@ -1753,7 +1763,7 @@ def test_a_missed_call_stays_on_the_phone_of_somebody_who_has_just_left_the_desk
     _, at_laptop = _closing(w, w.bob)
     pn.mark_here(w.bob, "laptop", True, w.redis.now)
     with _db(w) as db:
-        out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+        out = chat_router.start_call(w.cid, starting(TAB_A), None,
                                      current_user=_me(db, w.ada), db=db)
         call = uuid.UUID(json.loads(out.body)["call"]["id"])
     _deliver(w)
@@ -2190,7 +2200,7 @@ def test_an_incoming_call_is_not_sent_once_nobody_can_answer_it(push, monkeypatc
     bob, _, _ = _device(w, w.bob)
     _device(w, w.bob)
     with _db(w) as db:
-        out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+        out = chat_router.start_call(w.cid, starting(TAB_A), None,
                                      current_user=_me(db, w.ada), db=db)
         call_id = json.loads(out.body)["call"]["id"]
     (ring,) = w.jobs
@@ -2749,11 +2759,11 @@ def test_a_message_and_a_call_return_while_a_push_service_hangs(lanes, monkeypat
         _post(w, w.ada, w.cid)
         assert entered.wait(5)                                   # the message's notice hangs at the service
         with _db(w) as db:
-            out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+            out = chat_router.start_call(w.cid, starting(TAB_A), None,
                                          current_user=_me(db, w.ada), db=db)
             call_id = uuid.UUID(json.loads(out.body)["call"]["id"])
         with _db(w) as db:
-            chat_router.answer_call(call_id, chat_router.CallDevice(device=TAB_B), current_user=_me(db, w.bob),
+            chat_router.answer_call(call_id, joining(TAB_B), current_user=_me(db, w.bob),
                                     db=db)
         _post(w, w.bob, w.cid, "on my way")
         assert time.monotonic() - started < 3
@@ -2830,7 +2840,7 @@ def test_a_ring_nobody_looks_at_again_ends_missed_once_its_time_is_up_and_the_pe
     later = w.timers
     bob, _, _ = _device(w, w.bob)
     with _db(w) as db:
-        out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+        out = chat_router.start_call(w.cid, starting(TAB_A), None,
                                      current_user=_me(db, w.ada), db=db)
         call_id = uuid.UUID(json.loads(out.body)["call"]["id"])
     ((seconds, check, args),) = later
@@ -2864,11 +2874,11 @@ def test_a_ring_nobody_looks_at_again_ends_missed_once_its_time_is_up_and_the_pe
     with _db(w) as db:
         chat_router.end_call(call_id, chat_router.CallDevice(device=TAB_A), None, current_user=_me(db, w.ada), db=db)
     with _db(w) as db:
-        out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+        out = chat_router.start_call(w.cid, starting(TAB_A), None,
                                      current_user=_me(db, w.ada), db=db)
         second = uuid.UUID(json.loads(out.body)["call"]["id"])
     with _db(w) as db:
-        chat_router.answer_call(second, chat_router.CallDevice(device=TAB_B), current_user=_me(db, w.bob), db=db)
+        chat_router.answer_call(second, joining(TAB_B), current_user=_me(db, w.bob), db=db)
     ((_s, check, args),) = later
     check(*args)
     assert _call_row(w, second)["state"] == "active"
@@ -2890,7 +2900,7 @@ def test_a_ring_answered_or_declined_on_one_device_is_replaced_quietly_on_the_ot
     def ring():
         w.redis.keys.clear()
         with _db(w) as db:
-            out = chat_router.start_call(w.cid, chat_router.CallStart(kind="audio", device=TAB_A), None,
+            out = chat_router.start_call(w.cid, starting(TAB_A), None,
                                          current_user=_me(db, w.ada), db=db)
             return uuid.UUID(json.loads(out.body)["call"]["id"])
 
@@ -2907,7 +2917,7 @@ def test_a_ring_answered_or_declined_on_one_device_is_replaced_quietly_on_the_ot
     answered = ring()
     _deliver(w)
     with _db(w) as db:
-        chat_router.answer_call(answered, chat_router.CallDevice(device=TAB_B), current_user=as_phone(db), db=db)
+        chat_router.answer_call(answered, joining(TAB_B), current_user=as_phone(db), db=db)
     _deliver(w)
     tag = f"call-{answered}"
     assert [n["body"] for n in _to(w, phone)] == ["Incoming call"]
@@ -2930,7 +2940,7 @@ def test_a_ring_answered_or_declined_on_one_device_is_replaced_quietly_on_the_ot
     pn.mark_here(w.bob, "pageCCCCCCCC", True)             # bob is in front of a page: the ring reached no device
     _deliver(w)
     with _db(w) as db:
-        chat_router.answer_call(unseen, chat_router.CallDevice(device=TAB_B), current_user=_me(db, w.bob), db=db)
+        chat_router.answer_call(unseen, joining(TAB_B), current_user=_me(db, w.bob), db=db)
     _deliver(w)
     assert w.sent == []
     hang_up(unseen)
@@ -2942,7 +2952,7 @@ def test_a_ring_answered_or_declined_on_one_device_is_replaced_quietly_on_the_ot
     _deliver(w)
     w.answer, w.sent[:] = {}, []
     with _db(w) as db:
-        chat_router.answer_call(lost, chat_router.CallDevice(device=TAB_B), current_user=_me(db, w.bob), db=db)
+        chat_router.answer_call(lost, joining(TAB_B), current_user=_me(db, w.bob), db=db)
     _deliver(w)
     assert w.sent == []
     hang_up(lost)
@@ -2953,7 +2963,7 @@ def test_a_ring_answered_or_declined_on_one_device_is_replaced_quietly_on_the_ot
     _deliver(w)
     w.answer, w.sent[:] = {}, []
     with _db(w) as db:                                    # answered on a computer that has no notices on
-        chat_router.answer_call(half, chat_router.CallDevice(device=TAB_B), current_user=_me(db, w.bob), db=db)
+        chat_router.answer_call(half, joining(TAB_B), current_user=_me(db, w.bob), db=db)
     _deliver(w)
     assert [(e, n["body"]) for e, n, *_ in w.sent] == [(phone.endpoint, "Answered on another device")]
     hang_up(half)

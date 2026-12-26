@@ -148,6 +148,7 @@ _RUN = textwrap.dedent('''
     import json, os, sys, time, uuid
     sys.path[:0] = [{root!r}, {tests!r}]
     from _bare_api_env import start_a_test_process
+    from _call_keyed import V1, key_of
     os.environ["DATABASE_URL"] = {url!r}
     os.environ["FILE_STORAGE_PATH"] = {storage!r}
     start_a_test_process()
@@ -183,10 +184,10 @@ _RUN = textwrap.dedent('''
             conv, _ = chat.open_direct(db, user, uuid.UUID(arg))
             out = str(conv.id)
         elif action == "call":
-            rung = calls.start(db, user, uuid.UUID(arg), "audio", device)
+            rung = calls.start(db, user, uuid.UUID(arg), "audio", device, V1)
             out = {{"state": rung.call.state}}
         elif action == "gstart":
-            j = group_calls.start(db, user, uuid.UUID(arg), "audio", device)
+            j = group_calls.start(db, user, uuid.UUID(arg), "audio", device, V1, key_of(device))
             out = {{"call": str(j.call.id), "created": j.created}}
         elif action == "alive":
             j = group_calls.alive(db, user, uuid.UUID(arg), device)
@@ -212,7 +213,7 @@ _RUN = textwrap.dedent('''
             o = group_calls.alive(db, user, uuid.UUID(arg), device, screen="begin")
             out = {{"call": str(o.call.id), "refused": list(o.refused) if o.refused else None}}
         else:
-            j = group_calls.join(db, user, uuid.UUID(arg), device)
+            j = group_calls.join(db, user, uuid.UUID(arg), device, V1, key_of(device))
             out = {{"call": str(j.call.id), "created": j.created}}
         hold()
         db.commit()

@@ -16,11 +16,9 @@
  *   worker is asked for a sign of life. If the browser sent more, or the worker is silent twice, every track comes off
  *   and the call ends.
  *
- * mode() says which kind of call this page makes:
- *   'sealed'  with keys of its own, and only so: such a page never makes or takes another kind
- *   'cannot'  this browser has no way to put a worker in front of what it sends: no call, and the page says why
- *   'plain'   the page was given no primitives (see primitives()): calls go on as before, and are not called encrypted
- *             between the people. This goes away in the change that loads them, together with call_keys.REQUIRED.
+ * There is no other kind of call. A page that cannot make one like this makes none and says why: lacks() for what is
+ * known at once (a file that is missing, a browser that has no way to put a worker in front of what it sends), and
+ * whyNot() after everything a call needs was loaded and tried.
  */
 (function () {
     'use strict';
@@ -60,10 +58,21 @@
     const NO_FILE = 'Calls cannot start: a file is missing. Tell your administrator.';
 
     /** The one place where the page asks for the cryptography its keys need: the object that static/js/call_keys.js
-     *  describes at its top, or nothing. Whoever brings it sets window.CallPrimitives; its functions may load what they
-     *  need when they are first called. */
+     *  describes at its top (static/js/call_primitives.js), or null where its file did not load. */
     function primitives() {
         return window.CallPrimitives || null;
+    }
+
+    /** Loads what the keys need and has it check itself: null, or why no call can be made with it, in the words the
+     *  page has for that. */
+    async function notReady() {
+        try {
+            await primitives().ready();
+            return null;
+        } catch (e) {
+            return e && e.isCryptoError === true && typeof safeMessageForCode === 'function'
+                ? safeMessageForCode(e.code, 'call') : NO_FILE;
+        }
     }
 
     /** Asked of the browser's own types: where a transform is not supported, setting one is taken without a word. */
@@ -78,9 +87,10 @@
             && !(firefox && Number(firefox[1]) < 142);
     }
 
-    function mode() {
-        if (!primitives()) return 'plain';
-        return browserCan() ? 'sealed' : 'cannot';
+    /** Why this page makes no call at all, in words for the person, or null: what is known without loading anything. */
+    function lacks() {
+        if (typeof CallKeys !== 'object' || !primitives()) return NO_FILE;
+        return browserCan() ? null : UNSUPPORTED;
     }
 
     /** Why no encrypted call can be made here, in words for the person. */
@@ -463,9 +473,11 @@
      *  opened(link, kind, source) as a stream opens or changes what it shows, deaf(link, times) with each reading, and
      *  trouble(why) with 'worker' or 'alarm': the tracks are off already, the call must end. */
     class Seal {
-        /** With the worker loaded and tried. Throws CannotCall, with the words for the person, when it is no use. */
+        /** With the worker and the cryptography of the keys loaded and tried. Throws CannotCall, with the words for the
+         *  person, when either is no use. */
         static async make(on) {
-            if (typeof CallKeys !== 'object') throw new CannotCall(NO_FILE);
+            const why = lacks();
+            if (why) throw new CannotCall(why);
             const seal = new Seal();
             Object.assign(seal, { on: on || {}, links: new Set(), tab: null, over: false, missed: 0, timer: null });
             let broke = null;
@@ -474,11 +486,13 @@
                 said: (message) => seal.said(message),
                 broke: () => { broke(); if (seal.timer) seal.trouble('worker'); },
             });
-            const answer = await Promise.race([seal.frames.tell({ op: 'try', ...WRITTEN_FOR }, TRY_MS), broken]);
+            const [answer, unready] = await Promise.all([
+                Promise.race([seal.frames.tell({ op: 'try', ...WRITTEN_FOR }, TRY_MS), broken]), notReady(),
+            ]);
             const ours = answer && Object.keys(WRITTEN_FOR).every((what) => answer[what] === WRITTEN_FOR[what]);
-            if (!answer || !answer.ok || !ours) {
+            if (!answer || !answer.ok || !ours || unready) {
                 seal.frames.stop();
-                throw new CannotCall(answer && !ours ? OLD_PAGE : NO_FILE);
+                throw new CannotCall((answer && !ours && OLD_PAGE) || unready || NO_FILE);
             }
             seal.timer = setInterval(() => { seal.beat(); }, BEAT_MS);
             return seal;
@@ -578,7 +592,6 @@
 
     /** Whether an encrypted call can be taken in this window now: null, or why not. A worker is tried and let go. */
     async function whyNot() {
-        if (mode() === 'cannot') return UNSUPPORTED;
         try {
             (await Seal.make()).end();
             return null;
@@ -670,7 +683,7 @@
     }
 
     window.CallCrypto = Object.freeze({
-        VERSION, UNSUPPORTED, OLD_PAGE, NO_FILE, CannotCall, mode, primitives, whyNot, fits, evenSound, taken, saysEven,
+        VERSION, UNSUPPORTED, OLD_PAGE, NO_FILE, CannotCall, lacks, primitives, whyNot, fits, evenSound, taken, saysEven,
         Seal, Rounds,
     });
 })();

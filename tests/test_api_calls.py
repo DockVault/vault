@@ -14,6 +14,7 @@ import uuid
 
 import pytest
 
+from _call_keyed import V1, key_of, keyed
 from _chat_settings_live import put_chat_setting
 from conftest import ApiClient, BASE_URL, personal
 from test_api_chat import _ok, _start, people  # noqa: F401
@@ -48,7 +49,7 @@ def calls_on(admin):
 
 
 def _call(c, cid, kind="audio", device=TAB_A):
-    return c.post(f"/chat/conversations/{cid}/calls", json={"kind": kind, "device": device})
+    return c.post(f"/chat/conversations/{cid}/calls", json={"kind": kind, "device": device, "media": V1})
 
 
 def _calls_of(c, cid):
@@ -86,12 +87,13 @@ def test_a_call_rung_answered_set_up_and_hung_up(admin, people):
                     json={"device": TAB_A, "data": {"type": "offer", "sdp": SDP}}).status_code == 409
     assert _call(bob, cid, device=TAB_B).status_code == 409
     # bob answers in one tab; a second tab of his cannot.
-    answered = _ok(bob.post(f"/chat/calls/{cid_call}/answer", json={"device": TAB_B}))["call"]
+    answered = _ok(bob.post(f"/chat/calls/{cid_call}/answer",
+                            json={"device": TAB_B, "media": V1, "key": key_of(TAB_B)}))["call"]
     assert answered["state"] == "active"
     assert bob.post(f"/chat/calls/{cid_call}/answer", json={"device": "liveTabB2BBBBBBB"}).status_code == 409
     # Setup messages: from the tabs in the call, of the shapes WebRTC writes.
     assert _ok(ada.post(f"/chat/calls/{cid_call}/signal",
-                        json={"device": TAB_A, "data": {"type": "offer", "sdp": SDP}}))["status"] == "sent"
+                        json={"device": TAB_A, "data": keyed({"type": "offer", "sdp": SDP}, TAB_A)}))["status"] == "sent"
     assert _ok(bob.post(f"/chat/calls/{cid_call}/signal", json={"device": TAB_B, "data": {
         "type": "candidate", "candidate": {"candidate": "candidate:1 1 udp 1 192.0.2.1 9 typ host",
                                            "sdpMid": "0", "sdpMLineIndex": 0}}}))["status"] == "sent"

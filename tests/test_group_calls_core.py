@@ -31,6 +31,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from _call_keyed import V1, key_of, keyed  # noqa: E402
 from test_chat_core import _db, _direct, _group, _me, _person, _status, room  # noqa: E402,F401
 from test_host_accounts import world  # noqa: E402,F401
 
@@ -61,6 +62,25 @@ def tab(name):
     return ("tab" + name + "A" * 16)[:16]
 
 
+def begin(db, me, cid, kind, device):
+    """gc.start as a page of this release asks for it: with its version and a key of the tab's own."""
+    return gc.start(db, me, cid, kind, device, V1, key_of(device))
+
+
+def starting(device):
+    from app.api import chat_router
+    return chat_router.CallStart(kind="audio", device=device, media=V1, key=key_of(device))
+
+
+def joining(device):
+    from app.api import chat_router
+    return chat_router.CallDevice(device=device, media=V1, key=key_of(device))
+
+
+def join(db, me, call_id, device):
+    return gc.join(db, me, call_id, device, V1, key_of(device))
+
+
 @pytest.fixture
 def team(room):
     w = room
@@ -75,7 +95,7 @@ def team(room):
 
 def _start(w, who, cid, kind="audio", device=None):
     with _db(w) as db:
-        out = gc.start(db, _me(db, who), cid, kind, device or tab(str(who)[:4]))
+        out = begin(db, _me(db, who), cid, kind, device or tab(str(who)[:4]))
         got = out.call.id, out.created, out.replaced
         db.commit()
         return got
@@ -83,7 +103,7 @@ def _start(w, who, cid, kind="audio", device=None):
 
 def _join(w, who, call_id, device=None):
     with _db(w) as db:
-        out = gc.join(db, _me(db, who), call_id, device or tab(str(who)[:4]))
+        out = join(db, _me(db, who), call_id, device or tab(str(who)[:4]))
         got = out.replaced, out.ended
         db.commit()
         return got
@@ -107,8 +127,9 @@ def _alive(w, who, call_id, device=None):
 
 def _signal(w, who, call_id, to, to_device=None, device=None, data=None):
     with _db(w) as db:
-        return gc.signal(db, _me(db, who), call_id, device or tab(str(who)[:4]), to,
-                         to_device or tab(str(to)[:4]), data or OFFER)
+        device = device or tab(str(who)[:4])
+        return gc.signal(db, _me(db, who), call_id, device, to, to_device or tab(str(to)[:4]),
+                         keyed(data or OFFER, device))
 
 
 def _view(w, who, call_id):
@@ -229,7 +250,7 @@ def test_a_seventh_person_is_told_the_call_is_full_and_gets_no_relay_credential(
                         real(user, relay=relay))
     with _db(w) as db:
         with pytest.raises(HTTPException) as refused:
-            chat_router.join_group_call(call_id, chat_router.CallDevice(device=tab("hall")), None,
+            chat_router.join_group_call(call_id, joining(tab("hall")), None,
                                         current_user=_me(db, w.hal), db=db)
         assert (refused.value.status_code, refused.value.detail) == (409, gc.FULL)
         with pytest.raises(HTTPException) as asked:
@@ -487,7 +508,7 @@ def test_a_person_in_a_call_between_two_cannot_join_a_group_call_and_back(team):
     w = team
     cid, _ = _direct(w, w.ada, w.bob)
     with _db(w) as db:
-        rung = calls.start(db, _me(db, w.ada), cid, "audio", tab("one"))
+        rung = calls.start(db, _me(db, w.ada), cid, "audio", tab("one"), V1)
         one = rung.call.id
         db.commit()
     assert _status(_start, w, w.ada, w.gid)[0] == 409                    # calling someone
@@ -496,18 +517,18 @@ def test_a_person_in_a_call_between_two_cannot_join_a_group_call_and_back(team):
     _join(w, w.bob, call_id)
     # bob is in a group call: answering ada's call is refused, and a new call to him is busy.
     with _db(w) as db:
-        assert _status(calls.answer, db, _me(db, w.bob), one, tab("two"))[0] == 409
+        assert _status(calls.answer, db, _me(db, w.bob), one, tab("two"), V1, key_of("two"))[0] == 409
     with _db(w) as db:
         calls.end(db, _me(db, w.ada), one, tab("one"))
         db.commit()
     with _db(w) as db:
-        rung = calls.start(db, _me(db, w.ada), cid, "audio", tab("one"))
+        rung = calls.start(db, _me(db, w.ada), cid, "audio", tab("one"), V1)
         assert rung.call.state == calls.ENDED and rung.call.outcome == calls.BUSY
         db.commit()
     # bob, in the group call, cannot call anyone.
     did, _ = _direct(w, w.bob, w.dee)
     with _db(w) as db:
-        assert _status(calls.start, db, _me(db, w.bob), did, "audio", tab("two"))[0] == 409
+        assert _status(calls.start, db, _me(db, w.bob), did, "audio", tab("two"), V1)[0] == 409
     # One group call at a time.
     other = _group(w, w.bob, "other", [w.dee, w.fay])
     assert _status(_start, w, w.bob, other)[0] == 409
@@ -535,7 +556,7 @@ def test_a_tab_back_after_its_place_went_silent_does_not_put_its_person_in_two_c
     _age_places(w, x, w.ada, seconds=90)
     cid, _ = _direct(w, w.ada, w.cy)
     with _db(w) as db:
-        rung = calls.start(db, _me(db, w.ada), cid, "audio", tab("adatwo"))
+        rung = calls.start(db, _me(db, w.ada), cid, "audio", tab("adatwo"), V1)
         assert rung.call.state == calls.RINGING
         rung_id = rung.call.id
         db.commit()
@@ -618,7 +639,7 @@ def test_setup_messages_go_only_between_tabs_in_the_same_call(team):
     _join(w, w.bob, call_id)
     sent = _signal(w, w.ada, call_id, w.bob)
     assert str(sent.to_user) == str(w.bob) and sent.to_device == tab(str(w.bob)[:4])
-    assert sent.data == OFFER
+    assert sent.data == keyed(OFFER, tab(str(w.ada)[:4]))
     assert _status(_signal, w, w.ada, call_id, w.ada)[0] == 400                    # not to oneself
     assert _status(_signal, w, w.ada, call_id, w.cy)[0] == 409                     # cy is not in the call
     assert _status(_signal, w, w.cy, call_id, w.ada)[0] == 409                     # nor may cy send
@@ -738,7 +759,7 @@ def test_a_setup_message_carries_the_number_of_the_connection_it_comes_from(team
     _join(w, w.bob, call_id)
     one = {"candidate": "candidate:1 1 udp 2122260223 192.0.2.1 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}
     assert _signal(w, w.ada, call_id, w.bob, data={"type": "offer", "sdp": SDP, "gen": 7}).data == \
-        {"type": "offer", "sdp": SDP, "gen": 7}
+        keyed({"type": "offer", "sdp": SDP, "gen": 7}, tab(str(w.ada)[:4]))
     assert _signal(w, w.ada, call_id, w.bob, data={"type": "candidates", "candidates": [one], "gen": 2}).data == \
         {"type": "candidates", "candidates": [one], "gen": 2}
     assert _signal(w, w.ada, call_id, w.bob, data={"type": "candidate", "candidate": one, "gen": 3}).data["gen"] == 3
@@ -855,11 +876,11 @@ def test_the_answers_to_a_join_and_to_a_tab_in_the_call_say_whether_network_addr
 
     def said(answer):
         return (json.loads(answer.body) if hasattr(answer, "body") else answer)["relay_only"]
-    assert said(route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")),
+    assert said(route(chat_router.start_group_call, w.gid, starting(tab("adaa")),
                       who=w.ada)) is False
     call_id = _in_call(w)
     w.set(CALL_RELAY_ONLY=True)
-    assert said(route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")),
+    assert said(route(chat_router.join_group_call, call_id, joining(tab("bobb")),
                       who=w.bob)) is True
     assert said(route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("adaa")),
                       who=w.ada)) is True
@@ -873,7 +894,7 @@ def test_a_call_swept_to_its_end_by_a_new_start_is_reported_to_be_told_and_audit
     call_id, _, _ = _start(w, w.ada, w.gid)
     _age_places(w, call_id)
     with _db(w) as db:
-        out = gc.start(db, _me(db, w.bob), w.gid, "audio", tab("bobb"))
+        out = begin(db, _me(db, w.bob), w.gid, "audio", tab("bobb"))
         db.commit()
         assert out.created and out.swept is not None and out.swept.id == call_id and out.swept.state == gc.ENDED
         assert out.ended == ()                       # the old call's places are not told under the new call's id
@@ -958,7 +979,7 @@ def test_a_call_that_ends_leaves_one_line_saying_who_started_it_when_how_long_an
     elif how == "start":
         _age_places(w, call_id)
         with _db(w) as db:
-            out = gc.start(db, _me(db, w.dee), w.gid, "audio", tab("deee"))
+            out = begin(db, _me(db, w.dee), w.gid, "audio", tab("deee"))
             assert out.swept is not None and out.swept.id == call_id
             new_call = out.call.id
             db.commit()
@@ -1014,7 +1035,7 @@ def test_a_call_swept_days_later_is_recorded_with_the_length_people_were_in_it(t
         _age_places(w, call_id, w.bob, seconds=4 * 86400)                # bob last heard 10 minutes in
         with _db(w) as db:
             if how == "start":
-                out = gc.start(db, _me(db, w.cy), w.gid, "audio", tab("cyyy"))
+                out = begin(db, _me(db, w.cy), w.gid, "audio", tab("cyyy"))
                 assert out.swept is not None and out.swept.id == call_id
                 new_call = out.call.id
             else:
@@ -1458,14 +1479,14 @@ def test_a_member_who_may_message_none_of_the_others_may_still_start_a_group_cal
 
 def _start_view(w, who, cid, device=None):
     with _db(w) as db:
-        out = gc.start(db, _me(db, who), cid, "audio", device or tab(str(who)[:4]))
+        out = begin(db, _me(db, who), cid, "audio", device or tab(str(who)[:4]))
         db.commit()
         return out.call.id, out.view
 
 
 def _join_view(w, who, call_id, device=None):
     with _db(w) as db:
-        out = gc.join(db, _me(db, who), call_id, device or tab(str(who)[:4]))
+        out = join(db, _me(db, who), call_id, device or tab(str(who)[:4]))
         db.commit()
         return out.view
 
@@ -1500,7 +1521,7 @@ def test_start_checks_membership_again_under_the_lock(team, monkeypatch):
     monkeypatch.setattr(chat, "_lock", lock_then_removed)
     with _db(w) as db:
         with pytest.raises(chat.ChatError):
-            gc.start(db, _me(db, w.bob), w.gid, "audio", tab("bobb"))
+            begin(db, _me(db, w.bob), w.gid, "audio", tab("bobb"))
         db.rollback()
     with _db(w) as db:
         assert db.query(m.ChatGroupCall).filter(m.ChatGroupCall.conversation_id == w.gid).count() == 0
@@ -1588,7 +1609,7 @@ def test_the_started_frame_from_the_route_goes_to_the_members_who_may_take_part_
     sent = []
     monkeypatch.setattr(gc, "nudge", lambda ids, call, event, **kw: sent.append((event, {str(i) for i in ids}, kw)))
     with _db(w) as db:
-        chat_router.start_group_call(w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), None,
+        chat_router.start_group_call(w.gid, starting(tab("adaa")), None,
                                      current_user=_me(db, w.ada), db=db)
     [(ids, kw)] = [(ids, kw) for ev, ids, kw in sent if ev == "started"]
     assert ids == {str(u) for u in (w.bob, w.cy, w.dee, w.fay, w.gus)}
@@ -1608,7 +1629,7 @@ def test_the_join_route_answers_with_the_people_read_under_the_locks_not_after_t
         _join_view(w, w.cy, call_id)                 # another session, committed before the answer is built
     monkeypatch.setattr(chat_router, "_group_told", cy_joins_meanwhile)
     with _db(w) as db:
-        resp = chat_router.join_group_call(call_id, chat_router.CallDevice(device=tab("bobb")), None,
+        resp = chat_router.join_group_call(call_id, joining(tab("bobb")), None,
                                            current_user=_me(db, w.bob), db=db)
     people = {p["user_id"] for p in json.loads(resp.body)["call"]["people"]}
     assert str(w.cy) in _in(w, call_id)                # cy did join meanwhile
@@ -1643,14 +1664,14 @@ def test_every_join_leave_end_and_refusal_of_a_group_call_is_in_the_audit_log(te
         return [(r["username"], r["status"], {k: v for k, v in (r["details"] or {}).items() if k != "call_id"},
                  r["ip_address"]) for r in _audit(w, action)]
 
-    start = chat_router.CallStart(kind="audio", device=tab("adaa"))
+    start = starting(tab("adaa"))
     route(chat_router.start_group_call, w.gid, start, who=w.ada)
     call_id = _in_call(w)
     for who in (w.bob, w.cy, w.dee, w.fay, w.gus):
-        route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab(str(who)[:4])), who=who)
-    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bob2")), who=w.bob)
-    assert refused(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("halh")), who=w.hal) == 409
-    assert refused(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("eve1")),
+        route(chat_router.join_group_call, call_id, joining(tab(str(who)[:4])), who=who)
+    route(chat_router.join_group_call, call_id, joining(tab("bob2")), who=w.bob)
+    assert refused(chat_router.join_group_call, call_id, joining(tab("halh")), who=w.hal) == 409
+    assert refused(chat_router.start_group_call, w.gid, starting(tab("eve1")),
                    who=w.eve) == 403
     joined = rows("chat_group_call_joined")
     assert [(u, d["outcome"]) for u, _, d, _ in joined] == [
@@ -1721,9 +1742,9 @@ def test_showing_a_screen_in_a_group_call_writes_no_audit_row(team, monkeypatch)
     from app.api import chat_router
     w = team
     route, rows, _ = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
-    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.join_group_call, call_id, joining(tab("bobb")), who=w.bob)
     assert [who for who, _, _ in rows(gc.JOINED_ACTION)] == ["ada", "bob"]
     before = _rows(w, "audit_logs")
 
@@ -1751,9 +1772,9 @@ def test_a_leave_after_the_tab_could_not_reach_the_server_is_in_the_audit_log(te
     from app.api import chat_router
     w = team
     route, rows, sent = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
-    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.join_group_call, call_id, joining(tab("bobb")), who=w.bob)
     _age_places(w, call_id, w.bob, seconds=90)
     sent.clear()
     route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
@@ -1769,9 +1790,9 @@ def test_a_call_found_with_everyone_silent_in_a_members_request_is_ended_by_the_
     from app.api import chat_router
     w = team
     route, rows, sent = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
-    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.join_group_call, call_id, joining(tab("bobb")), who=w.bob)
     route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("adaa")), who=w.ada)
     _age_places(w, call_id, w.bob, seconds=90)
     sent.clear()
@@ -1792,9 +1813,9 @@ def test_a_leave_by_someone_with_no_place_that_finds_everyone_silent_is_recorded
     from app.api import chat_router
     w = team
     route, rows, sent = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
-    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.join_group_call, call_id, joining(tab("bobb")), who=w.bob)
     route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("adaa")), who=w.ada)
     _age_places(w, call_id, w.bob, seconds=90)
     sent.clear()
@@ -1814,10 +1835,10 @@ def test_someone_removed_from_the_group_or_leaving_it_is_out_of_its_call_at_once
     from app.api import chat_router
     w = team
     route, rows, sent = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
     for who in (w.bob, w.cy, w.dee):
-        route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab(str(who)[:4])), who=who)
+        route(chat_router.join_group_call, call_id, joining(tab(str(who)[:4])), who=who)
     sent.clear()
     with _db(w) as db:
         chat_router.remove_person(w.gid, w.cy, None, current_user=_me(db, w.ada), db=db)
@@ -1845,7 +1866,7 @@ def test_a_call_ended_by_taking_someone_out_is_the_servers_and_only_the_conversa
     w = team
     route, rows, sent = _routes(w, monkeypatch)
     admin = _account(w, "root", role=m.RoleEnum.ADMIN)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("bobb")), who=w.bob)
+    route(chat_router.start_group_call, w.gid, starting(tab("bobb")), who=w.bob)
     call_id = _in_call(w)
     with _db(w) as db:
         run_coroutine(inspect.unwrap(um.toggle_user_active)(user_id=w.bob, current_user=db.get(m.User, admin), db=db,
@@ -1858,11 +1879,11 @@ def test_a_call_ended_by_taking_someone_out_is_the_servers_and_only_the_conversa
     [kw] = [kw for ev, _ids, kw in sent if ev == "ended"]
     assert kw["actor"] is None
     other = _group(w, w.cy, "other", [w.dee])
-    route(chat_router.start_group_call, other, chat_router.CallStart(kind="audio", device=tab("cyyy")), who=w.cy)
+    route(chat_router.start_group_call, other, starting(tab("cyyy")), who=w.cy)
     other_call = _in_call_of(w, other)
     _age_places(w, other_call, w.cy, seconds=90)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
-    route(chat_router.join_group_call, _in_call(w), chat_router.CallDevice(device=tab("cyyy")), who=w.cy)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
+    route(chat_router.join_group_call, _in_call(w), joining(tab("cyyy")), who=w.cy)
     sent.clear()
     with _db(w) as db:
         chat_router.remove_person(w.gid, w.cy, None, current_user=_me(db, w.ada), db=db)
@@ -1891,9 +1912,9 @@ def test_the_record_of_a_call_the_server_ended_says_what_ended_it(team, monkeypa
 
     def outcomes():
         return [d["outcome"] for _u, _s, d in rows("chat_group_call_closed")]
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
-    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.join_group_call, call_id, joining(tab("bobb")), who=w.bob)
     route(chat_router.leave_group_call, call_id, chat_router.CallDevice(device=tab("adaa")), who=w.ada)
     with _db(w) as db:
         chat.remove_member(db, _me(db, w.ada), w.gid, w.bob)
@@ -1902,9 +1923,9 @@ def test_the_record_of_a_call_the_server_ended_says_what_ended_it(team, monkeypa
     with _db(w) as db:
         assert db.get(m.ChatGroupCall, call_id).state == gc.ENDED
     assert outcomes() == ["taken out"]
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     second = _in_call(w)
-    route(chat_router.join_group_call, second, chat_router.CallDevice(device=tab("cyyy")), who=w.cy)
+    route(chat_router.join_group_call, second, joining(tab("cyyy")), who=w.cy)
     _age_places(w, second, seconds=90)
     admin = _account(w, "root", role=m.RoleEnum.ADMIN)
     with _db(w) as db:
@@ -1913,7 +1934,7 @@ def test_the_record_of_a_call_the_server_ended_says_what_ended_it(team, monkeypa
     with _db(w) as db:
         assert db.get(m.ChatGroupCall, second).state == gc.ENDED
     assert outcomes() == ["taken out", "everyone silent"]
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("dee1")), who=w.dee)
+    route(chat_router.start_group_call, w.gid, starting(tab("dee1")), who=w.dee)
     third = _in_call(w)
     with w.engine.begin() as c:
         t = w.md.tables["chat_group_call_participants"]
@@ -1936,7 +1957,7 @@ def test_the_row_of_someone_no_longer_counting_whose_tab_had_gone_silent_says_so
     from app.api import user_management_api as um
     w = team
     route, rows, _sent = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("bobb")), who=w.bob)
+    route(chat_router.start_group_call, w.gid, starting(tab("bobb")), who=w.bob)
     call_id = _in_call(w)
     _age_places(w, call_id, seconds=90)
     with _db(w) as db:
@@ -1947,7 +1968,7 @@ def test_the_row_of_someone_no_longer_counting_whose_tab_had_gone_silent_says_so
     assert e.value.status_code == 404
     assert [(u, d["outcome"]) for u, _s, d in rows("chat_group_call_left")] == [("bob", "silent")]
     assert [d["outcome"] for _u, _s, d in rows("chat_group_call_closed")] == ["everyone silent"]
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("cyyy")), who=w.cy)
+    route(chat_router.start_group_call, w.gid, starting(tab("cyyy")), who=w.cy)
     _age_places(w, _in_call(w), seconds=90)
     admin = _account(w, "root", role=m.RoleEnum.ADMIN)
     with _db(w) as db:
@@ -2042,9 +2063,9 @@ def test_leaving_a_call_is_counted_against_a_generous_limit(team, monkeypatch):
     from app.api import chat_router
     w = team
     route, _rows, _sent = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
-    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.join_group_call, call_id, joining(tab("bobb")), who=w.bob)
     charged = []
 
     def charge(user, limits, **kw):
@@ -2067,9 +2088,9 @@ def test_leaving_a_call_goes_through_while_the_limits_cannot_be_counted(team, mo
     w = team
     charge = chat_router._charge
     route, _rows, _sent = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
-    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.join_group_call, call_id, joining(tab("bobb")), who=w.bob)
     monkeypatch.setattr(chat_router, "_charge", charge)
 
     def away(*a, **kw):
@@ -2094,7 +2115,7 @@ def test_beginning_to_show_a_screen_is_counted_as_a_join_is_and_stopping_as_a_wo
     from app.core import calls
     w = team
     route, _rows, _sent = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
     counted = []
     monkeypatch.setattr(chat_router, "_charge", lambda user, limits, **kw: counted.append((limits, kw)) or True)
@@ -2128,9 +2149,9 @@ def test_while_the_limits_cannot_be_counted_every_word_is_refused_alike_and_a_st
     w = team
     charge = chat_router._charge
     route, _rows, _sent = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
-    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.join_group_call, call_id, joining(tab("bobb")), who=w.bob)
     route(chat_router.group_call_alive, call_id, chat_router.GroupAlive(device=tab("adaa"), screen="begin"), who=w.ada)
     assert _sharing(w, w.bob, call_id) == str(w.ada)
     monkeypatch.setattr(chat_router, "_charge", charge)
@@ -2188,9 +2209,9 @@ def test_a_word_that_fails_is_answered_alike_whatever_it_carries_and_names_no_st
     from app.core.safe_log import exception_outline
     w = team
     route, _rows, _sent = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
-    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.join_group_call, call_id, joining(tab("bobb")), who=w.bob)
     begin = chat_router.GroupAlive(device=tab("adaa"), screen="begin")
     plain = chat_router.GroupAlive(device=tab("adaa"))
 
@@ -2225,10 +2246,10 @@ def test_a_leave_while_the_limits_cannot_be_counted_ends_only_that_place(team, m
     w = team
     charge = chat_router._charge
     route, _rows, _sent = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
     for who in (w.bob, w.cy):
-        route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab(str(who)[:4])), who=who)
+        route(chat_router.join_group_call, call_id, joining(tab(str(who)[:4])), who=who)
     _age_places(w, call_id, seconds=90)
     monkeypatch.setattr(chat_router, "_charge", charge)
 
@@ -2256,7 +2277,7 @@ def test_a_join_refused_because_the_room_was_closed_says_so_in_the_audit_log(cha
         R.close(db, _me(db, w.ada), w.rid)
         db.commit()
     with pytest.raises(HTTPException) as e:
-        route(chat_router.join_group_call, w.call, chat_router.CallDevice(device=tab(str(w.cy)[:4])), who=w.cy)
+        route(chat_router.join_group_call, w.call, joining(tab(str(w.cy)[:4])), who=w.cy)
     assert e.value.status_code == 409
     assert [(u, d["reason"]) for u, _s, d in rows("chat_group_call_refused")] == [("cy", "room closed")]
 
@@ -2269,9 +2290,9 @@ def test_someone_no_longer_in_the_conversation_looking_at_a_call_changes_nothing
     from app.api import chat_router
     w = team
     route, rows, sent = _routes(w, monkeypatch)
-    route(chat_router.start_group_call, w.gid, chat_router.CallStart(kind="audio", device=tab("adaa")), who=w.ada)
+    route(chat_router.start_group_call, w.gid, starting(tab("adaa")), who=w.ada)
     call_id = _in_call(w)
-    route(chat_router.join_group_call, call_id, chat_router.CallDevice(device=tab("bobb")), who=w.bob)
+    route(chat_router.join_group_call, call_id, joining(tab("bobb")), who=w.bob)
     with _db(w) as db:
         chat.remove_member(db, _me(db, w.ada), w.gid, w.cy)
         db.commit()

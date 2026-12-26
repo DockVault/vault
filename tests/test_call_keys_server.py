@@ -391,31 +391,39 @@ def test_only_what_changes_nothing_is_not_waited_for_on_the_disk(server, monkeyp
     assert not soon(server.leave, "cy") and server.changes()
 
 
-def test_pages_with_keys_and_pages_without_never_meet_in_one_call(net):
+@pytest.fixture
+def before(monkeypatch):
+    """A vault before the update that brought the calls' keys, in which a page says no version; called, it is updated."""
+    assert ck.REQUIRED is True                                           # as shipped
+    monkeypatch.setattr(ck, "REQUIRED", False)
+    return lambda: monkeypatch.setattr(ck, "REQUIRED", True)
+
+
+def test_a_page_from_before_the_update_starts_and_joins_no_call(net):
+    assert refused(net.start, "bob", media=None) == (409, ck.OLD_PAGE)
     net.start("ada")
-    assert refused(net.join, "bob", media=None) == (409, ck.OLD_PAGE)
-    assert refused(net.start, "bob", media=None) == (409, ck.OLD_PAGE)
+    for asks in (net.start, net.join):
+        assert refused(asks, "bob", media=None) == (409, ck.OLD_PAGE)
     assert net.inside() == ["ada"]
-    net.leave("ada")
+
+
+def test_a_group_call_from_before_the_update_goes_on_and_takes_nobody_new(net, before):
     out = net.start("ada", media=None)
+    net.join("bob", media=None)
+    before()
     assert "list" not in out and "n" not in out["call"] and "media" not in out["call"]
-    assert refused(net.join, "bob") == (409, ck.OLD_CALL)
-    assert refused(net.start, "bob") == (409, ck.OLD_CALL)
-    net.join("bob", media=None)                                          # its people talk on, and others like them join
-    assert net.inside() == ["ada", "bob"] and net.changes() is None
-    assert refused(net.list, "ada") == (409, gc.NO_KEYS)
+    for asks in (net.join, net.start):
+        assert refused(asks, "cy") == (409, ck.OLD_CALL)
+        assert refused(asks, "cy", media=None) == (409, ck.OLD_PAGE)
+    assert net.alive("ada")["state"] == "active" and net.inside() == ["ada", "bob"]      # its people talk on
+    with _db(net.w) as db:                                                                # with no keys asked for
+        gc.signal(db, _me(db, net.ids["ada"]), net.call_id, tab("ada"), net.ids["bob"], tab("bob"),
+                  {"type": "offer", "sdp": SDP})
+    assert net.changes() is None and refused(net.list, "ada") == (409, gc.NO_KEYS)
     assert refused(net.say, "ada", type="check", kind="begin") == (409, gc.NO_KEYS)
-
-
-def test_once_the_pages_say_a_version_one_that_does_not_is_refused_everywhere(net, monkeypatch):
-    assert ck.REQUIRED is False                                          # the pages' own change turns it on
-    net.start("ada", media=None)
-    monkeypatch.setattr(ck, "REQUIRED", True)
-    assert refused(net.join, "bob", media=None) == (409, ck.OLD_PAGE)
-    assert refused(net.start, "bob", media=None) == (409, ck.OLD_PAGE)
-    assert refused(net.join, "bob") == (409, ck.OLD_CALL)
     net.leave("ada")
-    assert net.start("ada")["list"]["n"] == 1
+    net.leave("bob")
+    assert net.start("ada")["list"]["n"] == 1                                             # and the next one has keys
 
 
 def test_a_join_without_a_key_of_its_form_is_refused(net):
@@ -1055,7 +1063,7 @@ def test_what_does_not_move_up(small, monkeypatch, why):
         assert gc.most(db.get(m.ChatGroupCall, net.call_id)) == 6
 
 
-def test_a_call_of_pages_without_the_encryption_does_not_move_up(net, monkeypatch):
+def test_a_call_from_before_the_update_does_not_move_up(net, monkeypatch, before):
     real = gc.cs.value
     monkeypatch.setattr(gc.cs, "value", lambda name, **kw: name == gc.cs.CALL_SMALL_DIRECT or real(name, **kw))
     monkeypatch.setattr(gc.media_server, "server", lambda settings=None: "there")
@@ -1319,8 +1327,9 @@ def test_the_answer_brings_the_callers_page_the_key_and_a_lost_one_is_read_again
 
 
 @pytest.mark.parametrize("old, words", [("caller", ck.OLD_CALLER), ("callee", ck.OLD_PAGE)])
-def test_an_answer_between_an_old_page_and_a_new_one_ends_the_call_and_both_are_told(two, old, words):
+def test_an_answer_between_an_old_page_and_a_new_one_ends_the_call_and_both_are_told(two, before, old, words):
     two.start(**({"media": None} if old == "caller" else {}))
+    before()
     assert refused(two.answer, **({"media": None, "k": None} if old == "callee" else {})) == (409, words)
     row = two.row()
     assert (row.state, row.outcome, row.callee_device, row.callee_key) == ("ended", "failed", None, None)
@@ -1329,16 +1338,19 @@ def test_an_answer_between_an_old_page_and_a_new_one_ends_the_call_and_both_are_
     assert two.start()["media"] == V1                                    # reloaded, and called again at once
 
 
-def test_old_pages_call_each_other_as_before(two):
+def test_a_call_from_before_the_update_goes_on_as_it_was(two, before):
     assert "media" not in two.start(media=None)
     two.answer(media=None, k=None)
-    two.signal("ada", type="offer", sdp=SDP)                             # as before: no keys asked for
+    before()
+    assert two.alive("ada")["state"] == "active"
+    two.signal("ada", type="offer", sdp=SDP)                             # no keys are asked for
+    two.signal("bob", type="answer", sdp=SDP)
     assert refused(two.say, "ada", type="check", kind="begin")[0] == 409
 
 
-def test_once_required_an_old_page_neither_starts_nor_answers(two, monkeypatch):
-    two.start(media=None)
-    monkeypatch.setattr(ck, "REQUIRED", True)
+def test_a_page_from_before_the_update_neither_starts_nor_answers_nor_rings_on(two, before):
+    two.start(media=None)                                                # rung just before the update
+    before()
     assert refused(two.answer, media=None, k=None) == (409, ck.OLD_PAGE)
     assert two.row().state == "ended"
     assert refused(two.start, media=None) == (409, ck.OLD_PAGE)

@@ -2,8 +2,8 @@
 browser of their own, with a known sound and a known picture, and somebody hostile in between (tests/_call_watch.py).
 
   * what leaves each browser is read off its packets: neither the browser's own decoders nor a look at the bytes find
-    the sound or the picture in it, while the other person hears and sees both; the same look finds both in a call
-    without keys of its own; no packet says how loud it is;
+    the sound or the picture in it, while the other person hears and sees both; the same look finds both where a frame
+    worker is put in that seals nothing; no packet says how loud it is;
   * a vault that puts keys of its own between the two hears the call, and the two numbers read aloud differ;
   * a vault that changes a key, a certificate or a line on the way gets not one packet of sound or pictures.
 """
@@ -16,6 +16,7 @@ import pytest
 
 import _call_watch as cw
 import call_keys_reference as keys
+from _call_page import BEFORE, WORKER
 from conftest import ApiClient
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
 from test_ui_calls import _conversation, _of_the_page, pair  # noqa: F401
@@ -83,6 +84,24 @@ def _what_left(people, bench, a, b):
                cw.strangers(all_of_them, names))
 
 
+def _open_worker() -> str:
+    whole = WORKER.read_text(encoding="utf-8")
+    for name, instead in (("seal", "return data;"), ("open", """
+            const source = stream.media === 'audio' ? 0 : 1;
+            if (stream.shows !== source) {
+                stream.shows = source;
+                this.post({ op: 'opened', stream: stream.id, source: SOURCE_NAMES[source] });
+            }
+            return data;""")):
+        head = f"        async {name}(stream, data, ask) {{"
+        assert whole.count(head) == 1
+        whole = whole.replace(head, f"{head}\n            {instead}")
+    return whole
+
+
+OPEN_WORKER = _open_worker()
+
+
 @between_all
 def test_a_listener_on_the_line_finds_neither_the_sound_nor_the_picture(people, bench):
     a, b = people.open("ada"), people.open("bob")
@@ -103,8 +122,9 @@ def test_a_listener_on_the_line_finds_neither_the_sound_nor_the_picture(people, 
     assert _errors(people) == [], people.errors
 
 
-def test_the_same_look_finds_both_in_a_call_without_keys(people, bench):
-    a, b = people.open("ada", primitives=False), people.open("bob", primitives=False)
+def test_the_same_look_finds_both_when_the_worker_seals_nothing(people, bench):
+    """The control of the test above: the vault's own pages with a frame worker that hands everything on as it came."""
+    a, b = people.open("ada", worker=OPEN_WORKER), people.open("bob", worker=OPEN_WORKER)
     people.call(a, b, "video", "accept-video")
     cw.hears(a, b, seconds=40)
     _enough(people, a, b)
@@ -771,19 +791,21 @@ NO_TRANSFORM = "delete RTCRtpSender.prototype.transform; delete RTCRtpReceiver.p
 
 @pytest.mark.parametrize("without", ["ada", "bob", "bob's browser"])
 def test_a_page_with_keys_and_one_without_make_no_call(people, without):
-    a = people.open("ada", primitives=without != "ada")
-    b = people.open("bob", primitives=without != "bob", init=[NO_TRANSFORM] if without == "bob's browser" else [])
+    a = people.open("ada", init=[BEFORE] if without == "ada" else [])
+    b = people.open("bob", init={"bob": [BEFORE], "bob's browser": [NO_TRANSFORM]}.get(without, []))
     a.page.evaluate("([id, kind]) => { window.Calls.start(id, kind); }", [people.conversation, "audio"])
-    b.page.locator(".call-incoming").wait_for(state="visible", timeout=20000)
+    if without == "ada":
+        cw.until(a.page, lambda: "before the update" in _words(a.page), 10, "ada pressed and is not told why")
+    else:
+        b.page.locator(".call-incoming").wait_for(state="visible", timeout=20000)
     if without == "bob's browser":
         assert b.page.locator(".call-incoming [data-key=accept]").count() == 0
         assert "can't take encrypted calls" in b.page.locator(".call-incoming-cannot").inner_text()
         a.page.locator("#call-cannot").wait_for(state="visible", timeout=5000)
-    else:
+    elif without == "bob":
         b.page.locator(".call-incoming [data-key=accept]").click()
         # Why comes with the answer to the press, a moment after the word that the call is over.
-        told = ("before the update", "before the vault was updated")
-        cw.until(b.page, lambda: any(one in _words(b.page) for one in told), 10, "bob pressed and is not told why")
+        cw.until(b.page, lambda: "before the update" in _words(b.page), 10, "bob pressed and is not told why")
         print(without, "bob is told:", _words(b.page), "ada is told:", _words(a.page))
     b.page.wait_for_timeout(5000)
     for one in (a, b):
@@ -794,6 +816,8 @@ def test_a_page_with_keys_and_one_without_make_no_call(people, without):
     c.login(people.users["ada"]["_username"], people.users["ada"]["_password"])
     assert c.post(f"/chat/conversations/{people.conversation}/messages", json={"text": "hello"}).status_code == 200
     assert not b.page.evaluate("() => window.Calls.inCall()")
-    if without != "bob's browser":
+    if without == "ada":
+        assert b.page.locator(".call-incoming").count() == 0, "it rings for a call that was refused"
+    elif without == "bob":
         # And the caller learns that it was taken in vain, and why.
         cw.until(a.page, lambda: "update" in _words(a.page).lower(), 5, "ada goes on ringing and is told nothing")

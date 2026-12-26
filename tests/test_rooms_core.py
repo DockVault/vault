@@ -26,6 +26,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from _call_keyed import V1, key_of  # noqa: E402
 from test_host_accounts import _person, _rows, world  # noqa: E402,F401
 
 from app.core import email_confirmation  # noqa: E402
@@ -3255,7 +3256,7 @@ def test_a_group_call_started_while_a_channel_waits_to_be_deleted_is_told_ended_
     started = []
 
     def meanwhile(s):
-        started.append(gc.start(s, _me(s, w.bob), cid, "audio", "tabbobbAAAAAAAAA").call.id)
+        started.append(gc.start(s, _me(s, w.bob), cid, "audio", "tabbobbAAAAAAAAA", V1, key_of("bob")).call.id)
         R.add_to_channel(s, _me(s, w.ada), w.rid, cid, [w.olga])
     fired = _meanwhile(monkeypatch, w, meanwhile)
     request = SimpleNamespace(headers={}, state=SimpleNamespace(), cookies={}, client=None)

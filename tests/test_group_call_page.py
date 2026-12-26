@@ -449,52 +449,36 @@ out([escape(), escape()]);""")
     assert got == [["none", "full"], ["none", "mini"]]
 
 
-# ---- the two kinds of call
+# ---- a call that cannot be encrypted
 
-def test_without_the_cryptography_a_call_goes_on_as_before():
+def test_a_page_that_cannot_encrypt_takes_no_place_and_opens_no_microphone():
     got = run("""
 const ada = await page(vault, 'ada');
-ada.kind = 'plain';
-await ada.joins('video');
-const { stage } = ada.call;
-ada.hears({ call_event: 'joined', actor_id: 'user-009', device: 'tab' });
-const { asked } = ada;
-const start = asked.find(([path, body]) => path === 'group-call' && body)[1];
-out([Object.keys(start).sort(), ada.call.mesh, stage.querySelectorAll('.call-top-secure').length,
-     stage.querySelectorAll('.group-call-seal').length, stage.classList.contains('is-sealed'), ada.toasts]);""")
-    assert got == [["device", "kind"], None, 1, 0, False, []]
-
-
-def test_a_plain_connection_has_nothing_of_an_encrypted_one():
-    """With the setting of the encrypted ones Chromium would send nothing at all."""
-    got = run("""
-const ada = await page(vault, 'ada');
-ada.kind = 'plain';
-vault.places = [{ id: 'user-009', device: 'tab', who: 'ben', line: Promise.resolve(), hears() {},
-    mesh: { tab: { name: 'x', publicKey: 'y' } }, sign: {} }];
-await ada.joins('video');
-await rest(20);
-const [pc] = ada.made;
-out([ada.made.length, 'encodedInsertableStreams' in pc.config, 'certificates' in pc.config, ada.direct]);""")
-    assert got == [1, False, False, ["microphone 1", "camera"]]
-
-
-def test_a_browser_that_cannot_encrypt_takes_no_place_and_opens_no_microphone():
-    got = run("""
-const ada = await page(vault, 'ada');
-ada.kind = 'cannot';
+ada.lacks = 'Not here.';
 await ada.joins();
-out([ada.toasts.length, ada.toasts[0] === window.CallCrypto.UNSUPPORTED, ada.opened, ada.call,
-     ada.asked.filter(([, body]) => body).length]);""")
-    assert got == [1, True, 0, None, 0]
+out([ada.toasts, ada.opened, ada.call, ada.made.length, ada.asked.filter(([, body]) => body).length]);""")
+    assert got == [["Not here."], 0, None, 0, 0]
 
 
-@pytest.mark.parametrize("kind, answer", [("sealed", "null"), ("plain", "{ v: 1 }"), ("sealed", "{ v: 2 }")])
-def test_a_vault_that_answers_with_the_other_kind_of_call_gets_nothing_sent(kind, answer):
+def test_what_a_page_sends_goes_through_the_worker_only_and_its_connections_are_made_for_that():
+    got = run("""
+await join('ben');
+const ada = await page(vault, 'ada');
+await ada.joins('video');
+await until(() => vault.complete);
+const start = ada.asked.find(([path, body]) => path === 'join' && body)[1];
+const { stage } = ada.call;
+out([start.media, typeof start.key, ada.made.length, ada.made.every((pc) => pc.config.certificates.length === 1),
+     ada.made.some((pc) => pc.config.encodedInsertableStreams), ada.direct,
+     stage.querySelectorAll('.group-call-seal').length, stage.querySelectorAll('.call-top-secure').length]);""")
+    assert got == [{"v": 1}, "string", 1, True, True, [], 1, 0]
+
+
+@pytest.mark.parametrize("answer", ["null", "{ v: 2 }"])
+def test_a_vault_that_answers_with_another_kind_of_call_gets_nothing_sent(answer):
     got = run(f"""
 await join('ben');
 const ada = await page(vault, 'ada');
-ada.kind = '{kind}';
 ada.media = () => ({answer});
 await ada.joins();
 await until(() => asked(ada, 'leave') > 0, 1000);

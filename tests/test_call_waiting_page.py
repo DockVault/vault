@@ -457,15 +457,3 @@ ada.more = { joining: [] };
 await ada.catchesUp();
 out([alone, told, twice, there, left, coming()]);""")
     assert got[0] != "Calling" and got[1:] == ["ben is joining", "ben is joining", "", "", ""], got
-
-
-def test_a_call_that_is_not_encrypted_is_as_it_was():
-    got = run("""
-const ada = await page(vault, 'ada');
-ada.kind = 'plain';
-const media = navigator.mediaDevices.getUserMedia;
-let seen = null;
-navigator.mediaDevices.getUserMedia = async (what) => { seen = !!id('group-call-waiting'); return media(what); };
-await ada.joins();
-out([seen, id('group-call-root').hidden, ada.asked.find(([what, body]) => what === 'group-call' && body)[1].waits]);""")
-    assert got == [False, False, None]

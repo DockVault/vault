@@ -21,10 +21,10 @@ from app.core.chat import ChatError
 
 # The version of the calls' encryption a page speaks (``media`` {"v": 1}); a call has one, set when it starts.
 VERSION = 1
-# Whether a page that says no version is refused at start, answer and join. Off while the pages do not say one yet;
-# the change that teaches them turns it on. Until then such a page makes a call as before, and the two kinds never
-# meet in one call.
-REQUIRED = False
+# Whether a page that says no version is refused at start, answer and join. Such a page is one of a release before the
+# calls were encrypted between the browsers, still open when the vault was updated: it makes no call and takes part in
+# none, and the vault's answer says what to do. A call its pages were already in goes on until they leave it.
+REQUIRED = True
 
 OLD_PAGE = "This page is from before the update. Reload it, then call."
 OLD_CALLER = "The caller's page is from before the update. Ask them to reload it, then to call again."
@@ -75,8 +75,8 @@ def name_of(key: str) -> str:
 
 
 def page_version(media) -> Optional[int]:
-    """The version of a page that starts a call, answers or joins one: VERSION, or None for a page that says none
-    (refused once they are REQUIRED). Any other is refused: the page and the vault are not of the same release."""
+    """The version of a page that starts a call, answers or joins one: VERSION. A page that says none (REQUIRED) or
+    another is refused: the page and the vault are not of the same release."""
     if media is None and not REQUIRED:
         return None
     if not isinstance(media, dict) or set(media) != {"v"} or not number(media["v"]) or media["v"] != VERSION:

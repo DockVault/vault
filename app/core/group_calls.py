@@ -28,9 +28,10 @@ browsers' setup messages, each from one participant's tab to another participant
   turned off, the refusal in the answer, which is otherwise a tab's word like any other. The share ends with the
   place: the tab stops, moves to another tab, leaves, goes silent, or its person no longer counts (removed,
   suspended), and with the call. The screen itself goes between the browsers, as the picture does.
-- ``carry``: in an encrypted call (its pages have keys: ``media``), a tab's message about the call's keys, passed on to
-  whom it is for. The people of such a call are a numbered list (app/core/call_list.py): every change made here to who
-  is in it, whichever request noticed it, ends with ``_settle``, which numbers it once.
+- ``carry``: a tab's message about the call's keys, passed on to whom it is for (app/core/call_keys.py; ``media``: the
+  version the pages speak, None in a call begun before the update that brought the keys, which goes on without them).
+  The people of a call are a numbered list (app/core/call_list.py): every change made here to who is in it, whichever
+  request noticed it, ends with ``_settle``, which numbers it once.
 - ``signal``: a setup message from the sender's tab to one other participant's tab, only while both are in the call
   and still members of its conversation, of the shapes WebRTC writes (app/core/calls.py clean_signal).
 

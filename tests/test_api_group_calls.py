@@ -19,6 +19,7 @@ import uuid
 import pytest
 
 from _account_change_helpers import psql
+from _call_keyed import V1, key_of, keyed
 from _chat_settings_live import REDIS, forget_step_ups, put_chat_setting
 from conftest import personal, skip_unless_the_stack_under_test
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
@@ -61,12 +62,17 @@ def group_calls_on(admin, calls_on):  # noqa: F811
 
 
 def _start_call(c, cid, kind="audio", device=TAB_A):
-    return c.post(f"/chat/conversations/{cid}/group-call", json={"kind": kind, "device": device})
+    return c.post(f"/chat/conversations/{cid}/group-call",
+                  json={"kind": kind, "device": device, "media": V1, "key": key_of(device)})
+
+
+def _join(c, call_id, device):
+    return c.post(f"/chat/group-calls/{call_id}/join", json={"device": device, "media": V1, "key": key_of(device)})
 
 
 def _signal(c, call_id, to_user, to_device, data, device):
     return c.post(f"/chat/group-calls/{call_id}/signal",
-                  json={"device": device, "to_user": str(to_user), "to_device": to_device, "data": data})
+                  json={"device": device, "to_user": str(to_user), "to_device": to_device, "data": keyed(data, device)})
 
 
 def test_three_people_start_join_signal_and_the_last_to_leave_ends_it(people):
@@ -85,9 +91,9 @@ def test_three_people_start_join_signal_and_the_last_to_leave_ends_it(people):
     assert seen["call"]["id"] == call["id"] and seen["call"]["you_in"] is False
     assert all("device" not in p or p["device"] is None for p in seen["call"]["people"])   # tabs only for insiders
 
-    joined = _ok(cb.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_B}))["call"]
+    joined = _ok(_join(cb, call['id'], TAB_B))["call"]
     assert {p["user_id"] for p in joined["people"]} == {str(ada["id"]), str(bob["id"])}
-    _ok(cc.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_C}))
+    _ok(_join(cc, call['id'], TAB_C))
 
     # Setup messages go from one tab to the other's: one at a time, or candidates together.
     _ok(_signal(cc, call["id"], ada["id"], TAB_A, {"type": "offer", "sdp": SDP}, TAB_C))
@@ -111,15 +117,15 @@ def test_a_second_tab_takes_the_place_and_outsiders_see_no_call(people):
     co, out = people("Oda")
     cid = _start(ca, bob["id"], title="Two of us")["id"]
     call = _ok(_start_call(ca, cid))["call"]
-    _ok(cb.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_B}))
-    moved = _ok(cb.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_B2}))["call"]
+    _ok(_join(cb, call['id'], TAB_B))
+    moved = _ok(_join(cb, call['id'], TAB_B2))["call"]
     mine = [p for p in moved["people"] if p["user_id"] == str(bob["id"])]
     assert len(mine) == 1 and mine[0]["device"] == TAB_B2
     # The old tab is out: its setup messages are refused.
     assert _signal(cb, call["id"], ada["id"], TAB_A, {"type": "offer", "sdp": SDP}, TAB_B).status_code == 409
 
     # Someone not in the conversation: as if there were no such call.
-    assert co.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_C}).status_code == 404
+    assert _join(co, call['id'], TAB_C).status_code == 404
     assert co.get(f"/chat/conversations/{cid}/group-call").status_code == 404
     assert co.post(f"/chat/group-calls/{call['id']}/alive", json={"device": TAB_C}).status_code == 404
     assert co.get(f"/chat/group-calls/{call['id']}/ice").status_code == 404
@@ -201,7 +207,7 @@ def test_one_person_at_a_time_shows_a_screen(admin, people):
     cb, bob = people("Bob")
     cid = _start(ca, bob["id"], title="Screens")["id"]
     call = _ok(_start_call(ca, cid))["call"]
-    _ok(cb.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_B}))
+    _ok(_join(cb, call['id'], TAB_B))
     alive = f"/chat/group-calls/{call['id']}/alive"
     try:
         out = _ok(ca.post(alive, json={"device": TAB_A, "screen": "begin"}))
@@ -277,7 +283,7 @@ def test_a_screen_begun_refused_or_stopped_leaves_no_line_in_the_vaults_logs(peo
     cc, _cy = people("Cy")
     cid = _start(ca, bob["id"], title="Unrecorded")["id"]
     call = _ok(_start_call(ca, cid))["call"]
-    _ok(cb.post(f"/chat/group-calls/{call['id']}/join", json={"device": TAB_B}))
+    _ok(_join(cb, call['id'], TAB_B))
     alive = f"/chat/group-calls/{call['id']}/alive"
     time.sleep(1.1)                                    # docker logs --since counts whole seconds
     since = psql("SELECT to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")

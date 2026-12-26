@@ -218,7 +218,7 @@ SIGN = """(() => {
     window.__sign = [];
     new MutationObserver(() => {
         const sign = document.getElementById('call-sign');
-        if (!sign || sign.dataset.state === 'plain' || sign.closest('[hidden]')) return;
+        if (!sign || sign.closest('[hidden]')) return;
         const now = [sign.dataset.state, sign.textContent, document.getElementById('call-checked').textContent,
             window.Calls._state.call ? window.Calls._state.call.wire.flows : null,
             window.Calls._state.call ? window.Calls._state.call.pc.connectionState === 'connected' : null];
@@ -924,7 +924,7 @@ OLD = "This page is from before the update. Reload it, then call."
 
 
 def test_a_page_from_before_the_update_is_told_to_reload_when_it_answers(two):  # noqa: F811
-    a, b, cid = two(None, {"primitives": False})
+    a, b, cid = two(None, {"init": [cp.BEFORE]})
     cp.ring(a, cid)
     cp.accept(b)
     expect(b.locator(".toast", has_text=OLD)).to_be_visible(timeout=10000)
@@ -933,15 +933,13 @@ def test_a_page_from_before_the_update_is_told_to_reload_when_it_answers(two):  
     _nothing_was_sent(a, b)
 
 
-def test_a_caller_whose_page_is_from_before_the_update_is_told_so_once_they_answer(two):  # noqa: F811
-    a, b, cid = two({"primitives": False}, None)
+def test_a_page_from_before_the_update_rings_nobody_and_is_told_to_reload(two):  # noqa: F811
+    a, b, cid = two({"init": [cp.BEFORE]}, None)
     cp.ring(a, cid)
-    cp.accept(b)
-    expect(b.locator(".toast", has_text="The caller's page is from before the update. Ask them to reload it, "
-                                        "then to call again.")).to_be_visible(timeout=10000)
-    _ended(a, "old-caller", "This page is from before the update. Reload it, then call again.")
-    expect(a.locator("#call-ended-again")).to_have_count(0)              # it would only be refused again
-    assert not b.evaluate("() => window.Calls.inCall()")
+    expect(a.locator(".toast", has_text=OLD)).to_be_visible(timeout=10000)
+    b.wait_for_timeout(2000)
+    expect(b.locator(".call-incoming")).to_have_count(0)
+    assert not a.evaluate("() => window.Calls.inCall()")
     _nothing_was_sent(a, b)
 
 
@@ -961,14 +959,42 @@ def test_a_vault_that_leaves_the_kind_of_call_out_gets_no_call(two):  # noqa: F8
     _nothing_was_sent(a, b)
 
 
-def test_without_the_cryptography_a_call_goes_on_as_before_and_claims_no_more(two):  # noqa: F811
-    a, b, cid = two({"primitives": False}, {"primitives": False})
+MISSING = "Calls cannot start: a file is missing. Tell your administrator."
+
+
+def test_a_page_that_did_not_get_what_encrypts_a_call_makes_none_and_says_why(two):  # noqa: F811
+    a, b, cid = two(None, {"functions": False})
+    cp.ring(b, cid)
+    expect(b.locator(".toast", has_text=MISSING)).to_be_visible(timeout=10000)
+    assert cp.posts(b, "start") == [] and not b.evaluate("() => window.Calls.inCall()")
     cp.ring(a, cid)
-    cp.accept(b)
-    a.wait_for_function("() => window.Calls._state.call && window.Calls._state.call.state === 'connected'",
-                        timeout=25000)
-    expect(a.locator("#call-sign")).to_have_attribute("data-state", "plain")
-    expect(a.locator("#call-checked, #call-check")).to_have_count(0)
-    assert "between the people" not in a.locator(STAGE).inner_text()
-    assert "media" not in cp.posts(a, "start")[0] and "key" not in cp.posts(b, "answer")[0]
-    assert a.evaluate("() => window.__workers.length") == 0
+    card = b.locator(".call-incoming")
+    expect(card.locator(".call-incoming-cannot")).to_contain_text(MISSING, timeout=15000)
+    expect(card.locator("[data-key=accept], [data-key=accept-video]")).to_have_count(0)
+    expect(card.locator("[data-key=decline]")).to_be_visible()
+    _nothing_was_sent(a, b)
+
+
+# What a page needs for a call and does not have at its first one: the library that is loaded then does not arrive, or
+# what it answers is not what is published.
+@pytest.mark.parametrize("what, words", [
+    ("not loaded", "A part of this page could not be loaded."), ("wrong", "This does not work in this browser.")])
+def test_a_library_that_does_not_come_or_answers_wrong_makes_no_call(two, what, words):  # noqa: F811
+    a, b, cid = two()
+    if what == "not loaded":
+        a.context.route("**/vendor/noble/noble-pq.js*", lambda route: route.abort())
+    else:
+        a.evaluate("""() => {
+            const real = SubtleCrypto.prototype.deriveBits;
+            SubtleCrypto.prototype.deriveBits = async function (...args) {
+                const bits = new Uint8Array(await real.apply(this, args));
+                bits[0] ^= 1;
+                return bits.buffer;
+            };
+        }""")
+    cp.ring(a, cid)
+    expect(a.locator(".toast", has_text=words)).to_be_visible(timeout=15000)
+    assert not a.evaluate("() => window.Calls.inCall()") and cp.posts(a, "start") == []
+    b.wait_for_timeout(1500)
+    expect(b.locator(".call-incoming")).to_have_count(0)
+    _nothing_was_sent(a, b)

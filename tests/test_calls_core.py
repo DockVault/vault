@@ -40,10 +40,11 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from _call_keyed import V1, key_of, keyed  # noqa: E402
 from test_chat_core import _db, _direct, _group, _me, _page, _rows, _say, _status, room  # noqa: E402,F401
 from test_host_accounts import world  # noqa: E402,F401
 
-from app.core import calls  # noqa: E402
+from app.core import call_keys, calls  # noqa: E402
 from app.core import chat  # noqa: E402
 from app.core import chat_settings as cs  # noqa: E402
 from app.core import models as m  # noqa: E402
@@ -61,10 +62,19 @@ SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"
 
 def _start(w, who, cid, kind="audio", device=TAB_A):
     with _db(w) as db:
-        rung = calls.start(db, _me(db, who), cid, kind, device)
+        rung = calls.start(db, _me(db, who), cid, kind, device, V1)
         out = rung.call.id, rung.call.state, rung.call.outcome
         db.commit()                                     # the route commits; the core leaves it to the route
         return out
+
+
+def _answer(db, me, call_id, device):
+    return calls.answer(db, me, call_id, device, V1, key_of(device))
+
+
+def _signal(db, me, call_id, device, data):
+    """``data`` as a page of this release sends it: an offer and an answer go with their halves of the keys."""
+    return calls.signal(db, me, call_id, device, keyed(data, device))
 
 
 def _do(w, fn, who, call_id, *a, **kw):
@@ -163,7 +173,7 @@ def test_one_call_per_conversation_and_per_person_and_a_busy_callee(phone):
     assert (state, outcome) == (calls.ENDED, calls.BUSY)
     assert _call_lines(w, w.ada, dea) == [{"id": str(busy_id), "kind": "audio", "outcome": "busy", "seconds": 0}]
     # bob answers ada: now cy's call to bob is busy, and ada cannot call anyone else.
-    _do(w, calls.answer, w.bob, call_id, TAB_B)
+    _do(w, _answer, w.bob, call_id, TAB_B)
     assert _start(w, w.cy, cyb)[2] == calls.BUSY
     assert _status(_start, w, w.ada, other)[0] == 409
     # Once ada's call ends, bob can be called again.
@@ -196,7 +206,7 @@ def test_an_expired_ringing_call_does_not_block_a_new_one(phone):
     call_id, _, _ = _start(w, w.ada, w.cid)
     _age(w, call_id, created_at=datetime.utcnow() - timedelta(seconds=calls.RING_SECONDS + 5))
     with _db(w) as db:
-        rung = calls.start(db, _me(db, w.bob), w.cid, "audio", TAB_B)
+        rung = calls.start(db, _me(db, w.bob), w.cid, "audio", TAB_B, V1)
         assert rung.call.state == calls.RINGING and rung.call.id != call_id
         assert [c.id for c in rung.ended] == [call_id]                  # handed back, to be told and audited
         db.commit()
@@ -206,14 +216,55 @@ def test_an_expired_ringing_call_does_not_block_a_new_one(phone):
 
 # --------------------------------------------------------------------------- the call's life
 
+def test_the_pages_of_these_tests_say_what_a_page_of_this_release_says():
+    offer = keyed({"type": "offer", "sdp": SDP}, TAB_A)
+    assert call_keys.page_version(V1) == call_keys.VERSION
+    assert call_keys.clean_key(key_of(TAB_A)) == offer["key"] != key_of(TAB_B)
+    assert call_keys.halves({"type": "offer"}, offer)["half"] == offer["half"]
+
+
+@pytest.mark.parametrize("kind", ["two", "group"])
+def test_a_call_begun_before_the_update_goes_on_and_nobody_new_takes_part_in_it(phone, kind):
+    """Its pages are from before calls had keys of their own and are not asked for any: they are heard, their setup
+    messages pass as they are, and they hang up. A new call of such a page is refused with what to do."""
+    from app.core import group_calls as gc
+    w = phone
+    w.set(GROUP_CALLS=True)
+    offer = {"type": "offer", "sdp": SDP}
+    if kind == "two":
+        call_id, _, _ = _start(w, w.ada, w.cid)
+        _do(w, _answer, w.bob, call_id, TAB_B)
+        _age(w, call_id, media=None, callee_key=None)
+        assert _do(w, calls.alive, w.ada, call_id, TAB_A)[1] == calls.ACTIVE
+        assert _do(w, calls.signal, w.ada, call_id, TAB_A, offer)[0].data == offer
+        assert _do(w, calls.signal, w.bob, call_id, TAB_B, {"type": "restart"})[0].data == {"type": "restart"}
+        assert _do(w, calls.end, w.bob, call_id, TAB_B)[2] == calls.ANSWERED
+        status, said = _status(_do, w, calls.start, w.ada, w.cid, "audio", TAB_A)
+    else:
+        gid = _group(w, w.ada, "Four", [w.bob, w.cy])
+        with _db(w) as db:
+            call_id = gc.start(db, _me(db, w.ada), gid, "audio", TAB_A, V1, key_of(TAB_A)).call.id
+            gc.join(db, _me(db, w.bob), call_id, TAB_B, V1, key_of(TAB_B))
+            db.commit()
+        with w.engine.begin() as c:
+            c.execute(w.md.tables["chat_group_calls"].update().values(media=None))
+            c.execute(w.md.tables["chat_group_call_participants"].update().values(key=None, key_name=None))
+        with _db(w) as db:
+            assert gc.alive(db, _me(db, w.ada), call_id, TAB_A).call.state == gc.ACTIVE
+            assert gc.signal(db, _me(db, w.ada), call_id, TAB_A, w.bob, TAB_B, offer).data == offer
+            assert _status(gc.join, db, _me(db, w.cy), call_id, TAB_B2, V1, key_of(TAB_B2)) == (409, call_keys.OLD_CALL)
+            status, said = _status(gc.join, db, _me(db, w.cy), call_id, TAB_B2)
+    assert (status, said) == (409, call_keys.OLD_PAGE) and "reload" in said.lower()
+
+
 def test_answer_once_in_one_tab_then_hang_up_from_that_tab_only(phone):
     w = phone
     call_id, _, _ = _start(w, w.ada, w.cid, "video")
-    assert _status(_do, w, calls.answer, w.ada, call_id, TAB_A)[0] == 403        # the caller cannot answer
-    assert _status(_do, w, calls.answer, w.cy, call_id, TAB_B)[0] == 404         # nor anyone else
-    _, state, _ = _do(w, calls.answer, w.bob, call_id, TAB_B)
+    assert _status(_do, w, _answer, w.ada, call_id, TAB_A)[0] == 403        # the caller cannot answer
+    assert _status(_do, w, _answer, w.cy, call_id, TAB_B)[0] == 404         # nor anyone else
+    _, state, _ = _do(w, _answer, w.bob, call_id, TAB_B)
     assert state == calls.ACTIVE and _row(w, call_id)["callee_device"] == TAB_B
-    assert _status(_do, w, calls.answer, w.bob, call_id, TAB_B2)[0] == 409       # answered elsewhere
+    assert _status(_do, w, _answer, w.bob, call_id, TAB_B2)[0] == 409       # answered elsewhere
     assert _status(_do, w, calls.end, w.bob, call_id, TAB_B2)[0] == 409          # not the tab in the call
     assert _status(_do, w, calls.end, w.cy, call_id, TAB_B)[0] == 404
     _age(w, call_id, answered_at=datetime.utcnow() - timedelta(seconds=754))
@@ -259,7 +310,7 @@ def test_nobody_answering_is_a_missed_call_and_silent_browsers_end_the_call(phon
     w = phone
     call_id, _, _ = _start(w, w.ada, w.cid)
     _age(w, call_id, created_at=datetime.utcnow() - timedelta(seconds=calls.RING_SECONDS + 1))
-    assert _status(_do, w, calls.answer, w.bob, call_id, TAB_B)[0] == 409
+    assert _status(_do, w, _answer, w.bob, call_id, TAB_B)[0] == 409
     with _db(w) as db:
         db.query(m.ChatCall).all()                       # loaded before the catch-up, as a session might have
         live, ended = calls.live_for(db, _me(db, w.bob))
@@ -271,7 +322,7 @@ def test_nobody_answering_is_a_missed_call_and_silent_browsers_end_the_call(phon
     assert [x["outcome"] for x in _call_lines(w, w.bob, w.cid)] == ["missed"]
     # An answered call whose browsers said nothing for STALE_SECONDS has ended.
     call2, _, _ = _start(w, w.ada, w.cid)
-    _do(w, calls.answer, w.bob, call2, TAB_B)
+    _do(w, _answer, w.bob, call2, TAB_B)
     change, state, _ = _do(w, calls.alive, w.ada, call2, TAB_A)
     assert not change.ended_now and state == calls.ACTIVE
     stale = datetime.utcnow() - timedelta(seconds=calls.STALE_SECONDS + 1)
@@ -335,7 +386,7 @@ def test_a_call_answered_declined_or_never_begun_is_not_a_missed_one(phone, how)
     w = phone
     call_id, _, _ = _start(w, w.ada, w.cid)
     if how == "answered":
-        _do(w, calls.answer, w.bob, call_id, TAB_B)
+        _do(w, _answer, w.bob, call_id, TAB_B)
         _do(w, calls.end, w.ada, call_id, TAB_A)
     elif how == "declined":
         _do(w, calls.decline, w.bob, call_id)
@@ -365,7 +416,7 @@ def test_a_missed_calls_line_has_its_call_for_a_name_and_no_other_line_has_one(p
 def test_alive_from_the_tab_in_the_call_keeps_it_going_and_one_side_alone_does_not(phone):
     w = phone
     call_id, _, _ = _start(w, w.ada, w.cid)
-    _do(w, calls.answer, w.bob, call_id, TAB_B)
+    _do(w, _answer, w.bob, call_id, TAB_B)
     old = datetime.utcnow() - timedelta(seconds=calls.STALE_SECONDS - 5)
     _age(w, call_id, caller_seen_at=old, callee_seen_at=old)
     _do(w, calls.alive, w.ada, call_id, TAB_A2)          # another tab of ada's: not counted
@@ -381,7 +432,7 @@ def test_alive_from_the_tab_in_the_call_keeps_it_going_and_one_side_alone_does_n
     assert _status(_do, w, calls.alive, w.cy, call_id, TAB_A)[0] == 404
     # bob's page went away: ada saying she is there does not keep the call going.
     _age(w, call_id, callee_seen_at=datetime.utcnow() - timedelta(seconds=calls.STALE_SECONDS + 1))
-    assert _status(_do, w, calls.signal, w.ada, call_id, TAB_A, {"type": "offer", "sdp": "v=0\r\n"})[0] == 409
+    assert _status(_do, w, _signal, w.ada, call_id, TAB_A, {"type": "offer", "sdp": "v=0\r\n"})[0] == 409
     change, state, outcome = _do(w, calls.alive, w.ada, call_id, TAB_A)
     assert change.ended_now and (state, outcome) == (calls.ENDED, calls.ANSWERED)
 
@@ -392,22 +443,22 @@ def test_setup_messages_pass_only_while_the_call_goes_on_between_its_two_tabs(ph
     w = phone
     call_id, _, _ = _start(w, w.ada, w.cid)
     offer = {"type": "offer", "sdp": SDP}
-    assert _status(_do, w, calls.signal, w.ada, call_id, TAB_A, offer)[0] == 409       # not answered yet
-    _do(w, calls.answer, w.bob, call_id, TAB_B)
-    sent, _, _ = _do(w, calls.signal, w.ada, call_id, TAB_A, offer)
-    assert (sent.to_user, sent.to_device, sent.data) == (w.bob, TAB_B, offer)
-    sent, _, _ = _do(w, calls.signal, w.bob, call_id, TAB_B, {"type": "answer", "sdp": SDP})
+    assert _status(_do, w, _signal, w.ada, call_id, TAB_A, offer)[0] == 409       # not answered yet
+    _do(w, _answer, w.bob, call_id, TAB_B)
+    sent, _, _ = _do(w, _signal, w.ada, call_id, TAB_A, offer)
+    assert (sent.to_user, sent.to_device, sent.data) == (w.bob, TAB_B, keyed(offer, TAB_A))
+    sent, _, _ = _do(w, _signal, w.bob, call_id, TAB_B, {"type": "answer", "sdp": SDP})
     assert (sent.to_user, sent.to_device) == (w.ada, TAB_A)
     # Each side sends its own part: offers are the caller's, answers and requests for a new offer the other's.
     for who, tab, kind in ((w.bob, TAB_B, "offer"), (w.ada, TAB_A, "answer")):
-        assert _status(_do, w, calls.signal, who, call_id, tab, {"type": kind, "sdp": SDP}) == (
+        assert _status(_do, w, _signal, who, call_id, tab, {"type": kind, "sdp": SDP}) == (
             409, "This call setup message is for the other side to send.")
-    sent, _, _ = _do(w, calls.signal, w.bob, call_id, TAB_B, {"type": "restart"})
+    sent, _, _ = _do(w, _signal, w.bob, call_id, TAB_B, {"type": "restart"})
     assert (sent.to_user, sent.data["type"]) == (w.ada, "restart")
-    assert _status(_do, w, calls.signal, w.ada, call_id, TAB_A2, offer)[0] == 409     # another tab
-    assert _status(_do, w, calls.signal, w.cy, call_id, TAB_A, offer)[0] == 404
+    assert _status(_do, w, _signal, w.ada, call_id, TAB_A2, offer)[0] == 409     # another tab
+    assert _status(_do, w, _signal, w.cy, call_id, TAB_A, offer)[0] == 404
     _do(w, calls.end, w.ada, call_id, TAB_A)
-    assert _status(_do, w, calls.signal, w.ada, call_id, TAB_A, offer)[0] == 409       # ended
+    assert _status(_do, w, _signal, w.ada, call_id, TAB_A, offer)[0] == 409       # ended
 
 
 def test_setup_messages_are_rebuilt_from_webrtcs_fields_and_bounded():
@@ -584,7 +635,7 @@ def test_the_retention_job_deletes_old_ended_calls_and_never_a_live_one(phone, m
     old, _, _ = _start(w, w.ada, w.cid)
     _do(w, calls.end, w.ada, old, TAB_A)
     live, _, _ = _start(w, w.ada, w.cid)
-    _do(w, calls.answer, w.bob, live, TAB_B)
+    _do(w, _answer, w.bob, live, TAB_B)
     long_ago = datetime.utcnow() - timedelta(days=40)
     _age(w, old, created_at=long_ago)
     _age(w, live, created_at=long_ago, caller_seen_at=datetime.utcnow(), callee_seen_at=datetime.utcnow())
@@ -708,13 +759,13 @@ def test_a_person_in_a_call_cannot_answer_a_second_one_until_they_hang_up(phone)
     cyb, _ = _direct(w, w.cy, w.bob)
     first, _, _ = _start(w, w.ada, w.cid, device=TAB_A)
     second, _, _ = _start(w, w.cy, cyb, device=TAB_A2)
-    _do(w, calls.answer, w.bob, first, TAB_B)
+    _do(w, _answer, w.bob, first, TAB_B)
     with _db(w) as db:
-        assert _status(calls.answer, db, _me(db, w.bob), second, TAB_B2) == (
+        assert _status(_answer, db, _me(db, w.bob), second, TAB_B2) == (
             409, "You are in another call. Hang it up first.")
     assert _row(w, second)["state"] == calls.RINGING                      # it still rings
     _do(w, calls.end, w.bob, first, TAB_B)
-    _do(w, calls.answer, w.bob, second, TAB_B2)
+    _do(w, _answer, w.bob, second, TAB_B2)
     assert _row(w, second)["state"] == calls.ACTIVE
 
 
@@ -725,17 +776,17 @@ def test_nobody_is_ever_in_two_answered_calls(phone):
     to_bob, state, _ = _start(w, w.ada, w.cid, device=TAB_A)        # being rung, she may still call
     assert state == calls.RINGING
     with _db(w) as db:                                               # but not answer while she rings someone
-        assert _status(calls.answer, db, _me(db, w.ada), from_cy, TAB_A2) == (
+        assert _status(_answer, db, _me(db, w.ada), from_cy, TAB_A2) == (
             409, "You are calling someone else. Hang up that call first.")
     # Were she in a call with cy all the same (two answers at once), bob could not answer hers.
     now = datetime.utcnow()
     _age(w, from_cy, state=calls.ACTIVE, answered_at=now, caller_seen_at=now, callee_seen_at=now,
          callee_device=TAB_A2)
     with _db(w) as db:
-        assert _status(calls.answer, db, _me(db, w.bob), to_bob, TAB_B) == (409, "They are in another call now.")
+        assert _status(_answer, db, _me(db, w.bob), to_bob, TAB_B) == (409, "They are in another call now.")
     assert _row(w, to_bob)["state"] == calls.RINGING
     _do(w, calls.end, w.ada, from_cy, TAB_A2)
-    _do(w, calls.answer, w.bob, to_bob, TAB_B)
+    _do(w, _answer, w.bob, to_bob, TAB_B)
     assert _row(w, to_bob)["state"] == calls.ACTIVE
 
 
@@ -776,31 +827,31 @@ def test_with_video_and_screen_off_no_picture_is_offered_or_agreed_to(phone):
     w = phone
     w.set(CALL_VIDEO=False, CALL_SCREEN=False)
     call_id, _, _ = _start(w, w.ada, w.cid)
-    _do(w, calls.answer, w.bob, call_id, TAB_B)
+    _do(w, _answer, w.bob, call_id, TAB_B)
     for direction in (None, "sendrecv", "sendonly"):                 # none written is sendrecv
         with _db(w) as db:
-            assert _status(calls.signal, db, _me(db, w.ada), call_id, TAB_A,
+            assert _status(_signal, db, _me(db, w.ada), call_id, TAB_A,
                            {"type": "offer", "sdp": _sdp(direction)})[0] == 403
-            assert _status(calls.signal, db, _me(db, w.bob), call_id, TAB_B,
+            assert _status(_signal, db, _me(db, w.bob), call_id, TAB_B,
                            {"type": "answer", "sdp": _sdp(direction)})[0] == 403
     bundled = _sdp("sendrecv", port=0) + "a=bundle-only\r\n"            # port 0 under BUNDLE is a live section
     twice = _sdp("sendrecv") + "a=recvonly\r\n"                         # browsers disagree on which one counts
     with _db(w) as db:
-        assert _status(calls.signal, db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": bundled})[0] == 403
-        assert _status(calls.signal, db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": twice}) == (
+        assert _status(_signal, db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": bundled})[0] == 403
+        assert _status(_signal, db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": twice}) == (
             400, "Not a valid session description.")
     with _db(w) as db:
         for ok in (_sdp("recvonly"), _sdp("inactive"), _sdp("sendrecv", port=0), SDP):
-            assert calls.signal(db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": ok}).data["sdp"] == ok
+            assert _signal(db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": ok}).data["sdp"] == ok
     w.set(CALL_SCREEN=True)                          # a screen may be shown: the picture is the page's to keep
     with _db(w) as db:
-        calls.signal(db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": _sdp("sendrecv")})
+        _signal(db, _me(db, w.ada), call_id, TAB_A, {"type": "offer", "sdp": _sdp("sendrecv")})
 
 
 def test_only_the_tab_in_a_call_hangs_it_up(phone):
     w = phone
     call_id, _, _ = _start(w, w.ada, w.cid)
-    _do(w, calls.answer, w.bob, call_id, TAB_B)
+    _do(w, _answer, w.bob, call_id, TAB_B)
     for device in (None, TAB_B2):
         with _db(w) as db:
             assert _status(calls.end, db, _me(db, w.bob), call_id, device)[0] == 409

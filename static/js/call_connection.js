@@ -140,7 +140,7 @@
     // How often one person's connection may be made anew: at once the first time, then after 1, 2, 4 ... s, at most
     // RENEW_WAIT_MS, and no more than ``most`` times until one was heard for WHOLE_MS. Else a connection that ends at
     // once, by itself or by a changed page on the other side, keeps this browser making new ones for nothing. A call
-    // between two has no such end of its own: it is given up as a whole (GIVE_UP_MS).
+    // between two counts its own (static/js/calls.js, beginAnew).
     // due(now): how long to wait still (Infinity: no more). ``theirs``: made because the other side did, which counted
     // its own wait a moment earlier: half of it is enough here, and it is never the last (they may have pressed a
     // button).

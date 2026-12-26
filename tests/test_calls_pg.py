@@ -126,7 +126,7 @@ _RUN = textwrap.dedent('''
         out = [str(c.id) for c in ended]
     else:
         try:
-            rung = calls.start(db, user, uuid.UUID(arg), "audio", "tab-" + me.hex[:8])
+            rung = calls.start(db, user, uuid.UUID(arg), "audio", "tab-" + me.hex[:8], {{"v": 1}})
             hold()
             db.commit()
             out = rung.call.state

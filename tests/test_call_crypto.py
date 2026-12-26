@@ -30,7 +30,8 @@ if (page) {
     window.RTCPeerConnection = Object.assign(type(), { generateCertificate() {} });
     if (page.primitives) window.CallPrimitives = {};
 }
-const context = vm.createContext({ window, navigator: { userAgent: (page && page.browser) || '' } });
+const context = vm.createContext({ window, navigator: { userAgent: (page && page.browser) || '' },
+    ...(page && page.keys ? { CallKeys: {} } : {}) });
 vm.runInContext(fs.readFileSync('static/js/call_crypto.js', 'utf8'), context);
 const out = values.map((v) => window.CallCrypto[call](v));
 process.stdout.write(JSON.stringify(out));
@@ -159,17 +160,22 @@ def test_whether_a_connection_says_even_sound_is_read_from_the_browser():
     assert ask("saysEven", {"remoteDescription": {"sdp": even.replace("cbr=1", "cbr=10")}}) == [False]
 
 
-ALL = {"primitives": True, "transform": True, "sender": True, "receiver": True, "browser": "Chrome/141.0"}
+ALL = {"primitives": True, "keys": True, "transform": True, "sender": True, "receiver": True, "browser": "Chrome/141.0"}
 
 
-@pytest.mark.parametrize("without, mode", [
-    ({}, "sealed"), ({"primitives": False}, "plain"), ({"primitives": False, "transform": False}, "plain"),
-    ({"transform": False}, "cannot"), ({"sender": False}, "cannot"), ({"receiver": False}, "cannot"),
-    ({"browser": "Mozilla/5.0 Gecko/20100101 Firefox/141.0"}, "cannot"),
-    ({"browser": "Mozilla/5.0 Gecko/20100101 Firefox/142.0"}, "sealed"),
+NO_FILE, UNSUPPORTED = "a file is missing", "This browser can't make encrypted calls"
+
+
+@pytest.mark.parametrize("without, why", [
+    ({}, None), ({"primitives": False}, NO_FILE), ({"primitives": False, "transform": False}, NO_FILE),
+    ({"keys": False}, NO_FILE),
+    ({"transform": False}, UNSUPPORTED), ({"sender": False}, UNSUPPORTED), ({"receiver": False}, UNSUPPORTED),
+    ({"browser": "Mozilla/5.0 Gecko/20100101 Firefox/141.0"}, UNSUPPORTED),
+    ({"browser": "Mozilla/5.0 Gecko/20100101 Firefox/142.0"}, None),
 ])
-def test_which_kind_of_call_a_page_makes(without, mode):
-    assert ask("mode", None, page={**ALL, **without}) == [mode]
+def test_a_page_that_cannot_encrypt_a_call_makes_none_and_says_why(without, why):
+    [said] = ask("lacks", None, page={**ALL, **without})
+    assert said is None if why is None else why in said
 
 
 # The watch over a call, beat by beat, with what the browser says it sent and what the worker says it sealed at each
@@ -396,12 +402,17 @@ def test_a_worker_that_takes_no_stream_ends_the_call_before_anything_is_on():
     assert out["said"] == ["worker"] and {track for _, track in out["on"]} == {None}
 
 
-def test_today_a_page_without_the_cryptography_still_makes_calls_without_encryption():
-    """TO BE TURNED ROUND by the change that gives the pages window.CallPrimitives: from then on there is no 'plain'
-    call, a page without it makes none, and app/core/call_keys.py says REQUIRED = True."""
-    given = [path.name for path in (ROOT / "static").rglob("*.js")
-             if "window.CallPrimitives =" in path.read_text(encoding="utf-8")]
-    required = [line for line in (ROOT / "app/core/call_keys.py").read_text(encoding="utf-8").splitlines()
-                if line.startswith("REQUIRED")]
-    assert (given, required) == ([], ["REQUIRED = False"])
-    assert ask("mode", None, page={**ALL, "primitives": False}) == ["plain"]
+def test_there_is_no_other_kind_of_call_than_an_encrypted_one():
+    """The page is given the cryptography by one file of its own, loaded before those that make calls; none of these
+    knows a call without it, and the vault takes no page that says nothing of it."""
+    script = {path.name: path.read_text(encoding="utf-8") for path in (ROOT / "static").rglob("*.js")}
+    assert [name for name, text in script.items() if re.search(r"'CallPrimitives'|CallPrimitives\s*=[^=]", text)] == \
+        ["call_primitives.js"]
+    page = (ROOT / "static/index.html").read_text(encoding="utf-8")
+    loaded = [page.index(f"/static/js/{name}.js") for name in
+              ("crypto_providers", "ecc_crypto", "call_primitives", "call_crypto", "calls", "group_calls")]
+    assert loaded == sorted(loaded)
+    for name in ("call_crypto.js", "calls.js", "group_calls.js", "group_call_crypto.js"):
+        assert not re.search(r"['\"]plain['\"]|\bmode\(\)", script[name]), name
+    from app.core import call_keys
+    assert call_keys.REQUIRED is True

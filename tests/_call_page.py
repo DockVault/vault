@@ -1,8 +1,9 @@
-"""An encrypted call between two real browsers, for the tests of static/js/calls.js: the pages with the cryptography
-their keys need, what went over the connection as it was sent and as it arrived, and a vault that changes what it
-passes on.
+"""An encrypted call between two real browsers, for the tests of static/js/calls.js: the vault's own pages, with nothing
+of the tests in what they encrypt with; what went over the connection as it was sent and as it arrived, and a vault that
+changes what it passes on.
 
-- ``primitives_script()`` gives the page window.CallPrimitives (tests/js/call_primitives.js).
+- ``BEFORE`` makes of a page one from before the update: what it asks says nothing of a version and brings no key.
+- ``without_functions`` keeps the file from a page that its calls are encrypted with.
 - ``TAPS`` keeps, on each page, a copy of every frame before the frame worker had it and after: what the microphone and
   the camera gave, what left the page, what came off the network. The copies are taken inside the browser's own stream
   of frames, by code put around the worker's; the worker itself is the app's file, unchanged.
@@ -38,10 +39,22 @@ def launch(playwright, engine: str, launch_args=None):
     return playwright.chromium.launch(**args)
 
 
-def primitives_script() -> str:
-    """One script: two would run in no promised order."""
-    return "\n".join((ROOT / "tests" / "js" / name).read_text(encoding="utf-8")
-                     for name in ("vendor/noble-hybrid-test.js", "call_primitives.js"))
+# What a page of a release before the calls were encrypted sends (tests/test_ui_calls_page_of_before.py has one).
+BEFORE = """(() => {
+    const real = window.fetch;
+    window.fetch = (url, options) => {
+        if (/\\/chat\\/.*call/.test(String(url)) && options && typeof options.body === 'string') {
+            const { media, key, ...rest } = JSON.parse(options.body);
+            options = { ...options, body: JSON.stringify(rest) };
+        }
+        return real(url, options);
+    };
+})();"""
+
+
+def without_functions(context):
+    """The file with the calls' cryptography does not arrive: nothing of it is there, and the browser says so."""
+    context.route("**/static/js/call_primitives.js*", lambda route: route.abort())
 
 
 # Around the app's worker: each stream's frames are copied on their way in and out.
@@ -127,14 +140,14 @@ MEDDLE = """(() => {
 PHONE = {"viewport": {"width": 390, "height": 844}}
 
 
-def open_page(browser, user, errors, *, primitives=True, init=(), engine="chromium", worker=None, **context) -> Page:
+def open_page(browser, user, errors, *, functions=True, init=(), engine="chromium", worker=None, **context) -> Page:
     """A page signed in as ``user``. ``worker`` is the text of the frame worker it gets (the app's, tapped)."""
     options = {"base_url": BASE_URL, **context}
     if engine == "chromium":
         options["permissions"] = ["microphone", "camera"]
     ctx = browser.new_context(**options)
-    if primitives:
-        ctx.add_init_script(primitives_script())
+    if not functions:
+        without_functions(ctx)
     for script in (TAPS, MEDDLE, *init):
         ctx.add_init_script(script)
     text = worker if worker is not None else WORKER.read_text(encoding="utf-8") + TAPPED
@@ -145,7 +158,8 @@ def open_page(browser, user, errors, *, primitives=True, init=(), engine="chromi
     # Chromium says ERR_NETWORK_CHANGED when the machine itself gets or loses a network (a container beside the tests):
     # nothing about the page.
     page.on("console", lambda m: errors.append(f"{who}: {m.text}")
-            if m.type == "error" and "ERR_NETWORK_CHANGED" not in m.text else None)
+            if m.type == "error" and "ERR_NETWORK_CHANGED" not in m.text
+            and (functions or "Failed to load resource" not in m.text) else None)
     page.on("pageerror", lambda e: errors.append(f"{who}: {e}"))
     page.goto("/")
     page.fill("#username", user["_username"])

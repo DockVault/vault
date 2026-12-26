@@ -2,9 +2,13 @@
  * Group calls (app/core/group_calls.py): audio and video calls among the people of a group conversation or a room's
  * channel, up to six at once.
  *
- * Each browser connects to each other one (a mesh), over WebRTC, encrypted by the browsers, or through the call relay
- * where two cannot reach each other; never through the vault's server. The server keeps who is in the call (each
- * person's tab) and passes the setup messages from one participant's tab to another's.
+ * Each browser connects to each other one (a mesh), over WebRTC, or through the call relay where two cannot reach each
+ * other; never through the vault's server. The server keeps who is in the call (each person's tab) and passes the setup
+ * messages from one participant's tab to another's.
+ *
+ * Every call is encrypted from browser to browser (static/js/group_call_crypto.js), and a page that cannot do that is in
+ * none and says why. A call has a mesh (call.mesh: its connections and their keys) and what is said about it (call.sign,
+ * static/js/group_call_sign.js).
  *
  * - A group conversation shows a bar above its messages: start a call, or, while one goes on, a card with how many
  *   are in it and Join. The card can be put away (x) and comes back with the next call.
@@ -174,7 +178,7 @@
     }
 
     function nameOf(conversationId, userId) {
-        // In an encrypted call the names are those on its list, for they are what people check.
+        // The names are those on the call's list, for they are what people check.
         const call = G.call;
         const sealed = call && call.mesh && call.conversationId === String(conversationId);
         const listed = sealed && call.mesh.nameOf(String(userId));
@@ -603,9 +607,9 @@
             { device: DEVICE, ...keys }), card.id);
     }
 
-    // ------------------------------------------------------------------ an encrypted call
+    // ------------------------------------------------------------------ the call's encryption
 
-    // What this page does for the encrypted connections of ``call`` (static/js/group_call_crypto.js), which decide who
+    // What this page does for the connections of ``call`` (static/js/group_call_crypto.js), which decide who
     // is connected to, with which keys, and what goes out.
     function sealedPage(call) {
         const own = (peer) => G.call === call && call.people.get(peer.userId) === peer;
@@ -737,7 +741,7 @@
             () => startCall(call.conversationId, call.kind, as)));
     }
 
-    // ------------------------------------------------------------------ the way into an encrypted call
+    // ------------------------------------------------------------------ the way into a call
 
     // What the person sees until they are in and hear the others (static/js/call_waiting.js).
     function waits(call, picture) {
@@ -878,8 +882,10 @@
         if (G.call) return;
         if (window.Calls && window.Calls.inCall && window.Calls.inCall()) { toast('You are in a call already.'); return; }
         if (!cfg.available) { toast(cfg.reason || 'Calls are not available.', 'error'); return; }
-        const mode = window.CallCrypto ? window.CallCrypto.mode() : 'plain';
-        if (mode === 'cannot') { toast(window.CallCrypto.UNSUPPORTED, 'error'); return; }
+        // A page that cannot encrypt a call makes none, and takes part in none.
+        const why = window.CallCrypto ? window.CallCrypto.lacks()
+            : 'Calls cannot start: a file is missing. Tell your administrator.';
+        if (why) { toast(why, 'error'); return; }
         const before = document.getElementById('group-call-ended');
         if (before) before.remove();
         const wantVideo = kind === 'video' && cfg.video !== false;
@@ -911,7 +917,7 @@
             // voice waited with it, late by as long. In a call the voice comes first; the picture may show a moment
             // after it.
             voice: new MediaStream(),
-            // The encrypted connections and what is said about them; null in a call without this page's encryption.
+            // The connections with their keys, and what is said about them.
             mesh: null, sign: null,
             // The waiting view while it stands; whether this tab waits outside, and its word that it is ready is on its
             // way; who else waits outside; since when each on the list is there, and whether they have a tile.
@@ -919,9 +925,9 @@
             due: Infinity,
         };
         G.call = call;
-        if (mode === 'sealed') waits(call, wantVideo);
+        waits(call, wantVideo);
         renderBars(call.conversationId);           // Leave, at once: the browser may take a while to ask
-        const keys = mode === 'sealed' ? await openSealed(call, known) : {};
+        const keys = await openSealed(call, known);
         if (!keys || G.call !== call) {
             dropKeys(call);
             if (G.call === call) G.call = null;
@@ -986,7 +992,7 @@
         closeNotice(call.id);          // taken now: until the join had got there, the notice was a way into the call
         noteVault(call, out.call);
         // A vault that does not know this kind of call leaves it out of its answer: it would be one without keys.
-        if (((out.call.media || {}).v || null) !== (call.mesh ? window.CallCrypto.VERSION : null)) {
+        if ((out.call.media || {}).v !== window.CallCrypto.VERSION) {
             toast(window.CallCrypto.OLD_PAGE, 'error');
             leave();
             return;
@@ -1012,27 +1018,12 @@
             if (out.relay_only) call.relayOnly = true;
             relayGiven(call, out);
         }
-        call.calling = !!call.mesh && out.call.people.length === 1 && String(out.call.started_by) === me();
+        call.calling = out.call.people.length === 1 && String(out.call.started_by) === me();
         buildStage(call);
-        // A tab told as gone while the answer was on its way (and not told as back since): its leave may be newer than
-        // the answer's list, which was read when the join was made.
-        const gone = new Set();
-        const moved = call.moves.splice(0);
-        moved.forEach((ev) => {
-            if (ev.call_id !== call.id) return;
-            const key = String(ev.actor_id) + '|' + ev.device;
-            if (ev.call_event === 'left') gone.add(key); else gone.delete(key);
-        });
-        // The one who joins offers to each person already in the call: in an encrypted one, to those on its list.
-        if (call.mesh) {
-            call.mesh.begin(out.call, out.list);
-            moved.forEach((ev) => { if (ev.call_id === call.id && ev.call_event === 'joined') onJoined(ev); });
-        } else (out.call.people || []).forEach((p) => {
-            if (String(p.user_id) === me()) return;
-            if (!p.device) return;
-            if (gone.has(String(p.user_id) + '|' + p.device)) return;
-            const peer = addPeer(call, String(p.user_id), p.device, true);
-            offer(call, peer);
+        // The one who joins offers to each person on the call's list.
+        call.mesh.begin(out.call, out.list);
+        call.moves.splice(0).forEach((ev) => {
+            if (ev.call_id === call.id && ev.call_event === 'joined') onJoined(ev);
         });
         // Read often, written only when it changes: each person sees a new second within a tenth of one.
         call.timers.push(setInterval(() => tick(call), 100));
@@ -1336,8 +1327,9 @@
         }
     }
 
-    // ``certificate``: the one an encrypted connection's keys are bound to. Such a connection gets its lines, and what
-    // goes on them and comes from them, from the keys' side (sealedPage).
+    // ``certificate``: the one the connection's keys are bound to. The browser makes no connection without it, so
+    // there is none whose frames would go out as they are. Its lines, and what goes on them and comes from them, are
+    // the keys' side's (sealedPage).
     function addPeer(call, userId, device, offerer, certificate) {
         const old = call.people.get(userId);
         if (old) { closePeer(old); call.people.delete(userId); }
@@ -1345,7 +1337,8 @@
         const pc = new RTCPeerConnection({
             // With the second word Chromium sends nothing at all on a line that does not go through the worker
             // (static/js/calls.js makePeer).
-            ...(certificate ? { certificates: [certificate], encodedInsertableStreams: true } : null),
+            certificates: [certificate],
+            encodedInsertableStreams: true,
             iceServers: call.ice || [],
             iceTransportPolicy: cfg.relay_only || call.relayOnly ? 'relay' : 'all',
             bundlePolicy: 'max-bundle',
@@ -1380,8 +1373,8 @@
                 render(call);
             }
         };
-        // The candidates found in the same moment go together (one request for many), as a mesh finds many. In an
-        // encrypted call they wait for the message that has the number of their connection.
+        // The candidates found in the same moment go together (one request for many), as a mesh finds many.
+        // They wait for the message that has the number of their connection.
         peer.flush = () => {
             while (!peer.waits && peer.outbox.length) {
                 send(call, peer, { type: 'candidates', candidates: peer.outbox.splice(0, 30) });
@@ -1624,7 +1617,7 @@
     // was made for. A new one in its place leaves the answers to the last one unread, and where they take longer than
     // the time between two offers, no pair ever comes up. False where that is not the thing to do: it was said
     // SAID_AGAIN times or this was the last try, it was answered, or this device's own network went, and its addresses
-    // with it. In an encrypted call the try counts also where nothing goes out, the pair having moved on meanwhile.
+    // with it. The try counts also where nothing goes out, the pair having moved on meanwhile.
     function sayAgain(call, peer) {
         if (!peer.offerer || call.lost || peer.said >= SAID_AGAIN || peer.retries >= MAX_RETRIES) return false;
         if (peer.pc.signalingState !== 'have-local-offer') return false;
@@ -1659,7 +1652,7 @@
     // Tried enough, the tile says so.
     function startOver(call, peer) {
         if (peer.pc.signalingState === 'closed') return;        // about to be made again (reconnect)
-        // One of an encrypted call that has been up: its other side replaces it, and counts (group_call_crypto.js).
+        // One that has been up: its other side replaces it, and counts (group_call_crypto.js).
         if (call.mesh && peer.met) { call.mesh.moved(peer); return; }
         const wait = renewalsOf(call, peer.userId).due(performance.now());
         if (!wait) { reconnect(call, peer.userId); return; }
@@ -1857,7 +1850,7 @@
         if (peer.offerer) offerAgain(call, peer);
     }
 
-    // A change to an encrypted call's list, a step of its check, or a message about its secret.
+    // A change to the call's list, a step of its check, or a message about its secret.
     function onKeys(ev) {
         const call = G.call;
         if (!call || !call.mesh || ev.call_id !== call.id || (ev.to_device && ev.to_device !== DEVICE)) return;
@@ -2198,11 +2191,8 @@
         call.comingNode.setAttribute('role', 'status');
         call.comingNode.setAttribute('aria-live', 'polite');
         who.append(call.titleNode, call.statusNode, call.comingNode);
-        const secure = el('span', 'call-top-secure');
-        secure.appendChild(icon('lock'));
-        secure.appendChild(el('span', null, 'Browser to browser'));
         const shrink = roundButton('is-ghost', 'minimize', 'Make the call small', () => { if (call.view === 'mini') expand(); else shrinkStage(); });
-        top.append(who, ...(call.mesh ? [] : [secure]), shrink);
+        top.append(who, shrink);
         call.grid = el('div', 'group-call-grid');
         // A tile's size changes with the window, the number of people, a screen shown and the small window: each
         // picture is fitted again.
@@ -2225,8 +2215,8 @@
         call.hintNode.setAttribute('role', 'status');
         call.hintNode.setAttribute('aria-live', 'polite');
         controls.append(call.hintNode, call.micBtn, call.camBtn, call.screenBtn, hang);
-        stage.append(top, ...(call.mesh ? [call.sign.node] : []), main, controls);
-        stage.classList.toggle('is-sealed', !!call.mesh);
+        stage.append(top, call.sign.node, main, controls);
+        stage.classList.add('is-sealed');
         if (window.CallConnection) {
             call.lostPanel = window.CallConnection.lostPanel();
             stage.append(call.lostPanel.node);
@@ -2364,7 +2354,7 @@
         }
         if (!call || !call.grid) return;
         // One tile per person in the call, besides one's own. A tile taken away is no longer watched for its size.
-        // In an encrypted call that is everybody on its list, connected or not.
+        // Everybody on the call's list, connected or not.
         const each = call.mesh ? new Map(call.mesh.each.map((one) => [one.person, one])) : null;
         const people = each ? window.GroupCallSign.shownAs(each) : call.people;
         if (each) {
@@ -2628,7 +2618,7 @@
         dispatch(ev);
     });
 
-    // Of an encrypted call: its list, the check, and on the way through a media server the call's secret.
+    // About a call's encryption: its list, the check, and on the way through a media server the call's secret.
     const KEY_EVENTS = new Set(['change', 'check', 'pair', 'secret', 'step', 'held']);
 
     function dispatch(ev) {

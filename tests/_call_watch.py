@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from math import pi, sin
 from pathlib import Path
 
-from _call_page import primitives_script
+from _call_page import without_functions
 from conftest import BASE_URL
 
 RATE = 48000
@@ -583,13 +583,13 @@ class People:
                                                               self.sources, self.folder)
         return self.browsers[who]
 
-    def open(self, who, *, primitives=True, init=(), worker=None, prepare=None, **more) -> Person:
+    def open(self, who, *, functions=True, init=(), worker=None, prepare=None, **more) -> Person:
         browser = self.browser(who)
         allowed = {} if self.engine[who] == "firefox" else {"permissions": ["microphone", "camera"]}
         context = browser.new_context(base_url=BASE_URL, **allowed, **more)
         vault = Vault(context)
-        if primitives:
-            context.add_init_script(primitives_script())
+        if not functions:
+            without_functions(context)
         context.add_init_script(f"{EAR_AND_EYE}({json.dumps({'notes': NOTES[OTHER[who]]})});")
         if self.engine[who] == "firefox":
             context.add_init_script(f"{MADE_UP}({json.dumps(self._made_up(who))});")
