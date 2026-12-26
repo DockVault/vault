@@ -605,6 +605,41 @@ def test_a_new_password_and_the_passkeys_gone_in_one_change(page: Page, browser,
         assert (answer.status_code == 200) is comes_in
 
 
+def test_on_a_phone_the_message_after_a_removal_is_whole_while_its_notice_comes(page: Page, browser, no_offer,
+                                                                               authenticator, person):
+    """A newer message leaves one line of the one before it on a phone, and the last sentence of this one says what to do
+    now. The notice of the removal is in the bell's number and in its list, and does not pop up over it."""
+    user = person()
+    _offered_passkey(page, user, "Front desk Mac")
+    other = _another_browser(browser, viewport={"width": 360, "height": 640}, has_touch=True, is_mobile=True)
+    try:
+        theirs = other.new_page()
+        _sign_in(theirs, user)
+        _open_account(theirs)
+        before = int(theirs.locator("#notif-badge").text_content() or 0)
+        theirs.locator("#us-passkeys-body .passkey-row").get_by_role("button", name="Remove").click()
+        theirs.click("#confirm-modal-confirm-btn")
+        step = theirs.locator("#stepup-modal-body input[type=password]")
+        expect(step).to_be_visible(timeout=10000)
+        step.fill(user["_password"])
+        theirs.locator("#stepup-modal-body .btn-primary").first.click()
+        said = theirs.locator(".toast-success .toast-message", has_text="Passkey removed.")
+        expect(said).to_contain_text("If somebody else added it, change your password too.", timeout=10000)
+        expect(theirs.locator("#notif-badge")).to_have_text(str(before + 1), timeout=10000)
+        theirs.wait_for_timeout(500)
+        whole = said.evaluate("(m) => { const r = m.getBoundingClientRect(); return m.clientHeight > 20 "
+                              "&& m.scrollHeight <= m.clientHeight && r.top >= 0 && r.bottom <= innerHeight; }")
+        _shot(theirs, "a-removed-passkey-on-a-phone")
+        assert whole, "the message is cut"
+        expect(theirs.locator("#toast-container .toast-news")).to_have_count(0)
+    finally:
+        other.close()
+    client = ApiClient(BASE_URL)
+    client.login(user["_username"], user["_password"])
+    listed = client.get("/notifications?limit=20").json()["notifications"]
+    assert "A passkey was removed from your account" in [n["title"] for n in listed]
+
+
 def test_a_removed_passkey_ends_the_sign_ins_it_made(page: Page, browser, no_offer, authenticator, person):
     """The owner removes a stranger's passkey under Your account. The stranger, signed in with it, is on the sign-in
     screen a moment later; the owner stays where they are. The question says so before, and the message after."""

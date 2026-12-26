@@ -11452,14 +11452,21 @@ async function renderAccountPasskeys() {
                 + (key.removal_says ? ' ' + key.removal_says : ''),
                 'Remove passkey', null, 'Remove');
             if (!ok) return;
+            // Its notice may come before the answer does.
+            const own = { says: 'You removed ' + (key.label ? 'the passkey "' + key.label + '"' : 'a passkey')
+                + ' from your account.', until: Infinity };
+            notifOwnRemovals.push(own);
             try {
                 const r = await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id), { method: 'DELETE' });
+                own.until = Date.now() + 60000;
                 const older = r && r.older_sign_ins_ended;
                 showSuccess('Passkey removed. Whoever was signed in with it is signed out.'
                     + (older ? ' So are your other sign-ins from before the vault\'s last update.' : '')
-                    + (currentUser && currentUser.sso_only ? '' : ' If somebody else added it, change your password too.'));
+                    + (currentUser && currentUser.sso_only ? ''
+                        : ' If somebody else added it, change your password too.'));
                 if (keys.length === 1 || key.id === here) _setMyPasskeyHere(null);
             } catch (e) {
+                if (notifOwnRemovals.includes(own)) notifOwnRemovals.splice(notifOwnRemovals.indexOf(own), 1);
                 showError((e.unanswered ? AccountSaves.lost('The passkey may have been removed.', e) : e.message)
                     || 'The passkey was not removed.');
             }
@@ -13870,11 +13877,19 @@ const _NOTIF_SOUNDS = {
 const notifOwnKeys = new Set();     // the fingerprints of the keys this page sent since the sign-in
 const _ofOwnKey = (n) => n.type === 'encryption_key' && n.title === 'An encryption key was set up for your account'
     && [...notifOwnKeys].some(fingerprint => String(n.body).includes(`fingerprint is ${fingerprint}.`));
+// Nor of a passkey this page removed: its own message says so, with what to do now, and on a phone a newer one would
+// leave a single line of it. For one notice and a minute; the next that says the same pops up.
+const notifOwnRemovals = [];        // { says, until }
+function _ofOwnRemoval(n) {
+    const at = n.title !== 'A passkey was removed from your account' ? -1
+        : notifOwnRemovals.findIndex(own => own.until > Date.now() && String(n.body).startsWith(own.says));
+    return at >= 0 && notifOwnRemovals.splice(at, 1).length > 0;
+}
 function tellNewNotifications() {
     const at = (n) => { const t = parseServerTime(n.created_at); return t ? t.getTime() : 0; };
     const first = notifNewest === null;
     const fresh = first ? [] : notifItems.filter(n => !n.is_read && n.type !== 'temp_login' && !_ofOwnKey(n)
-        && !notifSeen.has(n.id) && at(n) >= notifNewest);
+        && !notifSeen.has(n.id) && at(n) >= notifNewest && !_ofOwnRemoval(n));
     notifNewest = notifItems.reduce((newest, n) => Math.max(newest, at(n)), notifNewest || 0);
     notifSeen = new Set(notifItems.map(n => n.id));
     if (!window.Live) return;
@@ -14007,6 +14022,7 @@ function resetNotifications() {
     notifItems = []; notifUnread = 0;
     notifNewest = null; notifSeen = new Set();
     notifOwnKeys.clear();
+    notifOwnRemovals.length = 0;
     forgetPageMessages();
     renderNotifications();
 }

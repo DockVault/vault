@@ -27,7 +27,8 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 _SHIPPED = ("_el", "parseServerTime", "_passkeyWhen", "_passkeyStateText", "_addressFixable", "renderAccountPasskeys",
             "_addPasskey", "_account2FAPasskeys", "renderAccount2FA", "_accountFactorsChanged", "_passkeyAskedSwitch",
             "_passkeyAskBox", "_passkeyMadeHere", "_passkeysHere", "_myPasskeyHere", "_setMyPasskeyHere",
-            "_markPasskeyUsedHere", "_forgetPasskeyHere", "_setPasskeyLeads", "_beforeANewPassword")
+            "_markPasskeyUsedHere", "_forgetPasskeyHere", "_setPasskeyLeads", "_beforeANewPassword", "_ofOwnRemoval",
+            "tellNewNotifications")
 
 
 def _function(js, name):
@@ -82,6 +83,9 @@ global.Passkeys = { supported: () => true, create: async () => ({ id: 'made' }),
                     failureText: (e) => String(e) };
 let _passkeyFirstProof = null;
 let _passkeyAddConfirmed = false;
+// The bell.
+const notifOwnRemovals = [], _NOTIF_SOUNDS = {}, _ofOwnKey = () => false;
+let notifNewest = 0, notifItems = [], notifSeen = new Set(), notifUnread = 1;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const day = (v) => new Date(v).toLocaleDateString();
 // Each row: its key, the lines of its text column, the class of each line, and its buttons.
@@ -544,6 +548,55 @@ out({ confirms, removed, unticked: toasts.map((t) => t[1]) });
     assert got["removed"] == [done + too, done + " So are your other sign-ins from before the vault's last update." + too,
                               done]                 # an account with no password of its own has none to change
     assert got["unticked"] == ["Your password signs you in alone now, without a passkey."]
+
+
+def test_the_notice_of_ones_own_removal_does_not_pop_up_over_the_message_that_says_it():
+    """On a phone a newer message leaves a single line of the one before it, and that one says what to do now. Only the
+    one notice of this removal is kept quiet: another passkey's, a second one that says the same, an administrator's
+    removal, and the notice of a removal that was refused here pop up. In the list all of them stand."""
+    got = account_node(r"""
+let at = 0;
+const told = [], seen = {};
+window.Live = { seen() {}, chime() {}, news: (n) => told.push(n.text) };
+const NAME = 'A passkey was removed from your account';
+const pops = (body, title = NAME) => {
+    told.length = 0; at++;
+    notifItems = [{ id: at, type: 'passkey', title, body, is_read: false,
+                    created_at: new Date(Date.UTC(2026, 0, 1, 0, at)).toISOString() }, ...notifItems];
+    tellNewNotifications();
+    return told.length === 1 && told[0] === title; };
+const mine = (label) => `You removed the passkey "${label}" from your account. Whoever was signed in with it is signed out.`;
+const remove = async (id) => {
+    await renderAccountPasskeys();
+    body.querySelectorAll('button').find((b) => b.getAttribute('aria-label') === 'Remove ' + id).click();
+    for (let i = 0; i < 20; i++) await tick(); };
+answers['GET /users/me/passkeys'] = LIST([KEY('Phone'), KEY('Laptop')]);
+answers['GET /users/me/second-factor'] = {};
+seen.before = pops(mine('Phone'));
+answers['DELETE /users/me/passkeys/Phone'] = () => { seen.early = pops(mine('Phone')); return { removed: true }; };
+await remove('Phone');
+seen.again = pops(mine('Phone'));
+answers['DELETE /users/me/passkeys/Phone'] = { removed: true };
+await remove('Phone');
+seen.other = pops(mine('Laptop'));
+seen.administrators = pops('ada removed the passkey "Phone" from your account.');
+seen.another_title = pops(mine('Phone'), 'Something else');
+seen.late = pops(mine('Phone'));
+await remove('Phone');
+const now = Date.now; Date.now = () => now() + 61000; seen.a_minute_on = pops(mine('Phone')); Date.now = now;
+notifOwnRemovals.length = 0;
+answers['DELETE /users/me/passkeys/Laptop'] = new Error('refused');
+await remove('Laptop');
+seen.refused = pops(mine('Laptop'));
+seen.listed = notifItems.length === at;
+out(seen);
+""")
+    assert got == {"before": True, "early": False, "again": True, "other": True, "administrators": True,
+                   "another_title": True, "late": False, "a_minute_on": True, "refused": True, "listed": True}
+    api = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
+    page = APP_JS.read_text(encoding="utf-8")
+    assert '"A passkey was removed from your account",' in api and 'f"You removed {named} from your account. ' in api
+    assert "notifOwnRemovals.length = 0;" in _function(page, "resetNotifications")
 
 
 def test_a_passkey_made_on_this_device_is_kept_as_its_own_and_one_beside_it_is_not():
