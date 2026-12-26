@@ -8211,8 +8211,17 @@ async function _aVaultMayBeMadeForAFile() {
     try {
         const f = await apiRequest('/zk-enabled', { silent: true });
         const allowed = Array.isArray(f && f.allowed_vault_types) ? f.allowed_vault_types : [];
-        if (f && (f.zero_knowledge_enabled || f.must_use_zk) && f.max_zk_vaults !== 0
-                && (!allowed.length || allowed.includes('zero_knowledge'))) return true;
+        const full = f && f.max_zk_vaults >= 0 && f.zk_vault_count >= f.max_zk_vaults;
+        if (f && (f.zero_knowledge_enabled || f.must_use_zk) && !full
+                && (!allowed.length || allowed.includes('zero_knowledge'))) {
+            // Not known: the server says it when the vault is made.
+            const plan = await apiRequest('/account/plan', { silent: true }).catch(() => null);
+            const most = plan && !plan.exempt && plan.limits ? plan.limits.vaults : null;
+            if (typeof most !== 'number' || !plan.use || !(plan.use.vaults >= most)) return true;
+            showError(`Sharing this file takes a new vault for it, and you have as many as you may own (${most}). `
+                + 'Delete one you no longer need, or ask an administrator for more.');
+            return false;
+        }
         showError('Sharing this file takes a new vault for it, and a vault of that kind cannot be made here. '
             + 'An administrator can tell you more.');
     } catch (e) {

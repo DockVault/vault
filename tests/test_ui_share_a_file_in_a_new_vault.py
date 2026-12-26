@@ -143,6 +143,23 @@ def test_where_no_such_vault_can_be_made_it_says_so_before_anything_is_asked(w, 
         admin.put("/settings", json={"zero_knowledge_enabled": True})
 
 
+def test_a_person_with_no_vault_left_is_told_before_a_name_is_typed(w, admin):  # noqa: F811
+    """Mutation: the limit not looked at: it is said once the name is typed and Continue pressed."""
+    page = w.page
+    src = w.sealed()
+    _open_vault(page, src)
+    fid = w.put(src, unique("full") + ".txt", b"stays")
+    have = w.client.get("/account/plan").json()["use"]["vaults"]      # those shared with them do not count
+    person = f"/users/{w.client.get('/users/me').json()['id']}"
+    admin.patch(person, json={"vault_limit": have}).raise_for_status()
+    _share(w, fid)
+    expect(page.get_by_text(f"you have as many as you may own ({have})").first).to_be_visible()
+    expect(page.locator(MAKING)).to_be_hidden()
+    admin.patch(person, json={"vault_limit": have + 1}).raise_for_status()
+    _share(w, fid)
+    expect(page.locator(MAKING)).to_be_visible()
+
+
 def test_a_person_who_never_set_up_is_named_in_plain_words(w, admin):  # noqa: F811
     """Ticked in the window that gives access, and then in the list of people. Mutation: the words of before."""
     page = w.page
