@@ -23,7 +23,7 @@ set_bare_api_env()
 from app.api import api_server as api  # noqa: E402
 from app.core import passkey_sessions, session_end, webauthn_settings  # noqa: E402
 from app.core.models import (ActiveSession, AuditLog, PendingLogin, RoleEnum, User,  # noqa: E402
-                             WebAuthnCredential)
+                             UserSSHKey, WebAuthnCredential)
 from app.core.session_hash_utils import hash_session_token  # noqa: E402
 from app.services import auth_service, sign_in  # noqa: E402
 
@@ -129,6 +129,24 @@ def test_the_sign_ins_a_passkey_made_end_with_it_and_the_one_it_is_removed_in_st
     assert db.get(User, anna.id).sessions_ended == counted
     (row,) = [r for r in db.query(AuditLog).all() if r.action == "passkey_removed"]
     assert row.details == {"passkey_id": str(theirs.id), "sessions_closed": 2}
+
+
+def test_the_notice_of_a_removal_says_what_else_of_a_strangers_stays(db, monkeypatch):
+    """Whoever added the passkey knew the password, and could make more while they were in: an SSH key, a temporary
+    credential. The notice of the removal is where the person reads of it. Mutation: the removal alone told."""
+    said = []
+    monkeypatch.setattr(api, "_passkey_notice", lambda db, user, title, change, **kw: said.append((title, change)))
+    anna = _account(db)
+    key = _key(db, anna, "Linux computer")
+    db.add(UserSSHKey(id=uuid.uuid4(), user_id=anna.id, name="laptop", key_type="ssh-ed25519",
+                      public_key="ssh-ed25519 laptop", fingerprint="SHA256:laptop"))
+    db.commit()
+    _session(db, anna, "her own", passkey_sessions.NO_PASSKEY)
+    _remove(db, anna, key, own="her own", monkeypatch=monkeypatch)
+    assert said == [("A passkey was removed from your account",
+                     'You removed the passkey "Linux computer" from your account. Whoever was signed in with it is signed '
+                     "out. If somebody else added it, change your password too. Your account also has 1 SSH key: that "
+                     "stays. Look at your SSH keys under Your account, and remove any you do not recognise.")]
 
 
 def test_a_removal_with_nothing_older_says_so(db, monkeypatch):
