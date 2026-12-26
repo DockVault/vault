@@ -39877,6 +39877,8 @@ END $$;""",
             "ALTER TABLE notes ADD COLUMN IF NOT EXISTS revision INTEGER NOT NULL DEFAULT 1",
             # A case's export may carry conversations (app/core/case_export.py).
             "ALTER TABLE compliance_exports ADD COLUMN IF NOT EXISTS chat_ids JSON",
+            # And calendars (app/core/case_calendar_export.py).
+            "ALTER TABLE compliance_exports ADD COLUMN IF NOT EXISTS calendar_ids JSON",
             # Until when a device is reminded of events (app/core/push_notices.py). Empty: it is not.
             "ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS reminders_until TIMESTAMP",
             *PQ_KEY_WRAPS_DDL,

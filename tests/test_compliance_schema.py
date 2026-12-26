@@ -158,11 +158,12 @@ def test_the_start_adds_to_the_new_tables_what_later_releases_added_and_nothing_
     """The tables were new in 0.34.0, so that release built them whole. 0.36.0 adds one column to auditor_grants
     (the passkeys an auditor right was approved with), which a deployment on 0.34.0 gets at start-up, and 0.37.0
     widens compliance_cases.legal_basis to the model's width; 0.40.0 adds the conversations an export carries to
-    compliance_exports, and 0.42.0 who could have started a case in its starter's name to compliance_cases. Nothing
-    else alters these tables at start, and each of these does: without its statement an upgraded deployment would
-    never get the column (a fresh one has it from create_all, so no other test would see it)."""
+    compliance_exports, 0.42.0 who could have started a case in its starter's name to compliance_cases, and 0.43.0 the
+    calendars an export carries. Nothing else alters these tables at start, and each of these does: without its statement
+    an upgraded deployment would never get the column (a fresh one has it from create_all, so no other test would see
+    it)."""
     source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
-    added = {"auditor_grants": {"approved_credential_ids"}, "compliance_exports": {"chat_ids"},
+    added = {"auditor_grants": {"approved_credential_ids"}, "compliance_exports": {"chat_ids", "calendar_ids"},
              "compliance_cases": {"asked_as"}}
     widened = {"compliance_cases": {"legal_basis"}}
     found = {}
