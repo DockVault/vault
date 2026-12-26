@@ -404,7 +404,7 @@ const window = { NoticeBanner: { show: (b) => page.add(b.id), hide: (id) => page
     "an auditor's right": ("compliance.js", "    let standingAsks = 0; ", """
 const CP = {}, window = {}, cmp = api, signedInUser = () => ({ role: 'user' });
 const document = { getElementById: () => null, querySelector: () => null };
-const renderAuditorBadge = () => {}, setCount = () => {};""", "refreshStanding()",
+const renderAuditorBadge = () => {}, setCount = () => {}, navShow = () => {};""", "refreshStanding()",
                            "{ grant: { live: true, status: 'active' } }", "{ grant: null }", "CP.live ? 1 : 0"),
 }
 

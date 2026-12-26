@@ -4637,7 +4637,6 @@
         if (S.ready || S.loading) return S.loading;
         if (!signedIn()) return null;
         S.loading = (async () => {
-            const nav = document.getElementById('nav-chats');
             let again = false;
             try {
                 S.config = await api('/chat/config');
@@ -4647,8 +4646,7 @@
                 again = askAgainForSession('chats', e, startLate);
             }
             const ok = !!(S.config && S.config.available);
-            if (nav) nav.style.display = ok ? 'flex' : 'none';
-            if (typeof reconcileNavGroupLabels === 'function') { try { reconcileNavGroupLabels(); } catch (_) {} }
+            if (!again) navShow('chats', ok);
             // The item is decided: a page restored to the chat opens now, or the dashboard when it is not this account's.
             if (!again && typeof navDecided === 'function') { try { navDecided('chats'); } catch (_) {} }
             if (!ok && S.config && S.config.channels) {
@@ -4769,8 +4767,7 @@
         const list = document.getElementById('chat-list');
         if (list) list.replaceChildren();
         if (detail) detail.replaceChildren();
-        const nav = document.getElementById('nav-chats');
-        if (nav) nav.style.display = 'none';
+        navShow('chats', false);
         updateBadge();
     }
 

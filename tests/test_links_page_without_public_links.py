@@ -72,6 +72,7 @@ const _MB = 1024 * 1024;
 const rcSessionUrls = Object.create(null);
 const decided = [];
 function navDecided(section) { decided.push(section); }
+function navShow(section, shown) { if (section === 'uploadlinks') nav.style.display = shown ? '' : 'none'; }
 function dashboardAfterLateAnswer() {}
 function askAgainForSession(name, got) { return !!got && got.reason === 'busy'; }     // app.js: only the busy answer
 // app.js: the button waits for the answer, which is all that is asked here.

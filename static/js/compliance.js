@@ -518,7 +518,7 @@
         const init = { method: opts.method || (opts.json !== undefined ? 'POST' : 'GET'), headers };
         if (opts.json !== undefined) init.body = JSON.stringify(opts.json);
         if (opts.signal) init.signal = opts.signal;
-        const resp = await fetch(API_BASE + path, init);
+        const resp = await ((init.method === 'GET' && takeAhead(path)) || fetch(API_BASE + path, init));
         if (resp.ok && opts.raw) return resp;
         let data = null;
         try { data = await resp.json(); } catch (_) { data = null; }
@@ -767,13 +767,10 @@
         CP.live = !!(CP.me && CP.me.live);
         // The Activity page lets an auditor whose right is in force read the log (app/api/activity_viewer.py).
         window.complianceAuditorLive = CP.live && !CP.admin;
-        const nav = document.getElementById('nav-compliance');
         const holds = CP.me && ['active', 'suspended'].includes(CP.me.status);
-        if (nav) nav.style.display = (user && (CP.admin || holds)) ? 'flex' : 'none';
-        const activityNav = document.querySelector('.sidebar-item[data-section="activity"]');
-        if (activityNav && window.complianceAuditorLive) { activityNav.style.display = 'flex'; CP.shownActivity = true; }
+        navShow('compliance', user && (CP.admin || holds));
+        if (window.complianceAuditorLive) { navShow('activity', true); CP.shownActivity = true; }
         renderAuditorBadge();
-        if (typeof reconcileNavGroupLabels === 'function') { try { reconcileNavGroupLabels(); } catch (_) { /* nav groups are cosmetic */ } }
         // The two items this answer decides are decided: a page asked for meanwhile opens, or gives way to the
         // dashboard (static/js/app.js, navDeciding).
         if (typeof navDecided === 'function') { navDecided('compliance'); navDecided('activity'); }
@@ -801,11 +798,9 @@
         window.complianceAuditorLive = false;
         CASE_RECEIPTS.clear();
         receipts.clear();
-        const nav = document.getElementById('nav-compliance');
-        if (nav) nav.style.display = 'none';
+        navShow('compliance', false);
         if (CP.shownActivity) {
-            const activityNav = document.querySelector('.sidebar-item[data-section="activity"]');
-            if (activityNav) activityNav.style.display = 'none';
+            navShow('activity', false);
             CP.shownActivity = false;
         }
         renderAuditorBadge();

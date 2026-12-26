@@ -1,6 +1,7 @@
 'use strict';
 
-// The page's own script (static/js/app.js) loaded whole under Node, on the small document of mini_dom.js. Its
+// The page's own script (static/js/app.js, and static/js/side-menu.js, which it puts its menu's entries through) loaded
+// whole under Node, on the small document of mini_dom.js. Its
 // functions and its state are then the real ones, reached by name, and a test stands in for the server alone.
 //
 // Every element the script asks for by id exists: an <input> is made the first time (no style, no layout), so a form
@@ -59,7 +60,7 @@ function load(options) {
         made[id] = el;
         return el;
     };
-    const scripts = ['transfer_gate.js', 'vault-receipts.js', 'app.js'].concat((options && options.scripts) || []);
+    const scripts = ['transfer_gate.js', 'vault-receipts.js', 'side-menu.js', 'app.js'].concat((options && options.scripts) || []);
     scripts.forEach((name) => {
         const file = path.join(__dirname, '..', '..', 'static', 'js', name);
         vm.runInThisContext(fs.readFileSync(file, 'utf8'), { filename: name });

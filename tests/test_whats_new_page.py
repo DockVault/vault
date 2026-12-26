@@ -89,6 +89,9 @@ const entry = put('a', 'nav-whats-new'); entry.style.display = 'none';
 ['nav-whats-new-said', 'nav-whats-new-dot'].forEach((id) => { const n = document.createElement('span'); n.id = id;
                                                               n.hidden = true; entry.appendChild(n); });
 const foot = put('div', 'nav-foot'); foot.hidden = true;
+// As static/js/side-menu.js puts it there: the line over it is there with the entry.
+global.navShow = (section, shown) => { if (section !== 'whats-new') throw new Error(section);
+                                       entry.style.display = shown ? 'flex' : 'none'; foot.hidden = !shown; };
 const menuButton = put('button', 'mobile-nav-toggle');
 const menuDot = document.createElement('span'); menuDot.className = 'menu-dot'; menuDot.hidden = true;
 menuButton.appendChild(menuDot);

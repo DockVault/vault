@@ -41,7 +41,7 @@ const ctx = {
         querySelectorAll: () => [], addEventListener: listen, createElement: () => ({}), activeElement: null },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
-    currentUser: { id: 'me', username: 'me' }, showToast() {}, navigateToSection() {},
+    currentUser: { id: 'me', username: 'me' }, showToast() {}, navigateToSection() {}, navShow() {},
     apiRequest: async (path, o) => {
         log.push(['asked', path, (o && o.body) ? JSON.parse(o.body) : null]);
         if (path === '/chat/conversations') return { conversations: shown.lists.shift() || [], invitations: [] };

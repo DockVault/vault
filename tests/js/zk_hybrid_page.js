@@ -233,6 +233,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         API_BASE: '', window: { KeyWindow: keyWindow }, KeyWindow: keyWindow, state: { allVaults: [] },
         console: { log() {}, warn() {}, error(...said) { shown.push(['console', said.join(' ')]); } },
         eccLib: () => lib,
+        takeAhead: () => null,          // nothing was asked for ahead: every question goes to the server
         fetch: async (url, options) => {
             headers.push([url, options.headers['X-DV-Crypto']]);
             event(`${options.method || 'GET'} ${url.replace(/[0-9a-f-]{36}/, 'ID')}`);

@@ -1301,6 +1301,23 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
     flex-direction: column;
     gap: var(--space-xs);
 }
+/* The menu while its entries are not known yet (static/js/side-menu.js): its place, with nothing in it to press, to
+   reach with the keyboard or to hear, and after a moment a few quiet lines where the entries will stand. */
+.sidebar.menu-held > .sidebar-nav:not(.sidebar-settings-nav) { visibility: hidden; }
+.sidebar.menu-held::after {
+    content: ''; position: absolute; top: var(--space-xl); left: var(--space-lg); right: 40%; height: 190px;
+    background: repeating-linear-gradient(to bottom, var(--surface-3) 0 8px, transparent 8px 38px);
+    opacity: 0; animation: menu-held-lines .2s .3s forwards; pointer-events: none;
+}
+body.settings-mode .sidebar.menu-held::after { content: none; }
+@keyframes menu-held-lines { to { opacity: .6; } }
+/* The row of an entry that is not decided yet, and one left empty after a no, until it can close unseen. */
+.sidebar-item[data-row], .nav-group-label[data-row] { visibility: hidden; pointer-events: none; }
+.sidebar-item[data-row="waits"]::after {
+    content: ''; visibility: visible; position: absolute; top: calc(50% - 4px); left: var(--space-md); right: 40%;
+    height: 8px; background: var(--surface-3); opacity: .6;
+}
+
 /* What's new, at the foot of the rail and always in view: where the menu is longer than the window, it goes on under the
    foot. The rail's own lower padding (--space-lg in both skins and in the phone's drawer) counts for a sticky element
    and at the end of the scrolling; it is taken back for both, so that the foot stands at the very edge and does not move

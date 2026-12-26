@@ -118,7 +118,7 @@
     // Whether the Activity page is in this person's sidebar (an administrator's, or an auditor's).
     function activityShown() {
         const item = document.querySelector('.sidebar-item[data-section="activity"]');
-        if (!item || item.hidden) return false;
+        if (!item || item.hidden || (item.hasAttribute && item.hasAttribute('data-row'))) return false;
         try {
             if (typeof getComputedStyle === 'function') return getComputedStyle(item).display !== 'none';
         } catch (_) { /* below */ }

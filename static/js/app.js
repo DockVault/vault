@@ -436,7 +436,10 @@ async function loadUserPermissions(late = false) {
             // No more than for somebody without them, also where somebody else was signed in here before.
             userPermissions = [];
             updateUIForPermissions();
-            askAgainForSession('rights', response, () => loadUserPermissions(true));
+            // The entries they decide are not decided yet, but for an administrator, who has them all.
+            const again = askAgainForSession('rights', response, () => loadUserPermissions(true));
+            if (again && currentUser.role !== 'admin') navBeginDeciding(NAV_BY_RIGHTS);
+            else NAV_BY_RIGHTS.forEach(navDecided);
             return;
         }
         
@@ -448,10 +451,12 @@ async function loadUserPermissions(late = false) {
         
         // Update UI based on permissions
         updateUIForPermissions();
+        NAV_BY_RIGHTS.forEach(navDecided);
         if (late) dashboardAfterLateAnswer();
     } catch (error) {
         console.error('Error loading permissions:', errorKind(error));
         userPermissions = [];
+        NAV_BY_RIGHTS.forEach(navDecided);
     }
 }
 
@@ -488,10 +493,7 @@ function updateUIForPermissions() {
 const TEMP_FORBIDDEN_SECTIONS = ['users', 'groups', 'settings', 'activity', 'roles', 'notes'];
 function hideAdminNavForTempSession() {
     if (!isScopedTemp) return;
-    TEMP_FORBIDDEN_SECTIONS.forEach(sec => {
-        const el = document.querySelector(`.sidebar-item[data-section="${sec}"]`);
-        if (el) el.style.display = 'none';
-    });
+    TEMP_FORBIDDEN_SECTIONS.forEach(sec => navShow(sec, false));
     reconcileNavGroupLabels();
 }
 
@@ -500,21 +502,25 @@ function hideAdminNavForTempSession() {
 // non-admin) hides whole groups of items, and Collaborate's Chats and Rooms show only once the chat
 // and the rooms have answered, so a label can sit over an empty run. Hide a label when every
 // sidebar-item until the next label is hidden; chat.js and rooms.js call this again once they have
-// decided their items. No-op on the v1 skin (no labels).
+// decided their items. Over nothing but empty rows (static/js/side-menu.js) it keeps its place and is not seen.
+// No-op on the v1 skin (no labels).
 function reconcileNavGroupLabels() {
     const nav = document.querySelector('.sidebar-nav');
     if (!nav) return;
     nav.querySelectorAll('.nav-group-label').forEach(label => {
         let visible = false;
+        let row = false;
         let sib = label.nextElementSibling;
         while (sib && !sib.classList.contains('nav-group-label')) {
             if (sib.classList.contains('sidebar-item') && getComputedStyle(sib).display !== 'none') {
-                visible = true;
-                break;
+                visible = !sib.hasAttribute('data-row');
+                row = true;
+                if (visible) break;
             }
             sib = sib.nextElementSibling;
         }
-        label.style.display = visible ? '' : 'none';
+        label.style.display = row ? '' : 'none';
+        label.toggleAttribute('data-row', row && !visible);
     });
 }
 
@@ -523,7 +529,7 @@ function reconcileNavGroupLabels() {
 // regular users / admins / legacy temp creds (they keep normal nav).
 // ``late``: asked again because the vault was busy, with the page open meanwhile.
 async function loadSessionAccess(late = false) {
-    if (!authToken) { navDecided('uploadlinks'); return; }
+    if (!authToken) { ['uploadlinks', 'session'].forEach(navDecided); return; }
     const asked = _sessionsEnded;    // a session ended meanwhile: what is said to its account is not drawn
     let again = false;
     try {
@@ -548,7 +554,8 @@ async function loadSessionAccess(late = false) {
         if (asked !== _sessionsEnded) return;
         hideAdminNavForTempSession();
         updateActionButtonPermissions();
-        if (!again) navDecided('uploadlinks');   // not asked about: the item stays as it is
+        // A temporary login's pages are not told: upload links are none of them, the others stay as they are.
+        if (!again && isScopedTemp) ['uploadlinks', 'session'].forEach(navDecided);
         if (window.AccountPages) AccountPages.sessionKnown(null);   // the person's own pages stay hidden
         if (window.ProfilePhoto) ProfilePhoto.sessionKnown(null);
         return;
@@ -572,12 +579,12 @@ async function loadSessionAccess(late = false) {
     // cap Set because this probe hadn't resolved yet — recompute + re-gate the open
     // vault so its permitted buttons reappear.
     refreshOpenVaultCapGating();
-    // Reveal the "Upload links" nav when receivers are available to this account (a temp/scoped
-    // session can't create receivers, so hide it for them). Best-effort; never blocks the session.
-    if (sessionAccess && sessionAccess.is_scoped_temp) {
-        const nav = document.getElementById('nav-uploadlinks'); if (nav) nav.style.display = 'none';
-        navDecided('uploadlinks');
-    } else { refreshReceiverAvailability().catch(() => {}); }
+    // A temporary login makes no upload links; for anybody else they are asked about as the sign-in begins
+    // (updateProfileUI).
+    if (isScopedTemp || (sessionAccess && sessionAccess.is_scoped_temp)) {
+        navShow('uploadlinks', false);
+        ['uploadlinks', 'session'].forEach(navDecided);
+    }
 }
 
 // Recompute a scoped temp credential's caps for the CURRENTLY-OPEN vault and re-apply
@@ -600,7 +607,7 @@ function applyScopedNavLock() {
     const sections = sessionAccess.accessible_sections || [];
     const allowed = new Set(sections);
     document.querySelectorAll('.sidebar-item[data-section]').forEach(item => {
-        item.style.display = allowed.has(item.getAttribute('data-section')) ? 'flex' : 'none';
+        navShow(item.getAttribute('data-section'), allowed.has(item.getAttribute('data-section')));
     });
     reconcileNavGroupLabels();  // drop group headers left over an empty run of hidden items
     // If we're on a section the scope doesn't permit (default dashboard, or a
@@ -731,6 +738,11 @@ function tempCredsOfferedKnown() {
                     tempCredsOffered = services.temp_credentials;
                     applyTempCredsOffered();
                 }
+                // The menu waits for it: answered now, or not to be asked again, and taken as offered from here on.
+                if (navDeciding.has('offered') && !tempCredsOfferedOpen()) {
+                    updateUIForPermissions();
+                    navDecided('offered');
+                }
                 return tempCredsOffered !== false;
             });
     }
@@ -741,11 +753,15 @@ function tempCredsNotOffered() {
     return tempCredsOffered === false;
 }
 
+// Whether the answer is still to come: asked, or to be asked again because the vault was busy.
+function tempCredsOfferedOpen() {
+    return tempCredsOffered === null && !!(_tempCredsOfferedAsk || _openingTimers.features);
+}
+
 // Hide every way in to temporary credentials once the server has said they are not offered here.
 function applyTempCredsOffered() {
     if (!tempCredsNotOffered()) return;
-    const nav = document.querySelector('.sidebar-item[data-section="temp-creds"]');
-    if (nav) nav.style.display = 'none';
+    navShow('temp-creds', false);
     const card = document.querySelector('.stat-card[data-go="temp-creds"]');
     if (card) card.style.display = 'none';
     const generate = document.getElementById('generate-temp-creds-btn');
@@ -789,35 +805,9 @@ tempCredsOfferedKnown();   // asked as the page loads, so the answer is usually 
 function updateNavigationPermissions() {
     const isAdmin = currentUser && currentUser.role === 'admin';
     
-    // Users navigation
-    const usersNav = document.querySelector('[data-section="users"]');
-    if (usersNav) {
-        if (isAdmin || hasPermission('USER_VIEW')) {
-            usersNav.style.display = 'flex';
-        } else {
-            usersNav.style.display = 'none';
-        }
-    }
-    
-    // Vaults navigation
-    const vaultsNav = document.querySelector('[data-section="vaults"]');
-    if (vaultsNav) {
-        if (isAdmin || hasPermission('VAULT_VIEW')) {
-            vaultsNav.style.display = 'flex';
-        } else {
-            vaultsNav.style.display = 'none';
-        }
-    }
-    
-    // Temp Credentials navigation
-    const tempCredsNav = document.querySelector('[data-section="temp-creds"]');
-    if (tempCredsNav) {
-        if (!tempCredsNotOffered() && (isAdmin || hasPermission('TEMP_CREDS_VIEW'))) {
-            tempCredsNav.style.display = 'flex';
-        } else {
-            tempCredsNav.style.display = 'none';
-        }
-    }
+    navShow('users', isAdmin || hasPermission('USER_VIEW'));
+    navShow('vaults', isAdmin || hasPermission('VAULT_VIEW'));
+    navShow('temp-creds', !tempCredsNotOffered() && (isAdmin || hasPermission('TEMP_CREDS_VIEW')));
     
     // Roles navigation (admin only)
     const rolesNav = document.querySelector('[data-section="roles"]');
@@ -1748,6 +1738,33 @@ function apiRequest(endpoint, options = {}) {
         (err) => (asked !== _sessionsEnded ? dropped() : Promise.reject(list && list.gone ? listGivenUp() : err)));
 }
 
+// What the side menu waits for is asked for as soon as a sign-in is accepted, beside the questions the page itself
+// waits for, and not only once the page shows: the menu is then complete when the page is there. Each is asked once:
+// the part of the page it belongs to asks for it later and is given this answer, unread (chat.js, rooms.js,
+// compliance.js, the upload links). One that nobody has taken after AHEAD_MS is too old to be used.
+const AHEAD_MS = 10 * 1000;
+const _askedAhead = new Map();      // endpoint -> { ended, at, answer }
+
+function askMenuAhead(temporary) {
+    _askedAhead.clear();
+    const endpoints = ['/chat/config', '/rooms/config'];
+    if (!isScopedTemp) endpoints.push('/receiver-policy');
+    if (!isScopedTemp && !temporary && administrationOnThisPage()) endpoints.push('/compliance/me');
+    endpoints.forEach((endpoint) => {
+        const answer = fetch(`${API_BASE}${endpoint}`, { headers: { ...authHeaders(authToken) } });
+        answer.catch(() => {});         // no answer is said by whoever takes it
+        _askedAhead.set(endpoint, { ended: _sessionsEnded, at: Date.now(), answer });
+    });
+}
+
+// The answer to `endpoint` that was asked for ahead in this session, once; null where there is none.
+function takeAhead(endpoint) {
+    const ahead = _askedAhead.get(endpoint);
+    if (!ahead) return null;
+    _askedAhead.delete(endpoint);
+    return ahead.ended === _sessionsEnded && Date.now() - ahead.at < AHEAD_MS ? ahead.answer : null;
+}
+
 // Utility: API Request with auth and enhanced error handling
 async function _apiRequestNow(endpoint, options = {}) {
     const headers = {
@@ -1793,7 +1810,7 @@ async function _apiRequestNow(endpoint, options = {}) {
         if (kept && kept.tag) headers['If-None-Match'] = kept.tag;
         const response = await (reads
             ? _fetchWhenFree(`${API_BASE}${endpoint}`, sent, () => sentEnded === _sessionsEnded, options.onBusy)
-            : fetch(`${API_BASE}${endpoint}`, sent));
+            : (((options.method || 'GET') === 'GET' && takeAhead(endpoint)) || fetch(`${API_BASE}${endpoint}`, sent)));
         
         if (!silent || response.ok) {
             console.log(`API Request: ${options.method || 'GET'} ${_consoleAddress(endpoint)}`, response.status);
@@ -2068,6 +2085,7 @@ function showScreen(screenId) {
         _signingIn = false;
         // The pages that start themselves once someone is signed in (the chat, static/js/chat.js).
         try { window.dispatchEvent(new CustomEvent('dockvault:signed-in')); } catch (_) {}
+        SideMenu.pageShown();
     }
     // A sign-in through a provider that was under way on the sign-in screen is over once another screen shows.
     if (screenId !== 'login-screen') _signInHoldEnd();
@@ -2083,7 +2101,7 @@ function showScreen(screenId) {
 // reconciled, and hiding them may have emptied one.
 function setAdminNavVisible(visible) {
     document.querySelectorAll('.sidebar-item.admin-only').forEach(item => {
-        item.style.display = visible ? 'flex' : 'none';
+        navShow(item.getAttribute('data-section'), visible);
     });
     const usersTab = document.getElementById('users-tab');  // legacy tab, if present
     if (usersTab) usersTab.style.display = visible ? 'block' : 'none';
@@ -2094,7 +2112,13 @@ function setAdminNavVisible(visible) {
 // refuses it (a click, navigateToSection, a restored view) and shows the dashboard instead, so the
 // page behind it never loads and never asks the server for what it would refuse.
 function navItemHidden(item) {
-    return !item || getComputedStyle(item).display === 'none';
+    return SideMenu.hidden(item);
+}
+
+// The one way an item comes or goes: the menu appears once, complete, and later changes only while nobody is in it
+// (static/js/side-menu.js).
+function navShow(section, shown) {
+    SideMenu.show(section, !!shown);
 }
 
 // Some items are shown or hidden by an answer that comes after sign-in: Compliance, and Activity for an
@@ -2103,8 +2127,11 @@ function navItemHidden(item) {
 // still being decided, which is not refused: asked for meanwhile (a reload on that page, a notice's
 // link), its section opens empty and waits. The answer then loads the page, or, when the item stays
 // hidden, opens the dashboard; the page behind it is never loaded, so it asks the server nothing,
-// before the answer says it is this account's.
+// before the answer says it is this account's. The menu itself waits for all of them, a moment at most
+// (static/js/side-menu.js); two names in the list are of no item: 'session', the pages a temporary login was given, and
+// 'offered', whether temporary credentials are offered here at all.
 const navDeciding = new Map();   // section -> { promise, resolve }, from sign-in until its item is decided
+const NAV_BY_RIGHTS = ['vaults', 'temp-creds', 'users'];   // what the person's rights decide
 let navWaiting = null;           // { section, target, said, timer }: the page on screen, empty, waiting for its answer
 const NAV_WAIT_SAYS_MS = 1500;   // the empty page says why it is empty, unless the answer comes sooner
 
@@ -2122,6 +2149,7 @@ function navDecided(section) {
     if (!deciding) return;
     navDeciding.delete(section);
     deciding.resolve();
+    SideMenu.decided();
 }
 
 // A hidden item this account may not open: one that is not being decided any more.
@@ -2198,6 +2226,9 @@ function updateProfileUI(user) {
         roleEl.textContent = roleMap[held] || held;
     }
     
+    // The menu's place is held until its items are decided.
+    SideMenu.hold();
+
     // The administrators' sidebar items: shown for an administrator, hidden for anyone else. Both
     // ways, because this runs for every sign-in on a tab, and the person before on the same tab may
     // have been an administrator: the items were shown for them, and nothing hid them again, so the
@@ -2206,6 +2237,11 @@ function updateProfileUI(user) {
 
     // The items an answer still on its way decides (see navDeciding): hidden now, not refused yet.
     navBeginDeciding(user.role === 'admin' ? ['compliance', 'uploadlinks', 'chats', 'rooms'] : ['compliance', 'activity', 'uploadlinks', 'chats', 'rooms']);
+    if (isScopedTemp) navBeginDeciding(['session']);
+    else refreshReceiverAvailability().catch(() => {});
+    if (tempCredsOfferedOpen() && (user.role === 'admin' || hasPermission('TEMP_CREDS_VIEW'))) {
+        navBeginDeciding(['offered']);
+    }
 
     // If this is a scoped temp credential whose owner is an admin, the block above
     // just revealed admin sidebar items — re-hide them in the SAME synchronous pass
@@ -3146,7 +3182,8 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
 
         console.log('Signed in');
 
-        // Load user permissions
+        // Load user permissions, and ask at the same time for what else decides the side menu
+        askMenuAhead(!!data.is_temporary);
         await loadUserPermissions();
 
         // Apply this account's server-saved UI preferences (theme/accent/skin) so a
@@ -5835,11 +5872,12 @@ function logout(how, reason) {
     document.getElementById('dashboard-section')?.classList.add('active');
     document.querySelectorAll('.sidebar-item').forEach(i => i.classList.remove('active'));
     document.querySelector('.sidebar-item[data-section="dashboard"]')?.classList.add('active');
-    // The administrators' items go too: the next person on this tab is shown their own at sign-in.
-    setAdminNavVisible(false);
     // Nothing waits for an answer of the person who has gone, and none of their items is being decided.
     navStopWaiting();
     navDeciding.clear();
+    SideMenu.reset();
+    // The administrators' items go too: the next person on this tab is shown their own at sign-in.
+    setAdminNavVisible(false);
     const vaultTitleEl = document.getElementById('vault-view-title');
     if (vaultTitleEl) vaultTitleEl.textContent = '';
     const vaultDescEl = document.getElementById('vault-view-description');
@@ -30858,8 +30896,7 @@ async function _askReceiverPolicy(asker) {
         } catch (_) { shown = false; }
         if (authToken !== asker) return authToken ? refreshReceiverAvailability() : false;
     }
-    const nav = document.getElementById('nav-uploadlinks');
-    if (nav) nav.style.display = shown ? '' : 'none';
+    navShow('uploadlinks', shown);
     _showReceiverCreateControl();
     navDecided('uploadlinks');
     return state._receiversEnabled;
@@ -32119,6 +32156,7 @@ async function enterAuthedSession() {
     // Apply this account's server-saved UI preferences (may reload once if the saved
     // skin differs) BEFORE revealing, so the look is settled when the dashboard shows.
     let reloading = false;
+    askMenuAhead(false);     // what decides the side menu is asked meanwhile
     try { reloading = await applyServerPreferences(); } catch (_) {}
     if (reloading) return;   // page is reloading under the splash; don't touch the DOM
 
@@ -32646,12 +32684,15 @@ document.addEventListener('DOMContentLoaded', () => {
         // the drawer covers.
         if (mainContent) mainContent.inert = on;
         syncNavToggle();
-        if (on) {
-            // The menu the drawer shows: the sections, or the Settings pages while Settings is open.
-            const shown = (sel) => Array.from(sidebar.querySelectorAll(sel)).find(i => i.getClientRects().length > 0);
-            const current = shown('.sidebar-item.active') || shown('.sidebar-item');
-            if (current) current.focus({ preventScroll: true });
-        }
+        if (on) window.focusNavDrawer();
+    };
+    // The menu the drawer shows: the sections, or the Settings pages while Settings is open. While the sections are not
+    // known yet there is nothing in it to go to; it is asked for again when they are (static/js/side-menu.js).
+    window.focusNavDrawer = () => {
+        const shown = (sel) => Array.from(sidebar.querySelectorAll(sel))
+            .find(i => i.getClientRects().length > 0 && !i.hasAttribute('data-row'));
+        const current = shown('.sidebar-item.active') || shown('.sidebar-item');
+        if (current) current.focus({ preventScroll: true });
     };
     // Choosing a Settings page in the drawer closes it, as choosing a section does.
     window.closeNavDrawer = () => setMobileNav(false);

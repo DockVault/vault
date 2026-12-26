@@ -116,6 +116,8 @@ def _sign_in(page: Page, person, skin="v2", theme="light", size=None, motion="re
     page.click("#login-form button[type=submit]")
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     expect(page.locator("#nav-whats-new")).to_have_css("display", "flex", timeout=15000)
+    # The entry is theirs; the menu itself shows once all of its entries are decided.
+    expect(page.locator("#sidebar")).not_to_have_class(re.compile("menu-held"), timeout=15000)
 
 
 def _told_all(page: Page, administrators: bool):

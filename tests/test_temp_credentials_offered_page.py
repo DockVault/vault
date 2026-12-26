@@ -59,6 +59,7 @@ const stalled = setTimeout(() => { console.log(JSON.stringify({ stalled: true })
 """.replace("__ANSWERS__", json.dumps(answers)) + r"""
 let tempCredsOffered = null;
 let _tempCredsOfferedAsk = null;
+const navDeciding = new Map();      // nobody signs in here: no menu waits for the answer
 function applyTempCredsOffered() { if (tempCredsOffered === false) applied++; }
 """ + _function("tempCredsOfferedKnown") + _function("tempCredsNotOffered") + r"""
 (async () => {
@@ -119,11 +120,10 @@ def test_the_page_never_reads_sftp_enabled_for_temporary_credentials():
 
 def test_every_way_in_carries_the_check():
     hide = _function("applyTempCredsOffered")
-    for selector in ('.sidebar-item[data-section="temp-creds"]', '.stat-card[data-go="temp-creds"]',
-                     "'generate-temp-creds-btn'"):
+    for selector in ("navShow('temp-creds', false)", '.stat-card[data-go="temp-creds"]', "'generate-temp-creds-btn'"):
         assert selector in hide, selector
     nav = _function("updateNavigationPermissions")
-    assert "if (!tempCredsNotOffered() && (isAdmin || hasPermission('TEMP_CREDS_VIEW'))) {" in nav
+    assert "navShow('temp-creds', !tempCredsNotOffered() && (isAdmin || hasPermission('TEMP_CREDS_VIEW')));" in nav
     buttons = _function("updateActionButtonPermissions")
     assert re.search(r"'generate-temp-creds-btn'\),\s*!tempCredsNotOffered\(\) &&", buttons), buttons
     assert "if (tempCredsNotOffered()) { openTempCredsNotOffered(); return; }" in _function("showGenerateTempCreds")
@@ -178,6 +178,8 @@ function fake(id, classes, inner) {
 const calls = { reconcile: 0, stopWaiting: 0, cleanup: [] };
 function reconcileNavGroupLabels() { calls.reconcile++; }
 function navStopWaiting() { calls.stopWaiting++; }
+// static/js/side-menu.js puts it into the menu or takes it out: here at once.
+function navShow(section, shown) { if (section === 'temp-creds') nav.style.display = shown ? 'flex' : 'none'; }
 function cleanupPreviousView(next) { calls.cleanup.push(next); }
 const dashNav = fake('', ['sidebar-item', 'active']);
 const nav = fake('', ['sidebar-item']);
@@ -348,6 +350,7 @@ const API_BASE = 'https://vault.example.com';
 const TEMP_CREDS_ASK_MS = 50;
 let tempCredsOffered = null;
 let _tempCredsOfferedAsk = null;
+const navDeciding = new Map();
 function applyTempCredsOffered() {}
 global.fetch = () => new Promise(() => {});   // GET /features never answers
 function openingHeaders() { return {}; }

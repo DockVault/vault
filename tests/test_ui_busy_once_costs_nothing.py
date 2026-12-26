@@ -75,10 +75,12 @@ def _sign_in_here(page: Page, user):
 
 
 def _menu(page: Page):
-    """The entries a person can see: of the side menu, of the account menu, and the search box."""
+    """The entries a person can see: of the side menu, of the account menu, and the search box. An entry that is not
+    decided yet keeps an empty row in the side menu, which nobody sees (static/js/side-menu.js)."""
     return set(page.evaluate("""() => [
         ...[...document.querySelectorAll('#sidebar .sidebar-item[data-section]')]
-            .filter((e) => getComputedStyle(e).display !== 'none').map((e) => e.dataset.section),
+            .filter((e) => getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility === 'visible')
+            .map((e) => e.dataset.section),
         ...[...document.querySelectorAll('#profile-dropdown .profile-dropdown-item')]
             .filter((e) => !e.hidden && getComputedStyle(e).display !== 'none').map((e) => e.id),
         ...[...document.querySelectorAll('#topsearch')].filter((e) => !e.hidden).map(() => 'the search box')]"""))

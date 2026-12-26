@@ -290,8 +290,7 @@
     // The menu as the vault's answer has it. Only the rooms in it for someone from outside while the vault gives them
     // nothing else (externals_only_through_rooms): the server says so; the role alone does not.
     function showMenu() {
-        const nav = document.getElementById('nav-rooms');
-        if (nav) nav.style.display = (R.config && R.config.available) || turnedOff() ? 'flex' : 'none';
+        navShow('rooms', !!(R.config && R.config.available) || turnedOff());
         guestShell(!!(R.config && R.config.guest_shell));
         if (typeof reconcileNavGroupLabels === 'function') { try { reconcileNavGroupLabels(); } catch (_) {} }
     }
@@ -391,8 +390,7 @@
         guestShell(false);
         const root = page();
         if (root) root.replaceChildren();
-        const nav = document.getElementById('nav-rooms');
-        if (nav) nav.style.display = 'none';
+        navShow('rooms', false);
     }
 
     // ------------------------------------------------------------------ how much is new, on every page
