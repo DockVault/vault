@@ -6058,6 +6058,7 @@ function logout(how, reason) {
     // had queued never starts: a download or upload waiting for their account key never ends once they have signed
     // out (see _zkSignOuts), so it would keep its slot for the life of the page.
     try { transferGate.reset(); } catch (_) {}
+    _settingsTypedEarly.clear();                   // what was typed before the settings came
     ['vaults-list', 'receivers-list',
      'dashboard-vaults-count', 'dashboard-storage', 'dashboard-temp-creds-count',
      'dashboard-users-count', 'lane-waiting', 'lane-favourites', 'lane-recent'].forEach(id => {
@@ -14201,6 +14202,25 @@ let settingsGroupsLoaded = false;    // did GET /groups succeed? guards against 
 // fields that differ from it, so a setting another administrator changed meanwhile keeps their value. Null while no
 // settings are on the page: then nothing is saved.
 let settingsAsLoaded = null;
+// What the person changed on the page before the settings came: by the field's id, its value or its tick. The answer
+// fills every field; these are put back after it, and are changes like any other then.
+const _settingsTypedEarly = new Map();
+function _settingTyped(e) {
+    const field = e.target;
+    if (settingsAsLoaded || !field.id || !field.id.startsWith('setting-')) return;
+    _settingsTypedEarly.set(field.id, field.type === 'checkbox' ? field.checked : field.value);
+}
+function _putBackWhatWasTyped() {
+    for (const [id, was] of _settingsTypedEarly) {
+        const field = document.getElementById(id);
+        if (!field || field.disabled || field.readOnly) continue;
+        const what = field.type === 'checkbox' ? 'checked' : 'value';
+        if (field[what] === was) continue;
+        field[what] = was;
+        ['input', 'change'].forEach((type) => field.dispatchEvent(new Event(type, { bubbles: true })));
+    }
+    _settingsTypedEarly.clear();
+}
 
 // The fields of `now` that are not as they were in `before`. A field `before` does not know was never shown, so it
 // was not changed either. The lists on these forms (departments, domains, people) have no order.
@@ -15836,6 +15856,7 @@ async function loadSettings() {
         // Accounts & Access: the org-onboarding policy block.
         populateAccountsPolicy(settings);
         settingsAsLoaded = _settingsOnThePage();
+        _putBackWhatWasTyped();
 
         // App version (read-only; from the public /version endpoint)
         try {
@@ -17996,6 +18017,12 @@ function attachSettingsListeners() {
     if (saveBtn) {
         saveBtn.addEventListener('click', saveAllSettings);
     }
+    const section = document.getElementById('settings-section');
+    if (section && !section.dataset.typedEarlyWired) {
+        section.dataset.typedEarlyWired = '1';
+        ['input', 'change'].forEach((type) => section.addEventListener(type, _settingTyped));
+    }
+
     // Email Studio — sending-profile modal buttons (Cancel uses the shared close-modal-btn handler).
     const epSave = document.getElementById('ep-save');
     if (epSave) epSave.addEventListener('click', saveEmailProfile);
