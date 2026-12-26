@@ -262,6 +262,20 @@ def _good() -> list:
     add("the event of one time of a series, and answers to the series went along", "event", {
         **of_a_series, "along": [2, 5]})
     add("the event of one time of a series, and no answer went along", "event", of_a_series)
+    # What a later save makes of the event, and of its time, leaves the pair as it was.
+    went = {**of_a_series, "along": [1, 3]}
+    add("answers went along, and the event is cancelled", "event", {**went, "state": "cancelled"})
+    add("answers went along, and people vote on another time since", "event", {
+        **went, "asked": 2, "state": "vote", "vote_ends": START,
+        "when": [ONE["when"][0], {**ONE["when"][0], "day": "2027-03-02"}],
+        "times": [[START, START + 3600, 0], [START + 86400, START + 90000, 0]]})
+    add("answers went along, and the server is told the month alone since", "event", {
+        **went, "asked": 2, "months": [202703, 202703]})
+    add("one time of a series that ends later than it does there, and no answer went along", "event", {
+        **of_a_series, "replaces": START, "when": [{**ONE["when"][0], "minutes": 90}],
+        "times": [[START, START + 5400, 0]]})
+    add("answers to the last revision there can be went along", "event", {**went, "along": [2 ** 53 - 1] * 2})
+    add("answers to revision 9 and to revision 10 went along", "event", {**went, "along": [9, 10]})
     add("no icon", "event", {**ONE, "icon": ""})
     add("an icon of a later page, as long as one can be", "event", {**ONE, "icon": "a-very-long-one-more"})
     add("a vote", "event", {**ONE, "state": "vote", "vote_ends": START - 86400,
@@ -506,9 +520,12 @@ def _bad() -> list:
     of_a_series = {**ONE, "series": SERIES, "replaces": START}
     for name, along in (("the second before the first", [2, 1]), ("from revision 0", [0, 1]), ("one number", 1),
                         ("one number in a list", [1]), ("three numbers", [1, 2, 3]), ("two words", ["1", "2"]),
-                        ("nothing in the list", []), ("no second one", [1, None])):
+                        ("nothing in the list", []), ("no second one", [1, None]), ("no first one", [None, 3]),
+                        ("from revision 10 to 9", [10, 9]), ("a no for none", False), ("a word", "all"),
+                        ("an object", {"first": 1, "last": 3})):
         event(f"answers that went along: {name}", "damaged", start=of_a_series, along=along)
     event("answers that went along, and no series", "damaged", along=[1, 2])
+    event("answers that went along: nothing in the list, and no series", "damaged", along=[])
     one = HASH_OF["a text"]
     for name, beside in (("nothing said of what is beside it", None), ("one word twice", [["call", one]] * 2),
                          ("two words in another order", [["files", one], ["call", one]]),

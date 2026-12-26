@@ -69,6 +69,7 @@
         readers: 'What the vault says about who can open this is not what the event itself says. Nothing was saved.',
         unopened: 'This event cannot be opened here, so this cannot be done.',
         strange: 'This page cannot work with when this event is. Nothing was saved.',
+        left_out: 'This time was taken out of its series, or has an event of its own already. Nothing was saved.',
         unknown: 'No answer came, so it may be saved or not. Try again: the page looks first.',
         answer: 'The answer of the vault makes no sense, so nothing of it is shown.',
         kinds: 'Your categories cannot be opened here, so nothing was changed. See Calendar settings.',

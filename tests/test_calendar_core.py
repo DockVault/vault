@@ -717,7 +717,7 @@ def test_an_event_that_stands_for_one_time_of_a_series(w):
     assert (got["series"], got["replaces"]) == (str(series), cf.seconds(WEEKLY[2][0]))
     # The series is another one by now; the time is taken, does not exist, or the series does not say it.
     assert _refused(_move, w, w.ada, series, 1, in_series=[w.bob], revision=1) == (409, "changed")
-    assert _refused(_move, w, w.ada, series, 2, in_series=[w.bob]) == (409, "changed")
+    assert _refused(_move, w, w.ada, series, 2, in_series=[w.bob]) == (409, "left_out")
     assert _refused(_move, w, w.ada, series, 1, in_series=[w.bob], marked=0) == (409, "moved_times")
     assert _refused(_move, w, w.ada, one.id, 0) == (409, "changed")
     assert _refused(_move, w, w.bob, series, 1) == (404, None)
@@ -914,6 +914,37 @@ def test_what_was_said_to_another_time_does_not_go_along(w, how):
             "vote": {"state": "vote"}}.get(how, {})
     one = _move(w, w.ada, series, 1, *(both[1:] if how == "not in it" else both), in_series=both, **more).id
     assert _answers(w, w.ada, one) == {} and _rows(w, "calendar_answers", event_id=one) == []
+
+
+@pytest.mark.parametrize("before, after, along", [(True, True, 1), (True, False, 0), (False, True, 0)])
+def test_whole_days_in_the_place_of_the_same_hours_are_another_time(w, before, after, along):
+    """Somebody who lives elsewhere said yes to that day, and not to an evening and most of a day. Mutation: only the
+    start and the end are looked at: caught."""
+    day, week = timedelta(days=1), timedelta(days=7)
+    first = WEEKLY[0][0].replace(hour=0, minute=0)
+    days = tuple((first + n * week, first + n * week + day, 0) for n in range(3))
+    series = _create(w, w.ada, w.bob, times=days, all_day=before).id
+    _answer(w, w.bob, series, 1)
+    one = _move(w, w.ada, series, 1, w.bob, in_series=[w.bob], all_day=after).id
+    assert len(_rows(w, "calendar_answers", event_id=one)) == along
+
+
+def test_a_time_that_does_not_take_place_in_the_series_gets_no_event_of_its_own(w):
+    """Bob says yes to the three evenings that are left, and that is none to the one that was taken out. A page that has
+    not seen that it was is told so first. Mutations: whether it takes place is not looked at; the refusal comes before
+    what the page has seen: each caught."""
+    series = _create(w, w.ada, w.bob, times=WEEKLY).id
+    old = _row(w, series)
+    _change(w, w.ada, series, 1, w.bob, times=_times(w, series, at_1=1))
+    _answer(w, w.bob, series, 2)
+    assert _refused(_move, w, w.ada, series, 1, w.bob, in_series=[w.bob]) == (409, "left_out")
+    assert _refused(_move, w, w.ada, series, 1, w.bob, in_series=[w.bob], revision=old.revision) == (409, "changed")
+    assert _row(w, series).revision == 2 and _rows(w, "calendar_events", series_id=series) == []
+    # It can once it takes place again, which asks everybody anew, and not a second time.
+    _change(w, w.ada, series, 2, w.bob, times=_times(w, series, at_1=0))
+    one = _move(w, w.ada, series, 1, w.bob, in_series=[w.bob]).id
+    assert _answers(w, w.ada, one) == {}
+    assert _refused(_move, w, w.ada, series, 1, w.bob, in_series=[w.bob]) == (409, "left_out")
 
 
 def test_an_answer_the_others_could_not_see_goes_along_unseen(w):

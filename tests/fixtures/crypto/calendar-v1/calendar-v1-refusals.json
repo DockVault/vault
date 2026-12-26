@@ -1760,6 +1760,66 @@
       "answer": "damaged"
     },
     {
+      "name": "answers that went along: no first one",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":[null,3],\"beside\":[]}"
+      ],
+      "sha256": "c11fe19393ac0f8b0ee8e2d6de2e51fddda2d90eccd8fe52985a07faa885ee1d",
+      "answer": "damaged"
+    },
+    {
+      "name": "answers that went along: from revision 10 to 9",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":[10,9],\"beside\":[]}"
+      ],
+      "sha256": "ca67df1f87f73152b85159151922d207224d7c157ad6dbfa5178d7768fa90735",
+      "answer": "damaged"
+    },
+    {
+      "name": "answers that went along: a no for none",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":false,\"beside\":[]}"
+      ],
+      "sha256": "da23258f4d2d50ac13b38ab7b1221245a1f001b35f3b00b2f158c156cb004733",
+      "answer": "damaged"
+    },
+    {
+      "name": "answers that went along: a word",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":\"all\",\"beside\":[]}"
+      ],
+      "sha256": "61f30fc142aefdb0c4d1d5ac3da950fb9b70bf9edcb333d7c1401bea04dbd506",
+      "answer": "damaged"
+    },
+    {
+      "name": "answers that went along: an object",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":{\"first\":1,\"last\":3},\"beside\":[]}"
+      ],
+      "sha256": "5ab866150a1c6c004ea6b131523d02826e77760ffb5397776e607da6b87484ac",
+      "answer": "damaged"
+    },
+    {
       "name": "answers that went along, and no series",
       "kind": "event",
       "copies": 1,
@@ -1769,6 +1829,18 @@
         "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null,\"asked\":2,\"along\":[1,2],\"beside\":[]}"
       ],
       "sha256": "d1e7177446f7a96333bffd73fbecdabccc4cfd6253d3bd332d0fd5851706c396",
+      "answer": "damaged"
+    },
+    {
+      "name": "answers that went along: nothing in the list, and no series",
+      "kind": "event",
+      "copies": 1,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"count\":3}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null,\"asked\":2,\"along\":[],\"beside\":[]}"
+      ],
+      "sha256": "a7d7497a508418c232ba8562db13ee03f3889b654968ccf33aa1ff5e47449f03",
       "answer": "damaged"
     },
     {

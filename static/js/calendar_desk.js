@@ -48,9 +48,9 @@
  * device, and `changed(id)` is told of every event this page changed.
  *
  * What fails is an Error with the server's sentence, or with a `why` of this page: 'locked', 'readers' (who can open it
- * is not what the event itself says), 'unopened', 'strange' (this page cannot work with when it is), 'answer' (what
- * the server says makes no sense), 'kinds' (the person's own cannot be opened, so they are not written over), 'unknown'
- * (no answer came: it may be saved or not).
+ * is not what the event itself says), 'unopened', 'strange' (this page cannot work with when it is), 'left_out' (that
+ * time of the series does not take place by now), 'answer' (what the server says makes no sense), 'kinds' (the person's
+ * own cannot be opened, so they are not written over), 'unknown' (no answer came: it may be saved or not).
  */
 (function () {
     'use strict';
@@ -119,7 +119,7 @@
         const unsure = new Map();               // event -> what a save without an answer was: { sha384, wish }
         const opened = new Map();               // event -> the copy the vault handed out, and `of` which text it was
         const strangers = new Set();            // people the server says are in an event, and its organiser's list not
-        const answered = new Map();             // event, person and time -> the highest number of an answer seen
+        const answered = new Map();             // event, person and time -> the last answer seen: { number, ends }
 
         async function ownKey() {
             const own = await keys.own();
@@ -149,7 +149,8 @@
         // what this page remembers of it would then be of another event.
         const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
         const orderly = (event) => [event.id, event.organiser, ...[event.series].filter(Boolean),
-            ...event.people.map((one) => one.id)].every((id) => ID.test(id))
+            ...event.people.map((one) => one.id)].every((id) => typeof id === 'string' && ID.test(id))
+            && event.people.every((one) => (one.answers || []).every((its) => Number.isSafeInteger(its.time)))
             // One person once, and one answer of theirs to a time: what a note is held against is what is shown.
             && [event.people.map((one) => one.id), ...event.people.map((one) => (one.answers || []).map((its) =>
                 its.time))].every((list) => new Set(list).size === list.length);
@@ -572,9 +573,9 @@
         }
 
         // Whether a new event for a time of a series is at that very time, as app/core/calendar.py _is_moved sees it.
-        const isThatTime = ({ state, months }, times, { sheet, start }) => state === 'planned' && !months
-            && times.length === 1 && sheet.words.times.some((time) => time[0] === start
-                && same(times[0].slice(0, 2), time.slice(0, 2)));
+        const isThatTime = ({ state, months, when }, times, { sheet, start }) => state === 'planned' && !months
+            && Boolean(when[0].allDay) === sheet.words.all_day && times.length === 1
+            && sheet.words.times.some((time) => time[0] === start && same(times[0].slice(0, 2), time.slice(0, 2)));
         // The words of a draft, and which events of its series go. The times stay as they are saved while nobody
         // changed when it is.
         function written(draft, base, said, asks) {
@@ -619,7 +620,7 @@
             const answered = event.people.filter((person) => person.id !== event.organiser && people.includes(person.id)
                 && person.answers.some((its) => its.revision >= event.asked_revision && about(its.time)));
             if (one !== null || after !== null) {
-                const stays = one !== null && !months
+                const stays = one !== null && !months && Boolean(when[0].allDay) === event.all_day
                     && same(timesOf(when.map(spelt)).map((time) => time.slice(0, 2)), [one.slice(0, 2)]);
                 return stays ? [] : answered.map((person) => person.id);
             }
@@ -691,8 +692,11 @@
 
         // The words of a series whose time `start` is left out, has an event of its own, or takes place again.
         function withTime(words, start, what) {
-            if (!words || !words.times.some((time) => time[0] === start)) throw problem('unopened');
+            const its = words && words.times.find((time) => time[0] === start);
+            if (!its) throw problem('unopened');
             if (!workable(words)) throw problem('strange');
+            // Taken out on another page meanwhile: what people answered since was not to it.
+            if (what === ON_ITS_OWN && its[2] !== TAKES_PLACE) throw problem('left_out');
             const [entered] = words.when;
             const day = dayOf(entered, start);
             const without = (entered.without || []).filter((one) => one !== day);
@@ -876,10 +880,13 @@
             }
             const own = await keys.own();
             const read_ = await Promise.all(found.map((note) => openNote(sheet, note, own)));
-            for (const note of read_.filter((one) => !one.why)) {
+            for (const [i, note] of read_.entries()) {
+                if (note.why) continue;
+                const ends = found[i].text.slice(-64);          // of its sealed text: no other has the same
                 const which = `${sheet.event.id} ${note.person} ${note.time}`;
-                note.older = note.number < (answered.get(which) || 0);
-                if (!note.older) answered.set(which, note.number);
+                const had = answered.get(which) || { number: 0 };
+                note.older = note.number < had.number || (note.number === had.number && ends !== had.ends);
+                if (!note.older) answered.set(which, { number: note.number, ends });
             }
             return read_;
         }
@@ -956,11 +963,12 @@
                 const unproved = event.own
                     && (sheet.list || {})[person] !== (await keys.look(note.sender_key)).sha384;
                 const taken = note.suggestion === 'taken';
-                // It was to the series as that was when the event was made, and since it had asked last.
-                const went = Boolean(along && its && its.along)
-                    && words.revision >= its.along[0] && words.revision <= its.along[1];
-                const agrees_ = taken ? (along ? went : words.revision < note.revision) && Boolean(only)
-                        && same(only.slice(0, 2), words.proposes)
+                // It was to the series as that was when the event was made, and since it had asked last. A suggestion
+                // can have been taken in the series itself, which asked everybody anew with that.
+                const before = Boolean(along && its && its.along) && words.revision <= its.along[1];
+                const went = before && words.revision >= its.along[0];
+                const agrees_ = taken ? word === 'yes' && (along ? before : words.revision < note.revision)
+                        && Boolean(only) && same(only.slice(0, 2), words.proposes)
                     : same([words.answer, Boolean(words.proposes)], [word, isSuggested(note)])
                         && (!along ? words.revision === note.revision
                             // Once everybody was asked anew, none that went along counts.

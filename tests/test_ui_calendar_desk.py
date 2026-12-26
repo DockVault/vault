@@ -403,6 +403,44 @@ def test_no_answer_goes_along_with_an_event_at_another_time_than_the_series_had(
     assert (note["text"], note["differs"]) == ("An hour is fine", True), what
 
 
+MIDNIGHT = at("2027-03-01", "02:00") // 1000                # in Athens: the first moment of that day in UTC
+ENTERED = {"days": {"days": 1, "allDay": True}, "hours": {"clock": "00:00", "minutes": 1440, "zone": "UTC"}}
+
+
+@pytest.mark.parametrize("was, now_", [("days", "hours"), ("hours", "days"), ("days", "days")])
+def test_whole_days_in_the_place_of_the_same_hours_are_another_time(people, was, now_):  # noqa: F811
+    """The two moments are the same ones, and for somebody in New York the day became an evening and most of the next.
+    Mutations: neither the text nor the question of who is asked again looks at it: each caught."""
+    every = {"day": "2027-03-01", **ENTERED[was], "rule": WEEKLY["rule"]}
+    id_ = people.save("ada", people.new("ada", "bob", when=[every]))
+    _says(people, id_, text="That day")
+    start, when = MIDNIGHT + WEEK, [{"day": "2027-03-08", **ENTERED[now_]}]
+    asked = people.run("ada", """desk.readOne(a).then((s) => desk.askedAgain(s, desk.draftOf(s, { when: b }),
+        { one: s.words.times.find((time) => time[0] === c) }))""", id_, when, start)
+    own = _one_time(people, id_, start, when=when)
+    same = was == now_
+    assert people.read("ada", own)["words"]["along"] == ([1, 1] if same else None)
+    assert (asked, _counting(people, "ada", own)) == (
+        ([], (["yes"], [])) if same else ([people.id["bob"]], ([], [])))
+
+
+@pytest.mark.parametrize("answered", ["before", "since"])
+def test_a_time_that_was_taken_out_meanwhile_gets_no_event_of_its_own(people, answered):  # noqa: F811
+    """Ada changes the second evening on one page and takes it out on another. Bob's yes to the evenings that are left
+    is none to that one, and the page says why nothing is saved before it asks the server. Mutation: whether it takes
+    place is not looked at: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[WEEKLY]))
+    if answered == "before":
+        _says(people, id_, text="All of them")
+    people.do("ada", "desk.readOne(a).then((s) => desk.setTime(s, b, 1, c))", id_, NINE + WEEK)
+    if answered == "since":
+        _says(people, id_, text="The two of them")
+    _requests(people)
+    assert _failed(_one_time, people, id_, NINE + WEEK).why == "left_out"
+    assert ("POST", "/calendar/events") not in _requests(people)
+    assert [time[2] for time in people.read("ada", id_)["words"]["times"]] == [0, 1, 0]
+
+
 @pytest.mark.parametrize("end, one", [(None, False), (NINE + WEEK + 1800, True)])
 def test_an_answer_that_went_along_was_to_the_whole_of_that_time(people, end, one):  # noqa: F811
     """Bob was shown a series whose last time ends earlier. Mutation: the end of what went along is not looked at:
@@ -445,12 +483,48 @@ def test_a_suggestion_that_was_taken_went_along_or_is_the_events_own(people, aft
     draft = people.draft("ada", own, when=[{**MONDAY, "day": "2027-03-09"}])
     if after:
         people.save("ada", draft)
-        _plants(people, own, id_, suggestion="taken", revision=2)
+        _plants(people, own, id_, answer="yes", suggestion="taken", revision=2)
     else:
         people.save("ada", {**draft, "takes": {"person": people.id["bob"], "number": 1}})
     assert _counting(people, "ada", own)[1] == []
     [note] = people.run("ada", NOTES, own)
     assert (note["text"], note["proposes"], note["differs"]) == ("Rather on Tuesday", tuesday, after)
+
+
+def test_a_suggestion_taken_in_the_series_itself_goes_along_as_taken(people):  # noqa: F811
+    """Bob's Tuesday was taken for the event, which asked everybody anew, and only then does the event repeat and get
+    one for that time. Mutation: one that was taken is held against the first of the two numbers as well: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[MONDAY]))
+    tuesday = [NINE + 86400, END + 86400]
+    _says(people, id_, answer="no", text="Rather on Tuesday", proposes=tuesday)
+    people.save("ada", {**people.draft("ada", id_, when=[TUESDAY]), "takes": {"person": people.id["bob"], "number": 1}})
+    once = {**WEEKLY["rule"], "days": [2], "count": 1}
+    people.save("ada", people.draft("ada", id_, when=[{**TUESDAY, "rule": once}]))
+    draft = people.new("ada", "bob", when=[TUESDAY])
+    people.do("ada", "desk.readOne(a).then((s) => desk.save({ ...b, series: { sheet: s, start: c } }, d))",
+              id_, draft, tuesday[0])
+    assert people.read("ada", draft["id"])["words"]["along"] == [2, 3]
+    for name in ("ada", "bob"):
+        assert _counting(people, name, draft["id"]) == (["yes"], [])
+        [note] = people.run(name, NOTES, draft["id"])
+        assert (note["text"], note["proposes"], note["differs"]) == ("Rather on Tuesday", tuesday, False)
+
+
+@pytest.mark.parametrize("word", ["yes", "no", "maybe"])
+def test_whoever_suggested_the_time_that_was_taken_says_yes_to_it(people, word):  # noqa: F811
+    """The vault says that bob's suggestion was taken, and that he comes all the same not. Mutation: the vault's word
+    is not looked at where a suggestion was taken: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[MONDAY]))
+    _says(people, id_, answer="no", text="Rather on Tuesday", proposes=[NINE + 86400, END + 86400])
+    people.save("ada", {**people.draft("ada", id_, when=[TUESDAY]), "takes": {"person": people.id["bob"], "number": 1}})
+
+    def lie(answer):
+        for one in answer.get("notes", []) if isinstance(answer, dict) else []:
+            one["answer"] = word
+        return _shown(people, answer=word)(answer)
+    people.change = lie
+    [note] = people.run("ada", NOTES, id_)
+    assert (note["text"], note["answer"], note["differs"]) == ("Rather on Tuesday", word, word != "yes")
 
 
 def test_of_which_series_an_event_is_stands_in_its_text(people):  # noqa: F811
@@ -500,6 +574,26 @@ def test_nobody_is_in_an_event_twice_nor_answers_one_time_twice(people, what):  
                 bob["answers"] += now
             else:
                 event["people"].append({**bob, "answers": now})
+        return answer
+    people.change = lie
+    for name in ("ada", "bob"):
+        assert _failed(people.read, name, id_).why == "answer"
+
+
+@pytest.mark.parametrize("what", ["a person as a list", "a time as a word", "a time that is no whole number"])
+def test_somebody_twice_is_found_also_where_they_are_written_in_another_way(people, what):  # noqa: F811
+    """Compared as what it is, a list beside a text, or a word beside a number, is none of the same twice. Mutations:
+    an id may be anything that reads like one; a time may be anything: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[MONDAY]))
+    _says(people, id_, text="Monday is fine")
+
+    def lie(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            [bob] = [one for one in event["people"] if one["id"] == people.id["bob"]]
+            if what == "a person as a list":
+                event["people"].append({**bob, "id": [bob["id"]]})
+            else:
+                bob["answers"].append({**bob["answers"][0], "time": "-1" if what == "a time as a word" else -1.5})
         return answer
     people.change = lie
     for name in ("ada", "bob"):
@@ -1477,6 +1571,23 @@ def test_an_older_answer_in_the_place_of_a_newer_one_is_said(people):  # noqa: F
                                     else _lies(people=older["events"][0]["people"])(answer))
     [again] = people.run("ada", notes, id_)
     assert (again["text"], again["older"]) == ("Gladly", True)
+
+
+def test_another_answer_with_the_number_of_one_that_was_seen_is_said(people):  # noqa: F811
+    """The vault tells bob that he has not answered yet, so that his second answer gets the number of his first, and
+    has two to show. Mutation: the number alone is remembered: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    _says(people, id_, answer="no", text="I am ill")
+    assert [one["older"] for _ in range(2) for one in people.run("ada", NOTES, id_)] == [False, False]
+    words = {"answer": "no", "time": -1, "revision": 1, "to": [NINE, END], "text": "I come later", "proposes": None}
+    made = _forged(people, "ada", id_, owner="bob", number=1, words=words, copies=0, kind="note")
+    people.change = lambda answer: ({**answer, "notes": [{**one, **made} for one in answer["notes"]]}
+                                    if "notes" in answer else answer)
+    [note] = people.run("ada", NOTES, id_)
+    assert (note["text"], note["older"]) == ("I come later", True)
+    people.change = None
+    [note] = people.run("ada", NOTES, id_)
+    assert (note["text"], note["older"]) == ("I am ill", False)
 
 
 def test_an_event_that_administrators_can_read_from_now_on_is_asked_about_once(people):  # noqa: F811

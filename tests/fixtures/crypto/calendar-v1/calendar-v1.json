@@ -50,6 +50,72 @@
       "sha256": "462806ba8ea6be59cb09412ce180277c19b619c9cd637f287f716fa95c594621"
     },
     {
+      "name": "answers went along, and the event is cancelled",
+      "kind": "event",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"cancelled\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1805094000,\"asked\":2,\"along\":[1,3],\"beside\":[]}"
+      ],
+      "sha256": "15e946075b8dc557fd999af32e50fabaeaad8b82c4cd74b280a74faecb9772ca"
+    },
+    {
+      "name": "answers went along, and people vote on another time since",
+      "kind": "event",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"},{\"day\":\"2027-03-02\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0],[1803970800,1803974400,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"vote\",\"vote_ends\":1803884400,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1805094000,\"asked\":2,\"along\":[1,3],\"beside\":[]}"
+      ],
+      "sha256": "7a5325072afe6498f9e07125cd9b575997d386868275d72d773d06f222a10166"
+    },
+    {
+      "name": "answers went along, and the server is told the month alone since",
+      "kind": "event",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":[202703,202703],\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1805094000,\"asked\":2,\"along\":[1,3],\"beside\":[]}"
+      ],
+      "sha256": "18b2f37d633b1b6943c32998d01d7e0bc4719a3bfffe1b4b17bf5a1bb2a4ab0b"
+    },
+    {
+      "name": "one time of a series that ends later than it does there, and no answer went along",
+      "kind": "event",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":90,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803889800,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1803884400,\"asked\":2,\"along\":null,\"beside\":[]}"
+      ],
+      "sha256": "81790ed25e619bdd2991b830a3b071afa4e587fa8297258865fea124314a1892"
+    },
+    {
+      "name": "answers to the last revision there can be went along",
+      "kind": "event",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1805094000,\"asked\":2,\"along\":[9007199254740991,9007199254740991],\"beside\":[]}"
+      ],
+      "sha256": "07f93205e3a4d0174338fbaeb2a2c392eef2097e13f27413011447db00298568"
+    },
+    {
+      "name": "answers to revision 9 and to revision 10 went along",
+      "kind": "event",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\"}],\"times\":[[1803884400,1803888000,0]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":\"00000012-0000-4000-8000-000000000012\",\"replaces\":1805094000,\"asked\":2,\"along\":[9,10],\"beside\":[]}"
+      ],
+      "sha256": "4e6291ec428c5bcd2fc14e27e4096873ff6d23d8e8cc2c7841ca069d3193109b"
+    },
+    {
       "name": "no icon",
       "kind": "event",
       "copies": 0,

@@ -68,6 +68,7 @@ AN_EVENT, A_PERSON, A_TIME, A_NOTE = 1024, 1024, 128, 1024
 
 NOT_FOUND = "Event not found."
 CHANGED = "This event was changed meanwhile. Nothing was saved."
+TAKEN_OUT = "This time was taken out of its series, or has an event of its own already. Nothing was saved."
 IS_CANCELLED = "This event was cancelled."
 NO_ORGANISER = "The organiser's account was deleted. Nobody can change this event or answer it any more."
 NOT_INVITED = "Some of these people cannot be invited. Take them out and save again."
@@ -738,6 +739,9 @@ def create(db, user, event_id, save: Save, *, scope: str, series: Optional[Serie
     try:
         book = _turn(db, user)
         _check_count(db, user, 1)
+        if whole is not None:
+            _check_seen(whole, series.seen)
+            _check_takes_place(db, whole.id, replaces)
         done = _add(db, user, id_, book, save, scope=scope, whole=whole, replaces=replaces)
         if whole is not None:
             moved = _is_moved(db, whole.id, replaces, save)
@@ -831,12 +835,22 @@ def _stand_already(db, user, events) -> bool:
         there[id_] == cf.text_sha384(cf.text_of(cf.EVENT, save.text)) for id_, save, _as in events)
 
 
-def _is_moved(db, series_id, replaces: datetime, save: Save) -> bool:
-    """Whether the new event for the time ``replaces`` of a series is at another time than that one."""
+def _check_takes_place(db, series_id, replaces: datetime) -> None:
+    """A time of a series gets an event of its own only while it takes place there. One that was left out does not come
+    back with the answers people gave to the others."""
     from app.core.models import CalendarTime
-    ends = db.query(CalendarTime.ends_at).filter(CalendarTime.event_id == series_id,
-                                                 CalendarTime.starts_at == replaces).scalar()
-    return save.state != PLANNED or [time[:2] for time in save.times] != [(replaces, ends)]
+    if db.query(CalendarTime.what).filter(CalendarTime.event_id == series_id,
+                                          CalendarTime.starts_at == replaces).scalar() != TAKES_PLACE:
+        raise CalendarError(409, TAKEN_OUT, "left_out")
+
+
+def _is_moved(db, series_id, replaces: datetime, save: Save) -> bool:
+    """Whether the new event for the time ``replaces`` of a series is at another time than that one: whole days in the
+    place of the same hours are another time too, as they are where an event is saved again."""
+    from app.core.models import CalendarEvent, CalendarTime
+    all_day, ends = db.query(CalendarEvent.all_day, CalendarTime.ends_at).filter(
+        CalendarEvent.id == series_id, CalendarTime.event_id == series_id, CalendarTime.starts_at == replaces).one()
+    return (save.state, save.all_day) != (PLANNED, all_day) or [time[:2] for time in save.times] != [(replaces, ends)]
 
 
 def _take_along(db, id_, whole, replaces: datetime, save: Save) -> None:

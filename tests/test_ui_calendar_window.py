@@ -1122,6 +1122,24 @@ def test_what_went_wrong_is_said_where_it_is_seen(win, people, monkeypatch):
 
 # ---- a series ----
 
+def test_a_time_that_was_taken_out_on_another_page_is_not_brought_back(win, people):
+    """Bob's yes since is to the other times. Mutation: the page has no words for it: caught."""
+    id_ = _series(people, "bob")
+    second = at("2027-03-08", "09:00") // 1000
+    win.open("ada", id_, second)
+    win.press("Edit")
+    win.press("Go on")
+    win.box.get_by_label("Title").fill("Dinner")
+    people.do("ada", "desk.readOne(a).then((s) => desk.setTime(s, b, 1, c))", id_, second)
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    win.press("Save")
+    win.says("This event was changed on another page of yours meanwhile.")
+    win.press("Save")
+    win.says("This time was taken out of its series, or has an event of its own already. Nothing was saved.")
+    expect(win.box.get_by_label("Title")).to_have_value("Dinner")
+    assert [time[2] for time in people.read("bob", id_)["words"]["times"]] == [0, 1, 0, 0]
+
+
 def test_one_time_of_a_series_gets_an_event_of_its_own(win, people):
     id_ = _series(people, "bob")
     second = at("2027-03-08", "09:00") // 1000
