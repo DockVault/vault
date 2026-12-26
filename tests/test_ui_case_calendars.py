@@ -497,7 +497,7 @@ def _again(event, *, at=None, **words):
 def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Browser, world):
     """Under the case's hold an event saved again shows its earlier version on request, one deleted is shown as it
     was with when it went, and one moved out of the case's dates is shown as it was within them with only where it
-    went; none of the last two offers today's notes."""
+    went and when; none of the last two offers today's notes."""
     olga, otto, uma, codes = world["olga"], world["otto"], world["uma"], world["codes"]
     soon = HERE + timedelta(days=3)
     plans = _event(otto["id"], olga["id"], at=soon, title="Plans", place="Room 1")
@@ -545,8 +545,8 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
 
         moved = _row(page, trip)
         expect(moved).to_contain_text("Bring the tickets")
-        expect(moved.locator(".cmp-calendar-moved")).to_contain_text("It was moved since, to")
-        expect(moved.locator(".cmp-calendar-moved")).to_contain_text("and changed.")
+        expect(moved.locator(".cmp-calendar-moved")).to_contain_text("as a legal hold kept it. It was moved out")
+        expect(moved).to_contain_text("Now")
         expect(moved).not_to_contain_text("Somewhere else")
         expect(moved).not_to_contain_text("Trip, later")
         expect(moved.locator(".cmp-calendar-notes-open")).to_have_count(0)
