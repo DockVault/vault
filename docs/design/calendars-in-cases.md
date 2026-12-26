@@ -13,6 +13,10 @@ are invited to. It is covered only when asked for, never because their vaults or
 whose calendars they are beside the purpose. A case may name calendars alone. Widening a case to a calendar needs a new
 case, as any widening does; narrowing can leave one out.
 
+A legal hold covers the calendars its case names, while it stands: what is changed or deleted in the events they record
+is kept, as the event was until then (`chat-holds-and-export.md`, section 3.1). A hold placed on its own may name a
+calendar too; it reads nothing, and only keeps.
+
 The case's dates ("files from", "files to") choose events by when they take place, never by when they were written or
 changed: an event counts when one of its times falls inside, and is then shown whole.
 
@@ -74,6 +78,8 @@ or the calendar leaves the case, and is recorded as stopped. Each page is record
 - The person whose calendar it is, at each step, as a vault's owner is: when the case is approved, when an export is
   fetched (how many of their events), when the access ends. On **Access to my vaults** they see that the case covers
   their calendar, and each time some of it was read or exported: when, and how many events.
+- Under a legal hold they are told too, of each step of the hold (placed, confirmed, released), also of a hold placed on
+  its own; their page then says that a legal hold keeps what is deleted or changed in their calendar.
 - The others in an event are not told, for the reason section 6 of `chat-holds-and-export.md` gives.
 
 ## 5. Limits
