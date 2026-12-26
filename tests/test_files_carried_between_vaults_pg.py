@@ -24,6 +24,7 @@ from app.api import api_server as api
 from app.core import carried_files, endpoint_permissions, zero_knowledge_leaving_settings as leaving
 from app.core import models as m
 from app.core.authorization import PermissionDeniedError, PermissionService
+from app.core.security import GcmChunkStreamCodec, GcmChunkStreamCodecV2
 from app.services import vault_service as vs
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -54,12 +55,23 @@ def _sealed_bytes(plain, chunk=CHUNK):
     return b"DVZ2\x02\x04\0\0" + chunk.to_bytes(4, "big") + b"t" * 16 + b"s" * (plain + 28 * pieces)
 
 
+def _stored(vault, fid, content, codec=GcmChunkStreamCodecV2):
+    """What the disk holds of a file of an ordinary vault: ``content`` in two records."""
+    seal = codec(vault, fid)
+    half = (len(content) + 1) // 2
+    parts = [part for part in (content[:half], content[half:]) if part]
+    return (seal.header() + b"".join(seal.encrypt(part, i) for i, part in enumerate(parts))
+            + (seal.terminal() if codec is GcmChunkStreamCodecV2 else b""))
+
+
 def _put(w, vault, who, content):
-    """A file whose stored bytes are ``content``: its id and where they are."""
+    """A file of ``content``, as its vault stores it: its id and where its bytes are."""
     fid = uuid.uuid4()
     where = w.storage / str(vault) / str(fid)
     where.parent.mkdir(exist_ok=True)
-    where.write_bytes(content)
+    with w.factory() as db:
+        ordinary = db.query(m.Vault.type).filter(m.Vault.id == vault).scalar() != "zero_knowledge"
+    where.write_bytes(_stored(vault, fid, content) if ordinary else content)
     with w.factory() as db:
         db.add(m.File(id=fid, vault_id=vault, size_bytes=len(content), storage_path=f"{vault}/{fid}", uploaded_by=who,
                       name_bi=uuid.uuid4().hex, encryption_metadata={"key_version": 3}))
@@ -372,22 +384,38 @@ def test_only_this_persons_own_copy_in_that_vault_counts(w):
 @pytest.mark.parametrize("damage", ["original cut", "copy cut", "original missing", "copy missing"])
 @pytest.mark.parametrize("out", [True, False])
 def test_an_original_stays_where_the_bytes_of_either_are_not_what_its_row_says(w, damage, out):
-    """Mutations: only the rows' lengths looked at; an ordinary file's bytes not looked for: caught."""
+    """Mutations: only the rows' lengths looked at; an ordinary file's bytes looked for and not counted: caught."""
     vault, fid, blob, dest = (w.sealed, w.secret, w.secret_blob, w.plain) if out else (
         w.plain, w.file, w.blob, w.sealed)
     size = 10000 if out else 64
     copy, copy_blob = _put(w, dest, w.otto, b"x" * size if out else _sealed_bytes(size))
     which, what = damage.split()
-    hurt, sealed = (blob, out) if which == "original" else (copy_blob, not out)
+    hurt = blob if which == "original" else copy_blob
     if what == "missing":
         hurt.unlink()
-    elif not sealed:
-        return                  # an ordinary file's bytes are longer on the disk than its row says: nothing to compare
     else:
         hurt.write_bytes(hurt.read_bytes()[:-1])
     assert _carried(w, vault, fid, dest, copy, size) == (
         409, "original_changed" if which == "original" else "sizes_differ")
     assert _live(w, fid) == 1
+
+
+@pytest.mark.parametrize("kind", ["now", "older", "oldest"])
+def test_an_ordinary_copy_that_the_disk_lost_the_end_of_is_not_whole(w, kind):
+    """However its vault keeps its files. Mutation: the older kinds taken for whole: caught."""
+    copy, blob = _put(w, w.plain, w.otto, b"x" * 10000)
+    if kind == "older":
+        blob.write_bytes(_stored(w.plain, copy, b"x" * 10000, GcmChunkStreamCodec))
+    elif kind == "oldest":
+        blob.write_bytes(b"o" * 13500)
+    whole = blob.read_bytes()
+    for left in (b"", whole[:1], whole[:len(whole) // 2 + 20]):
+        blob.write_bytes(left)
+        assert _carried(w, w.sealed, w.secret, w.plain, copy, 10000) == (409, "sizes_differ")
+        assert _carry(w, w.plain, copy, w.sealed) == (409, "unreadable")
+        assert _live(w, w.secret) == 1
+    blob.write_bytes(whole)
+    assert _carried(w, w.sealed, w.secret, w.plain, copy, 10000)["message"] == "File moved"
 
 
 def test_a_copy_left_in_an_ordinary_vault_is_in_the_activity_once_whoever_took_the_original(w):

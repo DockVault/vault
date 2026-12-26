@@ -23,6 +23,7 @@ import os
 from datetime import datetime, timedelta
 from typing import NamedTuple, Optional
 
+from app.core.security import EncryptionError, GcmChunkStreamReader, is_gcm_chunk_stream
 from app.core.upload_attempt_header import V2_CONTENT_HEADER_BYTES, V2_CONTENT_PREFIX
 
 # What each piece of a version-2 zero-knowledge file has beside the plaintext: a 12-byte nonce and a 16-byte tag. The
@@ -79,18 +80,29 @@ def plain_length(stored: int, head: bytes) -> Optional[int]:
     return body - pieces * SEAL_BYTES
 
 
+def _holds(blob, where, file) -> Optional[int]:
+    """How many bytes of a file of an ordinary vault its bytes on the disk hold; None where they are too few."""
+    if is_gcm_chunk_stream(where):
+        return GcmChunkStreamReader(blob, file.vault_id, file.id).total_length
+    # The oldest kind does not say how much it holds, but it is always longer than that.
+    stored = int(file.size_bytes or 0)
+    return stored if os.fstat(blob.fileno()).st_size > stored or not stored else None
+
+
 def lengths(file, vault, storage_root) -> Optional[Lengths]:
     """Both lengths of a stored file; None where it cannot be told (damaged, or its bytes are missing). The bytes of a
-    zero-knowledge file are as long on the disk as its row says; an ordinary one's are encrypted there and longer."""
+    zero-knowledge file are as long on the disk as its row says; what an ordinary one holds there is counted from its
+    records, none of which is read or opened."""
     stored = int(file.size_bytes or 0)
+    where = storage_root / file.storage_path
     try:
-        with open(storage_root / file.storage_path, "rb") as blob:
+        with open(where, "rb") as blob:
             if not zero_knowledge(vault):
-                return Lengths(stored, stored)
+                return Lengths(stored, stored) if _holds(blob, where, file) == stored else None
             head = blob.read(V2_CONTENT_HEADER_BYTES)
             if os.fstat(blob.fileno()).st_size != stored:
                 return None
-    except OSError:
+    except (OSError, EncryptionError):
         return None
     plain = plain_length(stored, head)
     return None if plain is None else Lengths(stored, plain)
