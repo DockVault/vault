@@ -886,12 +886,13 @@ const run = async (how) => {
     const screen = make('login-screen');
     make('login-form', screen);
     let gone = null;
-    const began = now();
+    const began = now(), off = [];
+    t.ctx.DockVaultTab = { notKept: (field) => off.push(field.id) };          // the browser fills none of them in again
     t.ctx.KeptText.show([{ from: 'Message: Ben', text: 'on my way' }, { from: '', text: 'two\\nlines' }])
         .then(() => { gone = Math.round((now() - began) / 1000); });
     await settled();
     const box = t.doc.getElementById('kept-text');
-    const shown = { texts: box.querySelectorAll('textarea').map((a) => a.value), form: screen.classList.contains('has-kept-text'),
+    const shown = { texts: box.querySelectorAll('textarea').map((a) => a.value), off, form: screen.classList.contains('has-kept-text'),
                     names: box.querySelectorAll('label').map((l) => l.textContent) };
     box.querySelectorAll('button')[0].click();
     await settled();
@@ -911,7 +912,7 @@ out({
 """)
     for how in ("pressed", "unused", "used", "most", "left"):
         assert got[how]["shown"] == {"texts": ["on my way", "two\nlines"], "form": True,
-                                     "names": ["Message: Ben", "Text"]}, how
+                                     "names": ["Message: Ben", "Text"], "off": ["kept-text-0", "kept-text-1"]}, how
         assert got[how]["copied"] == ["on my way"], how
     assert (got["pressed"]["gone"], got["left"]["gone"]) == (5, 5)
     assert 119 <= got["unused"]["gone"] <= 122 and 599 <= got["most"]["gone"] <= 602

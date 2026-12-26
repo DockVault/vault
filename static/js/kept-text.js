@@ -117,6 +117,7 @@
             area.readOnly = true;
             area.setAttribute('rows', Math.min(8, Math.max(2, kept.text.split('\n').length)));
             area.value = kept.text;
+            DockVaultTab.notKept(area);                  // shown once: the browser does not fill it in again
             const button = el('button', 'btn btn-secondary btn-sm mt-sm', 'Copy');
             button.type = 'button';
             button.setAttribute('aria-label', `Copy: ${kept.from || 'Text'}`);

@@ -288,7 +288,7 @@ def test_no_script_makes_a_field_in_a_way_this_does_not_see():
 def test_a_text_area_a_script_makes_goes_through_not_kept():
     """There a phone's keyboard keeps its suggestions: a field that says "off" itself has none in Chrome on Android."""
     made = [(k, setup) for k, setup in _made().items() if "textarea'" in setup.split("\n", 1)[0]]
-    assert len(made) == 5
+    assert len(made) == 6
     copies = {("activity.js", "ta"), ("person-card.js", "field")}           # a moment's, to copy a text from
     assert {(k[0], k[2]) for k, setup in made if ".notKept(" not in setup} == copies
 
