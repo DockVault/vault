@@ -1596,8 +1596,6 @@ A removed member and the name-index key of a zero-knowledge vault:
   row off, as it does with the member's vault keys: when their copy of the key was ended, and by whom (see
   [Access and collaboration](#access-and-collaboration)).
 
-## What 0.42.0 added
-
 In every vault, two kinds of counts name less than before (see [Cache (Redis)](#cache-redis) and `rate_limit_records`):
 
 - The count of SSH keys offered over SFTP (`rate_limit:sftp_pk:`) holds a keyed stand-in for the name; it was the name

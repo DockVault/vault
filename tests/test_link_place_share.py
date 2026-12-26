@@ -12,10 +12,12 @@ import inspect
 import pytest
 
 from app.api import api_server
+from app.core import net_utils
 from app.core.sign_in_lockout import source_of
 from app.core.transfer_admission import TransferAdmission, TransferBusy
 
 from _async_run import run_coroutine
+from test_addresses import fresh, on  # noqa: F401
 
 
 pytestmark = pytest.mark.unit
@@ -233,3 +235,15 @@ def test_the_anonymous_upload_takes_its_place_under_the_address_too():
     holder = receiver_calls[0].args[0]
     assert isinstance(holder, ast.Call) and isinstance(holder.func, ast.Name) and holder.func.id == "_link_place_key", \
         "the anonymous upload must take its place under the address too"
+
+
+def test_a_vault_that_keeps_no_addresses_still_tells_one_visitor_from_another(on):  # noqa: F811
+    """There the record of an address is None, and the places are held under a stand-in for the one the request came
+    from: two visitors are two, one is one, and neither is named. (Mutation: source_of of what may be recorded -> every
+    visitor is "unknown", and one of them takes the places of all.)"""
+    def held_under(address):
+        net_utils.set_client_ip(address)
+        return api_server._link_place_key(None)
+    one, other = held_under("198.51.100.4"), held_under("203.0.113.9")
+    assert one != other and one == held_under("198.51.100.4")
+    assert "198.51" not in one and "unknown" not in (one, other)
