@@ -502,3 +502,37 @@ def test_a_copy_paused_and_one_whose_vault_changed_its_key_are_whole(w):
     assert len(ended) == 2
     w.page.unroute(reads)
     assert w.read(dst, new) == _sum(body)
+
+
+def test_two_vaults_that_each_have_a_password_both_get_their_own(w):
+    """Every request of the move carries what the vaults ask for. Mutation: the password of either left out of what is
+    asked before, or after, or of a read: refused by the server."""
+    page = w.page
+    src, _name = w.ordinary()
+    dst, lock = w.sealed(), w.client.create_vault(name=unique("lock"), password="the-second-word-2")["id"]
+    first = w.client.create_vault(name=unique("lock"), password="the-first-word-1")["id"]
+    _open_vault(page, src)
+    body = os.urandom(MIB + 3)
+    fid = w.put(src, unique("both") + ".bin", body)
+    try:
+        for vid, like in ((src, first), (dst, lock)):
+            _psql(f"UPDATE vaults SET password_hash = (SELECT password_hash FROM vaults WHERE id = '{like}') "
+                  f"WHERE id = '{vid}'")
+        words = {src: "the-first-word-1", dst: "the-second-word-2"}
+        for vid, word in words.items():
+            page.evaluate("([id, word]) => state.rememberVaultPassword(id, word, 15)", [vid, word])
+        page.click('.sidebar-item[data-section="vaults"]')
+        page.evaluate("() => loadVaults()")                 # the page hears that they have one
+        sent = []
+        page.on("request", lambda r: sent.append((r.url.rsplit("/", 1)[1], r.headers.get("x-vault-password"),
+                                                  r.headers.get("x-dest-vault-password"))))
+        w.staged(src, fid, "move", dst)
+        w.until(lambda: w.said(fid) == ["file_move:success"], "the original gone", tries=120)
+        both = (words[src], words[dst])
+        assert [said[1:] for said in sent if said[0] in ("carry", "carried")] == [both, both], sent
+        assert {said[1] for said in sent if said[0] == "download"} == {words[src]}
+        assert _psql(f"SELECT count(*) FROM files WHERE vault_id = '{dst}'") == "1"
+    finally:
+        _psql(f"UPDATE vaults SET password_hash = NULL WHERE id IN ('{src}', '{dst}')")
+        w.client.delete_vault(lock, "the-second-word-2")
+        w.client.delete_vault(first, "the-first-word-1")

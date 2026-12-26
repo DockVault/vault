@@ -408,10 +408,14 @@
 
     // ---- Bringing them -----------------------------------------------------------------------------------------
 
-    function passwords(entry, into) {
+    // What opens the vault a file comes from and the one it goes to, where they have a password: ``headers`` for a
+    // request about both, ``from`` for reading the file. The one place here that asks the page for them; asked for each
+    // request, since a password can change while a copy runs.
+    async function passwords(entry, into) {
         const from = _vaultPasswordFor(entry.sourceVaultId);
         const to = _vaultPasswordFor(into.vault.id);
-        return { ...(from ? { 'X-Vault-Password': from } : {}), ...(to ? { 'X-Dest-Vault-Password': to } : {}) };
+        return { from, headers: { ...(from ? { 'X-Vault-Password': from } : {}),
+                                  ...(to ? { 'X-Dest-Vault-Password': to } : {}) } };
     }
 
     const NOT_OPEN = { name: null, why: 'the folder they were going to is no longer open, so nothing was copied. '
@@ -463,14 +467,15 @@
 
     async function begin(entry, into, settled) {
         const move = entry.action === 'move';
+        const held = await passwords(entry, into);
         const answer = await _pasteOne(entry.name, `/vaults/${entry.sourceVaultId}/files/${entry.id}/carry`,
             { dest_vault_id: into.vault.id, dest_folder_id: into.folderId || null, action: entry.action },
-            passwords(entry, into));
+            held.headers);
         if (!answer.size && !isZk(into.vault)) {        // an upload of nothing is refused there, in program words
             throw final('the file is empty, and an ordinary vault takes no empty files.');
         }
         const file = new RemoteFile({
-            of: { vault: entry.sourceVault, password: _vaultPasswordFor(entry.sourceVaultId), item: null,
+            of: { vault: entry.sourceVault, password: held.from, item: null,
                   keyVersion: answer.key_version },
             id: entry.id, name: entry.name, type: answer.mime_type || entry.mime || '',
             size: answer.size, stored: answer.stored_size,
@@ -510,7 +515,7 @@
                 file.asked += 1;
                 const done = await _pasteOne(entry.name, `/vaults/${entry.sourceVaultId}/files/${entry.id}/carried`,
                     { dest_vault_id: into.vault.id, new_file_id: newId, size: file.size, action: entry.action },
-                    passwords(entry, into));
+                    (await passwords(entry, into)).headers);
                 // The last of an ended upload link's files: the server deleted its vault, and the link with it.
                 if (done && done.source_vault_deleted) showInfo(LINK_VAULT_DELETED);
                 if (move && done && done.already_gone && file.asked === 1) {
