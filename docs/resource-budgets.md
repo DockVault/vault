@@ -862,6 +862,10 @@ server has a number of places for connections, by the memory its container may u
   before that the system is told to hold no more than 128 KiB each way for a connection, where it may hold 4 MiB
   otherwise; a transfer over a long line is slower while that lasts, and an upload that begins while others wait for a
   place takes a second or two longer to come to its speed.
+- **New connections are taken eight at a time.** The library under the web server takes one each time its work comes
+  round, and while the server has much to do a round takes tenths of a second. What came on a connection of its own, as
+  a sign-in or the container's question whether the vault is up, then waited behind every other new connection, several
+  seconds at times. So the server listens eight times on the same port. How many may be open at once is unchanged.
 - **The container's own question whether the vault is up** always finds a place, so a vault that is full is not reported
   as unhealthy. Only a proxy that shares the container's network and keeps four connections open takes those places: then
   the question waits like any other.

@@ -843,7 +843,7 @@ def test_the_administrations_own_process_has_few_places(monkeypatch):
         server = await loop.create_server(asyncio.Protocol, "127.0.0.1", 0)
         server.close()
         return loop.connections.most
-    monkeypatch.setattr(rg, "_with_door", lambda loop, at_most: (loop.close(), at_most)[1])
+    monkeypatch.setattr(rg, "_with_door", lambda loop, at_most, listeners=1: (loop.close(), at_most)[1])
     web, administration = (run_coroutine(opened(make())) for make in (rg.new_loop, rg.new_asyncio_loop))
     assert web > 1000 and administration == rg.LEAST
 

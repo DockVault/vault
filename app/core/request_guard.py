@@ -132,6 +132,12 @@ WIDE = 4 * MiB                    # as much as one may ask for, which the system
 FILES_KEPT = 256                  # files left for storage, the database, Redis and the log
 FILES_WANTED = 4 * MOST
 
+# uvloop takes one new connection from a listening socket each time it comes round, however many wait there. While it has
+# much to do a round takes long, and a sign-in, or the container's question whether the vault is up, would stand behind
+# all the others that came, where nothing here knows of it. So the web server listens this often on the same socket and
+# takes as many each time. asyncio's own loop takes all of them and listens once.
+LISTENERS = 8
+
 JUST_NOW_SECONDS = 2.0
 BEGUN_SECONDS = 10.0              # a TLS handshake that has begun does not go for another before
 STILL_SECONDS = 30.0              # a reader that took nothing for this long,
@@ -818,8 +824,23 @@ class Door(asyncio.BufferedProtocol):
         self.connections._alone(self, self.raw.abort)
 
 
-def _with_door(loop, at_most: int):
-    """``loop``, whose servers have a Door before every connection."""
+class _Together:
+    """Servers that listen on the same sockets, as the one they are to who started it: ``first``, and ``others``."""
+
+    def __init__(self, first, others: list):
+        self._first, self._others = first, others
+
+    def __getattr__(self, name):
+        return getattr(self._first, name)
+
+    def close(self) -> None:
+        for one in (self._first, *self._others):
+            one.close()
+
+
+def _with_door(loop, at_most: int, listeners: int = 1):
+    """``loop``, whose servers have a Door before every connection, and listen ``listeners`` times on each of their
+    sockets (LISTENERS)."""
     create_server = loop.create_server
     connections = None
 
@@ -827,9 +848,24 @@ def _with_door(loop, at_most: int):
         nonlocal connections
         if connections is None:
             connections = loop.connections = _connections_here(at_most)
-        server = await create_server(lambda: Door(loop, protocol_factory, ssl, connections), *args, **kwargs)
-        connections.listening += map(_Listening, server.sockets)
-        return server
+
+        def door():
+            return Door(loop, protocol_factory, ssl, connections)
+        first, others = await create_server(door, *args, **kwargs), []
+        sockets = tuple(first.sockets)
+        connections.listening += map(_Listening, sockets)
+        try:
+            for listener in sockets * (listeners - 1):
+                again = socket.socket(fileno=os.dup(listener.fileno()))
+                try:
+                    others.append(await create_server(door, sock=again, backlog=kwargs.get("backlog", 100)))
+                except BaseException:
+                    again.close()
+                    raise
+        except OSError as exc:
+            print(f"New connections are taken more slowly while the server has much to do: {len(sockets) + len(others)} of "
+                  f"{len(sockets) * listeners} listeners could be opened ({type(exc).__name__})", flush=True)
+        return _Together(first, others)
 
     loop.create_server = guarded
     return loop
@@ -838,12 +874,13 @@ def _with_door(loop, at_most: int):
 def new_loop():
     """The web server's event loop: uvicorn's own choice, with the door."""
     from uvicorn.loops.auto import auto_loop_factory
-    return _with_door(auto_loop_factory()(), MOST)
+    loop = auto_loop_factory()()
+    return _with_door(loop, MOST, LISTENERS if type(loop).__module__.partition(".")[0] == "uvloop" else 1)
 
 
 def new_asyncio_loop():
     """The event loop of the administration's own process, with the door. It runs beside the web server and answers a
-    few people for some minutes, so it has the least places."""
+    few people for some minutes, so it has the least places. It takes all that wait each time it comes round."""
     return _with_door(asyncio.new_event_loop(), LEAST)
 
 
