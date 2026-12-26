@@ -34006,7 +34006,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
         # A piece of a file that the browser carries to another vault: that it is read was recorded once (carry_file).
         # What did not arrive whole is recorded as ever.
         carried_piece = (not is_preview and request.headers.get('X-Carried-File') == '1'
-                         and carried_files.reading_is_said(db, current_user, file_id))
+                         and carried_files.reading_is_said(db, current_user, file_id, get_client_ip(request)))
         # Access was granted: that is the fact this row records, and it is true now. Whether the
         # transfer then completed is a different fact, recorded at the end of the response by
         # `file_streamer`. Writing 'success' here was how a failed or cancelled download came to be

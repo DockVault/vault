@@ -23,7 +23,7 @@ from test_chat_references import channel  # noqa: F401
 from test_host_accounts import _person
 from test_rooms_core import _me, _own_vault, _vault_of, deal, place  # noqa: F401
 from app.api import api_server as api
-from app.core import carried_files, endpoint_permissions, zero_knowledge_leaving_settings as leaving
+from app.core import audit_privacy, carried_files, endpoint_permissions, zero_knowledge_leaving_settings as leaving
 from app.core import models as m
 from app.core.authorization import PermissionDeniedError, PermissionService
 from app.core.security import GcmChunkStreamCodec, GcmChunkStreamCodecV2
@@ -200,6 +200,24 @@ def test_leaving_for_an_ordinary_vault_is_in_the_activity_before_a_byte_is_read_
     ((action, status, details),) = _actions(w, *ROWS)
     assert (action, status) == ("file_leaving_zero_knowledge", "authorized")
     assert details["vault_id"] == str(w.sealed) and details["dest_vault_id"] == str(w.plain)
+
+
+@pytest.mark.parametrize("kept, covered", [
+    ("full", [True, False, False]), ("shortened", [True, True, False]), ("none", [True, True, True])])
+def test_one_row_for_the_reading_covers_the_address_it_was_written_for(w, monkeypatch, kept, covered):
+    """From there, from the same network, and from elsewhere: compared as the activity keeps addresses. Mutations: the
+    address not looked at; a shortened one compared as if it were whole; one that is not kept covering nothing:
+    caught."""
+    monkeypatch.setattr(audit_privacy._cache, "policy", audit_privacy.Policy(
+        7, {**audit_privacy.POLICY_ONE, audit_privacy.IP: kept}))
+    theirs, near, elsewhere = "198.51.100.7", "198.51.100.77", "203.0.113.9"
+    monkeypatch.setitem(globals(), "_request", lambda: SimpleNamespace(
+        headers={}, client=SimpleNamespace(host=theirs), state=SimpleNamespace(), scope={}, cookies={}))
+    assert _carry(w, w.plain, w.file, w.sealed)["size"] == 64
+    with w.factory() as db:
+        me = _me(db, w.otto)
+        assert [carried_files.reading_is_said(db, me, w.file, at) for at in (theirs, near, elsewhere)] == covered
+        assert not carried_files.reading_is_said(db, me, w.secret, theirs)
 
 
 def test_a_move_asks_for_the_right_to_delete_as_a_deletion_does(w, asked_of_the_role):

@@ -1817,7 +1817,9 @@ Files copied and moved between two vaults of which one is zero-knowledge:
   their own while that one is less than twelve hours old, except a part that did not arrive whole. So one such row
   (its details say `via: browser`) can stand for more than one reading: whoever began to copy or move a file can read
   the same file again within those twelve hours, with a program that says it is reading parts of the copy, and
-  leave no second row. It covers that one account, with the same temporary credential or none, and that one file.
+  leave no second row. It covers that one account, with the same temporary credential or none, that one file, and
+  requests from the address the row names: where addresses are kept shortened, from the same network; where they are
+  not kept, from anywhere.
 - **A file taken from a zero-knowledge vault to an ordinary one** is from then on a file of an ordinary vault: the
   server can read it, and so can an administrator. The web app says so before each such copy or move. A copy of the
   database or the files made earlier, such as a backup, holds what it held.

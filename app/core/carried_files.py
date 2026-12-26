@@ -155,16 +155,20 @@ def carry_refusal(db, user, source, dest, *, action: str, must_use_zero_knowledg
 READ_WITHIN = timedelta(hours=12)
 
 
-def reading_is_said(db, user, file_id) -> bool:
+def reading_is_said(db, user, file_id, address=None) -> bool:
     """Whether the activity has it already that this account, with this credential, began to read the file to carry it
     to another vault. Then a piece needs no row of its own: a file of 2 GB is 64 of them. A request that only says that
     it is such a piece is recorded as any other."""
     from app.core.models import AuditLog
-    rows = (db.query(AuditLog.details)
+    from app.core.audit_privacy import shorten
+    # As the row keeps it: whole, shortened, or not at all (then the account is all there is to go by).
+    here = {address, shorten(address)}
+    rows = (db.query(AuditLog.details, AuditLog.ip_address, AuditLog.recorded)
             .filter(AuditLog.user_id == user.id, AuditLog.resource_id == str(file_id),
                     AuditLog.action == "file_download", AuditLog.timestamp > datetime.utcnow() - READ_WITHIN,
                     AuditLog.temp_credential_id == getattr(user, "_temp_cred_id", None)).all())
-    return any(isinstance(details, dict) and details.get("via") == "browser" for (details,) in rows)
+    return any(isinstance(details, dict) and details.get("via") == "browser"
+               and (ip or (recorded or {}).get("ip") or address) in here for details, ip, recorded in rows)
 
 
 # How long after a file was asked for (carry_file) its copy can still be said to be there: longer than a sign-in lasts.
