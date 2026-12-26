@@ -858,7 +858,7 @@ def test_the_loop_looks_at_every_full_minute_and_goes_on_after_an_error(monkeypa
 
     async def sleep(seconds):
         slept.append(seconds)
-        if len(slept) == 4:
+        if len(slept) == 5:
             raise asyncio.CancelledError
     monkeypatch.setattr(rem.asyncio, "sleep", sleep)
     monkeypatch.setattr(rem.time, "time", lambda: 1_000_000_060.5)
@@ -870,7 +870,11 @@ def test_the_loop_looks_at_every_full_minute_and_goes_on_after_an_error(monkeypa
     monkeypatch.setattr(rem, "_minute", look)
     with pytest.raises(asyncio.CancelledError):
         run_coroutine(rem.run_forever())
-    assert len(looked) == 3 and slept[0] == pytest.approx(19.7)
+    assert len(looked) == 3 and slept[1] == pytest.approx(19.7)
+    # Before the first one the pages of a vault that was restarted are given the time to come back.
+    longest = re.search(r"^const APP_SOCKET_RETRY_MAX_MS = (\d+);$",
+                        (Path(rem.__file__).parents[2] / "static/js/app.js").read_text(encoding="utf-8"), re.M)
+    assert slept[0] * 1000 > int(longest.group(1))
 
 
 def test_a_minute_takes_its_turn_and_remembers_only_a_look_that_went_well(told, monkeypatch):

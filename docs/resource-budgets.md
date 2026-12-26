@@ -1276,6 +1276,8 @@ tell people twice after a restart. It is lost where
 
 - a web server ends after it wrote the reminder down and before it sent it;
 - no web server ran at the moment it was due, nor in the hour after it, or the event has begun by then;
+- none of the person's pages was connected when it was sent, and no device of theirs gets notices. A web server that
+  starts waits 65 seconds before its first look, so that the pages it had are back by then;
 - an event has so many times that more than four of one person's fall into one hour: between two notices of one event
   that are equally long before it lie 15 minutes. What is held back comes after them, but no later than an hour after
   its moment and never once its time has begun;

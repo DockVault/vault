@@ -26,6 +26,8 @@ Where an event gave the server only its months nobody is reminded.
 - Not late: after a pause what was missed is told while it is of use: at most LATE after its moment, and not later than
   AFTER_BEGIN after the event began. An event made or moved after its moment is not told: those in it learn that it
   was.
+- After a start the first look waits PAGES_BACK seconds: the pages of a vault that was restarted come back one after
+  another, and what is told before is told to nobody. What fell due meanwhile is told then, once.
 - A vote about to end: those who have no answer to the times it has now are told once, a day before its end, or an hour
   before where it was opened, or changed, less than two days before (votes). In the bell too: it asks for something.
 - Many at once: they are read in handfuls of HANDFUL, with a pause of SPREAD seconds between two while the minute lasts.
@@ -59,6 +61,9 @@ OVERLAP = timedelta(minutes=2)
 HANDFUL = 50
 SPREAD = 2.0
 SPREAD_MOST = 45.0
+# How long the pages of a vault that was restarted take to come back at most (static/js/app.js, the waits between two
+# tries), and a little for the way: before that nobody would hear.
+PAGES_BACK = 65
 KEY = "calendar"
 A_DAY, AN_HOUR = timedelta(days=1), timedelta(hours=1)
 # Of one event nobody is told more often, for the same time ahead. The looks come at full minutes, but not to the
@@ -433,6 +438,7 @@ async def run_forever() -> None:
     if _executor is None:
         _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="calendar-reminders")
     loop = asyncio.get_running_loop()
+    await asyncio.sleep(PAGES_BACK)
     while True:
         await asyncio.sleep(EVERY - time.time() % EVERY + 0.2)
         try:
