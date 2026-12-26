@@ -282,7 +282,12 @@ sign-on needs an `https` address, and an IP address serves it where the provider
   new password does not remove it. Under Users, lock the account first: that ends every sign-in to it at once. Then
   **Change Password**, or a reset link, with **Also remove their passkeys and other second factors** ticked: one change,
   which one administrator can make. Its passkeys are named there with the day each was added. A person who still can
-  sign in removes a passkey they do not know under Your account; every sign-in made with it ends.
+  sign in removes a passkey they do not know under Your account; every sign-in made with it ends. Neither the new
+  password nor the removal ends what else whoever was in the account can have made: look at its SSH keys (in the
+  account's row under Users, or under Your account), its temporary credentials (under **Temp Credentials**: deactivate
+  those the person did not make) and its registered devices (no page shows them: `GET /devices` lists a person's own,
+  and `DELETE /devices/{device_id}` removes one) before you unlock it. While the account is locked none of them signs
+  in; after that each does again.
 - **Roles whose passkeys must be device-bound** refuses a synced passkey for those roles when one is added and in
   a compliance step-up. Without direct attestation the authenticator's own word is taken for whether a key is
   synced.

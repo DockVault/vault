@@ -629,8 +629,17 @@ whoever runs the server acts from the host instead.
 **When somebody else is in an account:** lock the account first, under Users. That ends every
 sign-in to it at once, and it is no change to its sign-in details. Then use **Change Password**, or
 **Copy reset link**, and tick **Also remove their passkeys and other second factors**: a new password
-alone removes no passkey. Both together are one change, so one administrator is enough. Look at the
-account's SSH keys too, then unlock it.
+alone removes no passkey. Both together are one change, so one administrator is enough. Before you
+unlock it, look at what else signs in to the account and stays after both, since whoever was in it can
+have made any of it:
+
+- its SSH keys, in the account's row under Users: remove those the person does not know;
+- its temporary credentials, under **Temp Credentials**: deactivate those the person did not make;
+- its registered devices, which no page shows: the person lists them with `GET /devices`, and removes
+  one with `DELETE /devices/{device_id}`, as an administrator can.
+
+A person who removes a passkey themselves, or sets a new password, is told in the app and by email how
+many of each the account has.
 
 From the host:
 

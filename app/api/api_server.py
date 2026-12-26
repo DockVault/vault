@@ -9168,6 +9168,9 @@ def _notify_credential_change(db, kind, target, result, *, by_name, approved_by=
                 "can_send_code": bool(_smtp_configured(db) and envelope_hold.code_destination(db, target))}
     title, change = _credential_change_notice(kind, result, by_host=(by_name == cc.HOST_OPERATOR),
                                               own_password=sign_in.has_a_password_it_can_type(target), **hold)
+    retired = int((result or {}).get("passkeys_retired") or 0)
+    if (kind == cc.PASSKEY and not (result or {}).get("passkey_gone")) or (kind == cc.SECOND_FACTOR and retired):
+        change += _what_a_removed_passkey_leaves(db, target, several=retired > 1)
     by = _actor_text(by_name)
     if approved_by:
         by += f", approved by {_actor_text(approved_by)}"
@@ -10136,6 +10139,66 @@ def _devices_that_sync(db, user_id) -> int:
         Device.expires_at.is_(None) | (Device.expires_at > datetime.utcnow())).count()
 
 
+def _temporary_credentials_that_open_it(db, user_id) -> int:
+    """How many of the account's temporary credentials sign in to it, now or at their next use: not deactivated, not
+    run out, and not spent, but for one whose session is open. A new password and a removed passkey leave them, a
+    stranger's too. A device's own are not among them (they go with the device, which is named by itself), and where
+    the deployment offers none, none signs in."""
+    from app.core import deployment_profile, temp_cred_slot
+    from app.core.models import ActiveSession, TemporaryCredential
+    if not deployment_profile.temporary_credentials_offered():
+        return 0
+    made = db.query(TemporaryCredential).filter(
+        TemporaryCredential.user_id == user_id, TemporaryCredential.device_id.is_(None),
+        *temp_cred_slot.outstanding_conditions(TemporaryCredential, datetime.utcnow())).all()
+    spent = [one.id for one in made if one.is_used]
+    # Each session as it stands in this transaction: the change this is told of may have ended it, not yet written.
+    in_use = {session.temp_credential_id for session in db.query(ActiveSession).filter(
+        ActiveSession.temp_credential_id.in_(spent), ActiveSession.is_active.is_(True)) if session.is_active}
+    return sum(1 for one in made if not one.is_used or one.id in in_use)
+
+
+def _where_temporary_credentials_end(db, user, how_many: int) -> str:
+    """What the owner of ``how_many`` temporary credentials does about one they did not make: on the page that lists
+    them, or, for an account that may not open it, whom to ask."""
+    from app.core.endpoint_permissions import holds_groups_by_standing
+    one = how_many == 1
+    if holds_groups_by_standing(db, user, "TEMP_CREDS_MANAGE"):
+        return (f"Look at the temporary credential{'' if one else 's'} under Temp Credentials, and deactivate "
+                f"{'it if you did not make it' if one else 'any you did not make'}.")
+    return (f"If you did not make {'the temporary credential' if one else 'one of the temporary credentials'}, ask "
+            f"{_whom_to_tell(db, user)} to end it.")
+
+
+def _what_a_removed_passkey_leaves(db, user, *, several: bool = False) -> str:
+    """For the notice and the email of a passkey (or ``several``) removed from the account of ``user``, who may have
+    found a stranger's there: the password that person knows, and what else opens the account and stays, its SSH keys,
+    temporary credentials and devices, each with where it is ended. Empty where it cannot be read: the notice goes out
+    all the same."""
+    try:
+        from app.core.models import UserSSHKey
+        ssh_keys = db.query(UserSSHKey.id).filter(UserSSHKey.user_id == user.id).count()
+        temporary, devices = _temporary_credentials_that_open_it(db, user.id), _devices_that_sync(db, user.id)
+        said = []
+        if sign_in.has_a_password_it_can_type(user):
+            said.append(f"If somebody else added {'one of them' if several else 'it'}, change your password too.")
+        there = [f"{n} {name}{'' if n == 1 else 's'}" for n, name in (
+            (ssh_keys, "SSH key"), (temporary, "temporary credential"), (devices, "registered device")) if n]
+        if there:
+            what = " and ".join([", ".join(there[:-1]), there[-1]] if there[1:] else there)
+            said.append(f"Your account also has {what}: that stays.")
+        if ssh_keys:
+            said.append("Look at your SSH keys under Your account, and remove any you do not recognise.")
+        if temporary:
+            said.append(_where_temporary_credentials_end(db, user, temporary))
+        if devices:
+            said.append("If you do not know of a device, ask an administrator to remove it.")
+        return "".join(f" {sentence}" for sentence in said)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ what an account keeps was left out of a passkey notice: {type(e).__name__}")
+        return ""
+
+
 def _passkeys_that_sign_in_alone(db, user) -> list:
     """The account's passkeys that sign ``user`` in without the password (:func:`_passkey_signs_in_alone`), as
     :func:`_passkeys_by_name` gives them."""
@@ -10277,17 +10340,18 @@ def _before_a_new_password(db, user) -> Optional[str]:
 
 def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str] = None) -> Optional[dict]:
     """The notice that tells ``user`` of what the account keeps that signs in without the password, its passkeys, its
-    SSH keys and its registered devices, for _send_ssh_key_reminder; None for an account with none of them. It opens
-    with how the password came to be new: reset by a link, changed by the person (``changed``), or ``opening`` in the
-    caller's own words. The web app shows no devices, so who ends one is an administrator (DELETE
-    /devices/{device_id})."""
+    SSH keys, its registered devices and its temporary credentials, for _send_ssh_key_reminder; None for an account
+    with none of them. It opens with how the password came to be new: reset by a link, changed by the person
+    (``changed``), or ``opening`` in the caller's own words. The web app shows no devices, so who ends one is an
+    administrator (DELETE /devices/{device_id})."""
     from app.core.health import check_sftp_status
     from app.core.models import UserSSHKey
     kept = db.query(UserSSHKey.id).filter(UserSSHKey.user_id == user.id).count()
     runs_sftp = check_sftp_status() != "disabled"
     devices = _devices_that_sync(db, user.id)
+    temporary = _temporary_credentials_that_open_it(db, user.id)
     passkeys, way = _passkeys_after_a_password(db, user)
-    if not (kept or devices or passkeys):
+    if not (kept or devices or passkeys or temporary):
         return None
     said = [opening or f"Your password was {'changed' if changed else 'reset'}."]
     if passkeys:
@@ -10308,11 +10372,18 @@ def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str]
         said.append(f"Your account {'also ' if kept or passkeys else ''}has {some}. {sync} the vaults you gave "
                     f"{'it' if devices == 1 else 'them'}: a new password does not remove a device. If you do not know "
                     "of one, ask an administrator to remove it.")
-    kinds = [name for name, any_kept in (("passkeys", passkeys), ("SSH keys", kept), ("devices", devices)) if any_kept]
+    if temporary:
+        some, still = (("1 temporary credential", "It still signs") if temporary == 1 else
+                       (f"{temporary} temporary credentials", "They still sign"))
+        said.append(f"Your account {'also ' if kept or passkeys or devices else ''}has {some}. {still} in to your "
+                    f"account: a new password does not end {'it' if temporary == 1 else 'them'}. "
+                    + _where_temporary_credentials_end(db, user, temporary))
+    kinds = [name for name, any_kept in (("passkeys", passkeys), ("SSH keys", kept), ("devices", devices),
+                                         ("temporary credentials", temporary)) if any_kept]
     what = " and ".join([", ".join(kinds[:-1]), kinds[-1]] if kinds[:-1] else kinds)
     return {"user_id": str(user.id), "title": f"Your account keeps its {what}", "body": " ".join(said),
             "target": (account_targets.SIGN_IN if passkeys else account_targets.SFTP if kept
-                       else account_targets.PROFILE),
+                       else account_targets.PROFILE if devices else "#temp-creds"),
             "email": user.email, "username": user.username}
 
 
@@ -10337,9 +10408,10 @@ def _email_about_the_sign_in(db, email, username, said: str) -> None:
 
 def _remind_of_ssh_keys(db, user, *, changed: bool = False) -> None:
     """After a password reset by link, or the person's own change of their password (``changed``): tell the
-    account, in the app and by email, of the passkeys, SSH keys and registered devices it keeps. A new password
-    ends the account's sessions and leaves these, and each signs in without the password; someone who set a new one
-    because another person may have had the account should look at them. Nothing is said to an account with none.
+    account, in the app and by email, of the passkeys, SSH keys, registered devices and temporary credentials it
+    keeps. A new password ends the account's sessions and leaves these, and each signs in without the password; someone
+    who set a new one because another person may have had the account should look at them. Nothing is said to an account
+    with none.
     Best-effort, after the commit: it never undoes the reset or the change."""
     try:
         notice = _ssh_key_reminder(db, user, changed=changed)
@@ -16600,8 +16672,8 @@ async def remove_my_passkey(
                    {"passkey_id": passkey_id_text, "sessions_closed": ended})
     named = f"the passkey \"{label}\"" if label else "a passkey"
     _passkey_notice(db, current_user, "A passkey was removed from your account",
-                    f"You removed {named} from your account. Whoever was signed in with it is signed out.",
-                    removed=True)
+                    f"You removed {named} from your account. Whoever was signed in with it is signed out."
+                    + _what_a_removed_passkey_leaves(db, current_user), removed=True)
     return {"removed": True, "older_sign_ins_ended": older}
 
 
