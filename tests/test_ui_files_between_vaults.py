@@ -114,11 +114,17 @@ class _World:
         self.press(action)
 
     def press(self, action):
+        self.choose()
+        self.go(action)
+
+    def choose(self):
         page = self.page
         page.locator("#copied-items-btn").click()
         expect(page.locator("#copied-items-panel")).to_be_visible()
         page.locator("#ci-select-all").check()
-        page.locator("#ci-action-buttons button", has_text="Paste" if action == "copy" else "Move").click()
+
+    def go(self, action):
+        self.page.locator("#ci-action-buttons button", has_text="Paste" if action == "copy" else "Move").click()
 
     def arrived(self, dst, before=()):
         """The id of the one file that is new in ``dst``, once it is there."""
@@ -527,7 +533,8 @@ def test_the_question_comes_before_anything_of_the_same_paste(w):
 
 
 def test_a_password_changed_meanwhile_is_named_and_not_tried_over_and_over(w):
-    """Mutation: any refusal without a number taken for a lost line: four tries, and "The connection was lost."."""
+    """The row says so, and its button asks for the password and removes the original. Mutations: any refusal without a
+    number taken for a lost line: four tries, and "The connection was lost."; the button not asking."""
     src, src_name = w.ordinary()
     dst = w.sealed()
     _open_vault(w.page, src)
@@ -536,14 +543,23 @@ def test_a_password_changed_meanwhile_is_named_and_not_tried_over_and_over(w):
     asked = []
 
     def refuses(route):
-        asked.append(1)
-        route.fulfill(status=401, json={"detail": "Invalid vault password", "vault_id": src})
+        asked.append(route.request.headers.get("x-vault-password"))
+        if asked[-1] == "the-new-word":
+            route.continue_()
+        else:
+            route.fulfill(status=401, json={"detail": "Invalid vault password", "vault_id": src})
     w.page.route(re.compile(rf"/files/{fid}/carried"), refuses)
     w.staged(src, fid, "move", dst)
     expect(_row(w.page, name)).to_contain_text(
-        f'Copied, but not removed from "{src_name}". The password of a vault was changed. Open both vaults again',
-        timeout=20000)
+        f'Copied, but not removed from "{src_name}". The password of a vault is needed again. Press Remove '
+        'the original, and you are asked for it.', timeout=20000)
+    w.page.wait_for_timeout(1500)
+    expect(w.page.locator(ASKS)).to_be_hidden()                # nobody pressed anything: no question out of nowhere
     assert len(asked) == 1 and [r["id"] for r in w.rows(src)] == [fid]
+    _row(w.page, name).get_by_role("button", name="Remove the original").click()
+    _answer(w.page, src_name, "the-new-word")
+    w.until(lambda: w.rows(src) == [], "the original gone")
+    assert asked == [None, None, "the-new-word"]
 
 
 def test_reading_goes_on_with_a_session_that_another_tab_renewed(w):
@@ -601,6 +617,145 @@ def test_a_copy_paused_and_one_whose_vault_changed_its_key_are_whole(w):
     new = w.arrived(dst)
     assert len(ended) == 2
     w.page.unroute(reads)
+    assert w.read(dst, new) == _sum(body)
+
+
+ASKS = "#confirm-modal"
+
+
+def _answer(page, vault_name, word):
+    """The question for that vault's password, answered; None: Cancel."""
+    expect(page.locator(ASKS)).to_contain_text(f'Password of "{vault_name}"', timeout=20000)
+    if word is None:
+        page.locator(ASKS).get_by_role("button", name="Cancel").click()
+    else:
+        page.fill("#confirm-modal-input", word)
+        page.locator(ASKS).get_by_role("button", name="Go on").click()
+
+
+@contextlib.contextmanager
+def _passwords(w, words):
+    """The vaults of ``words`` get these passwords, behind the page's back, and lose them at the end."""
+    like = {vid: w.client.create_vault(name=unique("lock"), password=word)["id"] for vid, word in words.items()}
+    try:
+        for vid, other in like.items():
+            _psql(f"UPDATE vaults SET password_hash = (SELECT password_hash FROM vaults WHERE id = '{other}') "
+                  f"WHERE id = '{vid}'")
+        yield
+    finally:
+        for vid, other in like.items():
+            _psql(f"UPDATE vaults SET password_hash = NULL WHERE id = '{vid}'")
+            w.client.delete_vault(other, words[vid])
+
+
+def _stage(w, src, fids, action):
+    _open_vault(w.page, src)
+    for fid in fids:
+        w.page.locator(f'tr:has(.file-name[data-file-id="{fid}"]) button[data-action="more"]').first.click()
+        w.page.locator(f'#file-context-menu button[data-action="{action}-file"]').click()
+
+
+def test_two_vaults_whose_passwords_are_not_known_both_ask_and_the_move_goes_on(w):
+    """One question for each vault, and then the move goes on by itself. What was typed for the vault that is not open
+    is kept nowhere. Mutations: the refusal of either taken for the end; the wrong vault named; the password kept."""
+    page = w.page
+    src, src_name = w.ordinary()
+    dst = w.sealed()
+    dst_name = w.client.get(f"/vaults/{dst}").json()["name"]
+    _open_vault(page, src)
+    body = os.urandom(MIB + 5)
+    fid = w.put(src, unique("asked") + ".bin", body)
+    _stage(w, src, [fid], "move")
+    _open_vault(page, dst)
+    w.choose()                       # now: once the page hears of the new password it covers the vault, and this list
+    with _passwords(w, {src: "the-first-word-1", dst: "the-second-word-2"}):
+        w.go("move")
+        _answer(page, src_name, "the-first-word-1")
+        _answer(page, dst_name, "the-second-word-2")
+        w.until(lambda: w.said(fid) == ["file_move:success"], "the original gone", tries=120)
+        assert "the-first-word-1" not in page.evaluate("() => JSON.stringify([{...sessionStorage}, {...localStorage}])")
+        expect(page.locator("#vault-covered")).to_be_hidden()
+    (new,) = w.rows(dst)
+    assert w.rows(src) == [] and w.read(dst, new["id"]) == _sum(body)
+
+
+def test_a_password_that_is_not_given_leaves_the_files_and_a_wrong_one_is_asked_again(w):
+    """Two files of one vault: one question. Cancel, and both stay where they are and are still there to be pasted.
+    Mutations: asked for each file; the first refusal the last; asked without an end."""
+    page = w.page
+    src, src_name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(page, src)
+    fids = [w.put(src, unique(f"stay{n}") + ".txt", b"here") for n in (1, 2)]
+    _stage(w, src, fids, "move")
+    _open_vault(page, dst)
+    with _passwords(w, {src: "the-first-word-1"}):
+        w.press("move")
+        _answer(page, src_name, None)
+        expect(page.get_by_text("Could not paste 2").first).to_contain_text(
+            f'The password of "{src_name}" was not given, so the file was left where it is.', timeout=10000)
+        page.wait_for_timeout(1000)
+        expect(page.locator(ASKS)).to_be_hidden()
+        assert _psql(f"SELECT count(*) FROM files WHERE vault_id = '{src}'") == "2" and w.rows(dst) == []
+
+        page.keyboard.press("Escape")
+        w.press("move")
+        _answer(page, src_name, "not-this-one")
+        expect(page.locator("#confirm-modal-problem")).to_have_text("That is not the password of this vault.",
+                                                                    timeout=10000)
+        _answer(page, src_name, "the-first-word-1")
+        w.until(lambda: len(w.rows(dst)) == 2, "both moved", tries=120)
+        w.until(lambda: _psql(f"SELECT count(*) FROM files WHERE vault_id = '{src}'") == "0", "both originals gone")
+        expect(page.locator(ASKS)).to_be_hidden()
+
+
+def test_three_wrong_passwords_are_enough(w):
+    """The server refuses everybody who was wrong five times, the right one included. Mutation: asked without an end."""
+    page = w.page
+    src, src_name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(page, src)
+    fid = w.put(src, unique("wrong") + ".txt", b"here")
+    _stage(w, src, [fid], "copy")
+    _open_vault(page, dst)
+    with _passwords(w, {src: "the-first-word-1"}):
+        w.press("copy")
+        for n in range(3):
+            if n:
+                expect(page.locator("#confirm-modal-problem")).to_be_visible(timeout=10000)
+            _answer(page, src_name, f"not-this-{n}")
+            expect(page.locator(ASKS)).to_be_hidden() if n == 2 else page.wait_for_timeout(300)
+        expect(page.get_by_text("Could not paste 1").first).to_contain_text(
+            f'That was not the password of "{src_name}"', timeout=10000)
+        assert w.rows(dst) == []
+
+
+def test_a_password_changed_while_a_file_is_read_is_asked_for_when_resume_is_pressed(w):
+    """Mutation: Resume reading again without it: refused again, and nowhere to type it."""
+    page = w.page
+    src, src_name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(page, src)
+    body, name = os.urandom(MIB), unique("reread") + ".bin"
+    fid = w.put(src, name, body)
+    sent = []
+
+    def refuses(route):
+        sent.append(route.request.headers.get("x-vault-password"))
+        if sent[-1] == "the-new-word":
+            route.continue_()
+        else:
+            route.fulfill(status=401, json={"detail": "Vault password is required"})
+    page.route(re.compile(rf"/files/{fid}/download"), refuses)
+    w.staged(src, fid, "copy", dst)
+    row = _row(page, name)
+    expect(row).to_contain_text("was changed. Press Resume, and you are asked for it.", timeout=20000)
+    expect(page.locator(ASKS)).to_be_hidden()
+    row.get_by_role("button", name="Resume").click()
+    _answer(page, src_name, "the-new-word")
+    new = w.arrived(dst)
+    assert sent == [None, "the-new-word"]
+    page.unroute(re.compile(rf"/files/{fid}/download"))
     assert w.read(dst, new) == _sum(body)
 
 

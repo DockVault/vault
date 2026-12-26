@@ -1874,6 +1874,7 @@ async function _apiRequestNow(endpoint, options = {}) {
                 const needsPassword = new Error(errorDetail);
                 if (refusalReason !== undefined) needsPassword.reason = refusalReason;
                 if (data && data.hours) needsPassword.hours = data.hours;
+                if (data && data.vault_id) needsPassword.vaultId = data.vault_id;     // which of two was refused
                 throw needsPassword;
             } else {
                 // Session expired - log out user (only the session this request was sent for: sentToken)
