@@ -26566,7 +26566,7 @@ const uploadManager = {
                 it.whenStored = (back) => from.whenStored(
                     stored || (it.clientFileId ? { id: it.clientFileId } : null), back);
                 filesAfterUpload(it.vaultId);
-                await this._finishCopy(it, it.cancelled);
+                await this._finishCopy(it, it.takenBack);
                 return;
             }
             it.status = 'done';
@@ -26638,7 +26638,8 @@ const uploadManager = {
 
     // What is left of a file from another vault once its copy is stored (between-vaults.js, whenStored): for a move,
     // the original is removed. Where that fails the row stays and says so, with the button to try it again. ``back``:
-    // it was cancelled just before, and the copy was stored all the same; the original stays, and the row says so.
+    // it was cancelled just before, and the copy was stored all the same; the original stays, and the row says so. That
+    // it was taken back (``takenBack``) holds until the person presses Resume, also where the cancel was not confirmed.
     async _finishCopy(it, back) {
         const epoch = it._epoch;
         it.sessionId = null;                               // nothing is left on the server for this row
@@ -26663,7 +26664,8 @@ const uploadManager = {
     async _storedAfterAll(it, from) {
         for (let n = 0; it._running && !it.stored && n < 100; n++) await new Promise((r) => setTimeout(r, 100));
         if (it.stored || this._stale(it) || this.items.get(it.id) !== it) return;
-        it.whenStored = (back) => from.whenStored(it.clientFileId ? { id: it.clientFileId } : null, back);
+        const id = it.storedAs || it.clientFileId;         // as the answer to the cancel names it
+        it.whenStored = (back) => from.whenStored(id ? { id } : null, back);
         filesAfterUpload(it.vaultId);
         await this._finishCopy(it, true);
     },
@@ -27524,12 +27526,14 @@ const uploadManager = {
     },
 
     // What the server's answer to a cancel says became of the upload: 'cancelled' (or no longer there), 'stored' (a
-    // finish came first, and its file is in the vault), or '' where the cancel is not confirmed.
-    async _endedBy(r) {
+    // finish came first, and its file is in the vault: ``it.storedAs``), or '' where the cancel is not confirmed.
+    async _endedBy(r, it) {
         if (r.ok || r.status === 404) return 'cancelled';   // already gone is gone
         if (r.status !== 409) return '';
         const said = await r.json().catch(() => null);
-        return said && said.detail && said.detail.code === 'already_stored' ? 'stored' : '';
+        if (!said || !said.detail || said.detail.code !== 'already_stored') return '';
+        if (it) it.storedAs = said.detail.file_id;
+        return 'stored';
     },
 
     // Cancel an upload. Resolves TRUE only when it is really gone: there was no server session,
@@ -27549,6 +27553,7 @@ const uploadManager = {
         const from = this._fileAtHand(it);                   // a run that ends meanwhile lets go of it
         it.cancelled = true;
         it.paused = true;
+        it.takenBack = true;
         from?.stop?.();
         if (it.watch) { const w = it.watch; it.watch = null; try { w.failed('The upload was cancelled.'); } catch (_) { /* ignored */ } }
         if (it.sessionId) {
@@ -27562,12 +27567,14 @@ const uploadManager = {
                 const r = await this._send(it, `${API_BASE}/vaults/${it.vaultId}/uploads/${it.sessionId}`, {
                     method: 'DELETE', headers: this._vaultHeaders(it.vaultId),
                 }, onBehalfOf);
-                gone = await this._endedBy(r);
+                gone = await this._endedBy(r, it);
             } catch (_) { gone = ''; }
             if (!gone) {
                 // The server still holds the session, so the row stays -- with its saved record,
                 // which is still what could continue it -- and says so, where it can be retried.
                 it.cancelled = false;
+                // The run stored it while the cancel was out: its row says what stands, and what can still be done.
+                if (it.stored) return true;
                 this._fileAtHand(it)?.again?.();
                 // Decided on what the row is NOW, not on what it was when the cancel began: the
                 // request has no bound on it, and a row waiting for its file keeps its re-pick
@@ -27682,7 +27689,7 @@ const uploadManager = {
             if (text) b.textContent = text; else b.appendChild(this._iconEl(iconName));
             b.addEventListener('click', () => {
                 if (action === 'pause') this.pause(it.id);
-                else if (action === 'resume') this.resume(it.id);
+                else if (action === 'resume') { it.takenBack = false; this.resume(it.id); }
                 else if (action === 'here') this.uploadHere(it.id);
                 else if (action === 'choose') this.choose(it.id);
                 else if (action === 'remove') this._finishCopy(it);
@@ -28147,7 +28154,7 @@ async function prepareUploads(arr, _place, epoch, held) {
     const _movedAway = () => {
         const vaultGone = !state.currentVault || state.currentVault.id !== _place.vaultId;
         if (!vaultGone && (state.currentFolderId || null) === _place.folderId) return false;
-        showError(arr[0].remote ? 'The folder they were going to is no longer open, so nothing was copied.' : vaultGone
+        showError(arr[0].remote ? 'The folder they were going to is no longer open, so they were not copied.' : vaultGone
             ? 'The vault was closed or changed while the upload was being prepared — open it and drop the files again.'
             : 'The folder changed while the upload was being prepared — drop the files again.');
         return true;

@@ -371,6 +371,79 @@ def test_a_move_cancelled_while_its_copy_is_being_stored_leaves_the_original(w, 
     assert w.said(fid) == ["file_copy:success", "file_move:success"]
 
 
+@pytest.mark.parametrize("first", ["the refusal", "the copy"])
+def test_a_cancel_that_failed_still_takes_the_move_back(w, first):
+    """The cancel got no answer, and the copy was stored. Mutations: the cancel forgotten with its answer: the original
+    is removed; the row that says where both files are written over by "could not be cancelled"."""
+    src, src_name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(w.page, src)
+    name = unique("unsure") + ".bin"
+    fid = w.put(src, name, os.urandom(MIB))
+    storing, cancelling = [], []
+    w.page.route(re.compile(r"/uploads/[^/]+/complete$"),
+                 lambda route: storing.append((route, route.fetch())))
+    w.page.route(re.compile(r"/uploads/[^/]+$"), lambda route: cancelling.append(route)
+                 if route.request.method == "DELETE" else route.continue_())
+    w.staged(src, fid, "move", dst)
+    w.until(lambda: storing, "the copy stored", tries=120)
+    row = _row(w.page, name)
+    row.get_by_role("button", name="Cancel").click()
+    w.until(lambda: cancelling, "the cancel sent")
+    ((route, stored),) = storing
+    says = f'Copied before you cancelled, so it was not removed from "{src_name}".'
+    if first == "the refusal":
+        cancelling[0].abort("connectionreset")
+        expect(row).to_contain_text("The copy could not be cancelled just now. Try again.")
+        route.fulfill(response=stored)
+        expect(row).to_contain_text(says, timeout=20000)
+    else:
+        route.fulfill(response=stored)
+        expect(row).to_contain_text(says, timeout=20000)
+        cancelling[0].abort("connectionreset")
+    w.page.wait_for_timeout(1500)
+    expect(row).to_contain_text(says)
+    assert [r["id"] for r in w.rows(src)] == [fid] and len(w.rows(dst)) == 1
+    row.get_by_role("button", name="Remove the original").click()
+    w.until(lambda: w.rows(src) == [], "the original gone", tries=60)
+
+
+@pytest.mark.parametrize("action", ["copy", "move"])
+@pytest.mark.parametrize("answer", ["late", "lost"])
+def test_a_copy_that_was_stored_in_an_ordinary_vault_after_a_cancel_is_named(w, action, answer):
+    """Its administrators can read it, so the row says where it is, and so does the activity. Mutations: a copy's row
+    gone as if it were done; which file it is, as the server names it, not looked at: nothing in the activity, and no
+    way to remove the original."""
+    src = w.sealed()
+    dst, dst_name = w.ordinary()
+    _open_vault(w.page, src)
+    name = unique("stays") + ".bin"
+    fid = w.put(src, name, os.urandom(MIB))
+    held = []
+    w.page.route(re.compile(r"/uploads/[^/]+/complete$"), lambda route: held.append((route, route.fetch())))
+    w.staged(src, fid, action, dst)
+    w.page.locator("#confirm-modal .btn-primary, #confirm-modal .btn-danger").first.click()
+    w.until(lambda: held, "the copy stored", tries=120)
+    row = _row(w.page, name)
+    row.get_by_role("button", name="Cancel").click()
+    w.page.wait_for_timeout(1000)
+    ((route, stored),) = held
+    route.fulfill(response=stored) if answer == "late" else route.abort("connectionreset")
+    expect(row).to_contain_text("Copied before you cancelled", timeout=20000)
+    w.until(lambda: w.said(fid) == ["file_leaving_zero_knowledge:authorized", "file_copied_to_ordinary:success"],
+            "the activity", tries=20)
+    assert [r["id"] for r in w.rows(src)] == [fid] and len(w.rows(dst)) == 1
+    remove = row.get_by_role("button", name="Remove the original")
+    if action == "copy":
+        expect(row).to_contain_text(f'The copy is in "{dst_name}". Delete it there if you do not want it.')
+        w.page.wait_for_timeout(5000)
+        expect(row).to_be_visible()
+        expect(remove).to_have_count(0)
+    else:
+        remove.click()
+        w.until(lambda: w.rows(src) == [], "the original gone", tries=60)
+
+
 def test_a_file_whose_name_is_hidden_is_not_taken_anywhere(w):
     """Its vault is locked, and the list shows a line in place of the name. Mutation: carried all the same: the copy is
     called what the list said, and with the original its name is gone for good."""

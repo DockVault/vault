@@ -418,8 +418,8 @@
                                   ...(to ? { 'X-Dest-Vault-Password': to } : {}) } };
     }
 
-    const NOT_OPEN = { name: null, why: 'the folder they were going to is no longer open, so nothing was copied. '
-        + 'Open it and paste again.' };
+    const NOT_OPEN = { name: null, why: 'the folder they were going to is no longer open, so they were not copied. '
+        + 'Open it and paste them again.' };
     const stillOpen = (into) => isOpenVault(into.vault) && (state.currentFolderId || null) === (into.folderId || null);
 
     // Whether the entries may go, and the question before some of them leave: before anything of the paste is done.
@@ -489,11 +489,12 @@
         // it back while the copy was being stored, so that a move leaves the original where it is.
         file.whenStored = async (committed, cancelled) => {
             file.stop();
-            const stays = move && cancelled;
-            const left = await settle(stays ? { ...from, action: 'copy' } : from, into, file, committed);
-            if (stays && !left) {
-                return { left: `Copied before you cancelled, so it was not removed from ${
-                    quoted(from.sourceVaultName || 'its vault')}.`, again: !!(committed && committed.id) };
+            const left = await settle(cancelled ? { ...from, action: 'copy' } : from, into, file, committed);
+            if (cancelled && !left) {
+                return move ? { left: `Copied before you cancelled, so it was not removed from ${
+                    quoted(from.sourceVaultName || 'its vault')}.`, again: !!(committed && committed.id) }
+                    : { left: `Copied before you cancelled. The copy is in ${quoted(into.vault.name)}. Delete it there `
+                        + 'if you do not want it.', again: false };
             }
             if (!left) {
                 settled(entry, committed);

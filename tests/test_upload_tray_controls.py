@@ -231,7 +231,7 @@ const out = {};
 """
 
 LIFTED = ("async _run(id) {", "async _serverHoldsAll(it) {", "async _fireReplacement(it) {",
-          "async _dropReplacement(it, message) {", "async _endedBy(r) {", "async cancel(id, forReplacement) {",
+          "async _dropReplacement(it, message) {", "async _endedBy(r, it) {", "async cancel(id, forReplacement) {",
           "_nameKeys(it) {", "_sameName(a, b) {", "_samePlace(a, b) {", "_holdsName(o) {",
           "_sameNameRows(probe) {", "_earlier(o, it) {", "_liveRivals(it) {",
           "_noteLanded(it, epoch) {", "_landedSince(it) {",
@@ -1771,7 +1771,7 @@ def test_the_source_half_on_code_only():
     assert manager.count("    _landed: [],\n") == 1 and "_landed: new Set()" not in manager
     assert "_landed = new Set()" not in js[js.index("const uploadManager = {"):js.index("    _vaultHeaders(vaultId) {")]
     cancel = _code(js, "async cancel(id, forReplacement) {")
-    assert cancel.count("gone = await this._endedBy(r);") == 1
+    assert cancel.count("gone = await this._endedBy(r, it);") == 1
     assert "if (!gone) {" in cancel and cancel.index("if (!gone) {") < cancel.index("this.items.delete(id);")
     assert cancel.index("return false;") < cancel.index("await zkUploadStore.delete(it.sessionId);")
     fire = _code(js, "async _fireReplacement(it) {")
