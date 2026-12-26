@@ -30,6 +30,7 @@ import app.api.api_server as S  # noqa: E402
 from app.config import effective  # noqa: E402
 from app.config.branding import BrandingConfig  # noqa: E402
 from app.routers import info  # noqa: E402
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -414,12 +415,13 @@ def test_brand_js_writes_no_markup_and_guards_its_storage():
 
 
 def test_every_page_loads_the_same_brand_js():
-    versions = {}
+    addresses = {}
     for page in ("index.html", "upload-link.html", "public-link.html", "note-link.html", "recording.html"):
-        found = re.findall(r'<script src="/static/js/brand\.js\?v=(\d{8}[a-z])" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', _read(STATIC / page))
+        found = re.findall(rf'<script src="(/static/js/brand\.js{pf.QUERY})" ({pf.INTEGRITY})></script>',
+                           _read(STATIC / page))
         assert len(found) == 1, page
-        versions[page] = found[0]
-    assert len(set(versions.values())) == 1, versions
+        addresses[page] = found[0]
+    assert len(set(addresses.values())) == 1, addresses
 
 
 PUBLIC_PAGES = ("upload-link.html", "public-link.html", "note-link.html", "recording.html")

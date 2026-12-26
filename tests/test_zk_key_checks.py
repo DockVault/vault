@@ -16,6 +16,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -130,9 +131,8 @@ def test_the_lineage_states(run, case):
 
 def test_the_module_is_loaded_before_the_app_and_the_new_method_is_on_the_crypto_boundary():
     index = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-    checks = index.index('<script src="/static/js/zk_key_checks.js?v=')
-    assert index.index('<script src="/static/js/ecc_crypto.js?v=') < checks < index.index(
-        '<script src="/static/js/app.js?v=')
+    checks = pf.at(index, "/static/js/zk_key_checks.js")
+    assert pf.at(index, "/static/js/ecc_crypto.js") < checks < pf.at(index, "/static/js/app.js")
     crypto = (ROOT / "static" / "js" / "ecc_crypto.js").read_text(encoding="utf-8")
     table = crypto[crypto.index("const _OPERATION_DEFAULT_CODE = Object.freeze({"):]
     assert "    unwrapTeamPrivateKeyWithCheck: CRYPTO_ERROR_CODES.WRAP_FAILED,\n" in table

@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -274,10 +275,10 @@ def test_only_the_sounds_script_makes_sound_and_it_is_loaded_before_the_calls():
     assert own == []
     page = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     # The sets are scripts of the page, each with its hash: none is added later (tests/test_web_manifest.py).
-    tags = re.findall(r'<script src="/static/js/call-sounds/[a-z]+\.js\?v=[0-9a-z]+" integrity="sha384-', page)
+    tags = re.findall(rf'<script src="/static/js/call-sounds/[a-z]+\.js{pf.QUERY}" integrity="sha384-', page)
     assert len(tags) == 4
-    assert "<template" not in page[page.index("/static/js/call-sounds/"):page.index("/static/js/sounds.js?v=")]
-    assert 0 < page.index("/static/js/sounds.js?v=") < page.index("/static/js/calls.js?v=")
+    assert "<template" not in page[page.index("/static/js/call-sounds/"):pf.at(page, "/static/js/sounds.js")]
+    assert 0 < pf.at(page, "/static/js/sounds.js") < pf.at(page, "/static/js/calls.js")
 
 
 def test_something_new_is_two_soft_notes_once_and_nothing_before_the_page_may_sound():

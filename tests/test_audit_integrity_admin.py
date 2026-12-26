@@ -17,6 +17,7 @@ from app.core import audit_integrity as ai
 from app.core import fixed_step_up
 from app.core.models import AuditLog, RoleEnum, User
 from test_audit_chain_guards import _forge
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parent.parent
@@ -145,7 +146,7 @@ def test_the_step_up_is_fixed_and_the_page_builds_the_list_without_inner_html():
     js = (ROOT / "static" / "js" / "settings-integrity.js").read_text(encoding="utf-8")
     assert "innerHTML" not in js and "/settings/audit-integrity/acknowledge" in js
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-    assert 'id="integrity-warnings-card"' in html and "/static/js/settings-integrity.js?v=" in html
+    assert 'id="integrity-warnings-card"' in html and pf.count(html, "/static/js/settings-integrity.js")
 
 
 def test_a_seal_from_the_database_another_writer_appended_is_not_offered_to_administrators(env, admin,

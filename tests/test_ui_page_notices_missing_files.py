@@ -11,6 +11,7 @@ from playwright.sync_api import expect
 
 from _a_server_that_leaves_files_out import LeavingOut
 from test_api_note_links import _mk_note, _mk_tag, links_enabled  # noqa: F401
+import _page_files as pf
 
 pytestmark = [pytest.mark.ui]
 
@@ -239,7 +240,8 @@ def test_a_page_from_before_an_update_is_fetched_anew(vault, page, name):
     def before(path, headers, data):
         if path != "/" or loads(vault) > 1:
             return headers, data
-        old = re.sub(rb'(/%s\?v=[^"]*" integrity="sha384-)....' % re.escape(name.encode()), rb"\1AAAA", data)
+        named = re.escape(name.encode()) + pf.QUERY.encode()
+        old = re.sub(rb'(/%s" integrity="sha384-)....' % named, rb"\1AAAA", data)
         assert old != data
         kept = [(k, v) for k, v in headers if k.lower() not in ("cache-control", "pragma", "expires", "etag")]
         return kept + [("Cache-Control", "max-age=600")], old

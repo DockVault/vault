@@ -30,6 +30,7 @@ from app.core import recording_notice as rn  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.models import (AuditLog, AuditPrivacyPolicy, Base, Notification, RoleEnum,  # noqa: E402
                              SystemSetting, User)
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -320,15 +321,15 @@ def test_the_page_has_nothing_inline():
     page = (ROOT / "static" / "recording.html").read_text(encoding="utf-8")
     # The one that notices missing files, then what a tab keeps, then the public pages' theme and brand: none inline.
     scripts = [re.sub(r'integrity="sha384-[A-Za-z0-9+/]+={0,2}"', 'integrity="sha384-"',
-                      re.sub(r"\?v=\d{8}[a-z]", "?v=", tag)) for tag in re.findall(r"<script\b[^>]*>", page)]
-    assert scripts == ['<script src="/static/js/page-files.js?v=" integrity="sha384-">',
-                        '<script src="/static/js/tab-store.js?v=" integrity="sha384-">',
-                       '<script src="/static/js/public-theme.js?v=" integrity="sha384-">',
-                       '<script src="/static/js/brand.js?v=" integrity="sha384-">',
-                       '<script src="/static/js/recording.js?v=" integrity="sha384-" defer>']
+                      pf.strip(tag)) for tag in re.findall(r"<script\b[^>]*>", page)]
+    assert scripts == ['<script src="/static/js/page-files.js?" integrity="sha384-">',
+                        '<script src="/static/js/tab-store.js?" integrity="sha384-">',
+                       '<script src="/static/js/public-theme.js?" integrity="sha384-">',
+                       '<script src="/static/js/brand.js?" integrity="sha384-">',
+                       '<script src="/static/js/recording.js?" integrity="sha384-" defer>']
     assert "<style" not in page and " style=" not in page and "javascript:" not in page
     assert re.search(r' on[a-z]+=', page) is None
-    assert page.count('<link rel="stylesheet" href="/static/css/recording.css?v=') == 1
+    assert pf.count(page, "/static/css/recording.css") == 1
     script = (ROOT / "static" / "js" / "recording.js").read_text(encoding="utf-8")
     assert "innerHTML" not in script and "'/privacy/recording'" in script
 
@@ -353,7 +354,7 @@ def test_the_notice_is_linked_from_sign_in_invitation_the_link_pages_and_the_acc
     assert "<span>Privacy</span>" in menu
     for name in ("public-link", "note-link", "upload-link"):
         assert (ROOT / "static" / f"{name}.html").read_text(encoding="utf-8").count('href="/recording"') == 1
-    assert index.count('<script src="/static/js/notice-banner.js?v=') == 1
+    assert pf.count(index, "/static/js/notice-banner.js") == 1
     app = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
     assert app.count("new CustomEvent('dockvault:recording-levels')") == 1
     banner = (ROOT / "static" / "js" / "notice-banner.js").read_text(encoding="utf-8")

@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 import pytest
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -53,15 +54,15 @@ def _scripts(html: str):
 @pytest.mark.parametrize("name", PAGES)
 def test_each_page_loads_the_theme_script_then_the_tokens_then_the_shared_stylesheet(name):
     head = _head(_page(name))
-    theme = re.search(r'<script src="/static/js/public-theme\.js\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', head)
-    tokens = re.search(r'<link rel="stylesheet" href="/static/css/tokens\.css\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}">', head)
-    shared = re.search(r'<link rel="stylesheet" href="/static/css/public-page\.css\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}">', head)
+    theme = re.search(pf.script("public-theme.js"), head)
+    tokens = re.search(pf.stylesheet("tokens.css"), head)
+    shared = re.search(pf.stylesheet("public-page.css"), head)
     assert theme and tokens and shared, name
     # The theme is set before anything paints: in <head>, neither deferred nor async, ahead of the stylesheets.
     assert theme.start() < tokens.start() < shared.start(), name
     assert head.count("public-theme.js") == 1 and head.count("public-page.css") == 1, name
     # brand.js fills the header, the favicon and "powered by", as it does in the app.
-    assert head.count('<script src="/static/js/brand.js?v=') == 1, name
+    assert pf.count(head, "/static/js/brand.js") == 1, name
 
 
 @pytest.mark.parametrize("name", PAGES)
@@ -75,12 +76,12 @@ def test_no_page_has_an_inline_style_or_script(name):
 @pytest.mark.parametrize("name", PAGES)
 def test_every_file_a_page_loads_is_served_from_static_with_a_cache_buster(name):
     html = _page(name)
-    loaded = re.findall(r'(?:src|href)="/static/([^"?]+)(\?v=[^"]*)?"', html)
+    loaded = re.findall(r'(?:src|href)="/static/([^"?]+)(\?[^"]*)?"', html)
     assert loaded, name
     for path, version in loaded:
         if path.endswith((".js", ".css")):
             assert (STATIC / path).is_file(), f"{name}: /static/{path} is missing"
-            assert re.fullmatch(r"\?v=\d{8}[a-z]", version or ""), f"{name}: /static/{path} has no ?v="
+            assert re.fullmatch(pf.QUERY, version or ""), f"{name}: /static/{path} has no version in its address"
         elif path.startswith("assets/"):
             assert (STATIC / path).is_file(), f"{name}: /static/{path} is missing"
     # Nothing from another origin.

@@ -18,6 +18,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from app.core import client_tasks as ct  # noqa: E402
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -164,7 +165,7 @@ def test_the_app_asks_at_each_sign_in_and_unlock_and_loads_the_script_without_in
     unlock = app.index("try { zkAfterUnlock(); }")
     assert app.index("clientTasksAt('unlock');", unlock) - unlock < 120
     index = INDEX.read_text(encoding="utf-8")
-    tags = re.findall(r'<script src="/static/js/(client_tasks|app)\.js\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', index)
+    tags = re.findall(rf'<script src="/static/js/(client_tasks|app)\.js{pf.QUERY}" {pf.INTEGRITY}></script>', index)
     assert tags == ["client_tasks", "app"]
     assert "ClientTasks" not in "".join(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", index, re.S))
 

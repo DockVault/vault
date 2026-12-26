@@ -34,6 +34,7 @@ from cryptography.hazmat.primitives.keywrap import aes_key_unwrap, aes_key_wrap
 from app.core import crypto_suites
 from app.core.crypto_providers.provider_set import READ_ONLY_STATUSES
 from app.core.crypto_providers import known_answers as server
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -697,6 +698,6 @@ def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
 def test_the_page_loads_the_registry_and_the_providers_before_the_crypto_module():
     index = INDEX.read_text(encoding="utf-8")
     tags = re.findall(r'<script src="/static/js/(crypto_suites|crypto_providers|ecc_crypto|app|call_primitives|call_crypto)'
-                      r'\.js\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', index)
+                      rf'\.js{pf.QUERY}" {pf.INTEGRITY}></script>', index)
     # The functions of a call take the page's crypto module and app.js's loader of its library as they load.
     assert tags == ["crypto_suites", "crypto_providers", "ecc_crypto", "app", "call_primitives", "call_crypto"]

@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import _page_files as pf
 
 pytestmark = [pytest.mark.unit, pytest.mark.crypto_compatibility]
 
@@ -972,5 +973,5 @@ def test_a_sign_out_at_any_moment_ends_it_there(name, least, uses):
 
 def test_the_page_loads_both_files_before_the_code_that_uses_them():
     index = (ROOT / "static/index.html").read_text(encoding="utf-8")
-    at = [index.index(f'<script src="/static/js/{name}.js?v=') for name in ("zk-hybrid-keys", "zk-hybrid-page", "app")]
+    at = [pf.at(index, f"/static/js/{name}.js") for name in ("zk-hybrid-keys", "zk-hybrid-page", "app")]
     assert at == sorted(at)
