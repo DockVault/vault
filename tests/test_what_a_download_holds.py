@@ -19,6 +19,7 @@ import time
 import tracemalloc
 import uuid
 import zipfile
+from builtins import ExceptionGroup     # named for the check of undefined names, which reads as Python 3.10
 from types import SimpleNamespace
 
 import anyio
