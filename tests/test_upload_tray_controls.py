@@ -551,7 +551,7 @@ def test_a_name_taken_meanwhile_is_asked_about_and_nothing_is_sent_twice():
     assert r["log"] == [COMPLETE, COMPLETE] and r["status"] == "done", r
     assert r["told"] == [{"replaces": ["F"]}, {"replaces": ["G"]}], r
     assert r["asked"] == [["X", "X - 2", "taken", {"words": "20 B by olga", "canReplace": True, "others": [],
-                                                   "mayNot": False, "wasThere": False}]], r
+                                                   "mayNot": False, "wasThere": False, "brought": False}]], r
     # Taken once more: asked once more, never replaced unasked.
     again = out["again"]
     assert again["status"] == "asks" and len(again["asked"]) == 2 and again["may"] == [], again
@@ -683,7 +683,7 @@ def test_the_answer_for_all_counts_only_for_the_rows_the_window_shows():
     # answer is carried out -> red.)
     assert out["shown"] == [["o", "o - 1", "taken", {"words": "1 B", "canReplace": True, "others": [
         {"name": "p", "words": "1 B", "canReplace": True}, {"name": "q", "words": "1 B", "canReplace": True}],
-        "mayNot": False}]], out
+        "mayNot": False, "brought": False}]], out
     assert out["rows"] == {"o": ["done", ["of-o"]], "p": ["done", ["of-p"]], "folder": ["asks", []],
                            "vault": ["asks", []], "q": ["asks", []], "late": ["asks", []]}, out["rows"]
     assert out["once"] == [1, {"o": ["done", ["of-o"]], "p": ["done", ["of-p"]]}], out["once"]
@@ -1172,7 +1172,7 @@ def test_an_upload_that_may_not_begin_because_its_folder_is_gone_says_so_and_off
 
 def test_a_skipped_file_stays_in_the_list_until_it_is_cleared_and_holds_no_name():
     js = APP_JS.read_text(encoding="utf-8")
-    more = ("noteSkipped(names, place) {", "_newId() {", "_clearFinished() {")
+    more = ("noteSkipped(names, place, doing = null) {", "_newId() {", "_clearFinished() {")
     out = _node(_server("".join(_method(js, h) for h in LIFTED + DRAWN + more), MINI_DOM + """
     const place = { vaultId: 'V', folderId: null }, rows = () => [...um.items.values()];
     const names = () => tray._body.children.map((r) => seen(r.attrs['data-up-row']));
@@ -1182,6 +1182,9 @@ def test_a_skipped_file_stays_in_the_list_until_it_is_cleared_and_holds_no_name(
     out.holds = um._sameNameRows({ id: 'n', vaultId: 'V', folderId: null, fileName: 'X' }).length;
     um.items.set('u', sent('u', 'u-sess')); um.render(); out.beside = tray._label.textContent;
     um._clearFinished(); out.left = rows().map((it) => it.id);
+    um.noteSkipped(['c'], place, 'Moving'); um.noteSkipped(['d', 'e'], place, 'Copying');
+    out.brought = names().slice(1).map((r) => r.sub); out.files = tray._label.textContent;
+    um.items.delete('u'); um.render(); out.still = tray._label.textContent;
     """))
     assert out["none"] == 0
     assert out["drawn"] == [{"buttons": ["cancel"], "sub": "Skipped, not uploaded"},
@@ -1189,6 +1192,9 @@ def test_a_skipped_file_stays_in_the_list_until_it_is_cleared_and_holds_no_name(
     assert (out["head"], out["beside"]) == ("Uploads", "Uploads · 1 active")
     assert out["holds"] == 0, "a file that was never uploaded keeps its name from the next one"
     assert out["left"] == ["u"]
+    # Files that come from another vault are no uploads. (mutation: the same words for them -> red.)
+    assert out["brought"] == ["Skipped", "Skipped: d, e"]
+    assert (out["files"], out["still"]) == ("Files · 1 active", "Files")
 
 
 def test_the_fire_point_under_the_conditions_nothing_else_exercised():

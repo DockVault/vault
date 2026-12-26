@@ -19421,6 +19421,27 @@ function _ciVault(vault) {
                      owner_id: vault.owner_id } : null;
 }
 
+// The zero-knowledge vaults were locked: what Copied Items shows of their files goes off the screen as in the list.
+// The items stay, and a paste asks for the passphrase and reads the names again (between-vaults.js nameNow). Whatever
+// else has a name of theirs goes too: the list where it is closed, the two questions of a paste, the file's menu.
+function _ciHideNames() {
+    if (_moveCopyClip().some(e => isZkVault(e.sourceVault))) {
+        document.getElementById('ci-mixed-modal')?.classList.remove('active');
+        document.getElementById('ci-mixed-body')?.replaceChildren();
+    }
+    if (window.BetweenVaults) BetweenVaults.locked();
+    closeContextMenu({ keepFocus: true });
+    if (_ctxMenuEl) _ctxMenuEl.removeAttribute('aria-label');
+    for (const e of _moveCopyClip()) {
+        if (!isZkVault(e.sourceVault)) continue;
+        const vault = (state.allVaults || []).find(v => v && String(v.id) === String(e.sourceVaultId));
+        e.sourceVault.name = vault ? vault.name : null;
+        Object.assign(e, { name: '🔒 Encrypted name', sourcePath: '🔒',
+                           sourceVaultName: vault ? vaultDisplayName(vault) : '' });
+    }
+    renderCopiedItems();                    // closed or open: its rows stay in the page
+}
+
 function clearMoveCopy() {
     state.moveCopyClip = [];
     updateCopiedItemsButton();
@@ -20230,6 +20251,7 @@ function zkLockAndHide() {
     zkResetKeys();
     [() => coverSealedVault(),
      () => zkRelockVaultNames(state.allVaults),
+     () => _ciHideNames(),
      () => zkRelockOpenDetail(),              // also the OPEN vault's detail header/description
      () => updateZkLockControl(),
      () => renderVaults(),
@@ -25792,11 +25814,12 @@ const uploadManager = {
     // The files of one batch that were skipped at the question of a taken name, said in one row of the tray until it is
     // cleared: a question closed by accident must not lose a file without a word. The row is over (`cancelled`, no
     // session), so it holds no name and nothing can be done with it but take it away.
-    noteSkipped(names, place) {
+    // ``doing``: of files that come from another vault, which are copied or moved and not uploaded.
+    noteSkipped(names, place, doing = null) {
         if (!names.length) return;
         const id = this._newId();
         this._add(id, { id, order: this.seq, vaultId: place.vaultId, folderId: place.folderId,
-            fileName: names.length === 1 ? names[0] : `${names.length} files`, skipped: names,
+            fileName: names.length === 1 ? names[0] : `${names.length} files`, skipped: names, doing,
             totalSize: 0, totalChunks: 0, received: new Set(), sessionId: null,
             status: 'skipped', error: null, paused: false, cancelled: true });
         this.render();
@@ -25810,7 +25833,7 @@ const uploadManager = {
             const id = this._newId();
             rows.set(file, id);
             this._add(id, { id, order: this.seq, vaultId: place.vaultId, folderId: place.folderId,
-                fileName: file.name, totalSize: file.size || 0, totalChunks: 0,
+                fileName: file.name, totalSize: file.size || 0, totalChunks: 0, doing: file.doing || null,
                 received: new Set(), sessionId: null, status: 'waiting', why,
                 error: null, paused: false, cancelled: false });
         }
@@ -26820,7 +26843,7 @@ const uploadManager = {
                 if (!still(shown[0]) || (byItself && document.querySelector('.modal.active'))) return null;
                 const said = await resolveUploadConflict(name, this._freeName(it, name), 'taken',
                     { words: this._standingWords(it), canReplace: it.canReplace, others,
-                      mayNot: !(may ?? it.canReplace), wasThere: it.wasThere });
+                      mayNot: !(may ?? it.canReplace), wasThere: it.wasThere, brought: !!it.doing });
                 if (said.closed || !still(shown[0])) return null;    // closed: the row goes on waiting
                 answered = (said.applyAll && said.action !== 'rename' ? shown : shown.slice(0, 1))
                     .filter(still).map(s => s.row);
@@ -26843,7 +26866,7 @@ const uploadManager = {
     async _answered(it, answer) {
         if (answer.action === 'skip') {
             const place = { vaultId: it.vaultId, folderId: it.folderId };
-            if (await this.cancel(it.id)) this.noteSkipped([it.fileName], place);
+            if (await this.cancel(it.id)) this.noteSkipped([it.fileName], place, it.doing);
         } else if (answer.action === 'overwrite') {
             if (!it.canReplace) return;
             it.mayReplace = it.standing.map(f => f.id);
@@ -27747,8 +27770,9 @@ const uploadManager = {
         if (it.status === 'error') { sub.className = 'up-error'; sub.replaceChildren(document.createTextNode(it.error || 'Upload failed')); return; }
         sub.className = 'up-sub';
         if (it.status === 'skipped') {
-            sub.replaceChildren(document.createTextNode(it.skipped.length === 1 ? 'Skipped, not uploaded'
-                : `Skipped, not uploaded: ${it.skipped.join(', ')}`));
+            const said = it.doing ? 'Skipped' : 'Skipped, not uploaded';
+            sub.replaceChildren(document.createTextNode(it.skipped.length === 1 ? said
+                : `${said}: ${it.skipped.join(', ')}`));
             return;
         }
         if (it.status === 'waiting') { sub.replaceChildren(document.createTextNode(it.why)); return; }
@@ -27863,6 +27887,8 @@ const uploadManager = {
         const still = ['done', 'needs-file', 'error', 'skipped', 'asks', 'left-behind'];
         const active = items.filter(i => !still.includes(i.status)).length;
         tray._label.textContent = active ? `Uploads · ${active} active` : 'Uploads';
+        // A file that comes from another vault is not an upload to whoever copies it.
+        if (items.some(i => i.doing)) tray._label.textContent = active ? `Files · ${active} active` : 'Files';
         const body = tray._body;
         const esc = (window.CSS && CSS.escape) ? (s) => CSS.escape(s) : (s) => s;
         const seen = new Set();
@@ -27910,7 +27936,7 @@ function uniqueUploadName(name, existing) {
 // an offer to replace something the user cannot find in the folder. 'broken' when each such upload has failed. 'taken'
 // when a file took the name after the first answer: `standing` says what it is ({ words, canReplace }), and `wasThere`
 // that it may well have been there before. `mayNot`: this person may not replace files here, so Replace is not offered,
-// and the window says why.
+// and the window says why. `brought`: the file comes from another vault, so nobody uploads anything.
 //
 // However the window goes away (Escape, a click beside it, its X, closed with every other), the question is answered:
 // skip this file, this one alone (`closed`: not by the button). Left open, the files after it were never uploaded and
@@ -27940,6 +27966,7 @@ function resolveUploadConflict(name, autoName, heldBy, standing) {
         const replaceRow = document.getElementById('uc-replace-label').closest('label');
         const mayNot = !!(standing && standing.mayNot), offered = !mayNot && !(taken && !standing.canReplace);
         replaceRow.style.display = offered ? '' : 'none';
+        say('uc-confirm', standing && standing.brought ? 'Go on' : 'Upload');
         document.getElementById('uc-links-end').hidden = !offered;      // what Replace costs, beside it
         document.getElementById('uc-may-not').hidden = !mayNot;
         document.getElementById('uc-auto').textContent = autoName;
@@ -28137,7 +28164,7 @@ async function uploadFiles(files) {
     let done;
     const mine = new Promise((resolve) => { done = resolve; });
     lanes.set(lane, mine);
-    const ready = 'Getting ready to upload';
+    const ready = arr[0].remote ? 'Getting ready' : 'Getting ready to upload';
     let held = before ? uploadManager.holdPlaces(arr, place, 'Waiting for the files before them') : null;
     let soon = null;
     try {
@@ -28299,7 +28326,7 @@ async function prepareUploads(arr, _place, epoch, held) {
                 if (by === 'file') may = await _mayNow();
                 const mayNot = by === 'file' && !may;
                 return (uploadManager._epoch || 0) !== epoch ? { action: 'skip' }
-                    : resolveUploadConflict(picked, autoName, by, { mayNot });
+                    : resolveUploadConflict(picked, autoName, by, { mayNot, brought: !!file.remote });
             });
             if ((uploadManager._epoch || 0) !== epoch) return 0;   // the sign-out closed the question
             if (choice.applyAll && choice.action !== 'rename') blanket = { action: choice.action };
@@ -28329,7 +28356,7 @@ async function prepareUploads(arr, _place, epoch, held) {
             existing.add(name);
         }
     }
-    uploadManager.noteSkipped(skipped, _place);
+    uploadManager.noteSkipped(skipped, _place, arr[0].doing);
 
     if (toUpload.length) {
         // Zero-knowledge vault: encrypt each file in the browser BEFORE it enters
@@ -29214,7 +29241,7 @@ async function openVaultGrantModal(options) {
     const sharing = (options && options.sharing) || null;     // the file this vault was made for, a moment ago
     const about = document.getElementById('vault-grant-about');
     about.hidden = !sharing;
-    about.textContent = sharing ? `Choose who can open "${sharing}". It is being copied into this new vault, which `
+    about.textContent = sharing ? `Choose who can open "${sharing}". It goes into this new vault, which `
         + 'holds nothing else. You can add more people later, or take somebody out again.' : '';
     document.getElementById('vault-grant-search').value = '';
     vaultGrantSearchSeq++;   // invalidate any in-flight search from a previous open

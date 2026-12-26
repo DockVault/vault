@@ -263,7 +263,7 @@ def test_what_an_entry_replaces_travels_on_the_entry_and_names_no_upload():
     # (mutation: derive it after the conflict loop -> red.)
     assert code.index("for (const file of arr) _picked.set(file, await _indexOf(_named(file)));") \
         < code.index("const _nameIsHeld = (file) =>") \
-        < code.index("resolveUploadConflict(picked, autoName, by, { mayNot })")
+        < code.index("resolveUploadConflict(picked, autoName, by, { mayNot,")
 
 
 def test_who_an_upload_replaces_run_against_the_shipped_resolver():
@@ -903,7 +903,9 @@ process.stdout.write(JSON.stringify({ taken: ask('taken', { words: '20 B by olga
     mayNot: ask('taken', { words: '', canReplace: false }),
     noRight: ask('taken', { words: '20 B', canReplace: false, mayNot: true, wasThere: true }),
     first: ask('file', { mayNot: true }),
-    upload: ask('upload'), broken: ask('broken'), row: els.row.style.display, file: ask('file'), unsaid: ask(undefined) }));
+    upload: ask('upload'), broken: ask('broken'), row: els.row.style.display, file: ask('file'), unsaid: ask(undefined),
+    button: [{ brought: true }, {}, undefined].map((there) => { ask('file', there);
+        return els['uc-confirm'].textContent; }) }));
 """
     done = subprocess.run([node, "-"], input=with_it(harness), capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -928,6 +930,8 @@ process.stdout.write(JSON.stringify({ taken: ask('taken', { words: '20 B by olga
     existing = ["File already exists", "already exists in this folder.", "Replace the existing file"]
     assert out["first"] == [*existing, "none", False, True], out["first"]
     assert out["file"] == existing and out["unsaid"] == existing      # and it is set back every time
+    # Nobody uploads a file that comes from another vault. (mutation: one word for both -> red.)
+    assert out["button"] == ["Go on", "Upload", "Upload"]
     # The page has the places the wording goes, and what a replacement ends is said beside the choice.
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     for anchor in ('id="uc-title"', 'id="uc-what"', 'id="uc-replace-label"', 'id="uc-may-not"',
