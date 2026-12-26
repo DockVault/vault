@@ -493,7 +493,8 @@
 .cal-mine .cal-f { flex: 1 1 9rem; margin: 0; }
 .cal-mine .cal-f:first-child { flex-basis: 15rem; }    /* the reminder says a whole sentence */
 .cal-answer { display: grid; flex: 1 1 100%; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; }
-.cal-answer :is(.cal-again, .cal-answers, input) { grid-column: 1 / -1; }
+/* What was answered has the line for itself, but for a series: there the choice of times stands beside it. */
+.cal-answer :is(.cal-again, .cal-answers, input, p:not(:has(+ select))) { grid-column: 1 / -1; }
 .cal-own h4 { margin: 0 0 .5rem; font-size: var(--text-sm); color: var(--text-secondary); }
 .cal-form .cal-own { padding-top: .85rem; border-top: 1px solid var(--surface-3); }
 .cal-theirs { margin-bottom: .85rem; }

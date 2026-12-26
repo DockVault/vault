@@ -1441,6 +1441,17 @@ def test_a_reminder_is_for_this_person_alone_and_saved_at_once(win, people):
     assert people.read("ada", id_)["event"]["mine"]["reminder_minutes"] is None
 
 
+@pytest.mark.parametrize("width", [360, 390])
+def test_what_was_answered_stands_on_one_line_of_a_phone(win, people, width):
+    """It has the whole width, so it does not break in the middle with the room beside it empty."""
+    win.page.set_viewport_size({"width": width, "height": 760})
+    win.open("bob", people.save("ada", people.new("ada", "bob")))
+    said = win.box.locator(".cal-answer > p")
+    expect(said).to_have_text("You have not answered yet.")
+    assert said.evaluate("""p => { const all = document.createRange(); all.selectNodeContents(p);
+        return all.getClientRects().length; }""") == 1
+
+
 def test_whoever_says_no_is_offered_no_reminder(win, people):
     """Nobody is reminded of what they said no to, and it takes none of their time. Another answer brings both back."""
     id_ = people.save("ada", people.new("ada", "bob"))
