@@ -883,7 +883,14 @@ def test_a_wide_picture_fills_a_wide_tile_is_whole_in_an_upright_one_and_a_tap_s
         expect(look).to_be_hidden(timeout=10000)
         expect(b.locator(".group-call-stage")).to_be_focused()
         assert b.locator(tile).get_attribute("title") == "", "a tap there changes nothing"
-    for page in (a, b):
+        # And when the person goes.
+        a.locator(".group-call-stage").get_by_role("button", name="Turn the camera on").click()
+        whole.focus(timeout=15000)
+        expect(whole).to_be_focused()
+        a.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+        expect(b.locator(tile)).to_have_count(0, timeout=15000)
+        expect(b.locator(".group-call-stage")).to_be_focused()
+    for page in ((a, b) if fit == "contain" else (b,)):
         page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
     assert errors == [], errors
 
