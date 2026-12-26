@@ -1,11 +1,11 @@
 """Live: a password someone else set is recorded, taken back when its account is made an administrator,
-and keeps an administrator from approving held changes until they set their own.
+and keeps an administrator from approving held changes until 14 days after they set their own.
 
 A user who manages users makes a reset link for U and sets U's password with it; an administrator
 promotes U: the password stops working, U's session ends, a reset link reaches U's own inbox (with a
 mail sink), and U sets their own. Without email the promoting administrator gets the link to hand over.
 Each promotion route does it. An administrator whose password another administrator chose may not
-approve a held change until they change it. At start, accounts from before the columns are marked from
+approve a held change until 14 days after they changed it. At start, accounts from before the columns are marked from
 the audit log. test_password_origin.py covers the rules offline.
 """
 import re
@@ -173,8 +173,12 @@ def test_an_administrator_holding_a_password_another_chose_may_not_approve(admin
         assert listed[change_id]["cannot_approve"] == "You cannot approve this: your password was set by someone else."
         refused = fay_client.post(f"/admin/credential-requests/{change_id}/approve")
         assert refused.status_code == 403 and "Your current password was set by someone else" in refused.text
-        # Once fay sets her own, she may.
+        # Her own does not make her one at once: whoever chose the other could have set it as her.
         fay_client = _set_own_password(fay)
+        refused = fay_client.post(f"/admin/credential-requests/{change_id}/approve")
+        assert refused.status_code == 403 and "in the last 14 days your password was" in refused.text
+        # 14 days later she may.
+        make_independent(fay["id"])
         approved = fay_client.post(f"/admin/credential-requests/{change_id}/approve")
         assert approved.status_code == 200, approved.text
 

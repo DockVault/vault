@@ -39,7 +39,7 @@ def _grant(lineage=(), granted_at=OLD):
 def test_credential_changes_uses_the_one_rule_and_its_reasons():
     assert cc.refusal_reason is ind.refusal_reason
     for name in ("ASKED", "OWN_ACCOUNT", "REQUESTER_GONE", "MADE_BY_REQUESTER", "MADE_REQUESTER", "CHANGED_ACCOUNT",
-                 "BECAME_ADMIN_AFTER", "NEW_ADMIN", "PASSWORD_NOT_OWN", "TENURE"):
+                 "BECAME_ADMIN_AFTER", "NEW_ADMIN", "PASSWORD_NOT_OWN", "SIGN_IN_CHANGED", "TENURE"):
         assert getattr(cc, name) is getattr(ind, name), name
     assert ind.TENURE == timedelta(days=14)
     tree = ast.parse((ROOT / "app" / "core" / "credential_changes.py").read_text(encoding="utf-8"))
@@ -47,13 +47,14 @@ def test_credential_changes_uses_the_one_rule_and_its_reasons():
     assigned = {t.id for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
     assert "refusal_reason" not in defined
     assert not assigned & {"ASKED", "OWN_ACCOUNT", "MADE_BY_REQUESTER", "MADE_REQUESTER", "CHANGED_ACCOUNT",
-                           "BECAME_ADMIN_AFTER", "NEW_ADMIN", "PASSWORD_NOT_OWN", "TENURE", "REQUESTER_GONE"}
+                           "BECAME_ADMIN_AFTER", "NEW_ADMIN", "PASSWORD_NOT_OWN", "SIGN_IN_CHANGED", "TENURE",
+                           "REQUESTER_GONE"}
 
 
 def test_the_reasons_are_distinct():
     reasons = [ind.ASKED, ind.OWN_ACCOUNT, ind.REQUESTER_GONE, ind.MADE_BY_REQUESTER, ind.MADE_REQUESTER,
-               ind.CHANGED_ACCOUNT, ind.BECAME_ADMIN_AFTER, ind.NEW_ADMIN, ind.PASSWORD_NOT_OWN, ind.MADE_BY_SUBJECT,
-               ind.MADE_SUBJECT, ind.CREATED_SUBJECT, ind.MADE_BY_CREATOR, ind.MADE_CREATOR, ind.CHANGED_SUBJECT,
+               ind.CHANGED_ACCOUNT, ind.BECAME_ADMIN_AFTER, ind.NEW_ADMIN, ind.PASSWORD_NOT_OWN, ind.SIGN_IN_CHANGED,
+               ind.MADE_BY_SUBJECT, ind.MADE_SUBJECT, ind.CREATED_SUBJECT, ind.MADE_BY_CREATOR, ind.MADE_CREATOR, ind.CHANGED_SUBJECT,
                ind.CONCERNED, ind.PROPOSED, ind.MADE_BY_PROPOSER, ind.MADE_PROPOSER]
     assert len(set(reasons)) == len(reasons)
 
@@ -64,13 +65,13 @@ AUDITOR, PROPOSER, APPROVER, MAKER, OTHER, CREATOR = (uuid.uuid4() for _ in rang
 
 
 def _decide(approver=APPROVER, *, requester=AUDITOR, subject=AUDITOR, approver_grant=None, requester_grant=None,
-            subject_grant=None, changed=(), password_by_other=False, created_by=None, creator_grant=None,
+            subject_grant=None, changed=(), sign_in=None, created_by=None, creator_grant=None,
             kept_creator=None, kept_creator_lineage=(), changers=(), concerned=(), proposer=PROPOSER,
             proposer_grant=None, kept_proposer=None, kept_proposer_lineage=()):
     return ind.compliance_refusal_reason(
         approver, requester_id=requester, subject_id=subject, approver_grant=approver_grant,
         requester_grant=requester_grant, subject_grant=subject_grant, changed=set(changed), requested_at=AT,
-        approver_password_set_by_other=password_by_other, subject_created_by=created_by,
+        approver_sign_in=sign_in, subject_created_by=created_by,
         creator_grant=creator_grant, kept_creator=kept_creator, kept_creator_lineage=kept_creator_lineage,
         credential_changers=changers, concerned=concerned, proposer_id=proposer, proposer_grant=proposer_grant,
         kept_proposer=kept_proposer, kept_proposer_lineage=kept_proposer_lineage)
@@ -172,7 +173,8 @@ CASES = [
     ("the auditor approves their own case", {"approver": AUDITOR}, ind.ASKED),
     ("the auditor approves their own grant", {"approver": AUDITOR, "requester": PROPOSER}, ind.OWN_ACCOUNT),
     ("the proposer approves the grant they proposed", {"approver": PROPOSER, "requester": PROPOSER}, ind.ASKED),
-    ("a password someone else set", {"password_by_other": True}, ind.PASSWORD_NOT_OWN),
+    ("a password someone else set", {"sign_in": ind.PASSWORD_NOT_OWN}, ind.PASSWORD_NOT_OWN),
+    ("someone else changed how they sign in", {"sign_in": ind.SIGN_IN_CHANGED}, ind.SIGN_IN_CHANGED),
     ("lineage before creator", {"approver_grant": _grant([AUDITOR]), "created_by": APPROVER}, ind.MADE_BY_REQUESTER),
     ("creator before the creator's lineage", {"created_by": APPROVER, "creator_grant": _grant([APPROVER])},
      ind.CREATED_SUBJECT),

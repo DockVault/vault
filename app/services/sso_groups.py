@@ -569,7 +569,7 @@ def expire_due(db, *, now: Optional[datetime] = None) -> int:
     return len(expired)
 
 
-def approver_refusal(db, approver, request) -> Optional[str]:
+def approver_refusal(db, approver, request, now: Optional[datetime] = None) -> Optional[str]:
     """Why ``approver`` may not decide ``request``, as a reason code, or None: the approver rules of the credential
     changes with no requester (a sign-in asked), and the account must be able to act."""
     from app.core import admin_grants, independence
@@ -581,7 +581,7 @@ def approver_refusal(db, approver, request) -> Optional[str]:
     return independence.refusal_reason(approver.id, requester_id=None, approver_grant=grants.get(approver.id),
                                        requester_grant=None, changed=changed, requested_at=request.requested_at,
                                        target_id=request.user_id,
-                                       approver_sign_in=independence.sign_in_refusals(db, [approver])[approver.id])
+                                       approver_sign_in=independence.sign_in_refusals(db, [approver], now)[approver.id])
 
 
 def decision_refusal(db, request, approver, *, now: Optional[datetime] = None) -> Optional[Conflict]:
@@ -617,7 +617,7 @@ def decision_refusal(db, request, approver, *, now: Optional[datetime] = None) -
     held_by_rule = auditor_rights.promotion_refusal(db, user)
     if held_by_rule:
         return Conflict("auditor_right", held_by_rule)
-    why = approver_refusal(db, approver, request)
+    why = approver_refusal(db, approver, request, now)
     if why is not None:
         return Conflict(why, REFUSAL_TEXTS.get(why, "You may not decide this request."))
     return None
@@ -630,7 +630,7 @@ def denial_refusal(db, request, approver, *, now: Optional[datetime] = None) -> 
     conflict = decision_refusal(db, request, approver, now=now)
     if conflict is None or conflict.code not in NO_LONGER_GRANTABLE:
         return conflict
-    why = approver_refusal(db, approver, request)
+    why = approver_refusal(db, approver, request, now)
     return Conflict(why, REFUSAL_TEXTS.get(why, "You may not decide this request.")) if why is not None else None
 
 

@@ -7,7 +7,8 @@ administrator creates the account with a password; cleared when the person chang
 different one), uses a link they asked for, or joins by invitation or sign-up. When such an account is
 made an administrator, on each route that does it, the password is made unusable, its sessions end, and a
 reset link goes to the person's own inbox (or, when no email can go, to the promoting administrator to
-hand over). An administrator whose current password someone else set may not approve a held change.
+hand over). An administrator whose current password someone else set may not approve a held change
+(test_second_person_sign_in.py has what follows once they set their own).
 Existing accounts are filled from the audit log once. test_password_origin_live.py drives the routes on a
 running stack.
 """
@@ -466,10 +467,10 @@ def _independent(db, *names):
 def test_the_rule_refuses_an_approver_whose_password_someone_else_set():
     kw = dict(requester_id="r", approver_grant=None, requester_grant=None, changed=set(),
               requested_at=datetime.utcnow(), target_id="t")
-    assert cc.refusal_reason("a", **kw) is None
-    assert cc.refusal_reason("a", approver_password_set_by_other=True, **kw) == cc.PASSWORD_NOT_OWN
+    assert cc.refusal_reason("a", approver_sign_in=None, **kw) is None
+    assert cc.refusal_reason("a", approver_sign_in=cc.PASSWORD_NOT_OWN, **kw) == cc.PASSWORD_NOT_OWN
     # The rules before it keep their precedence.
-    assert cc.refusal_reason("r", approver_password_set_by_other=True, **kw) == cc.ASKED
+    assert cc.refusal_reason("r", approver_sign_in=cc.PASSWORD_NOT_OWN, **kw) == cc.ASKED
 
 
 def test_an_administrator_holding_a_password_someone_else_set_may_not_approve(db, world):

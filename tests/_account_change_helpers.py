@@ -84,13 +84,17 @@ def make_independent(admin_id, *, days=15):
     operator had made it an administrator ``days`` ago with the host tool: no maker among the
     administrators, no lineage. And an approver must hold a password of their own, while the account's
     was chosen by the administrator who created it (app/core/password_origin.py): it is recorded as the
-    account's own, as if its holder had changed it."""
+    account's own, as if it always had been. Nobody else changed how the account signs in lately either
+    (independence.sign_in_refusals): what was changed for it is dated back as far as its record."""
     psql(f"UPDATE admin_grants SET granted_by_id = NULL, granted_by_name = 'operator@host', "
          f"granted_at = (now() AT TIME ZONE 'utc') - interval '{int(days)} days', lineage = '[]' "
          f"WHERE user_id = '{admin_id}'")
     assert psql(f"SELECT granted_by_id IS NULL, lineage::text FROM admin_grants "
                 f"WHERE user_id = '{admin_id}'") == "t|[]", "no record to rewrite"
-    psql(f"UPDATE users SET password_set_by = NULL, password_set_by_other_at = NULL WHERE id = '{admin_id}'")
+    psql(f"UPDATE users SET password_set_by = NULL, password_set_by_other_at = NULL, "
+         f"password_set_by_other_ended_at = NULL WHERE id = '{admin_id}'")
+    psql(f"UPDATE credential_changes SET applied_at = applied_at - interval '{int(days)} days' "
+         f"WHERE target_user_id = '{admin_id}'")
 
 
 def notifications(client, ntype=None):
