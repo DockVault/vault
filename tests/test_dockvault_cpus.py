@@ -350,6 +350,29 @@ def test_a_backup_restored_where_there_is_no_env_yet_gets_the_cores_of_the_machi
     assert tool.done[-1] == ("started", "2") and "Set VAULT_CPUS=2 in .env." in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("line, profile", [("", "combined"), ("COMPOSE_PROFILES=\n", "combined"),
+                                           ("COMPOSE_PROFILES=split\n", "split")])
+def test_a_backup_without_a_profile_is_looked_at_as_one_container(tmp_path, monkeypatch, capsys, line, profile):
+    """Compose takes its environment before .env, and an empty profile there leaves the vault out of its answer."""
+    tool, args = _restore_tool(tmp_path, monkeypatch, "", 4)
+    backup = tmp_path / "bundle" / "env"
+    backup.write_text(backup.read_text(encoding="utf-8").replace("COMPOSE_PROFILES=combined\n", line),
+                      encoding="utf-8", newline="")
+    monkeypatch.delenv("COMPOSE_PROFILES", raising=False)
+    asked = []
+
+    def run_dc(*_args, env=None, **_kw):
+        asked.append((env or {}).get("COMPOSE_PROFILES"))
+        name = {"combined": "vault", "split": "vault-api"}.get(asked[-1], "vault-db")
+        limits = {} if name == "vault-db" else {"mem_limit": "200", "memswap_limit": "100"}
+        return _Proc(0, json.dumps({"services": {name: limits}}))
+    monkeypatch.setattr(tool, "_run_dc", run_dc)
+    with pytest.raises(SystemExit):
+        tool._do_restore(args)
+    assert asked == [profile] and "stopped" not in tool.done
+    assert "The backup was not restored and nothing was stopped." in capsys.readouterr().out
+
+
 def test_a_backup_this_hosts_own_compose_file_keeps_from_starting_stops_nothing(tmp_path, monkeypatch, capsys):
     tool, args = _restore_tool(tmp_path, monkeypatch, "", 1, own=3)
     before = (tmp_path / ".env").read_bytes()

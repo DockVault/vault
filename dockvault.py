@@ -10702,6 +10702,8 @@ class DockVault:
         file of the operator's own gives is refused (SystemExit). Where Compose cannot say, the restore goes on."""
         names = [name for _k, name, _d in MEMORY_ENV_KEYS + CPU_ENV_KEYS] + ["COMPOSE_PROFILES"]
         values = {name: value or "" for name, value in compose_env_values(env_text, names).items()}
+        # No line is one container; an empty profile would leave the vault out of what Compose lists.
+        values["COMPOSE_PROFILES"] = values.get("COMPOSE_PROFILES") or "combined"
 
         def services():
             # Compose prefers its environment to .env: the backup's figures, without its .env on the disk.
