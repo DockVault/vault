@@ -203,6 +203,24 @@ def test_a_refused_export_costs_no_code_and_is_recorded(db, people, storage, cod
     assert len(_refused(db)) == 5
 
 
+def test_an_export_is_prepared_and_fetched_with_an_unlock_from_before_the_session_was_renewed(db, people, storage,
+                                                                                              codes, monkeypatch):
+    """Mutation: the fetch asked for the session, or for no account's sign-in: refused, caught."""
+    pv = _vault(db, people.olga, password="argon2-hash")
+    f = _file(db, storage, pv, name="salaries.csv", content=b"name,amount\n")
+    case = _case(db, people, _vaults(pv), can_export=True)
+    unlock = f"{pv.id}={_receipt(case, pv, people.uma)}"            # given for SESSION, here the sign-in
+    people.uma._sign_in_id = SESSION
+    monkeypatch.setattr(api, "_current_session_hash", lambda request: "the-session-after")
+    prepared = _prepare(db, people, case, [f], unlock=unlock)
+    people.uma._sign_in_id = "another-sign-in"
+    _, err = _call(_fetch, db, people, case, prepared["export_id"], unlock=unlock)
+    assert err.detail["reason"] == ca.LOCKED
+    people.uma._sign_in_id = SESSION
+    data = _body(_fetch(db, people, case, prepared["export_id"], unlock=unlock))
+    assert _archive(data).read(_manifest(_archive(data))["files"][0]["entry"]) == b"name,amount\n"
+
+
 def test_a_password_vault_exports_once_unlocked_and_the_override_marks_the_row(db, people, storage, codes, settings):
     pv = _vault(db, people.olga, password="argon2-hash")
     f = _file(db, storage, pv, name="salaries.csv", content=b"name,amount\n")

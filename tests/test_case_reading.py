@@ -451,6 +451,32 @@ def test_the_right_password_gives_a_receipt_for_this_case_and_the_wrong_one_is_r
     assert all("right-password" not in str(r.details) and "wrong" != r.details.get("password") for r in rows)
 
 
+def test_an_unlock_outlives_the_session_it_was_given_in_and_not_the_sign_in(db, people, storage, attempts,
+                                                                            vault_password, monkeypatch):
+    """The folders, a file and the events of the case. Mutations: any of them asked for the session, or for no
+    account's sign-in, so that the renewed session is refused: caught."""
+    pv = _vault(db, people.olga, password="argon2-hash")
+    f = _file(db, storage, pv)
+    case = _case(db, people, _vaults(pv))
+    people.uma._sign_in_id = "sign-in-1"
+    given = f"{pv.id}={_unlock(db, people, case, pv, 'right-password')['receipt']}"
+
+    def opens():
+        tree = _tree(db, people, case, vault=pv, unlock=given)
+        _, content = _call(_content, db, people, case, f, unlock=given)
+        events = api._activity_case(db, people.uma, str(case.id), _RequestOfThePage({"X-Case-Unlock": given}))
+        return f.original_name in str(tree), content is None, events.unlocked == {str(pv.id)}
+    monkeypatch.setattr(api, "_current_session_hash", lambda request: "the-session-after")
+    assert opens() == (True, True, True)
+    people.uma._sign_in_id = "sign-in-2"
+    assert opens() == (False, False, False)
+
+
+class _RequestOfThePage:
+    def __init__(self, headers):
+        self.headers = headers
+
+
 def test_the_throttle_is_the_auditors_for_the_vault_across_cases(db, people, storage, attempts, vault_password):
     pv = _vault(db, people.olga, password="argon2-hash")
     first, second = _case(db, people, _vaults(pv)), _case(db, people, _vaults(pv))

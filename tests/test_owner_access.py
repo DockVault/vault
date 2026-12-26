@@ -240,6 +240,23 @@ def test_the_routes(db, people, monkeypatch):
     assert cr.my_compliance_access(request, x_owner_unlock=None, current_user=people.olga, db=db)["unseen"] == []
 
 
+def test_an_owners_unlock_outlives_the_session_it_was_given_in_and_not_the_sign_in(db, people, monkeypatch):
+    """Mutations: given or asked for the session, or for no account's sign-in: caught."""
+    locked = _vault(db, people.olga, password="hash")
+    monkeypatch.setattr(receipts, "check_password", lambda user, vault, password: None)
+    asked, real = [], oa.unlocked_vaults
+    monkeypatch.setattr(oa, "unlocked_vaults", lambda *a, **k: asked.append(real(*a, **k)) or asked[-1])
+    people.olga._sign_in_id = "sign-in-1"
+    given = cr.unlock_my_vault_names(locked.id, cr.OwnerUnlock(password="right"), request=None,
+                                     current_user=people.olga, db=db)["receipt"]
+    monkeypatch.setattr(api, "_current_session_hash", lambda request: "the-session-after")
+    for sign_in in ("sign-in-1", "sign-in-2"):
+        people.olga._sign_in_id = sign_in
+        cr.my_compliance_access(SimpleNamespace(headers={}), x_owner_unlock=f"{locked.id}={given}",
+                                current_user=people.olga, db=db)
+    assert asked == [{str(locked.id)}, set()]
+
+
 def test_the_unlock_route_checks_the_password_on_the_vaults_throttle_and_records_it(db, people, monkeypatch):
     locked = _vault(db, people.olga, password="hash")
     monkeypatch.setattr(api, "_current_session_hash", lambda request: "s")
