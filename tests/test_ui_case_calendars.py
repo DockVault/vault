@@ -21,7 +21,7 @@ from _auditor_helpers import forget_grants, grant_right, new_auditor_account, tw
 from _owner_notice_helpers import approved_case, forget_cases, owner_with_vault
 from conftest import BASE_URL
 from test_ui_compliance import (
-    JUSTIFICATION, NOTE, PHONE, _close, _compliance, _confirm_dialog, _errors, _fits, _login, _page, _step_up)
+    JUSTIFICATION, NOTE, PHONE, _close, _compliance, _confirm_dialog, _errors, _fits, _login, _page, _step_up, _tab)
 
 pytestmark = pytest.mark.ui
 
@@ -256,3 +256,44 @@ def test_a_case_of_calendars_alone_on_a_phone(browser: Browser, world, ui):
         assert _errors(page) == [], _errors(page)
     finally:
         _close(page)
+
+
+def test_a_hold_placed_on_its_own_can_keep_a_calendar(browser: Browser, world):
+    """The hold sheet offers a person's calendar beside their vaults and chats; the hold's card names it, and the
+    person reads on their page that a legal hold keeps what is deleted or changed there (and that nothing is read)."""
+    ada, _ada_c, codes = world["admins"]["ada"]
+    olga = world["olga"]
+    page, o = _page(browser, "v2", at=BASE_URL), _page(browser, "v2", at=BASE_URL)
+    try:
+        _login(page, ada, codes)
+        _compliance(page)
+        _tab(page, "holds")
+        expect(page.locator(".cmp-toolbar")).not_to_contain_text("does not cover calendars")
+        page.locator(".cmp-place-hold").click()
+        sheet = page.locator("#cmp-hold-sheet.active")
+        sheet.locator("textarea").nth(0).fill(JUSTIFICATION)
+        sheet.locator("textarea").nth(1).fill(NOTE)
+        sheet.locator(".cmp-pick-row input").fill(olga["_username"])
+        sheet.get_by_role("button", name="Find vaults").click()
+        sheet.locator(f'input[data-picks="person_events:{olga["id"]}"]').check()
+        sheet.locator(f'input[data-vault-id="{world["vid"]}"]').check()
+        sheet.locator(".cmp-hold-go").click()
+        _step_up(page, ada, codes)
+        card = page.locator('.cmp-hold:has(.cmp-status[data-status="hold_only"])',
+                            has_text="the calendar of " + olga["_username"])
+        expect(card).to_be_visible(timeout=15000)
+        case_id = card.get_attribute("data-case-id")
+        world["cases"].append(case_id)
+
+        _login(o, olga)
+        o.evaluate("() => openMyAccess()")
+        mine = o.locator(f'#my-access-modal .my-access-case[data-case-id="{case_id}"]')
+        expect(mine.locator(".my-access-calendar-covers")).to_contain_text(
+            "a legal hold keeps what is deleted or changed", timeout=15000)
+        expect(mine.locator(".my-access-calendar-read")).to_have_count(0)
+        expect(mine).not_to_contain_text("No events read or exported so far.")
+        for p in (page, o):
+            assert _errors(p) == [], _errors(p)
+    finally:
+        for p in (page, o):
+            _close(p)

@@ -549,7 +549,7 @@ def _hold_view(db, case, viewer, now) -> dict:
     """A case's holds, counts and sizes only: per vault its id and the hold's dates and people; what the hold keeps
     of all its vaults (for its auditor, only what it kept itself); and what ``viewer`` may do now (with why not)."""
     from sqlalchemy import func
-    from app.core import case_chats
+    from app.core import case_chats, case_events
     from app.core import legal_holds as holds
     from app.core.models import HeldFile, HeldFolder, LegalHoldVault
     rows = (db.query(LegalHoldVault).filter(LegalHoldVault.case_id == case.id)
@@ -563,6 +563,9 @@ def _hold_view(db, case, viewer, now) -> dict:
     # counts and names them, each person or room the case no longer reads marked so.
     chats = case_chats.asked(db, case) or case_chats.recorded(db, case)
     chats_of = case_chats.whose_names(db, case, viewer, held=True) if chats else None
+    # The same of the calendars: their events, kept as they were at each change while the hold stands.
+    calendars = case_events.asked(db, case) or case_events.recorded(db, case)
+    calendars_of = case_events.whose_names(db, case, held=True) if calendars else None
 
     def may(refusal):
         why = refusal(db, case, viewer, now)
@@ -582,8 +585,10 @@ def _hold_view(db, case, viewer, now) -> dict:
                    "standing": r.released_at is None} for r in rows],
         "kept": {"files": int(kept_files or 0), "bytes": int(kept_bytes or 0), "folders": int(kept_folders or 0),
                  **({"messages": case_chats.kept_messages(
-                     db, case, holds=None if acts_as_admin(viewer) else rows)} if chats else {})},
-        "chats_of": chats_of,
+                     db, case, holds=None if acts_as_admin(viewer) else rows)} if chats else {}),
+                 **({"events": case_events.kept_events(
+                     db, case, holds=None if acts_as_admin(viewer) else rows)} if calendars else {})},
+        "chats_of": chats_of, "calendars_of": calendars_of,
         "chats_no_longer_read": any(x["no_longer_read"] for found in (chats_of or {}).values() for x in found),
         "you_may": {"confirm": may(_confirm_refusal), "review": may(_review_refusal),
                     "release": may(_release_refusal), "undo_release": may(_undo_refusal)},

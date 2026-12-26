@@ -165,6 +165,12 @@ again where a save holds an event and waits for the turn. The purge takes each e
 as the chats' purge does, and leaves what an approval or an undo holds for its next pass. App code:
 `app/core/kept_calendar.py`.
 
+The person whose calendar a hold covers is told as an owner is, at each step of the hold, also when the hold was placed
+on its own and reads nothing; the case is on their page, which says that a legal hold keeps what is deleted or changed
+in their calendar. The hold's card names whose calendars it covers and counts the events kept. A release before 0.43.0
+has no calendar: while a case that is not closed asks for one it does not start (`cases-asking-for-calendars`); once
+the case is closed, what its hold kept waits for the purge of this release, which nothing of an earlier one touches.
+
 ## 4. Reading
 
 The case's auditor, inside its window, opens **Chats** beside the case's files: the conversations covered, the people in

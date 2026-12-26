@@ -352,11 +352,19 @@ def test_who_was_left_out_later_goes_on_seeing_the_case(db, people):  # noqa: F8
 
 def test_a_hold_placed_on_its_own_tells_whose_calendar_it_keeps_at_every_step(db, people):  # noqa: F811
     """Nobody reads a calendar through it, and it keeps what is changed or deleted there: the person is told so, as
-    the owners are, and finds the case on their page. Mutations: the calendar left out of the hold's notices, or a
-    case without days of access left out of the page: caught."""
-    _event(db, people.otto)
+    the owners are, and finds the case on their page; the hold's card names whose calendar it is and counts the events
+    kept. Mutations: the calendar left out of the hold's notices, or a case without days of access left out of the
+    page: caught."""
+    event = _event(db, people.otto)
     case = holds.place_hold_only(db, people.carl, [people.v1.id], calendars=_calendars(people.otto), **WHY)
     db.commit()
+    db.add_all([m.HeldCalendarEvent(id=event.id, revision=1, kept_at=datetime.utcnow(), kept_reason="replaced"),
+                m.HeldCalendarPerson(event_id=event.id, user_id=people.otto.id, revision=1,
+                                     kept_at=datetime.utcnow(), kept_reason="replaced")])
+    db.commit()
+    view = cr._hold_view(db, case, people.ada, THEN)
+    assert view["calendars_of"] == [{"user_id": str(people.otto.id), "username": "otto", "no_longer_read": False}]
+    assert view["kept"]["events"] == 1 and "messages" not in view["kept"]
     assert _notices(db, "hold_placed")[str(people.otto.id)] == {"vaults": 0, "calendar": True}
     (note,) = db.query(m.Notification).filter_by(user_id=people.otto.id).all()
     assert note.title == "Legal hold on your calendar"

@@ -134,12 +134,33 @@ def tells(db, case, user_id) -> bool:
         str(who) for who in ever(db, case)}
 
 
-def whose_names(db, case) -> list:
-    """The people whose calendars ``case`` covers, for who may read whom the case is about."""
+def whose_names(db, case, *, held: bool = False) -> list:
+    """The people whose calendars ``case`` covers, for who may read whom the case is about. ``held`` adds those a
+    narrowing left out, whose events the case's records go on covering under its hold, each marked
+    ``no_longer_read``."""
     from app.core import chat
-    whose = subjects(db, case)
+    read = subjects(db, case)
+    whose = ever(db, case) if held else read
     names = chat._usernames(db, whose)
-    return [{"user_id": str(who), "username": names.get(str(who))} for who in whose]
+    return [{"user_id": str(who), "username": names.get(str(who)),
+             **({"no_longer_read": who not in read} if held else {})} for who in whose]
+
+
+def kept_events(db, case, *, holds=None) -> int:
+    """How many events ``case`` covers have something kept under a legal hold. With ``holds`` (the case's, for its
+    auditor) only what was kept while one of them stood: what another case kept before or after is another
+    investigation's."""
+    from sqlalchemy import and_, false, or_
+    from app.core.models import ComplianceCaseEvent as C, HeldCalendarEvent as K, HeldCalendarPerson as P
+    found = set()
+    for kept in (K, P):
+        column = kept.id if kept is K else kept.event_id
+        q = db.query(column).filter(column.in_(db.query(C.event_id).filter(C.case_id == case.id))).distinct()
+        if holds is not None:
+            q = q.filter(or_(false(), *[and_(kept.kept_at >= h.placed_at, *(
+                [kept.kept_at <= h.released_at] if h.released_at is not None else [])) for h in holds]))
+        found.update(row[0] for row in q)
+    return len(found)
 
 
 # --------------------------------------------------------------------------- the approval

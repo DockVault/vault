@@ -251,7 +251,9 @@
         const box = el('div', 'my-access-calendar');
         box.appendChild(el('div', 'text-tertiary text-sm', 'Your calendar in it'));
         box.appendChild(el('div', 'my-access-calendar-covers', (c.calendar_now ? 'It covers ' : 'It covered ')
-            + 'the events you are in, your own and those you are invited to.'));
+            + 'the events you are in, your own and those you are invited to'
+            + (c.calendar_held ? '; a legal hold keeps what is deleted or changed' : '') + '.'));
+        if (c.hold_only) return box;
         const reads = c.calendar_read || [];
         if (!reads.length) box.appendChild(el('div', 'text-sm', 'No events read or exported so far.'));
         reads.forEach((r) => {
@@ -1094,9 +1096,11 @@
 
     const andList = (xs) => (xs.length > 1 ? xs.slice(0, -1).join(', ') + ' and ' : '') + xs[xs.length - 1];
 
-    // Whose calendars a case covers: "the calendars of olga and otto".
+    // Whose calendars a case covers: "the calendars of olga and otto". A hold's view marks each person the case no
+    // longer reads (its hold keeps their events all the same).
     function calendarsOfText(of) {
-        const whose = (of || []).map((p) => p.username || 'an account since deleted');
+        const whose = (of || []).map((p) => (p.username || 'an account since deleted')
+            + (p.no_longer_read ? ' (held, no longer read by the case)' : ''));
         return whose.length ? 'the calendar' + (whose.length > 1 ? 's' : '') + ' of ' + andList(whose) : 'calendars';
     }
 
@@ -1478,8 +1482,8 @@
             + (f.note ? ' The auditor\'s note: “' + f.note + '”' : '');
     }
 
-    // What else of the person found may be chosen: their chats; their calendar (with ``rooms``: for a case, not for a
-    // hold placed on its own); of each secure room they are in, its vaults (with ``rooms``) and its channels.
+    // What else of the person found may be chosen: their chats; their calendar; of each secure room they are in, its
+    // vaults (with ``rooms``: for a case, not for a hold placed on its own) and its channels.
     // ``also`` holds the chosen ones, by 'kind:id'. Where both are offered, a room's
     // channels chosen without its vaults say that a hold keeps the files the channels point at, which the case opens
     // only with the vaults.
@@ -1503,7 +1507,7 @@
             nodes.push(add('person_chats', out.owner.id, 'Their chats · ' + plural(out.chats, 'conversation'),
                 'Chats of ' + who, 'the chats of ' + who, out.chats));
         }
-        if (rooms && out.calendar) {
+        if (out.calendar) {
             nodes.push(add('person_events', out.owner.id, 'Their calendar · ' + plural(out.calendar, 'event'),
                 'Calendar of ' + who, 'the calendar of ' + who, out.calendar));
         }
@@ -1718,8 +1722,10 @@
             ['Started by', (h.started_by || '–') + ' on ' + day(h.started_at)],
             ['Vaults', plural((h.holds || []).length, 'vault') + (standing.length !== (h.holds || []).length ? ' (' + standing.length + ' standing)' : '')],
             ['Kept so far', plural(h.kept.files, 'file') + ', ' + sizeText(h.kept.bytes) + (h.kept.folders ? ', ' + plural(h.kept.folders, 'folder') : '')
-                + (h.kept.messages ? ', ' + plural(h.kept.messages, 'message') : '')],
+                + (h.kept.messages ? ', ' + plural(h.kept.messages, 'message') : '')
+                + (h.kept.events ? ', ' + plural(h.kept.events, 'event') + ' as they were' : '')],
             ['Chats', h.chats_of ? chatsOfText(h.chats_of) : null],
+            ['Calendars', h.calendars_of ? calendarsOfText(h.calendars_of) : null],
             ['Confirm by', standing.filter((x) => x.confirm_by).map((x) => when(x.confirm_by))[0] || null],
             ['Confirmed', standing.filter((x) => x.confirmed_at).map((x) => when(x.confirmed_at) + ' by ' + (x.confirmed_by || '–'))[0] || null],
             ['Released', (h.holds || []).filter((x) => x.released_at).map((x) => when(x.released_at) + (x.purge_after ? ' · kept files deleted after ' + day(x.purge_after) : ''))[0] || null],
@@ -1752,7 +1758,9 @@
         const off = offNotice(data.access_enabled);
         if (off) out.push(off);
         const bar = el('div', 'cmp-toolbar');
-        bar.appendChild(el('p', 'text-secondary text-sm', 'A legal hold keeps what is deleted from a vault, and from the chats it covers, until it is released. A second administrator confirms it, or it lapses. It does not cover calendars: what people change or delete there is gone.'));
+        bar.appendChild(el('p', 'text-secondary text-sm', 'A legal hold keeps what is deleted from a vault, and '
+            + 'what is deleted or changed in the chats and calendars it covers, until it is released. A second '
+            + 'administrator confirms it, or it lapses.'));
         bar.appendChild(button('Place a hold', 'btn-primary cmp-place-hold', () => openPlaceHold(data)));
         out.push(bar);
         if (!(data.cases || []).length) out.push(el('p', 'text-secondary cmp-empty', 'No legal holds.'));
@@ -1797,14 +1805,19 @@
         const grid = el('div', 'cmp-form-grid');
         grid.append(field('Purpose', purpose), field('Legal basis', basis), field('Assessment reference', lia, 'Needed with legitimate interests.'));
         s.body.append(grid, field('Justification', just), field('Note to the owners', note),
-            field('Vaults and chats: find them by their owner', byOwner,
-                'A hold names at least one vault. Chats are kept only when chosen.'), list, msg);
+            field('Vaults, chats and calendars: find them by their owner', byOwner,
+                'A hold names at least one vault. Chats and calendars are kept only when chosen.'), list, msg);
+        // The chats and the calendars chosen, each as the request names them.
+        const picked = (which) => Array.from(also.values()).filter(which)
+            .map((a) => ({ kind: a.kind, target_id: a.id }));
         const go = button('Place the hold', 'btn-primary cmp-hold-go', async () => {
             if (!chosen.size) { fail(problem(0, null, 'Choose at least one vault.'), msg); return; }
             go.disabled = true;
             try {
                 await cmp('/compliance/holds', { json: { vault_ids: Array.from(chosen.keys()),
-                    chats: Array.from(also.values()).map((a) => ({ kind: a.kind, target_id: a.id })), purpose: purpose.value, legal_basis: basis.value,
+                    chats: picked((a) => a.kind !== 'person_events'),
+                    calendars: picked((a) => a.kind === 'person_events'),
+                    purpose: purpose.value, legal_basis: basis.value,
                     lia_reference: lia.value.trim() || null, justification: just.value.trim(), owner_note: note.value.trim() } });
                 s.close();
                 ok('Placed. Another administrator confirms it, or it lapses.');
