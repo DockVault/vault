@@ -581,7 +581,7 @@ def test_a_form_stays_as_it_is_and_says_who_has_answered_meanwhile(win, people):
     expect(title).to_have_value("Dinner")
     # They are asked again by a new time, and count as such now.
     win.box.get_by_label("Day", exact=True).fill("2027-03-10")
-    win.says("1 person has answered. They are asked again.")
+    win.says("2 people are told. 1 of them has answered and is asked again.")
     win.page.keyboard.press("Escape")
     win.press("Leave")
     win.title("Lunch")
@@ -697,7 +697,7 @@ def test_taking_a_time_asks_first_where_others_have_answered(win, people):
     win.press("Take this time")
     win.title(f"Take {win.when(DAY, '14:30')}?")
     win.says("bob suggested it and is not asked again.")
-    win.says("1 other person has answered. They are asked again.")
+    win.says("2 people are told. 1 of them has answered and is asked again.")
     win.press("Go back")
     assert people.read("ada", id_)["event"]["revision"] == 1
     win.press("Take this time")
@@ -1285,16 +1285,16 @@ def test_the_form_says_whose_answers_another_time_takes_away(win, people):
     expect(said).to_be_hidden()
     win.box.get_by_label("Title").fill("Dinner")
     win.box.get_by_label("From", exact=True).fill("11:00")
-    expect(said).to_have_text("1 person has answered. They are asked again.")
+    expect(said).to_have_text("2 people are told. 1 of them has answered and is asked again.")
     win.box.get_by_label("From", exact=True).fill("09:00")
     expect(said).to_be_hidden()
     people.do("cyd", ANSWER, id_, {"answer": "no"})
     win.open("ada", id_)
     win.press("Edit")
     win.box.get_by_label("Day", exact=True).fill("2027-03-02")
-    expect(said).to_have_text("2 people have answered. They are asked again.")
+    expect(said).to_have_text("2 people are told and asked again.")
     win.box.get_by_role("button", name="Take cyd out").click()
-    expect(said).to_have_text("1 person has answered. They are asked again.")
+    expect(said).to_have_text("1 person is told and asked again.")
     win.press("Save")
     win.closed()
     assert win.said() == f"Moved to {win.when('2027-03-02', '09:00')}. 1 person is told."
@@ -1302,7 +1302,7 @@ def test_the_form_says_whose_answers_another_time_takes_away(win, people):
     win.open("ada", id_)
     win.press("Edit")
     win.box.get_by_label("From", exact=True).fill("11:00")
-    expect(said).to_be_hidden()
+    expect(said).to_have_text("1 person is told.")
 
 
 def test_a_time_that_gets_an_event_of_its_own_and_stays_keeps_its_answers(win, people):
@@ -1378,8 +1378,9 @@ def test_the_form_of_a_series_says_whose_answers_do_not_go_along(win, people):
     people.do("bob", ANSWER, id_, {"answer": "yes"})
     people.do("cyd", ANSWER, id_, {"answer": "no", "time": first})
     said = win.box.locator(".cal-again")
-    for which, start, count in (("Only this one", first, "2 people have"), ("Only this one", first + week, "1 person has"),
-                                ("This one and all after it", first + week, "1 person has"), ("The whole series", first, "")):
+    both, one = "2 people are told and asked again.", "2 people are told. 1 of them has answered and is asked again."
+    for which, start, says in (("Only this one", first, both), ("Only this one", first + week, one),
+                               ("This one and all after it", first + week, one), ("The whole series", first, "")):
         win.open("ada", id_, start)
         win.press("Edit")
         win.box.get_by_label(which).check()
@@ -1387,7 +1388,7 @@ def test_the_form_of_a_series_says_whose_answers_do_not_go_along(win, people):
         if which == "Only this one":                            # the same time keeps them
             expect(said).to_have_text("")
             win.box.get_by_label("From", exact=True).fill("12:00")
-        expect(said).to_have_text(f"{count} answered. They are asked again." if count else "")
+        expect(said).to_have_text(says)
 
 
 def test_a_note_that_cannot_be_read_or_says_something_else_is_named(win, people):
@@ -1499,6 +1500,102 @@ def test_only_who_answered_for_the_time_that_is_moved_is_asked_again(win, people
     people.do("cyd", ANSWER, id_, {"answer": "no", "time": first})
     win.move("ada", id_, first + week, day="2027-03-09", clock="09:00", minutes=60)
     win.says("2 people are told. 1 of them has answered and is asked again.")
+
+
+@pytest.mark.parametrize("by_hand", [True, False], ids=["moved", "in the form"])
+def test_a_time_somebody_suggested_is_taken_also_where_it_is_not_pressed(win, people, by_hand):
+    """Whoever suggested the very time was asked again unless the organiser pressed "Take this time".
+    Mutations: the question or the form does not look at what was suggested, says it and does not send it: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    people.do("cyd", ANSWER, id_, {"answer": "yes"})
+    first, later = at(DAY, "09:00") // 1000, [at("2027-03-02", clock) // 1000 for clock in ("10:00", "11:00")]
+    people.do("bob", ANSWER, id_, {"answer": "no", "proposes": later})
+    says = "2 people are told. 1 of them has answered and is asked again."
+    also = " bob suggested it and is not asked again."
+    if by_hand:
+        win.move("ada", id_, first, day="2027-03-02", clock="12:00", minutes=60)
+        expect(win.box.locator(".cal-ask p").last).to_have_text("2 people are told and asked again.")
+        win.move("ada", id_, first, day="2027-03-02", clock="10:00", minutes=60)
+        expect(win.box.locator(".cal-ask p").last).to_have_text(says + also)
+        win.press("Move")
+    else:
+        win.open("ada", id_)
+        win.press("Edit")
+        win.box.get_by_label("Day", exact=True).fill("2027-03-02")
+        expect(win.box.locator(".cal-again")).to_have_text("2 people are told and asked again.")
+        win.box.get_by_label("From", exact=True).fill("10:00")
+        expect(win.box.locator(".cal-again")).to_have_text(says + also)
+        win.press("Save")
+    assert win.closed() == id_
+    said = {one["id"]: [a["answer"] for a in one["answers"] if a["revision"] >= 2]
+            for one in people.read("ada", id_)["event"]["people"]}
+    assert said[people.id["bob"]] == ["yes"] and said[people.id["cyd"]] == []
+
+
+def test_of_what_is_over_nobody_is_told_and_nothing_says_so(win, people):
+    past = {"clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}
+    id_ = people.save("ada", people.new("ada", "bob", when=[{"day": "2026-11-02", **past}]))
+    win.move("ada", id_, at("2026-11-02", "09:00") // 1000, day="2026-11-03", clock="09:00", minutes=60)
+    expect(win.box.locator(".cal-ask p")).to_have_count(1)
+    win.press("More changes")
+    expect(win.box.locator(".cal-again")).to_be_hidden()
+    win.press("Save")
+    win.closed()
+    assert win.said() is None
+    # From what is over to what is to come they are told.
+    win.move("ada", id_, at("2026-11-03", "09:00") // 1000, day=DAY, clock="09:00", minutes=60)
+    expect(win.box.locator(".cal-ask p").last).to_have_text("1 person is told.")
+
+
+# ---- leaving it ----
+
+def _beside(win):
+    """A press beside the window, where the page has the app's own listener for it."""
+    win.page.mouse.click(180, 8)
+
+
+def test_title_and_x_stay_in_sight_when_a_window_is_scrolled(win, people):
+    win.page.set_viewport_size({"width": 360, "height": 520})
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", "dan", text="A long text. " * 60))
+    for form in (False, True):
+        win.open("ada", id_)
+        if form:
+            win.press("Edit")
+        win.box.locator(".modal-content").evaluate("(n) => { n.scrollTop = n.scrollHeight; }")
+        for what in (".modal-header h3", ".modal-close"):
+            assert win.box.locator(what).evaluate("""(n) => { const r = n.getBoundingClientRect();
+                const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+                return top === n || n.contains(top); }"""), f"{what} is not in sight"
+
+
+def test_a_press_beside_the_window_closes_it_and_asks_where_something_was_written(win, people):
+    """It did nothing once a setting in it had been changed, which was saved already.
+    Mutations: any field that is another one holds it, what was written goes unasked, a note does not count: caught."""
+    win.page.evaluate("() => document.addEventListener('click', (e) => Dialogs.backdropClick(e))")
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    win.box.get_by_label("Others see me as").select_option("free")
+    win.says("Saved.")
+    _beside(win)
+    expect(win.box).to_have_count(0)
+    win.open("bob", id_)
+    win.box.get_by_label("A note for the organiser (optional)").fill("I will be late")
+    _beside(win)
+    win.title("Leave without saving?")
+    win.press("Go back")
+    expect(win.box.get_by_label("A note for the organiser (optional)")).to_have_value("I will be late")
+    _beside(win)
+    win.press("Leave")
+    expect(win.box).to_have_count(0)
+    win.open("ada", id_)
+    win.press("Edit")
+    _beside(win)                                                # nothing was typed: the whole window goes, not a step
+    expect(win.box).to_have_count(0)
+    win.open("ada", id_)
+    win.press("Edit")
+    win.box.get_by_label("Title").fill("Dinner")
+    _beside(win)
+    win.title("Leave without saving?")
 
 
 def test_an_end_that_was_pulled_is_asked_about_as_one(win, people):

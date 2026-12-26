@@ -12,9 +12,9 @@
  * server knows the person's time zone; `moved(when, undo, id)` is told of an event moved at once; `readers`: that
  * part of GET /calendar/config; `search(text)` gives people, each { id, name }; `unlock()` asks for the key and answers
  * whether it is open;
- * `saved(id)` is told of what was saved, `says(text)` puts a word in the corner of the page, `kept(habits)` is told of
- * other settings. `kinds`: { now(), kept(sheet) }, the person's own kinds of events as the page has them (a sheet of
- * desk.kinds(), or null), and what is told of others.
+ * `saved(id, when)` is told of what was saved, and when it is where that was written anew; `says(text)` puts a word in
+ * the corner of the page; `kept(habits)` is told of other settings. `kinds`: { now(), kept(sheet) }, the person's own
+ * kinds of events as the page has them (a sheet of desk.kinds(), or null), and what is told of others.
  * Each call gives the dialog.
  */
 (function () {
@@ -236,7 +236,8 @@
                         button('btn btn-danger', away, 'Leave')],
                 });
             }
-            const leaveAll = () => leave(steps.some((one) => one.edited), close);
+            const wrote = (one) => one.edited || Boolean(one.typed && one.typed());
+            const leaveAll = () => leave(steps.some(wrote), close);
             // For the page, when the person signs out or their key is locked: at once, with all its steps.
             made.end = close;
             // Escape goes back a step; from the first one it leaves.
@@ -244,6 +245,8 @@
                 const at = steps.length - 1;
                 if (at) leave(top().edited, () => back(at)); else leaveAll();
             };
+            // A press beside the window is one on its x: it closes, and asks first where something was written.
+            made.beside = leaveAll;
             made.modal.querySelector('.modal-close').addEventListener('click', (event) => {
                 event.stopImmediatePropagation();
                 leaveAll();
@@ -498,7 +501,7 @@
             const cancelled = isGone(sheet);
             const box = el('div', 'cal-sheet');
             let answered = null;
-            const step = {};
+            const step = { typed: () => Boolean(answered && answered.typed().text.trim()) };
             const part = (icon, ...inside) => el('div', 'cal-part', words().icon(icon), el('div', null, ...inside));
             const again = () => reload(W, event.id, at);
             const act = async (work, tell = told) => {
@@ -534,8 +537,7 @@
                 W.go({
                     title: `Take ${shortText([from], false)}?`,
                     box: el('div', 'cal-ask', line(`${W.nameOf(person)} suggested it and is not asked again.`),
-                        line(F.askedAgain(count).replace('person has', 'other person has')
-                            .replace('people have', 'others have'))),
+                        line(F.toldText(desk.toldOf(sheet, draft), count))),
                     foot: [button('btn btn-secondary', () => W.back(), 'Go back'),
                         button('btn btn-primary', save, 'Take this time')],
                 });
@@ -1008,8 +1010,10 @@
             const had = sheet && K.keyOf(sheet.event);
             const kind = kindField(W, had);
             const about = one ? { one } : cut ? { after } : {};
+            let notes = [];                                        // what was suggested to it, once that is read
+            const suggested = async () => { notes = on && !fresh ? await desk.suggested(on) : []; };
             const form = F.mount(box, {
-                again: (draft) => (on && on.event.people.length > 1 ? desk.askedAgain(on, draft, about).length : 0),
+                again: (draft) => (on ? othersHear(W, on, draft, about, notes) : ''),
                 start: begins, me, zone: O.zone, habits: O.habits, readers: O.readers, names: W.names, strange,
                 mine: sheet ? sheet.event.mine : null, single: Boolean(one), search: O.search, kind,
                 busy,
@@ -1028,6 +1032,8 @@
                 await W.run(async () => {
                     const draft = { ...got.draft, id, base: fresh ? null : on };
                     if (one) draft.series = { sheet: on, start: one[0] };
+                    await reading;
+                    if (!fresh) draft.takes = desk.takesOf(on, draft, notes);
                     if (!made) {
                         counts = await W.ask((said) => desk.save(draft, said));
                         if (!counts) return;
@@ -1051,7 +1057,7 @@
                     if (kind && kind.value() !== kind.of(on_)) {
                         await keepKinds(K.given(on_, kind.value())).catch(() => {});
                     }
-                    saved(id);
+                    saved(id, draft.when);
                     W.close();
                     toldOf(counts.told, draft, was_, base && base.state === 'vote');
                 }, async (error) => {
@@ -1060,6 +1066,7 @@
                     const were = on.event.people.map((person) => person.id);
                     on = await desk.readOne(on.event.id);
                     W.learn(on);
+                    await suggested();
                     const came = on.event.people.filter((person) => !were.includes(person.id));
                     if (came.length) {
                         form.join(came.map(({ id: its }) => ({ id: its, name: W.names.get(its) || null })));
@@ -1073,6 +1080,7 @@
                     return true;
                 });
             }
+            const reading = suggested().then(() => { if (notes.length) form.again(); });
             const invites = () => form.people().length > 1;
             const send = button('btn btn-primary', save, 'Save');
             const step = {
@@ -1141,7 +1149,7 @@
                 if (!series && sheet.event.people.length === 1) {
                     const got = await desk.save(desk.draftOf(sheet, { when: [moved] }));
                     if (!got.asks) {
-                        saved(id);
+                        saved(id, [moved]);
                         const as = (list) => JSON.stringify(list);
                         O.moved(when, async () => {
                             const now = await desk.readOne(id);
@@ -1150,14 +1158,15 @@
                                 throw new Error('This event was changed again meanwhile. It stays as it is.');
                             }
                             await desk.save(desk.draftOf(now, { when: [entered] }));
-                            saved(id);
+                            saved(id, [entered]);
                         }, id);
                         return null;
                     }
                 }
+                const notes = series ? [] : await desk.suggested(sheet);
                 const W = open();
                 W.learn(sheet);
-                W.go(time && sheet.words.state === 'planned' ? moveStep(W, sheet, start, when)
+                W.go(time && sheet.words.state === 'planned' ? moveStep(W, sheet, start, when, notes)
                     : formStep(W, { sheet, one: series ? time : null, moved }));
                 return W.made;
             } catch (error) {
@@ -1172,7 +1181,16 @@
                 moved: !l ? { day: when.day, days, allDay: true }
                     : { day: l.day, clock: l.clock, minutes: when.minutes, zone } };
         }
-        function moveStep(W, sheet, start, when) {
+        // What the others in `sheet` hear, and are asked, when it is saved as `draft`.
+        function othersHear(W, sheet, draft, about, notes) {
+            if (sheet.event.people.length < 2 || !D.workable(draft)) return '';
+            const takes = about.one || 'after' in about ? null : desk.takesOf(sheet, draft, notes);
+            const again = desk.askedAgain(sheet, draft, about).filter((id) => !takes || id !== takes.person);
+            return [F.toldText(desk.toldOf(sheet, draft, about), again.length),
+                takes && `${W.nameOf(takes.person)} suggested it and is not asked again.`].filter(Boolean).join(' ');
+        }
+        // `notes`: what was suggested to it. Who suggested the very time it goes to is not asked again.
+        function moveStep(W, sheet, start, when, notes) {
             const { event, words: w } = sheet;
             const { time, moved, series } = movedTo(sheet, start, when);
             const allDay = Boolean(moved.allDay);
@@ -1182,13 +1200,10 @@
             const clock = (at) => words().clockText(T.local(at * 1000, O.zone).clock);
             // Only its end was pulled: then it is the end that is asked about.
             const pulled = !allDay && to[0] === time[0];
-            const others = event.people.length - 1;
-            const again = others ? desk.askedAgain(sheet, draft, series ? { one: time } : {}).length : 0;
+            if (!series) draft.takes = desk.takesOf(sheet, draft, notes);
             const says = `${w.title || 'This event'} was ${pulled ? 'until' : 'on'} `
                 + `${pulled ? clock(time[1]) : shortText(time, allDay)}.`;
-            const asks = !others ? '' : `${some(others, 'person is', 'people are')} told${
-                !again ? '.' : again === others ? ' and asked again.'
-                    : `. ${some(again, 'of them has answered and is', 'of them have answered and are')} asked again.`}`;
+            const asks = othersHear(W, sheet, draft, series ? { one: time } : {}, notes);
             return {
                 title: pulled ? `Let it end at ${clock(to[1])}?` : `Move to ${shortText(to, allDay)}?`,
                 box: el('div', 'cal-ask', line(says), series ? line('The other times of the series stay.') : null,
@@ -1200,7 +1215,7 @@
                     button('btn btn-primary', () => W.run(async () => {
                         const got = await W.ask((said) => desk.save(draft, said));
                         if (!got) return;
-                        saved(draft.id);
+                        saved(draft.id, draft.when);
                         W.close();
                         toldOf(got.told, draft, time);
                     }, async (error) => {
@@ -1208,7 +1223,8 @@
                         const now_ = await desk.readOne(event.id);
                         W.learn(now_);
                         const there = now_.words && movedTo(now_, start, when).time;
-                        W.show(there ? moveStep(W, now_, start, when) : sheetStep(W, now_, start));
+                        const its = there && !series ? await desk.suggested(now_) : [];
+                        W.show(there ? moveStep(W, now_, start, when, its) : sheetStep(W, now_, start));
                         W.say('This event was changed on another page of yours meanwhile.');
                         return true;
                     }), pulled ? 'Save' : 'Move')],

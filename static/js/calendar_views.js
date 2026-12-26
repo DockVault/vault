@@ -999,8 +999,10 @@
             }
         }
         function focusEvent(id) {
-            const x = eventsShown().find((y) => y.t.item.id === id);
-            (x ? x.node : bar.querySelector('h2')).focus({ preventScroll: !x });
+            // In the month and the agenda too, which draw it their own way.
+            const x = [...main.querySelectorAll('[data-key^="event "]:not(.cal-held)')]
+                .find((node) => thing.has(node) && thing.get(node).item.id === id && node.checkVisibility());
+            (x || bar.querySelector('h2')).focus({ preventScroll: !x });
         }
         // Where the held thing would be. The keys go to it while it is moved with them.
         function drawHeld() {
@@ -1205,6 +1207,12 @@
             // Something a person changed in their settings.
             change(more) { Object.assign(O, more); draw(); },
             show(v, day) { go(day || S.day, v); },
+            // To a day, where it is not on the screen already. One that is not a working day shows the whole week.
+            reach(day) {
+                if (!days().includes(day)) go(day);
+                if (!days().includes(day)) go(day, 'week');
+            },
+            shows: (day) => days().includes(day),
             // The event whose window is open is marked; null for none.
             select(id) { S.on = id; if (!S.held) draw(); },
             focus: focusEvent,

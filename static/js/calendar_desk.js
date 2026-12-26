@@ -494,6 +494,43 @@
             return other ? answered.map((person) => person.id) : [];
         }
 
+        /*
+         * How many are told when the event of `sheet` is saved so: those in it, where something that is still to come
+         * goes to another time (app/core/calendar.py _news). Takes what askedAgain() takes.
+         */
+        function toldOf(sheet, { when, months = null, people }, { one = null, after = null } = {}) {
+            const { event, words } = sheet;
+            const others = event.people.filter(({ id }) => id !== event.organiser && people.includes(id)).length;
+            const at = Date.now() / 1000;
+            const ahead = (times) => times.filter(([start, , what = TAKES_PLACE]) => what === TAKES_PLACE && start > at)
+                .map(([start, end]) => `${start} ${end}`).sort();
+            if (!others || (words && one === null && after === null && same(when, words.when)
+                && same(months, words.months))) return 0;
+            const own = new Set(one === null && after === null ? (event.moved || []).map(([start]) => start) : []);
+            const times = timesOf(when.map(spelt), own);
+            const has = months ? [String(months)] : ahead(times);
+            const had = one !== null ? ahead([one.slice(0, 2)]) : ahead(event.times);
+            const other = Boolean(when[0].allDay) !== event.all_day;
+            if (after !== null ? !has.length : same(had, has) && !(other && has.length)) return 0;
+            return others;
+        }
+        /*
+         * Whose suggestion the draft of an event takes, with the number of the answer it came with: { person, number },
+         * or null. `notes`: what notes() found.
+         */
+        function takesOf(sheet, { when, months = null, state = 'planned', people }, notes) {
+            const times = timesOf(when.map(spelt));
+            if (months || state !== 'planned' || times.length !== 1) return null;
+            const its = notes.find((note) => note.proposes && !note.differs && people.includes(note.person)
+                && same(note.proposes, times[0].slice(0, 2)) && sheet.event.people.some(({ id, answers }) =>
+                id === note.person && answers.some((one) => one.time === ALL && one.number === note.number
+                    && one.suggestion === 'made' && one.revision >= sheet.event.asked_revision)));
+            return its ? { person: its.person, number: its.number } : null;
+        }
+        // What was suggested to an event, read only where the vault says that something was.
+        const suggested = async (sheet) => (sheet.event.own && sheet.event.people.some(({ answers }) =>
+            answers.some((one) => one.suggestion === 'made')) ? notes(sheet).catch(() => []) : []);
+
         // The draft that saves a sheet as it is, with `changes`.
         function draftOf(sheet, changes = {}) {
             const { words } = sheet;
@@ -911,7 +948,8 @@
         };
 
         return Object.freeze({
-            read, readOne, open, save, askedAgain, draftOf, split, setTime, giveKeys, cancel, remove, answer, notes,
+            read, readOne, open, save, askedAgain, toldOf, takesOf, suggested, draftOf, split, setTime, giveKeys,
+            cancel, remove, answer, notes,
             kinds, keepKinds, there, mineAll, bringIn,
             leave: tell('POST', 'leave'),
             comeBack: tell('POST', 'come-back'),

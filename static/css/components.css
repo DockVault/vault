@@ -1982,6 +1982,10 @@ details summary:hover {
     overflow: hidden auto;
     pointer-events: none;
 }
+/* While the calendar is in front its messages stand at the lower edge (static/js/calendar.js). */
+.toast-container.is-low:has(+ .main-content > #calendar-section.active) {
+    top: auto; bottom: 0; max-height: 50vh; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+}
 
 .toast {
     background: white;

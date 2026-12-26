@@ -11,7 +11,7 @@
  * { minutes, pause }, readers { choices, proposed }, mine { shows_as, reminder_minutes }, strange (this page
  * cannot work with when it is: that part is shown and not changed), names (id -> name), search(text) -> people,
  * busy({ people, from, to }) -> answers, find() (the button "Find a time"), edited() (something was changed),
- * again({ when, months, people }) -> how many have answered and are asked again when it is saved so.
+ * again({ when, months, people }) -> what the others hear and are asked when it is saved so, as text; '' for nothing.
  *
  * It shows what everybody fills in: the title, when, where, who comes, and who can read it. The rest is behind "More
  * options", which are open from the beginning where the event has something set there.
@@ -260,8 +260,19 @@
     }
 
     // Those whose answers a new time takes away.
-    const askedAgain = (count) => (count === 1 ? '1 person has answered. They are asked again.'
-        : `${count} people have answered. They are asked again.`);
+    // What another time does to the others, in the same words wherever it is saved: `told` of them hear of it, and
+    // `again` of them have answered and are asked again.
+    function toldText(told, again) {
+        const some = (n, one, more) => `${n} ${n === 1 ? one : more}`;
+        if (!told) {
+            return again ? `${some(again, 'person has answered and is', 'people have answered and are')} asked again.`
+                : '';
+        }
+        const says = some(told, 'person is told', 'people are told');
+        if (!again) return `${says}.`;
+        return again >= told ? `${says} and asked again.`
+            : `${says}. ${some(again, 'of them has answered and is', 'of them have answered and are')} asked again.`;
+    }
 
     const AT_FIRST = 5;                                     // how many of the people are shown before "and 12 more"
 
@@ -664,8 +675,8 @@
         // Whose answers another time takes away is said before it is saved.
         function drawAgain() {
             const list = O.again ? whenNow().list : null;
-            const count = list ? O.again({ when: list, months, people: invited.map((p) => p.id) }) : 0;
-            const says = count ? askedAgain(count) : '';
+            const says = list ? O.again({ when: list, months, state: votes ? 'vote' : 'planned',
+                people: invited.map((p) => p.id) }) : '';
             if (again.textContent !== says) again.textContent = says;
         }
         function changed() {
@@ -759,7 +770,7 @@
 
         drawAgain();
         return {
-            draft, span, people: () => [O.me, ...invited].map((p) => ({ ...p })),
+            draft, span, again: drawAgain, people: () => [O.me, ...invited].map((p) => ({ ...p })),
             focus: () => (title.value ? day : title).focus(),
             setTime({ at, minutes }) {
                 const l = T.local(at, zone);
@@ -784,7 +795,7 @@
     }
 
     window.CalendarForm = Object.freeze({
-        mount, repeatText, mineFields, onlyMine, opensPart, reminds, askedAgain, stateOf, face, endsEarly, shorter,
+        mount, repeatText, mineFields, onlyMine, opensPart, reminds, toldText, stateOf, face, endsEarly, shorter,
         parts: Object.freeze({ el, button, input, select, field, group, minuteOf, clockOf, REMIND }),
     });
 }());

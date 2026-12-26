@@ -426,7 +426,7 @@
 .cal-window .modal-header { padding: var(--space-md) var(--space-lg); }
 .cal-window .modal-header h3 { font-size: var(--text-xl); }
 /* what became of the event while its window stands open: below the title, which stays in sight */
-.cal-window .modal-header { flex-wrap: wrap; }
+.cal-window .modal-header { flex-wrap: wrap; position: sticky; top: 0; z-index: 8; background: var(--surface-0); }
 .cal-window .modal-header h3 { flex: 1 1 0; }
 .cal-news {
     flex: 1 1 100%; max-width: none; margin: 0; color: var(--text-primary); font-weight: 600;

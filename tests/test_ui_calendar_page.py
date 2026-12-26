@@ -38,7 +38,7 @@ APP = """([name, id]) => {
         box.dataset.stays = stays;
         box.innerHTML = '<div class="toast-content"><div class="toast-message"></div></div>';
         box.querySelector('.toast-message').textContent = text;
-        document.body.append(box);
+        document.getElementById('toast-container').append(box);
         return box;
     };
     window.Live = { chime() {}, setCount(section, n) {
@@ -70,7 +70,10 @@ class Page:
             self.page.evaluate("() => Calendar.start()")
 
     def open(self):
-        self.page.evaluate("() => Calendar.openPage()")
+        self.page.evaluate("""() => {
+            document.getElementById('calendar-section').classList.add('active');
+            return Calendar.openPage();
+        }""")
         expect(self.root.locator(".cal")).to_be_visible()
         return self.settled()
 
@@ -734,6 +737,81 @@ def test_the_window_over_another_page_follows_too(people):  # noqa: F811
     people.save("ada", people.draft("ada", id_, title="Dinner"))
     people.page.evaluate("() => Calendar.onEvent()")
     page.titled("Dinner")
+
+
+# ---- where one is after saving ----
+
+def _new(page, title, day, clock="10:00", *invited):
+    page.root.get_by_role("button", name="New event").first.click()
+    page.window.get_by_label("Title").fill(title)
+    page.window.get_by_label("Day", exact=True).fill(day)
+    page.window.get_by_label("From", exact=True).fill(clock)
+    for name in invited:
+        page.window.get_by_label("People", exact=True).fill(name)
+        page.window.locator(".cal-found-one", has_text=name).click()
+    page.window.get_by_role("button", name="Send invitations" if invited else "Save", exact=True).click()
+    expect(page.window).to_have_count(0)
+
+
+def test_after_saving_the_calendar_shows_the_event_and_it_has_the_focus(people):  # noqa: F811
+    """A meeting for the week after next was sent, and nothing on the page had become another one.
+    Mutations: the days stay where they are, no focus, a day that is not a working day is gone to and not shown, one
+    that is in sight already moves the days: caught."""
+    page = Page(people, "ada").open()
+    heading = page.root.locator(".cal-bar h2")
+    here = heading.inner_text()
+    _new(page, "This week", "2027-03-04")
+    expect(page.event("This week")).to_be_focused()
+    assert heading.inner_text() == here
+    _new(page, "Later", "2027-03-17", "10:00", "bob")
+    expect(page.event("Later")).to_be_focused()
+    assert heading.inner_text() != here
+    view = lambda name: page.root.get_by_role("button", name=name, exact=True)  # noqa: E731
+    expect(view("Work week")).to_have_attribute("aria-pressed", "true")
+    _new(page, "Race", "2027-03-20")                            # a Saturday, in the work week
+    expect(page.event("Race")).to_be_focused()
+    expect(view("Week")).to_have_attribute("aria-pressed", "true")
+    view("Month").click()
+    here = heading.inner_text()
+    _new(page, "Early in April", "2027-04-02")                  # in sight below March, so it stays March
+    expect(page.root.get_by_role("button", name=re.compile("^Early in April,"))).to_be_focused()
+    assert heading.inner_text() == here
+    view("Agenda").click()
+    _new(page, "Far away", "2027-09-14")
+    expect(page.root.get_by_role("button", name=re.compile("^Far away,"))).to_be_focused()
+
+
+def test_one_week_of_a_series_that_was_moved_has_the_focus(people):  # noqa: F811
+    _series(people, "bob")
+    page = Page(people, "ada").open()
+    page.event("Every week").click()
+    page.window.get_by_role("button", name="Edit", exact=True).click()
+    page.window.get_by_role("button", name="Go on", exact=True).click()
+    page.window.get_by_label("Day", exact=True).fill("2027-03-25")
+    page.window.get_by_role("button", name="Save", exact=True).click()
+    page.titled("Is this bob?")
+    page.window.get_by_role("button", name="Save", exact=True).click()
+    expect(page.window).to_have_count(0)
+    at_ = page.root.locator(".cal-ev:focus")
+    expect(at_).to_contain_text("Every week")
+    assert at_.get_attribute("data-at") == "2027-03-25"
+
+
+def test_the_pages_messages_stand_low_while_no_window_is_open(people):  # noqa: F811
+    """At the upper edge they lay over New event and the way to other days, at the lower one over a window's buttons."""
+    page = Page(people, "ada").open()
+    where = "() => { const r = document.querySelector('.toast').getBoundingClientRect(); return [r.top, r.bottom]; }"
+    for wide in (1280, 390):
+        people.page.set_viewport_size({"width": wide, "height": 800})
+        _new(page, f"At {wide}", "2027-03-04", "10:00", "bob")
+        expect(page.page.locator(".toast")).to_have_count(1)
+        assert page.page.locator(".toast").get_attribute("data-stays") == "undefined", "a word that something is done"
+        assert people.page.evaluate(where)[0] > 600
+        page.event(f"At {wide}").first.click()
+        page.titled(f"At {wide}")
+        assert people.page.evaluate(where)[1] < 300
+        page.shut()
+        people.page.evaluate("() => document.querySelector('.toast').remove()")
 
 
 # ---- what waits for an answer ----

@@ -406,12 +406,15 @@
         if (pressedOn !== dialog) return false;
         if (top() !== dialog) return false;
         if (built.has(dialog) && built.get(dialog).once) return false;
-        return !hasEdits(dialog);
+        return Boolean(built.has(dialog) && built.get(dialog).beside) || !hasEdits(dialog);
     }
 
     function backdropClick(event) {
         const dialog = event && event.target;
         if (!isDialog(dialog) || !backdropRelease(event, dialog)) return false;
+        // One that asks by itself before something typed is lost (``beside``, set on what build() gave) is told.
+        const made = built.get(dialog);
+        if (made && made.beside) { made.beside(); return true; }
         return closeTop();
     }
 

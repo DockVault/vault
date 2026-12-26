@@ -193,6 +193,7 @@
         C.open = Boolean(zkState.privateKey);
         sitDown();
         C.side = el('div', 'cal-beside');
+        low();
         const above = el('div', 'cal-waits');
         C.line = window.CalendarWaits.mount(above, {
             zone: () => C.habits.zone, now: () => Date.now(), open: (id, start) => goTo(id, start),
@@ -245,11 +246,12 @@
         search: async (text) => (await api('GET', `/chat/people?q=${encodeURIComponent(text)}`)).people
             .map((one) => ({ id: one.id, name: one.username })),
         unlock, moved,
-        saved: () => {
+        saved(id, when) {
+            if (when) reach(id, when);
             C.loaded = load();
             askWhatWaits();
         },
-        says: (text) => showToast(text, 'success', 10000),
+        says: (text) => showToast(text, 'success'),
         kinds: { now: () => C.kinds, kept(sheet) { C.kinds = sheet; draw(); } },
         kept(book) {
             C.habits = habitsOf(book);
@@ -278,12 +280,43 @@
         if (!made) return;
         if (generation !== C.generation || locks !== C.locks) { made.end(); return; }
         C.window = made;
+        C.wrote = null;
+        low(false);
         if (id) views.select(id);
         await made.result;
         if (generation !== C.generation) return;
         C.window = null;
-        if (id) { views.select(null); views.focus(id); }
+        low();
+        if (id) views.select(null);
+        if (!C.wrote) {
+            if (id) views.focus(id);
+            return;
+        }
+        // It is another event now, or a new one: that has the focus once it is there, if nobody went on meanwhile.
+        const { event, start } = C.wrote;
+        const place_ = () => {                      // the buttons of the page are made anew with each draw
+            const { activeElement: node } = document;
+            return !node || node === document.body ? '' : node.dataset.key || node;
+        };
+        const at = place_();
+        await C.loaded;
+        if (generation === C.generation && !C.window && ['', at].includes(place_())) views.focus(itemOf(event, start));
     }
+    // An event was saved for `when`: the calendar goes to the next of its times, where none is in sight.
+    function reach(id, when) {
+        const now = Date.now() / 1000;
+        const times = D.timesOf(when).filter((time) => time[2] === D.TAKES_PLACE);
+        if (!times.length) return;
+        const dayOf = ([start]) => T.local(start * 1000, when[0].allDay ? 'UTC' : C.habits.zone).day;
+        const its = times.find((time) => C.views.shows(dayOf(time))) || times.find(([start]) => start > now)
+            || times[0];
+        C.wrote = { event: id, start: its[0] };
+        C.views.reach(dayOf(its));
+    }
+    const itemOf = (id, start) => {
+        const its = C.sheets.get(id);
+        return its && itemsOf(its.sheet).length > 1 ? `${id} ${start}` : id;
+    };
     // Nothing can be written while the key is locked, so that is asked first.
     async function write(make, id) {
         const { generation } = C;
@@ -387,9 +420,8 @@
     // An event of the line: the calendar goes to its day, and it opens over that.
     function goTo(id, start) {
         const { event } = C.sheets.get(id).sheet;
-        if (start) C.views.show(null, T.local(start * 1000, event.all_day ? 'UTC' : C.habits.zone).day);
-        const times = itemsOf(C.sheets.get(id).sheet).length;
-        show(() => C.events.look(id, start), times > 1 ? `${id} ${start}` : id);
+        if (start) C.views.reach(T.local(start * 1000, event.all_day ? 'UTC' : C.habits.zone).day);
+        show(() => C.events.look(id, start), itemOf(id, start));
     }
     // The person's own kinds. Without them every event has the same colour, and that is all.
     async function readKinds() {
@@ -418,6 +450,12 @@
     // ---- a word in the corner ----
 
     // With one thing to press, which takes the word away. It stays about ten seconds, and longer under the pointer.
+    // The page's messages stand at its lower edge while the calendar is in front: at the upper one they lay over New
+    // event and the way to other days. A window has its buttons down there, so with one open they stand as elsewhere.
+    function low(is = true) {
+        const box = document.getElementById('toast-container');
+        if (box) box.classList.toggle('is-low', is);
+    }
     function offer(text, type, label, act) {
         const toast = showToast(text, type, 10000);
         if (!toast) return null;
