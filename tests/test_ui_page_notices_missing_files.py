@@ -266,16 +266,16 @@ def test_a_public_page_heals_and_the_vault_was_asked_nothing_before(vault, page,
     path, script, there = PUBLIC[which]
     name = {"its script": script, "its stylesheet": "public-page.css", "its brand": "brand.js"}[gone]
     vault.leave_out(lambda p: vault.asked.count(path) < 2 and p.endswith("/" + name), "cut")
-    page.add_init_script(ASKS)
     page.goto(path + "#kept")
     page.wait_for_function("() => performance.getEntriesByType('navigation')[0].type === 'reload'")
     expect(page.locator(there)).to_be_visible()
     page.wait_for_timeout(600)
     assert vault.asked.count(path) == 2 and page.url.endswith(path + "#kept")
     expect(note(page)).to_have_count(0)
-    asked = page.evaluate("() => JSON.parse(localStorage.getItem('asks'))")
     if which != "the recording notice":                           # that one reads what everybody may read
-        assert [kind for kind, url in asked if "not-a-real-one" in url] == ["reload"], asked
+        reload_at = len(vault.asked) - 1 - vault.asked[::-1].index(path)
+        link = [i for i, p in enumerate(vault.asked) if "not-a-real-one" in p and p != path]
+        assert link and min(link) > reload_at, vault.asked       # the link was looked up only on the reload
 
 
 @pytest.mark.parametrize("which", list(PUBLIC))
