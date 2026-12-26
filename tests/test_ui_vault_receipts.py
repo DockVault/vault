@@ -8,6 +8,7 @@ from playwright.sync_api import Page, expect
 
 from conftest import unique
 from test_ui_e2e import _login
+from test_ui_what_the_browser_remembers import _on_the_disk
 
 pytestmark = pytest.mark.ui
 
@@ -105,6 +106,39 @@ def test_the_password_goes_out_once_and_is_nowhere_after(page: Page, admin_creds
     assert into and set(into) == {held}
     page.click('.sidebar-item[data-section="vaults"]')           # the vault is left, and what opened it with it
     page.wait_for_function("() => !state.currentVault && !state.vaultKey")
+
+
+def test_neither_the_password_nor_the_open_receipt_reaches_the_disk(playwright, browser_name, browser_type_launch_args,
+                                                                    base_url, admin_creds, vault, tmp_path):
+    """The browser writes a tab's store and its fields to its profile while it runs. The stored receipt is found there:
+    it is the control that this reads what the browser writes. Mutation: the open one put into the store beside it:
+    caught."""
+    if browser_name == "webkit":
+        pytest.skip("WebKit writes no tab's store")
+    kind = getattr(playwright, browser_name)
+    how = {"channel": "chromium"} if browser_name == "chromium" else {}
+    profile = tmp_path / "profile"
+    context = kind.launch_persistent_context(str(profile), base_url=base_url, **how, **browser_type_launch_args)
+    try:
+        page = context.new_page()
+        page.goto(base_url)
+        _login(page, admin_creds["username"], admin_creds["password"])
+        page.evaluate("(id) => { openVault(id); }", vault["id"])
+        expect(page.locator(QUESTION)).to_be_visible(timeout=15000)
+        page.locator(QUESTION).press_sequentially(PASSWORD)
+        page.wait_for_timeout(8000)                                   # what is typed is written after some seconds
+        page.press(QUESTION, "Enter")
+        _is_open(page)
+        page.reload()
+        _is_open(page)
+        page.wait_for_timeout(16000)
+        open_one, stored = page.evaluate("(id) => [state.vaultKey.receipt, VaultReceipts.stored(id)]", vault["id"])
+        assert open_one and stored and open_one != stored
+        words = [PASSWORD, open_one[-30:], stored[-30:]]
+        while_open = _on_the_disk(profile, words)
+    finally:
+        context.close()
+    assert while_open | _on_the_disk(profile, words) == {stored[-30:]}
 
 
 def test_a_reload_in_the_middle_of_work_does_not_ask(page: Page, admin, admin_creds, vault):
