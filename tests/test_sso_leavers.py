@@ -990,6 +990,7 @@ def test_the_host_tool_refuses_a_reset_for_a_provider_only_account_before_anythi
     refused a password reset in words, before the change is recorded or a link made; a refusal the web app's own
     code raises is answered as a refusal, not as a tool that stopped; and the account's view names its providers."""
     import inspect
+    import re
     from fastapi import HTTPException
     from app.core import host_operator
     source = inspect.getsource(host_operator)
@@ -997,7 +998,9 @@ def test_the_host_tool_refuses_a_reset_for_a_provider_only_account_before_anythi
     assert reset.index('if getattr(user, "sso_only", False):') < reset.index(
         "return _refuse(PROVIDER_ONLY.format(name=user.username, remedy=sso_only.password_remedy(db, user)))") \
         < reset.index("api._credential_change(db, None, user, cc.PASSWORD") < reset.index("api._credential_change(db, None, user, cc.RESET_LINK")
-    assert reset.count("except HTTPException as exc:\n                    db.rollback()\n                    return _refuse(_refusal_text(exc))") == 1
+    # The temporary password's branch says one refusal, that no memory is free, in words of its own (test_host_accounts.py).
+    assert len(re.findall(r"except HTTPException as exc:\n {20}db\.rollback\(\)\n {20}if isinstance\(exc, hash_slots\.Busy\)"
+                          r".*:\n {24}return _refuse\(.*\)\n {20}return _refuse\(_refusal_text\(exc\)\)\n", reset)) == 1
     assert reset.count("except HTTPException as exc:\n                db.rollback()\n                return _refuse(_refusal_text(exc))") == 1
     factor = source[source.index('if args.action == "reset-second-factor":'):source.index('return _refuse("Nothing to do.")')]
     assert "except HTTPException as exc:" in factor and '"sso_only": bool(getattr(user, "sso_only", False))' in factor
