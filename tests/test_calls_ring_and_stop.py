@@ -441,7 +441,7 @@ out({ accept: card.querySelectorAll('.is-accept').length, said: words(card).incl
 
 
 def test_a_call_that_ends_while_the_cryptography_is_read_is_not_answered_for():
-    """The vault would refuse the word that this page can take it: the call is not ringing any more."""
+    """Nobody waits for the word that this page can take it: the call is not ringing any more."""
     out = _node("""
 const a = tab('a', { live: [%s] });
 let read;

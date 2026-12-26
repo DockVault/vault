@@ -1384,7 +1384,10 @@ def test_a_browser_that_cannot_take_the_call_tells_the_caller_and_the_ring_goes_
     assert refused(can, "ada", False)[0] == 403 and refused(can, "cy", False)[0] == 404
     assert two.row().state == "ringing"
     two.answer()
-    assert refused(can, "bob", False)[0] == 409
+    two.net.frames("can_take")
+    # Said too late: nobody is told, and the page did nothing wrong.
+    assert can("bob", False) == {"status": "over"} and two.net.frames("can_take") == []
+    assert refused(can, "cy", False)[0] == 404
 
 
 def test_the_check_between_two_has_one_number_and_one_list_for_both(two):

@@ -676,7 +676,8 @@ def check(db, me, call_id, device: str, data) -> Checked:
 def can_take(db, me, call_id, device: str) -> tuple:
     """A tab of the person rung says whether its browser can take an encrypted call: (the call, the caller's tab).
     Passed on to the caller's page and kept nowhere. The ring goes on: another window, or a phone the ring woke, may
-    still take it."""
+    still take it. The tab is None once the call does not ring any more: a page says this after it has read its
+    cryptography, and the call may be over or taken by then. That is no mistake of the page."""
     require(me)
     _device(device)
     from app.core.models import ChatCall
@@ -684,7 +685,7 @@ def can_take(db, me, call_id, device: str) -> tuple:
     if _party(call, me) != "callee":
         raise chat.ChatError(403, "Only the person called can say so.")
     if call.state != RINGING or _over(call) or call.media is None:
-        raise chat.ChatError(409, "This call is not ringing.")
+        return call, None
     return call, call.caller_device
 
 

@@ -1015,13 +1015,16 @@ def call_ice(call_id: uuid.UUID, current_user: User = Depends(get_current_user),
 @router.post("/chat/calls/{call_id}/can-take")
 def call_can_take(call_id: uuid.UUID, body: CallCanTake, current_user: User = Depends(get_current_user),
                   db: Session = Depends(get_db)):
-    """A window of the person rung says whether its browser can take this call; the caller's tab is told."""
+    """A window of the person rung says whether its browser can take this call; the caller's tab is told while it
+    rings."""
     _call_ready(current_user)
     _charge(current_user, calls.ALIVE_LIMIT)
     try:
         call, tab = calls.can_take(db, current_user, call_id, body.device)
     except chat.ChatError as exc:
         _raise(exc)
+    if tab is None:
+        return {"status": "over"}
     calls.nudge(call.caller_id, call, "can_take", actor=current_user.id, device=body.device, to_device=tab,
                 about_keys={"can": body.can})
     return {"status": "sent"}
