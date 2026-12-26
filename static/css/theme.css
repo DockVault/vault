@@ -197,8 +197,13 @@ a {
     transition: color var(--transition-fast);
 }
 
+/* Under the mouse a link gets stronger, never paler: 4.5 to 1 or better on every surface, in every accent and on every
+   background a person can choose. What acts as a link (the name of a file, a button that is only words) uses it too. */
+:root { --link-hover: color-mix(in srgb, var(--brand-strong) 80%, var(--text-primary)); }
+[data-theme="dark"] { --link-hover: color-mix(in srgb, var(--brand-accent) 80%, var(--text-primary)); }
+
 a:hover {
-    color: var(--brand-accent);
+    color: var(--link-hover);
 }
 
 code {

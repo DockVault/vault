@@ -308,7 +308,7 @@ code { background: color-mix(in srgb, var(--brand-secondary) 12%, var(--surface-
 .btn-secondary:hover:not(:disabled) { background: var(--surface-2); border-color: var(--surface-4); }
 
 .btn-outline { background: transparent; color: var(--text-primary); border-color: var(--surface-4); }
-.btn-outline:hover:not(:disabled) { background: var(--hover-overlay); border-color: var(--brand-secondary); color: var(--brand-secondary); }
+.btn-outline:hover:not(:disabled) { background: var(--hover-overlay); border-color: var(--brand-secondary); color: var(--link-hover); }
 
 .btn-ghost { background: transparent; color: var(--text-secondary); }
 .btn-ghost:hover:not(:disabled) { background: var(--hover-overlay); color: var(--text-primary); }
@@ -745,7 +745,7 @@ button.chip:hover { filter: brightness(1.05); }
 /* File preview modal + image zoom: moved to components.css so BOTH skins share the
    fit-to-view + zoom rules (v2 "Console" previously had no .preview-* rule at all, so
    images rendered at intrinsic size and overflowed). */
-.file-name[data-file-id]:hover span:last-child { color: var(--brand-secondary); text-decoration: underline; }
+.file-name[data-file-id]:hover span:last-child { color: var(--link-hover); text-decoration: underline; }
 
 @media (max-width: 880px) {
     .groups-layout { grid-template-columns: 1fr; }
@@ -815,7 +815,7 @@ button.chip:hover { filter: brightness(1.05); }
 }
 .up-btn:hover { background: var(--surface-2); color: var(--text-primary); }
 .up-btn-text { width: auto; padding: 0 .55rem; font-size: .75rem; font-weight: 600; color: var(--brand-secondary); }
-.up-btn-text:hover { color: var(--brand-secondary); }
+.up-btn-text:hover { color: var(--link-hover); }
 
 /* ----------------------------------------------------------------------------
    27. Vault favorites (star) + All/Favorites segmented filter
@@ -1073,8 +1073,8 @@ button.chip:hover { filter: brightness(1.05); }
 /* Temp-cred file/folder restriction picker */
 .tc-restrict-crumbs { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center;
     font-size: var(--text-sm, .82rem); margin-bottom: .35rem; }
-.tc-restrict-crumbs a { cursor: pointer; color: var(--brand-strong); }
-.tc-restrict-crumbs a:hover { text-decoration: underline; }
+.tc-restrict-crumbs a { cursor: pointer; color: var(--brand-on-tint, var(--brand-strong)); }
+.tc-restrict-crumbs a:hover { color: var(--link-hover); text-decoration: underline; }
 .tc-restrict-crumbs .sep { color: var(--text-tertiary); }
 .tc-restrict-list { max-height: 220px; }
 .tc-restrict-row { display: flex; align-items: center; gap: .5rem; padding: .25rem .35rem;

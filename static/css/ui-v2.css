@@ -1254,8 +1254,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand-secondar
 .up-btn:hover { background: var(--surface-2); color: var(--text-primary); }
 .up-btn-text { width: auto; padding: 0 .5rem; font-size: var(--text-xs); font-weight: 600; color: var(--brand-strong); }
 [data-theme="dark"] .up-btn-text { color: var(--brand-secondary); }
-.up-btn-text:hover { color: var(--brand-strong); background: transparent; }
-[data-theme="dark"] .up-btn-text:hover { color: var(--brand-secondary); }
+.up-btn-text:hover { color: var(--link-hover); background: transparent; }
 
 /* Focus-visible parity across all interactive hooks in these sections */
 .vault-fav:focus-visible, .vault-del:focus-visible,
@@ -1477,7 +1476,7 @@ button.chip:hover { filter: brightness(1.06); }
 /* Temp-cred file/folder restriction picker */
 .tc-restrict-crumbs { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center; font-size: var(--text-sm); margin-bottom: .35rem; }
 .tc-restrict-crumbs a { cursor: pointer; color: var(--brand-secondary); }
-.tc-restrict-crumbs a:hover { text-decoration: underline; }
+.tc-restrict-crumbs a:hover { color: var(--link-hover); text-decoration: underline; }
 .tc-restrict-crumbs .sep { color: var(--text-tertiary); }
 .tc-restrict-list { max-height: 220px; }
 .tc-restrict-row { display: flex; align-items: center; gap: .5rem; padding: .25rem .35rem; border-radius: var(--radius-sm); font-size: var(--text-sm); }

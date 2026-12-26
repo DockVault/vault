@@ -1618,7 +1618,7 @@ body.settings-mode .sidebar.menu-held::after { content: none; }
 }
 
 .file-name:hover {
-    color: var(--brand-secondary);
+    color: var(--link-hover);
 }
 
 .folder-name {
@@ -2501,11 +2501,10 @@ details summary:hover {
                  padding-top: max(0px, calc(50vh - var(--sign-in-room, 560px) / 2 - var(--space-lg))); }
 .login-actions, #sso-sign-in, #sso-sign-in-more { display: flex; flex-direction: column; gap: var(--space-sm); }
 #login-form .login-actions > .btn, #sso-sign-in .sso-sign-in-btn { white-space: normal; }
-/* "More ways to sign in" reads as the links under the form do. It stays under the pointer that pressed it, so under a
-   pointer it keeps its colour, which can be read on the card, and is underlined. */
+/* "More ways to sign in" reads as the links under the form do, under the mouse as well. */
 #sso-sign-in > .sso-sign-in-more-toggle { padding: var(--space-xs) 0; background: none; color: var(--brand-secondary);
                                           font-size: 0.9em; }
-#sso-sign-in > .sso-sign-in-more-toggle:hover { color: var(--brand-secondary); text-decoration: underline; }
+#sso-sign-in > .sso-sign-in-more-toggle:hover { color: var(--link-hover); }
 .sso-provider-status, .sso-said { margin-left: var(--space-sm); }
 .sso-unsaved { font-weight: normal; }
 .identity-link { margin-right: var(--space-sm); }

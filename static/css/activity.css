@@ -740,8 +740,8 @@ tr.act-more .btn, li.act-more .btn { margin-left: 8px; }
 .notice-banners { position: sticky; top: 0; z-index: 900; }
 .notice-banner {
     display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; padding: .6rem 1rem;
-    background: var(--color-info-bg, #eff6ff); color: var(--color-text, inherit);
-    border-bottom: 1px solid var(--color-border, #bfdbfe);
+    background: color-mix(in srgb, var(--info) 10%, var(--surface-0)); color: var(--text-primary);
+    border-bottom: 1px solid color-mix(in srgb, var(--info) 30%, var(--surface-0));
 }
 .notice-banner-text { flex: 1 1 16rem; }
 .notice-banner-link { white-space: nowrap; }
