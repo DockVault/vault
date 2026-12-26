@@ -605,7 +605,7 @@ def test_at_most_two_are_ended_at_once(upload, monkeypatch):
     async def go():
         await asyncio.gather(*(api._receiver_drop_upload(Session(), None, None, 1, Path("no-such-folder"))
                                for _ in range(12)))
-    run_coroutine(go())
+    run_coroutine(to_the_end(go()))         # a removal cut off by the end of this loop would keep its place for ever
     assert len(most) == 12 and max(most) == 2
 
 
