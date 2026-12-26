@@ -204,6 +204,26 @@ def test_a_hold_placed_part_way_keeps_the_ones_after_it(sessions, engine, world,
     assert _kept(sessions, world) == MANY - 2
 
 
+def test_the_answer_tells_nothing_of_a_hold(sessions, engine, world, monkeypatch):            # noqa: F811
+    """The same is asked before a hold is placed and after: as many deleted, the same named as left, in the same order,
+    and the same handed back when the time is over. (A large file that is kept is answered sooner, as when it is
+    deleted alone: its bytes are not overwritten.)"""
+    def answered(three):
+        now = iter(range(100))
+        monkeypatch.setattr(api, "_busy_time", SimpleNamespace(monotonic=lambda: next(now)))
+        asked = [three[0], uuid.uuid4(), three[1], uuid.uuid4(), three[2]]
+        answer = _delete(sessions, world, *asked)
+        place = [str(one) for one in asked].index
+        return (answer["deleted"], [(place(one["id"]), one["reason"]) for one in answer["left"]],
+                [place(one) for one in answer["later"]], sorted(answer))
+    monkeypatch.setattr(api, "DELETE_FILES_SECONDS", 4)
+    before = answered(world.ids[:3])
+    with engine.begin() as on:
+        _place_a_hold(on, world)
+    assert answered(world.ids[3:]) == before == (2, [(1, "gone"), (3, "gone")], [4], ["deleted", "later", "left"])
+    assert _kept(sessions, world) == 2
+
+
 def test_a_rename_at_the_same_moment(sessions, engine, world):                               # noqa: F811
     """Whichever comes first at the vault's row: the file goes, once, and nobody waits for ever."""
     async def rename(db):
