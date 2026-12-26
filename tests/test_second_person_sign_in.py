@@ -584,3 +584,52 @@ def test_a_reset_link_of_ones_own_is_ones_own_doing(db, people, monkeypatch):
     assert link(by_other=False) is None
     assert link(by_other=True) == ind.PASSWORD_NOT_OWN
     assert link(by_other=False) == ind.SIGN_IN_CHANGED
+
+
+# --------------------------------------------------------------------------- said before it is saved
+
+TWO = "For 14 days you two cannot approve for each other. Whoever runs the server can."
+
+
+def _said_of(db, viewer):
+    """{username: the sentence} of the accounts the Users page says it of to ``viewer``."""
+    db.expire_all()
+    return {u.username: u.approvals_note for u in run_coroutine(api.list_users(current_user=viewer, db=db))
+            if u.approvals_note}
+
+
+@pytest.mark.parametrize("third,said", [
+    (None, True), ("in the way", False), ("locked", True), ("deactivated", True), ("a user", True)])
+def test_the_users_page_says_when_two_administrators_stop_approving_for_each_other(db, people, third, said):
+    if third is not None:
+        carl = _user(db, "carl", m.RoleEnum.USER if third == "a user" else m.RoleEnum.ADMIN)
+        carl.is_active, carl.is_locked = third != "deactivated", third == "locked"
+        db.commit()
+    assert _said_of(db, people.mallory) == ({"bob": TWO} if said else {})
+    assert _said_of(db, people.bob) == ({"mallory": TWO} if said else {})
+    # And it is so: before, each could approve for the other; after, neither can until the 14 days are over.
+    def between(now=None):
+        return [cc.refusals(db, a.id, now=now)[b] for a, b in ((people.mallory, people.bob), (people.bob, people.mallory))]
+    assert between() == [None, None]
+    _edit(db, people.mallory, people.bob, password=CHOSEN)
+    db.expire_all()
+    assert between() == [ind.PASSWORD_NOT_OWN, ind.CHANGED_REQUESTER]
+    _own(db, people.bob, CHOSEN, OWN)
+    db.expire_all()
+    assert between() == [ind.SIGN_IN_CHANGED, ind.CHANGED_REQUESTER]
+    assert between(cc.utcnow() + cc.WINDOW + SECOND) == [None, None]
+
+
+@pytest.mark.parametrize("maker", ["mallory", "bob"])
+def test_two_administrators_of_whom_one_made_the_other_are_not_told_that_it_ends(db, people, maker):
+    """They never approve for each other, so a sentence with an end would not be true."""
+    made = people.bob if maker == "mallory" else people.mallory
+    admin_grants.record(db, made.id, granted_by_id=getattr(people, maker).id, granted_by_name=maker,
+                        now=cc.utcnow() - timedelta(days=400))
+    db.commit()
+    assert _said_of(db, people.mallory) == {} == _said_of(db, people.bob)
+    assert cc.refusals(db, people.mallory.id)[people.bob] in (ind.MADE_BY_REQUESTER, ind.MADE_REQUESTER)
+
+
+def test_who_is_no_administrator_is_told_nothing_of_the_two(db, people):
+    assert cc.other_of_two(db, people.uma.id) is None and cc.other_of_two(db, None) is None

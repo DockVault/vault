@@ -164,14 +164,16 @@ out({ before, lines: lines(), badge: renderUserRow(carol).includes('Passkey requ
 NEVER = ("carol was made at its first sign-in through Okta and has never had a password. With one, this account "
          "keeps a password from now on, also if Okta later stops letting the accounts it makes set one.")
 
+TWO = "For 14 days you two cannot approve for each other. Whoever runs the server can."
+
 _DIALOG = r"""
 for (const id of ['change-password-user-id', 'change-password-new', 'change-password-confirm', 'change-password-modal',
-                  'change-password-note']) {
-    const el = document.createElement(id === 'change-password-note' ? 'p' : 'input');
+                  'change-password-note', 'change-password-approvals']) {
+    const el = document.createElement(['change-password-note', 'change-password-approvals'].includes(id) ? 'p' : 'input');
     el.id = id;
     document.body.appendChild(el);
 }
-const shown = () => { const n = document.getElementById('change-password-note');
+const shown = (id) => { const n = document.getElementById(id || 'change-password-note');
     return { text: n.textContent, hidden: n.hidden, display: n.style.display || '' }; };
 """
 
@@ -191,11 +193,26 @@ out({ withNote, without: shown(), open: document.getElementById('change-password
     assert got["open"] is True
 
 
+def test_the_change_password_dialog_says_when_two_administrators_stop_approving_for_each_other():
+    """Before anything is saved, for the account the server says it of, and gone again for the next one."""
+    got = _node(_DIALOG + r"""
+usersView.users.push({ id: 'u-bob', username: 'bob', role: 'admin', groups: [], approvals_note: '""" + TWO + r"""' });
+showChangePasswordModal('u-bob');
+const [bob, rest] = [shown('change-password-approvals'), shown()];
+showChangePasswordModal('u-carol');
+out({ bob, rest, carol: shown('change-password-approvals'), asked });
+""", ("showChangePasswordModal",))
+    assert got["bob"] == {"text": TWO, "hidden": False, "display": ""}
+    assert got["rest"]["hidden"] is True
+    assert got["carol"] == {"text": "", "hidden": True, "display": "none"}
+    assert got["asked"] == []
+
+
 def test_the_new_password_field_is_described_by_the_note_and_the_password_rule():
     """The dialog puts the keyboard in New Password when it opens (static/js/dialogs.js), so a screen reader says that
     field and what describes it, not the lines above it. The note on what a password means for an account that never
-    had one, and the password rule under the field, describe it. The note is emptied for any other account (the test
-    above), so there it adds nothing."""
+    had one, the note for two administrators, and the password rule under the field, describe it. The notes are emptied
+    for any other account (the tests above), so there they add nothing."""
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     start = html.index('id="change-password-modal"')
     dialog = html[start:html.index("</form>", start)]
@@ -203,7 +220,7 @@ def test_the_new_password_field_is_described_by_the_note_and_the_password_rule()
     assert field, "the Change Password dialog has no New Password field"
     described = re.search(r'\baria-describedby="([^"]*)"', field.group(0))
     assert described, field.group(0)
-    assert described.group(1).split() == ["change-password-note", "change-password-hint"]
+    assert described.group(1).split() == ["change-password-note", "change-password-approvals", "change-password-hint"]
     for name in described.group(1).split():
         assert f'id="{name}"' in dialog, name
 

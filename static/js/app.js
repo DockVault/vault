@@ -12372,6 +12372,14 @@ function showChangePasswordModal(userId) {
     document.getElementById('change-password-user-id').value = userId;
     document.getElementById('change-password-new').value = '';
     document.getElementById('change-password-confirm').value = '';
+    // The only other administrator: neither approves for the other for a while (GET /users approvals_note).
+    const approvals = document.getElementById('change-password-approvals');
+    if (approvals) {
+        const other = (usersView.users || []).find(x => x.id === userId);
+        approvals.textContent = (other && other.approvals_note) || '';
+        approvals.hidden = !approvals.textContent;
+        approvals.style.display = approvals.hidden ? 'none' : '';
+    }
     // An account made at its first sign-in through a provider, that never had a password: the server's sentence
     // on what a password means for it from now on (GET /users password_set_note).
     const note = document.getElementById('change-password-note');

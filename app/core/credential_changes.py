@@ -459,6 +459,25 @@ def approvers(db, requester_id, change: Optional[CredentialChange] = None, *, ta
     return [a for a, reason in found.items() if reason is None]
 
 
+# What the Users page says before one of two administrators sets the other's password.
+TWO_NOTE = (f"For {WINDOW.days} days you two cannot approve for each other. Whoever runs the server can.")
+
+
+def other_of_two(db, admin_id):
+    """The account of the other administrator, where two can act and ``admin_id`` is one of them; else None. None as well
+    where one of the two made the other an administrator: those never approve for each other, so nothing ends."""
+    from app.core import admin_grants
+    pair = [a.id for a in db.query(User).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all()
+            if can_approve(a)]
+    if len(pair) != 2 or admin_id not in pair:
+        return None
+    other = pair[1 - pair.index(admin_id)]
+    grants = admin_grants.of(db, pair)
+    if admin_grants.made_by(grants.get(other), admin_id) or admin_grants.made_by(grants.get(admin_id), other):
+        return None
+    return other
+
+
 def _lock_account(db, target_id) -> None:
     """Take the account's row lock, so two administrators changing it at the same moment are counted
     one after the other: the second waits for the first to commit, then finds its change. The caller holds the

@@ -1799,6 +1799,9 @@ class UserResponse(BaseModel):
     # through a provider and never had a password, and one ends that for good (app/core/sso_only.py,
     # password_set_notes). Filled in by the admin users list; null for every other account.
     password_set_note: Optional[str] = None
+    # What they are told before setting it where the two of them are the only administrators
+    # (app/core/credential_changes.py, other_of_two). Filled in by the admin users list.
+    approvals_note: Optional[str] = None
     # The account's storage override in bytes: null = inherits the deployment default,
     # -1 = exempt, otherwise an exact budget. The effective number (and what the account has
     # already allocated) comes from /users/{id}/storage.
@@ -14370,6 +14373,8 @@ async def list_users(
     confirm_wanted = sso_sign_in.confirmed_address_wanted_among(db, users)
     from app.core import sso_only
     password_notes = sso_only.password_set_notes(db, users)
+    the_other = (cc.other_of_two(db, current_user.id)
+                 if any(u.role == RoleEnum.ADMIN and u.id != current_user.id for u in users) else None)
     photos = profile_photos.versions_for(db, user_ids)
     have_photos = profile_photos.holders(db, user_ids)
     details = person_details.of(db, [uid for uid in user_ids if not run_admins.details_kept(current_user, uid)])
@@ -14381,6 +14386,7 @@ async def list_users(
         for name, value in details.get(str(user.id), person_details.NONE)._asdict().items():
             setattr(item, name, value)
         item.password_set_note = password_notes.get(user.id)
+        item.approvals_note = cc.TWO_NOTE if user.id == the_other else None
         item.photo = photos.get(str(user.id))
         item.has_photo = str(user.id) in have_photos
         standing = freshness.get(str(user.id))
