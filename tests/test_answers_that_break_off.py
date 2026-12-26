@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
+import anyio.to_thread
 import pytest
 from starlette.applications import Starlette
 from starlette.responses import FileResponse, PlainTextResponse, StreamingResponse
@@ -160,15 +161,23 @@ def test_a_client_that_leaves_before_its_body_is_whole_is_no_error(capsys):
     assert statuses == {(499,)} and "Unhandled exception" not in capsys.readouterr().out
 
 
-def test_a_client_that_leaves_as_a_held_answer_goes_out_is_no_error(capsys, tmp_path):
-    """A page left while its own files are still on their way: each is held until it was read, and goes out then."""
+def test_a_client_that_leaves_as_a_held_answer_goes_out_is_no_error(capsys, tmp_path, monkeypatch):
+    """A page left while its own files are still on their way: each is held until it was read, and goes out then.
+    What works in a thread takes ten turns of the loop here, always: how many a real one takes is the machine's matter,
+    and on a busy one no client left at that moment."""
     (tmp_path / "page.js").write_text("x" * 5000)
+
+    async def ten_turns(work, *args, **_):
+        for _turn in range(10):
+            await asyncio.sleep(0)
+        return work(*args)
+    monkeypatch.setattr(anyio.to_thread, "run_sync", ten_turns)
 
     async def answer(request):
         for _ in range(30):
             await asyncio.sleep(0)
         return FileResponse(tmp_path / "page.js")
-    statuses = {tuple(_left(answer, after % TURNS)) for after in range(2 * TURNS)}
+    statuses = {tuple(_left(answer, after)) for after in range(TURNS)}
     assert (499,) in statuses, "no client left at the moment this is about"
     assert statuses <= {(200,), (499,)} and "Unhandled exception" not in capsys.readouterr().out
 
