@@ -21,7 +21,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_call_keys_server import (V1, _call, key, kn, net, refused, sealed, server, small)  # noqa: E402,F401
+from test_call_keys_server import (TAG, V1, _call, key, kn, net, refused, sealed, server, small)  # noqa: E402,F401
 from test_chat_core import _db, _me, room  # noqa: E402,F401
 from test_group_calls_core import _lines, _server_up_for_long, tab, team  # noqa: E402,F401
 from test_host_accounts import world  # noqa: E402,F401
@@ -144,6 +144,17 @@ def test_whoever_waits_outside_is_given_nothing_and_only_the_people_in_the_call_
         pass
     assert net.frames("secret") == []
     assert ("chat_group_call_joined", "joined", "cy") not in history(net)
+
+
+def test_the_secret_does_not_wait_for_whoever_waits_outside(server):
+    """They have no key on the list and get no secret, so everybody in the call holds it without them."""
+    server.start("ada")
+    server.join("bob")
+    wait(server, "cy")
+    server.say("ada", type="secrets", n=2, sealed=[[kn("bob"), sealed("bob")]])
+    server.say("ada", type="tag", n=2, tag=TAG)
+    server.say("bob", type="tag", n=2, tag=TAG)
+    assert {f[0] for f in server.frames("held")} == {"ada", "bob"}
 
 
 def test_once_their_tab_is_ready_they_are_in_as_one_change(server, rung):

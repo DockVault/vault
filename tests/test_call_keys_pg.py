@@ -306,6 +306,24 @@ def test_two_pages_that_hold_the_keepers_secret_do_not_wait_for_each_other(call)
         assert dict(_place(c, who)) == {"tag_n": 4, "confirmed": 4}
 
 
+def test_the_last_two_who_confirm_at_one_moment_make_everybody_hold_it(call):
+    """Each asks after its own commit, so at least the later one sees both."""
+    from sqlalchemy.orm import Session
+    from app.core import group_calls
+    c = call("ann", "ben", "cy", "dee")
+
+    def hold():
+        with Session(c.engine) as db:
+            return group_calls.all_hold(db, c.id, 4)
+    c.run(c.step("ann", "say", type="tag", n=4, tag=TAG))
+    c.run(c.step("ben", "say", type="tag", n=4, tag=TAG))
+    assert not hold()
+    c.at_once(*[c.step(n, "say", type="tag", n=4, tag=TAG) for n in ("cy", "dee")])
+    assert hold()
+    c.run(c.step("dee", "leave"))
+    assert not hold(), "the secret of a list that is no longer the newest"
+
+
 def test_a_page_that_says_what_it_holds_while_the_keeper_changes_waits_for_that(call):
     c = call("ann", "ben", "cy", "dee")
     c.run(c.step("ann", "say", type="tag", n=4, tag=TAG))

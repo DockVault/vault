@@ -2597,7 +2597,7 @@
     });
 
     // Of an encrypted call: its list, the check, and on the way through a media server the call's secret.
-    const KEY_EVENTS = new Set(['change', 'check', 'pair', 'secret', 'step']);
+    const KEY_EVENTS = new Set(['change', 'check', 'pair', 'secret', 'step', 'held']);
 
     function dispatch(ev) {
         if (ev.call_event === 'signal') onSignal(ev);

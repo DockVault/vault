@@ -305,6 +305,69 @@ def test_saying_what_one_holds_asks_no_more_of_the_database_when_more_people_are
     assert of_all == [0, 1]
 
 
+def test_everybody_is_told_once_all_of_them_hold_the_newest_secret(server):
+    """By the last one's word, whoever that is, and only for the number of the newest list."""
+    server.start("ada")
+    for who in ("bob", "cy"):
+        server.join(who)
+    rows = [[kn(w), sealed(w)] for w in ("bob", "cy")]
+    server.say("ada", type="secrets", n=3, sealed=rows)
+    for who in ("bob", "ada"):
+        server.say(who, type="tag", n=3, tag=TAG)
+        assert not server.got, who
+    server.say("cy", type="tag", n=3, tag=TAG)
+    assert sorted(server.frames("held")) == [(w, {"n": 3}, None) for w in ("ada", "bob", "cy")]
+    server.say("cy", type="tag", n=3, tag=TAG)
+    assert not server.got, "said again"
+
+    server.join("dee")
+    server.say("ada", type="secrets", n=4, sealed=rows + [[kn("dee"), sealed("dee")]])
+    for who in ("bob", "cy", "dee"):
+        server.say(who, type="tag", n=4, tag=TAG)
+        assert not server.got, who
+    server.say("ada", type="tag", n=4, tag=TAG)
+    assert len(server.frames("held")) == 4, "the keeper's own mark, when it is the last"
+
+
+def test_nobody_is_told_that_all_hold_the_secret_while_one_does_not(server):
+    server.start("ada")
+    for who in ("bob", "cy", "dee"):
+        server.join(who)
+    rows = [[kn(w), sealed(w)] for w in ("bob", "cy", "dee")]
+    server.say("ada", type="secrets", n=4, sealed=rows)
+    for who in ("ada", "bob", "cy"):
+        server.say(who, type="tag", n=4, tag=TAG)
+    # Somebody came meanwhile: the secret is no longer of the newest list, and the newcomer has none.
+    server.join("fay")
+    server.say("dee", type="tag", n=4, tag=TAG)
+    assert not server.frames("held")
+    # Somebody left meanwhile: all who are still there hold it, but another one is on its way.
+    server.say("ada", type="secrets", n=5, sealed=rows + [[kn("fay"), sealed("fay")]])
+    for who in ("ada", "bob", "dee"):
+        server.say(who, type="tag", n=5, tag=TAG)
+    server.leave("cy")
+    server.say("fay", type="tag", n=5, tag=TAG)
+    assert not server.frames("held")
+    # Out of step: a mark that is another one is no confirmation.
+    server.say("ada", type="secrets", n=6, sealed=[[kn(w), sealed(w)] for w in ("bob", "dee", "fay")])
+    for who in ("ada", "bob", "dee"):
+        server.say(who, type="tag", n=6, tag=TAG)
+    server.say("fay", type="tag", n=6, tag=OTHER_TAG)
+    assert server.frames("step") and not server.frames("held")
+
+
+def test_a_page_that_holds_no_secrets_any_more_is_not_waited_for(server):
+    server.start("ada")
+    for who in ("bob", "cy"):
+        server.join(who)
+    server.say("cy", type="stopped")
+    n = server.list("ada")["n"]
+    server.say("ada", type="secrets", n=n, sealed=[[kn("bob"), sealed("bob")]])
+    server.say("ada", type="tag", n=n, tag=TAG)
+    server.say("bob", type="tag", n=n, tag=TAG)
+    assert {f[0] for f in server.frames("held")} == {"ada", "bob", "cy"}
+
+
 def test_only_what_changes_nothing_is_not_waited_for_on_the_disk(server, monkeypatch):
     seen = []
     monkeypatch.setattr(gc, "not_awaited", lambda db: seen.append(1))
@@ -657,7 +720,9 @@ def test_where_a_second_factor_is_asked_every_frame_says_so(server, monkeypatch)
         net.say(who, type="tag", n=4, tag=TAG)
     net.say("dee", type="tag", n=4, tag=OTHER_TAG), note("tag")
     net.leave("dee"), note("leave")
-    assert {"change", "pair", "secret", "check", "step"} <= set(seen)
+    n = net.list("bob")["n"]
+    net.secret(n=n), note("held")
+    assert {"change", "pair", "secret", "check", "step", "held"} <= set(seen)
 
 
 def test_somebody_taken_out_of_the_conversation_is_told_nothing_more(server):

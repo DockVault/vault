@@ -1587,12 +1587,17 @@ def _group_carried(db, out):
     is for. Everything it needs is read here, before the commit (the call may be gone after it); the caller calls what
     this returns once that is done."""
     from types import SimpleNamespace
-    if out.change is None and not out.sends:
-        return lambda: None                      # most messages: a tab says that it holds what it should
-    everyone = group_calls.told(db, out.call.conversation_id, group_calls.people_inside(db, out.call.id))
-    guarded = chat.asks_second_factor(db, out.call.conversation_id)
     call = SimpleNamespace(id=out.call.id, conversation_id=out.call.conversation_id, kind=out.call.kind,
                            state=out.call.state)
+
+    def all_hold():
+        if out.holds is not None and group_calls.all_hold(db, call.id, out.holds):
+            group_calls.nudge(group_calls.told(db, call.conversation_id, group_calls.people_inside(db, call.id)), call,
+                              "held", db=db, about_keys={"n": out.holds})
+    if out.change is None and not out.sends:
+        return all_hold                          # most messages: a tab says that it holds what it should
+    everyone = group_calls.told(db, call.conversation_id, group_calls.people_inside(db, call.id))
+    guarded = chat.asks_second_factor(db, call.conversation_id)
 
     def tell():
         if out.change is not None:
@@ -1600,6 +1605,7 @@ def _group_carried(db, out):
         for event, to, message in out.sends:
             group_calls.nudge(everyone if to is None else to, call, event, to_device=to, second_factor=guarded,
                               about_keys=message)
+        all_hold()
     return tell
 
 

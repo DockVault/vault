@@ -22,13 +22,14 @@
  *                                       { status, wait }: the answer's status and how long to wait (ms), if it said so
  *       take: async (what) => ...,      a secret for the worker: { secret, number, list, names }; true once it has it
  *       left: (n) => ...,               somebody left with this number: for the worker
+ *       held: (n) => ...,               everybody the secret with this number was made for has it: for the worker
  *       read: () => ...,                the whole list is to be read again
  *       heard: (n) => ...,              the list's newest number, as the vault answered
  *       changed: () => ...,             there is something new to show
  *       stop: (why) => ...,             'list': the vault's list is in no order
  *   });
  *   await secret.listed(change)         each change of the list, as call_list.js gives it
- *   secret.pair(m), secret.secret(m), secret.step(m)     what the vault passed on
+ *   secret.pair(m), secret.secret(m), secret.step(m), secret.held(m)     what the vault passed on
  *   secret.newer(n)                     a frame came that is sealed under a newer number
  *   secret.holds                        the number of the newest secret here, 0 for none
  *   secret.without                      how long the newest one has been missing (ms), 0 when it is here
@@ -381,6 +382,12 @@ const CallSecret = (() => {
         }
 
         // ---- a secret from the keeper
+
+        /** Everybody the newest secret was made for says that they have it, this tab too: it is used at once. */
+        held(message) {
+            const { n } = message || {};
+            if (!this.over && isNumber(n) && n === this.holds) this.on.held(n);
+        }
 
         secret(message) {
             return this.turn(() => this.takes(message));

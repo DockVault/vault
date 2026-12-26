@@ -575,6 +575,16 @@ out([lives.length, lives[0].state, lives[0].log.filter((l) => /publish/.test(l))
     assert got == [1, "disconnected", [], "over", [], 0, True, [["forget", "room 1"]], 0]
 
 
+def test_the_word_that_everybody_has_the_newest_secret_goes_to_the_worker():
+    got = run("""
+const { room, lists, told } = makes();
+await lists('me', 'ada');
+room.secret.on.held(4);
+await goes(10);
+out([told.filter((m) => m.op === 'held').map((m) => [m.line === room.line, m.number])]);""")
+    assert got == [[[True, 4]]]
+
+
 def test_nothing_is_sent_from_the_moment_it_closes():
     got = run("""
 const { room, page, lists, told } = makes();

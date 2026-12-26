@@ -268,8 +268,8 @@
             return room;
         }
 
-        /** A message about the call's secret: 'pair', 'secret' or 'step'. One that comes before the list that says the
-         *  call goes through a media server waits for it. */
+        /** A message about the call's secret: 'pair', 'secret', 'step' or 'held'. One that comes before the list that
+         *  says the call goes through a media server waits for it. */
         about(what, data) {
             if (this.over || !data) return;
             if (this.going) this.room.secret[what](data);

@@ -48,7 +48,7 @@ class Tab {
     constructor(vault, who, id) {
         Object.assign(this, {
             vault, who, id, line: Promise.resolve(), stopped: null, reads: 0, said: [], open: new Map(), count: 0,
-            gave: [], paused: false, frames: new Map(), sentAt: performance.now(),
+            gave: [], held: [], paused: false, frames: new Map(), sentAt: performance.now(),
         });
         const scope = { postMessage: (message) => this.worker(message) };
         CallFrames.start(scope);
@@ -79,6 +79,7 @@ class Tab {
                 return said.ok;
             },
             left: (n) => { this.tell({ op: 'left', line: LINE, number: n }); },
+            held: (n) => { this.held.push(n); this.tell({ op: 'held', line: LINE, number: n }); },
             read: () => { this.list.readNow(); },
             heard: (n) => { this.list.heard(n); },
             changed: () => {},
@@ -247,6 +248,9 @@ class Vault {
                 this.steps(one, n, 'out');
                 this.takesOver();
             }
+        }
+        if (right && n === this.n && this.places.every((p) => this.tags.get(n).get(p) === right)) {
+            this.places.forEach((p) => this.gives(p, 'held', { n }));
         }
     }
 

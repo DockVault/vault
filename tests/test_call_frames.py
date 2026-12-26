@@ -772,6 +772,39 @@ def test_a_join_soon_after_a_leave_does_not_hold_the_leave_back():
     assert [numbers(results[at]) for at in (7, 9, 11)] == [[2], [2], [3]]
 
 
+def held(number, line="room"):
+    return tell("held", line=line, number=number)
+
+
+def test_a_sender_moves_to_a_new_secret_at_once_when_everybody_has_it():
+    """By the number: the word about another secret changes nothing."""
+    everybody = (ADA, BEN, CAM, DAN)
+    results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), server(2, SECOND, names=everybody),
+                  held(1), held(3), wait(100), frames("mic", SOUND[0]), held(2), frames("mic", SOUND[0]))
+    assert [results[at] for at in (4, 5, 8)] == [{"ok": True}] * 3
+    assert numbers(results[7]) == [1] and numbers(results[9]) == [2]
+
+
+def test_after_a_leave_the_word_that_everybody_has_it_changes_nothing():
+    results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), server(2, SECOND, names=(ADA, BEN)),
+                  held(2), wait(299), frames("mic", SOUND[0]), wait(1), frames("mic", SOUND[0]))
+    assert numbers(results[6]) == [1] and numbers(results[8]) == [2]
+
+
+def test_the_word_that_everybody_has_it_never_brings_an_older_secret_back():
+    everybody = (ADA, BEN, CAM, DAN)
+    results = run(server(1, SECRET), sends("mic", line="room"), attach("mic"), server(2, SECOND, names=everybody),
+                  server(3, THIRD, names=everybody), held(3), frames("mic", SOUND[0]), held(2), held(1),
+                  frames("mic", SOUND[0]))
+    assert numbers(results[6]) == [3] and numbers(results[9]) == [3]
+
+
+def test_the_word_that_everybody_has_it_is_for_a_call_through_a_media_server():
+    refused = {"ok": False, "why": "malformed"}
+    results = run(direct(), held(1, line="ben"), held(0), held("1"), held(1, line=7), held(1))
+    assert results[1:5] == [refused] * 4 and results[5] == {"ok": True}, "a line not there yet has nothing to change"
+
+
 def test_people_joining_all_the_time_do_not_hold_a_sender_back():
     for every, behind in ((1000, 1), (500, 2), (200, 3), (20, 3)):
         steps = [server(1, SECRET), sends("mic", line="room"), attach("mic")]

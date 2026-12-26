@@ -67,7 +67,7 @@ CHAT_EVENTS = frozenset({"message", "update", "read", "typing", "members"})
 CALL_EVENTS = frozenset({"ring", "answered", "ended", "signal", "can_take", "check"})
 # The kinds of group-call frame (app/core/group_calls.py nudge).
 GROUP_CALL_EVENTS = frozenset({"started", "joined", "left", "ended", "signal", "change", "pair", "secret", "step",
-                               "check", "waiting"})
+                               "held", "check", "waiting"})
 # The frames about a conversation that may be a secure room's channel, and the field in which their publisher says
 # whether it asks for a second factor (False: it does not). The field is read here and never passed on.
 ROOM_KINDS = frozenset({"chat", "group_call"})

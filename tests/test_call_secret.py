@@ -68,6 +68,29 @@ def test_everybody_holds_one_secret_and_hears_the_others():
     assert got["took"] < 1000 and got["pairs"] == 0 and got["over"] == 0
 
 
+def test_a_new_secret_is_used_as_soon_as_everybody_has_it():
+    """Told of another number, or before the secret is here, a tab changes nothing."""
+    got = run("""
+        const [ada, ben] = await joins('ada', 'ben');
+        await waits(1100);
+        // The number of the secret a frame of this tab is sealed under: the frame's second byte is four times that.
+        const seals = async (one) => (await one.through('out', [1, 2, 3]))[1] / 4;
+        const before = await seals(ada);
+        vault.change = (tab, event, told) => (event === 'held' ? null : told);
+        await joins('cyd');
+        await waits(100);                                        // the marks are on their way
+        const waiting = await seals(ada);
+        ada.secret.held({ n: 2 }); ada.secret.held({ n: 4 }); ada.secret.held({}); ada.secret.held(null);
+        const others = [...ada.held];
+        vault.change = (tab, event, told) => told;
+        ada.secret.held({ n: 3 });
+        const now = await seals(ada);
+        out({ before, waiting, now, others, said: ada.held, hears: await allHear() });
+    """)
+    assert (got["before"], got["waiting"], got["now"]) == (2, 2, 3), got
+    assert 3 not in got["others"] and got["said"] == [*got["others"], 3] and got["hears"], got
+
+
 def test_who_left_hears_nobody_and_is_heard_by_nobody():
     """They kept every secret they had, and the media server still hands them everything."""
     got = run("""

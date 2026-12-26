@@ -38,6 +38,8 @@
  *                                                    without a secret for it or a later one, sending stops after 10 s
  *                                                    and older secrets open nothing more. A tab that is not sending
  *                                                    yet, or any more, does not send under an older one at all
+ *     held    line, number                           everybody that secret was made for has it, as the vault says: when
+ *                                                    nobody had left, the sender uses it now and waits no longer
  *     stream  stream, side, media, line, source, from, even
  *                                                    what one sender or receiver carries; a source or a line of null
  *                                                    drops its frames. even: true for sound the browser was asked to
@@ -95,7 +97,8 @@ const CallFrames = (() => {
 
     // Once a new secret is here, in milliseconds: how long the sender waits before it uses it, so that the others have
     // it too; and how long the receiver keeps an older one. Both when somebody who knew the older one is gone and when
-    // nobody is, for then nothing is urgent.
+    // nobody is, for then nothing is urgent. The wait after a join ends when the vault says that everybody has it. A
+    // vault that says so too early makes the others miss sound until the secret is there; it learns nothing by it.
     const SWITCH_AFTER_LEAVE = 300;
     const SWITCH_AFTER_JOIN = 1000;
     const KEEP_AFTER_LEAVE = 2000;
@@ -421,7 +424,10 @@ const CallFrames = (() => {
 
         add(held, now) {
             const somebodyLeft = older => [...older.names].some(name => !held.names.has(name));
-            if (this.newest) held.from = now + (somebodyLeft(this.newest) ? SWITCH_AFTER_LEAVE : SWITCH_AFTER_JOIN);
+            if (this.newest) {
+                held.joins = !somebodyLeft(this.newest);
+                held.from = now + (held.joins ? SWITCH_AFTER_JOIN : SWITCH_AFTER_LEAVE);
+            }
             for (const older of this.held) {
                 older.until = Math.min(older.until, now + (somebodyLeft(older) ? KEEP_AFTER_LEAVE : KEEP_AFTER_JOIN));
             }
@@ -429,6 +435,12 @@ const CallFrames = (() => {
             this.highest = held.number;
             this.leaves.came(held.number);
             while (this.held.length > KEEP_AT_MOST) this.drop(this.held[0]);
+        }
+
+        /** Everybody has the secret of this number. After a leave its short wait stays as it is. */
+        everybodyHas(number, now) {
+            const held = this.held.find(one => one.number === number);
+            if (held && held.joins) held.from = now;
         }
 
         drop(held) {
@@ -502,10 +514,11 @@ const CallFrames = (() => {
                 try: () => this.tryOut(message),
                 stream: () => this.setStream(message),
                 left: () => this.somebodyLeft(message),
+                held: () => this.everybodyHas(message),
                 forget: () => this.forget(message),
                 secret: () => this.takeSecret(message),
             }[op];
-            const inOrder = op === 'secret' || op === 'left' || op === 'forget';
+            const inOrder = op === 'secret' || op === 'left' || op === 'held' || op === 'forget';
             const step = async () => {
                 try {
                     if (!run) throw new Refusal('unknown');
@@ -600,6 +613,13 @@ const CallFrames = (() => {
                 then.wipeOld(performance.now());
                 this.sayPaused(id, then);
             }, STOP_AFTER + 1);
+            return { ok: true };
+        }
+
+        everybodyHas({ line: id, number }) {
+            const line = this.lines.get(id);
+            if (!isId(id) || !isNumber(number) || (line && line.kind !== 'server')) throw new Refusal('malformed');
+            if (line) line.everybodyHas(number, performance.now());
             return { ok: true };
         }
 

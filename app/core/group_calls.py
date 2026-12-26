@@ -1044,6 +1044,7 @@ class Carried(NamedTuple):
     sends: tuple                     # what to pass on: [(event, {user: tab} or None for all in it, message or Each)]
     change: Optional[dict] = None    # the change to the numbered list it brought about
     answer: Optional[dict] = None    # what the tab itself is told
+    holds: Optional[int] = None      # the number whose secret this tab has now confirmed to hold
 
 
 def _row(db, call_id, *, read: bool = False):
@@ -1158,7 +1159,7 @@ def _agrees(db, me, call_id, device, message) -> Optional[Carried]:
         return None
     call = _row(db, call_id, read=True)
     if look(call, True):
-        return Carried(call, (), None, {"n": call.number})
+        return Carried(call, (), None, {"n": call.number}, message["n"])
     db.rollback()                        # lets go of the shared row, or two of these would wait for each other
     return None
 
@@ -1173,7 +1174,7 @@ def _holds(db, call, me, device, message, now) -> Carried:
         raise chat.ChatError(409, NOT_FROM_HERE)
     if call.path != call_list.SERVER:
         raise chat.ChatError(409, NOT_THROUGH_SERVER)
-    kind = message["type"]
+    kind, had = message["type"], mine.confirmed
     if kind == "stopped":
         return Carried(call, (), call_list.stopped(call, places, mine, now, _since()), {"n": call.number})
     if kind == "tag":
@@ -1181,7 +1182,23 @@ def _holds(db, call, me, device, message, now) -> Carried:
     else:
         change, steps = call_list.ask(call, places, mine, message["n"], now, _since())
     return Carried(call, tuple(("step", None, {"n": call.number, "name": name, "step": step})
-                               for name, step in steps), change, {"n": call.number})
+                               for name, step in steps), change, {"n": call.number},
+                   # Its first word of it only: said again it tells nobody anything.
+                   mine.confirmed if kind == "tag" and mine.confirmed not in (None, had) else None)
+
+
+def all_hold(db, call_id, n) -> bool:
+    """Whether everybody the secret ``n`` was made for has said that they hold it: it is the newest list's still, and
+    everyone on that list whose page holds secrets at all has confirmed it, the keeper too. Asked after the commit of
+    each who says so: of the last two at one moment, the later one sees both. Their pages then use the secret at once
+    and wait no longer for one another. One silent or out of step, and they wait out their second."""
+    from sqlalchemy import or_
+    from app.core.models import ChatGroupCall as C, ChatGroupCallParticipant as P
+    missing = (db.query(P.id).filter(P.call_id == C.id, P.left_at.is_(None), P.key_name.isnot(None),
+                                     P.inside_at.isnot(None), P.stopped.isnot(True),
+                                     or_(P.confirmed.is_(None), P.confirmed != n)).exists())
+    return db.query(C.id).filter(C.id == call_id, C.state == ACTIVE, C.path == call_list.SERVER, C.number == n,
+                                 ~missing).first() is not None
 
 
 def _pair(db, call, mine, present, message, now) -> Carried:
@@ -1430,9 +1447,9 @@ def nudge(user_ids, call, event: str, *, actor=None, device=None, to_device=None
     """A group-call frame to each of ``user_ids``' own sessions: the call, what happened (``started``, ``joined``,
     ``left``, ``ended``, ``signal``; ``waiting``: they wait outside, or no more, ``waits``), who, from which tab, for
     which tab (``to_device``: one, or each person's), and for ``signal`` the cleaned setup message; in an encrypted
-    call also a ``change`` to its list, a ``pair``, ``secret``, ``step`` or ``check`` message (``about_keys``: one for
-    all, or Each person's own). Each also says whether the call's conversation asks for a second factor, as chat.nudge
-    does (as its room stood when its channel was deleted, or now). Best-effort: never raises."""
+    call also a ``change`` to its list, a ``pair``, ``secret``, ``step``, ``held`` or ``check`` message
+    (``about_keys``: one for all, or Each person's own). Each also says whether the call's conversation asks for a
+    second factor, as chat.nudge does (as its room stood when its channel was deleted, or now). Best-effort: never raises."""
     import json
     from app.core import socket_frames
     try:

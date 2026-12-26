@@ -891,6 +891,18 @@ opens or their page says that they are muted, or after three seconds.
 each list and sends it to each of the others, sealed for them alone. A page opens a stream with the keys of the person
 the media server names for it, so a wrong name opens nothing.
 
+**When a new secret is used.** Everybody still seals with the one before for a moment, so that whoever has no new one
+yet goes on hearing the others: 0.3 s after somebody left, one second when people only came. Whoever came holds only
+the new one, so that second was the longest part of their wait. It ends sooner when everybody has the secret. Each page
+says so once its worker has it (its mark, section 5b). At the last of these words the vault asks whether everybody on
+the list holds the secret of the newest number, and tells the pages (`held`), and each uses it from then on. One page
+that says nothing, because it sleeps or is out of step, and it is the second again. After a leave the 0.3 s stay.
+
+A vault that says `held` when it is not so makes people miss sound, those who have no new secret yet and at most until
+it arrives; one that never says it makes them wait the second. It can do as much by passing nothing on. It learns no
+secret by it, brings no older one back into use, and lets nobody hear who could not: only a secret the page has already
+taken for the list it shows is used sooner.
+
 **Nothing leaves unsealed.** The worker is on each sender in the moment LiveKit's client makes it, before anything is
 negotiated, and on each receiver as it appears. LiveKit's own encryption is not used. A sender nobody can name sends
 nothing, one that lost the worker ends the call on this device, and so does a room LiveKit does not mark as encrypted.

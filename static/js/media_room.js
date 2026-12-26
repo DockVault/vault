@@ -167,6 +167,7 @@ const MediaRoom = (() => {
                 send: on.keys,
                 take: (what) => this.takes(what),
                 left: (number) => this.tell({ op: 'left', line: this.line, number }),
+                held: (number) => this.tell({ op: 'held', line: this.line, number }),
                 read: on.read, heard: on.heard, changed: on.changed, stop: on.stop,
             });
             this.seal.links.add(this);
