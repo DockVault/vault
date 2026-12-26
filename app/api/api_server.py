@@ -20379,6 +20379,12 @@ class _ClosingStreamingResponse(StreamingResponse):
         self._reclaim = reclaim          # an asyncio.Event: set to ask a stalled transfer to give its place up
         self._on_reclaim = on_reclaim    # called (once) when that happens, before the send is ended
 
+    async def stream_response(self, send):
+        """Run by a task of the framework's own, which is ended when the client leaves. The error that ends it stays
+        with that task, so what was being sent is let go of here."""
+        with letting_go():
+            await super().stream_response(send)
+
     async def _let_go(self):
         """Close the body, not to be stopped by a cancellation in progress, then call on_close."""
         try:

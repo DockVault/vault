@@ -36,18 +36,20 @@ set_bare_api_env()
 import app.api.api_server as S  # noqa: E402
 from _guarded_server import Server  # noqa: E402
 from app.api import compliance_router as cr  # noqa: E402
-from app.core import case_export, live_session, rate_limiter as R  # noqa: E402
+from app.core import case_export, live_session, rate_limiter as R, response_tripwire  # noqa: E402
 from app.core.body_limit import BodyLimitMiddleware  # noqa: E402
 from app.core.response_tripwire import ResponseTripwireMiddleware  # noqa: E402
 from app.core.security import EncryptionError, GcmChunkStreamCodec, GcmChunkStreamCodecV2  # noqa: E402
 from app.core.transfer_admission import TransferAdmission  # noqa: E402
+from app.core.true_end import TrueEndMiddleware  # noqa: E402
 from app.services import download_stream as ds  # noqa: E402
 from app.services.vault_service import VaultService  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
 MIB = 1 << 20
-RECORD, RECORDS = 5 * MIB, 4
+RECORD, RECORDS = 5 * MIB, 4            # as a client that sends a file whole has it stored
+SHORTER = MIB                           # as the web app does
 LEFT = ds.WHOLE_BYTES + MIB // 2        # a piece not worth cutting, and what the server itself needs
 VAULT = uuid.uuid4()
 
@@ -289,11 +291,11 @@ ROADS = {
 }
 
 
-def _held(world, road, ends, first=0):
+def _held(world, road, ends, first=0, record=RECORD):
     """What a client that takes the head, ``first`` bytes and then nothing has the server hold, and what is left once
     it ended."""
     path, headers, kind = ROADS[road]
-    world.store(kind=kind)
+    world.store(RECORD * RECORDS // record, record, kind)
     with _served(world) as server, _counting() as held:
         c = _ask(server, path, headers)
         with contextlib.closing(c):
@@ -341,15 +343,18 @@ ENDS = {"it was read to its end": _reads_on, "its client left": _leaves, "its se
         "the file went": _file_goes, "the server stopped": _server_stops}
 
 
-@pytest.mark.parametrize("first", [0, RECORD + 2 * MIB], ids=["at its start", "in its second record"])
+@pytest.mark.parametrize("record", [RECORD, SHORTER], ids=["long records", "short records"])
+@pytest.mark.parametrize("first", [0, RECORD + 2 * MIB], ids=["at its start", "further on"])
 @pytest.mark.parametrize("road", ROADS)
-def test_one_record_while_its_client_stands_and_none_once_it_left(world, road, first):
+def test_one_record_while_its_client_stands_and_none_once_it_left(world, road, first, record):
     """Mutations: a second record held back until the checksum is known; a range that keeps the record before; the
     first piece kept for the length of the answer; a body not closed; a file whose pieces are not closed; every part a
-    view of its record; a view not taken back."""
-    standing, left = _held(world, road, _leaves, first)
+    view of its record; a record of 1 MiB sent uncut."""
+    standing, left = _held(world, road, _leaves, first, record)
     records = 2 if road == "a case's export" else 1         # the record, and the archive's copy of it
-    assert standing < records * RECORD + 2 * MIB, f"{standing:,} bytes while it stands"
+    beside = MIB if ROADS[road][1] else 0                   # a range goes in windows, a few of them on their way
+    print(f"HELD {road:27} {record // MIB} {first // MIB} standing {standing / MIB:.2f} left {left / MIB:.2f}")
+    assert standing < records * record + beside + MIB, f"{standing:,} bytes while it stands"
     assert left < LEFT, f"{left:,} bytes are still held"
 
 
@@ -420,6 +425,72 @@ def test_nothing_is_held_wherever_the_body_was_when_its_client_left(world, path)
                 assert left - before < MIB, f"{left - before:,} bytes are still held: {parts} parts, {turns} turns"
                 cut += 0 < sum(sent) < 2 * RECORD
     assert cut > 20, "no client left half way"
+
+
+@pytest.mark.parametrize("path", ["/link", "/download", "/preview", "/case", "/export"])
+def test_a_client_that_leaves_while_the_server_waits_for_it_breaks_nothing(world, monkeypatch, path):
+    """The client's buffer is full at a part, and it leaves: heard so many turns of the loop before or after the part
+    that waited has gone. Between the body and the server are two of the framework's middlewares, as in the vault, each
+    with a task that may still be looking at a part when the body has ended. Mutation: the sending's own task not made
+    to let go."""
+    # In the vault the decoy filter lets each of these addresses through unread.
+    monkeypatch.setattr(response_tripwire, "exemption_for", lambda *a: response_tripwire.EXEMPT[0])
+    world.store(record=RECORD, records=2)
+
+    async def passes(request, call_next):
+        return await call_next(request)
+    app = TrueEndMiddleware(world.app, dispatch=passes)
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1", "method": "GET",
+             "path": path, "raw_path": path.encode(), "query_string": b"", "headers": [], "scheme": "http",
+             "server": ("localhost", 80), "client": ("192.0.2.1", 1), "root_path": ""}
+
+    async def go(part, turns, held=lambda: 0):
+        gone, room, asked, sent = asyncio.Event(), asyncio.Event(), [], []
+
+        async def leaves():
+            for _ in range(20):
+                await asyncio.sleep(0)
+            (gone if turns >= 0 else room).set()
+            for _ in range(abs(turns)):
+                await asyncio.sleep(0)
+            gone.set()
+            room.set()
+
+        async def receive():
+            if asked:
+                await gone.wait()
+                return {"type": "http.disconnect"}
+            asked.append(1)
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            if message.get("body") and not gone.is_set():
+                sent.append(len(message["body"]))
+                if len(sent) == part:
+                    leaving.append(asyncio.ensure_future(leaves()))
+                    await room.wait()
+        leaving, before, wrong = [], held(), None
+        try:
+            await app(scope, receive, send)
+        except Exception as e:  # noqa: BLE001 - what the server would write into its log
+            wrong = repr(e)
+        await asyncio.gather(*leaving)
+        for _ in range(60):
+            left = held() - before
+            if left < MIB // 3:
+                break
+            await asyncio.sleep(0.005)
+        return wrong, left, sum(sent)
+    run_coroutine(go(3, 0))
+    half_way = 0
+    with _counting() as held:
+        for part in range(1, 7):
+            for turns in range(-14, 15):
+                wrong, left, sent = run_coroutine(go(part, turns, held))
+                assert wrong is None, f"{wrong}: at part {part}, {turns} turns"
+                assert left < MIB // 3, f"{left:,} bytes are still held: at part {part}, {turns} turns"
+                half_way += sent < 2 * RECORD
+    assert half_way > 100, "no client left half way"
 
 
 def test_an_export_left_while_a_piece_is_being_read_is_ended_there(world, monkeypatch):
@@ -642,20 +713,18 @@ def test_what_is_on_the_way_when_the_next_piece_is_read_are_copies():
     short = os.urandom(ds.WHOLE_BYTES)
     assert [part is short for part in ds.in_parts(short)] == [True]
     copies = list(ds.in_parts(piece, ds.PART_BYTES))
-    assert b"".join(copies) == piece and [len(part) for part in copies] == [ds.PART_BYTES] * 16 + [5]
+    assert b"".join(copies) == piece and [len(part) for part in copies] == [ds.PART_BYTES] * 4 + [5]
     assert all(type(part) is bytes for part in copies)
 
 
-@pytest.mark.parametrize("taken", [1, 2])
-def test_a_view_is_taken_back_where_the_sending_ends_half_way(taken):
-    """Whoever still has it holds nothing of the file. One that was sent to its end is left to be let go of."""
-    parts = ds.in_parts(os.urandom(RECORD))
-    view = [next(parts) for _ in range(taken)][0]
+def test_a_view_stays_readable_where_the_sending_ended_half_way():
+    """A middleware that was given it may look at it some turns after the body was closed. Mutation: the view released
+    there."""
+    piece = os.urandom(RECORD)
+    parts = ds.in_parts(piece)
+    view = next(parts)
     parts.close()
-    with pytest.raises(ValueError):
-        len(view)
-    first, *_rest = ds.in_parts(os.urandom(RECORD))
-    assert len(first) == RECORD - ds.ON_THE_WAY * ds.PART_BYTES
+    assert view == piece[:RECORD - ds.ON_THE_WAY * ds.PART_BYTES]
 
 
 def test_the_first_piece_is_read_at_once_and_not_kept():

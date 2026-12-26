@@ -30,7 +30,7 @@ import traceback
 PART_BYTES = 64 * 1024
 
 #: A piece of a file up to so long is not worth cutting: whoever holds it holds no more than this.
-WHOLE_BYTES = 1024 * 1024
+WHOLE_BYTES = 4 * PART_BYTES
 
 #: How many parts may be between a body and its client's connection when the body is asked for the next one: with the
 #: web framework's own middlewares, and in the connection's buffer.
@@ -113,25 +113,18 @@ def in_parts(piece, size=None):
 
     What stands between a body and its client may have the last ON_THE_WAY parts in hand when the body reads on. So
     these are short copies; all before them is one view, which copies nothing and is out of everybody's hands by then.
-    Where the sending ends half way, the view is taken back: the error that ended it holds on to what was being sent.
     A piece of at most WHOLE_BYTES goes as it is. With a ``size``, every part is a copy of at most so much, for a
-    sender that looks how long each one takes."""
+    sender that looks how long each one takes. No view is taken back, as a middleware may still be looking at one when
+    the sending ends half way: who sends the parts lets go of them there (:func:`letting_go`)."""
     if len(piece) <= (size or WHOLE_BYTES):
         yield piece
         return
-    whole, most, at = memoryview(piece), None, 0
-    try:
-        if size is None:
-            size, at = PART_BYTES, len(whole) - ON_THE_WAY * PART_BYTES
-            most = whole[:at]
-            yield most
-        for start in range(at, len(whole), size):
-            yield bytes(whole[start:start + size])
-    except BaseException:
-        if most is not None:
-            with contextlib.suppress(BufferError):
-                most.release()
-        raise
+    whole, at = memoryview(piece), 0
+    if size is None:
+        size, at = PART_BYTES, len(whole) - ON_THE_WAY * PART_BYTES
+        yield whole[:at]
+    for start in range(at, len(whole), size):
+        yield bytes(whole[start:start + size])
 
 
 def begun(pieces):

@@ -1734,6 +1734,12 @@ class _ClosingStreamingResponse(StreamingResponse):
     closing it runs its ``finally`` (for an export: the record of its abort) now rather than when it is collected.
     The close is shielded from a cancellation in progress, which would otherwise stop it at its first await."""
 
+    async def stream_response(self, send):
+        """Run by a task of the framework's own, which is ended when the client leaves. The error that ends it stays
+        with that task, so what was being sent is let go of here."""
+        with letting_go():
+            await super().stream_response(send)
+
     async def __call__(self, scope, receive, send):
         try:
             with letting_go():
