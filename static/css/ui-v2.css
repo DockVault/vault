@@ -603,7 +603,9 @@ input:focus, select:focus, textarea:focus {
     outline: none; border-color: var(--focus-color); box-shadow: var(--focus-edge);
     background: var(--surface-0);
 }
-input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]):focus { box-shadow: var(--focus-ring); }
+/* Safari draws no shadow around a tick box or a list of its own: the same ring, and the same edge, as an outline. */
+input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]):focus { outline: 2px solid var(--focus-color); outline-offset: 1px; box-shadow: none; }
+select:is(:focus, .form-select:focus, .form-control:focus) { outline: 1px solid var(--focus-color); outline-offset: 0; box-shadow: none; }
 .form-control::placeholder, .form-input::placeholder, input::placeholder, textarea::placeholder { color: var(--text-disabled); }
 /* Dark --text-disabled sits too close to the field bg — placeholders step up
    one rung so hint text stays legible. */

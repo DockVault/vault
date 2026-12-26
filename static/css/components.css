@@ -3,6 +3,12 @@
    Buttons, Cards, Forms, Modals, Navigation, etc.
    ============================================================================ */
 
+/* What has the focus and no rule of its own for it: the same ring as everything else, in place of the browser's.
+   :where() weighs nothing, so any rule below or in another sheet wins. Inside the edge, where no list cuts it off;
+   around a link, whose words it would cross. */
+:where(:focus-visible) { outline: 2px solid var(--focus-color); outline-offset: -2px; }
+:where(a:focus-visible) { outline-offset: 2px; }
+
 /* ============================================================================
    BUTTONS
    ============================================================================ */

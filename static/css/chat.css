@@ -840,9 +840,9 @@ body:has(.upload-tray.open) .chat-float, body:has(#upload-tray[style*="block"]) 
 }
 .chat-vault-panel[hidden] { display: none; }
 .chat-shell > .chat-vault-panel { grid-column: 3; grid-row: 1; }
-.chat-shell.vault-open .chat-detail { display: none; }
-.chat-shell.vault-open { grid-template-columns: minmax(264px, 316px) minmax(0, 1fr) minmax(300px, 360px); }
-.chat-shell.vault-open.rail-collapsed { grid-template-columns: 72px minmax(0, 1fr) minmax(300px, 360px); }
+.chat-shell.files-open .chat-detail { display: none; }
+.chat-shell.files-open { grid-template-columns: minmax(264px, 316px) minmax(0, 1fr) minmax(300px, 360px); }
+.chat-shell.files-open.rail-collapsed { grid-template-columns: 72px minmax(0, 1fr) minmax(300px, 360px); }
 .chat-vault-head { display: flex; align-items: center; gap: 8px; padding: 12px 10px 6px 16px; }
 .chat-vault-title { flex: 1; min-width: 0; margin: 0; font-size: var(--text-base); font-weight: 600; }
 .chat-vault-panel .chat-vault-crumbs { padding: .35rem .75rem; }
@@ -855,11 +855,11 @@ body:has(.upload-tray.open) .chat-float, body:has(#upload-tray[style*="block"]) 
 .chat-vault-add { flex: none; }
 .chat-vault-hint { margin: 0; padding: 8px 16px 12px; font-size: var(--text-xs); color: var(--text-tertiary); border-top: 1px solid var(--chat-line); }
 @media (max-width: 1180px) {
-    .chat-shell.vault-open { grid-template-columns: minmax(240px, 290px) minmax(0, 1fr) minmax(300px, 360px); }
+    .chat-shell.files-open { grid-template-columns: minmax(240px, 290px) minmax(0, 1fr) minmax(300px, 360px); }
 }
 @media (max-width: 1099px) {
-    .chat-shell.vault-open { grid-template-columns: minmax(240px, 290px) minmax(0, 1fr); }
-    .chat-shell.vault-open.rail-collapsed { grid-template-columns: 72px minmax(0, 1fr); }
+    .chat-shell.files-open { grid-template-columns: minmax(240px, 290px) minmax(0, 1fr); }
+    .chat-shell.files-open.rail-collapsed { grid-template-columns: 72px minmax(0, 1fr); }
     /* Placed over the whole shell, not in a third column the grid no longer has; it stops above the message box,
        which stays in sight to take a dragged file (chat.js keeps --chat-composer-h). */
     .chat-shell > .chat-vault-panel {
@@ -869,7 +869,7 @@ body:has(.upload-tray.open) .chat-float, body:has(#upload-tray[style*="block"]) 
     }
 }
 @media (max-width: 760px) {
-    .chat-shell.vault-open, .chat-shell.vault-open.rail-collapsed { grid-template-columns: 1fr; }
+    .chat-shell.files-open, .chat-shell.files-open.rail-collapsed { grid-template-columns: 1fr; }
     .chat-shell > .chat-vault-panel { left: 0; bottom: 0; width: auto; border-left: 0; z-index: 5; box-shadow: none; }
     .chat-vault-file, .chat-vault-file:active { cursor: default; }
     .chat-vault-hint { display: none; }

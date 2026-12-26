@@ -87,3 +87,30 @@ def test_the_signs_in_date_and_time_fields_are_light_in_the_dark():
     [its] = [selector for selector, body in _rules("theme.css") if "color-scheme: dark" in body]
     assert its.startswith('[data-theme="dark"] input:is(')
     assert re.findall(r'type="([\w-]+)"', its) == ["date", "time", "datetime-local", "month", "week"]
+
+
+def test_what_has_no_ring_of_its_own_gets_the_same_one_and_no_rule_loses_to_it():
+    """The browser draws its own otherwise, black or white. :where() has no weight: every other rule wins."""
+    said = {selector: " ".join(body.split()) for selector, body in _rules("components.css")
+            if re.fullmatch(r":where\([^()]*:focus-visible\)", selector)}
+    assert said == {":where(:focus-visible)": "outline: 2px solid var(--focus-color); outline-offset: -2px;",
+                    ":where(a:focus-visible)": "outline-offset: 2px;"}
+
+
+def test_tick_boxes_and_lists_have_an_outline_which_safari_draws_too():
+    for name in ("redesign.css", "ui-v2.css"):
+        said = {selector: " ".join(body.split()) for selector, body in _rules(name)}
+        assert said['input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"]):focus'] == (
+            "outline: 2px solid var(--focus-color); outline-offset: 1px; box-shadow: none;")
+        assert said["select:is(:focus, .form-select:focus, .form-control:focus)"] == (
+            "outline: 1px solid var(--focus-color); outline-offset: 0; box-shadow: none;")
+
+
+def test_the_chats_open_files_do_not_wear_the_look_of_a_button():
+    """The newer look dresses .vault-open, the button on a vault's card, with a line and a tint: a conversation with
+    its files open had both around all of it, as if it had the focus."""
+    script = (CSS.parent / "js" / "chat.js").read_text(encoding="utf-8")
+    assert script.count("'files-open'") == 3 and "'vault-open'" not in script
+    dressed = [sheet.name for sheet in sorted(CSS.glob("*.css")) for selector, _ in _rules(sheet.name)
+               if ".files-open" in selector]
+    assert set(dressed) == {"chat.css"}

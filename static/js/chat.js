@@ -3089,7 +3089,7 @@
             });
         }
         host.hidden = !on;
-        shell.classList.toggle('vault-open', !!on);
+        shell.classList.toggle('files-open', !!on);
         // The panel and the details share the third column: opening one closes the other.
         if (on) shell.classList.add('detail-closed');
         if (on && vaultPanel) vaultPanel.open();
@@ -3104,7 +3104,7 @@
         const host = vaultPanelEl();
         if (host) host.hidden = true;
         const shell = document.querySelector('#chats-section .chat-shell');
-        if (shell) shell.classList.remove('vault-open');
+        if (shell) shell.classList.remove('files-open');
     }
 
     // ------------------------------------------------------------------ files in a room's channel
@@ -3444,7 +3444,7 @@
             });
         }
         parts.panel.hidden = !on;
-        parts.root.classList.toggle('vault-open', !!on);
+        parts.root.classList.toggle('files-open', !!on);
         if (on && channelPanel) channelPanel.open();
         if (!quiet) { try { localStorage.setItem(CHANNEL_VAULT_KEY, on ? 'open' : 'closed'); } catch (_) {} }
         syncVaultButton(view);
