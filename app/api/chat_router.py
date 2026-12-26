@@ -29,7 +29,7 @@ from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core import chat
 from app.core import chat_settings as cs
-from app.core import made_aside
+from app.core import long_lists, made_aside
 from app.core import push_notices
 from app.core import rooms as rooms_core
 from app.core import search as search_core
@@ -299,6 +299,10 @@ def _names_answered(usernames):
 # A route here runs in a thread, so with so few people in its answer only the writing of it holds the others up, a few
 # milliseconds, and it is made as it stands. With more it is made aside (app/core/made_aside.py).
 AT_ONCE_PEOPLE = 1000
+# What a person takes in the text of such an answer, at most about: their id, their name, how far they have read. The
+# last lines of the chats, of which there are 500 at most, are counted once they are written. The rows people are read
+# as take long_lists.ROW_TEXT each.
+PERSON_TEXT = 256
 
 
 def _made_aside(request, db, user, people, make):
@@ -309,8 +313,8 @@ def _made_aside(request, db, user, people, make):
         return None
     who, let_in = user.id, _let_in_again(request)
     db.close()
-    return made_aside.InOneGo(who, let_in, lambda session, user: made_aside.text_of(people(session, user)), make,
-                              kept=True)
+    return made_aside.InOneGo(who, let_in, lambda session, user: made_aside.text_of(
+        people(session, user), row=PERSON_TEXT), make, kept=long_lists.ROW_TEXT // PERSON_TEXT)
 
 
 @router.get("/chat/conversations")

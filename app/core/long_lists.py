@@ -17,9 +17,11 @@ it can never be taken for the whole list.
 
 What it takes, and what keeps anybody from taking it all:
 
-- a part is made under a place in the memory that everything held whole shares (app/core/forms_in_memory.py), one part
-  at a time in a process, and the place is given back once the part is written: a moment, however slowly the client
-  reads. So nobody who reads slowly keeps the places from others, nor from a note or a file that comes in;
+- a part is made under a place in the memory that everything held whole shares (app/core/forms_in_memory.py), a few
+  parts at once in a process, by the memory of the vault (``makers_for``), and one at a time for one account. The place
+  is given back once the part is written: a moment, however slowly the client reads. So nobody who reads slowly keeps
+  the places from others, nor from a note or a file that comes in. How long a list is is asked in a line of its own
+  (COUNTED_TOGETHER), as that is short and makes no text;
 - what was made and waits for its client is counted apart (``Lists.going_out``): all together TOGETHER bytes, one
   account ONE_ACCOUNT of them and at most OPEN_OF_ONE answers. One answer that is larger than ONE_ACCOUNT goes beside
   the others, counted as that much, one such at a time: so nobody's keeps everybody else's out. Of those that fit, the
@@ -75,6 +77,13 @@ NOT_SIGNED_IN = TOGETHER // 2                            # of TOGETHER, for all 
 MOST_WAITING_OF_ONE = 16
 MOST_VISITORS_WAITING = 32                               # in the line for room: of all links, from however many places
 WAIT_SECONDS = 20.0
+# How many parts are made at once in a vault that may use so much memory; in a smaller one it is one. A part mostly
+# waits, for the database and for its share of the processor, so where many people ask at once and one part is made
+# after the other the line grows faster than it is served. Each has a database connection while it is made: no more than
+# four, and two for the lists that are counted, so that some of those kept for everything else (LOOP_RESERVE,
+# app/core/database.py) are left.
+MAKERS = ((1024 * 1024 * KiB, 4), (512 * 1024 * KiB, 2))
+COUNTED_TOGETHER = 2                                     # lists, and never more than are made
 STILL_SECONDS = 60.0
 SLOW_BYTES_A_SECOND = 64 * KiB
 SLOW_AFTER_SECONDS = 30.0
@@ -113,6 +122,13 @@ def parts_of(rows: Sized) -> List[Tuple[list, int]]:
 def _json(value) -> bytes:
     """As the server's other answers are written (starlette's JSONResponse)."""
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+def makers_for(limit: Optional[int]) -> int:
+    """How many parts are made at once with ``limit`` bytes for the vault (None: unknown, the most)."""
+    if limit is None:
+        return MAKERS[0][1]
+    return next((many for least, many in MAKERS if limit >= least), 1)
 
 
 class Visitor(str):
@@ -254,9 +270,12 @@ class GoingOut:
 class Lists:
     """The long answers of one server process that are on their way. Used on its event loop alone."""
 
-    def __init__(self, places: Optional[Callable[[], forms_in_memory.FormsInMemory]] = None):
+    def __init__(self, places: Optional[Callable[[], forms_in_memory.FormsInMemory]] = None,
+                 makers: Optional[int] = None):
         self._places = places or forms_in_memory.forms
-        self._making = asyncio.Lock()
+        makers = makers or makers_for(hash_slots.turns().limit)
+        self._making = asyncio.Semaphore(makers)
+        self._counting = asyncio.Semaphore(min(makers, COUNTED_TOGETHER))
         self._visitors = asyncio.Lock()                  # one of them alone stands in the line for it
         self._makers = {}                                # account -> [its own turn, how many wait for it or have it]
         self._out: List[GoingOut] = []
@@ -383,9 +402,10 @@ class Lists:
             asyncio.get_running_loop().call_soon(self._wake)       # once this one is counted
 
     @contextlib.asynccontextmanager
-    async def _turn(self, account: str):
-        """Around the making of one part, one at a time in the process. Of one account one alone stands in the line for
-        it, so many lists of one person come between two of another as one would. So do those of all visitors."""
+    async def _turn(self, account: str, counts: bool = False):
+        """Around the making of one part, of which a few are made at once (``makers_for``). Of one account one alone
+        stands in the line for it, so many lists of one person come between two of another as one would. So do those of
+        all visitors. ``counts``: it only asks how long a list is, in the line for that."""
         its = self._makers.setdefault(account, [asyncio.Lock(), 0])
         if its[1] > MOST_WAITING_OF_ONE:
             raise hash_slots.Busy("too many long lists of one account waited to be made")
@@ -397,7 +417,7 @@ class Lists:
                         await has.enter_async_context(its[0])
                         if isinstance(account, Visitor):
                             await has.enter_async_context(self._visitors)
-                        await has.enter_async_context(self._making)
+                        await has.enter_async_context(self._counting if counts else self._making)
                 except TimeoutError:
                     raise hash_slots.Busy("no turn came to make a part of a long list") from None
                 yield
@@ -406,12 +426,13 @@ class Lists:
             if not its[1]:
                 del self._makers[account]
 
-    async def made(self, make: Callable, account: str, body: int, kind: forms_in_memory.Kind = LISTED, gone=None):
-        """What ``make`` returns, run in a thread under a place for ``body`` bytes of ``kind``, one at a time. The place
+    async def made(self, make: Callable, account: str, body: int, kind: forms_in_memory.Kind = LISTED, gone=None,
+                   counts: bool = False):
+        """What ``make`` returns, run in a thread under a place for ``body`` bytes of ``kind``, in its turn. The place
         is asked for when its turn has come: who waits for that keeps none. Busy where no turn or no place came (Never
         where none that large ever comes), and _Gone, with nothing made, where the client had left (``gone``: _left)
-        when its turn came."""
-        async with self._turn(account):
+        when its turn came. ``counts``: as _turn."""
+        async with self._turn(account, counts):
             if gone is not None:
                 _go_on(gone)
             try:
@@ -805,10 +826,10 @@ class WholeList(Response):
 
     async def _how_much(self, gone) -> int:
         """The bytes of the answer, about."""
-        return await self._step(functools.partial(_on_its_own_session, self._size), 0, gone)
+        return await self._step(functools.partial(_on_its_own_session, self._size), 0, gone, counts=True)
 
-    async def _step(self, make: Callable, size: int, gone):
-        return await self._lists.made(make, self._account, size, PART_OF_ROWS, gone)
+    async def _step(self, make: Callable, size: int, gone, counts: bool = False):
+        return await self._lists.made(make, self._account, size, PART_OF_ROWS, gone, counts)
 
     def _missing(self, rows) -> List[Tuple[list, int]]:
         """The parts of what is not made yet, or was made of another version."""

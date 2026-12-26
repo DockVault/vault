@@ -9,9 +9,13 @@
   * in every part the session is asked after again, on a session of the database that is not the request's.
 """
 import asyncio
+import collections
 import contextlib
+import functools
 import gc
 import json
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -28,7 +32,7 @@ from test_host_accounts import _insert, _person, world  # noqa: E402,F401
 from test_long_lists import _lists, _long, _rows, _sent  # noqa: E402
 from test_long_lists_whole import _got, _list, _raw, _request, folder, places, signed_in  # noqa: E402,F401
 
-from app.api import api_server as api  # noqa: E402
+from app.api import api_server as api, chat_router  # noqa: E402
 from app.core import database, forms_in_memory as fm, hash_slots, live_session  # noqa: E402
 from app.core import long_lists as ll, models as m, response_hash_utils as R  # noqa: E402
 from app.core.paging import Page  # noqa: E402
@@ -78,6 +82,8 @@ def test_the_numbers_are_those_of_the_paper():
     assert ll.HANDED_AT_ONCE == 512 * KiB
     assert ll.LISTED == (MiB, 5, None) and ll.PART_OF_ROWS == (3000 * KiB + 24 * KiB, 5, None)
     assert (ll.ROW_TEXT, ll.ROW_MADE, ll.MAKING_TRIES) == (KiB, 4 * KiB, 3)
+    assert ll.MAKERS == ((1024 * MiB, 4), (512 * MiB, 2))
+    assert (ll.COUNTED_TOGETHER, chat_router.PERSON_TEXT) == (2, 256)
 
 
 # ---- nothing is missing, or the answer breaks off ----------------------------------------------------------------
@@ -644,7 +650,7 @@ def test_nothing_is_made_for_who_left_before_the_turn_came(no_database, monkeypa
         async def receive():
             await left.wait()
             return {"type": "http.disconnect"}
-        async with lists._making:
+        async with lists._making, lists._counting:
             asked = asyncio.ensure_future(_sent(_long(lists=lists, read=read) if kind == "in parts" else first,
                                                 receive=receive))
             await asyncio.sleep(0.02)
@@ -745,7 +751,6 @@ def test_the_wait_for_room_ends_after_its_time(monkeypatch):
 
 def test_who_waits_for_the_turn_to_make_a_part_keeps_no_place_in_memory():
     """(the place taken first: a note or a file that comes in waits for lists that only wait themselves)"""
-    import time
     lists, places = _lists()
     most = [0]
 
@@ -758,6 +763,85 @@ def test_who_waits_for_the_turn_to_make_a_part_keeps_no_place_in_memory():
         await asyncio.gather(*(_sent(_long(lists=lists, account=str(n), read=read)) for n in range(10)))
     run_coroutine(go())
     assert most[0] == 1 and not places.held and not lists._makers
+
+
+@pytest.mark.parametrize("limit, many", (
+    (336 * MiB, 1), (512 * MiB - 1, 1), (512 * MiB, 2), (1024 * MiB - 1, 2), (1024 * MiB, 4), (4096 * MiB, 4),
+    (None, 4)))
+def test_as_many_parts_are_made_at_once_as_the_vaults_memory_is_for(monkeypatch, limit, many):
+    """One of an account, and each under a place of its own. (one at a time in every vault: where many ask at once the
+    line grows and nobody has a list; one account that takes all the turns; a turn without a place)"""
+    monkeypatch.setattr(hash_slots, "turns", lambda: SimpleNamespace(limit=limit))
+    _, places = _lists()
+    lists = ll.Lists(lambda: places)
+    now, most, held, lock = collections.Counter(), collections.Counter(), [], threading.Lock()
+
+    def make(who):
+        with lock:
+            now[who] += 1
+            most[who] = max(most[who], now[who])
+            most["all"] = max(most["all"], sum(now.values()))
+            held.append(places.held >= sum(now.values()))
+        time.sleep(0.02)
+        with lock:
+            now[who] -= 1
+
+    async def go():
+        await asyncio.gather(*(lists.made(functools.partial(make, who), who, 1)
+                               for who in ["ada"] * 5 + [f"person {n}" for n in range(12)]))
+    run_coroutine(go())
+    assert most["all"] == many and most["ada"] == 1 and all(held) and len(held) == 17
+    assert not places.held and not lists._makers
+
+
+@pytest.mark.parametrize("makers, many", ((1, 1), (2, 2), (4, 2)))
+def test_a_list_is_counted_while_others_are_made(no_database, makers, many):
+    """(in the line of the parts: somebody whose list is short waits for all the long ones to have it counted)"""
+    lists, places = _lists(makers=makers)
+    now, most, lock = [0], [0], threading.Lock()
+
+    def count(_session):
+        with lock:
+            now[0] += 1
+            most[0] = max(most[0], now[0])
+        time.sleep(0.02)
+        with lock:
+            now[0] -= 1
+        return 7
+
+    def asked(who):
+        one = _whole(_rows(1, 1), dict.fromkeys, account=who, lists=lists)
+        one._size = count
+        return one._how_much(None)
+
+    async def go():
+        async with contextlib.AsyncExitStack() as all_of_them:
+            for _ in range(makers):
+                await all_of_them.enter_async_context(lists._making)
+            assert await asyncio.wait_for(asyncio.gather(*(asked(str(n)) for n in range(8))), 5) == [7] * 8
+            assert most[0] == many
+            most[0] = 0
+            await asyncio.wait_for(asyncio.gather(*(asked("ada") for _ in range(4))), 5)
+            assert most[0] == 1, "one of an account"
+    run_coroutine(go())
+    assert not places.held and not lists._makers and not lists._counting.locked()
+
+
+def test_a_turn_is_free_again_whatever_became_of_the_part():
+    """(a turn lost with each that fails: after a few nobody has a list any more)"""
+    lists, places = _lists(makers=2)
+
+    def fails():
+        raise ValueError("no such part")
+
+    async def go():
+        for n in range(5):
+            with pytest.raises(ValueError):
+                await lists.made(fails, str(n), 1)
+        again = asyncio.gather(*(lists.made(lambda: 7, str(n), 1) for n in range(5)))
+        assert await asyncio.wait_for(again, 5) == [7] * 5
+    run_coroutine(go())
+    assert not places.held and not lists._makers
 
 
 def test_one_account_with_many_lists_stands_in_the_line_for_making_once(monkeypatch):

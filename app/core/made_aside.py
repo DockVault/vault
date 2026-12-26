@@ -3,10 +3,11 @@
 The one form of a list that a person can make long and that is answered whole, read in one go: a short one is answered
 where it is asked for, as it always was. A longer one is read, put together and written in a thread
 (``InOneGo``), on a database session of its own that first asks again who asks and what they may see and then reads
-all of it as of one moment, while the event loop answers everybody else. One such list at a time is made in a process,
-its rows read a handful at a time under a place in memory that does not grow with the list, its text counted until the
-client has taken it, and who gets no turn or no room in time is told "busy" (``Lists``, app/core/long_lists.py). One
-that is more than this vault could ever hold is not made (``TooLong``, the same file).
+all of it as of one moment, while the event loop answers everybody else. A few such lists at once
+are made in a process, one at a time for an account, their rows read a handful at a time under a place in memory that
+does not grow with the list, their text counted until the client has taken it, and who gets no turn or no room in time
+is told "busy" (``Lists``, app/core/long_lists.py). One that is more than this vault could ever hold is not made
+(``TooLong``, the same file).
 
 The files of a folder and the shares are made part by part instead (``WholeList``, the same file), each part in a turn
 of its own, so that other long lists come between two parts. A list here keeps its turn until it is made, and in return
@@ -58,15 +59,15 @@ def handfuls(query, page: Optional[paging.Page] = None):
     return itertools.batched(query.yield_per(HANDFUL), HANDFUL)
 
 
-def text_of(query, *texts, page: Optional[paging.Page] = None) -> int:
-    """The bytes the answer for the rows of ``query`` takes until it is sent, about: ROW_TEXT a row, and ``texts``, the
-    columns of it that may be long, as they are stored."""
+def text_of(query, *texts, page: Optional[paging.Page] = None, row: int = long_lists.ROW_TEXT) -> int:
+    """The bytes the answer for the rows of ``query`` takes until it is sent, about: ``row`` bytes a row, and ``texts``,
+    the columns of it that may be long, as they are stored."""
     from sqlalchemy import func
     if page is not None:
-        return page.limit * long_lists.ROW_TEXT
+        return page.limit * row
     query = query.order_by(None)
     long = query.with_entities(func.sum(long_lists.bytes_of(*texts))).scalar() if texts else None
-    return query.count() * long_lists.ROW_TEXT + int(long or 0)
+    return query.count() * row + int(long or 0)
 
 
 class InOneGo(long_lists.WholeList):
@@ -76,12 +77,12 @@ class InOneGo(long_lists.WholeList):
     ``size(session, who)``: the bytes of the answer, about (``text_of``).
     ``make(session, who)``: (what writes the answer, app/core/response_hash_utils.py; its items, in lists, each let go
     once it is written).
-    ``kept``: whether all its rows are kept until the last is written, as where only the whole statement gives them in
-    their order; they are then rows of columns, no objects.
+    ``kept``: where all its rows are kept until the last is written, as where only the whole statement gives them in
+    their order, how many times the bytes of the answer they take meanwhile; they are rows of columns, no objects.
     ``refusals()``: around each step, what the route makes of an error.
     All raise what the route would. The route closes its own session."""
 
-    def __init__(self, account, let_in: Callable, size: Callable, make: Callable, *, kept: bool = False,
+    def __init__(self, account, let_in: Callable, size: Callable, make: Callable, *, kept: int = 0,
                  refusals: Callable = contextlib.nullcontext, lists: Optional[long_lists.Lists] = None):
         # All of it is read in one moment, so no text can have been made while somebody saw more: there is no view.
         super().__init__(account, let_in, None, None, None, lists=lists, view=long_lists.its_own)
@@ -91,14 +92,14 @@ class InOneGo(long_lists.WholeList):
     def _size(self, session) -> int:
         with self._refusals():
             self._about = self._text(session, self._let_in(session))
-        if self._most is not None and self._about > self._most:
+        if self._most is not None and self._about * max(1, self._kept) > self._most:
             raise long_lists.TooLong(self._too_long)
         return self._about
 
     async def _make_all(self, out, gone) -> None:
         body, kind = long_lists.PART_BYTES, long_lists.PART_OF_ROWS
         if self._kept:
-            body, kind = 0, forms_in_memory.Kind(min(KEPT_ALWAYS + self._about, KEPT_MOST), 0)
+            body, kind = 0, forms_in_memory.Kind(min(KEPT_ALWAYS + self._about * self._kept, KEPT_MOST), 0)
         make = functools.partial(long_lists._on_its_own_session, self._in_one_go, gone)
         await self._lists.made(make, self._account, body, kind, gone)
         long_lists._go_on(gone)

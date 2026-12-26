@@ -50,7 +50,7 @@ ON_THE_LOOP, IN_A_THREAD = 10 ** 9, -1       # ll.AT_ONCE_ROWS
 def places(monkeypatch):
     """The long lists of each test's own, and their places in memory."""
     places = _Places()
-    monkeypatch.setattr(ll, "_lists", ll.Lists(lambda: places))
+    monkeypatch.setattr(ll, "_lists", ll.Lists(lambda: places, makers=1))
     return places
 
 
@@ -514,10 +514,10 @@ async def _changed_while_it_waits(w, ask, change, between=False):
         rows = answer._first
         answer._first = lambda session: [rows(session), change(w)][0]
         return b"".join(m["body"] for m in (await _sent(answer))[1:])
-    ll._lists._making = asyncio.Lock()          # of this event loop
-    async with ll._lists._making:
+    ll._lists._counting = asyncio.Lock()        # of this event loop
+    async with ll._lists._counting:
         waiting = asyncio.create_task(_sent(answer))
-        await _until(lambda: ll._lists._making._waiters)
+        await _until(lambda: ll._lists._counting._waiters)
         change(w)
     return b"".join(m["body"] for m in (await waiting)[1:])
 

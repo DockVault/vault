@@ -403,7 +403,7 @@ def test_the_making_of_parts_takes_visitors_as_one_account():
     order = []
 
     async def go():
-        lists, begun = ll.Lists(_Places), asyncio.Event()
+        lists, begun = ll.Lists(_Places, makers=1), asyncio.Event()
 
         async def first():
             async with lists._turn("somebody"):

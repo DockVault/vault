@@ -445,13 +445,15 @@ def test_what_changes_while_a_list_waits_is_seen(desk, monkeypatch, made, name, 
 
 # --------------------------------------------------------------------------- how it is read, and what fails
 
-ROW, KEPT = ll.ROW_TEXT, "kept"
-TAKES = {                       # what the text of ada's list is taken for: its rows, and its long texts as stored
+ROW, PERSON = ll.ROW_TEXT, chat_router.PERSON_TEXT
+# What the text of ada's list is taken for: its rows, and its long texts as stored; and where all its rows are kept
+# until they are written, what they take meanwhile.
+TAKES = {
     "links": 3 * ROW + sum(len(t.encode()) for t in ("Ω «hello» \"you\"\n", "\u2028 plain")),
     "receivers": 3 * ROW + len("Send them here") + 3 * len("é 0".encode()),
     "credentials": 3 * ROW + 3 * len("for ada 0"),
-    "people": (2 * ROW, KEPT), "keys": 3 * ROW, "claims": 2 * ROW, "contacts": 2 * ROW,
-    "chats": (5 * ROW, KEPT), "chat": (3 * ROW, KEPT),                    # the people named in them
+    "people": (2 * ROW, 2 * ROW), "keys": 3 * ROW, "claims": 2 * ROW, "contacts": 2 * ROW,
+    "chats": (5 * PERSON, 5 * ROW), "chat": (3 * PERSON, 3 * ROW),        # the people named in them
 }
 
 
@@ -464,9 +466,9 @@ def asked_for(monkeypatch):
         asked.append((account, "room", size))
         return going_out(self, account, size, gone)
 
-    def is_made(self, make, account, body, kind=ll.LISTED, gone=None):
+    def is_made(self, make, account, body, kind=ll.LISTED, gone=None, counts=False):
         asked.append((account, "turn", kind.with_its_body(body)))
-        return made(self, make, account, body, kind, gone)
+        return made(self, make, account, body, kind, gone, counts)
     monkeypatch.setattr(ll.Lists, "going_out", goes)
     monkeypatch.setattr(ll.Lists, "made", is_made)
     return asked
@@ -478,7 +480,7 @@ def test_a_list_asks_for_the_memory_it_takes_in_the_name_of_who_asks(desk, monke
     Mutations: no text, or not the long texts -> many answers fill the memory; a list that keeps its rows asks for the
     place of a handful -> so do its rows; one name for everybody -> who asks for many keeps the others waiting."""
     size, kept = TAKES[name] if isinstance(TAKES[name], tuple) else (TAKES[name], None)
-    place = made_aside.KEPT_ALWAYS + size if kept else ll.PART_OF_ROWS.with_its_body(ll.PART_BYTES)
+    place = made_aside.KEPT_ALWAYS + kept if kept else ll.PART_OF_ROWS.with_its_body(ll.PART_BYTES)
 
     def asks():
         asked_for.clear()
@@ -490,6 +492,24 @@ def test_a_list_asks_for_the_memory_it_takes_in_the_name_of_who_asks(desk, monke
     if kept:                                           # and never more than a vault that is quiet has
         monkeypatch.setattr(made_aside, "KEPT_MOST", made_aside.KEPT_ALWAYS + 1)
         assert asks()[2] == ["turn", made_aside.KEPT_ALWAYS + 1]
+
+
+@pytest.mark.parametrize("name", [name for name, takes in TAKES.items() if isinstance(takes, tuple)])
+def test_a_list_whose_rows_this_vault_could_not_keep_is_told_so(desk, monkeypatch, name):
+    """Its answer alone would fit. Mutation: only the answer looked at -> its rows take more than their place has."""
+    kept = TAKES[name][1]
+    for most, status in ((kept, 200), (kept - 1, 413)):
+        monkeypatch.setattr(ll, "most_at_once", lambda most=most: most)
+        assert ask(desk, monkeypatch, "ada", LISTS[name][0], aside=True)[0] == status
+
+
+def test_a_person_in_a_list_of_chats_is_counted_for_about_what_they_take():
+    """No less than the longest that is written of one, and no more than twice an ordinary one. Mutation: a row's 1 KiB
+    for a person -> a few such lists fill the room of all, and everybody else who asks is told "busy"."""
+    def written(name, photo):
+        return len(json.dumps({"id": str(uuid.uuid4()), "username": name, "role": "member", "active": True,
+                               "last_read_seq": 12_345_678, **photo}))
+    assert written("n" * 50, {"photo": "f" * 16}) <= PERSON <= 2 * written("person0001", {})
 
 
 @pytest.mark.parametrize("name", ("credentials", "claims", "contacts"))
