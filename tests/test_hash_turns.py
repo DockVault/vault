@@ -1708,6 +1708,7 @@ def test_a_route_that_finds_nothing_to_hash_gives_its_turn_back_at_once(one_turn
 # ---- the shipped setup on a small server ---------------------------------------------------------------------------
 
 def _bytes(size: str) -> int:
+    size = size.partition(":-")[2].rstrip("}") or size          # the figure where .env has no line for it
     return int(size[:-1]) * {"k": 1024, "m": MiB, "g": 1024 * MiB}[size[-1].lower()]
 
 

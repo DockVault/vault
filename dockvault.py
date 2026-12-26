@@ -57,6 +57,7 @@ MENU = [
     ("backup",  "Backup & Restore - snapshot / restore volumes + .env"),
     ("volumes", "Volumes - inspect / reuse / repoint DockVault volume sets"),
     ("storage", "Limits - storage the deployment may hold, transfers it may carry"),
+    ("memory",  "Memory - how much the vault may use, by who it is for"),
     ("reset",   "Reset - tear down (optionally destroy data)"),
     ("update",  "Update - upgrade / downgrade the running image"),
     ("logs",    "Logs - enable + pull the authenticated log endpoint"),
@@ -378,6 +379,32 @@ CONTAINER_LOG_ENV_KEYS = (
     ("docker_log_max_size", "DOCKER_LOG_MAX_SIZE", "10m"),
     ("docker_log_max_file", "DOCKER_LOG_MAX_FILE", "5"),
 )
+
+# How much memory each container may use at most: (config key, .env name, the compose files' default). Written only when
+# they differ from the default, and kept across a fresh volume set.
+MEMORY_ENV_KEYS = (
+    ("vault_memory", "VAULT_MEMORY", "4g"),
+    ("vault_sftp_memory", "VAULT_SFTP_MEMORY", "2g"),
+    ("vault_db_memory", "VAULT_DB_MEMORY", "1g"),
+    ("vault_cache_memory", "VAULT_CACHE_MEMORY", "512m"),
+)
+# The least each may be given, in MiB. The vault: what it needs to sign people in, without and with the SFTP server in
+# the same container (app/core/hash_slots.py least_to_sign_in; a test holds the two together). The database and the
+# cache: the smallest they were measured with (docs/resource-budgets.md, "Which size for whom").
+VAULT_NEEDS_MIB = {False: 284, True: 398}
+DATABASE_NEEDS_MIB, CACHE_NEEDS_MIB = 128, 24
+# Whom a vault is for, and the memory for it (README, "How much memory"): (the name --for takes, the words of the
+# question, the vault, the database, the cache in MiB, the server it fits on in GB).
+VAULT_SIZES = (
+    ("family", "One person or a family", 400, 128, 24, 1),
+    ("team", "A team of five", 512, 192, 24, 1),
+    ("office", "An office of 25", 512, 384, 128, 2),
+    ("busy-office", "An office with very busy hours", 768, 448, 128, 2),
+    ("hundred", "About a hundred people", 1024, 768, 256, 4),
+)
+AS_SHIPPED = "as-shipped"           # --for: the compose files' own figures, with no line in .env
+# What the administration takes in the vault's container while it runs on demand (app/core/admin_on_demand.py).
+ADMIN_ON_DEMAND_MIB = 144
 
 # Where the administration is served (see .env.example): combined (the web address serves everything) or on_demand
 # (the web address never serves the administration; the operator runs it from this host for a set time).
@@ -2232,6 +2259,10 @@ def build_env_lines(cfg):
     for _cfg_key, _env_name, _default in CONTAINER_LOG_ENV_KEYS:
         if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
             bare(_env_name, str(cfg[_cfg_key]).strip())
+    # And how much memory each container may use, same rule.
+    for _cfg_key, _env_name, _default in MEMORY_ENV_KEYS:
+        if str(cfg.get(_cfg_key) or "").strip() not in ("", _default):
+            bare(_env_name, str(cfg[_cfg_key]).strip())
     # A dedicated pepper for account-invitation token hashes. Always written so invitation hashes are
     # decoupled from the JWT secret (the app falls back to the JWT secret only when this is absent).
     if cfg.get("invite_token_pepper"):
@@ -3467,10 +3498,177 @@ def memory_short_note(limit, least, version, sftp_in_container, least_without_sf
     off = (" (or turn SFTP off: without it %s needs %d MiB)" % (version, -(-least_without_sftp // MIB))
            if sftp_in_container and least_without_sftp and limit >= least_without_sftp else "")
     return ("the vault's container may use %d MiB, and %s needs at least %d MiB to sign people in%s. With less, people "
-            "signing in at the same time can get its web server ended by the system. Raise the vault's memory limit "
-            "(mem_limit, where you lowered it) to %dm or more%s; the update starts the vault with the limit the "
-            "compose file gives." % (limit // MIB, version, least_mib,
+            "signing in at the same time can get its web server ended by the system. Write VAULT_MEMORY=%dm or "
+            "more in .env%s; the update starts the vault with that, or with the compose file's figure where .env has "
+            "no such line." % (limit // MIB, version, least_mib,
                              " with SFTP in the same container" if sftp_in_container else "", least_mib, off))
+
+
+_MEMORY = re.compile(r"(\d+(?:\.\d+)?) ?([mg])(?:i?b)?", re.IGNORECASE)
+
+
+def memory_mib(value):
+    """The MiB a memory figure of .env names (512m, 1g, 1.5g), or None when it is not a number with m or g. Docker
+    would take a number alone for bytes, so it is not taken for a size here. Pure."""
+    m = _MEMORY.fullmatch(str(value or ""))
+    return float(m.group(1)) * (1024 if m.group(2).lower() == "g" else 1) if m else None
+
+
+def memory_words(mib):
+    """``mib`` as people read it: 552 MiB, 1.3 GiB, 2 GiB. Pure."""
+    return "%d MiB" % mib if mib < 1024 else "%s GiB" % ("%.1f" % (mib / 1024.0)).replace(".0", "")
+
+
+def memory_problem(name, value, sftp_in_container):
+    """Why ``value`` cannot be the memory ``name`` of .env gives (MEMORY_ENV_KEYS), or None: not a size, with an
+    example, or less than that container needs, with the figure. Pure."""
+    if value is None:
+        return "%s has a quote that is never closed, so docker compose cannot read .env" % name
+    mib = memory_mib(value)
+    if mib is None:
+        return "%s=%s is not a size: write a number with m or g, for example 512m or 1g" % (name, _shown(str(value)))
+    in_it = sftp_in_container and name == "VAULT_MEMORY"
+    least, who = {"VAULT_DB_MEMORY": (DATABASE_NEEDS_MIB, "the database"),
+                  "VAULT_CACHE_MEMORY": (CACHE_NEEDS_MIB, "the cache"),
+                  "VAULT_SFTP_MEMORY": (VAULT_NEEDS_MIB[False], "the SFTP server")}.get(
+                      name, (VAULT_NEEDS_MIB[in_it], "the vault"))
+    return None if mib >= least else "%s=%s is too little: %s needs at least %dm%s" % (
+        name, value, who, least, " with SFTP in the same container" if in_it else "")
+
+
+def memory_problems(env, sftp_in_container):
+    """memory_problem of each memory line in ``env`` (as docker compose reads them: compose_env_values). An empty one
+    takes the compose files' default. Pure."""
+    return [why for why in (memory_problem(name, env[name], sftp_in_container) for _k, name, _d in MEMORY_ENV_KEYS
+                            if name in env and env[name] != "") if why]
+
+
+def sftp_in_the_vault(env):
+    """Whether .env's ``env`` runs the SFTP server in the vault's own container. Pure."""
+    return (env.get("COMPOSE_PROFILES") or "combined").strip() != "split" and \
+        (env.get("RUN_SFTP") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def memory_for(who, sftp=False, split=False, on_demand=False):
+    """The memory lines of .env for ``who`` (a name in VAULT_SIZES), as {name: value}. With SFTP a family gets a team's
+    figures, the smallest measured with it. In two containers the SFTP server gets the vault's figure as well, since
+    the two were measured in one. ``on_demand``: with room for the administration beside the vault. Pure."""
+    if who == "family" and (sftp or split):
+        who = "team"
+    _name, _words, vault, database, cache, _server = next(size for size in VAULT_SIZES if size[0] == who)
+    lines = {"VAULT_MEMORY": vault + (ADMIN_ON_DEMAND_MIB if on_demand else 0), "VAULT_DB_MEMORY": database,
+             "VAULT_CACHE_MEMORY": cache}
+    if split:
+        lines["VAULT_SFTP_MEMORY"] = vault
+    return {name: "%dg" % (mib // 1024) if mib % 1024 == 0 else "%dm" % mib for name, mib in lines.items()}
+
+
+def memory_together(lines, split=False):
+    """The MiB all containers may use together with ``lines`` of .env, the compose files' defaults where a line is
+    missing or empty. Pure."""
+    return sum(memory_mib(lines.get(name) or default) or 0 for _key, name, default in MEMORY_ENV_KEYS
+               if split or name != "VAULT_SFTP_MEMORY")
+
+
+def memory_suggestion(machine_mib, sftp=False, split=False, on_demand=False):
+    """The name in VAULT_SIZES a machine with ``machine_mib`` of memory has room for, the largest that fits; AS_SHIPPED
+    from 8 GB on, or when the memory is not known. A server sold with 2 GB shows a little less than that. Pure."""
+    if not machine_mib or machine_mib >= 8 * 1024 * 0.85:
+        return AS_SHIPPED
+    fits = [size[0] for size in VAULT_SIZES if machine_mib >= size[5] * 1024 * 0.85
+            and memory_together(memory_for(size[0], sftp, split, on_demand), split) <= machine_mib]
+    return fits[-1] if fits else VAULT_SIZES[0][0]
+
+
+def machine_memory_mib(run=None):
+    """The MiB of memory the machine has whose Docker runs the vault (on Docker Desktop its virtual machine's), or None
+    when Docker cannot say."""
+    try:
+        r = (run or subprocess.run)(["docker", "info", "--format", "{{.MemTotal}}"], capture_output=True, text=True,
+                                    timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    said = (getattr(r, "stdout", "") or "").strip()
+    return int(said) / MIB if getattr(r, "returncode", 1) == 0 and said.isdigit() and int(said) else None
+
+
+def memory_beyond_machine(lines, machine_mib, split=False):
+    """One sentence where ``lines`` together come to more than the machine has, else None. Pure."""
+    together = memory_together(lines, split)
+    if not machine_mib or together <= machine_mib:
+        return None
+    return ("The vault, its database and its cache may then take %s together, and this machine has %s: when they need "
+            "it all, the system ends one of them." % (memory_words(together), memory_words(machine_mib)))
+
+
+def _compose_memory_lines(path, service, seen=None):
+    """Each line of the compose file ``path``, and of the files it includes, that sets ``service``'s mem_limit or
+    memswap_limit: [(file, line number, setting, the line)], in the order Compose reads them. Read without a YAML
+    parser, for pointing at a line only: what counts is what docker compose itself made of the files."""
+    seen = set() if seen is None else seen
+    path = os.path.normpath(path)
+    if path in seen:
+        return []
+    seen.add(path)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return []
+    found, included, block, depth, here = [], [], None, None, False
+    for number, raw in enumerate(lines, 1):
+        bare = raw.split(" #", 1)[0].rstrip()
+        if not bare.strip() or bare.lstrip().startswith("#"):
+            continue
+        indent = len(bare) - len(bare.lstrip())
+        if indent == 0 and not bare.startswith("-"):
+            block, depth, here = bare.split(":", 1)[0], None, False
+        if block == "include":
+            included += [name for name in re.findall(r"[^\s\"'\[\],]+\.ya?ml", bare)]
+        elif block == "services" and indent:
+            depth = indent if depth is None else depth
+            if indent <= depth:
+                here = bare.strip().split(":", 1)[0].strip("\"'") == service
+            elif here:
+                m = re.match(r"\s+(mem_limit|memswap_limit)\s*:", bare)
+                if m:
+                    found.append((path, number, m.group(1), bare.strip()))
+    for name in included:
+        found += _compose_memory_lines(os.path.join(os.path.dirname(path), name), service, seen)
+    return found
+
+
+def memory_above_swap(services, files, root=""):
+    """What Docker would refuse in ``services`` (of `docker compose config --format json`): a container whose memory is
+    above its memory and swap together is not started. For each, the sentences to print, with the lines of ``files``
+    (the compose files, in Compose's order) that say so. [] when there is none."""
+    said = []
+    for service in sorted(services):
+        limits = services[service] if isinstance(services[service], dict) else {}
+        try:
+            memory, both = int(limits.get("mem_limit") or 0), int(limits.get("memswap_limit") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not memory > both > 0:
+            continue
+        said.append("Docker would not start %s: its memory (mem_limit, %s) is above its memory and swap together "
+                    "(memswap_limit, %s)." % (service, memory_words(memory / MIB), memory_words(both / MIB)))
+        lines, seen = [], set()
+        for path in files:
+            lines += _compose_memory_lines(path, service, seen)
+        named = {}
+        for path, number, setting, text in lines:           # the last one read is the one that counts
+            named[setting] = (path, number, text)
+        for setting in ("mem_limit", "memswap_limit"):
+            if setting in named:
+                path, number, text = named[setting]
+                shown = os.path.relpath(path, root) if root and path.startswith(os.path.normpath(root)) else path
+                said.append("  %s, line %d: %s" % (shown.replace(os.sep, "/"), number, text))
+        name = {"vault": "VAULT_MEMORY", "vault-api": "VAULT_MEMORY", "vault-sftp": "VAULT_SFTP_MEMORY",
+                "vault-redis": "VAULT_CACHE_MEMORY"}.get(service)
+        said.append("  Take the first line out and write %s=%dm in .env." % (name, memory / MIB) if name else
+                    "  Give both the same figure.")
+    return said
 
 
 def port_free(port, host="0.0.0.0"):
@@ -4590,6 +4788,9 @@ def new_set_config(current_env, new_prefix, new_id, engine_off=False):
         # And how much container output Docker keeps.
         **{cfg_key: (current_env.get(env_name) or "").strip() or None
            for cfg_key, env_name, _default in CONTAINER_LOG_ENV_KEYS},
+        # And how much memory each container may use.
+        **{cfg_key: (current_env.get(env_name) or "").strip() or None
+           for cfg_key, env_name, _default in MEMORY_ENV_KEYS},
         # And where the administration is served (refuse_an_admin_surface_that_is_none has checked it).
         **{cfg_key: (current_env.get(env_name) or "").strip() or None
            for cfg_key, env_name, _default in ADMIN_SURFACE_ENV_KEYS},
@@ -8841,7 +9042,7 @@ class DockVault:
         that (_refuse_older_build): its image would not start on the newer data. Before anything is built or taken
         down, it says what the address .env gives now turns off, and which passkeys in use it leaves unusable
         (_say_sign_in_address): at a terminal, the operator confirms before an account is left with no second factor."""
-        if not self._container_logs_readable():
+        if not self._container_logs_readable() or not self._memory_readable():
             raise SystemExit(1)
         if os.path.exists(self._env_path()):
             self._refuse_incomplete_restore("restart")
@@ -9077,6 +9278,8 @@ class DockVault:
 
         env_path = self._env_path()
         existing = parse_env(open(env_path, encoding="utf-8").read()) if os.path.exists(env_path) else {}
+        # And the memory asked for on the command line, for a .env that is there already.
+        memory_lines = self._memory_from_flags(args, **self._memory_shape(existing)) if existing else None
         # The files given on the command line for certs/ (attestation roots, a provider's certificate authorities) are
         # checked and copied before .env is written or changed: a file setup cannot use stops it with nothing changed.
         certs_flags = self._take_certs_files(args, existing)
@@ -9111,6 +9314,7 @@ class DockVault:
             for key, path in certs_flags.items():
                 self._set_env_key(env_path, key, path)
                 print(pal.paint("  Set %s=%s in .env." % (key, path), "green"))
+            self._write_memory(memory_lines)
             not_applied = admin_surface_flags_not_applied(args, existing)
             if not_applied:
                 print(pal.paint("  Not applied to the existing .env: %s. Set the line in .env and run python "
@@ -9673,6 +9877,12 @@ class DockVault:
         if media_inner and not relay_own_address_ok(media_inner):
             self._fail("--call-media-inner-address must be an IPv4 address, e.g. 192.168.1.10")
 
+        # How much memory it may use, by whom it is for. The compose files' figures are written nowhere.
+        sized = {"sftp": enable_sftp or split, "split": split, "on_demand": admin_surface == "on_demand"}
+        memory = self._memory_from_flags(args, **sized)
+        if memory is None:
+            memory = self._ask_who_for(**sized) if interactive else {}
+
         # What the audit log may record of personal data at most (RECORDING_PRESETS).
         preset, lock_levels = a("recording_preset"), bool(a("lock_recording_levels"))
         if interactive and not preset:
@@ -9814,6 +10024,7 @@ class DockVault:
             "_generated_pw": generated,
             **recording,
             "keep_no_addresses": "true" if no_addresses else None,
+            **{cfg_key: memory.get(env_name) or None for cfg_key, env_name, _default in MEMORY_ENV_KEYS},
         }
 
     def _resolve_cert_cfg(self, args):
@@ -10269,7 +10480,7 @@ class DockVault:
         stack recreated without --build. Setup re-runs go through here, so without the check the
         documented "re-run setup to upgrade" path would rebuild over a release image an operator
         deliberately chose — the same clobber the Update menu's pull path already avoids."""
-        if not self._container_logs_readable():
+        if not self._container_logs_readable() or not self._memory_readable():
             return False
         if uses_release_image(self._load_env()):
             return self._ensure_release_image() and self._recreate_stack(build=False)
@@ -10306,6 +10517,178 @@ class DockVault:
         except OSError:
             pass
         return compose_env_values(text, ("DOCKER_LOG_MAX_SIZE", "DOCKER_LOG_MAX_FILE"))
+
+    def _memory_values(self):
+        """The memory lines of .env as docker compose will give them to the compose files (compose_env_values)."""
+        return compose_env_values(self._env_text(lenient=True), [name for _k, name, _d in MEMORY_ENV_KEYS])
+
+    def _memory_shape(self, env):
+        """What of a deployment decides how much memory it needs: SFTP, two containers, and the administration on
+        demand."""
+        split = (env.get("COMPOSE_PROFILES") or "combined").strip() == "split"
+        return {"sftp": split or sftp_in_the_vault(env), "split": split,
+                "on_demand": admin_on_demand(self._admin_env(lenient=True))}
+
+    def _memory_readable(self):
+        """False, having said why, when a memory line of .env is not a size, or less than its container needs: the
+        stack is then left as it is."""
+        problems = memory_problems(self._memory_values(), sftp_in_the_vault(self._load_env()))
+        for problem in problems:
+            print(self.pal.paint("  %s; fix it in .env (or remove the line for the default). Nothing was recreated."
+                                 % problem, "red"))
+        return not problems
+
+    def _compose_services(self, env=None):
+        """The services `docker compose config` lists, or None when it cannot say."""
+        try:
+            r = self._run_dc("config", "--format", "json", timeout=120, **({"env": env} if env else {}))
+            listed = json.loads(getattr(r, "stdout", "") or "") if getattr(r, "returncode", 1) == 0 else {}
+            services = listed.get("services")
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+            return None
+        return services if isinstance(services, dict) else None
+
+    def _refuse_memory_above_swap(self, services, tail=None):
+        """Stop (StartRefused, with nothing stopped or recreated) when a compose file of the operator's own raises a
+        container's mem_limit above the memswap_limit the shipped files give it (memory_above_swap)."""
+        command = self._dc()
+        files = [command[i + 1] for i, word in enumerate(command[:-1]) if word == "-f"]
+        said = memory_above_swap(services or {}, files, self.root)
+        if not said:
+            return
+        for line in said:
+            print(self.pal.paint("  " + line, "red"))
+        tail = tail() if callable(tail) else tail
+        print(self.pal.paint("  " + (tail or self._refusal_tail()), "yellow"))
+        raise StartRefused()
+
+    def _ask_who_for(self, sftp, split, on_demand, now=None):
+        """The question whom the vault is for, and the memory lines of .env that follow from the answer ({}: none is
+        written). The suggestion is what this machine has room for. ``now``: the lines .env has, for a vault that is
+        there already."""
+        pal, machine = self.pal, machine_memory_mib()
+        suggestion = memory_suggestion(machine, sftp, split, on_demand)
+        names = [size[0] for size in VAULT_SIZES] + ["own", AS_SHIPPED]
+        print(pal.paint("\n  Who is this vault for? (how much memory it may use%s)"
+                        % (": this machine has %s" % memory_words(machine) if machine else ""), "cyan"))
+        for i, (name, words) in enumerate([size[:2] for size in VAULT_SIZES], 1):
+            lines = memory_for(name, sftp, split, on_demand)
+            print("    %d) %-32s %s, with its database and cache %s" % (
+                i, words, memory_words(memory_mib(lines["VAULT_MEMORY"])),
+                memory_words(memory_together(lines, split))))
+        print("    6) I set it myself")
+        print("    7) Leave it as it is (%s)" % memory_words(memory_mib(
+            (now or {}).get("VAULT_MEMORY") or MEMORY_ENV_KEYS[0][2])))
+        # A vault that has its figures keeps them unless somebody chooses others.
+        default = names.index(AS_SHIPPED if now else suggestion) + 1
+        while True:
+            answer = ask("Choose 1-7", pal, str(default)).strip()
+            if answer not in ("1", "2", "3", "4", "5", "6", "7"):
+                print(pal.paint("  choose a number from 1 to 7", "red"))
+                continue
+            who = names[int(answer) - 1]
+            lines = ({} if who == AS_SHIPPED else self._ask_own_memory(sftp, split, now) if who == "own"
+                     else memory_for(who, sftp, split, on_demand))
+            beyond = memory_beyond_machine(dict(now or {}, **lines), machine, split)
+            if beyond and who != AS_SHIPPED:
+                print(pal.paint("  " + beyond, "yellow"))
+                if not confirm("Take it all the same?", pal, default=answer == str(default)):
+                    continue
+            return lines
+
+    def _ask_own_memory(self, sftp, split, now=None):
+        """The memory lines of .env as the operator gives them, each asked until it is a size that is enough."""
+        lines = {}
+        for (_key, name, default), what in zip(MEMORY_ENV_KEYS, ("The vault", "The SFTP server", "The database",
+                                                                 "The cache")):
+            if name == "VAULT_SFTP_MEMORY" and not split:
+                continue
+            kept = (now or {}).get(name) or default
+            while True:
+                value = ask("%s, at most (for example 512m or 1g)" % what, self.pal, kept).strip()
+                problem = memory_problem(name, value, sftp and not split)
+                if problem is None or value == kept:
+                    break
+                print(self.pal.paint("  " + problem, "red"))
+            if value != kept:
+                lines[name] = value
+        return lines
+
+    def _memory_from_flags(self, args, sftp, split, on_demand):
+        """The memory lines --for, --memory, --sftp-memory, --database-memory and --cache-memory ask for, or None when
+        none was given. An exact figure is put in the place of the one --for gives. A wrong one stops the command."""
+        who = getattr(args, "memory_for", None) if args else None
+        own = {name: (getattr(args, flag, None) or "").strip() for flag, name in (
+            ("memory", "VAULT_MEMORY"), ("sftp_memory", "VAULT_SFTP_MEMORY"), ("database_memory", "VAULT_DB_MEMORY"),
+            ("cache_memory", "VAULT_CACHE_MEMORY")) if args and getattr(args, flag, None) is not None}
+        if who is None and not own:
+            return None
+        for name, value in own.items():
+            problem = memory_problem(name, value, sftp and not split)
+            if problem:
+                self._fail(problem + ". Nothing was changed.")
+        lines = {name: "" for _k, name, _d in MEMORY_ENV_KEYS} if who == AS_SHIPPED else \
+            memory_for(who, sftp, split, on_demand) if who else {}
+        lines.update(own)
+        beyond = memory_beyond_machine(dict(self._memory_values(), **lines), machine_memory_mib(), split)
+        if beyond:
+            print(self.pal.paint("  " + beyond, "yellow"))
+        return lines
+
+    def _write_memory(self, lines):
+        """Write the memory ``lines`` that differ from .env's, saying each. True when any did. An empty line means the
+        compose files' figure, so none is added for one that has no line."""
+        now = self._memory_values()
+        lines = {name: value for name, value in (lines or {}).items() if value != (now.get(name) or "")}
+        for name, value in lines.items():
+            self._set_env_key(self._env_path(), name, value)
+            print(self.pal.paint("  Set %s=%s in .env%s." % (name, value, "" if value else " (as shipped)"), "green"))
+        return bool(lines)
+
+    def memory(self, args=None):
+        """Show how much memory the vault may use and set it: by whom the vault is for (VAULT_SIZES), or to figures of
+        the operator's own. Writes the memory lines of .env, and recreates the stack so that they take effect."""
+        pal = self.pal
+        self._say_beside_another()
+        if not os.path.exists(self._env_path()):
+            self._fail("there is no .env here: run setup first (or unlock, if it is sealed).")
+        env, now = self._load_env(), self._memory_values()
+        shape = self._memory_shape(env)
+        split, sftp = shape["split"], shape["sftp"]
+        print(pal.paint("\n  Memory", "cyan"))
+        for (_key, name, default), what in zip(MEMORY_ENV_KEYS, ("vault", "SFTP server", "database", "cache")):
+            if split or name != "VAULT_SFTP_MEMORY":
+                print("  %-12s at most %s  (%s)" % (what + ":", now.get(name) or default,
+                                                    "%s in .env" % name if now.get(name) else "as shipped"))
+        for problem in memory_problems(now, sftp and not split):
+            print(pal.paint("  " + problem, "red"))
+        interactive = not (args and getattr(args, "non_interactive", False))
+        no_restart = bool(args and getattr(args, "no_restart", False))
+        lines = self._memory_from_flags(args, **shape)
+        if (lines or interactive) and not no_restart:
+            self._refuse_incomplete_restore("memory", tail="Nothing was changed (with --no-restart, memory writes .env "
+                                                           "only).")
+            self._refuse_beside_another("memory")
+        if lines is None and interactive:
+            lines = self._ask_who_for(**shape, now=dict({"VAULT_MEMORY": MEMORY_ENV_KEYS[0][2]}, **{
+                name: value for name, value in now.items() if memory_mib(value)}))
+        if not self._write_memory(lines):
+            print(pal.paint("  Left unchanged.\n", "yellow"))
+            return
+        if no_restart:
+            print(pal.paint("  Not restarting; it applies after the next restart.\n", "yellow"))
+            return
+        ok, _ = docker_available()
+        if not ok:
+            print(pal.paint("  Docker is not available; it applies at the next start.\n", "yellow"))
+            return
+        if interactive and not confirm("Recreate the stack now so it takes effect?", pal, default=True):
+            print(pal.paint("  It applies after the next restart.\n", "yellow"))
+            return
+        # Only .env changed: never a build, which would replace a pulled release image with a local one.
+        if not self._recreate_stack(build=False):
+            self._fail("the stack did not come up - check 'docker compose ... logs'.")
+        print(pal.paint("  Applied.\n", "green"))
 
     def _note_host_log_driver(self):
         """Say where container output goes when the operator may not expect it (container_log_note)."""
@@ -10378,16 +10761,12 @@ class DockVault:
         gives them (by default what is true of the deployment now, _refusal_tail). ``built``: the image asked was just built from the checkout, which
         a refusal then says (it stays built and is not started). A refusal raises StartRefused (exit status 1)."""
         pal = self.pal
-        try:
-            r = self._run_dc("config", "--format", "json", timeout=120, **({"env": env} if env else {}))
-            listed = json.loads(getattr(r, "stdout", "") or "") if getattr(r, "returncode", 1) == 0 else {}
-            services = listed.get("services")
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
-            services = None
-        if not isinstance(services, dict):
+        services = self._compose_services(env)
+        if services is None:
             print(pal.paint("  Could not read the services Compose would start, so the vault was not asked whether "
                             "it starts on this .env.", "yellow"))
             return
+        self._refuse_memory_above_swap(services, tail)
         refused, asked = [], 0
         for name, component in START_CHECK_SERVICES:
             service = services.get(name)
@@ -10442,7 +10821,7 @@ class DockVault:
         if why:
             print(self.pal.paint("  Not started: " + why, "red"))
             return False
-        if not self._container_logs_readable():
+        if not self._container_logs_readable() or not self._memory_readable():
             return False
         self._note_a_misspelt_no_addresses()
         try:
@@ -13431,8 +13810,9 @@ class DockVault:
         if not ok:
             self._fail(msg)
         self._refuse_beside_another("update")
-        if not self._container_logs_readable():
+        if not self._container_logs_readable() or not self._memory_readable():
             raise SystemExit(1)
+        self._refuse_memory_above_swap(self._compose_services())
         env = self._load_env()
         current, version_source = self._running_version(env.get("COMPOSE_PROFILES", "combined"))
         interactive = not (args and getattr(args, "non_interactive", False))
@@ -16329,6 +16709,24 @@ def build_parser():
                      help="write .env only; apply at the next start")
     stp.add_argument("--non-interactive", dest="non_interactive", action="store_true",
                      help="use flags, never prompt (no --set-gb = show only)")
+
+    # The same flags where a vault is set up and where its memory is changed later.
+    for memory_parser in (sp, parsers["memory"]):
+        memory_parser.add_argument("--for", dest="memory_for",
+                                   choices=[size[0] for size in VAULT_SIZES] + [AS_SHIPPED],
+                                   help="whom the vault is for, which gives how much memory it, its database and its "
+                                        "cache may use (README, How much memory); as-shipped: the compose files' "
+                                        "figures")
+        for flag, name in (("--memory", "VAULT_MEMORY"), ("--sftp-memory", "VAULT_SFTP_MEMORY"),
+                           ("--database-memory", "VAULT_DB_MEMORY"), ("--cache-memory", "VAULT_CACHE_MEMORY")):
+            memory_parser.add_argument(flag, dest=flag[2:].replace("-", "_"), metavar="SIZE",
+                                       help="an exact figure, for example 512m or 1g; written as %s%s" % (
+                                           name, " (only with --split)" if name == "VAULT_SFTP_MEMORY" else ""))
+    mp = parsers["memory"]
+    mp.add_argument("--no-restart", dest="no_restart", action="store_true",
+                    help="write .env only; apply at the next start")
+    mp.add_argument("--non-interactive", dest="non_interactive", action="store_true",
+                    help="use flags, never prompt (no other flag = show only)")
 
     rp = parsers["reset"]
     rp.add_argument("--confirm", dest="confirm", action="store_true",

@@ -472,7 +472,7 @@ def test_the_default_cap_is_well_below_the_containers_memory_and_matches_a_resum
     default = Settings.model_fields["max_single_request_upload_mb"].default * MiB
     assert default == bl.CHUNK_LIMIT == 64 * MiB
     compose = (ROOT / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
-    assert "mem_limit: 4g" in compose and default * 32 <= 4 * 1024 * MiB
+    assert "${VAULT_MEMORY:-4g}" in compose and default * 32 <= 4 * 1024 * MiB
 
 
 def test_no_client_the_project_ships_sends_a_file_in_one_multipart_request():

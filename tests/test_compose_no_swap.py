@@ -1,5 +1,5 @@
-"""Offline: the shipped containers that hold keys, opened files and sessions in memory never swap to the server's disk,
-and an operator who changes the memory figure in the file changes both."""
+"""Offline: the shipped containers that hold keys, opened files and sessions in memory never swap to the server's disk:
+one line of .env (or one figure in the file) sets both limits."""
 import re
 from pathlib import Path
 
@@ -23,5 +23,5 @@ def test_no_swap_and_one_figure_for_both(name, services):
     assert set(held(text)) == services
     assert all(memory == both for memory, both in held(text).values())
     # Docker starts no container whose memory figure is above the other one.
-    edited = re.sub(r"(mem_limit: &[\w-]+) \w+", r"\1 16g", text)
+    edited = re.sub(r"(mem_limit: &[\w-]+) \S+", r"\1 16g", text)
     assert set(held(edited).values()) == {("16g", "16g")}

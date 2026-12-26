@@ -95,8 +95,9 @@ def test_the_flags_answer_setup_without_a_prompt(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("lock", [False, True])
 def test_setup_asks_until_it_gets_a_preset_then_whether_to_lock(tmp_path, monkeypatch, lock):
-    # The last answers the free space the storage volume keeps, asked after the preset: blank, the default.
-    answers = iter(["vault.example.com", "admin", "admin@example.com", "everything", "Minimal", ""])
+    # After the names, how much memory (7: as shipped). The last answers the free space the storage volume keeps, asked
+    # after the preset: blank, the default.
+    answers = iter(["vault.example.com", "admin", "admin@example.com", "7", "everything", "Minimal", ""])
     asked, confirmed = [], []
 
     def ask(prompt, pal, default=None):
@@ -137,7 +138,7 @@ def test_a_vault_that_keeps_no_addresses_is_asked_for_and_written(tmp_path, monk
 
 @pytest.mark.parametrize("answer", [False, True])
 def test_setup_explains_keeping_no_addresses_and_asks_with_no_as_the_default(tmp_path, monkeypatch, capsys, answer):
-    answers = iter(["vault.example.com", "admin", "admin@example.com", "full", ""])
+    answers = iter(["vault.example.com", "admin", "admin@example.com", "7", "full", ""])
     asked = []
 
     def confirm(prompt, pal, default=True):

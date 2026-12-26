@@ -1793,7 +1793,7 @@ def test_a_running_limit_below_what_the_release_declares_is_said_before_anything
     assert asked == ["vault"] and out.count(note) == 1, out
     assert out.index(note) < out.index("--dry-run: nothing was changed.")
     assert "needs at least 401 MiB to sign people in with SFTP in the same container" in note
-    assert "to 401m or more (or turn SFTP off: without it v0.42.0 needs 290 MiB)" in note
+    assert "Write VAULT_MEMORY=401m or more in .env (or turn SFTP off: without it v0.42.0 needs 290 MiB)" in note
 
 
 @pytest.mark.parametrize("limits, env_extra, least", [
@@ -1841,9 +1841,9 @@ def test_the_memory_note_says_what_it_means_and_rounds_up():
     said = dv.memory_short_note(401 * MIB - 1, 401 * MIB, "v0.42.0", False)
     assert said.startswith("the vault's container may use 400 MiB, and v0.42.0 needs at least 401 MiB to sign people "
                            "in. With less, people signing in at the same time can get its web server ended by the "
-                           "system. Raise the vault's memory limit (mem_limit, where you lowered it) to 401m or more;")
+                           "system. Write VAULT_MEMORY=401m or more in .env;")
     assert "MiB to sign people in" in dv.memory_short_note(100 * MIB, 401 * MIB + 1, "v0.42.0", False)
-    assert "402m or more" in dv.memory_short_note(100 * MIB, 401 * MIB + 1, "v0.42.0", False), "rounded up"
+    assert "VAULT_MEMORY=402m or more" in dv.memory_short_note(100 * MIB, 401 * MIB + 1, "v0.42.0", False), "rounded up"
     assert "turn SFTP off" not in dv.memory_short_note(100 * MIB, 401 * MIB, "v0.42.0", True, 290 * MIB), \
         "turning SFTP off is offered only where it is enough"
     assert dv.memory_short_note(None, 401 * MIB, "v0.42.0", True) is None

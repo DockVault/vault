@@ -250,6 +250,7 @@ BESIDE = {
     "volumes --action reuse --non-interactive": SHOWS,
     "volumes --action new --non-interactive": SHOWS,                    # and writes a .env here; nothing starts
     "storage --set-gb 7 --non-interactive": ASKS, "storage --non-interactive": SHOWS,
+    "memory --for team --non-interactive": ASKS, "memory --non-interactive": SHOWS,
     "logs --enable --non-interactive": ASKS,
     "logs --non-interactive": HERE,                                     # shows two lines of .env
     "verify-web https://127.0.0.1:1 --list none.json": HERE,            # asks the address it is given, and prints it

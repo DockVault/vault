@@ -223,8 +223,11 @@ page took, and the smallest size that held.
 The business of 100 is a hundred people who all work without a pause. It holds, but their longest lists, such as the
 chats, then take half a minute and more to come. A hundred people of whom a few work at a time are nearer to the office.
 
-The shipped compose files let the vault take up to 4 GiB, and it sees for itself how much the server has. To hold it to a
-size, change its `mem_limit` in `deploy/docker-compose.secure.yml`.
+How large your vault may get is a line in `.env`: `VAULT_MEMORY=512m`. Without one it may take up to 4 GiB. Setup asks
+whom the vault is for and writes the line, with one for the database (`VAULT_DB_MEMORY`) and one for the cache
+(`VAULT_CACHE_MEMORY`). For a vault you have already, `python dockvault.py memory` asks the same question, and
+`python dockvault.py memory --for office --non-interactive` or `--memory 768m` sets it without one. Leave the compose
+files as they are: an update brings its own.
 
 The same file lets it use two processor cores (`cpus: 2.0`). For a hundred people, write `4.0`. **On a server with one
 core, write `1.0` before you start the vault**: Docker does not start a container that may use more cores than the

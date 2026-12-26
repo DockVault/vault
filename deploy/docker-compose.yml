@@ -106,7 +106,7 @@ services:
       retries: 5
     # Resource ceiling (no cap_drop: the official postgres entrypoint starts as root to chown the
     # data dir + su-exec to the postgres user, so it needs its default init caps).
-    mem_limit: 1g
+    mem_limit: ${VAULT_DB_MEMORY:-1g}
     pids_limit: 256
     networks:
       - vault-network
@@ -200,7 +200,7 @@ services:
       retries: 5
     # No swap (memswap_limit is memory and swap together, so it is the same figure): what is kept
     # here about sessions stays off the server's disk.
-    mem_limit: &vault-redis-memory 512m
+    mem_limit: &vault-redis-memory ${VAULT_CACHE_MEMORY:-512m}
     memswap_limit: *vault-redis-memory
     pids_limit: 128
     networks:
@@ -293,7 +293,7 @@ services:
     # docs/resource-budgets.md.
     # No swap (memswap_limit is memory and swap together, so it is the same figure): what this
     # container holds in memory, keys and opened files among it, must not be written to the server's disk.
-    mem_limit: &vault-api-memory 4g
+    mem_limit: &vault-api-memory ${VAULT_MEMORY:-4g}
     memswap_limit: *vault-api-memory
     pids_limit: 512
     cpus: 2.0
@@ -389,7 +389,7 @@ services:
     # uploads), so then keep mem_limit above ~530 MB + SFTP_STAGING_TMPFS_MB.
     # No swap (memswap_limit is memory and swap together, so it is the same figure): what this
     # container holds in memory, keys and opened files among it, must not be written to the server's disk.
-    mem_limit: &vault-sftp-memory 2g
+    mem_limit: &vault-sftp-memory ${VAULT_SFTP_MEMORY:-2g}
     memswap_limit: *vault-sftp-memory
     pids_limit: 512
     cpus: 1.0

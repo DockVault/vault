@@ -14,8 +14,8 @@ the first minute: so many pages open within three seconds, in a vault that holds
 the memory we advise, and the time is the longest that anything on one of them had to wait, in the slowest of six
 tries. When they all come back at once after a restart, it is up to ten seconds more: the vault needs about seven to
 start. "Works for a while" is a size that held for the time in the row: nothing was restarted. "We advise" is what to
-give, with room for a busier day. The first number of a size is the limit of the vault's container (`mem_limit` in the
-compose file), the second the memory of everything together: the vault, its database and Redis.
+give, with room for a busier day. The first number of a size is the limit of the vault's container (`VAULT_MEMORY`
+in `.env`), the second the memory of everything together: the vault, its database and Redis.
 
 | For | What went on | Opens at once | Works for a while | We advise | A server with |
 |---|---|---|---|---|---|
@@ -44,6 +44,11 @@ compose file), the second the memory of everything together: the vault, its data
   video of 700 MB went up in 163 seconds, on two cores in 51.
 - In the first three rows the database had 128 MiB and Redis 24. With SFTP the database came to 122 of its 128, so
   there we advise 192. In the other rows the two were not held to a size, and what they needed at most is counted.
+- `python dockvault.py memory` writes a row into `.env` (`VAULT_MEMORY`, `VAULT_DB_MEMORY`, `VAULT_CACHE_MEMORY`). The
+  database and the cache get what is left of the second number: 384 and 128 MiB for the office, 448 and 128 for its
+  busy hours, 768 and 256 for the hundred. These were not measured as limits, only as enough for what was used. With
+  SFTP in a container of its own (`COMPOSE_PROFILES=split`) that one gets the vault's figure as well
+  (`VAULT_SFTP_MEMORY`), and with the administration on demand the vault gets 144 MiB more.
 - From 396 MiB on, or 510 with the SFTP server, the check of a password also waits until its own memory is free (Signing
   in, below). A smaller vault can meet a full moment without that room.
 - A vault takes ten sign-ins a minute from one address. Where 25 people or more come from one address, as from one
@@ -170,9 +175,10 @@ the persistent disk — the trade is that the buffer is resident memory while th
 flight, and a buffered upload cannot exceed the tmpfs, which therefore also caps the buffered SFTP
 upload size. The tmpfs is a single shared cap across
 concurrent uploads, so it adds at most `SFTP_STAGING_TMPFS_MB` to the container's ceiling regardless
-of how many run at once; size `mem_limit` above the resting figure plus that. An upload that fills
+of how many run at once; size the container (`VAULT_MEMORY`, or `VAULT_SFTP_MEMORY` where SFTP has its own) above the
+resting figure plus that. An upload that fills
 the tmpfs fails cleanly and is discarded rather than persisted truncated — but keep
-`SFTP_STAGING_TMPFS_MB` **well** below `mem_limit`: sized at or above it, filling the tmpfs trips the
+`SFTP_STAGING_TMPFS_MB` **well** below that: sized at or above it, filling the tmpfs trips the
 container's memory limit (an OOM process kill) instead of the clean ENOSPC the discard path relies on.
 
 ## Both halves at once
@@ -400,8 +406,9 @@ preview is open. Its time limit starts with its own process, so a preview reques
 
 **No swap.** The compose files give the web server, the SFTP server and the cache as much memory and swap together
 (`memswap_limit`) as memory, which means no swap: what they hold in memory, keys and opened files among it, could be
-written to the server's disk otherwise. Change the memory figure in the file and both change. In a compose file of
-your own that raises `mem_limit`, set `memswap_limit` too: Docker does not start a container whose memory is above it.
+written to the server's disk otherwise. `VAULT_MEMORY`, `VAULT_SFTP_MEMORY` and `VAULT_CACHE_MEMORY` in `.env` set both.
+A compose file of your own that raises only `mem_limit` would keep the container from starting, because Docker wants
+the second figure at least as large: `dockvault.py` names the file and the lines before it stops anything.
 
 ## Signing in
 
@@ -1124,7 +1131,7 @@ encoder can shrink need far more than that at full size; a person in a room need
 
 The vault measured here ran no SFTP server: with one it does not fit in 336 MiB (Signing in, above).
 
-With the four containers held to 512 MiB together (`mem_limit`: vault 336, database 128, Redis 24, relay 24), ten
+With the four containers held to 512 MiB together (vault 336, database 128, Redis 24, relay 24), ten
 two-person calls with sound and ten with cameras directly, five of each through the relay and a six-person camera call
 through the relay all ran, twice each, with no container killed or restarted. The four took 314 MB together at most.
 
@@ -1218,7 +1225,7 @@ reached without the SFTP server only: with it the vault needs about 398 MiB to s
 best given 512 MiB for itself. An idle
 SFTP handle costs one or two records rather than the file. Size the SFTP side by concurrent handles
 times two record-sizes, as above, and remember that nothing enforces either count. The default `MAX_FILE_SIZE_MB` of 10240 no
-longer implies a multi-gigabyte peak, so the API container runs with less than its 4 GB `mem_limit`. More memory still
+longer implies a multi-gigabyte peak, so the API container runs with less than its 4 GB. More memory still
 gives more: more people sign in at once, and more connections find a place.
 
 Two numbers moved. Download: **267.9 MB for a 128 MB file, now 15.2 MB — and 13.5 MB for a file
