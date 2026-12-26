@@ -19600,6 +19600,7 @@ function openCopiedItems() {
     const p = document.getElementById('copied-items-panel');
     if (!p) return;
     p.hidden = false;
+    _ciRows = CI_ROWS;
     renderCopiedItems();
     // Whether files may leave a zero-knowledge vault here is asked when it matters, and shown once it is known.
     if (window.BetweenVaults && _moveCopyClip().some(e => isZkVault(e.sourceVault))) {
@@ -19624,8 +19625,15 @@ function _ciSetFilter(f) {
     // type and an action never runs on now-hidden items).
     _moveCopyClip().forEach(e => { e.selected = false; });
     state.moveCopyFilter = f;
+    _ciRows = CI_ROWS;
     renderCopiedItems();
 }
+
+// The rows the list shows at first, and those that come with each press on the button below them: a row for each of
+// thousands of items took seconds. What is done with the selection is done with all of it, shown or not.
+const CI_ROWS = 50;
+const CI_ROWS_MORE = 200;
+let _ciRows = CI_ROWS;
 
 function renderCopiedItems() {
     const clip = _moveCopyClip();
@@ -19640,11 +19648,24 @@ function renderCopiedItems() {
     const empty = document.getElementById('ci-empty');
     if (empty) empty.hidden = clip.length !== 0;
     if (!list) return;
-    const shown = _ciFiltered();
-    list.replaceChildren();
-    shown.forEach(e => list.appendChild(_ciItemNode(e)));
+    const items = _ciFiltered();
+    list.replaceChildren(...items.slice(0, _ciRows).map(_ciItemNode));
+    if (items.length > _ciRows) list.appendChild(_ciMoreButton(items.length - _ciRows));
     _ciSyncSelectAll();
     _ciRenderActions();
+}
+
+function _ciMoreButton(n) {
+    const button = _el('button', 'btn btn-sm btn-ghost ci-more', `and ${n.toLocaleString()} more`);
+    button.type = 'button';
+    button.title = 'Show more of them';
+    button.addEventListener('click', () => {
+        const next = _ciRows;
+        _ciRows += CI_ROWS_MORE;
+        renderCopiedItems();
+        document.getElementById('ci-list').children[next].querySelector('.ci-check').focus();
+    });
+    return button;
 }
 
 // What a row says of its item. One out of a zero-knowledge vault says no name while the key is locked.

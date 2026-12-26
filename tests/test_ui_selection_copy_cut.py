@@ -5,6 +5,7 @@ time the server asks for.
   * Copy and Cut on the selection bar stage every selected item into the staging list in one go, with one notice,
     and clear the selection; in a zero-knowledge vault Copy is offered for a file and not for a folder, Cut for both.
   * A paste answered 429 with Retry-After waits that long and tries again, once per item, and then succeeds.
+  * Of thousands of staged items the list draws some, and more of them when asked.
 """
 import json
 
@@ -12,6 +13,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from conftest import unique
+from test_ui_long_folder import folder      # noqa: F401 -- a fixture
 
 pytestmark = pytest.mark.ui
 
@@ -160,3 +162,33 @@ def test_the_row_menu_follows_the_same_copy_rule_as_the_bar(page: Page, admin_cr
         assert ("Copy" in labels) == (item == world["file"]) and "Add to copy list" not in labels, labels
         assert "Move" in labels or "Add to move list" in labels, labels
     page.evaluate("() => { state.currentVault.type = 'standard'; }")
+
+
+def test_thousands_of_copied_items_are_listed_in_parts(page: Page, folder):                 # noqa: F811
+    """Fifty rows and a button for more of them; what is done with the selection is done with all of it."""
+    folder.open()
+    page.locator("#files-select-all").check()
+    page.click("#files-bulk-copy")
+    expect(page.locator("#copied-items-count")).to_have_text("3000")
+    page.click("#copied-items-btn")
+    rows, more = page.locator("#ci-list .ci-item"), page.locator("#ci-list .ci-more")
+    expect(rows).to_have_count(50)
+    expect(more).to_have_text("and 2,950 more")
+    page.locator("#ci-select-all").check()
+    expect(page.get_by_role("button", name="Paste (3000)")).to_be_visible()
+    more.click()
+    expect(rows).to_have_count(250)
+    expect(more).to_have_text("and 2,750 more")
+    assert page.evaluate("""() => [...document.querySelectorAll('#ci-list .ci-check')].indexOf(document.activeElement)
+        """) == 50, "the keyboard goes on at the first of the new ones"
+    # One of them is left out, and the others are what is selected.
+    rows.nth(60).locator(".ci-check").uncheck()
+    expect(page.get_by_role("button", name="Paste (2999)")).to_be_visible()
+    page.click("#copied-items-close")
+    page.click("#copied-items-btn")
+    expect(rows).to_have_count(50)                           # opened again it is short again
+    page.locator("#ci-select-all").check()
+    expect(page.get_by_role("button", name="Paste (3000)")).to_be_visible()
+    page.get_by_role("button", name="Delete from list (3000)").click()
+    expect(page.locator("#copied-items-panel")).to_be_hidden()                 # all of them went, and it closes
+    expect(page.locator("#copied-items-btn")).to_be_hidden()
