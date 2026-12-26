@@ -1812,8 +1812,9 @@ Files copied and moved between two vaults of which one is zero-knowledge:
   browser: not in its storage, and a copy that was under way when the page is left is not taken up again.
 - The server never gets a key of a zero-knowledge vault for it, nor the content or the name of a file that stays among
   such vaults. It is told which file goes to which vault and folder, and afterwards which file the copy is and how long
-  the plaintext is. It keeps of that the rows below, and those that a download by parts and an upload always leave
-  (`file_download_range`, one for each part that is read, and `file_upload`).
+  the plaintext is. It keeps of that the rows below and the `file_upload` every upload leaves. That the file is
+  read for it is one row, `file_download`, written before its first byte; the parts it is read in have no rows of
+  their own while that one is less than twelve hours old, except a part that did not arrive whole.
 - **A file taken from a zero-knowledge vault to an ordinary one** is from then on a file of an ordinary vault: the
   server can read it, and so can an administrator. The web app says so before each such copy or move. A copy of the
   database or the files made earlier, such as a backup, holds what it held.

@@ -5,7 +5,8 @@ the browser reads the file (the download route), opens or encrypts it, and store
 (static/js/between-vaults.js). The server is asked twice about it:
 
 * before, POST /vaults/{vault_id}/files/{file_id}/carry: whether this may be done at all (carry_refusal), and how long
-  the file is, as stored and as a person knows it;
+  the file is, as stored and as a person knows it. That it is read is recorded here once, and not again for each piece
+  (reading_is_said);
 * after, POST .../carried: the copy is stored. It is recorded, and for a move the original is removed, only while the
   copy stands, only when the server itself finds the two equally long (lengths), and only while the original has the
   name the copy got (name_mark).
@@ -132,6 +133,23 @@ def carry_refusal(db, user, source, dest, *, action: str, must_use_zero_knowledg
         if not zero_knowledge_leaving_settings.may_leave():
             return NOT_ALLOWED
     return None
+
+
+# A request for a piece of a file that is being carried says so. It is believed for this long after /carry.
+PIECE_HEADER = "X-Carried-File"
+READ_WITHIN = timedelta(hours=12)
+
+
+def reading_is_said(db, user, file_id) -> bool:
+    """Whether the activity has it already that this account, with this credential, began to read the file to carry it
+    to another vault. Then a piece needs no row of its own: a file of 2 GB is 64 of them. A request that only says that
+    it is such a piece is recorded as any other."""
+    from app.core.models import AuditLog
+    rows = (db.query(AuditLog.details)
+            .filter(AuditLog.user_id == user.id, AuditLog.resource_id == str(file_id),
+                    AuditLog.action == "file_download", AuditLog.timestamp > datetime.utcnow() - READ_WITHIN,
+                    AuditLog.temp_credential_id == getattr(user, "_temp_cred_id", None)).all())
+    return any(isinstance(details, dict) and details.get("via") == "browser" for (details,) in rows)
 
 
 # How long after a file was asked for (carry_file) its copy can still be said to be there: longer than a sign-in lasts.

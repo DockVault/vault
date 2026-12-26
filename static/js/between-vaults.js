@@ -27,8 +27,7 @@
     const MIB = 1024 * 1024;
     // How much of a file one request asks for. Asked for in stretches and never as one long answer: a browser that
     // cannot hold a stream back would take the whole file into memory, and a paused copy would keep a place at the
-    // server that somebody else's download waits for. Each request is a line in the vault's activity, so a large file
-    // is asked for in larger stretches.
+    // server that somebody else's download waits for.
     const STRETCHES = [[512 * MIB, 8 * MIB], [8 * 1024 * MIB, 32 * MIB], [Infinity, 64 * MIB]];
     // The waits before a read is tried again after the connection was lost (a phone that slept, a tunnel): about two
     // minutes in all, and at once when the browser says that it is back online.
@@ -283,7 +282,8 @@
                 const url = `${API_BASE}/vaults/${this.of.vault.id}/files/${this.id}/download`;
                 const send = () => _fetchWhenFree(url, {
                     cache: 'no-store', signal: mine.signal,
-                    headers: { ...downloadHeaders(this.of), Range: `bytes=${start}-${end - 1}`,
+                    // The server has it that the file is read for this (/carry), so a piece gets no row of its own.
+                    headers: { ...downloadHeaders(this.of), 'X-Carried-File': '1', Range: `bytes=${start}-${end - 1}`,
                                ...(this._etag ? { 'If-Range': this._etag } : {}) },
                 });
                 const sentToken = authToken;

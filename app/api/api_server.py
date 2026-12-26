@@ -34003,6 +34003,10 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
             vault_id=str(vault_id),
         ) is not None
 
+        # A piece of a file that the browser carries to another vault: that it is read was recorded once (carry_file).
+        # What did not arrive whole is recorded as ever.
+        carried_piece = (not is_preview and request.headers.get(carried_files.PIECE_HEADER) == '1'
+                         and carried_files.reading_is_said(db, current_user, file_id))
         # Access was granted: that is the fact this row records, and it is true now. Whether the
         # transfer then completed is a different fact, recorded at the end of the response by
         # `file_streamer`. Writing 'success' here was how a failed or cancelled download came to be
@@ -34017,7 +34021,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                 details={'vault_id': str(vault_id), 'file_name': audit_name},
                 ip_address=get_client_ip(request),
             )
-        else:
+        elif not carried_piece:
             audit_logger.log_action(
                 action='file_download',
                 status='authorized',
@@ -34165,7 +34169,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                             details=finished,
                             ip_address=request_ip,
                         )
-                    else:
+                    elif not (carried_piece and terminal_success):
                         audit_logger.log_action(
                             action='file_download_completed',
                             status='success' if terminal_success else 'failed',
@@ -34430,7 +34434,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                                 details=ranged,
                                 ip_address=request_ip,
                             )
-                        else:
+                        elif not (carried_piece and served_bytes == span.length):
                             audit_logger.log_action(
                                 **by,
                                 action="file_download_range",
@@ -35521,7 +35525,7 @@ async def carry_file(
     is as a person knows it and as it is stored, under which of the vault's keys, and what it is called now. The
     bytes are then read by the download route and stored by an upload, each with its own checks. A file that leaves
     for an ordinary vault is recorded here, before its first byte is read, so that the people of its vault see it
-    whatever becomes of the copy."""
+    whatever becomes of the copy. So is, for any, that it is read."""
     vault_service = VaultService(db, PermissionService(db))
 
     def _admitted(user):
@@ -35547,12 +35551,13 @@ async def carry_file(
         return answer, closed and not carried_files.zero_knowledge(dest)
 
     answer, leaves = await _admitted_off_the_loop(db, _admitted, current_user)
-    if leaves:
+    # The reading, once for all its pieces (carried_files.reading_is_said), and first, where it leaves, that it does.
+    for action in (["file_leaving_zero_knowledge"] if leaves else []) + ["file_download"]:
         AuditLogger(db).log_action(
-            action="file_leaving_zero_knowledge", status="authorized", user=current_user, resource_type="file",
-            resource_id=str(file_id),
+            action=action, status="authorized", user=current_user, resource_type="file", resource_id=str(file_id),
             details={"vault_id": str(vault_id), "source_vault_id": str(vault_id),
-                     "dest_vault_id": str(body.dest_vault_id), "action": body.action},
+                     "dest_vault_id": str(body.dest_vault_id), "action": body.action,
+                     **({"via": "browser"} if action == "file_download" else {})},
             ip_address=get_client_ip(request))
     return answer
 
