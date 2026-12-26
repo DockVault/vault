@@ -14390,7 +14390,7 @@ async def list_users(
     from app.core import sso_only
     password_notes = sso_only.password_set_notes(db, users)
     the_other = (cc.other_of_two(db, current_user.id)
-                 if any(u.role == RoleEnum.ADMIN and u.id != current_user.id for u in users) else None)
+                 if any(holds_admin_role(u) and u.id != current_user.id for u in users) else None)
     photos = profile_photos.versions_for(db, user_ids)
     have_photos = profile_photos.holders(db, user_ids)
     details = person_details.of(db, [uid for uid in user_ids if not run_admins.details_kept(current_user, uid)])
