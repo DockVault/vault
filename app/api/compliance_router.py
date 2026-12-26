@@ -1693,7 +1693,7 @@ def fetch_case_export(case_id: uuid.UUID, export_id: uuid.UUID, request: Request
     recorded. It stops, as any download does, when the session it was asked in ends."""
     from starlette.concurrency import iterate_in_threadpool
     from app.api.api_server import _bearer_credentials, _current_session_hash
-    from app.services.download_stream import PART_BYTES, in_parts
+    from app.services.download_stream import WHOLE_BYTES, in_parts
     from app.core import case_access
     from app.core import case_export
     from app.core import live_session
@@ -1712,8 +1712,8 @@ def fetch_case_export(case_id: uuid.UUID, export_id: uuid.UUID, request: Request
     async def body():
         try:
             async for piece in iterate_in_threadpool(parts):
-                # Copies: an answer without a length has each part joined to its frame, one more copy of it.
-                for part in in_parts(piece, PART_BYTES) if piece else ():
+                # No long part: an answer without a length has each joined to its frame, one more copy of it.
+                for part in in_parts(piece, WHOLE_BYTES) if piece else ():
                     yield part
         finally:
             piece = part = None     # an error that came through here keeps this frame, and what it names

@@ -113,18 +113,19 @@ def in_parts(piece, size=None):
 
     What stands between a body and its client may have the last ON_THE_WAY parts in hand when the body reads on. So
     these are short copies; all before them is one view, which copies nothing and is out of everybody's hands by then.
-    A piece of at most WHOLE_BYTES goes as it is. With a ``size``, every part is a copy of at most so much, for a
-    sender that looks how long each one takes. No view is taken back, as a middleware may still be looking at one when
-    the sending ends half way: who sends the parts lets go of them there (:func:`letting_go`)."""
+    A piece of at most WHOLE_BYTES goes as it is. With a ``size``, for a sender that looks how long each part takes, no
+    part is longer, and what comes before the copies goes in as many views. No view is taken back, as a middleware may
+    still be looking at one when the sending ends half way: who sends the parts lets go of them there
+    (:func:`letting_go`)."""
     if len(piece) <= (size or WHOLE_BYTES):
         yield piece
         return
-    whole, at = memoryview(piece), 0
-    if size is None:
-        size, at = PART_BYTES, len(whole) - ON_THE_WAY * PART_BYTES
-        yield whole[:at]
-    for start in range(at, len(whole), size):
-        yield bytes(whole[start:start + size])
+    whole, copy = memoryview(piece), min(size or PART_BYTES, PART_BYTES)
+    copied = max(0, len(whole) - ON_THE_WAY * copy)
+    for start in range(0, copied, size or copied):
+        yield whole[start:min(copied, start + (size or copied))]
+    for start in range(copied, len(whole), copy):
+        yield bytes(whole[start:start + copy])
 
 
 def begun(pieces):

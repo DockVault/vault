@@ -736,16 +736,27 @@ def test_a_copy_still_gets_whole_records(world):
         assert [len(piece) for piece in download.chunks()] == [RECORD, RECORD, 7]
 
 
-def test_what_is_on_the_way_when_the_next_piece_is_read_are_copies():
-    piece = os.urandom(ds.WHOLE_BYTES + 5)
-    parts = list(ds.in_parts(piece))
-    assert b"".join(parts) == piece and [len(part) for part in parts[1:]] == [ds.PART_BYTES] * ds.ON_THE_WAY
-    assert parts[0].obj is piece and all(type(part) is bytes for part in parts[1:])
-    short = os.urandom(ds.WHOLE_BYTES)
-    assert [part is short for part in ds.in_parts(short)] == [True]
-    copies = list(ds.in_parts(piece, ds.PART_BYTES))
-    assert b"".join(copies) == piece and [len(part) for part in copies] == [ds.PART_BYTES] * 4 + [5]
-    assert all(type(part) is bytes for part in copies)
+@pytest.mark.parametrize("size", [None, ds.PART_BYTES])
+def test_what_is_on_the_way_when_the_next_piece_is_read_are_copies(size):
+    """And all before it are views, which copy nothing."""
+    for long in (ds.WHOLE_BYTES + 5, RECORD, RECORD + 5):
+        piece = os.urandom(long)
+        parts = list(ds.in_parts(piece, size))
+        assert b"".join(parts) == piece
+        views, copies = parts[:-ds.ON_THE_WAY], parts[-ds.ON_THE_WAY:]
+        assert [(type(part), len(part)) for part in copies] == [(bytes, ds.PART_BYTES)] * ds.ON_THE_WAY
+        assert views and all(part.obj is piece and 0 < len(part) <= (size or long) for part in views)
+        assert size or len(views) == 1
+    short = os.urandom(size or ds.WHOLE_BYTES)
+    assert [part is short for part in ds.in_parts(short, size)] == [True]
+
+
+def test_no_part_is_longer_than_was_asked_for():
+    for size in (7, ds.PART_BYTES):
+        for long in (size + 1, 2 * size, 3 * size, 3 * size + 1, 9 * size - 1):
+            piece = os.urandom(long)
+            parts = list(ds.in_parts(piece, size))
+            assert b"".join(parts) == piece and max(map(len, parts)) <= size and min(map(len, parts)) > 0
 
 
 def test_a_view_stays_readable_where_the_sending_ended_half_way():
