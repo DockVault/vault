@@ -342,7 +342,10 @@ code { background: var(--surface-2); color: var(--text-primary); border-radius: 
 #login-screen h1 { font-size: 1.15rem; letter-spacing: -0.01em; }
 /* The brand's logo only: an image the sign-in's own steps draw (the two-factor set-up's QR code) keeps its size. */
 #login-screen img[data-brand-logo] { height: 36px !important; }
-#login-screen p.text-secondary {
+/* The line under the name, and the link to what is recorded. A sentence on this screen is there to be read: it is not in
+   capitals. */
+#login-screen p[data-brand-tagline],
+#login-screen p.recording-link {
     font-size: .6875rem; text-transform: uppercase; letter-spacing: .14em;
     color: var(--text-tertiary);
 }

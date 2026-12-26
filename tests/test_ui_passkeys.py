@@ -701,6 +701,7 @@ def test_a_page_opened_at_another_address_says_where_passkeys_work_and_offers_no
     tell = (f" If nothing answers there, tell your administrator: the vault's address is set to {ELSEWHERE}, and you "
             f"opened it at {here}.") if told else ""
     expect(note).to_have_text(f"Signing in with a passkey works at {ELSEWHERE}. Open the vault there to use it." + tell)
+    expect(note).to_have_css("text-transform", "none")          # a sentence; only the line under the name is in capitals
     assert note.locator("a").get_attribute("href") == ELSEWHERE + "/"
     expect(page.locator("#passkey-sign-in-btn")).to_be_hidden()
     expect(page.locator("#login-form")).to_be_visible()
