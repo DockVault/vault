@@ -211,6 +211,7 @@
             const steps = [];
             const names = new Map([[me.id, me.name]]);
             let busy = false;
+            let wish = null;                            // a way out that was asked for while it worked
             let closed = false;
             let opened = false;
             made.result.then(() => { closed = true; });
@@ -272,6 +273,9 @@
             function leave(edited, away) {
                 if (busy) {
                     if (top().stop) top().stop();
+                    else if (!top().form) {
+                        wish = { again: made.close, at: steps.length, title: heading.textContent, told: news.textContent };
+                    }
                     return;
                 }
                 if (!edited) { away(); return; }
@@ -283,7 +287,10 @@
                 });
             }
             const wrote = (one) => one.edited || Boolean(one.typed && one.typed());
-            const leaveAll = () => leave(steps.some(wrote), close);
+            const leaveAll = () => {
+                leave(steps.some(wrote), close);
+                if (wish) wish.again = leaveAll;
+            };
             // For the page, when the person signs out or their key is locked: at once, with all its steps.
             made.end = close;
             // Escape goes back a step; from the first one it leaves.
@@ -307,6 +314,7 @@
             async function run(work, failed) {
                 if (busy) return undefined;
                 working(true);
+                wish = null;
                 status.textContent = '';
                 const step = top();
                 try {
@@ -320,7 +328,17 @@
                     return undefined;
                 } finally {
                     working(false);
+                    setTimeout(goNow, 0);               // after what is drawn now
                 }
+            }
+            // Whoever pressed Escape while an answer was on its way goes once it is there: the same place still stands,
+            // and nothing is said or asked that they have not seen.
+            function goNow() {
+                if (busy || closed || !wish) return;
+                const { again, at, title, told } = wish;
+                wish = null;
+                if (at === steps.length && title === heading.textContent && !status.textContent
+                    && ['', told].includes(news.textContent)) again();
             }
 
             // Does `work(said)` until it asks nothing more. null: something was not said yes to.
@@ -339,6 +357,7 @@
                 return new Promise((resolve) => {
                     const was = busy;
                     working(false);                     // it waits for a person now
+                    wish = null;
                     const answered = (answer) => {
                         working(was);
                         resolve(answer);

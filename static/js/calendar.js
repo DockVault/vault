@@ -443,17 +443,21 @@
             const n = waiting();
             if (window.Live) window.Live.setCount('calendar', n, `${n} ${n === 1 ? 'waits' : 'wait'} for you`);
             if (!C.views) return;
-            drawWhatWaits();
             const old = [...waits.answers.events, ...waits.suggestions.events]
                 .filter(({ id, tag }) => (C.sheets.get(id) || {}).tag !== tag).map(({ id }) => id);
+            drawWhatWaits(old.length > 0);
             const read = old.length ? await C.desk.read(old) : [];
             if (over()) return;
             read.forEach(keep);
             drawWhatWaits();
-        } catch (_) { /* the line says how many there are, where that is known */ }
+        } catch (_) {
+            // The line says how many there are, where that is known.
+            if (!over() && C.views) drawWhatWaits();
+        }
     }
-    function drawWhatWaits() {
-        C.line.set(C.waits, (id) => (C.sheets.has(id) ? C.sheets.get(id).sheet : null));
+    // `reading`: the events of the line are on their way.
+    function drawWhatWaits(reading = false) {
+        C.line.set(C.waits, (id) => (C.sheets.has(id) ? C.sheets.get(id).sheet : null), reading);
     }
     // An event of the line: the calendar goes to its day, and it opens over that.
     function goTo(id, start, { event } = C.sheets.get(id).sheet) {
@@ -576,7 +580,7 @@
         C.shown = C.shown.filter((id) => C.sheets.has(id));
         if (!open) C.kinds = null;
         draw();
-        drawWhatWaits();
+        drawWhatWaits(true);
         load();
         askWhatWaits();
         readKinds();

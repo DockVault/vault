@@ -356,6 +356,16 @@ def _drag(page, start, end, drop=True):
         page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
 
 
+def _box(line):
+    """Where it stands. A line that is drawn anew just now stands nowhere for a moment."""
+    for _ in range(100):
+        expect(line).to_be_visible()
+        box = line.bounding_box()
+        if box:
+            return box
+    raise AssertionError("it is never there")
+
+
 def _middle(box):
     return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
 
@@ -419,11 +429,11 @@ def test_a_new_event_is_drawn_or_pressed(opened):
 def test_in_the_month_an_event_goes_to_another_day_and_keeps_its_time(opened):
     page = opened()
     show(page, view="month")
-    line = page.locator(".cal-line", has_text="Lunch with Elif").bounding_box()
+    line = _box(page.locator(".cal-line", has_text="Lunch with Elif"))
     _drag(page, _middle(line), _middle(page.locator(".cal-month [data-day='2027-01-28']").bounding_box()))
     assert told(page, "move") == [
         ["Lunch with Elif 2027-01-19", {"day": "2027-01-28", "clock": "13:00", "minutes": 60}]]
-    _drag(page, _middle(page.locator(".cal-line", has_text="Contract").bounding_box()), (900, 300))
+    _drag(page, _middle(_box(page.locator(".cal-line", has_text="Contract"))), (900, 300))
     assert len(told(page, "move")) == 1
 
 

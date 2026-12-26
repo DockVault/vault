@@ -2,16 +2,18 @@
  * What waits for the person in their calendar, on a line above its days: invitations they have not answered, and
  * other times that somebody suggests for an event of theirs. Nothing is there when nothing waits.
  *
- * CalendarWaits.mount(node, options) -> { set(waits, sheetOf) }
+ * CalendarWaits.mount(node, options) -> { set(waits, sheetOf, reading) }
  *
  * Options: zone() (the person's), me (their id), now(), open(id, start) opens the event.
  * `waits` is the server's answer to GET /calendar/waiting, or null while it is not known; sheetOf(id) is the event as
- * this page opened it, or null. Whose title cannot be read here is named by who it comes from.
+ * this page opened it, or null; `reading` says that some of them are on their way. Whose title cannot be read here is
+ * named by who it comes from.
  */
 (function () {
     'use strict';
 
     const T = window.CalendarTime;
+    const NAMES = ['answers', 'suggestions'];
     const words = () => window.CalendarViews.words;
     function el(tag, cls, ...inside) {
         const node = document.createElement(tag);
@@ -25,7 +27,7 @@
     function mount(node, O) {
         let open = null;                                // which list is open, by its name
         let drawn = '';
-        let turns = [];                                 // each opens or closes its list, as `open` says
+        const parts = new Map();                        // by their names
 
         const nameOf = (event, id) => (event.people.find((one) => one.id === id) || {}).name || 'Somebody';
         // The time that comes next, as [start, end], of what takes place.
@@ -62,59 +64,107 @@
             return entries.length ? entries[0].all : 'Another time is suggested for an event of yours';
         }
 
-        function part({ name, text, count, entries }) {
-            const says = el('span', null, text);
-            const only = count === 1 && entries.length === 1 ? entries[0] : null;
+        // One line and its list. It stays the same button while it says something else, so a press that has begun is
+        // not lost; and one that comes while the events are still being read is kept until they are there.
+        function part(name) {
+            let is = { count: 0, entries: [] };
+            let wanted = false;                         // pressed, and not there yet
+            const says = el('span');
             const button = el('button', 'cal-wait', words().icon(name === 'answers' ? 'calendar' : 'clock'), says);
+            const arrow = words().icon('chevron-down');
+            const list = el('ul', 'cal-wait-list');
+            const more = el('li', 'cal-wait-more');
+            const rows = new Map();                     // by the event's id
             button.type = 'button';
             button.dataset.key = name;
-            if (only) {
-                button.addEventListener('click', () => O.open(only.id, only.start));
-                return [button];
-            }
-            const list = el('ul', 'cal-wait-list', ...entries.map((one) => {
-                const row = el('button', null, el('b', null, one.title),
-                    el('small', null, [one.when, one.from].filter(Boolean).join(' · ')));
-                row.type = 'button';
-                row.dataset.key = `${name} ${one.id}`;
-                row.addEventListener('click', () => O.open(one.id, one.start));
-                return el('li', null, row);
-            }), count > entries.length && entries.length
-                ? el('li', 'cal-wait-more', `and ${count - entries.length} more after these`) : null);
-            list.setAttribute('aria-label', text);
-            button.append(words().icon('chevron-down'));
-            button.disabled = !entries.length;          // they could not be read just now
-            const turn = () => {
+
+            const single = () => is.count === 1;        // it opens the event itself
+            function turn() {
+                if (single()) { button.removeAttribute('aria-expanded'); return; }
                 button.setAttribute('aria-expanded', String(open === name));
-                list.hidden = open !== name;
-            };
+                list.hidden = open !== name || !is.entries.length;
+            }
+            function openIt() {
+                wanted = false;
+                O.open(is.entries[0].id, is.entries[0].start);
+            }
             button.addEventListener('click', () => {
+                button.focus({ preventScroll: true });          // some browsers do not, and `set` asks where they are
+                if (single()) {
+                    if (is.entries.length) openIt(); else wanted = true;
+                    return;
+                }
                 open = open === name ? null : name;
-                turns.forEach((each) => each());
+                parts.forEach((each) => each.turn());
             });
-            turns.push(turn);
-            turn();
-            return [button, list];
+            function rowOf(one) {
+                const row = rows.get(one.id) || { title: el('b'), about: el('small') };
+                if (!row.li) {
+                    const press = el('button', null, row.title, row.about);
+                    press.type = 'button';
+                    press.dataset.key = `${name} ${one.id}`;
+                    press.addEventListener('click', () => O.open(row.one.id, row.one.start));
+                    row.li = el('li', null, press);
+                    rows.set(one.id, row);
+                }
+                row.one = one;
+                write(row.title, one.title);
+                write(row.about, [one.when, one.from].filter(Boolean).join(' \u00b7 '));
+                return row.li;
+            }
+            function draw(next) {
+                is = next;
+                write(says, is.text);
+                list.setAttribute('aria-label', is.text);
+                const over = is.count - is.entries.length;
+                write(more, `and ${over} more after these`);
+                for (const id of rows.keys()) if (!is.entries.some((one) => one.id === id)) rows.delete(id);
+                place(list, [...is.entries.map(rowOf), ...over && is.entries.length ? [more] : []]);
+                if (single()) arrow.remove(); else if (!arrow.isConnected) button.append(arrow);
+                button.disabled = !is.entries.length && !is.reading;    // they could not be read just now
+                turn();
+            }
+            // What was pressed before it was read opens now, while they are still at that button.
+            function late() {
+                if (wanted && single() && is.entries.length && document.activeElement === button) openIt();
+                if (!is.reading) wanted = false;
+            }
+            return { draw, turn, late, nodes: () => (single() ? [button] : [button, list]) };
+        }
+        const write = (one, text) => { if (one.textContent !== text) one.textContent = text; };
+        // The same nodes in the same order are left alone: taken out and put back, they lose the focus and a press.
+        function place(into, nodes) {
+            if (nodes.length !== into.children.length || nodes.some((one, i) => into.children[i] !== one)) {
+                into.replaceChildren(...nodes);
+            }
         }
 
-        // The person's place in it stays where it was, as far as that is still there.
-        function set(waits, sheetOf) {
-            const parts = !waits ? [] : ['answers', 'suggestions'].filter((name) => waits[name].count).map((name) => {
+        // `reading`: some of the events are on their way. The person's place in it stays where it was, as far as that
+        // is still there.
+        function set(waits, sheetOf, reading = false) {
+            const now = !waits ? [] : NAMES.filter((name) => waits[name].count).map((name) => {
                 const { count, events } = waits[name];
                 const entries = events.map(({ id }) => sheetOf(id)).filter(Boolean).map((sheet) => entry(name, sheet));
-                return { name, count, entries, text: lineOf(name, count, entries) };
+                return { name, count, entries, reading, text: lineOf(name, count, entries) };
             });
-            const is = JSON.stringify(parts);
+            const is = JSON.stringify(now);
             if (is === drawn) return;
             drawn = is;
             const held = node.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-            turns = [];
-            node.replaceChildren(...parts.flatMap(part));
-            node.hidden = !parts.length;
-            if (!held) return;
-            const again = [...node.querySelectorAll('button')].find((one) => one.dataset.key === held && one.offsetParent)
-                || node.querySelector('button');
-            if (again) again.focus({ preventScroll: true });
+            for (const one of now) {
+                if (!parts.has(one.name)) parts.set(one.name, part(one.name));
+                parts.get(one.name).draw(one);
+            }
+            for (const name of parts.keys()) if (!now.some((one) => one.name === name)) parts.delete(name);
+            if (open && !parts.has(open)) open = null;
+            place(node, now.flatMap(({ name }) => parts.get(name).nodes()));
+            node.hidden = !now.length;
+            if (held && !node.contains(document.activeElement)) {
+                const again = [...node.querySelectorAll('button')]
+                    .find((one) => one.dataset.key === held && one.offsetParent) || node.querySelector('button');
+                if (again) again.focus({ preventScroll: true });
+            }
+            parts.forEach((each) => each.late());
         }
         node.hidden = true;
         return { set };

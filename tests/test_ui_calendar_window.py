@@ -641,6 +641,51 @@ def test_what_happens_while_the_window_works_is_shown_when_it_has_done(win, peop
         expect(win.box.locator(".cal-said")).to_have_text("Not now.")
 
 
+def _answers_wait(win):
+    """An answer to an event is under way until `window.go(ok)`."""
+    win.page.evaluate("""() => { const real = window.desks.bob;
+        const held = new Promise((go, stop) => {
+            window.go = (ok) => (ok ? go() : stop(new Error('Not now.'))); });
+        window.desks.bob = Object.freeze({ ...real,
+            answer: async (...all) => { await held; return real.answer(...all); } }); }""")
+
+
+@pytest.mark.parametrize("way", ["Escape", "the x"])
+def test_leaving_while_an_answer_is_on_its_way_leaves_once_it_is_there(win, people, way):
+    """Escape right after "Maybe" did nothing, and had to be pressed again. Mutations: the way out is forgotten, it
+    goes at once: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    _answers_wait(win)
+    win.open("bob", id_)
+    win.press("Maybe")
+    expect(win.box).to_have_attribute("aria-busy", "true")
+    if way == "Escape":
+        win.page.keyboard.press("Escape")
+    else:
+        win.box.locator(".modal-close").click()
+    expect(win.box).to_be_visible()
+    win.page.evaluate("() => window.go(true)")
+    expect(win.box).to_have_count(0)
+    (bob,) = [one for one in people.read("ada", id_)["event"]["people"] if one["id"] == people.id["bob"]]
+    assert [one["answer"] for one in bob["answers"]] == ["maybe"]
+
+
+def test_an_answer_that_did_not_go_keeps_the_window_open(win, people):
+    """What went wrong is said there. Mutation: it closes over it: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    _answers_wait(win)
+    win.open("bob", id_)
+    win.press("Maybe")
+    win.page.keyboard.press("Escape")
+    win.page.evaluate("() => window.go(false)")
+    expect(win.box.locator(".cal-said")).to_have_text("Not now.")
+    expect(win.box).not_to_have_attribute("aria-busy", "true")
+    win.page.evaluate("() => new Promise((done) => setTimeout(done, 50))")
+    expect(win.box).to_be_visible()
+    win.page.keyboard.press("Escape")
+    expect(win.box).to_have_count(0)
+
+
 def test_a_step_says_what_it_is_to_whoever_hears_it(win, people):
     """The window stays, and nothing would be said of its new title: it comes with what takes the focus."""
     people.w.rule("choose_nobody")

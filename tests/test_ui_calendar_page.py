@@ -1051,6 +1051,75 @@ def test_several_open_a_short_list_the_soonest_first(people):  # noqa: F811
     expect(rows).to_have_count(2)                               # it stays open for the next one
 
 
+def _reads_wait(people, page):
+    """The page is opened, and the events themselves do not come until `window.come(ok)`. Its line is there."""
+    people.page.evaluate("""() => { const real = window.apiRequest;
+        const held = new Promise((go, stop) => {
+            window.come = (ok) => (ok ? go() : stop(new Error('No answer came.'))); });
+        held.catch(() => {});
+        window.apiRequest = async (path, ...more) => {
+            if (path === '/calendar/read') await held;
+            return real(path, ...more); };
+        document.getElementById('calendar-section').classList.add('active');
+        Calendar.openPage(); }""")
+    expect(_line(page).get_by_role("button")).to_have_count(1)
+
+
+def test_a_press_on_the_line_is_not_lost_while_its_events_are_read(people):  # noqa: F811
+    """The line stands there before its events do, and somebody quick had to press twice. One key goes down before they
+    come and up after it. Mutations: it cannot be pressed while they are read, a new button for each drawing: caught."""
+    for title in ("First", "Second"):
+        people.save("ada", people.new("ada", "bob", title=title))
+    page = Page(people, "bob")
+    _reads_wait(people, page)
+    button = _line(page).get_by_role("button", name="2 invitations wait for your answer")
+    rows = _line(page).get_by_role("list").get_by_role("button")
+    button.press("Enter")
+    expect(button).to_have_attribute("aria-expanded", "true")
+    expect(rows).to_have_count(0)
+    button.press("Enter")
+    page.page.keyboard.down("Space")
+    people.page.evaluate("() => window.come(true)")
+    expect(_line(page).locator("li")).to_have_count(2)
+    page.page.keyboard.up("Space")
+    expect(button).to_have_attribute("aria-expanded", "true")
+    expect(button).to_be_focused()
+    expect(rows).to_have_count(2)
+
+
+@pytest.mark.parametrize("stays", [True, False])
+def test_a_single_invitation_pressed_early_opens_when_it_is_there(people, stays):  # noqa: F811
+    """Unless the person has gone elsewhere meanwhile. Mutations: the press is forgotten, it opens wherever they are:
+    caught."""
+    people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob")
+    _reads_wait(people, page)
+    button = _line(page).get_by_role("button", name="1 invitation waits for your answer")
+    button.click()
+    if not stays:
+        page.root.get_by_role("button", name="New event").first.focus()
+    people.page.evaluate("() => window.come(true)")
+    if stays:
+        page.titled("Lunch")
+        return
+    page.settled()
+    expect(page.event("Lunch")).to_be_visible()
+    expect(page.window).to_have_count(0)
+    button.click()                                              # the next press opens it at once
+    page.titled("Lunch")
+
+
+def test_the_line_cannot_be_opened_when_its_events_did_not_come(people):  # noqa: F811
+    """Mutation: it stays as if they were still on their way: caught."""
+    people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob")
+    _reads_wait(people, page)
+    button = _line(page).get_by_role("button", name="1 invitation waits for your answer")
+    expect(button).to_be_enabled()
+    people.page.evaluate("() => window.come(false)")
+    expect(button).to_be_disabled()
+
+
 def test_while_the_key_is_locked_the_line_names_who_and_not_what(people):  # noqa: F811
     for title in ("Lunch", "Dinner"):
         people.save("ada", people.new("ada", "bob", title=title))
