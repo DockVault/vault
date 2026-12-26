@@ -582,13 +582,13 @@ def test_an_approval_holding_the_vault_and_then_the_conversations_is_not_kept_wa
     _post(w, w.ada, w.cid, [(w.rvault, terms)])
     monkeypatch.setattr(case_chats, "LOCK_TRIES", 3)
     locked, go = threading.Event(), threading.Event()
-    real = legal_holds._lock_chats
+    real = legal_holds._lock_beside
 
     def lock_chats(db, case, **kw):
         locked.set()
         assert go.wait(60)
         return real(db, case, **kw)
-    monkeypatch.setattr(legal_holds, "_lock_chats", lock_chats)
+    monkeypatch.setattr(legal_holds, "_lock_beside", lock_chats)
     approving = _Run(lambda: _approve(w, _room_chats(w), vaults=[w.rvault]))
     assert locked.wait(30)
     deleting = _Run(lambda: _vault_rows(w, w.rvault))
@@ -948,13 +948,13 @@ def test_a_purge_that_took_the_file_first_leaves_the_undo_too_late(held, monkeyp
     deck, blob, case = _kept_deck(w)
     after = _release(w, case, purge_in=timedelta(seconds=3))
     holding, go, at_chats = threading.Event(), threading.Event(), threading.Event()
-    real = legal_holds._lock_chats
+    real = legal_holds._lock_beside
 
     def lock_chats(db, case_, **kw):
         at_chats.set()
         assert holding.wait(60)
         return real(db, case_, **kw)
-    monkeypatch.setattr(legal_holds, "_lock_chats", lock_chats)
+    monkeypatch.setattr(legal_holds, "_lock_beside", lock_chats)
 
     def undo():
         with w.factory() as db:
@@ -1064,7 +1064,7 @@ def test_an_undo_that_read_its_time_before_the_purge_keeps_what_a_channel_left_o
     after = _release(w, case, purge_in=timedelta(seconds=3))
     undoer = {}
     armed, at_time, go = threading.Event(), threading.Event(), threading.Event()
-    real_chats, real_now = legal_holds._lock_chats, legal_holds.utcnow
+    real_chats, real_now = legal_holds._lock_beside, legal_holds.utcnow
 
     def lock_chats(db, case_, **kw):
         real_chats(db, case_, **kw)
@@ -1078,7 +1078,7 @@ def test_an_undo_that_read_its_time_before_the_purge_keeps_what_a_channel_left_o
             assert go.wait(60)
             return read
         return real_now()
-    monkeypatch.setattr(legal_holds, "_lock_chats", lock_chats)
+    monkeypatch.setattr(legal_holds, "_lock_beside", lock_chats)
     monkeypatch.setattr(legal_holds, "utcnow", utcnow)
 
     def undo():
@@ -1115,13 +1115,13 @@ def test_a_purge_that_took_what_a_channel_left_or_deleted_kept_first_leaves_the_
     terms, blob, case = _out_of_reach(w, how)
     after = _release(w, case, purge_in=timedelta(seconds=3))
     holding, go, at_chats = threading.Event(), threading.Event(), threading.Event()
-    real = legal_holds._lock_chats
+    real = legal_holds._lock_beside
 
     def lock_chats(db, case_, **kw):
         at_chats.set()
         assert holding.wait(60)
         return real(db, case_, **kw)
-    monkeypatch.setattr(legal_holds, "_lock_chats", lock_chats)
+    monkeypatch.setattr(legal_holds, "_lock_beside", lock_chats)
 
     def undo():
         with w.factory() as db:

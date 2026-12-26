@@ -23,7 +23,7 @@ PERSON_EVENTS = "person_events"         # the scope kind (app/core/case_rules.py
 # shared (the triggers below), and a step that writes a case's cover takes it alone (case_events.lock), each until its
 # transaction ends. Every write of the calendar holds its event's row before it, and that step takes its turn before
 # the events: the step gives way (case_events.LOCK_WAIT_MS).
-TURN = (0x6b63, 2)
+TURN = (0x6b61, 1)
 _TAKE_TURN = f"    PERFORM pg_advisory_xact_lock_shared({TURN[0]}, {TURN[1]});\n"
 _NOW = "(statement_timestamp() AT TIME ZONE 'utc')"
 # The cases whose cover follows what happens. A suspended one is taken up again as it stands, with no new cover.
