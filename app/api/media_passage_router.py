@@ -85,8 +85,9 @@ def _claims(conn, token: Optional[str]) -> dict:
     return claims
 
 
-def _count(who: str, limit: int, window: int, prefix: str) -> None:
+def _count(who: str, allowance: tuple) -> None:
     from app.core.rate_limiter import rate_limiter
+    limit, window, prefix = allowance
     allowed, _, _ = rate_limiter.check_rate_limit(who, limit, window, prefix=prefix, fail_open=True)
     if not allowed:
         raise Refused(429, "Too many tries. Wait a moment.")
@@ -102,7 +103,7 @@ def _place(claims: dict, call_id, device: str, *, connecting=None) -> group_call
     from app.core.session_cookie import session_id
     sid = session_id(claims["session_token"])
     if connecting is not None:
-        _count(sid, *OPEN_LIMIT)
+        _count(sid, OPEN_LIMIT)
     try:
         _ws_handshake_check(claims["session_token"], False, claims["sub"])
     except ValueError:
@@ -110,7 +111,7 @@ def _place(claims: dict, call_id, device: str, *, connecting=None) -> group_call
             websocket_guard.session_ended(connecting, sid)
         raise Refused(401, "Not signed in.") from None
     if connecting is not None:
-        _count(str(claims["sub"]), *ACCOUNT_LIMIT)
+        _count(str(claims["sub"]), ACCOUNT_LIMIT)
     db = SessionLocal()
     try:
         me = db.get(User, uuid.UUID(str(claims["sub"])))

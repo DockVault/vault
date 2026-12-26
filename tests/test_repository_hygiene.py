@@ -317,8 +317,10 @@ def test_the_security_policy_and_readme_publish_the_accepted_approval_residual()
                  "as both.",
                  "Someone who changes the vault's mail settings decides through which server the vault's emails go",
                  "Someone who changes another administrator's email address receives, 14 days later, what the vault sends",
-                 "The last two need the other administrator to have no second factor.",
-                 "when an administrator is created or promoted, and when the mail settings are changed"):
+                 "The last two need the other administrator to have no second factor, or one the single sign-on provider "
+                 "vouches for,",
+                 "when an administrator is created or promoted, and when the mail settings or a single sign-on provider "
+                 "are changed"):
         assert said in policy, said
     assert ("so can someone who keeps another administrator's account for 14 days, or who changes the mail settings, or "
             "another administrator's email address, where that administrator has no second factor") in readme
