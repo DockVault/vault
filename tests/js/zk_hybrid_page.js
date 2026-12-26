@@ -29,7 +29,8 @@ const USED = [...new Set(Array.from(fs.readFileSync(path.join(js, 'zk-hybrid-key
  * for it: the set-up's window, which has waited long enough for an answer (patience), the person's answers to the open
  * dialogs, the look at what a run left (settled), and the end of what waits for something that never comes (never).
  */
-const LONG_FOR_THE_WINDOW = [3000, 400];        // PATIENCE_MS and SLOW_MS in static/js/key-set-up.js
+// PATIENCE_MS and SLOW_MS in static/js/key-set-up.js, and what openEncryptionKeyModal in static/js/app.js waits.
+const LONG_FOR_THE_WINDOW = [3000, 400, 600];
 const standstill = { patience: [], answer: [], settled: [], never: [] };
 const waitFor = which => new Promise((resolve) => { standstill[which].push(resolve); });
 const settled = () => waitFor('settled');
@@ -176,8 +177,9 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
     }
     const left = {};
     const p = { status: { inside: [], appendChild(e) { this.inside.push(e); },
-        replaceChildren() { this.inside = []; } },
-    button: { style: {} }, modal: { classList: { add() {}, remove() {} } } };
+        replaceChildren(...lines) { this.inside = lines; } },
+    button: { style: {} }, open: false, modal: { querySelector: () => null, classList: {
+        add() { p.open = true; }, remove() { p.open = false; }, contains: () => p.open } } };
     const elements = { 'encryption-key-status': p.status, 'encryption-key-setup-btn': p.button,
         'encryption-key-modal': p.modal };
     let stop;
@@ -228,9 +230,12 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
             if (act) act({ press: 'close' });
         },
     };
+    p.held = [];        // what a part of the window said when its top was told to stay, before it said more
+    const Dialogs = { holdTop(part) { p.held.push(part.inside.map(line => line.textContent)); } };
     const env = {
         ECCCryptoLibrary: function none() {}, ZkHybridKeys: lacks === 'keys' ? undefined : ZkHybridKeys,
-        API_BASE: '', window: { KeyWindow: keyWindow }, KeyWindow: keyWindow, state: { allVaults: [] },
+        API_BASE: '', window: { KeyWindow: keyWindow, Dialogs }, Dialogs, KeyWindow: keyWindow,
+        state: { allVaults: [] },
         console: { log() {}, warn() {}, error(...said) { shown.push(['console', said.join(' ')]); } },
         eccLib: () => lib,
         takeAhead: () => null,          // nothing was asked for ahead: every question goes to the server
@@ -1302,7 +1307,7 @@ const scenarios = {
         await one.looked();
         await settled();
         lines.push(lineOf(one).map(e => e.textContent));
-        out.unlock = { said: await Promise.all(said), rows: rows(due), lines };
+        out.unlock = { said: await Promise.all(said), rows: rows(due), lines, held: one.held };
         // The window is opened a second time while the first look is on its way, or just before it is drawn to the end.
         const { server: twice } = await account({});
         const two = tab(twice);

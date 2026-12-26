@@ -459,8 +459,38 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
     else start();
 
+    // Before an open dialog gets more to say: its top stays where it is, and it grows downwards. A dialog stands in the
+    // middle of the window, so each line it gained moved everything in it, its title and × as well. ``node`` is the
+    // dialog's content or anything in it. It goes back to the middle when the window's size changes, or when it closes.
+    const HELD = ['margin-top', 'margin-bottom', 'max-height'];
+    const held = new Set();
+
+    function letTopGo(content) {
+        HELD.forEach((name) => content.style.removeProperty(name));
+        held.delete(content);
+    }
+
+    function holdTop(node) {
+        const content = node && node.closest('.modal-content');
+        if (!content || held.has(content) || !content.offsetHeight) return;
+        const top = content.offsetTop;
+        content.style.marginTop = `${top}px`;
+        content.style.marginBottom = 'auto';
+        content.style.maxHeight = `calc(100dvh - ${top}px - var(--space-sm))`;
+        held.add(content);
+        const modal = content.parentElement;
+        const watch = new MutationObserver(() => {
+            if (modal.classList.contains('active')) return;
+            watch.disconnect();
+            letTopGo(content);
+        });
+        watch.observe(modal, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    window.addEventListener('resize', () => held.forEach(letTopGo));
+
     // `retake`: a dialog that builds its fields again while it is open (a page of several, a form drawn again after a
     // save) calls it once they are built, so that what is typed in the new fields counts as typed.
     window.Dialogs = { build, top, closeTop, closeLifted, backdropClick, backdropRelease, hasEdits, unsaved,
-                       own, guard, focusables, label, retake };
+                       own, guard, focusables, label, retake, holdTop };
 })();

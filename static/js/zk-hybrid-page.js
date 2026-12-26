@@ -445,6 +445,7 @@ async function zkHybridStatus(row) {
     } catch (e) {
         zkHybridNote('status', e);
     }
+    if (window.Dialogs) Dialogs.holdTop(row);      // when it says more in the open window, once the key is made
     if (lines.length) row.style.marginTop = '8px';
     row.replaceChildren(...lines.map((text) => {
         const line = document.createElement('div');

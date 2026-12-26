@@ -839,7 +839,13 @@ def test_the_key_window_says_that_a_key_is_being_made(page, name, first):
     assert [said for _, said, *_ in made] == [[WORKING]] * len(made)
     assert [(roles, button) for *_, roles, button in made] == [(["status"], "none")] * len(made)
     assert "step: file new" in [event for event, *_ in after]
-    assert all(WORKING not in said for _, said, *_ in before + after)
+    assert all(WORKING not in said for _, said, *_ in before)
+    # Once the key is made the window asks what is so now. It keeps its words until it has the whole answer: emptied for
+    # that moment, it shrank and grew again under the pointer.
+    asks = {"GET /ecc/keys/public", "GET /ecc/keys/hybrid", "GET /ecc/keys/envelope-wait"}
+    kept = [event for event, said, *_ in after if said == [WORKING]]
+    assert asks <= set(kept) <= asks | {"step: file new"} and len(kept) == len(set(kept)), kept
+    assert [said for _, said, *_ in after[len(kept):]] == [[STANDS]] * (len(after) - len(kept)), "and then the answer"
     assert (got["got"], got["end"], got["rows"], got["warned"]) == ("done", [STANDS], ["1 active"], [])
 
 
@@ -896,10 +902,11 @@ def test_the_key_window_offers_to_finish_a_key_that_was_begun(page):
 
 
 def test_the_key_window_offers_nothing_while_an_unlock_finishes_the_key(page):
-    """And says by itself that it is there. (mutations: do not ask whether an unlock is at it, or do not write the line
-    again after it -> red.)"""
-    assert page["working"]["unlock"]["lines"] == [
-        ["DockVault is adding your post-quantum key now. This takes a few seconds."], [ACTIVE, SAVE_ONE]]
+    """And says by itself that it is there, in a window whose top stays. (mutations: do not ask whether an unlock is at
+    it, do not write the line again after it, or do not hold the window's top before that -> red.)"""
+    adding = ["DockVault is adding your post-quantum key now. This takes a few seconds."]
+    assert page["working"]["unlock"]["lines"] == [adding, [ACTIVE, SAVE_ONE]]
+    assert adding in page["working"]["unlock"]["held"]
 
 
 @pytest.mark.parametrize("name, says, steps", [

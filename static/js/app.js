@@ -20265,11 +20265,18 @@ async function zkEnsurePublicKeyForCreate() {
 // Lets any user create their ZK keypair WITHOUT first making a zero-knowledge
 // vault, so others can share ZK vaults with them (per-user sharing wraps the DEK
 // to the recipient's public key, which must already exist).
+// The window opens with what it has to say. Drawn a line at a time in an open window, it grew from its middle both ways,
+// and what somebody was about to press, the × above all, was gone from under the pointer.
 async function openEncryptionKeyModal() {
     const modal = document.getElementById('encryption-key-modal');
     if (!modal) return;
-    modal.classList.add('active');
-    await refreshEncryptionKeyStatus();
+    const drawn = refreshEncryptionKeyStatus();
+    if (!modal.classList.contains('active')) {
+        // An answer that takes longer than this: it opens all the same, saying that it is checking.
+        await Promise.race([drawn, new Promise((go) => setTimeout(go, 600))]);
+        modal.classList.add('active');
+    }
+    await drawn;
 }
 
 // SHA-256 fingerprint of the public-key PEM, grouped hex — lets a user verify a
@@ -20294,29 +20301,46 @@ async function zkServerKeyName(pem) {
 
 let _encryptionKeyDraws = 0;   // the window may be opened, or its work end, while an earlier look is on its way
 async function refreshEncryptionKeyStatus() {
+    const modal = document.getElementById('encryption-key-modal');
     const statusEl = document.getElementById('encryption-key-status');
-    const hintEl = document.getElementById('encryption-key-hint');
-    const setupBtn = document.getElementById('encryption-key-setup-btn');
-    const changeBtn = document.getElementById('encryption-key-change-passphrase-btn');
-    const recoveryEl = document.getElementById('encryption-key-recovery');
-    if (!statusEl) return;
+    if (!modal || !statusEl) return;
     const draw = ++_encryptionKeyDraws;
-    statusEl.replaceChildren();
-    if (changeBtn) changeBtn.style.display = 'none';   // only shown once a key exists
-    if (recoveryEl) recoveryEl.style.display = 'none'; // ditto for the recovery-key actions
+    const setupBtn = document.getElementById('encryption-key-setup-btn');
+    // The parts of the window that not every answer has. The change of the passphrase and the recovery file are there
+    // only once a key exists.
+    const parts = {
+        hint: document.getElementById('encryption-key-hint'),
+        recovery: document.getElementById('encryption-key-recovery'),
+        change: document.getElementById('encryption-key-change-passphrase-btn'),
+        setup: setupBtn,
+        buttons: modal.querySelector('.modal-footer'),
+    };
+    // All of it at once, and in an open window with its top where it was: it grows downwards.
+    const say = (lines, ...has) => {
+        if (modal.classList.contains('active')) Dialogs.holdTop(statusEl);
+        statusEl.replaceChildren(...lines);
+        Object.keys(parts).forEach((name) => {
+            if (parts[name]) parts[name].style.display = has.includes(name) ? '' : 'none';
+        });
+    };
+    const box = (kind, text) => {
+        const line = document.createElement('div');
+        line.className = `alert alert-${kind}`;
+        line.textContent = text;
+        return line;
+    };
     const making = zkBeside().making();
     if (making) {
         // The account key stands already, so nothing here may ask for one.
         window.KeyReminder?.update('set');
-        const work = document.createElement('div');
-        work.className = 'alert alert-info';
+        const work = box('info', '');
         work.setAttribute('role', 'status');
-        statusEl.appendChild(work);
+        say([work], 'buttons');
         work.textContent = making;
-        if (hintEl) hintEl.style.display = 'none';
-        if (setupBtn) setupBtn.style.display = 'none';
         return;
     }
+    // For a window that has to open before the answer is there. No button yet: they would move as it comes.
+    if (!modal.classList.contains('active')) say([box('info', 'Checking your encryption key…')]);
     let pub = null, lookupFailed = false;
     try { pub = await apiRequest('/ecc/keys/public', { silent: true }); } catch (_) { lookupFailed = true; }
     if (draw !== _encryptionKeyDraws) return;
@@ -20324,21 +20348,15 @@ async function refreshEncryptionKeyStatus() {
     if (lookupFailed) {
         // Couldn't determine status — do NOT imply "no key" (that would push the
         // user toward re-creating a key they may already have). Keep setup hidden.
-        const warn = document.createElement('div');
-        warn.className = 'alert alert-warning';
-        warn.textContent = "Couldn't check your encryption-key status. Check your connection and try again.";
-        statusEl.appendChild(warn);
-        if (hintEl) hintEl.style.display = 'none';
-        if (setupBtn) { setupBtn.style.display = 'none'; setupBtn.disabled = true; }
+        if (setupBtn) setupBtn.disabled = true;
+        say([box('warning', "Couldn't check your encryption-key status. Check your connection and try again.")],
+            'buttons');
     } else if (pub && pub.has_keypair) {
         window.KeyReminder?.update('set');
         // Already set up — show status + fingerprint. We deliberately do NOT offer
         // re-setup here: a new keypair would orphan every wrapped DEK and lock the
         // user out of their existing zero-knowledge vaults.
-        const badge = document.createElement('div');
-        badge.className = 'alert alert-success';
-        badge.textContent = 'Your encryption key is set up and active.';
-        statusEl.appendChild(badge);
+        const lines = [box('success', 'Your encryption key is set up and active.')];
         const fp = await zkKeyFingerprint(pub.public_key);
         if (draw !== _encryptionKeyDraws) return;
         if (fp) {
@@ -20350,24 +20368,18 @@ async function refreshEncryptionKeyStatus() {
             const code = document.createElement('code');
             code.textContent = fp;
             fpRow.append(label, code);
-            statusEl.appendChild(fpRow);
+            lines.push(fpRow);
         }
-        if (hintEl) hintEl.style.display = 'none';
-        if (setupBtn) setupBtn.style.display = 'none';
-        if (changeBtn) changeBtn.style.display = '';    // offer a passphrase change
-        if (recoveryEl) recoveryEl.style.display = '';  // offer recovery-key export / restore
         const hybridRow = document.createElement('div');
         hybridRow.className = 'text-tertiary text-sm';
-        statusEl.appendChild(hybridRow);
-        zkBeside().status(hybridRow);
+        lines.push(hybridRow);
+        await zkBeside().status(hybridRow);
+        if (draw !== _encryptionKeyDraws) return;
+        say(lines, 'change', 'recovery', 'buttons');    // a passphrase change, a recovery file saved or restored from
     } else {
-        const note = document.createElement('div');
-        note.className = 'alert alert-info';
-        note.textContent = "You don't have an encryption key yet. Set one up to use zero-knowledge "
-            + "vaults and let others share them with you.";
-        statusEl.appendChild(note);
-        if (hintEl) hintEl.style.display = '';
-        if (setupBtn) { setupBtn.style.display = ''; setupBtn.disabled = false; }
+        if (setupBtn) setupBtn.disabled = false;
+        say([box('info', "You don't have an encryption key yet. Set one up to use zero-knowledge "
+            + 'vaults and let others share them with you.')], 'hint', 'setup', 'buttons');
     }
 }
 
