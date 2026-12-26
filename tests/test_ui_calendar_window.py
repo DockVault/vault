@@ -1459,6 +1459,7 @@ def test_a_vote_is_about_times_as_long_as_was_chosen(win, people):
     win.open("ada")
     win.box.get_by_label("Title").fill("Release plan")
     win.invite("bob")
+    win.says("bob is added and not told yet.")
     win.press("Find a time when everybody can")
     win.box.get_by_label("How long").select_option("30")
     win.press("Ask for votes instead")

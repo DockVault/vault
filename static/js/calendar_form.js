@@ -584,7 +584,7 @@
                 search.value = '';
                 asked += 1;
                 found.replaceChildren();
-                said.textContent = `${person.name} is invited when you save.`;
+                said.textContent = `${person.name} is added and not told yet.`;
                 changed();
                 search.focus();
             }, face(person.name), el('span', null, person.name))));
