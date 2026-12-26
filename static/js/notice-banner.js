@@ -68,12 +68,12 @@
             }
         });
         banner.appendChild(read);
-        // It pushes the page down, the side menu with it: not while the pointer is on that (static/js/side-menu.js).
+        // It pushes the page down, the side menu with it: not while the pointer is busy there (static/js/side-menu.js).
         SideMenu.above(opts.id, () => {
             takeDown(opts.id);
             box.appendChild(banner);
             shown.set(opts.id, banner);
-        });
+        }, { notice: true });
         return banner;
     }
 
@@ -83,7 +83,7 @@
     }
 
     function hide(id) {
-        SideMenu.above(id, () => takeDown(id));
+        SideMenu.above(id, () => takeDown(id), { notice: true });
     }
 
     window.NoticeBanner = { show, hide };

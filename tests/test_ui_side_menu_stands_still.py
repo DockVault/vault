@@ -406,6 +406,58 @@ def test_what_comes_above_the_menu_waits_until_the_pointer_has_left_it(page: Pag
     expect(page.locator(where)).to_be_visible()
 
 
+def test_a_notice_does_not_wait_for_a_pointer_that_only_rests_on_the_menu(page: Page, boss):
+    """It has to be read: it comes once the pointer has neither moved nor pressed for ten seconds. The line about the
+    encryption key goes on waiting."""
+    glob, brings, notice, _button = ABOVE["notice"]
+    vault = {"changed": False, "told": 0}
+
+    def ask(route):
+        _answer(route, brings if vault["changed"] else {"show": False})
+        vault["told"] += vault["changed"]
+
+    page.route(glob, ask)
+    page.route(ABOVE["key-line"][0], lambda route: _answer(route, {}))
+    page.clock.install()
+    _sign_in(page, boss)
+    _menu_is_there(page)
+    _all_decided(page)
+    before, entry = _tops(page), _item(page, "dashboard")
+    page.evaluate("""() => document.getElementById('sidebar').addEventListener('pointerup', (e) => {
+        const { clientX, clientY, buttons, pointerType } = e;
+        window.__last = { clientX, clientY, buttons, pointerType, bubbles: true }; })""")
+    entry.hover()
+    vault["changed"] = True
+    page.evaluate("""() => { KeyReminder.update('missing');
+        window.dispatchEvent(new Event('dockvault:recording-levels')); }""")
+    for _ in range(300):
+        if vault["told"]:
+            break
+        page.wait_for_timeout(50)
+    page.wait_for_timeout(200)      # a few frames: the page draws what the answer brought
+
+    def still_waits(seconds, why):
+        page.clock.fast_forward(seconds * 1000)
+        page.wait_for_timeout(100)
+        assert page.locator(notice).count() == 0 and _tops(page) == before, why
+
+    still_waits(6, "it came although the pointer had just come")
+    entry.hover(position={"x": 9, "y": 9})
+    still_waits(6, "it came although the pointer had just moved")
+    page.mouse.down()
+    still_waits(30, "it came between the mouse going down and coming up")
+    page.mouse.up()
+    still_waits(6, "it came although the pointer had just pressed")
+    # The page moves under a mouse that lies still, and the browser may tell of a move: that is not one.
+    entry.dispatch_event("pointermove", page.evaluate("() => window.__last"))
+    page.clock.fast_forward(5000)
+    expect(page.locator(notice)).to_be_visible()
+    # Under a notice the line is not seen (static/css): whether it has come is told by its attribute.
+    assert page.locator("#key-line").get_attribute("hidden") is not None, "the line did not wait"
+    page.mouse.move(700, 400)
+    expect(page.locator("#key-line")).not_to_have_attribute("hidden", "")
+
+
 @pytest.mark.parametrize("name", list(ABOVE))
 def test_what_the_person_takes_away_above_the_menu_goes_at_once(page: Page, boss, name):
     """With the keyboard, while the mouse rests on the menu."""

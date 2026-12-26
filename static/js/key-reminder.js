@@ -64,7 +64,7 @@ window.KeyReminder = (function () {
             return;
         }
         // It pushes the page down, the side menu with it: not while the pointer is on that (static/js/side-menu.js).
-        SideMenu.above('key-line', () => { line.hidden = !wanted; measure(); }, now);
+        SideMenu.above('key-line', () => { line.hidden = !wanted; measure(); }, { now });
     }
 
     // A page that fills the window (the chat) leaves the line its height.

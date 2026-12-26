@@ -19,15 +19,17 @@
  * to go is refused already (hidden), so a press on it does not open its page.
  *
  * What comes above the menu (a notice to read, the line about the encryption key) pushes the whole menu down. It waits
- * for the pointer too. Not for the keyboard: nothing goes from under that, and the notice has to be read.
+ * for the pointer too. Not for the keyboard: nothing goes from under that, and the notice has to be read. A notice does
+ * not wait for a pointer that only rests there: once it has neither moved nor pressed for RESTS_MS, the notice comes.
  *
- * show(name, on) is the one way an entry comes or goes; above(name, change) the one for what stands above the menu.
+ * show(name, on) is the one way an entry comes or goes; above(name, change, how) the one for what stands above it.
  */
 (function () {
     'use strict';
 
     const LATE_MS = 1000;
     const FINGER_MS = 400;      // a finger that has gone up may still press: its click comes a little later
+    const RESTS_MS = 10 * 1000;
     const PHONE = window.matchMedia('(max-width: 860px)');
 
     // 'off': nobody's page is shown, an entry changes at once. 'held': its place is held. 'stands': it is shown.
@@ -35,8 +37,12 @@
     let lateTimer = null;
     let late = false;
     const waiting = new Map();   // name -> shown or not: a change that waits until nobody is in the menu
-    const waitingAbove = new Map();      // name -> the change above the menu that waits for the pointer
+    const waitingAbove = new Map();      // name -> { change, notice }: what is to change above the menu, and waits
+    let restTimer = null;
     let mouseOver = false;
+    let mouseDown = false;
+    let mouseAt = '';           // where it is, and the buttons that are down
+    let mouseUsedAt = 0;        // when that last changed
     let finger = false;
     let fingerTimer = null;
 
@@ -65,6 +71,11 @@
     // Whether the pointer is on the menu beside the page. The phone's drawer lies over the page: nothing pushes it.
     function pointed() {
         return state === 'stands' && !document.hidden && !PHONE.matches && (mouseOver || finger);
+    }
+
+    // Whether that pointer is only lying there.
+    function rests() {
+        return !finger && !mouseDown && performance.now() - mouseUsedAt >= RESTS_MS;
     }
 
     function nobodyCanPress() {
@@ -108,12 +119,26 @@
         return item.hasAttribute('data-row') || getComputedStyle(item).display === 'none';
     }
 
-    // `change()` puts something above the menu or takes it away: when the pointer has left the menu, or `now`, for what
-    // the person did themselves and for a sign-out. Of two under one name the later one counts.
-    function above(name, change, now = false) {
+    // `change()` puts something above the menu or takes it away: when the pointer has left the menu, a `notice` also
+    // when it only rests there, and at once (`now`) what the person did themselves and a sign-out. Of two under one
+    // name the later one counts.
+    function above(name, change, { now = false, notice = false } = {}) {
         waitingAbove.delete(name);
-        if (!now && pointed()) waitingAbove.set(name, change);
-        else change();
+        if (now || !pointed() || (notice && rests())) { change(); return; }
+        waitingAbove.set(name, { change, notice });
+        if (notice) lookForRest();
+    }
+
+    // The notices that wait come once the pointer rests. Looked at when it will have rested long enough.
+    function lookForRest() {
+        clearTimeout(restTimer);
+        const until = finger || mouseDown ? RESTS_MS : Math.max(0, mouseUsedAt + RESTS_MS - performance.now());
+        restTimer = setTimeout(() => {
+            const notices = Array.from(waitingAbove).filter(([, one]) => one.notice);
+            if (!notices.length) return;
+            if (!rests()) { lookForRest(); return; }
+            notices.forEach(([name, one]) => { waitingAbove.delete(name); one.change(); });
+        }, until);
     }
 
     // What waited for the menu to be left, once it is; and the empty rows, once nobody can be pressing.
@@ -122,7 +147,7 @@
         if (waitingAbove.size && !pointed()) {
             const changes = Array.from(waitingAbove.values());
             waitingAbove.clear();
-            changes.forEach((change) => change());
+            changes.forEach((one) => one.change());
         }
         if (waiting.size && !inUse()) {
             const changes = Array.from(waiting);
@@ -199,9 +224,11 @@
         waiting.forEach((_on, name) => { const item = itemOf(name); if (item) put(item, false); });
         waiting.clear();
         waitingAbove.clear();       // of the person who is gone
+        clearTimeout(restTimer);
         rows().forEach((item) => put(item, false));
         clearTimeout(fingerTimer);
         mouseOver = false;          // the menu goes from under the pointer, which need not say that it has left
+        mouseDown = false;
         finger = false;
         state = 'off';
         const menu = rail();
@@ -215,6 +242,15 @@
         if (!menu) return;
         const touch = (e) => e.pointerType === 'touch';
         menu.addEventListener('pointerenter', (e) => { if (!touch(e)) mouseOver = true; });
+        const used = (e) => {
+            const at = `${e.clientX} ${e.clientY} ${e.buttons}`;
+            // A browser tells of a move also when the page has moved under a mouse that lies still.
+            if (touch(e) || at === mouseAt) return;
+            mouseAt = at;
+            mouseDown = e.buttons !== 0;
+            mouseUsedAt = performance.now();
+        };
+        ['pointerenter', 'pointermove', 'pointerdown', 'pointerup'].forEach((n) => menu.addEventListener(n, used));
         menu.addEventListener('pointerleave', (e) => { if (!touch(e)) { mouseOver = false; left(); } });
         menu.addEventListener('pointerdown', (e) => {
             if (!touch(e)) return;
