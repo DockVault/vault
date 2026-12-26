@@ -205,26 +205,40 @@ def test_what_ends_with_a_move_is_asked_about_before_it(w):
 
 
 @pytest.mark.parametrize("how", ["lock", "left alone"])
-def test_names_go_from_copied_items_when_the_vaults_are_locked_and_the_paste_still_works(w, how):
-    """Mutations: the names left there at either way of locking; the copy called what is shown meanwhile: caught."""
+def test_names_go_from_copied_items_when_the_vaults_are_locked_and_come_back_with_the_key(w, how):
+    """Mutations: the names left there at either way of locking, on the page or in its memory; not read again once the
+    key is open; the copy called what is shown meanwhile: caught."""
     src, dst = w.sealed(), w.sealed()
     page = w.page
     _open_vault(page, src)
     name = unique("private-name") + ".txt"
     fid = w.put(src, name, b"x")
+    # What the server calls the vault is another word than its name, which only its people can read.
+    _psql(f"UPDATE vaults SET name = 'the-label' WHERE id = '{src}'")
+    page.click('.sidebar-item[data-section="vaults"]')
+    _open_vault(page, src)
     _pick(page, fid, "copy-file")
     page.locator("#copied-items-btn").click()
     panel = page.locator("#copied-items-panel")
     expect(panel).to_contain_text(name)
+    place = panel.locator(".ci-item-loc").text_content().split(" · ")[0]
+    assert place and place != "the-label"
     page.evaluate("(how) => how === 'lock' ? zkLockAllVaults() : zkIdleLock()", how)
     expect(panel).to_contain_text("Encrypted name")
     expect(panel).not_to_contain_text(name)
+    staged = page.evaluate("() => JSON.stringify(state.moveCopyClip)")
+    assert name not in staged and place not in staged
     page.evaluate("() => closeCopiedItems()")
     page.click('.sidebar-item[data-section="vaults"]')
     page.click(f'.open-vault-btn[data-vault-id="{dst}"]')
     page.fill("#confirm-modal-input", PASSPHRASE)
     page.click("#confirm-modal-confirm-btn")
     expect(page.locator("#confirm-modal")).to_be_hidden()
+    page.wait_for_function("(name) => state.moveCopyClip[0].name === name", arg=name, timeout=10000)
+    page.locator("#copied-items-btn").click()
+    expect(panel.locator(".ci-item-name")).to_have_text(name)
+    expect(panel.locator(".ci-item-loc")).to_have_text(place)
+    page.evaluate("() => closeCopiedItems()")
     w.press("copy")
     w.arrived(dst)
     (shown,) = _shown(w, dst)

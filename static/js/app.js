@@ -19427,6 +19427,7 @@ function _stagedEntry(id, name, type, action) {
         modified: src.modified || null,
         mime: src.mime_type || '',
         locked: !!src.zkLocked,             // what is shown as its name is not its name
+        encName: src.enc_name || null, nameEpoch: zkNameEpoch(src),         // to read it again (_ciNamesAgain)
     };
 }
 
@@ -19446,12 +19447,14 @@ function stageForMoveCopy(id, name, type, action, opts) {
 // What a staged item keeps of a vault: enough to read a file from it once another vault is open (between-vaults.js).
 function _ciVault(vault) {
     return vault ? { id: vault.id, name: vault.name, type: vault.type, has_password: vault.has_password,
-                     owner_id: vault.owner_id } : null;
+                     owner_id: vault.owner_id, enc_name: vault.enc_name, name_key_version: vault.name_key_version,
+                     _zkLabel: vault._zkLabel || null } : null;
 }
 
 // The zero-knowledge vaults were locked: what Copied Items shows of their files goes off the screen as in the list.
-// The items stay, and a paste asks for the passphrase and reads the names again (between-vaults.js nameNow). Whatever
-// else has a name of theirs goes too: the list where it is closed, the two questions of a paste, the file's menu.
+// The items stay: their names are read again once the key is open (_ciNamesAgain), and a paste reads them anew
+// (between-vaults.js nameNow). Whatever else has a name of theirs goes too: the list where it is closed, the two
+// questions of a paste, the file's menu.
 function _ciHideNames() {
     if (_moveCopyClip().some(e => isZkVault(e.sourceVault))) {
         document.getElementById('ci-mixed-modal')?.classList.remove('active');
@@ -19462,12 +19465,32 @@ function _ciHideNames() {
     if (_ctxMenuEl) _ctxMenuEl.removeAttribute('aria-label');
     for (const e of _moveCopyClip()) {
         if (!isZkVault(e.sourceVault)) continue;
-        const vault = (state.allVaults || []).find(v => v && String(v.id) === String(e.sourceVaultId));
-        e.sourceVault.name = vault ? vault.name : null;
-        Object.assign(e, { name: '🔒 Encrypted name', sourcePath: '🔒',
-                           sourceVaultName: vault ? vaultDisplayName(vault) : '' });
+        zkRelockVaultNames([e.sourceVault]);
+        Object.assign(e, { name: '🔒 Encrypted name', sourcePath: null,
+                           sourceVaultName: vaultDisplayName(e.sourceVault) });
     }
     renderCopiedItems();                    // closed or open: its rows stay in the page
+}
+
+// The key is open again: the names that went with the lock are read again, so that people can tell their items apart.
+// Of where an item was, its vault alone is said. What cannot be read stays "Encrypted name". Nothing is asked for.
+async function _ciNamesAgain() {
+    const hidden = _moveCopyClip().filter(e => e.sourcePath === null && isZkVault(e.sourceVault));
+    for (const e of hidden) {
+        const { sourceVault: vault, id, encName, nameEpoch } = e;
+        await zkDecryptVaultNames([vault]);
+        let name = null;
+        try {
+            const dek = encName && await zkGetVaultDek(vault.id, nameEpoch, { noPrompt: true });
+            name = dek ? await eccLib().decryptName(encName, dek, vault.id, 'name', nameEpoch, id) : null;
+        } catch (_) { /* it stays as it is */ }
+        // Locked again, or pasted elsewhere, while it was read.
+        if (!zkKeyUnlocked()) return;
+        if (e.sourceVault !== vault || e.id !== id) continue;
+        e.sourceVaultName = vaultDisplayName(vault);
+        if (name !== null) e.name = name;
+    }
+    if (hidden.length) renderCopiedItems();
 }
 
 function clearMoveCopy() {
@@ -19544,7 +19567,8 @@ function renderCopiedItems() {
 // What a row says of its item. One out of a zero-knowledge vault says no name while the key is locked.
 function _ciSays(e) {
     if (e.sealed && !zkKeyUnlocked()) return { name: 'Encrypted name', place: 'Locked vault' };
-    return { name: e.name, place: (e.sourceVaultName || 'Vault') + ' · ' + (e.sourcePath || 'Root') };
+    return { name: e.name, place: (e.sourceVaultName || 'Vault')
+        + (e.sourcePath === null ? '' : ' · ' + (e.sourcePath || 'Root')) };
 }
 
 function _ciItemNode(e) {
@@ -19944,7 +19968,10 @@ async function pasteMoveCopy(verb, into) {
     // mints a NEW id, so adopt it. (A kept copy left the original where it was, so it keeps its id and location.)
     const follow = (entry, id) => {
         if (entry.action !== 'move') return;
+        // Its name is sealed for the file it was, in the vault it was in.
+        if ((id && id !== entry.id) || entry.sourceVaultId !== destVaultId) entry.encName = null;
         if (id) entry.id = id;
+        entry.sealed = isZkVault(into.vault);
         entry.sourceVaultId = destVaultId;
         entry.sourceVaultName = destName || entry.sourceVaultName;
         entry.sourceVault = _ciVault(into.vault);
@@ -20294,6 +20321,7 @@ function zkLockAndHide() {
 function zkKeyIsOpen() {
     zkArmIdleLock();
     try { zkNamesOutsideTheVault(); } catch (_) { /* a list drawn again */ }
+    _ciNamesAgain().catch(() => {});
     if (state.vaultCovered === 'key') uncoverSealedVault().catch(() => {});
 }
 
