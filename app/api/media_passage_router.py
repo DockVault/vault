@@ -18,10 +18,11 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
 from app.api.chat_router import CallDevice
+from app.api.route import api_router
 from app.api.user_management_api import get_current_user
 from app.core.database import get_db
 from app.core.models import User
@@ -30,7 +31,7 @@ from app.core import websocket_guard
 
 log = logging.getLogger("dockvault.calls")
 
-router = APIRouter()
+router = api_router()
 
 # What a browser sees when its passage closes: what it sent or its standing was wrong; or the media server is away (try
 # again); or it should open a new one here.

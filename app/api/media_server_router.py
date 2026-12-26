@@ -4,16 +4,17 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.api.route import api_router
 from app.api.user_management_api import require_interactive_admin
 from app.core import chat_settings, media_elsewhere, media_server
 from app.core.database import get_db
 from app.core.models import User
 
-router = APIRouter()
+router = api_router()
 
 # Tests an administrator may ask for: (limit, seconds, prefix). Each opens a room at the media server.
 TEST_LIMIT = (10, 60, "rate_limit:call_media_test")

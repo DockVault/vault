@@ -58,6 +58,7 @@ _SCENARIO_STEPS = (
     "Exercise the audit log's integrity warnings over an hour that has closed",
     "Exercise a deployment without an address that locks two settings",
     "Exercise the email the vault sends, read from a mail server",
+    "Exercise group calls through a media server",
     "Exercise the general API fail-open during a Redis outage",
     "Exercise login throttling and Redis outage fallback",
     "Exercise the device-sync pre-flight states",
@@ -110,7 +111,7 @@ def test_the_configuration_scenarios_run_in_their_own_job_on_the_same_stack():
         assert job["runs-on"] == "ubuntu-latest"
     assert "needs" not in suite and scenarios["needs"] == "preflight"
     assert suite["timeout-minutes"] == 60
-    assert 15 <= scenarios["timeout-minutes"] <= 45
+    assert 15 <= scenarios["timeout-minutes"] <= 60
 
     def names(job):
         return [step.get("name", step.get("uses", "")) for step in job["steps"]]

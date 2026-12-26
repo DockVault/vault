@@ -1431,7 +1431,7 @@ def profile_reconciliation_args(profile):
 # Every service this tool may stop or remove: those of the compose files here, in both layouts, and those that a release
 # since 0.30 had (none has gone so far; one that goes stays in this line, or its container is left behind).
 # Any other container of the project is the operator's own: a reverse proxy added with an override file, say.
-OWN_SERVICES = ("vault", "vault-api", "vault-sftp", "vault-db", "vault-redis", "call-relay")
+OWN_SERVICES = ("vault", "vault-api", "vault-sftp", "vault-db", "vault-redis", "call-relay", "call-media")
 # Before a Compose command that is meant for both layouts, whichever .env selects.
 BOTH_LAYOUTS = ("--profile", "combined", "--profile", "split")
 
@@ -8701,7 +8701,7 @@ class DockVault:
         """`docker compose down` for this tool's own containers, of both layouts, with any ``flags``: plain `down` leaves
         out a container of the layout that is not selected, secrets and all. Nothing else of the project is touched
         (no --remove-orphans): a container the operator added keeps running, and Compose then keeps the network it is
-        on, says so and answers 0. The call relay goes too when .env no longer runs it."""
+        on, says so and answers 0. The call relay and the media server go too when .env no longer runs them."""
         self._remove_unnamed()
         return self._run_dc(*(BOTH_LAYOUTS + ("down",) + flags), **kw)
 
@@ -8710,17 +8710,19 @@ class DockVault:
         return project_containers(compose_project(self._admin_env(lenient=True)), run=subprocess.run)
 
     def _unnamed(self):
-        """The names of this tool's own containers whose service is in none of the files _dc names now, so that no
-        Compose command reaches them: the call relay once CALL_RELAY is off."""
-        named = set(OWN_SERVICES)
-        if not call_relay_on(self._admin_env(lenient=True)):
-            named.discard("call-relay")
-        return [name for service, name, _ in self._project_containers() or []
-                if service in OWN_SERVICES and service not in named]
+        """This tool's own containers whose service is in none of the files _dc names now, so that no Compose command
+        reaches them, as (container name, what it is): the call relay once CALL_RELAY is off, and the media server
+        for group calls once CALL_MEDIA is."""
+        env = self._admin_env(lenient=True)
+        gone = {service: what for service, on, what in (
+            ("call-relay", call_relay_on(env), "the call relay (CALL_RELAY)"),
+            ("call-media", call_media_on(env), "the media server for group calls (CALL_MEDIA)")) if not on}
+        return [(name, gone[service]) for service, name, _ in self._project_containers() or [] if service in gone]
 
     def _remove_unnamed(self):
-        """Stop and remove what _unnamed finds, by name. False, having said so, when Docker did not do it."""
-        for name in self._unnamed():
+        """Stop and remove what _unnamed finds, by name, saying so. False, having said that, when Docker did not do
+        it."""
+        for name, what in self._unnamed():
             try:
                 for command in (["docker", "stop", name], ["docker", "rm", "-f", name]):
                     r = subprocess.run(command, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
@@ -8730,6 +8732,7 @@ class DockVault:
                 print(self.pal.paint("  The container %s is no longer part of this deployment and could not be "
                                      "removed (docker rm -f %s)." % (name, name), "red"))
                 return False
+            print("  Removed the container %s: .env no longer runs %s." % (name, what))
         return True
 
     def _say_left_running(self):
@@ -8774,8 +8777,8 @@ class DockVault:
         try:
             left = self._unnamed()
             if left:
-                subprocess.run(["docker", "stop"] + left, capture_output=True, text=True, timeout=60,
-                               stdin=subprocess.DEVNULL)
+                subprocess.run(["docker", "stop"] + [name for name, _ in left], capture_output=True, text=True,
+                               timeout=60, stdin=subprocess.DEVNULL)
             self._run_dc(*(BOTH_LAYOUTS + ("stop",)), capture=False, timeout=120)
         except (OSError, subprocess.SubprocessError) as exc:
             print(pal.paint("  Stop failed: %s" % exc, "red"))

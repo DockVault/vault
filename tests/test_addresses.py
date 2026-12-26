@@ -372,7 +372,10 @@ READERS = {
     ("app/sftp/sftp_server.py", "_MessageSFTPServer._process"): "the networks administrator power applies from",
     ("app/sftp/sftp_server.py", "_MessageSFTPServer.finish_subsystem"): "the same",
     ("app/sftp/sftp_server.py", "SFTPServer.__init__"): "keeps the address apart from what may be written down",
-    # An attribute named client that is no request's: the connection to an identity provider.
+    # An attribute named client that is no request's: the connection to an identity provider, or to the media server.
+    ("app/core/media_server.py", "_Https"): "the vault's own connection outward",
+    ("app/core/media_server.py", "_Https.connect"): "the vault's own connection outward",
+    ("app/core/media_server.py", "_request"): "the vault's own connection outward",
     ("app/services/oidc_client.py", "_DeadlineConnection"): "the vault's own connection outward",
     ("app/services/oidc_client.py", "_DeadlineConnection.connect"): "the vault's own connection outward",
     ("app/services/oidc_client.py", "fetch_json"): "the vault's own connection outward",

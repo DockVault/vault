@@ -51,8 +51,11 @@ class _Docker:
             code = int(cmd[-1] in self.stuck)
             self.containers = [c for c in self.containers if c[1] != cmd[-1] or code]
         elif "down" in cmd:
-            # Compose knows the services of the files it is given: the relay's only while its file is named.
-            known = set(dv.OWN_SERVICES) - (set() if any("call-relay" in word for word in cmd) else {"call-relay"})
+            # Compose knows the services of the files it is given: the relay's and the media server's only while their
+            # file is named.
+            known = set(dv.OWN_SERVICES) - {service for service, file in (("call-relay", "call-relay"),
+                                                                          ("call-media", "media-server"))
+                                            if not any(file in word for word in cmd)}
             self.containers = [c for c in self.containers if c[0] not in known or c[1] in self.stuck]
         return subprocess.CompletedProcess(cmd, code, stdout=out, stderr="")
 
@@ -64,6 +67,7 @@ class _Docker:
 
 CADDY = ("caddy", "proxy-caddy-1", "running")
 RELAY = ("call-relay", "vault-call-relay", "running")
+MEDIA = ("call-media", "vault-call-media", "running")
 VAULT = ("vault", "vault", "running")
 LEFT = "Left running: caddy. It is in this project, but not part of DockVault."
 
@@ -472,28 +476,36 @@ def test_a_start_removes_the_other_layout_by_name_and_leaves_the_operators_own(t
 
 
 @unit
-@pytest.mark.parametrize("relay, kept", [("CALL_RELAY=on\n", True), ("CALL_RELAY=off\n", False), ("", False)])
-def test_a_start_removes_the_call_relay_only_once_env_no_longer_runs_it(tmp_path, monkeypatch, capsys, relay, kept):
-    """With CALL_RELAY off its file is not named any more, so no Compose command reaches its container."""
-    docker = _Docker(VAULT, RELAY)
-    tool = _tool(tmp_path, monkeypatch, docker, "COMPOSE_PROFILES=combined\n" + relay)
+@pytest.mark.parametrize("line, kept", [("%s=on\n", True), ("%s=off\n", False), ("", False)])
+@pytest.mark.parametrize("word, one, other", [("CALL_RELAY", RELAY, MEDIA), ("CALL_MEDIA", MEDIA, RELAY)])
+def test_a_start_removes_what_env_no_longer_runs_and_only_that(tmp_path, monkeypatch, capsys, word, one, other, line,
+                                                               kept):
+    """The call relay and the media server for group calls: with their word off their file is not named any more, so no
+    Compose command reaches their container. Each goes by its own word, and the person is told."""
+    runs = {"CALL_RELAY": "CALL_MEDIA=on\n", "CALL_MEDIA": "CALL_RELAY=on\n"}[word]
+    docker = _Docker(VAULT, one, other)
+    tool = _tool(tmp_path, monkeypatch, docker, "COMPOSE_PROFILES=combined\n" + runs + (line and line % word))
     assert tool._recreate_stack(build=False) is True
-    assert (RELAY in docker.containers) is kept
-    assert (["docker", "stop", "vault-call-relay"] in docker.asked) is not kept
-    assert "Left running" not in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert (one in docker.containers) is kept and other in docker.containers
+    assert (["docker", "stop", one[1]] in docker.asked) is not kept
+    assert ("Removed the container %s: .env no longer runs " % one[1] in said) is not kept
+    assert (word in said) is not kept and "Left running" not in said
 
 
 @unit
-def test_a_start_that_cannot_remove_its_own_leftover_does_not_go_on(tmp_path, monkeypatch, capsys):
-    docker = _Docker(VAULT, RELAY, stuck=["vault-call-relay"])
+@pytest.mark.parametrize("one", [RELAY, MEDIA])
+def test_a_start_that_cannot_remove_its_own_leftover_does_not_go_on(tmp_path, monkeypatch, capsys, one):
+    docker = _Docker(VAULT, one, stuck=[one[1]])
     assert _tool(tmp_path, monkeypatch, docker)._recreate_stack(build=False) is False
     assert not [cmd for cmd in docker.composed() if cmd[0] == "up"]
-    assert "The container vault-call-relay is no longer part of this deployment" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert "The container %s is no longer part of this deployment" % one[1] in said and "Removed" not in said
 
 
 @unit
 def test_down_takes_both_layouts_and_names_what_it_left(tmp_path, monkeypatch, capsys):
-    docker = _Docker(VAULT, ("vault-api", "vault-api", "exited"), RELAY, CADDY, ("shop", "shop-1", "exited"))
+    docker = _Docker(VAULT, ("vault-api", "vault-api", "exited"), RELAY, MEDIA, CADDY, ("shop", "shop-1", "exited"))
     _down(_tool(tmp_path, monkeypatch, docker))
     said = capsys.readouterr().out
     assert docker.composed() == [["--profile", "combined", "--profile", "split", "down"]]
@@ -514,11 +526,12 @@ def test_down_does_not_say_the_secrets_are_gone_while_a_container_holds_them(tmp
 
 
 @unit
-def test_stop_stops_both_layouts_and_a_relay_no_longer_run(tmp_path, monkeypatch, capsys):
-    docker = _Docker(VAULT, RELAY, CADDY)
+def test_stop_stops_both_layouts_and_what_env_no_longer_runs(tmp_path, monkeypatch, capsys):
+    docker = _Docker(VAULT, RELAY, MEDIA, CADDY)
     _tool(tmp_path, monkeypatch, docker).stop()
     assert docker.composed() == [["--profile", "combined", "--profile", "split", "stop"]]
-    assert ["docker", "stop", "vault-call-relay"] in docker.asked and LEFT in capsys.readouterr().out
+    assert ["docker", "stop", "vault-call-relay", "vault-call-media"] in docker.asked
+    assert LEFT in capsys.readouterr().out
 
 
 # ---- with Docker ----------------------------------------------------------------------------------------------------
@@ -545,7 +558,8 @@ class _Project:
         shutil.copy(ROOT.joinpath(*dv.ADMIN_ON_DEMAND_COMPOSE), root.joinpath(*dv.ADMIN_ON_DEMAND_COMPOSE))
         (root / "own.yml").write_text("services:\n  caddy: {%s, volumes: ['caddy_data:/data', '/unnamed']}\n"
                                       "volumes: {caddy_data: {}}\n" % BOX, encoding="utf-8")
-        (root / "relay.yml").write_text("services:\n  call-relay: {%s}\n" % BOX, encoding="utf-8")
+        (root / "relay.yml").write_text("services:\n  call-relay: {%s}\n  call-media: {%s}\n" % (BOX, BOX),
+                                        encoding="utf-8")
         (root / "shop").mkdir()
         (root / "shop" / "compose.yml").write_text("name: %s\nservices:\n  shop: {%s, volumes: ['shop_data:/data']}\n"
                                                    "volumes: {shop_data: {}}\n" % (self.name, BOX), encoding="utf-8")
@@ -577,13 +591,14 @@ class _Project:
                            "%s-caddy-1" % self.name)[0]
 
     def fill(self):
-        """Everything stands: the layout, a leftover of the other one, a call relay no longer run (CALL_RELAY is not
-        set), and the two that are not the tool's."""
+        """Everything stands: the layout, a leftover of the other one, a call relay and a media server no longer run
+        (CALL_RELAY and CALL_MEDIA are not set), and the two that are not the tool's."""
         base = ("-f", "docker-compose.secure.yml")
         self.compose(*base, "-f", "own.yml", "-f", "relay.yml", "up", "-d")
         self.compose(*base, *dv.BOTH_LAYOUTS, "up", "-d", "--no-recreate")
         self.compose("-f", "shop/compose.yml", "up", "-d")
-        assert self.running() == {"vault-db", "vault-redis", "call-relay", "caddy", "shop"}.union(*APP.values())
+        assert self.running() == {"vault-db", "vault-redis", "call-relay", "call-media", "caddy",
+                                  "shop"}.union(*APP.values())
 
     def clear(self, *unnamed):
         ids = self.docker("ps", "-aq", "--filter", "label=com.docker.compose.project=%s" % self.name)

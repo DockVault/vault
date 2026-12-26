@@ -274,8 +274,8 @@ The `rm` line is what removes the other layout: a plain `up` leaves its containe
 ports. A container you added to the project yourself (a reverse proxy in an override file, say) stays as
 it is, and so it does with every `dockvault.py` command, which names it: "Left running: ...". Compose may
 call it an orphan and suggest `--remove-orphans`: that would remove it. If you run Compose directly and
-stop using the call relay, remove its container once with `docker rm -f vault-call-relay`;
-`dockvault.py` does that by itself.
+stop using the call relay or the media server for group calls, remove its container once with
+`docker rm -f vault-call-relay` or `docker rm -f vault-call-media`; `dockvault.py` does that by itself.
 
 If Compose says an existing volume does not match the configuration and asks to recreate it with
 data loss, answer **no**. Use `dockvault.py setup`, which takes the safe default without exposing

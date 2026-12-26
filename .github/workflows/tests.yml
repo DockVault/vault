@@ -111,7 +111,7 @@ jobs:
   #   time. Each shard selects the offline lane's marker expression, negated: the offline tests ran
   #   in preflight and are not run a second time here, and a test marked docker, which the offline
   #   lane leaves out, runs here whatever else it is marked.
-  # - scenarios: eight steps that each reconfigure the stack (a transfer ceiling that refuses, a
+  # - scenarios: the steps that each reconfigure the stack (among them a transfer ceiling that refuses, a
   #   free-space floor above the disk, log pull switched on, a vault-type allowlist, no storage
   #   ceiling, a Redis outage, a login limit of five, a small device-sync limit), recreate the API,
   #   run the few files that need that configuration, and put the shipped value back.
@@ -443,8 +443,9 @@ jobs:
     # adds about a minute and a half (its file took 39 seconds when measured, plus two recreates
     # of the API). With eight steps the job took 13 minutes; the five between the size accounting and
     # the Redis outage's add about ten (four of them the many sockets and the slow upload, five the
-    # email, measured on a machine of 8 cores). 45 minutes is about twice the whole.
-    timeout-minutes: 45
+    # email, measured on a machine of 8 cores), and the group calls through a media server twelve (measured
+    # on 4 cores). 60 minutes leaves about 25 for a slow day.
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1083,6 +1084,33 @@ jobs:
             tests/test_ui_email_templates.py tests/test_ui_password_reset.py tests/test_ui_test_email.py \
             tests/test_ui_zk_passphrase_and_hold.py tests/test_zk_envelope_hold_live.py \
             tests/test_zk_notices_live.py
+
+      # Group calls through the media server, among Chromium and Firefox: the suite's stack has none, so these tests are
+      # skipped there. The published compose file's own service is started beside the vault, which joins its control
+      # network; the file's word about the combined layout is taken out, a layout the stack's file does not have. The
+      # browsers reach it at this machine's own address, as people reach a server's. Two of the tests stop and start it.
+      - name: Exercise group calls through a media server
+        shell: bash
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          python -m playwright install firefox
+          cp .env .env.before
+          address="$(ip -4 -o route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+          secret="$(openssl rand -hex 32)"
+          echo "::add-mask::${secret}"
+          printf 'CALL_MEDIA=on\nCALL_MEDIA_ADDRESS=%s\nCALL_MEDIA_SECRET=%s\n' "$address" "$secret" >> .env
+          printf 'services:\n  vault: !reset null\n' | docker compose -f docker-compose.yml \
+            -f deploy/docker-compose.media-server.yml -f - up -d --wait --wait-timeout 180 --force-recreate \
+            vault-api call-media
+          VAULT_MEDIA_CONTAINER=vault-call-media \
+            python -m pytest tests/test_ui_group_calls_server.py tests/test_ui_call_waiting_room.py \
+            --maxfail=3 --junitxml=media-junit.xml
+          python .github/scripts/tests_ran.py media-junit.xml \
+            tests/test_ui_group_calls_server.py tests/test_ui_call_waiting_room.py
+          mv .env.before .env
+          docker rm --force vault-call-media >/dev/null
+          docker compose up -d --wait --wait-timeout 180 --force-recreate vault-api
 
       # This check gates on VAULT_REDIS_OUTAGE_TEST, which was set only on the command line
       # of an invocation naming a different file -- so the assertion that the general API
