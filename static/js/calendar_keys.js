@@ -127,9 +127,9 @@
         // `item`: { text, key, sender }, the reader's wrap and the public key it was made with; no sender where the
         // reader made it. With { text, copy } the text is opened with the key the server handed out.
         async function open(kind, item, place) {
-            const sealed = fromBase64(item.text);
             let raw = null;
             try {
+                const sealed = fromBase64(item.text);
                 if (item.copy) {
                     raw = fromBase64(item.copy);
                 } else {
@@ -158,9 +158,9 @@
 
         // The key of a text the reader has a wrap of, wrapped for more people: over the very text it opens here.
         async function again(kind, item, place, people) {
-            const sealed = fromBase64(item.text);
             let raw = null;
             try {
+                const sealed = fromBase64(item.text);
                 await opened();
                 raw = await unwrap(kind, item, sealed, place);
                 await read(kind, raw, sealed, place);

@@ -117,8 +117,8 @@
             later: `Added after the event was last saved, says the vault: ${who}.`,
             gone: [named.length ? `In the event, but not any more for the vault: ${listed(named.map((id) => nameOf(id)))}.`
                 : '',
-                nameless ? `${some(nameless, 'person', 'people')} in the event ${nameless === 1 ? 'has' : 'have'} no account `
-                    + 'any more, says the vault.' : ''].filter(Boolean).join(' '),
+                nameless ? `${some(nameless, 'person', 'people')} the event names ${nameless === 1 ? 'is' : 'are'} `
+                    + 'not in it any more, says the vault.' : ''].filter(Boolean).join(' '),
             unlisted: `Not on your own list, says the vault: ${who}. You have not let them read it.`,
         }[what];
     }
@@ -373,6 +373,7 @@
             let current = null;                         // the event of this window, as it was read last
             let heard = false;                          // it may be another one now
             let reading = false;
+            let wasBeside = false;                      // the notes did not go with its answers, and it was read again
             // Reads the event again and shows what became of it: on the sheet at once, and in a line where something
             // is being written or asked, which stays as it is. While the window works it waits for the end of that.
             async function follow() {
@@ -393,6 +394,11 @@
                     if (says) news.textContent = says;
                 }
                 reading = false;
+            }
+            function again() {
+                if (wasBeside) return;
+                wasBeside = true;
+                follow();
             }
             // It is no event of this person's any more. What they write in its form stays, for them to copy.
             function away() {
@@ -423,7 +429,7 @@
                 (again || next.focus || next.foot[0]).focus({ preventScroll: true });
                 if (again && again.type === 'text') again.setSelectionRange(held[1], held[2]);
             }
-            return { made, go, show, back, close, run, ask, nameOf, learn, names, swap, away,
+            return { made, go, show, back, close, run, ask, nameOf, learn, names, swap, away, again,
                 sheet: () => current,
                 say: (text) => { status.textContent = text; },
                 news: (text) => { news.textContent = text; },
@@ -612,7 +618,11 @@
                     take: (one) => {
                         const i = w.times.findIndex((t) => t[0] === one);
                         const draft = desk.draftOf(sheet, { when: [w.when[i]], state: 'planned', vote_ends: null });
-                        return votes((said) => desk.save(draft, said), (counts) => toldOf(counts, draft, null, true));
+                        // The list counts what the vault says. What they wrote themselves is looked at now.
+                        return votes(async (said) => {
+                            const people = said.votes ? [] : await desk.onlySaid(sheet, one);
+                            return people.length ? { asks: [{ what: 'votes', people }] } : desk.save(draft, said);
+                        }, (counts) => toldOf(counts, draft, null, true));
                     },
                 });
             } else if (!event.own && !cancelled && !event.organiser_deleted) {
@@ -738,7 +748,11 @@
                     button('cal-quiet', () => W.go(leaveStep(W, sheet, at)), 'Leave this event'))));
             }
             if (others.length) {
-                desk.notes(sheet).then((notes) => drawPeople(W, sheet, at, people, notes, { take, keep }), () => {
+                desk.notes(sheet).then((notes) => {
+                    drawPeople(W, sheet, at, people, notes, { take, keep });
+                    // Somebody answered since the event was read: it is read again, once.
+                    if (notes.some((note) => note.why === 'other')) W.again();
+                }, () => {
                     people.after(el('small', null, 'What was written with the answers could not be read.'));
                 });
             }
@@ -1503,6 +1517,13 @@
         return el('p', 'cal-print', el('span', null, `Number ${fingerprint}`), since);
     }
     const QUESTIONS = {
+        votes: ({ people }, nameOf) => ({
+            title: 'Ask them first?',
+            box: [line(`How ${listed(people.map((id) => nameOf(id)))} voted is only the vault's word. What they wrote `
+                + 'themselves says something else, is missing or could not be read. If it matters, ask them before '
+                + 'you take this time.')],
+            yes: 'Take this time', take: (said) => { said.votes = true; },
+        }),
         over: plain('over', 'Write over what is there?', ({ why }) => [
             LOST[why] || 'What is there now cannot be opened here. It is lost.',
             'Nobody can bring it back.'], 'Write over it', true),

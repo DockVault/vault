@@ -9,6 +9,7 @@
     "Wraps of version 4 of the DVZ2 family for the calendar's keys, and what each is worked out from. The keys",
     "of the two people are P-384 private scalars derived from their names. sealed_text is the text of that",
     "name in calendar-v1.json. A refusal names what is asked for differently, and what a reader calls it.",
+    "`also`: other wraps that open with the key of their case; nobody knows their one-time private key.",
     "`copies`: the server's own copy of a text's key, under the deployment key named there."
   ],
   "keys": {
@@ -120,11 +121,11 @@
         "c3d30e30d5dc876df40d04bd70f3d74710cdf4a088008c9b9ca996d9d9131ef9",
         "73e7c398acc4796a552007579d061c823c0fa8c6e7b726b207f38cbbe1c3285b",
         "54ae464ac46fbccfab6dc74f41758d0047d44f5ff92c3cde5dceee0dcae2b477",
-        "d9c3d30e30d5dc876df40dfa158bf210810105932e80b97ad06144de40f0a3a7",
-        "1445c84105a1db569871b90987fe8cfa5525835e496427a429a1f9"
+        "d9c3d30e30d5dc876df40d38c44d7d2087e2526c6e3ee4761133ad1533b83a92",
+        "cb705dcb0f3406befa11956f761187484c71cdd60d6dbed6872c45"
       ],
-      "wrap_key": "ea61ea710faf5f73555282fb6311398bd5de85cb4d1e5792f61bed164c1e7f33",
-      "wrap": "RFZaMgQKAoEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0T2vCimysZqzD9QOMqx7Q2lDvTzzVJMR661uULUM92isB6nvtvGuEh3NEI0csw3lM"
+      "wrap_key": "e54a8e296adda37aaad22db44019ee8f5f01cd514bebfc3e1983a15519b86964",
+      "wrap": "RFZaMgQKAoEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0FeNWSyM0D5c89szURZ+cCcFZsT7yokps2rOipOeAqYEgS39vbDWdU9GmfR8nxRWM"
     },
     {
       "name": "an invited person's of an event",
@@ -174,11 +175,11 @@
         "c0f12d136817ef69c9ce04bd70f3d74710cdf4a088008c9b9ca996d9d9131ef9",
         "73e7c398acc4796a552007579d061c823c0fa8c6e7b726b207f38cbbe1c3285b",
         "54ae464ac46fbccfab6dc74f41758d0047d44f5ff92c3cde5dceee0dcae2b477",
-        "d9c3d30e30d5dc876df40dfa158bf210810105932e80b97ad06144de40f0a3a7",
-        "1445c84105a1db569871b90987fe8cfa5525835e496427a429a1f9"
+        "d9c3d30e30d5dc876df40d38c44d7d2087e2526c6e3ee4761133ad1533b83a92",
+        "cb705dcb0f3406befa11956f761187484c71cdd60d6dbed6872c45"
       ],
-      "wrap_key": "3426af7eddbbb2faf745991acc9f3044644d16909870acf16816e96b20f26a78",
-      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdiJVkHx0OFpBHGR5NwUWsU1K0C4i7/NbhkKytUyZiNBg84h/4RmkVPsm7fbII5yyD"
+      "wrap_key": "231b1a8711bb97d73c040cd78d5da7b0db30ea30a5f1332594836918bc32a710",
+      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds"
     },
     {
       "name": "the organiser's of a note",
@@ -228,11 +229,11 @@
         "d9c3d30e30d5dc876df40d0460cdbd9253da43efc04568b72b51af58a20c2d54",
         "3bf66ebfeb8d9058f18e602d8aa80589da05cb1b27e7ddec59dec99e40760f76",
         "602a764564c4d3a69bacd6ef17c611075e4ee58b9e5a1d3f65c6f91ef7ed9d16",
-        "42d2c0f12d136817ef69c9ce5bfbadf68a1627b19aab0ec464da5d656704a952",
-        "63f076daededcff7c018c40ca4c794741debc979dfe0d05c671c1eba"
+        "42d2c0f12d136817ef69c9ce8846d8a07459ccec831056375dced2b5f96673de",
+        "28ebf1f5a787c518518aefe5f6e7779fab01256d0d85d8118154b6ad"
       ],
-      "wrap_key": "ee92b07cd45a74bd772ebecf38259ca44adfced1cd6a6368b6dc14b5c4bf32d1",
-      "wrap": "RFZaMgQLApEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU2OeT4MOfnQGTMqeOhjQ4DSJbSIkDZoInbINShO+EiRnzTK/AWz9tAa3wPS4KcpA4"
+      "wrap_key": "beacaa01fdc3e4d06d2aca43fabbad201f0c2c104bf2e1b7d278a3578d922c4d",
+      "wrap": "RFZaMgQLApEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU0YOuet9/Yn9OEDRRfIiwYXIpBysS6c45gEY2zbHJzwzA6iKbDOPqAwHnKkTqspnF"
     },
     {
       "name": "the writer's own of a note",
@@ -282,11 +283,11 @@
         "d2c0f12d136817ef69c9ce0460cdbd9253da43efc04568b72b51af58a20c2d54",
         "3bf66ebfeb8d9058f18e602d8aa80589da05cb1b27e7ddec59dec99e40760f76",
         "602a764564c4d3a69bacd6ef17c611075e4ee58b9e5a1d3f65c6f91ef7ed9d16",
-        "42d2c0f12d136817ef69c9ce5bfbadf68a1627b19aab0ec464da5d656704a952",
-        "63f076daededcff7c018c40ca4c794741debc979dfe0d05c671c1eba"
+        "42d2c0f12d136817ef69c9ce8846d8a07459ccec831056375dced2b5f96673de",
+        "28ebf1f5a787c518518aefe5f6e7779fab01256d0d85d8118154b6ad"
       ],
-      "wrap_key": "a516099afa34bef62082f2e288c681957c1b616ebfb1a2eece63b012778fb02a",
-      "wrap": "RFZaMgQLApEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFv5U7BSzZc31cXckReMi78yNPVCMSV8RMN2Wlf/lIMgHTbCs+XF9HxZwcxf5m9IbJ"
+      "wrap_key": "00f69380d13f799a193ef165c2a6c87b5aa659650c1f5d3058f1d2a4dbe4d7aa",
+      "wrap": "RFZaMgQLApEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFMyvEcdr8nztJHOiR5mthLtoXQFohwwlBKMCBrGbKDjzVuvHtx6zvlsJVuOQaWsoZ"
     },
     {
       "name": "a person's of their own calendar",
@@ -390,18 +391,25 @@
         "d9c3d30e30d5dc876df40d04bd70f3d74710cdf4a088008c9b9ca996d9d9131e",
         "f973e7c398acc4796a552007579d061c823c0fa8c6e7b726b207f38cbbe1c328",
         "5b54ae464ac46fbccfab6dc74f41758d0047d44f5ff92c3cde5dceee0dcae2b4",
-        "77d9c3d30e30d5dc876df40d38bef060befcbf08ada2b6c2d2018d6493172443",
-        "6b7f958c7987a63bb29be1b1c1531ba399398bff0865e314d63ffc4f"
+        "77d9c3d30e30d5dc876df40d4666a60e7bef48974acfe7231c0162d2addc58e1",
+        "3ac6fd2fc20aaff9a0b70a0a9d3de9b1f2c748b97231378e6f140a65"
       ],
-      "wrap_key": "53d29dc85596a7078d2db671852aad014b540687349fbe2de904f75c3f8f0a26",
-      "wrap": "RFZaMgQRArEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TnVI0J0cb2BK/JFeUgBNflbW0qJ+9rQXpW6oSMvEVi98p9hR5kyCXQYI9XVVK9ESH"
+      "wrap_key": "25c09726cd4af8f866f50de019d8dc91d0ec7ae1847fe7fe2582e2e1670d95a8",
+      "wrap": "RFZaMgQRArEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TRuhOs5ZnJql0uUBc8M2/SSX+Wq36ayf5AQA0zIak7r4+nb3ycI/XXTOF8kTWh6j9"
+    }
+  ],
+  "also": [
+    {
+      "name": "an invited person's of an event: a point with a small x, made so",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACjN6tu9BJEaPBkx4m3z+mQ53KnH6yhvvUb8MZ8OK7eAIyuvV4JfwMGRKtov7+hAJMAAAAAAAAAAAAAAAALk/H+NhAzAdsrhDyuReMoqtL2FFqR5IuROXClN67E1rjXRpCdeVAcUcGS80wnMuq"
     }
   ],
   "refusals": [
     {
       "name": "the organiser's own of an event: a later version",
       "case": "the organiser's own of an event",
-      "wrap": "RFZaMgUKAoEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0T2vCimysZqzD9QOMqx7Q2lDvTzzVJMR661uULUM92isB6nvtvGuEh3NEI0csw3lM",
+      "wrap": "RFZaMgUKAoEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0FeNWSyM0D5c89szURZ+cCcFZsT7yokps2rOipOeAqYEgS39vbDWdU9GmfR8nxRWM",
       "answer": "unsupported"
     },
     {
@@ -413,13 +421,13 @@
     {
       "name": "the organiser's own of an event: an earlier version",
       "case": "the organiser's own of an event",
-      "wrap": "RFZaMgMKAoEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0T2vCimysZqzD9QOMqx7Q2lDvTzzVJMR661uULUM92isB6nvtvGuEh3NEI0csw3lM",
+      "wrap": "RFZaMgMKAoEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0FeNWSyM0D5c89szURZ+cCcFZsT7yokps2rOipOeAqYEgS39vbDWdU9GmfR8nxRWM",
       "answer": "damaged"
     },
     {
       "name": "the organiser's own of an event: a suite of a later page",
       "case": "the organiser's own of an event",
-      "wrap": "RFZaMgQKAoIEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0T2vCimysZqzD9QOMqx7Q2lDvTzzVJMR661uULUM92isB6nvtvGuEh3NEI0csw3lM",
+      "wrap": "RFZaMgQKAoIEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0FeNWSyM0D5c89szURZ+cCcFZsT7yokps2rOipOeAqYEgS39vbDWdU9GmfR8nxRWM",
       "answer": "unsupported"
     },
     {
@@ -431,19 +439,19 @@
     {
       "name": "the organiser's own of an event: the suite of another kind",
       "case": "the organiser's own of an event",
-      "wrap": "RFZaMgQKApEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0T2vCimysZqzD9QOMqx7Q2lDvTzzVJMR661uULUM92isB6nvtvGuEh3NEI0csw3lM",
+      "wrap": "RFZaMgQKApEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0FeNWSyM0D5c89szURZ+cCcFZsT7yokps2rOipOeAqYEgS39vbDWdU9GmfR8nxRWM",
       "answer": "damaged"
     },
     {
       "name": "the organiser's own of an event: a byte more",
       "case": "the organiser's own of an event",
-      "wrap": "RFZaMgQKAoEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0T2vCimysZqzD9QOMqx7Q2lDvTzzVJMR661uULUM92isB6nvtvGuEh3NEI0csw3lMAA==",
+      "wrap": "RFZaMgQKAoEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0FeNWSyM0D5c89szURZ+cCcFZsT7yokps2rOipOeAqYEgS39vbDWdU9GmfR8nxRWMAA==",
       "answer": "damaged"
     },
     {
       "name": "the organiser's own of an event: a note's purpose and suite",
       "case": "the organiser's own of an event",
-      "wrap": "RFZaMgQIAmEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0T2vCimysZqzD9QOMqx7Q2lDvTzzVJMR661uULUM92isB6nvtvGuEh3NEI0csw3lM",
+      "wrap": "RFZaMgQIAmEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0FeNWSyM0D5c89szURZ+cCcFZsT7yokps2rOipOeAqYEgS39vbDWdU9GmfR8nxRWM",
       "answer": "damaged"
     },
     {
@@ -479,13 +487,13 @@
     {
       "name": "the organiser's own of an event: the last bit",
       "case": "the organiser's own of an event",
-      "wrap": "RFZaMgQKAoEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0T2vCimysZqzD9QOMqx7Q2lDvTzzVJMR661uULUM92isB6nvtvGuEh3NEI0csw3lN",
+      "wrap": "RFZaMgQKAoEEq7UVz2Xf+ZAWZxhowIoSCFnzwZNsQFI1jilmLLIBPk2QbHgT3HDsaqyFNMp+ecDijGgGXcY7CQE5PMirwx3UNKFBNdoIKlj84K4fWV2RCdQ4Jzq1F1Rg/itYNh3Vu9zCSM0WTs/vq3PDHpo0FeNWSyM0D5c89szURZ+cCcFZsT7yokps2rOipOeAqYEgS39vbDWdU9GmfR8nxRWN",
       "answer": "damaged"
     },
     {
       "name": "an invited person's of an event: a later version",
       "case": "an invited person's of an event",
-      "wrap": "RFZaMgUKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdiJVkHx0OFpBHGR5NwUWsU1K0C4i7/NbhkKytUyZiNBg84h/4RmkVPsm7fbII5yyD",
+      "wrap": "RFZaMgUKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
       "answer": "unsupported"
     },
     {
@@ -497,13 +505,13 @@
     {
       "name": "an invited person's of an event: an earlier version",
       "case": "an invited person's of an event",
-      "wrap": "RFZaMgMKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdiJVkHx0OFpBHGR5NwUWsU1K0C4i7/NbhkKytUyZiNBg84h/4RmkVPsm7fbII5yyD",
+      "wrap": "RFZaMgMKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
       "answer": "damaged"
     },
     {
       "name": "an invited person's of an event: a suite of a later page",
       "case": "an invited person's of an event",
-      "wrap": "RFZaMgQKAoIEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdiJVkHx0OFpBHGR5NwUWsU1K0C4i7/NbhkKytUyZiNBg84h/4RmkVPsm7fbII5yyD",
+      "wrap": "RFZaMgQKAoIEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
       "answer": "unsupported"
     },
     {
@@ -515,19 +523,19 @@
     {
       "name": "an invited person's of an event: the suite of another kind",
       "case": "an invited person's of an event",
-      "wrap": "RFZaMgQKApEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdiJVkHx0OFpBHGR5NwUWsU1K0C4i7/NbhkKytUyZiNBg84h/4RmkVPsm7fbII5yyD",
+      "wrap": "RFZaMgQKApEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
       "answer": "damaged"
     },
     {
       "name": "an invited person's of an event: a byte more",
       "case": "an invited person's of an event",
-      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdiJVkHx0OFpBHGR5NwUWsU1K0C4i7/NbhkKytUyZiNBg84h/4RmkVPsm7fbII5yyDAA==",
+      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIcldsAA==",
       "answer": "damaged"
     },
     {
       "name": "an invited person's of an event: a note's purpose and suite",
       "case": "an invited person's of an event",
-      "wrap": "RFZaMgQIAmEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdiJVkHx0OFpBHGR5NwUWsU1K0C4i7/NbhkKytUyZiNBg84h/4RmkVPsm7fbII5yyD",
+      "wrap": "RFZaMgQIAmEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
       "answer": "damaged"
     },
     {
@@ -563,13 +571,205 @@
     {
       "name": "an invited person's of an event: the last bit",
       "case": "an invited person's of an event",
-      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdiJVkHx0OFpBHGR5NwUWsU1K0C4i7/NbhkKytUyZiNBg84h/4RmkVPsm7fbII5yyC",
+      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIcldt",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: version 6",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgYKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an invited person's of an event: version 127",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMn8KAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an invited person's of an event: version 128",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMoAKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an invited person's of an event: version 255",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMv8KAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an invited person's of an event: version 5 of another purpose and suite",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgUgApkEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an invited person's of an event: version 5, eight bytes and no more",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgUKAoI=",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an invited person's of an event: version 5, and what follows is no base64",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgUKAoEE!!!!!!!!!!!!!!!!!!!!",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an invited person's of an event: a later suite, and what follows is no base64",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoIE!!!!!!!!!!!!!!!!!!!!",
+      "answer": "unsupported"
+    },
+    {
+      "name": "an invited person's of an event: another purpose, its own suite",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQLAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: another purpose, a later suite",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQgApkEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: the suite 0x0261 of notes",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAmEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: the suite 0x0262 of notes, hybrid",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAmIEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: the suite 0x0203 of vaults",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAgMEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: the suite 0x0204 of vaults, hybrid",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAgQEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: the suite 0x0302 of a content format",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAwIEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: the suite 0x0102 of a kind of key",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAQIEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: another family",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMQQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: another family, version 5",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMwUKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: nothing",
+      "case": "an invited person's of an event",
+      "wrap": "",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: ten letters",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAo",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: eleven letters",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoE=",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: a new line at the end",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds\n",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: a new line within",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV\n1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: a blank before",
+      "case": "an invited person's of an event",
+      "wrap": " RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: in the letters of web addresses",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a_pMuiRfyrgV1KpKTwk94_L-gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb_Jr6skjquJu0YUS3d_i3o12RhXhASfdFDfcXAcSqng_HGPVBA85yjbS5Vz7a_3n3zCex8MopONiV26kalqN31aU_aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: a sign of the end that is not needed",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds====",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: a point that says which half it is in, made so",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoEGm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUSAAAAAAAAAAAAAAAAlxb3OTCssvR1/N9/svLk0uMKX7YZQQFBw7l7pf2yGzcLRk8eyb070aehCxJMH+Jn",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: a point spelled 05, made so",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoEFm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUSAAAAAAAAAAAAAAAAuLJNEIZEZkkeVXJA4CGB5/65Vb8QM174GFsPSYngO6gcfZdt7U9aRUG3w5bhgIvv",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: a point spelled 02",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoECm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUS3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: the same point with x past the prime, made so",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoEE//////////////////////////////////////////7/////AAAAAAAAAAEAAAABjN6tu9BJEaPBkx4m3z+mQ53KnH6yhvvUb8MZ8OK7eAIyuvV4JfwMGRKtov7+hAJMAAAAAAAAAAAAAAAAaPn2/Bh57C365V4Q2/c/BmXbrt1RCNvjvV44VTB41w4T1cEM/Ript+Bitjxa4K5/",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: a point that is not on the curve",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoEEm2fr1JRwai2HsDrjCPFTfJBgrD3bsnpqfbRN4axYYVADSltugPu0a/pMuiRfyrgV1KpKTwk94/L+gFIMIq7BRHUaKBXfXg7dxzIB6lf3gztHCIgXb/Jr6skjquJu0YUT3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
+      "answer": "damaged"
+    },
+    {
+      "name": "an invited person's of an event: a point of noughts",
+      "case": "an invited person's of an event",
+      "wrap": "RFZaMgQKAoEEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA3d/i3o12RhXhASfdFDfcXAcSqng/HGPVBA85yjbS5Vz7a/3n3zCex8MopONiV26kalqN31aU/aIIclds",
       "answer": "damaged"
     },
     {
       "name": "the organiser's of a note: a later version",
       "case": "the organiser's of a note",
-      "wrap": "RFZaMgULApEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU2OeT4MOfnQGTMqeOhjQ4DSJbSIkDZoInbINShO+EiRnzTK/AWz9tAa3wPS4KcpA4",
+      "wrap": "RFZaMgULApEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU0YOuet9/Yn9OEDRRfIiwYXIpBysS6c45gEY2zbHJzwzA6iKbDOPqAwHnKkTqspnF",
       "answer": "unsupported"
     },
     {
@@ -581,13 +781,13 @@
     {
       "name": "the organiser's of a note: an earlier version",
       "case": "the organiser's of a note",
-      "wrap": "RFZaMgMLApEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU2OeT4MOfnQGTMqeOhjQ4DSJbSIkDZoInbINShO+EiRnzTK/AWz9tAa3wPS4KcpA4",
+      "wrap": "RFZaMgMLApEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU0YOuet9/Yn9OEDRRfIiwYXIpBysS6c45gEY2zbHJzwzA6iKbDOPqAwHnKkTqspnF",
       "answer": "damaged"
     },
     {
       "name": "the organiser's of a note: a suite of a later page",
       "case": "the organiser's of a note",
-      "wrap": "RFZaMgQLApIEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU2OeT4MOfnQGTMqeOhjQ4DSJbSIkDZoInbINShO+EiRnzTK/AWz9tAa3wPS4KcpA4",
+      "wrap": "RFZaMgQLApIEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU0YOuet9/Yn9OEDRRfIiwYXIpBysS6c45gEY2zbHJzwzA6iKbDOPqAwHnKkTqspnF",
       "answer": "unsupported"
     },
     {
@@ -599,19 +799,19 @@
     {
       "name": "the organiser's of a note: the suite of another kind",
       "case": "the organiser's of a note",
-      "wrap": "RFZaMgQLAoEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU2OeT4MOfnQGTMqeOhjQ4DSJbSIkDZoInbINShO+EiRnzTK/AWz9tAa3wPS4KcpA4",
+      "wrap": "RFZaMgQLAoEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU0YOuet9/Yn9OEDRRfIiwYXIpBysS6c45gEY2zbHJzwzA6iKbDOPqAwHnKkTqspnF",
       "answer": "damaged"
     },
     {
       "name": "the organiser's of a note: a byte more",
       "case": "the organiser's of a note",
-      "wrap": "RFZaMgQLApEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU2OeT4MOfnQGTMqeOhjQ4DSJbSIkDZoInbINShO+EiRnzTK/AWz9tAa3wPS4KcpA4AA==",
+      "wrap": "RFZaMgQLApEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU0YOuet9/Yn9OEDRRfIiwYXIpBysS6c45gEY2zbHJzwzA6iKbDOPqAwHnKkTqspnFAA==",
       "answer": "damaged"
     },
     {
       "name": "the organiser's of a note: a note's purpose and suite",
       "case": "the organiser's of a note",
-      "wrap": "RFZaMgQIAmEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU2OeT4MOfnQGTMqeOhjQ4DSJbSIkDZoInbINShO+EiRnzTK/AWz9tAa3wPS4KcpA4",
+      "wrap": "RFZaMgQIAmEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU0YOuet9/Yn9OEDRRfIiwYXIpBysS6c45gEY2zbHJzwzA6iKbDOPqAwHnKkTqspnF",
       "answer": "damaged"
     },
     {
@@ -647,7 +847,7 @@
     {
       "name": "the organiser's of a note: the last bit",
       "case": "the organiser's of a note",
-      "wrap": "RFZaMgQLApEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU2OeT4MOfnQGTMqeOhjQ4DSJbSIkDZoInbINShO+EiRnzTK/AWz9tAa3wPS4KcpA5",
+      "wrap": "RFZaMgQLApEEl/KMxEYKznDnwgBvfEz8tw6diA7uI3MtS/I+UnjLaC+b/y9RLWkdxz51yfVBk5deqRuEEAbnjKp0MbybF/9acAvvRndSib90GcL0pQ/SpDI6iGDfWx65wJWVg7fGxy+m9eTdyY2mnLnDc9MU0YOuet9/Yn9OEDRRfIiwYXIpBysS6c45gEY2zbHJzwzA6iKbDOPqAwHnKkTqspnE",
       "answer": "damaged"
     },
     {
@@ -660,7 +860,7 @@
     {
       "name": "the writer's own of a note: a later version",
       "case": "the writer's own of a note",
-      "wrap": "RFZaMgULApEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFv5U7BSzZc31cXckReMi78yNPVCMSV8RMN2Wlf/lIMgHTbCs+XF9HxZwcxf5m9IbJ",
+      "wrap": "RFZaMgULApEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFMyvEcdr8nztJHOiR5mthLtoXQFohwwlBKMCBrGbKDjzVuvHtx6zvlsJVuOQaWsoZ",
       "answer": "unsupported"
     },
     {
@@ -672,13 +872,13 @@
     {
       "name": "the writer's own of a note: an earlier version",
       "case": "the writer's own of a note",
-      "wrap": "RFZaMgMLApEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFv5U7BSzZc31cXckReMi78yNPVCMSV8RMN2Wlf/lIMgHTbCs+XF9HxZwcxf5m9IbJ",
+      "wrap": "RFZaMgMLApEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFMyvEcdr8nztJHOiR5mthLtoXQFohwwlBKMCBrGbKDjzVuvHtx6zvlsJVuOQaWsoZ",
       "answer": "damaged"
     },
     {
       "name": "the writer's own of a note: a suite of a later page",
       "case": "the writer's own of a note",
-      "wrap": "RFZaMgQLApIElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFv5U7BSzZc31cXckReMi78yNPVCMSV8RMN2Wlf/lIMgHTbCs+XF9HxZwcxf5m9IbJ",
+      "wrap": "RFZaMgQLApIElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFMyvEcdr8nztJHOiR5mthLtoXQFohwwlBKMCBrGbKDjzVuvHtx6zvlsJVuOQaWsoZ",
       "answer": "unsupported"
     },
     {
@@ -690,19 +890,19 @@
     {
       "name": "the writer's own of a note: the suite of another kind",
       "case": "the writer's own of a note",
-      "wrap": "RFZaMgQLAoEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFv5U7BSzZc31cXckReMi78yNPVCMSV8RMN2Wlf/lIMgHTbCs+XF9HxZwcxf5m9IbJ",
+      "wrap": "RFZaMgQLAoEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFMyvEcdr8nztJHOiR5mthLtoXQFohwwlBKMCBrGbKDjzVuvHtx6zvlsJVuOQaWsoZ",
       "answer": "damaged"
     },
     {
       "name": "the writer's own of a note: a byte more",
       "case": "the writer's own of a note",
-      "wrap": "RFZaMgQLApEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFv5U7BSzZc31cXckReMi78yNPVCMSV8RMN2Wlf/lIMgHTbCs+XF9HxZwcxf5m9IbJAA==",
+      "wrap": "RFZaMgQLApEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFMyvEcdr8nztJHOiR5mthLtoXQFohwwlBKMCBrGbKDjzVuvHtx6zvlsJVuOQaWsoZAA==",
       "answer": "damaged"
     },
     {
       "name": "the writer's own of a note: a note's purpose and suite",
       "case": "the writer's own of a note",
-      "wrap": "RFZaMgQIAmEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFv5U7BSzZc31cXckReMi78yNPVCMSV8RMN2Wlf/lIMgHTbCs+XF9HxZwcxf5m9IbJ",
+      "wrap": "RFZaMgQIAmEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFMyvEcdr8nztJHOiR5mthLtoXQFohwwlBKMCBrGbKDjzVuvHtx6zvlsJVuOQaWsoZ",
       "answer": "damaged"
     },
     {
@@ -738,7 +938,7 @@
     {
       "name": "the writer's own of a note: the last bit",
       "case": "the writer's own of a note",
-      "wrap": "RFZaMgQLApEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFv5U7BSzZc31cXckReMi78yNPVCMSV8RMN2Wlf/lIMgHTbCs+XF9HxZwcxf5m9IbI",
+      "wrap": "RFZaMgQLApEElCblesVVROmxIkBIpJn1hP1syR2sWEksJwD5aqVBPe63QIconmT0K6a2n38bCADTdBetdTyXCZR3vo6t3GlyZVWPVnA//kYAj4qgNMIoZY4DjneuhhRtFdqw/lRc+ggXh/j8//+YQX9/oepFMyvEcdr8nztJHOiR5mthLtoXQFohwwlBKMCBrGbKDjzVuvHtx6zvlsJVuOQaWsoY",
       "answer": "damaged"
     },
     {
@@ -835,7 +1035,7 @@
     {
       "name": "the organiser's of their list: a later version",
       "case": "the organiser's of their list",
-      "wrap": "RFZaMgURArEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TnVI0J0cb2BK/JFeUgBNflbW0qJ+9rQXpW6oSMvEVi98p9hR5kyCXQYI9XVVK9ESH",
+      "wrap": "RFZaMgURArEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TRuhOs5ZnJql0uUBc8M2/SSX+Wq36ayf5AQA0zIak7r4+nb3ycI/XXTOF8kTWh6j9",
       "answer": "unsupported"
     },
     {
@@ -847,13 +1047,13 @@
     {
       "name": "the organiser's of their list: an earlier version",
       "case": "the organiser's of their list",
-      "wrap": "RFZaMgMRArEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TnVI0J0cb2BK/JFeUgBNflbW0qJ+9rQXpW6oSMvEVi98p9hR5kyCXQYI9XVVK9ESH",
+      "wrap": "RFZaMgMRArEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TRuhOs5ZnJql0uUBc8M2/SSX+Wq36ayf5AQA0zIak7r4+nb3ycI/XXTOF8kTWh6j9",
       "answer": "damaged"
     },
     {
       "name": "the organiser's of their list: a suite of a later page",
       "case": "the organiser's of their list",
-      "wrap": "RFZaMgQRArIEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TnVI0J0cb2BK/JFeUgBNflbW0qJ+9rQXpW6oSMvEVi98p9hR5kyCXQYI9XVVK9ESH",
+      "wrap": "RFZaMgQRArIEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TRuhOs5ZnJql0uUBc8M2/SSX+Wq36ayf5AQA0zIak7r4+nb3ycI/XXTOF8kTWh6j9",
       "answer": "unsupported"
     },
     {
@@ -865,19 +1065,19 @@
     {
       "name": "the organiser's of their list: the suite of another kind",
       "case": "the organiser's of their list",
-      "wrap": "RFZaMgQRAoEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TnVI0J0cb2BK/JFeUgBNflbW0qJ+9rQXpW6oSMvEVi98p9hR5kyCXQYI9XVVK9ESH",
+      "wrap": "RFZaMgQRAoEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TRuhOs5ZnJql0uUBc8M2/SSX+Wq36ayf5AQA0zIak7r4+nb3ycI/XXTOF8kTWh6j9",
       "answer": "damaged"
     },
     {
       "name": "the organiser's of their list: a byte more",
       "case": "the organiser's of their list",
-      "wrap": "RFZaMgQRArEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TnVI0J0cb2BK/JFeUgBNflbW0qJ+9rQXpW6oSMvEVi98p9hR5kyCXQYI9XVVK9ESHAA==",
+      "wrap": "RFZaMgQRArEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TRuhOs5ZnJql0uUBc8M2/SSX+Wq36ayf5AQA0zIak7r4+nb3ycI/XXTOF8kTWh6j9AA==",
       "answer": "damaged"
     },
     {
       "name": "the organiser's of their list: a note's purpose and suite",
       "case": "the organiser's of their list",
-      "wrap": "RFZaMgQIAmEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TnVI0J0cb2BK/JFeUgBNflbW0qJ+9rQXpW6oSMvEVi98p9hR5kyCXQYI9XVVK9ESH",
+      "wrap": "RFZaMgQIAmEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TRuhOs5ZnJql0uUBc8M2/SSX+Wq36ayf5AQA0zIak7r4+nb3ycI/XXTOF8kTWh6j9",
       "answer": "damaged"
     },
     {
@@ -913,7 +1113,7 @@
     {
       "name": "the organiser's of their list: the last bit",
       "case": "the organiser's of their list",
-      "wrap": "RFZaMgQRArEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TnVI0J0cb2BK/JFeUgBNflbW0qJ+9rQXpW6oSMvEVi98p9hR5kyCXQYI9XVVK9ESG",
+      "wrap": "RFZaMgQRArEEHEkY7ZISxZOfdWeCGL3AWQytyVROETuPTKqwroggRn4wpdLjpsks7QVhLthvVT5MkSWrFv29dS3h6lMabIg/gb8Q+/mxsGAXErQ0dppgNX94zAeDiAsIO9Py9MOCrjdhW0lFodxqpYXo9b4TRuhOs5ZnJql0uUBc8M2/SSX+Wq36ayf5AQA0zIak7r4+nb3ycI/XXTOF8kTWh6j8",
       "answer": "damaged"
     }
   ],
@@ -926,7 +1126,7 @@
       "revision": 3,
       "deployment_key": "calendar-v1 a deployment key that no vault has",
       "nonce": "0260b918f62f008acdff4d4a",
-      "copy": "ikey1:AmC5GPYvAIrN/01KiWn9sz5nXxEEN48iw/22Rcb7hYqXhtt2z0sVyr7Ldo1IKJivjUsreNXApA1gWiaq"
+      "copy": "ikey1:AmC5GPYvAIrN/01KiWn9sz5nXxEEN48iw/22Rcb7hYqXhtt2z0sVyr7Ldo0Qs1I+xtRPmLaRmEdmjIYD"
     },
     {
       "name": "a copy of a note's key",
@@ -936,7 +1136,7 @@
       "revision": 5,
       "deployment_key": "calendar-v1 a deployment key that no vault has",
       "nonce": "991f357195feac8ac712c9ec",
-      "copy": "ikey1:mR81cZX+rIrHEsnsguAtDGfLFYeVyR0gQ8mbPTrsbvwo8wK7dlmzQE956FIlcRQiiwxNUGUSVlyGl3P4"
+      "copy": "ikey1:mR81cZX+rIrHEsnsguAtDGfLFYeVyR0gQ8mbPTrsbvwo8wK7dlmzQE956FKZE7n5oiZ1W67ok+kkskPe"
     }
   ]
 }

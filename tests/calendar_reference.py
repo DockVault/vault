@@ -19,6 +19,7 @@ import json
 import re
 import struct
 from dataclasses import dataclass
+from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
@@ -148,13 +149,14 @@ def is_event(words) -> bool:
             and (words["people"] is None or (list_of(matches(UUID), 1)(words["people"]) and rising(words["people"])))
             and (words["series"] is None or matches(UUID)(words["series"]))
             and (words["replaces"] is None or is_moment(words["replaces"]))
-            and whole(1)(words["asked"]) and is_beside(words["beside"])):
+            and whole(1)(words["asked"]) and (words["along"] is None or whole(1)(words["along"]))
+            and is_beside(words["beside"])):
         return False
     what = {time[2] for time in words["times"]}
     vote = words["state"] == "vote"
     return all((
         (words["people"] is not None) == words["people_visible"],
-        (words["series"] is None) == (words["replaces"] is None),
+        len({words[name] is None for name in ("series", "replaces", "along")}) == 1,
         all(("allDay" in entry) == words["all_day"] for entry in words["when"]),
         not words["all_day"] or all(start % 86400 == end % 86400 == 0 and start < end
                                     for start, end, _what in words["times"]),
@@ -221,7 +223,7 @@ class Text:
 TEXTS = {
     "event": Text(b"DVC1", 40 * KIB, (0, 1), (
         "title", "text", "place", "icon", "when", "times", "months", "all_day", "people_visible", "may_propose",
-        "state", "vote_ends", "people", "series", "replaces", "asked", "beside"), is_event),
+        "state", "vote_ends", "people", "series", "replaces", "asked", "along", "beside"), is_event),
     "note": Text(b"DVA1", 4 * KIB, (0, 1), ("answer", "time", "revision", "to", "text", "proposes"), is_note),
     "own": Text(b"DVB1", 512 * KIB, (0,), ("kinds", "of"), is_own),
     "list": Text(b"DVR1", 40 * KIB, (0,), ("revision", "text", "people"), is_list),
@@ -327,6 +329,15 @@ def seal_text(key: bytes, block: bytes, vault: str, thing: str, number: int, *, 
         "object_id": thing, "dek_epoch": number, "plaintext_b64": vectors.b64e(block), "nonces_hex": [nonce.hex()]}})
 
 
+def grown_text(key: bytes, block: bytes, vault: str, thing: str, number: int, *, blob_id: bytes,
+               nonces: list) -> bytes:
+    """The sealed text of ``block`` with zeros after it up to 1 MiB and 4 KiB: two chunks, more than a writer takes."""
+    return vectors.encode_zk_content_v2({"inputs": {
+        "dek_hex": key.hex(), "blob_id_hex": blob_id.hex(), "chunk_size": 1_048_576, "vault_id": vault,
+        "object_id": thing, "dek_epoch": number, "plaintext_b64": vectors.b64e(block.ljust(1_048_576 + 4096, b"\0")),
+        "nonces_hex": nonces}})
+
+
 CONTENT = b"DVZ2" + bytes([2, 4, 0, 0]) + struct.pack(">I", 1_048_576)
 
 
@@ -361,6 +372,11 @@ WRAPS = {
 SALT = b"dockvault-zk-envelope-v2-salt-01"
 
 
+# Every number the registry has in use for something, a wrap or not. One that is only reserved says nothing yet.
+IN_USE = {int(suite["id"], 16) for suite in json.loads((Path(__file__).resolve().parents[1] / "docs" /
+          "crypto-suites.json").read_text(encoding="utf-8"))["suites"] if suite["status"] != "reserved"}
+
+
 def header(kind: str) -> bytes:
     return b"DVZ2\x04" + struct.pack(">BH", WRAPS[kind].purpose, WRAPS[kind].suite)
 
@@ -376,7 +392,10 @@ def public_point(scalar: bytes) -> bytes:
 
 
 def _agree(scalar: bytes, point: bytes) -> bytes:
-    return v3.p384_private(scalar).exchange(ec.ECDH(), v3.check_point(point))
+    try:
+        return v3.p384_private(scalar).exchange(ec.ECDH(), v3.check_point(point))
+    except ValueError:
+        raise Damaged("no point of the curve in its one spelling") from None
 
 
 def _derived(kind, bound, point, recipient, sender, sealed, z, s) -> tuple:
@@ -398,7 +417,9 @@ def seal_wrap(kind: str, key: bytes, sealed: bytes, *, subject: str, recipient_i
 def open_wrap(kind: str, wrap: str, sealed: bytes, *, subject: str, recipient_id: str, number: int, own: bytes,
               sender: bytes) -> bytes:
     """The key, for the holder of the private key ``own``, from the holder of the public key ``sender``. Section 4,
-    "The order": a wrap of a later page is one of a later version, or of a suite that no wrap of today has."""
+    "The order": a wrap of a later page is one of a later version, or of a suite that nothing of today has."""
+    if len(wrap) < 11:
+        raise Damaged("of no version")
     try:
         head = base64.b64decode(wrap[:11] + "=", validate=True)
     except ValueError:
@@ -408,7 +429,8 @@ def open_wrap(kind: str, wrap: str, sealed: bytes, *, subject: str, recipient_id
     if head[4] > 4:
         raise Unsupported("a wrap of a later version")
     suite = int.from_bytes(head[6:8], "big")
-    if head[5] != WRAPS[kind].purpose or suite in {one.suite for one in WRAPS.values()} - {WRAPS[kind].suite}:
+    others = (IN_USE | {one.suite for one in WRAPS.values()}) - {WRAPS[kind].suite}
+    if head[5] != WRAPS[kind].purpose or suite in others:
         raise Damaged("a wrap for something else")
     if suite != WRAPS[kind].suite:
         raise Unsupported("a suite of a later page")

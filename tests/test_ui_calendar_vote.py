@@ -40,7 +40,7 @@ def _answer(page, text, word):
 def test_the_organiser_sees_who_can_when_and_takes_one(opened):  # noqa: F811
     page = opened()
     show_vote(page, _vote())
-    expect(page.get_by_text("3 of 4 have voted.")).to_be_visible()
+    expect(page.get_by_text("3 of 4 have voted, as the vault counts them.")).to_be_visible()
     assert page.locator(".cal-vote summary").all_inner_texts() == [
         "4 can, 1 not voted", "2 can, 1 maybe, 1 cannot, 1 not voted", "2 can, 2 cannot, 1 not voted"]
     assert page.locator(".cal-vote-heads span").all_inner_texts() == ["AR", "BO", "CM", "DL", "FN"]
@@ -80,7 +80,7 @@ def test_an_invited_person_votes_with_the_keyboard(opened):  # noqa: F811
     after["people"][4]["answers"] = [{"time": SPANS[1][0], "answer": "maybe", "revision": 1}]
     page.evaluate("(event) => window.vote.set(event)", after)
     expect(_answer(page, SECOND, "Maybe")).to_have_attribute("aria-pressed", "true")
-    expect(page.get_by_text("4 of 4 have voted.")).to_be_visible()
+    expect(page.get_by_text("4 of 4 have voted, as the vault counts them.")).to_be_visible()
     _answer(page, SECOND, "Maybe").click()                      # what is so already is not saved again
     page.wait_for_timeout(50)
     assert len(told(page, "vote")) == 1

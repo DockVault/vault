@@ -39,7 +39,7 @@ MOST_SAVED_AT = 8_640_000_000_000_000
 MOST_NUMBER = 2 ** 53 - 1
 DEEPEST = 8                         # lists and objects within each other, the words themselves the first
 EVENT_FIELDS = ("title", "text", "place", "icon", "when", "times", "months", "all_day", "people_visible",
-                "may_propose", "state", "vote_ends", "people", "series", "replaces", "asked", "beside")
+                "may_propose", "state", "vote_ends", "people", "series", "replaces", "asked", "along", "beside")
 DAY = 86_400
 NOTE_FIELDS = ("answer", "time", "revision", "to", "text", "proposes")
 
@@ -136,6 +136,10 @@ def open_event(key: bytes, text: bytes, beside: dict) -> None:
         "people": sorted(str(person) for person in beside["people"]) if beside["people_visible"] else None,
         "series": str(beside["series"]) if beside["series"] else None, "asked": beside["asked"],
         "replaces": None if beside["replaces"] is None else seconds(beside["replaces"])})
+    # Since when answers to the series count here is between the pages; that it is said, and only of one of a series,
+    # can be seen.
+    if (words["along"] is None) != (beside["series"] is None):
+        raise DoesNotFit("along")
     if beside["all_day"]:
         _whole_days(words["times"])
 

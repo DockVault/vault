@@ -41,6 +41,8 @@
  *               another one than their events before: `key`                                   said.organiser = sha384
  *     wider     nobody but its people could read the event until now, and the server can       said.wider
  *
+ * onlySaid() is asked by who takes a time of a vote: the window puts it into the same questions.
+ *
  * `api(method, path, body)` gives the server's answer or fails with an Error that has its `status`, `reason` and
  * `people`; without a `status` no answer came. `remember` ({ get, set }) keeps the last state seen of each text on this
  * device, and `changed(id)` is told of every event this page changed.
@@ -417,8 +419,7 @@
                 const savedAt = now();
                 const all = to.map((person) => person.id);
                 const its = base && base.words;
-                const asked = !event || newTime(base, words) ? number : its ? its.asked
-                    : Math.max(1, event.asked_revision);
+                const asked = !event || newTime(base, words) ? number : its.asked;
                 const text = await keys.seal('event', { ...words, people: words.people_visible ? all : null, asked,
                     beside: its ? its.beside : [] }, {
                     owner: me, subject: id, number, copies: MARK[readers], savedAt,
@@ -433,7 +434,7 @@
                     vote_ends: words.vote_ends, all_day: words.all_day, people_visible: words.people_visible,
                     // Whom this takes out, and who left meanwhile: they cannot come back by themselves. The server
                     // refuses it where somebody else is in the event by now.
-                    ...(event ? { revision: event.revision, text_sha384: event.text_sha384,
+                    ...(event ? { revision: event.revision, text_sha384: base.sha384 || event.text_sha384,
                         out: event.people.map((one) => one.id).filter((one) => !all.includes(one)) } : {}),
                 } };
             };
@@ -582,6 +583,9 @@
                 all_day: Boolean(when[0].allDay), people_visible: draft.people_visible, may_propose: draft.may_propose,
                 state: draft.state, vote_ends: draft.state === 'vote' ? draft.vote_ends : null,
                 series: part.series, replaces: part.replaces,
+                // Which answers to the series count for this one time: those that counted there when it was made. Where
+                // the text that said so cannot be opened everybody is asked anew, and no answer that went along counts.
+                along: had ? had.along : its ? its.sheet.words.asked : part.series ? 1 : null,
             } };
         }
 
@@ -607,10 +611,11 @@
             const other = newTime(sheet, { times, months, all_day: Boolean(when[0].allDay) });
             return other ? answered.map((person) => person.id) : [];
         }
-        // Whether an event gets a time it did not have. By its own text, where that could be opened: the server, which
-        // holds a page to the same as far as it is told the times, could name others (app/core/calendar.py _asks_again).
-        function newTime({ event, words }, { times, months, all_day }) {
-            const its = words || { ...event, months: event.times.length ? null : event.months };
+        // Whether an event gets a time it did not have. By its own text: the server, which holds a page to the same as
+        // far as it is told the times, could name others (app/core/calendar.py _asks_again). Where the text cannot be
+        // opened nobody here knows what they answered to, so they are asked anew.
+        function newTime({ words: its }, { times, months, all_day }) {
+            if (!its) return true;
             const had = new Set(its.times.filter(([, , what]) => what === TAKES_PLACE).map(([a, b]) => `${a} ${b}`));
             return all_day !== its.all_day || Boolean(months) !== Boolean(its.months)
                 || (its.times.length ? times.some(([a, b, what]) => what === TAKES_PLACE && !had.has(`${a} ${b}`))
@@ -716,7 +721,7 @@
             const listed = event.people.map(({ id }) => ({ id, sha384: hashes[id] || null }))
                 .sort((a, b) => (a.id < b.id ? -1 : 1));
             await api('POST', `/calendar/events/${event.id}/people`, {
-                revision: event.revision, text_sha384: event.text_sha384, sender_key_sha384: (await ownKey()).sha384,
+                revision: event.revision, text_sha384: sheet.sha384, sender_key_sha384: (await ownKey()).sha384,
                 copies: { shown: event.readers }, people: to.map(({ id }) => ({ id, ...wraps[id] })),
                 list: await listOf(event, {
                     id: event.id, number: event.revision, sha384: sheet.sha384, savedAt: now(),
@@ -793,7 +798,7 @@
                 if (!known) remember.set(keyName(event.organiser), { yes: organiser.sha384 });
                 const number = event.mine.answers + 1;
                 const made = await keys.seal('note', {
-                    answer: word, time, revision: event.revision, to: spanOf(sheet.words), text, proposes,
+                    answer: word, time, revision: event.revision, to: toOf(sheet.words, time), text, proposes,
                 }, {
                     owner: me, subject: event.id, number, copies: sheet.copies, savedAt: now(),
                     people: [{ id: event.organiser, point: organiser.point }, { id: me }],
@@ -839,7 +844,9 @@
          * number, answer, text, proposes, why, differs }. `differs`: the note says something else than the vault does,
          * or was answered to something else. `unproved`: it was written with another key than the organiser's list has
          * for them, so that they wrote it is the server's word alone, as it is of somebody who had no key yet when the
-         * event was saved. `older`: this page has seen a later one. Where the organiser took the time a note suggests,
+         * event was saved. `older`: this page has seen a later one. Each is held against the answer in the event, which
+         * is the one that is shown and counted; `why` is 'other' where the note came with another answer than that, and
+         * one of the two has to be read again. Where the organiser took the time a note suggests,
          * the answer is a yes that no note has: the event must have that time then.
          */
         async function notes(sheet) {
@@ -861,6 +868,46 @@
         }
         // From the start of the first of an event's times to the latest end.
         const spanOf = ({ times }) => [times[0][0], times.reduce((last, [, end]) => Math.max(last, end), 0)];
+        // What an answer to `time` is to: that time, or for all of them where they begin and end.
+        const toOf = (words, time) => (time === ALL ? spanOf(words)
+            : words.times.find(([start]) => start === time).slice(0, 2));
+        /*
+         * Whether the times of an event contradict what a note says it was to, `said`. A later save that asks nobody
+         * again can only take times away, so all that are left lie within; a time of a series that has been cut is not
+         * there any more. A series that goes on may get times later, and one from which an answer went `along` may have
+         * done so: there the end says nothing.
+         */
+        function isOther(its, revision, said, along) {
+            const { time, to } = said;
+            const same_ = !along && said.revision === revision;
+            if (time !== ALL) {
+                const now_ = its.times.find(([start]) => start === time);
+                return now_ ? !same(now_.slice(0, 2), to) : same_;
+            }
+            if (same_) return !same(to, spanOf(its));
+            const goesOn = along || Boolean(its.when[0].rule && its.when[0].rule.goesOn);
+            return its.times.some(([start, end, what]) => what === TAKES_PLACE
+                && (start < to[0] || (!goesOn && end > to[1])));
+        }
+        const answerOf = ({ people }, id, time) => ((people.find((one) => one.id === id) || {}).answers || [])
+            .find((one) => one.time === time);
+        /*
+         * Before the time `start` of a vote is taken: whose vote on it is the vault's word alone, because the note says
+         * something else, cannot be opened, or is not there although they have a key. Of somebody without a key there
+         * is never more than the vault's word.
+         */
+        async function onlySaid(sheet, start) {
+            const { event, list } = sheet;
+            const all = await notes(sheet);
+            const valid = (its) => Boolean(its) && its.revision >= event.asked_revision;
+            return event.people.filter(({ id }) => id !== event.organiser).filter(({ id }) => {
+                const its = [start, ALL].map((time) => answerOf(event, id, time)).find(valid);
+                if (!its) return false;
+                const note = all.find((one) => one.person === id && one.time === its.time);
+                return note ? Boolean(note.why || note.differs || note.older || note.unproved)
+                    : Boolean(list && list[id]);
+            }).map(({ id }) => id);
+        }
         async function openNote(sheet, note, own) {
             const { event, words: its } = sheet;
             const { person, time, answer: word } = note;
@@ -869,6 +916,8 @@
             const { text, key, sender_key: sender } = note;
             const at = (subject) => ({ owner: person, subject, number: note.number });
             if (!own) return { ...out, why: 'locked' };
+            const shown = answerOf(event, person, time);
+            if (!shown || shown.number !== note.number) return { ...out, why: 'other' };
             if (note.key_sha384 !== own.sha384) {
                 const later = key && await keys.fromLater('note', { text, key }, at(event.id));
                 return { ...out, why: later ? 'later' : 'no_key' };
@@ -887,10 +936,9 @@
                 const counts = note.revision >= event.asked_revision;
                 const about = !along ? words.time === time
                     : time === ALL && [ALL, event.replaces].includes(words.time);
-                // What they answered to, as they saw it. A later save that asks nobody again can only take times away.
-                const other = !along && counts && note.suggestion !== 'taken' && Boolean(its)
-                    && (words.revision === event.revision ? !same(words.to, spanOf(its))
-                        : Boolean(only) && (only[0] < words.to[0] || only[1] > words.to[1]));
+                // What they answered to, as they saw it.
+                const other = counts && note.suggestion !== 'taken' && Boolean(its)
+                    && isOther(its, event.revision, words, along);
                 const unproved = event.own
                     && (sheet.list || {})[person] !== (await keys.look(note.sender_key)).sha384;
                 const taken = note.suggestion === 'taken';
@@ -898,8 +946,13 @@
                         && same(only.slice(0, 2), words.proposes)
                     : same([words.answer, Boolean(words.proposes)], [word, isSuggested(note)])
                         && (!along ? words.revision === note.revision
-                            : !counts || Boolean(only) && only[0] === event.replaces);
-                const differs = !agrees_ || !about || other || copies !== MARK[note.readers];
+                            // It was to the series as that was when the event was made. Once everybody was asked anew,
+                            // none that went along counts.
+                            : !counts || (its && its.asked === 1 && words.revision >= its.along
+                                && Boolean(only) && only[0] === event.replaces));
+                const isShown = same([shown.answer, shown.revision, shown.suggestion || null],
+                    [word, note.revision, note.suggestion || null]);
+                const differs = !isShown || !agrees_ || !about || other || copies !== MARK[note.readers];
                 return { ...out, text: words.text, proposes: words.proposes, differs, unproved };
             } catch (error) {
                 if (!error.why) throw error;
@@ -1114,7 +1167,7 @@
 
         return Object.freeze({
             read, readOne, open, save, askedAgain, toldOf, takesOf, suggested, draftOf, split, setTime, giveKeys,
-            cancel, remove, answer, notes,
+            cancel, remove, answer, notes, onlySaid,
             kinds, keepKinds, there, mineAll, bringIn,
             leave: tell('POST', 'leave'),
             comeBack: tell('POST', 'come-back'),

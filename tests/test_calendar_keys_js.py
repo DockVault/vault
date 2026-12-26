@@ -65,8 +65,14 @@ def _to_open(case, **changed):
 def _with_its_key(case):
     """A sealed text to open with its own key, as where the vault hands one out: no wrap stands before it."""
     text = {**TEXTS[case["of"]], **case}
+    sealed, key, place = _hex(text["sealed"]), _hex(text["key"]), (text["vault_id"], text["object_id"], text["epoch"])
+    if "grown" in case:
+        how = case["grown"]
+        sealed = ref.grown_text(key, ref.open_text(key, sealed, *place), *place, blob_id=_hex(how["blob_id"]),
+                                nonces=how["nonces"])
+        assert hashlib.sha384(sealed).digest() == _hex(how["sha384"])
     return {"name": case["name"], "kind": case["of"], "reader": _person("bob"),
-            "item": {"text": _b64(_hex(text["sealed"])), "copy": _b64(_hex(text["key"]))},
+            "item": {"text": _b64(sealed), "copy": _b64(_hex(text["key"]))},
             "place": {**_place(case["of"]), "owner": text["vault_id"], "subject": text["object_id"],
                       "number": text["epoch"]}}
 
@@ -78,7 +84,8 @@ def seen() -> dict:
     cases = {case["name"]: case for case in WRAPS["cases"]}
     given = {
         "people": {name: _person(name) for name in ("ada", "bob")},
-        "wraps": [_to_open(case) for case in cases.values()],
+        "wraps": [_to_open(case) for case in cases.values()] + [
+            _to_open(cases[one["case"]], name=one["name"], wrap=one["wrap"]) for one in WRAPS["also"]],
         "refusals": [_to_open(cases[one["case"]], **{k: v for k, v in one.items() if k != "case"})
                      for one in WRAPS["refusals"]] + [_with_its_key(one) for one in NOT_OPENED],
         "seal": {kind: {"by": WRITTEN_BY[kind], "people": READ_BY[kind], "words": _words(kind), "place": _place(kind)}
@@ -90,7 +97,8 @@ def seen() -> dict:
 
 
 def test_the_page_opens_every_frozen_wrap_and_text(seen):
-    for case in WRAPS["cases"]:
+    cases = {case["name"]: case for case in WRAPS["cases"]}
+    for case in [*WRAPS["cases"], *({**cases[one["case"]], **one} for one in WRAPS["also"])]:
         text = TEXTS[case["sealed_text"]]
         assert seen["opened"][case["name"]] == ["".join(text["words"]), text["copies"], text["saved_at"],
                                                 _hex(text["sha384"]).hex()], case["name"]

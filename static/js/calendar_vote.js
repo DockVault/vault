@@ -11,7 +11,8 @@
  *
  * The organiser proposed the times and counts as able to come to each. An answer to one time goes before the answer to
  * all of them, and one from before the times were changed does not count. The end of the vote (`vote_ends`) is shown,
- * and nothing happens at it: the organiser takes a time, before or after.
+ * and nothing happens at it: the organiser takes a time, before or after. The votes are the server's word here; what
+ * people wrote themselves is looked at when a time is taken (CalendarDesk's onlySaid).
  */
 (function () {
     'use strict';
@@ -119,7 +120,8 @@
             const everybody = own || e.people_visible;
             const voted = others.filter((p) => all.some((time) => answerOf(e, p, time.start)));
             const ended = e.organiser_deleted ? 'The organiser\'s account was deleted.' : 'This vote has ended.';
-            const so = `${voted.length} of ${others.length} ${others.length === 1 ? 'has' : 'have'} voted.`;
+            const so = `${voted.length} of ${others.length} ${others.length === 1 ? 'has' : 'have'} voted, as the `
+                + 'vault counts them.';
             about.textContent = !isOpen ? ended : everybody ? so : 'Only the organiser sees who voted.';
             const ends = isOpen && e.vote_ends !== null ? e.vote_ends * 1000 : null;
             until.hidden = ends === null;

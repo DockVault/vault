@@ -6,7 +6,8 @@ const vm = require('vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 globalThis.window = globalThis;
-for (const file of ['static/js/calendar_text.js', 'static/js/calendar_keys.js', 'tests/_calendar_wraps.js']) {
+for (const file of ['static/js/crypto_suites.js', 'static/js/calendar_text.js', 'static/js/calendar_keys.js',
+    'tests/_calendar_wraps.js']) {
     vm.runInThisContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), { filename: file });
 }
 const Library = require(path.join(ROOT, 'static/js/ecc_crypto.js'));

@@ -31,18 +31,21 @@ times.
 
 **What the server is told of an event stands in the event's text as well**, but for who can read it (a byte beside the
 words, section 3) and the moments of the saves. So a page compares the two. A server that moves a meeting, cancels it,
-leaves somebody out of the list the organiser saved, or lets an answer to an earlier time count for the new one, is
-found out by every page that opens the event with a key of its own. What a page cannot find out:
+or lets an answer to an earlier time count for the new one, is found out by every page that opens the event with a key
+of its own. One that leaves somebody out of those the organiser saved is found out by the organiser's page, and by the
+others only where everybody sees who is invited. What a page cannot find out:
 
 - **An older state.** A server can hand out a whole earlier revision. A page that saw a later one says so (section 6);
   one that sees the event for the first time cannot.
 - **Two people shown two states.** Nothing tells them unless they talk.
 - **What is the server's word alone:** that somebody left or came back, an answer without a note, that an answer went
-  along (3.2), what the others answered as an invited person sees it, a cancellation the organiser did not seal, and
-  until when a cancelled event of a deleted account took place. A page says so: "says the vault".
+  along (3.2), that the organiser kept the time (3.2), what the others answered as an invited person sees it, a
+  cancellation the organiser did not seal, and until when a cancelled event of a deleted account took place. A page
+  says "says the vault" of an answer without a note, of a cancellation and of the votes it counts. Of the others it does
+  not say so each time.
 - **Whose key is whose.** The server names the public keys. A server that names one of its own for an invited person
   reads the event, and one that names its own for the organiser can write as them. Section 4 has what a page does
-  against it.
+  against it. It makes such a thing harder and easier to see, and does not rule it out.
 
 ## 2. The four texts
 
@@ -116,9 +119,10 @@ writes one.
 | `all_day`, `people_visible`, `may_propose` | `true` or `false`: whole days (then every entry of `when` is of whole days, else none is); everybody sees who is invited; the invited may propose another time | |
 | `state` | `"planned"`, `"vote"` or `"cancelled"` | |
 | `vote_ends` | `null`, also in a vote that has no end yet, or in a vote the moment at which it ends | |
-| `people` | the ids of everybody in it at this revision, the organiser too, in ascending order, none twice. `null` where `people_visible` is `false`, and only there: whoever is invited opens this text, and would read who else is | at most 200 |
+| `people` | the ids of everybody in it at this revision, at least one, the organiser too, in ascending order, none twice. `null` where `people_visible` is `false`, and only there: whoever is invited opens this text, and would read who else is | at most 200 |
 | `series`, `replaces` | `null` both, or the id of the series and the `start` of the one of its times this event stands for | |
 | `asked` | the revision, from 1, since which an answer counts (below) | |
+| `along` | `null` where `series` is `null`, and only there; else the revision of the series, from 1, since which an answer to the series counted when this event was made (below) | |
 | `beside` | what else stands beside the event, `[word, sha384]` each, in ascending order of the words, none twice. `word`: 1 to 20 letters `a` to `z`. `sha384`: of the sealed text that stands there, 96 lowercase hex digits | none; of a text it saves anew, those it had, at most 20 |
 
 **A moment** is a whole number of seconds since 1970-01-01T00:00Z, from 0 to 7,258,118,400, the first second of the year
@@ -149,10 +153,11 @@ An entry of `when` is an object with these names in this order; what is in brack
 A `rule` has `every` (`"day"`, `"week"`, `"month"` or `"year"`) and `step` (from 1) first. Then, for a week, `days`
 (at least one of 1, Monday, to 7) and [`weekStart`] (1 to 7, else 1); for a month `on` (1 to 31, or the last day of a
 shorter month) or `nth` (1 to 4, or -1 for the last) and `weekday` (1 to 7); for a year `month` (1 to 12) and then the
-same as for a month. Last comes `until` (a day), then [`goesOn`], `true`, or `count` (from 1).
+same as for a month. Last comes exactly one of `until` (a day), which [`goesOn`], `true`, may follow, and `count`
+(from 1).
 `static/js/calendar_time.js` works with them.
 
-**What an entry means**, so that two pages work out the same `times` from it (the vectors have thirteen examples):
+**What an entry means**, so that two pages work out the same `times` from it (the vectors have 24 examples):
 
 - *The first time* is on `day` where the rule means that day, else on the next day it means. `day` itself says where the
   steps begin: `step` counts from the day, the week, the month or the year that `day` is in.
@@ -182,10 +187,20 @@ change when it is.
 **`asked`** is 1 in an event's first revision. A save that gives the event a time it did not have, whole days in the
 place of hours or the other way round, sets it to its own revision; any other save keeps it. The page works it out from
 the text it replaces, also where the server is told the months alone and cannot see that a day moved, and sends it
-beside the new text. The server takes the new revision or the number it has, and the latter only where the times it is
-told are not new. A page counts the answers to this revision and later ones, whatever the server says, and says so
+beside the new text. Where it cannot open the text it replaces, it does not know what people answered to, and asks
+everybody anew. The server takes the new revision or the number it has, and the latter only where the times it is told
+are not new. A page counts the answers to this revision and later ones, whatever the server says, and says so
 where the server's number is another. The server's 0 stands for 1: an answer that went along has the revision 0 where
 it must not be shown to the others (3.2).
+
+**A yes is to *when*, not to *what*.** A new title, another place, other words, other people: every yes stays. A page
+that changes them tells nobody that their answer is to something else now.
+
+**`along`** says the same as `asked`, of the series and for this one event. An event that gets one time of a series is
+made with the series' own `asked` in it, as the organiser's page read it in the sealed text of the series. Later saves
+keep it, whatever becomes of the series. Where the organiser's page cannot open the text it replaces, it writes 1, and
+`asked` is new then, so that no answer that went along counts any more. It is not sent beside the text: the server,
+where it may read the event, refuses only a text that has it without a series, or a series without it.
 
 **`beside`** is empty: nothing stands beside an event yet but its list. It is there for what comes later (3.5). A page
 that finds a word it does not know opens the event, says that there is more than it can show, and keeps the entry when
@@ -199,18 +214,32 @@ event's revisions.
 | `answer` | `"yes"`, `"no"` or `"maybe"` | |
 | `time` | the `start` of the event's time the answer is to, a moment; -1 for all of the event | |
 | `revision` | of the event the answer is to, from 1 | |
-| `to` | `[start, end]`, two moments, `end` not before `start`: the first `start` and the latest `end` of that event's `times`, as they stood in the text the person had opened | |
+| `to` | `[start, end]`, two moments, `end` not before `start`, as they stood in the text the person had opened: where `time` names one time, the start and the end of that one; where it is -1, the first `start` and the latest `end` of the event's `times` | |
 | `text` | text, also empty | at most 3,600 bytes as JSON spells it with its quotes |
 | `proposes` | `null`, or `[start, end]`, two moments, `end` not before `start` | |
 
 Whoever has a key writes a note with every answer, also one without words, so that the answer is their own and not only
 the server's word.
 
+**A note is held against the answer that is shown and counted**: the one the server gives with the event, of that
+person and that `time`. Its number is the note's, and what it says, to which revision, and whether another time is
+suggested are what the note says. Where the number is another, one of the two is newer than the other: the note says
+nothing of that answer, and the page reads the event again.
+
 **`to` says what they answered to.** Two sealed texts of one revision are possible: the organiser's page sends a save
 again where the server said that the first had failed, and the server can show each to somebody else. As long as the
-answer counts, `to` is what the event's own text says where `revision` is the event's own. Was the event saved again
-since, some of its times may have gone without a question: then only an event with one time is looked at, and that time
-is within `to`. Where that is not so, the page says that the note says something else.
+answer counts, a page compares `to` with the event's own text:
+
+- An answer to one time: `to` is the start and the end that this time has in the text. It may be gone where the event
+  was saved again since, as when a series was cut before it; where `revision` is the event's own it is there.
+- An answer to all of it whose `revision` is the event's own: `to` is the first `start` and the latest `end`.
+- An answer to all of it, and the event was saved again since: a save that asks nobody anew only takes times away, so
+  every time that takes place is within `to`. The end is not looked at where the event goes on (`goesOn`), since it may
+  get more times.
+
+Where that is not so, the page says that the note says something else. Not every difference can be seen in two moments:
+for an answer to all of it, a series every week and one every second week with the same first start and the same last
+end look alike, and once the event was saved again so does every other time that lies within.
 
 The page that sends a note says beside it whether `proposes` is `null`, so that the server can tell the organiser that
 another time is suggested. Where the server may read the note, it refuses one that says something else; a page that
@@ -233,10 +262,18 @@ from it. Whoever then suggests a time again gives a new answer with a new number
 it stands for, the answers that counted for that time go along, and nobody is asked again: the server copies the
 answer, its number and its note as they are. The note is still bound to the series and wrapped for it, so a page that
 cannot open a note as one of the event tries it as one of the event's series. It takes such a note only for the time it
-was given to: its `time` is -1 or the start the event stands for, and, as long as the answer counts, the event has that
-one time and it begins then. The note's `revision` and `to` are of the series and compared with nothing. Where that is
-not so, the page says that the note says something else. That the answer went along, and was the last one the person
-gave to the series, is the server's word. At another time the answers stay behind, and everybody is asked.
+was given to: its `time` is -1 or the start the event stands for. As long as the answer counts, more has to be so:
+
+- the event's `asked` is 1. Answers go along when the event is made and never later, so none counts once everybody was
+  asked anew;
+- the event has that one time, and it begins at `replaces`;
+- the note's `revision`, which is one of the series, is at least the event's `along`. An answer from before the series
+  last asked everybody is none to this event;
+- `to` is compared as above, but that it is never of the event's own revision, and that for an answer to all of the
+  series the end is not looked at, since the series may be one that goes on.
+
+Where that is not so, the page says that the note says something else. That the answer went along, and was the last one
+the person gave to the series, is the server's word. At another time the answers stay behind, and everybody is asked.
 
 Where the vault may open both the series and the event, it keeps its copy of such a note's key for the event too. It
 opens the copy it has and seals it again inside the server; nobody is given the key. Where only the people may open the
@@ -257,7 +294,7 @@ An entry of an event that is gone goes with the next save.
 |---|---|---|
 | `revision` | of the event, from 1 | |
 | `text` | the SHA-384 of the event's sealed text, 96 lowercase hex digits | |
-| `people` | `[id, key]` for everybody in the event, the organiser too, in ascending order of the ids, none twice. `key`: the SHA-384, in 96 lowercase hex digits, of the bytes of the public key the event's key was wrapped for, as the page used it (97 bytes for a P-384 key); `null` for somebody who has none | at most 200 |
+| `people` | `[id, key]` for everybody in the event, at least one, the organiser too, in ascending order of the ids, none twice. `key`: the SHA-384, in 96 lowercase hex digits, of the bytes of the public key the event's key was wrapped for, as the page used it (97 bytes for a P-384 key); `null` for somebody who has none | at most 200 |
 
 It is there for every event. With it the organiser's page finds out whom the server added or left out where the list is
 hidden from the invited, and whose key was exchanged.
@@ -323,13 +360,18 @@ event, the second of an answer, of an own calendar, of a list) is what section 4
 **The order of whoever opens one.** First the wrap, then the text, then its block (3.5). The first that is wrong gives
 the answer.
 
-1. The wrap's first eight bytes, read as section 7 of the notes' document says. A version above 4: *unsupported*,
-   whatever its length. Another purpose, or a version below 4: *damaged*.
-2. A suite that the kind does not have: *unsupported* at any length where no kind has it today, since a later page
-   wrote it, and the person is told to load the page again. A suite of another kind: *damaged*.
+1. The wrap's first eight bytes, read from its first eleven characters as section 7 of the notes' document says. What
+   follows is not looked at before step 3, not even whether it is base64. A wrap of fewer than eleven characters is of
+   no version: *damaged*. A version above 4: *unsupported*, whatever its length. Another purpose, or a version below 4:
+   *damaged*.
+2. A suite that the kind does not have: *unsupported* at any length where nothing has it today, since a later page
+   wrote it, and the person is told to load the page again. A suite of another kind: *damaged*. Another kind is any
+   other of the registry whose suite this build has in use, also one that is no wrap; a number that is only reserved
+   there is of a later page. The four suites of this table count as in use here.
 3. Any other length, a wrap that is not base64 in its one spelling, or one that does not open: *damaged*.
 4. The text's first twelve bytes are `DVZ2`, `02`, `04`, two zeros and the chunk size. A version above 2: *unsupported*.
-   Anything else, another chunk size included: *damaged*. So is a text that does not open.
+   Anything else, another chunk size included: *damaged*. So is a text that does not open. A reader opens a text of
+   several chunks as section 7.4 there says; its block is then larger than a writer may take (3.5, step 2).
 
 **The sender.** The server keeps with each wrap which public key it was made with, and names it to whoever opens it. It
 can be older than the one the sender has now. An invited person can believe who sent an event, and cannot prove it to
@@ -340,10 +382,21 @@ organiser's page has itself opened, never over a hash the server names. The list
 yet, and a page says that they were added after the organiser last saved.
 
 **Whose key it is stays the server's word, in both directions**: that of the organiser for whoever opens an event or
-writes a note, and that of an invited person for the organiser, whose page gives them the event's key. So a page never
-wraps by itself for somebody who is new in the event, or whose key is another than the organiser's list has. It asks,
-with the key's fingerprint and the warning the vault gives where an administrator changed the person's sign-in shortly
-before the key was made. A key that went out cannot be called back.
+writes a note, and that of an invited person for the organiser, whose page gives them the event's key.
+
+- *The organiser's page, "Nobody else".* It never wraps by itself for somebody whose key this person has not said yes
+  to, for this event or for another one in this browser, nor for somebody whom the server names and the organiser's list
+  does not. It asks, with the key's fingerprint and the warning the vault gives where an administrator changed the
+  person's sign-in shortly before the key was made. A key that went out cannot be called back.
+- *The organiser's page, "Vault".* It wraps for whom the server names and asks nothing: a false key opens nothing there
+  that the server cannot open itself.
+- *The page of somebody invited.* It opens an event with the key beside it only where that is a key the organiser's
+  events came with before in this browser, one this person said yes to, or, where nothing is known of the organiser yet,
+  the one the server gives when it is asked for that person's key. Else, where nothing is known yet, the event stays
+  closed until the person says that they want to see it; where another key is known, it is opened and the page says that
+  it came with another one. Before the page writes a note for a key other than the one the event came with, it asks, but
+  not with "Vault", where the server can open the note anyway. A server that names the same false key everywhere, from
+  the first event on, is not found out by this: only two people who compare fingerprints find it out.
 
 **Where the vault may read an event too**, the server holds a copy of its key sealed under its own
 (`app/core/readers.py`), not a wrap. It opens the text with that copy as it is saved and refuses it where the text says
@@ -390,15 +443,20 @@ differ, no note is written.
   every other change. A page therefore reads an event again after a backup was restored, also when the numbers are the
   same.
 - **A page remembers** for each event, by organiser and event together, for its own calendar and for each list the last
-  number it saw and which text, and shows a lower number, or the same with another text, as such. It keeps this in the
-  browser, also over a sign-out, by the id; an id that is not in the one spelling it has here is refused.
+  number it saw and which text, and shows a lower number, or the same with another text, as such. For an event it also
+  remembers whether the server had a copy of its key, and says so when a later revision has one and none before it had.
+  For each organiser it remembers the hashes of the last eight keys their events came with, and of each person's key
+  whether this person said yes or no to it. It keeps all of this in the browser, also over a sign-out, by the id; an id
+  that is not in the one spelling it has here is refused.
 - **A save whose answer was lost** may have been stored: a page asks what the server has, number and text, before it
   saves again.
 - **An event that stands for a time of a series** begins with the series' setting of who can open it.
 - **Cancelling** is a revision whose text says `"cancelled"`. Where the organiser's page cannot seal one, because no
   key is open, the server says it alone, as it does when the organiser's account is deleted: "cancelled, says the
   vault".
-- **The end of a vote** is shown, and those who have not answered are reminded. Nothing is decided by itself.
+- **The end of a vote** is shown, and those who have not answered are reminded. Nothing is decided by itself. The votes
+  are counted from what the server says, and the page says so. When the organiser takes a time, their page first holds
+  the notes against the votes for it, and asks where one says something else, is missing or cannot be read.
 
 ## 7. Vectors
 

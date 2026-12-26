@@ -75,7 +75,8 @@ with the committed one, byte for byte.
 
 - `gen_calendar.py` makes `calendar-v1/` whole from fixed inputs with `tests/calendar_reference.py`: the blocks of
   the calendar's four texts at every edge of a size, the blocks a reader refuses and what it calls each, one sealed
-  text of each kind, and the wraps of their keys with their refusals.
+  text of each kind, and the wraps of their keys with their refusals. `calendar_corners.py` beside it holds the plans
+  of an event and the wraps at the corners of the format, which it puts among them.
 
       python tests/fixtures/crypto/tools/gen_calendar.py
 

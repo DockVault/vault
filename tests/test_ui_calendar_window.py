@@ -527,7 +527,7 @@ def test_people_whose_accounts_are_gone_are_counted_and_the_line_about_it_has_ro
         db.delete(db.get(m.User, people.w.cyd))
         db.commit()
     win.open("bob", id_)
-    win.says("1 person in the event has no account any more, says the vault.")
+    win.says("1 person the event names is not in it any more, says the vault.")
     win.page.keyboard.press("Escape")
     expect(win.box).to_have_count(0)
     with people.w.factory() as db:
@@ -535,7 +535,7 @@ def test_people_whose_accounts_are_gone_are_counted_and_the_line_about_it_has_ro
         db.delete(db.get(m.User, people.w.ada))
         db.commit()
     win.open("bob", id_)
-    win.says("2 people in the event have no account any more, says the vault.")
+    win.says("2 people the event names are not in it any more, says the vault.")
     line = win.box.get_by_text("The organiser's account was deleted.")
     assert line.evaluate("(one) => one.getBoundingClientRect().height") < 40, "one line of it, not one word a line"
 
@@ -967,7 +967,7 @@ def test_a_vote_is_taken_part_in_and_ended_in_the_window(win, people):
     id_ = people.save("ada", people.new("ada", "bob", state="vote", when=entered))
     win.open("bob", id_)
     win.box.locator(".cal-vote-answers").nth(1).get_by_text("Yes").click()
-    win.says("1 of 1 has voted.")
+    win.says("1 of 1 has voted, as the vault counts them.")
     win.open("ada", id_)
     win.box.get_by_role("button", name=re.compile("^Take")).nth(1).click()
     expect(win.box.locator(".cal-vote")).to_have_count(0)
@@ -975,6 +975,55 @@ def test_a_vote_is_taken_part_in_and_ended_in_the_window(win, people):
     assert (got["event"]["state"], len(got["event"]["times"])) == ("planned", 1)
     assert win.said() == f"The time is {win.when(DAY, '13:00')}. 1 person is told."
     assert got["event"]["times"][0][0] == at(DAY, "13:00") // 1000
+
+
+def test_a_vote_that_only_the_vault_says_is_asked_about_before_its_time_is_taken(win, people):
+    """Mutation: the notes are not looked at: caught."""
+    entered = [{"day": DAY, "clock": clock, "minutes": 60, "zone": "Europe/Athens"} for clock in ("09:00", "13:00")]
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", "eve", state="vote", when=entered))
+    first = at(DAY, "09:00") // 1000
+    for name, word in (("bob", "yes"), ("cyd", "no"), ("eve", "yes")):
+        people.do(name, ANSWER, id_, {"answer": word, "time": first})
+
+    def lie(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            for person in event["people"]:
+                for one in person["answers"]:
+                    one["answer"] = "yes"
+        return answer
+    people.change = lie
+    win.open("ada", id_)
+    win.says("3 of 3 have voted, as the vault counts them.")
+    take = win.box.get_by_role("button", name=re.compile("^Take")).first
+    take.click()
+    win.title("Ask them first?")
+    win.says("How cyd voted is only the vault's word.")
+    win.press("Go back")
+    assert people.read("ada", id_)["event"]["state"] == "vote"
+    take.click()
+    win.press("Take this time")
+    expect(win.box.locator(".cal-vote")).to_have_count(0)
+    assert people.read("ada", id_)["event"]["state"] == "planned"
+
+
+def test_somebody_who_answers_while_the_event_is_being_read_is_shown_as_they_wrote(win, people):
+    """Their note is there and their answer in the event is the one before. Mutation: it is not read again: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.do("bob", ANSWER, id_, {"answer": "no", "text": "I am ill"})
+    before = [people.read("ada", id_)["event"]["people"]]
+    people.do("bob", ANSWER, id_, {"answer": "yes", "text": "I am well"})
+
+    def first(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            if before:
+                event.update(people=before.pop(), tag="before")
+        return answer
+    people.change = first
+    win.open("ada", id_)
+    row = win.box.locator(".cal-person", has_text="bob")
+    expect(row).to_contain_text("I am well")
+    expect(row.locator(".cal-state")).to_have_text("Yes")
+    expect(row).not_to_contain_text("vault")
 
 
 def test_a_key_that_is_not_open_is_opened_from_the_window(win, people):
@@ -1721,6 +1770,9 @@ def test_an_answer_of_a_series_counts_for_no_time_it_was_not_given_to(win, peopl
     def another_note(answer):
         for one in answer.get("notes", []) if isinstance(answer, dict) else []:
             one.update({name: of_the_first[name] for name in ("text", "key", "number", "sender_key")})
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            for one in event["people"][-1]["answers"]:
+                one["number"] = of_the_first["number"]
         return answer
 
     def still_counts(answer):

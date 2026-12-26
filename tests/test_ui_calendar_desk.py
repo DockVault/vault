@@ -252,6 +252,207 @@ def test_an_answer_stands_while_times_of_its_series_go(people):  # noqa: F811
         assert _counting(people, "ada", id_) == (["yes"], []) and note["differs"] is False, change
 
 
+def _shown(people, **change):  # noqa: F811
+    """Bob's answers in the event, and not his notes, with ``change``."""
+    def lie(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            for person in event["people"]:
+                for one in person["answers"] if person["id"] == people.id["bob"] else []:
+                    one.update(change)
+        return answer
+    return lie
+
+
+@pytest.mark.parametrize("change, note", [
+    ({"answer": "no"}, (None, True)), ({"revision": 7}, (None, True)), ({"suggestion": "made"}, (None, True)),
+    ({"suggestion": "kept"}, (None, True)), ({"number": 2}, ("other", False)), ({"time": NINE}, ("other", False))])
+def test_a_note_is_held_against_the_answer_that_is_shown(people, change, note):  # noqa: F811
+    """In the event, which is what is shown, the vault says another thing than beside the note. Mutations: the note
+    is held against what stands beside it alone; of an answer with another number too: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    _says(people, id_, text="Gladly")
+    people.change = _shown(people, **change)
+    [got] = people.run("ada", NOTES, id_)
+    assert (got["why"], got["differs"]) == note
+    people.change = None
+    [got] = people.run("ada", NOTES, id_)
+    assert (got["why"], got["differs"], got["text"]) == (None, False, "Gladly")
+
+
+def _writes(people, **fields):  # noqa: F811
+    """Whoever writes a note now writes ``fields`` into it, whatever they were shown."""
+    people.page.evaluate("""(fields) => {
+        const its = window.wasText = window.wasText || window.CalendarText;
+        window.CalendarText = { ...its, block: (kind, words, how) =>
+            its.block(kind, kind === 'note' ? { ...words, ...fields } : words, how) }; }""", fields)
+
+
+END = NINE + 3600
+LAST = END + 2 * WEEK
+GOES_ON = {**WEEKLY, "rule": {"every": "week", "step": 1, "days": [1], "weekStart": 1, "until": "2027-03-15",
+                              "goesOn": True}}
+
+
+@pytest.mark.parametrize("when, time, to, now, later", [
+    (WEEKLY, NINE + WEEK, None, False, False),
+    (WEEKLY, NINE + WEEK, [NINE + WEEK, END + WEEK], False, False),
+    (WEEKLY, NINE + WEEK, [NINE, LAST], True, True),
+    (WEEKLY, NINE + WEEK, [NINE + WEEK, END + WEEK + 3600], True, True),
+    (WEEKLY, -1, None, False, False),
+    (WEEKLY, -1, [NINE, LAST], False, False),
+    (WEEKLY, -1, [NINE, END + WEEK], True, True),
+    (WEEKLY, -1, [NINE + WEEK, LAST], True, True),
+    # Two moments are all there is to compare: what lies within them cannot be told apart later.
+    (WEEKLY, -1, [NINE - WEEK, LAST], True, False),
+    (GOES_ON, -1, None, False, False),
+    (GOES_ON, -1, [NINE, END + WEEK], True, False),
+    (GOES_ON, -1, [NINE + WEEK, LAST], True, True)])
+def test_what_an_answer_was_to_is_compared_now_and_after_a_later_save(  # noqa: F811
+        people, when, time, to, now, later):
+    """Mutations: an answer to one time says the whole span; of a series nothing is compared in later states; the end of
+    one that goes on is looked at; only the starts are compared: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[when]))
+    if to:
+        _writes(people, to=to)
+    _says(people, id_, time=time, text="Gladly")
+    [note] = people.run("ada", NOTES, id_)
+    assert (note["text"], note["differs"]) == ("Gladly", now)
+    people.save("ada", people.draft("ada", id_, title="Another title"))
+    [note] = people.run("ada", NOTES, id_)
+    assert _counting(people, "ada", id_)[0] == ["yes"] and note["differs"] is later
+
+
+def test_an_answer_to_a_time_that_was_cut_off_is_no_contradiction(people):  # noqa: F811
+    """Mutation: a time that is not there any more is one: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[WEEKLY]))
+    _says(people, id_, time=NINE + 2 * WEEK, text="The last one")
+    people.save("ada", people.draft("ada", id_, when=[{**WEEKLY, "rule": {**WEEKLY["rule"], "count": 2}}]))
+    assert not any(note["differs"] for note in people.run("ada", NOTES, id_))
+
+
+def _one_time(people, id_, start, clock="09:00"):  # noqa: F811
+    """The second time of ada's series, which begins at ``start``, gets an event of its own, at that very time."""
+    draft = people.new("ada", "bob", when=[{**MONDAY, "day": "2027-03-08", "clock": clock}])
+    people.do("ada", "desk.readOne(a).then((s) => desk.save({ ...b, series: { sheet: s, start: c } }, d))",
+              id_, draft, start)
+    return draft["id"]
+
+
+def test_an_event_of_a_series_says_since_when_the_answers_to_the_series_count(people):  # noqa: F811
+    """Mutations: it is 1, or the event's own; a later save works it out anew: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[WEEKLY]))
+    assert people.read("ada", id_)["words"]["along"] is None
+    people.save("ada", people.draft("ada", id_, title="Another title"))
+    people.save("ada", people.draft("ada", id_, when=[{**WEEKLY, "clock": "10:00"}]))
+    _says(people, id_, text="All of them")
+    own = _one_time(people, id_, NINE + WEEK + 3600, "10:00")
+    words = people.read("ada", own)["words"]
+    assert (words["asked"], words["along"]) == (1, 3)
+    people.save("ada", people.draft("ada", id_, when=[{**WEEKLY, "clock": "10:00", "rule": {
+        **WEEKLY["rule"], "count": 4}}]))
+    assert people.read("ada", id_)["words"]["asked"] == 5, "a time that was not there"
+    people.save("ada", people.draft("ada", own, title="With a guest"))
+    words = people.read("bob", own)["words"]
+    assert (words["title"], words["asked"], words["along"]) == ("With a guest", 1, 3)
+
+
+def test_an_answer_from_before_the_series_asked_anew_does_not_go_along_unseen(people):  # noqa: F811
+    """The series got a third time, and bob has not answered since: the vault says that he has, and takes his old answer
+    along. All its times are within what he answered to. Mutation: ``along`` is not looked at: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[{**WEEKLY, "rule": {**WEEKLY["rule"], "count": 2}}]))
+    _says(people, id_, text="Both")
+    people.save("ada", people.draft("ada", id_, when=[WEEKLY]))
+    with people.w.factory() as db:
+        db.query(m.CalendarAnswer).filter(m.CalendarAnswer.event_id == uuid.UUID(id_)).update({"revision": 2})
+        db.commit()
+    own = _one_time(people, id_, NINE + WEEK)
+    assert _counting(people, "ada", own) == (["yes"], [])
+    [note] = people.run("ada", NOTES, own)
+    assert (note["text"], note["differs"]) == ("Both", True)
+
+
+def test_an_answer_that_went_along_does_not_count_once_everybody_was_asked_anew(people):  # noqa: F811
+    """The event was moved, and back. The vault says that the old yes is to this. Mutation: that the event asked again
+    is not looked at: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[WEEKLY]))
+    _says(people, id_, text="All of them")
+    own = _one_time(people, id_, NINE + WEEK)
+    [note] = people.run("ada", NOTES, own)
+    assert (note["text"], note["differs"]) == ("All of them", False)
+    day = {**MONDAY, "day": "2027-03-08"}
+    for clock in ("11:00", "09:00"):
+        people.save("ada", people.draft("ada", own, when=[{**day, "clock": clock}]))
+    assert _counting(people, "ada", own) == ([], [])
+
+    def lie(answer):
+        for one in answer.get("notes", []) if isinstance(answer, dict) else []:
+            one["revision"] = 3
+        return _shown(people, revision=3)(answer)
+    people.change = lie
+    assert _counting(people, "ada", own) == (["yes"], [])
+    [note] = people.run("ada", NOTES, own)
+    assert (note["text"], note["differs"]) == ("All of them", True)
+
+
+@pytest.mark.parametrize("what", ["the months alone", "one of a series"])
+def test_written_anew_without_what_was_there_everybody_is_asked_again(people, what):  # noqa: F811
+    """Whoever cannot open what is there does not know what the others said yes to. Mutations: the vault's number is
+    kept; an event of a series says nothing of the answers to it: each caught."""
+    if what == "one of a series":
+        series = people.save("ada", people.new("ada", "bob", when=[WEEKLY]))
+        _says(people, series, text="All of them")
+        id_ = _one_time(people, series, NINE + WEEK)
+        when, more = {**MONDAY, "day": "2027-03-08"}, {}
+    else:
+        when, more = TUESDAY, {"months": [202703, 202703]}
+        id_ = people.save("ada", people.new("ada", "bob", when=[MONDAY], **more))
+        _says(people, id_, text="Monday is fine")
+    assert _counting(people, "ada", id_)[0] == ["yes"]
+    people.new_key("ada")
+    people.do("ada", "desk.readOne(a).then((s) => desk.save({ ...b, id: s.event.id, base: s }, c))", id_,
+              people.new("ada", "bob", when=[when], **more))
+    assert _counting(people, "ada", id_) == ([], [])
+    words = people.read("ada", id_)["words"]
+    assert (words["asked"], words["along"]) == (2, 1 if what == "one of a series" else None)
+
+
+def test_whose_vote_only_the_vault_says_is_known_before_a_time_is_taken(people):  # noqa: F811
+    """Eve has no key, so there never is a note of hers. Mutations: one without a note is not named; eve is; a vote that
+    does not count is: each caught."""
+    entered = [MONDAY, TUESDAY]
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", "eve", state="vote", when=entered))
+    for name, word, time in (("bob", "yes", -1), ("cyd", "no", NINE), ("eve", "yes", NINE)):
+        people.do(name, "desk.readOne(a).then((s) => desk.answer(s, { answer: b, time: c }, d))", id_, word, time)
+    only = "desk.readOne(a).then((s) => desk.onlySaid(s, b))"
+    assert people.run("ada", only, id_, NINE) == []
+    people.change = _shown(people, answer="maybe")
+    assert people.run("ada", only, id_, NINE) == [people.id["bob"]]
+    people.change = lambda answer: {**answer, "notes": []} if "notes" in answer else answer
+    assert sorted(people.run("ada", only, id_, NINE)) == sorted(people.id[one] for one in ("bob", "cyd"))
+    assert people.run("ada", only, id_, NINE + 86400) == [people.id["bob"]], "cyd said nothing to the second"
+    people.save("ada", people.draft("ada", id_, when=[*entered, {**MONDAY, "day": "2027-03-03"}]))
+    assert people.run("ada", only, id_, NINE) == [], "everybody is asked anew, and nobody has voted since"
+
+
+def test_a_save_names_the_text_the_page_has_opened(people):  # noqa: F811
+    """Not the one the vault says it was. Mutations, in a save and where a key is given: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    bob = people.id["bob"]
+    people.change = _lies(text_sha384="0" * 96)
+    people.save("ada", people.draft("ada", id_, title="Dinner"))
+    people.do("ada", "desk.readOne(a).then((s) => desk.giveKeys(s, [b], c))", id_, bob)
+    people.change = None
+    assert people.read("bob", id_)["words"]["title"] == "Dinner"
+
+
+def test_a_text_that_is_none_closes_its_own_event_alone(people):  # noqa: F811
+    """Mutation: it is taken apart before anything catches it: caught."""
+    one, two = (people.save("ada", people.new("ada", "bob", title=title)) for title in ("One", "Two"))
+    people.change = _instead(one, text="%%%")
+    first, second = people.run("bob", "desk.read([a, b])", one, two)
+    assert (first["words"], first["why"], second["words"]["title"]) == (None, "damaged", "Two")
+
+
 def test_what_a_later_page_put_beside_an_event_is_said_and_kept(people):  # noqa: F811
     """Mutations: nothing is said; a save leaves it out: each caught."""
     beside = [["call", "c" * 96], ["files", "f" * 96]]
@@ -1099,7 +1300,7 @@ def test_an_answer_the_vault_wrote_in_somebodys_name_is_said(people):  # noqa: F
     def lie(answer):
         for one in answer.get("notes", []) if isinstance(answer, dict) else []:
             one.update(answer="no", **made)
-        return answer
+        return _shown(people, answer=words["answer"])(answer)
     people.change = lie
     [note] = people.run("ada", notes, id_)
     assert (note["text"], note["answer"], note["why"]) == ("I am ill", "no", None)
@@ -1111,14 +1312,15 @@ def test_an_older_answer_in_the_place_of_a_newer_one_is_said(people):  # noqa: F
     work = "desk.readOne(a).then((s) => desk.answer(s, b, c))"
     notes = "desk.readOne(a).then((s) => desk.notes(s))"
     people.do("bob", work, id_, {"answer": "yes", "text": "Gladly"})
-    people.change = lambda answer: older.update(json.loads(json.dumps(answer))) or answer
     older = {}
+    people.change = lambda answer: older.update(json.loads(json.dumps(answer))) or answer
     [first] = people.run("ada", notes, id_)
     people.change = None
     people.do("bob", work, id_, {"answer": "no", "text": "I am ill"})
     [second] = people.run("ada", notes, id_)
     assert (first["older"], second["older"]) == (False, False)
-    people.change = lambda answer: older if isinstance(answer, dict) and "notes" in answer else answer
+    people.change = lambda answer: ({**answer, "notes": older["notes"]} if "notes" in answer
+                                    else _lies(people=older["events"][0]["people"])(answer))
     [again] = people.run("ada", notes, id_)
     assert (again["text"], again["older"]) == ("Gladly", True)
 

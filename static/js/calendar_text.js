@@ -104,7 +104,7 @@
             months: orNull((v) => row(isMonth, isMonth)(v) && v[0] <= v[1]), all_day: isFlag, people_visible: isFlag,
             may_propose: isFlag, state: one(...STATES), vote_ends: orNull(isMoment),
             people: orNull((v) => listOf(isId, 1)(v) && rising(v, (id) => id)), series: orNull(isId),
-            replaces: orNull(isMoment), asked: from(1),
+            replaces: orNull(isMoment), asked: from(1), along: orNull(from(1)),
             beside: (v) => listOf(row(like(/^[a-z]{1,20}$/), isHash))(v) && rising(v, (its) => its[0]),
         },
         note: {
@@ -125,7 +125,7 @@
     // What the fields of one text say of each other.
     const TOGETHER = {
         event: (w) => w.people_visible === (w.people !== null)          // everybody invited opens the text
-            && (w.series === null) === (w.replaces === null)
+            && (w.series === null) === (w.replaces === null) && (w.series === null) === (w.along === null)
             && w.when.every((entered) => w.all_day === Object.hasOwn(entered, 'allDay'))
             && (!w.all_day || w.times.every(isWholeDays))
             && (w.state !== 'planned' || w.when.length === 1)

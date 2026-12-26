@@ -45,16 +45,32 @@ function calendarWraps(lib) {
             { name: 'AES-GCM', iv, additionalData: join(head(kind), context(given)) }, key, raw));
         return btoa(String.fromCharCode(...head(kind), ...point, ...iv, ...body));
     };
-    // A later version, or a suite that nothing has today, is a wrap of a later page, at any length.
-    const later = (bytes, own) => bytes[4] > 4 || (bytes[4] === 4 && bytes[5] === own[5]
-        && !Object.keys(HEADER).some((kind) => head(kind).slice(6).every((b, i) => bytes[6 + i] === b)));
+    const decode = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+    const encode = (bytes) => btoa(String.fromCharCode(...bytes));
+    // Every number the registry has in use, and the calendar's own.
+    const inUse = (suite) => Object.values(HEADER).some(([its]) => parseInt(its.slice(2), 16) === suite)
+        || CryptoSuites.registry.suites.some(({ id, status }) => parseInt(id, 16) === suite && status !== 'reserved');
+    // The first eight bytes are read from the first eleven letters, whatever follows them. A later version, or a suite
+    // that nothing has today, is a wrap of a later page.
+    function check(kind, wrap) {
+        const refuse = (code) => { throw Object.assign(new Error('no wrap of this kind'), { code }); };
+        const first = wrap.slice(0, 11);
+        if (!/^[A-Za-z0-9+/]{11}$/.test(first)) refuse('WRAP_INVALID');
+        const its = decode(`${first}=`);
+        const own = head(kind);
+        if (!utf8('DVZ2').every((b, i) => its[i] === b) || its[4] < 4) refuse('WRAP_INVALID');
+        if (its[4] > 4) refuse('WRAP_UNSUPPORTED');
+        const suite = its[6] * 256 + its[7];
+        const other = own[6] * 256 + own[7] !== suite;
+        if (its[5] !== own[5] || (other && inUse(suite))) refuse('WRAP_INVALID');
+        if (other) refuse('WRAP_UNSUPPORTED');
+        if (!/^[A-Za-z0-9+/]*=*$/.test(wrap) || wrap.length % 4) refuse('WRAP_INVALID');
+        const bytes = decode(wrap);
+        if (bytes.length !== 165 || encode(bytes) !== wrap || bytes[8] !== 4) refuse('WRAP_INVALID');
+        return bytes;
+    }
     lib.openCalendarKey = async (kind, wrap, sealed, given, own, sender) => {
-        const bytes = Uint8Array.from(atob(wrap), (c) => c.charCodeAt(0));
-        const code = utf8('DVZ2').every((b, i) => bytes[i] === b) && later(bytes, head(kind))
-            ? 'WRAP_UNSUPPORTED' : 'WRAP_INVALID';
-        if (bytes.length !== 165 || head(kind).some((b, i) => bytes[i] !== b)) {
-            throw Object.assign(new Error('no wrap of this kind'), { code });
-        }
+        const bytes = check(kind, wrap);
         const mine = await ownPoint(own);
         const from = sender || mine;
         const point = bytes.slice(8, 105);

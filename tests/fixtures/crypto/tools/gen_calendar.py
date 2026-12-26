@@ -18,6 +18,7 @@ import json
 from datetime import datetime, timezone
 
 import fixture_io as io                 # first: it makes the references in tests/ importable
+import calendar_corners as corners
 import calendar_reference as ref
 import hybrid_wrap_v3_reference as v3
 
@@ -41,12 +42,14 @@ ABOUT = {
         "Blocks no page writes, in the layout of calendar-v1.json, and what a reader calls each: unsupported or",
         "damaged. Two parts are more: `length` where the block says another one than its words have, and `after`,",
         "bytes after the words. `words_hex` stands for `words` that are no text. `sealed`: changes to the sealed",
-        "text of that kind in calendar-v1.json, or to what it is asked for with, and the answer.",
+        "text of that kind in calendar-v1.json, or to what it is asked for with, and the answer. `grown`: its block",
+        "with zeros after it up to 1,052,672 bytes, sealed under its key in two chunks.",
     ],
     WRAPS: [
         "Wraps of version 4 of the DVZ2 family for the calendar's keys, and what each is worked out from. The keys",
         "of the two people are P-384 private scalars derived from their names. sealed_text is the text of that",
         "name in calendar-v1.json. A refusal names what is asked for differently, and what a reader calls it.",
+        "`also`: other wraps that open with the key of their case; nobody knows their one-time private key.",
         "`copies`: the server's own copy of a text's key, under the deployment key named there.",
     ],
 }
@@ -68,7 +71,8 @@ LUNCH = {
     "times": [[START, START + 3600, 0], [START + WEEK, START + WEEK + 3600, 1],
               [START + 2 * WEEK, START + 2 * WEEK + 3600, 2]],
     "months": None, "all_day": False, "people_visible": True, "may_propose": True, "state": "planned",
-    "vote_ends": None, "people": [ADA, BOB], "series": None, "replaces": None, "asked": 2, "beside": []}
+    "vote_ends": None, "people": [ADA, BOB], "series": None, "replaces": None, "asked": 2, "along": None,
+    "beside": []}
 ONE = {**LUNCH, "when": [{k: v for k, v in WEEKLY.items() if k != "rule"}], "times": LUNCH["times"][:1]}
 NOTE = {"answer": "maybe", "time": START, "revision": 3, "to": None, "text": "I am late",
         "proposes": [START, START + 60]}
@@ -104,7 +108,8 @@ def _seal(kind: str, words) -> tuple:
 
 
 # The note answers this event, and the list stands beside it.
-NOTE["to"] = [LUNCH["times"][0][0], max(end for _, end, _ in LUNCH["times"])]
+NOTE["to"] = LUNCH["times"][0][:2]
+ALL_OF_IT = [LUNCH["times"][0][0], max(end for _, end, _ in LUNCH["times"])]
 LIST = {"revision": 3, "text": hashlib.sha384(_seal("event", LUNCH)[0]).hexdigest(),
         "people": [[PEOPLE[name], hashlib.sha384(point).hexdigest()] for name, point in POINTS.items()]}
 WORDS = {"event": LUNCH, "note": NOTE, "own": OWN, "list": LIST}
@@ -160,7 +165,8 @@ def _read_as_well() -> list:
         ("a title that turns its letters around", {**ONE, "title": "\u202egnirts\u2066"}),
         ("an accent in its other spelling", {**ONE, "title": "e\u0301"}),
         ("months that are not those of its times", {**ONE, "months": [203001, 203002]}),
-        ("an event of a series that repeats and has one moved", {**LUNCH, "series": SERIES, "replaces": 0}),
+        ("an event of a series that repeats and has one moved", {**LUNCH, "series": SERIES, "replaces": 0,
+                                                                        "along": 1}),
         ("only one person, who did not make it", {**ONE, "people": [BOB]}),
         ("a note to a very late revision", {**NOTE, "revision": 2 ** 31}),
         ("a suggestion that ends as it begins", {**NOTE, "proposes": [5, 5]}),
@@ -217,7 +223,8 @@ def _plans() -> list:
              [("2028-02-29T00:00", 2880, 0), ("2030-02-28T00:00", 2880, 1), ("2032-02-29T00:00", 2880, 0)]),
             ("the last Friday of a month", hours("2027-07-01", "17:00", 60, "UTC", rule={
                 "every": "month", "step": 1, "nth": -1, "weekday": 5, "count": 2}),
-             [("2027-07-30T17:00", 60, 0), ("2027-08-27T17:00", 60, 0)])):
+             [("2027-07-30T17:00", 60, 0), ("2027-08-27T17:00", 60, 0)]),
+            *((name, [entry], times) for name, entry, times in corners.PLANS)):
         spelt = []
         for start, minutes, what in times:
             at = int(datetime.fromisoformat(start).replace(tzinfo=timezone.utc).timestamp())
@@ -237,7 +244,8 @@ def _good() -> list:
         out.append(entry)
 
     add("a weekly event, one time left out and one with an event of its own", "event", LUNCH, copies=1)
-    add("the event of one time of a series", "event", {**ONE, "series": SERIES, "replaces": START + 2 * WEEK})
+    add("the event of one time of a series", "event", {**ONE, "series": SERIES, "replaces": START + 2 * WEEK,
+                                                             "along": 2})
     add("no icon", "event", {**ONE, "icon": ""})
     add("an icon of a later page, as long as one can be", "event", {**ONE, "icon": "a-very-long-one-more"})
     add("a vote", "event", {**ONE, "state": "vote", "vote_ends": START - 86400,
@@ -273,7 +281,7 @@ def _good() -> list:
         **ONE, "beside": [["a", HASH_OF["a text"]], ["call", HASH_OF["another text"]]]})
     add("the last moment", "note", NOTE, copies=1, saved_at=ref.LAST_MOMENT)
     add("an answer to all of an event, without words", "note", {
-        **NOTE, "answer": "yes", "time": -1, "revision": 1, "text": "", "proposes": None})
+        **NOTE, "answer": "yes", "time": -1, "revision": 1, "to": ALL_OF_IT, "text": "", "proposes": None})
     add("a person's own calendar", "own", OWN)
     add("an own calendar with nothing in it", "own", {"kinds": [], "of": {}})
     add("an organiser's list", "list", LIST)
@@ -293,6 +301,7 @@ def _good() -> list:
     for name, fields in _read_as_well():
         kind = "own" if "of" in fields else "note" if "answer" in fields else "event"
         add(name, kind, fields, reader_only=name in NOT_WRITTEN)
+    corners.good(add)
     lists = [_spelt({**LIST, "people": [[_uuid(n), LIST["text"] if n < 292 else None] for n in range(1, most)]})
              for most in range(280, 330)]
     add("the largest list there is", "list", [[one for one in lists if len(one) <= 40960 - ref.WORDS_AT][-1]],
@@ -468,16 +477,21 @@ def _bad() -> list:
     event("one person twice", "damaged", people=[ADA, ADA])
     event("an id in capitals", "damaged", people=[ADA.replace("a", "A"), BOB])
     event("an id and a letter", "damaged", people=[ADA + "a", BOB])
-    event("a series without its time", "damaged", series=SERIES)
+    event("a series without its time", "damaged", series=SERIES, along=1)
     event("a time without its series", "damaged", replaces=START)
-    event("a series whose time is before 1970", "damaged", series=SERIES, replaces=-1)
+    event("a series whose time is before 1970", "damaged", series=SERIES, replaces=-1, along=1)
     past = ref.LAST_SECOND + 1
     event("a time that ends after 2199", "damaged", times=[[START, past, 0]])
     event("a time no date has", "damaged", times=[[START, 2 ** 53 - 1, 0]])
     event("a vote that ends after 2199", "damaged", start=vote, vote_ends=past)
-    event("a series whose time is after 2199", "damaged", series=SERIES, replaces=past)
+    event("a series whose time is after 2199", "damaged", series=SERIES, replaces=past, along=1)
     event("answers that count from revision 0", "damaged", asked=0)
     event("answers that count from null", "damaged", asked=None)
+    of_a_series = {**ONE, "series": SERIES, "replaces": START}
+    event("a series, and nothing said of the answers to it", "damaged", start=of_a_series, along=None)
+    event("answers to its series that count from revision 0", "damaged", start=of_a_series, along=0)
+    event("answers to its series that count from a word", "damaged", start=of_a_series, along="1")
+    event("answers to a series, and no series", "damaged", along=1)
     one = HASH_OF["a text"]
     for name, beside in (("nothing said of what is beside it", None), ("one word twice", [["call", one]] * 2),
                          ("two words in another order", [["files", one], ["call", one]]),
@@ -570,6 +584,7 @@ def _bad() -> list:
     listed("a text's hash with a new line after it", text=LIST["text"] + "\n")
     listed("a key's hash with a new line after it", people=[[ADA, LIST["text"] + "\n"]])
     listed("a key's hash in capitals", people=[[ADA, LIST["text"].upper()]])
+    corners.bad(add)
     return out
 
 
@@ -608,6 +623,7 @@ def _bad_sealed(texts) -> list:
             ("a reserved byte that is not zero", "damaged", {"sealed": byte(6, 1)}),
             ("a byte short", "damaged", {"sealed": text[:-1]}), ("a byte more", "damaged", {"sealed": text + b"\0"}),
             ("the last bit", "damaged", {"sealed": text[:-1] + bytes([text[-1] ^ 1])}),
+            *((name, answer, {"sealed": other}) for name, other, answer in corners.texts(text)),
             ("somebody else's", "damaged", {"vault_id": ADA}), ("to another event", "damaged", {"object_id": SERIES}),
             ("of another number", "damaged", {"epoch": number + 1})):
         now = {"sealed": text, "vault_id": vault, "object_id": thing, "epoch": number, **other}
@@ -622,6 +638,17 @@ def _bad_sealed(texts) -> list:
         assert said == answer, (name, said)
         out.append({"name": f"a sealed text: {name}", "of": "note", **{
             what: io.hexval(value) if what == "sealed" else value for what, value in other.items()}, "answer": answer})
+    # It opens, and its block is larger than a writer may take.
+    key, text = texts["event"]
+    nonces, blob_id = [_bytes(f"chunk {n}", 12).hex() for n in (1, 2)], _bytes("a block of two chunks", 16)
+    block = ref.open_text(key, text, *SEALED["event"])
+    grown = ref.grown_text(key, block, *SEALED["event"], blob_id=blob_id, nonces=nonces)
+    try:
+        ref.read_block("event", ref.open_text(key, grown, *SEALED["event"]))
+    except ref.Unsupported:
+        out.append({"name": "a sealed text: a block of two chunks", "of": "event", "grown": {
+            "blob_id": blob_id.hex(), "nonces": nonces, "sha384": io.hexval(hashlib.sha384(grown).digest())},
+            "answer": "unsupported"})
     return out
 
 
@@ -645,7 +672,7 @@ def _copies(texts) -> list:
 
 def _wraps(texts) -> dict:
     scalars, points = SCALARS, POINTS
-    cases, refusals = [], []
+    cases, refusals, also = [], [], []
     for name, kind, text, subject, sender, recipient in (
             ("the organiser's own of an event", "wrap-event", "event", EVENT, "ada", "ada"),
             ("an invited person's of an event", "wrap-event", "event", EVENT, "ada", "bob"),
@@ -703,13 +730,31 @@ def _wraps(texts) -> dict:
                 raise AssertionError((name, what))
             assert said == ("unsupported" if what.startswith(("a later", "a suite of a later")) else "damaged"), what
             refusals.append({"name": f"{name}: {what}", "case": name, **other, "answer": said})
+        if (kind, recipient) != ("wrap-event", "bob"):
+            continue
+        for what, other, answer in corners.wraps(
+                kind, wrap, key, sealed, own=scalars[recipient], sender=points[sender],
+                bound=ref.context(subject, PEOPLE[recipient], number)):
+            try:
+                assert opened(wrap=other) == key
+                said = "opens"
+            except ref.Unsupported:
+                said = "unsupported"
+            except ref.Damaged:
+                said = "damaged"
+            assert said == answer, (what, said)
+            one = {"name": f"{name}: {what}", "case": name, "wrap": other}
+            if said == "opens":
+                also.append(one)
+            else:
+                refusals.append({**one, "answer": said})
     return {"keys": {name: {"id": PEOPLE[name], "private_scalar": io.hexval(scalars[name]),
                             "public_point": io.hexval(points[name]),
                             "sha384": hashlib.sha384(points[name]).hexdigest()} for name in PEOPLE},
             "suites": {kind: {"purpose": f"0x{w.purpose:02x}", "suite": f"0x{w.suite:04x}", "name": w.name,
                               "label": w.label.decode(), "header": ref.header(kind).hex()} for kind, w in
                        ref.WRAPS.items()},
-            "cases": cases, "refusals": refusals, "copies": _copies(texts)}
+            "cases": cases, "also": also, "refusals": refusals, "copies": _copies(texts)}
 
 
 def documents() -> dict:
