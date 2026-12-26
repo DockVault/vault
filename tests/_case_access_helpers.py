@@ -189,5 +189,5 @@ def kept(db, f, *, reason="deleted"):
 
 def receipt(case, vault, user, session=SESSION):
     """A receipt for ``vault`` in ``case``, as its unlock gives one."""
-    return receipts.issue(purpose=receipts.PURPOSE_CASE, session_hash=session, case_id=case.id, vault_id=vault.id,
+    return receipts.issue(purpose=receipts.PURPOSE_CASE, sign_in=session, case_id=case.id, vault_id=vault.id,
                           user_id=user.id, credential=receipts.credential_digest(vault.password_hash))[0]

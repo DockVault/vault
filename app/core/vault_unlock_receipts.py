@@ -9,12 +9,14 @@ for 15 minutes, sent back with each request after.
 Nothing is stored. The receipt is the expiry and an HMAC-SHA-256 under a key derived from ENCRYPTION_KEY for
 this purpose alone, over, in order (each value tagged and length-prefixed, so no two lists give the same bytes):
 
-    the purpose ("activity", "case" or "owner"), the session that asked, the case (none for the Activity page), the
+    the purpose ("activity", "case" or "owner"), the sign-in that asked, the case (none for the Activity page), the
     vault, the account, the expiry, and a digest of the vault's password hash as it is now.
 
-So a receipt serves only the session, account, vault and purpose it was given for; it ends when the session
-ends; and any change of the vault's password (set, changed or removed: each writes a new hash) voids every
-receipt for that vault at once, because the digest is recomputed from the vault at each use and never sent.
+So a receipt serves only the sign-in, account, vault and purpose it was given for. It goes on when the session of
+that sign-in is renewed, which happens every so often without a word, and its 15 minutes count from when it was
+given. It is no good any more once that sign-in ends; and any change of the vault's password (set, changed or
+removed: each writes a new hash) voids every receipt for that vault at once, because the digest is recomputed from
+the vault at each use and never sent.
 A use must first establish that the vault exists: the digest of a vault with no password and of a vault that
 does not exist are both "none".
 
@@ -108,11 +110,11 @@ def _key() -> bytes:
         _runtime_settings().encryption_key.encode())
 
 
-def _mac(*, purpose: str, session_hash: str, case_id, vault_id, user_id, expires: datetime,
+def _mac(*, purpose: str, sign_in: str, case_id, vault_id, user_id, expires: datetime,
          credential: Optional[bytes]) -> bytes:
     if purpose not in PURPOSES:
         raise ValueError(f"unknown purpose {purpose!r}")
-    message = (_LABEL + _e_text(purpose) + _e_text(session_hash)
+    message = (_LABEL + _e_text(purpose) + _e_text(sign_in)
                + (_e_uuid(case_id) if case_id is not None else _e_null())
                + _e_uuid(vault_id) + _e_uuid(user_id) + _e_timestamp(expires)
                + (_e_bytes(credential) if credential is not None else _e_null()))
@@ -129,23 +131,24 @@ def _unb64(text: str) -> bytes:
 
 # --------------------------------------------------------------------------- issuing and checking
 
-def issue(*, purpose: str, session_hash: str, vault_id, user_id, credential: Optional[bytes], case_id=None,
+def issue(*, purpose: str, sign_in: str, vault_id, user_id, credential: Optional[bytes], case_id=None,
           now: Optional[datetime] = None) -> Tuple[str, datetime]:
-    """(receipt, expiry) for these bindings. ``session_hash`` is required: a receipt is always a session's."""
-    if not session_hash:
-        raise ValueError("a receipt is bound to a session, and there is none")
+    """(receipt, expiry) for these bindings. ``sign_in`` (api_server._sign_in_of) is required: a receipt is always a
+    sign-in's."""
+    if not sign_in:
+        raise ValueError("a receipt is bound to a sign-in, and there is none")
     expires = _naive_utc(now or datetime.now(timezone.utc)) + LIFETIME
     expires = expires.replace(microsecond=0)
-    mac = _mac(purpose=purpose, session_hash=session_hash, case_id=case_id, vault_id=vault_id, user_id=user_id,
+    mac = _mac(purpose=purpose, sign_in=sign_in, case_id=case_id, vault_id=vault_id, user_id=user_id,
                expires=expires, credential=credential)
     return f"{PREFIX}.{_b64(struct.pack('>q', _micros(expires)))}.{_b64(mac)}", expires
 
 
-def verify(receipt: str, *, purpose: str, session_hash: Optional[str], vault_id, user_id,
+def verify(receipt: str, *, purpose: str, sign_in: Optional[str], vault_id, user_id,
            credential: Optional[bytes], case_id=None, now: Optional[datetime] = None) -> bool:
     """Whether ``receipt`` was issued for exactly these bindings and has not expired. Never raises."""
     try:
-        if not session_hash or not isinstance(receipt, str):
+        if not sign_in or not isinstance(receipt, str):
             return False
         prefix, stamp, mac = receipt.split(".")
         if prefix != PREFIX:
@@ -155,7 +158,7 @@ def verify(receipt: str, *, purpose: str, session_hash: Optional[str], vault_id,
         if _naive_utc(now or datetime.now(timezone.utc)) >= expires or expires - LIFETIME > _naive_utc(
                 now or datetime.now(timezone.utc)):
             return False
-        wanted = _mac(purpose=purpose, session_hash=session_hash, case_id=case_id, vault_id=vault_id,
+        wanted = _mac(purpose=purpose, sign_in=sign_in, case_id=case_id, vault_id=vault_id,
                       user_id=user_id, expires=expires, credential=credential)
         return hmac.compare_digest(_unb64(mac), wanted)
     except Exception:  # noqa: BLE001 -- anything malformed is simply not a receipt

@@ -105,10 +105,10 @@ def test_anything_else_is_no_receipt(bad):
 
 
 def test_a_receipt_of_the_activity_page_opens_no_vault_and_the_other_way_round():
-    theirs, _ = names.issue(purpose=names.PURPOSE_ACTIVITY, session_hash="sign-in-1", vault_id=VAULT, user_id=ADA,
+    theirs, _ = names.issue(purpose=names.PURPOSE_ACTIVITY, sign_in="sign-in-1", vault_id=VAULT, user_id=ADA,
                             credential=names.credential_digest(HASH), now=datetime.utcfromtimestamp(NOW))
     assert _look(theirs, vr.OPEN) == vr.Look(False)
-    assert not names.verify(_give().open, purpose=names.PURPOSE_ACTIVITY, session_hash="sign-in-1", vault_id=VAULT,
+    assert not names.verify(_give().open, purpose=names.PURPOSE_ACTIVITY, sign_in="sign-in-1", vault_id=VAULT,
                             user_id=ADA, credential=names.credential_digest(HASH), now=datetime.utcfromtimestamp(NOW))
 
 

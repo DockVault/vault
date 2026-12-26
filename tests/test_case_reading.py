@@ -442,7 +442,7 @@ def test_the_right_password_gives_a_receipt_for_this_case_and_the_wrong_one_is_r
     _, err = _call(_unlock, db, people, case, pv, "wrong")
     assert err.status_code == 403
     out = _unlock(db, people, case, pv, "right-password")
-    assert receipts.verify(out["receipt"], purpose=receipts.PURPOSE_CASE, session_hash=SESSION, case_id=case.id,
+    assert receipts.verify(out["receipt"], purpose=receipts.PURPOSE_CASE, sign_in=SESSION, case_id=case.id,
                            vault_id=pv.id, user_id=people.uma.id, credential=receipts.credential_digest("argon2-hash"))
     assert _body(_content(db, people, case, f, unlock=f"{pv.id}={out['receipt']}")) == b"the board met on monday"
     rows = db.query(m.AuditLog).filter(m.AuditLog.action == "case_vault_unlocked").order_by(m.AuditLog.timestamp).all()

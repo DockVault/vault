@@ -53,7 +53,7 @@ class Selection:
     unlocked: Set[str] = field(default_factory=set)
 
 
-def select(db, viewer, case_id, *, unlock_header: Optional[str] = None, session_hash: Optional[str] = None,
+def select(db, viewer, case_id, *, unlock_header: Optional[str] = None, sign_in: Optional[str] = None,
            now: Optional[datetime] = None) -> Selection:
     """The case ``case_id`` as ``viewer`` may select it. Raises HTTPException(404) for a case they may not see."""
     from fastapi import HTTPException
@@ -73,7 +73,7 @@ def select(db, viewer, case_id, *, unlock_header: Optional[str] = None, session_
         except ca.Refused:
             return selection
         selection.names = True
-        selection.unlocked = ca.unlocked_vaults(db, case, viewer, session_hash,
+        selection.unlocked = ca.unlocked_vaults(db, case, viewer, sign_in,
                                                 ca.parse_unlock_header(unlock_header))
     return selection
 

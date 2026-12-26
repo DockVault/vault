@@ -339,7 +339,7 @@ def test_a_vault_that_became_zero_knowledge_by_its_record_at_approval_is_refused
 
 
 def _receipt(case, vault, user, session=SESSION):
-    return receipts.issue(purpose=receipts.PURPOSE_CASE, session_hash=session, case_id=case.id, vault_id=vault.id,
+    return receipts.issue(purpose=receipts.PURPOSE_CASE, sign_in=session, case_id=case.id, vault_id=vault.id,
                           user_id=user.id, credential=receipts.credential_digest(vault.password_hash))[0]
 
 
@@ -350,19 +350,19 @@ def test_with_password_a_password_vault_opens_only_with_a_receipt_of_this_case_s
     case = _case(db, people, _vaults(pv))
     assert _refusal(ca.open_file, db, case.id, f.id, people.uma).reason == ca.LOCKED
     good = _receipt(case, pv, people.uma)
-    assert _read(db, case, f, people.uma, unlocked_given={str(pv.id): good}, session_hash=SESSION)[1]
+    assert _read(db, case, f, people.uma, unlocked_given={str(pv.id): good}, sign_in=SESSION)[1]
     other = _case(db, people, _vaults(pv))
     for given, session in ((_receipt(other, pv, people.uma), SESSION),        # another case's
                            (good, "another-session"),                         # another session
-                           (receipts.issue(purpose=receipts.PURPOSE_ACTIVITY, session_hash=SESSION, vault_id=pv.id,
+                           (receipts.issue(purpose=receipts.PURPOSE_ACTIVITY, sign_in=SESSION, vault_id=pv.id,
                                            user_id=people.uma.id,
                                            credential=receipts.credential_digest(pv.password_hash))[0], SESSION)):
         assert _refusal(ca.open_file, db, case.id, f.id, people.uma, unlocked_given={str(pv.id): given},
-                        session_hash=session).reason == ca.LOCKED
+                        sign_in=session).reason == ca.LOCKED
     pv.password_hash = "argon2-hash-2"
     db.commit()
     assert _refusal(ca.open_file, db, case.id, f.id, people.uma, unlocked_given={str(pv.id): good},
-                    session_hash=SESSION).reason == ca.LOCKED, "a changed vault password voids the receipt"
+                    sign_in=SESSION).reason == ca.LOCKED, "a changed vault password voids the receipt"
 
 
 def test_refuse_refuses_a_password_vault_even_with_a_receipt(db, people, storage, settings):
@@ -371,7 +371,7 @@ def test_refuse_refuses_a_password_vault_even_with_a_receipt(db, people, storage
     case = _case(db, people, _vaults(pv))
     settings[cs.PASSWORD_VAULTS] = cs.REFUSE
     refused = _refusal(ca.open_file, db, case.id, f.id, people.uma,
-                       unlocked_given={str(pv.id): _receipt(case, pv, people.uma)}, session_hash=SESSION)
+                       unlocked_given={str(pv.id): _receipt(case, pv, people.uma)}, sign_in=SESSION)
     assert refused.reason == ca.PASSWORD_REFUSED
 
 

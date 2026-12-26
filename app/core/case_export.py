@@ -280,7 +280,7 @@ def owners_counted(db, files) -> dict:
     return out
 
 
-def claim(db, case_id, export_id, user, *, unlocked_given=None, session_hash=None, now: Optional[datetime] = None):
+def claim(db, case_id, export_id, user, *, unlocked_given=None, sign_in=None, now: Optional[datetime] = None):
     """(case, export, entries, chats) for fetching ``export_id``: the case and every file checked again, then, in one
     transaction, the export marked fetched (only once, only by its maker, before it expires) and each owner, and each
     person whose conversations it carries, told.
@@ -300,7 +300,7 @@ def claim(db, case_id, export_id, user, *, unlocked_given=None, session_hash=Non
         raise ca.Refused(FETCHED)
     if export.expires_at <= now:
         raise ca.Refused(EXPIRED)
-    unlocked = ca.unlocked_vaults(db, case, user, session_hash, unlocked_given or {})
+    unlocked = ca.unlocked_vaults(db, case, user, sign_in, unlocked_given or {})
     entries: List[Entry] = []
     files: Dict[uuid.UUID, tuple] = {}      # vault id -> (vault, how many of its files)
     for fid in export.file_ids or []:

@@ -1207,10 +1207,10 @@ def my_compliance_access(request: Request, x_owner_unlock: Optional[str] = Heade
     files it opened there (names read now, as the caller could read them in the vault), its exports; the names
     revealed outside a case from events on the caller's vaults (who, when, the reason's category); and the notices
     not yet read. Never the justification, the people named, a reveal's reason text, or another owner's vaults."""
-    from app.api.api_server import _current_session_hash
+    from app.api.api_server import _sign_in_of
     from app.core import owner_access
     limit_statements(db)
-    unlocked = owner_access.unlocked_vaults(db, current_user, _current_session_hash(request),
+    unlocked = owner_access.unlocked_vaults(db, current_user, _sign_in_of(request, current_user),
                                             _owner_receipts(x_owner_unlock))
     return owner_access.page(db, current_user, unlocked=unlocked)
 
@@ -1234,7 +1234,7 @@ def unlock_my_vault_names(vault_id: uuid.UUID, body: OwnerUnlock, request: Reque
     """A receipt that shows, for 15 minutes, the names of the files a case opened in one of the caller's own
     password-protected vaults. The password counts on the vault-password throttle every check of it by the caller
     uses, and is never recorded."""
-    from app.api.api_server import _current_session_hash
+    from app.api.api_server import _sign_in_of
     from app.core import owner_access
     from app.core import vault_unlock_receipts as receipts
     from app.core.models import Vault
@@ -1244,8 +1244,8 @@ def unlock_my_vault_names(vault_id: uuid.UUID, body: OwnerUnlock, request: Reque
     problem = owner_access.unlock_problem(db, current_user, vault)
     if problem is not None:
         raise HTTPException(status_code=problem[0], detail=problem[1])
-    session_hash = _current_session_hash(request)
-    if not session_hash:
+    sign_in = _sign_in_of(request, current_user)
+    if not sign_in:
         raise HTTPException(status_code=403, detail="A receipt is given only to a signed-in session.")
 
     def record(status_: str, details: dict) -> None:
@@ -1263,7 +1263,7 @@ def unlock_my_vault_names(vault_id: uuid.UUID, body: OwnerUnlock, request: Reque
             except Exception:  # noqa: BLE001 -- the refusal stands without its row
                 db.rollback()
         raise HTTPException(status_code=refused.status, detail=refused.detail)
-    receipt, expires = receipts.issue(purpose=receipts.PURPOSE_OWNER, session_hash=session_hash, vault_id=vault.id,
+    receipt, expires = receipts.issue(purpose=receipts.PURPOSE_OWNER, sign_in=sign_in, vault_id=vault.id,
                                       user_id=current_user.id, credential=receipts.credential_digest(vault.password_hash))
     try:
         record("success", {"expires_at": expires.isoformat() + "Z"})
@@ -1319,10 +1319,10 @@ def _read_refused(db, case_id, current_user, refused, *, resource_type=None, res
 
 def _reader(case_id, current_user, db, request, x_case_unlock):
     """(case, the vaults its receipts unlock) for a read, after check 1."""
-    from app.api.api_server import _current_session_hash
+    from app.api.api_server import _sign_in_of
     from app.core import case_access
     case = case_access.case_for(db, case_id, current_user)
-    unlocked = case_access.unlocked_vaults(db, case, current_user, _current_session_hash(request),
+    unlocked = case_access.unlocked_vaults(db, case, current_user, _sign_in_of(request, current_user),
                                            case_access.parse_unlock_header(x_case_unlock))
     return case, unlocked
 
@@ -1405,13 +1405,13 @@ def _inline(name: Optional[str]) -> str:
 
 def _open(db, case_id, file_id, current_user, request, x_case_unlock, *, preview=False):
     """Checks 1 to 4 and the stored file opened (case_access.open_file), every refusal recorded and answered."""
-    from app.api.api_server import _current_session_hash
+    from app.api.api_server import _sign_in_of
     from app.core import case_access
     from app.services.vault_service import FileNotFoundError as StoredFileMissing, FileServiceError
     try:
         return case_access.open_file(db, case_id, file_id, current_user,
                                      unlocked_given=case_access.parse_unlock_header(x_case_unlock),
-                                     session_hash=_current_session_hash(request), preview=preview)
+                                     sign_in=_sign_in_of(request, current_user), preview=preview)
     except case_access.Refused as refused:
         _read_refused(db, case_id, current_user, refused, resource_type="file", resource_id=file_id)
     except StoredFileMissing:
@@ -1557,11 +1557,11 @@ def case_file_preview(case_id: uuid.UUID, file_id: uuid.UUID, request: Request, 
 @router.post("/compliance/cases/{case_id}/vaults/{vault_id}/unlock")
 def unlock_case_vault(case_id: uuid.UUID, vault_id: uuid.UUID, body: CaseUnlock, request: Request,
                       current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """A receipt that opens one password-protected vault of the case for 15 minutes, for this session, case and
+    """A receipt that opens one password-protected vault of the case for 15 minutes, for this sign-in, case and
     auditor (app/core/vault_unlock_receipts.py). The password is checked once, on the vault-password throttle every
     check of that vault's password by this account counts in (so a new case does not reset it), and never recorded.
     Only where the case opens password vaults with their password."""
-    from app.api.api_server import _current_session_hash
+    from app.api.api_server import _sign_in_of
     from app.core import case_access
     from app.core import compliance_settings as cs
     from app.core import vault_unlock_receipts as receipts
@@ -1584,8 +1584,8 @@ def unlock_case_vault(case_id: uuid.UUID, vault_id: uuid.UUID, body: CaseUnlock,
             raise case_access.Refused("opens_without_password", status=400, record=False)
     except case_access.Refused as refused:
         _read_refused(db, case_id, current_user, refused, resource_type="vault", resource_id=vault_id)
-    session_hash = _current_session_hash(request)
-    if not session_hash:
+    sign_in = _sign_in_of(request, current_user)
+    if not sign_in:
         raise HTTPException(status_code=403, detail="A receipt is given only to a signed-in session.")
     try:
         receipts.check_password(current_user, vault, body.password)
@@ -1599,7 +1599,7 @@ def unlock_case_vault(case_id: uuid.UUID, vault_id: uuid.UUID, body: CaseUnlock,
         except case_access.Refused:
             pass
         raise HTTPException(status_code=refused.status, detail=refused.detail)
-    receipt, expires = receipts.issue(purpose=receipts.PURPOSE_CASE, session_hash=session_hash, case_id=case.id,
+    receipt, expires = receipts.issue(purpose=receipts.PURPOSE_CASE, sign_in=sign_in, case_id=case.id,
                                       vault_id=vault.id, user_id=current_user.id,
                                       credential=receipts.credential_digest(vault.password_hash))
     try:
@@ -1702,7 +1702,7 @@ def fetch_case_export(case_id: uuid.UUID, export_id: uuid.UUID, request: Request
     session (no link to leak). Each owner is told before the first byte; the end, or a stop before it, is
     recorded. It stops, as any download does, when the session it was asked in ends."""
     from starlette.concurrency import iterate_in_threadpool
-    from app.api.api_server import _bearer_credentials, _current_session_hash
+    from app.api.api_server import _bearer_credentials, _sign_in_of
     from app.services.download_stream import WHOLE_BYTES, in_parts
     from app.core import case_access
     from app.core import case_export
@@ -1711,7 +1711,7 @@ def fetch_case_export(case_id: uuid.UUID, export_id: uuid.UUID, request: Request
     try:
         case, export, entries, chats = case_export.claim(db, case_id, export_id, current_user,
                                                   unlocked_given=case_access.parse_unlock_header(x_case_unlock),
-                                                  session_hash=_current_session_hash(request))
+                                                  sign_in=_sign_in_of(request, current_user))
     except case_access.Refused as refused:
         _read_refused(db, case_id, current_user, refused, resource_type="case", resource_id=case_id)
     name = f"case-{case.number or 'export'}-{str(export.id)[:8]}.zip"

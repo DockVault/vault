@@ -276,7 +276,7 @@ def test_a_case_keeps_its_own_rows_and_the_events_on_its_vaults(db, people, stor
 
 
 def _shown(db, people, case, events_rows, unlock=None, viewer=None):
-    selection = ac.select(db, viewer or people.uma, case.id, unlock_header=unlock, session_hash=SESSION)
+    selection = ac.select(db, viewer or people.uma, case.id, unlock_header=unlock, sign_in=SESSION)
     views = _views(events_rows)
     for view, names in zip(views, an.names_for(db, viewer or people.uma, views)):
         view["names"] = names
@@ -723,7 +723,7 @@ def test_what_the_viewers_own_unlock_shows_stays_and_is_not_offered_again(db, pe
     db.commit()
     monkeypatch.setattr(audit_privacy, "open_name", lambda vault, row_id, key, sealed: f"opened:{sealed}")
     monkeypatch.setattr(an, "readable_vault_ids", lambda db_, viewer, ids: set(ids))
-    own = receipts.issue(purpose=receipts.PURPOSE_ACTIVITY, session_hash=SESSION, vault_id=w.pv.id,
+    own = receipts.issue(purpose=receipts.PURPOSE_ACTIVITY, sign_in=SESSION, vault_id=w.pv.id,
                          user_id=people.uma.id, credential=receipts.credential_digest(w.pv.password_hash))[0]
     wanted = [str(r.id) for r in w.rows]
 

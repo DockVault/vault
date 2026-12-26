@@ -70,9 +70,9 @@ def unlock_vault_names(vault_id: uuid.UUID, body: Unlock, request: Request,
     if not vault.password_hash:
         raise HTTPException(status_code=400, detail="This vault has no vault password: its names are shown "
                                                     "already.")
-    from app.api.api_server import _current_session_hash
-    session_hash = _current_session_hash(request)
-    if not session_hash:
+    from app.api.api_server import _sign_in_of
+    sign_in = _sign_in_of(request, current_user)
+    if not sign_in:
         raise HTTPException(status_code=403, detail="A receipt is given only to a signed-in session.")
     try:
         receipts.check_password(current_user, vault, body.password)
@@ -85,7 +85,7 @@ def unlock_vault_names(vault_id: uuid.UUID, body: Unlock, request: Request,
             except Exception:  # noqa: BLE001 -- the refusal stands without its row
                 db.rollback()
         raise HTTPException(status_code=refused.status, detail=refused.detail)
-    receipt, expires = receipts.issue(purpose=receipts.PURPOSE_ACTIVITY, session_hash=session_hash,
+    receipt, expires = receipts.issue(purpose=receipts.PURPOSE_ACTIVITY, sign_in=sign_in,
                                       vault_id=vault.id, user_id=current_user.id,
                                       credential=receipts.credential_digest(vault.password_hash))
     try:

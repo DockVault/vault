@@ -194,11 +194,11 @@ def test_a_receipt_unlocks_only_the_owners_own_vault_for_this_page(db, people):
     locked = _vault(db, people.olga, password="hash")
     others = _vault(db, people.otto, password="hash")
     cred = receipts.credential_digest("hash")
-    good, _ = receipts.issue(purpose=receipts.PURPOSE_OWNER, session_hash="s", vault_id=locked.id,
+    good, _ = receipts.issue(purpose=receipts.PURPOSE_OWNER, sign_in="s", vault_id=locked.id,
                              user_id=people.olga.id, credential=cred)
-    activity, _ = receipts.issue(purpose=receipts.PURPOSE_ACTIVITY, session_hash="s", vault_id=locked.id,
+    activity, _ = receipts.issue(purpose=receipts.PURPOSE_ACTIVITY, sign_in="s", vault_id=locked.id,
                                  user_id=people.olga.id, credential=cred)
-    theirs, _ = receipts.issue(purpose=receipts.PURPOSE_OWNER, session_hash="s", vault_id=others.id,
+    theirs, _ = receipts.issue(purpose=receipts.PURPOSE_OWNER, sign_in="s", vault_id=others.id,
                                user_id=people.olga.id, credential=cred)
     assert oa.unlocked_vaults(db, people.olga, "s", {str(locked.id): good}) == {str(locked.id)}
     assert oa.unlocked_vaults(db, people.olga, "other-session", {str(locked.id): good}) == set()
@@ -256,7 +256,7 @@ def test_the_unlock_route_checks_the_password_on_the_vaults_throttle_and_records
     assert refused.value.status_code == 403
     out = cr.unlock_my_vault_names(locked.id, cr.OwnerUnlock(password="right"), request=None,
                                    current_user=people.olga, db=db)
-    assert receipts.verify(out["receipt"], purpose=receipts.PURPOSE_OWNER, session_hash="s", vault_id=locked.id,
+    assert receipts.verify(out["receipt"], purpose=receipts.PURPOSE_OWNER, sign_in="s", vault_id=locked.id,
                            user_id=people.olga.id, credential=receipts.credential_digest("hash"))
     assert checked == [(people.olga.id, locked.id)] * 2
     rows = db.query(m.AuditLog).filter(m.AuditLog.action == "owner_access_unlocked").order_by(m.AuditLog.timestamp).all()

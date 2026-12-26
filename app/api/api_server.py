@@ -4038,7 +4038,7 @@ def _activity_case(db, viewer, case, request):
         return None
     from app.services import activity_case
     return activity_case.select(db, viewer, case, unlock_header=request.headers.get("X-Case-Unlock") if request
-                                else None, session_hash=_current_session_hash(request) if request else None)
+                                else None, sign_in=_sign_in_of(request, viewer) if request else None)
 
 
 def _case_filters(selection) -> dict:
@@ -15322,6 +15322,13 @@ def _current_session_hash(request) -> Optional[str]:
         return hash_session_token(st) if st else None
     except Exception:      # noqa: BLE001
         return None
+
+
+def _sign_in_of(request, user) -> Optional[str]:
+    """Which sign-in the request is of, the same through its renewals: whoever works in the vault gets a new session
+    every so often without a word, and what they did once stands for as long as they stay signed in. A session whose
+    token names no sign-in (one from an earlier release) stands for itself."""
+    return getattr(user, "_sign_in_id", None) or _current_session_hash(request)
 
 
 def _current_session_token(request) -> Optional[str]:
@@ -28287,8 +28294,7 @@ def _note_share_opening(db: Session, request: Request, user: User, vault_id: uui
     whether the access still stands (``asking_again``) writes it only where this sign-in's opening from this address is
     not on record (app/core/share_openings.py)."""
     from app.core import share_openings
-    # The sign-in, not its session: whoever works in the vault gets a new session every so often without a word.
-    sign_in_id = getattr(user, "_sign_in_id", None) or _current_session_hash(request)
+    sign_in_id = _sign_in_of(request, user)
     address = get_client_ip(request)
     if not share_openings.to_record(sign_in_id, vault_id, address, asking_again=asking_again):
         return

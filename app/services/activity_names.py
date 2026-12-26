@@ -181,7 +181,7 @@ def show_unlocked(events: List[dict], unlocked) -> None:
 
 def unlocked_vaults(db, viewer, request) -> frozenset:
     """The vaults whose names this request may see, from the receipts it carries (X-Activity-Unlock:
-    ``<vault id>:<receipt>`` pairs, comma-separated): each checked for this session, account and vault, the
+    ``<vault id>:<receipt>`` pairs, comma-separated): each checked for this sign-in, account and vault, the
     vault readable by the viewer, existing, not zero-knowledge, with its password as it is now."""
     from app.core import vault_unlock_receipts as receipts
     from app.core.models import Vault
@@ -196,8 +196,8 @@ def unlocked_vaults(db, viewer, request) -> frozenset:
             pairs[vault_id] = receipt
     if not pairs:
         return frozenset()
-    from app.api.api_server import _current_session_hash
-    session_hash = _current_session_hash(request)
+    from app.api.api_server import _sign_in_of
+    sign_in = _sign_in_of(request, viewer)
     facts = {r[0]: (r[1], r[2]) for r in db.query(Vault.id, Vault.type, Vault.password_hash)
              .filter(Vault.id.in_(set(pairs))).all()}
     readable = readable_vault_ids(db, viewer, set(facts))
@@ -208,7 +208,7 @@ def unlocked_vaults(db, viewer, request) -> frozenset:
         kind, password_hash = facts[vault_id]
         if kind == "zero_knowledge" or not password_hash:
             continue
-        if receipts.verify(receipt, purpose=receipts.PURPOSE_ACTIVITY, session_hash=session_hash,
+        if receipts.verify(receipt, purpose=receipts.PURPOSE_ACTIVITY, sign_in=sign_in,
                            vault_id=vault_id, user_id=viewer.id,
                            credential=receipts.credential_digest(password_hash)):
             out.add(vault_id)

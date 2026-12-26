@@ -356,13 +356,13 @@ def content_opening(case, found: Found, unlocked: Iterable) -> Opening:
     return Opening(names=True, override=opening.override or own_password)
 
 
-def unlocked_vaults(db, case, user, session_hash: Optional[str], given: Mapping[str, str]) -> Set[str]:
-    """The vaults of the case whose receipts (``given``: {vault id: receipt}) unlock them now, for this session,
+def unlocked_vaults(db, case, user, sign_in: Optional[str], given: Mapping[str, str]) -> Set[str]:
+    """The vaults of the case whose receipts (``given``: {vault id: receipt}) unlock them now, for this sign-in,
     case and auditor, with each vault's password as it is now."""
     from app.core import vault_unlock_receipts as receipts
     from app.core.models import Vault
     out: Set[str] = set()
-    if not session_hash:
+    if not sign_in:
         return out
     rows = covering_rows(db, case)
     for vid, receipt in list((given or {}).items())[:MAX_UNLOCKED]:
@@ -372,7 +372,7 @@ def unlocked_vaults(db, case, user, session_hash: Optional[str], given: Mapping[
         vault = db.get(Vault, vault_id)
         if vault is None or not vault.password_hash or is_zero_knowledge(vault, rows[vault_id]):
             continue
-        if receipts.verify(receipt, purpose=receipts.PURPOSE_CASE, session_hash=session_hash, case_id=case.id,
+        if receipts.verify(receipt, purpose=receipts.PURPOSE_CASE, sign_in=sign_in, case_id=case.id,
                            vault_id=vault.id, user_id=user.id, credential=receipts.credential_digest(vault.password_hash)):
             out.add(str(vault.id))
     return out
@@ -491,13 +491,13 @@ def view_details(found: Found, opening: Opening, **extra) -> dict:
 
 
 def open_file(db, case_id, file_id, user, *, unlocked_given: Optional[Mapping[str, str]] = None,
-              session_hash: Optional[str] = None, now: Optional[datetime] = None, preview: bool = False):
+              sign_in: Optional[str] = None, now: Optional[datetime] = None, preview: bool = False):
     """Open ``file_id`` for the auditor ``user`` under ``case_id``, after checks 1 to 4. Returns (case, Found,
     BoundedDownload); the caller closes the download. Raises Refused (the caller records it)."""
     now = now or utcnow()
     case = case_for(db, case_id, user, now=now)                               # 1
     found = file_for(db, case, file_id, now=now)                              # 2
-    unlocked = unlocked_vaults(db, case, user, session_hash, unlocked_given or {})
+    unlocked = unlocked_vaults(db, case, user, sign_in, unlocked_given or {})
     opening = content_opening(case, found, unlocked)                          # 3
     _lock_auditor(db, user)                                                   # 4
     if not _recent(db, case, user, "case_file_viewed", str(found.item.id), now):

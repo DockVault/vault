@@ -585,7 +585,7 @@
     },
     {
       "id": "0x0907", "name": "dv-mac-unlock-receipt-v1", "kind": "keyed-hash", "status": "preferred",
-      "summary": "A vault unlock receipt: an expiry and HMAC-SHA256 over its purpose, the session, the vault, the user, the expiry and a digest of the vault password's hash, under a key derived from the deployment key.",
+      "summary": "A vault unlock receipt: an expiry and HMAC-SHA256 over its purpose, the sign-in, the vault, the user, the expiry and a digest of the vault password's hash, under a key derived from the deployment key.",
       "components": [{"role": "kdf", "alg": "HKDF-SHA256", "spec": "RFC 5869"}, {"role": "mac", "alg": "HMAC-SHA256", "spec": "RFC 2104"}],
       "params": {"hkdf_salt": "dockvault-vault-unlock-receipt-v1", "hkdf_info": "vault-unlock-receipt", "mac_label": "dvunlock-receipt-v1\u0000"},
       "source": ["app/core/vault_unlock_receipts.py"]

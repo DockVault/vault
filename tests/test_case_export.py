@@ -393,7 +393,7 @@ def _stream(db, people, case, files, unlocked=None):
     unlock = ",".join(f"{v}={r}" for v, r in (unlocked or {}).items()) or None
     out = _prepare(db, people, case, files, unlock=unlock)
     case_, export, entries, _chats = ce.claim(db, case.id, out["export_id"], people.uma, unlocked_given=unlocked,
-                                      session_hash=SESSION)
+                                      sign_in=SESSION)
     make = sessionmaker(bind=db.get_bind(), autoflush=False)
     return ce.ExportStream(make, case_.id, export.id, people.uma.id, entries), out["export_id"]
 
@@ -766,7 +766,7 @@ def test_two_fetches_at_once_give_the_archive_once(db, people, storage, codes, m
         return real(*a, **k)
     monkeypatch.setattr(ca, "unlocked_vaults", meanwhile)
     with pytest.raises(ca.Refused) as refused:
-        ce.claim(db, case.id, out["export_id"], people.uma, session_hash=SESSION)
+        ce.claim(db, case.id, out["export_id"], people.uma, sign_in=SESSION)
     other.close()
     assert refused.value.reason == ce.FETCHED
     assert db.query(m.ComplianceNoticeOutbox).filter(m.ComplianceNoticeOutbox.kind == "export").count() == 0

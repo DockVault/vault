@@ -1,7 +1,7 @@
 """Unlocking a password-protected vault's names on the Activity page, offline (app/core/vault_unlock_receipts.py,
 app/api/activity_unlock_router.py, app/services/activity_names.py).
 
-A receipt is good for 15 minutes for exactly the purpose, session, case, vault and account it was given for, and
+A receipt is good for 15 minutes for exactly the purpose, sign-in, case, vault and account it was given for, and
 only while the vault's password is the one it was given under; nothing is stored. The password is checked once,
 on the throttle every other check of that vault's password by that account counts in. With a receipt the page
 shows the vault's items as the recording levels recorded them, and never for a zero-knowledge vault.
@@ -43,14 +43,14 @@ SECRET = "Vault-Secret-1"          # the throwaway vaults' password in these tes
 
 
 def _issue(**kw):
-    args = dict(purpose=vr.PURPOSE_ACTIVITY, session_hash="session-a", vault_id=VAULT, user_id=ADA, credential=CRED,
+    args = dict(purpose=vr.PURPOSE_ACTIVITY, sign_in="session-a", vault_id=VAULT, user_id=ADA, credential=CRED,
                 now=NOW)
     args.update(kw)
     return vr.issue(**args)
 
 
 def _verify(receipt, **kw):
-    args = dict(purpose=vr.PURPOSE_ACTIVITY, session_hash="session-a", vault_id=VAULT, user_id=ADA, credential=CRED,
+    args = dict(purpose=vr.PURPOSE_ACTIVITY, sign_in="session-a", vault_id=VAULT, user_id=ADA, credential=CRED,
                 now=NOW + timedelta(minutes=1))
     args.update(kw)
     return vr.verify(receipt, **args)
@@ -67,9 +67,9 @@ def test_a_receipt_serves_its_own_bindings_for_fifteen_minutes():
 
 
 @pytest.mark.parametrize("change", [
-    {"session_hash": "session-b"}, {"vault_id": OTHER_VAULT}, {"user_id": BOB}, {"purpose": vr.PURPOSE_CASE},
+    {"sign_in": "session-b"}, {"vault_id": OTHER_VAULT}, {"user_id": BOB}, {"purpose": vr.PURPOSE_CASE},
     {"case_id": CASE}, {"credential": vr.credential_digest("a new hash after a password change")},
-    {"credential": None}, {"session_hash": None}, {"session_hash": ""}])
+    {"credential": None}, {"sign_in": None}, {"sign_in": ""}])
 def test_a_receipt_serves_nothing_else(change):
     receipt, _ = _issue()
     assert not _verify(receipt, **change)
@@ -91,7 +91,7 @@ def test_a_vault_with_no_password_and_one_with_a_password_never_share_a_receipt(
 @pytest.mark.parametrize("bad", ["", "dvr1", "dvr1.x.y", "dvr2.AAAAAAAAAAA.AAAA", "dvr1.AAAAAAAAAAA.AAAA.extra",
                                  None, 5])
 def test_anything_malformed_is_not_a_receipt(bad):
-    assert vr.verify(bad, purpose=vr.PURPOSE_ACTIVITY, session_hash="s", vault_id=VAULT, user_id=ADA,
+    assert vr.verify(bad, purpose=vr.PURPOSE_ACTIVITY, sign_in="s", vault_id=VAULT, user_id=ADA,
                      credential=CRED) is False
 
 
@@ -117,7 +117,7 @@ def test_a_receipt_that_expires_more_than_its_lifetime_ahead_is_refused():
 
 def test_a_receipt_needs_a_session():
     with pytest.raises(ValueError):
-        _issue(session_hash="")
+        _issue(sign_in="")
 
 
 def test_the_encoding_is_tagged_and_length_prefixed():
@@ -241,11 +241,37 @@ def _rows(db):
 def test_an_unlock_gives_a_receipt_for_this_session_and_records_it_without_the_password(db, world):
     out = _unlock(db, world, "pw")
     vault = world.vaults["pw"]
-    assert vr.verify(out["receipt"], purpose="activity", session_hash="session-a", vault_id=vault.id,
+    assert vr.verify(out["receipt"], purpose="activity", sign_in="session-a", vault_id=vault.id,
                      user_id=world.admin.id, credential=vr.credential_digest(vault.password_hash))
     (row,) = _rows(db)
     assert (row.status, row.user_id, row.resource_id) == ("success", world.admin.id, str(vault.id))
     assert SECRET not in repr(row.details) and set(row.details) == {"vault_id", "expires_at"}
+
+
+def test_an_unlock_is_the_sign_ins_and_outlives_the_session_it_was_given_in(db, world, monkeypatch):
+    """Mutations: tied to the session, at the giving or at the use; the sign-in not asked."""
+    from app.api import api_server
+    vid = world.vaults["pw"].id
+    monkeypatch.setattr(world.admin, "_sign_in_id", "sign-in-1", raising=False)
+    request = SimpleNamespace(headers={"X-Activity-Unlock": f"{vid}:{_unlock(db, world, 'pw')['receipt']}"})
+    monkeypatch.setattr(api_server, "_current_session_hash", lambda request: "session-b")
+    assert activity_names.unlocked_vaults(db, world.admin, request) == {vid}
+    monkeypatch.setattr(world.admin, "_sign_in_id", "sign-in-2")
+    assert activity_names.unlocked_vaults(db, world.admin, request) == set()
+
+
+def test_every_unlock_is_given_and_checked_for_the_sign_in():
+    """The Activity page's, a case's and an owner's alike. Mutation: any one of them tied to the session again."""
+    root = Path(__file__).resolve().parents[1] / "app"
+    asked = 0
+    for name in ("api/activity_unlock_router.py", "api/compliance_router.py", "services/activity_names.py"):
+        source = (root / name).read_text(encoding="utf-8")
+        assert "_current_session_hash" not in source, name
+        asked += source.count("_sign_in_of(request")
+    server = (root / "api" / "api_server.py").read_text(encoding="utf-8")
+    case = server[server.index("def _activity_case("):]
+    assert "sign_in=_sign_in_of(request, viewer)" in case[:case.index("\n\n\n")]
+    assert asked == 8
 
 
 def test_an_administrator_who_cannot_read_the_vault_is_refused(db, world):
@@ -312,17 +338,17 @@ class _Request:
 def test_only_valid_receipts_for_readable_password_vaults_unlock(db, world, monkeypatch):
     pw = world.vaults["pw"]
     good = _unlock(db, world, "pw")["receipt"]
-    other_session, _ = vr.issue(purpose="activity", session_hash="session-b", vault_id=pw.id, user_id=world.admin.id,
+    other_session, _ = vr.issue(purpose="activity", sign_in="session-b", vault_id=pw.id, user_id=world.admin.id,
                                 credential=vr.credential_digest(pw.password_hash))
     zk = world.vaults["zkpw"]
-    zk_receipt, _ = vr.issue(purpose="activity", session_hash="session-a", vault_id=zk.id, user_id=world.admin.id,
+    zk_receipt, _ = vr.issue(purpose="activity", sign_in="session-a", vault_id=zk.id, user_id=world.admin.id,
                              credential=vr.credential_digest(zk.password_hash))
     unlocked = activity_names.unlocked_vaults
     assert unlocked(db, world.admin, _Request(f"{pw.id}:{good}")) == {pw.id}
     assert unlocked(db, world.admin, _Request(f"{pw.id}:{other_session}")) == frozenset()
     assert unlocked(db, world.admin, _Request(f"{world.vaults['open'].id}:{good}")) == frozenset()
     # A vault with no password has nothing to unlock, even with a receipt issued for it as it is.
-    open_receipt, _ = vr.issue(purpose="activity", session_hash="session-a", vault_id=world.vaults["open"].id,
+    open_receipt, _ = vr.issue(purpose="activity", sign_in="session-a", vault_id=world.vaults["open"].id,
                                user_id=world.admin.id, credential=None)
     assert unlocked(db, world.admin, _Request(f"{world.vaults['open'].id}:{open_receipt}")) == frozenset()
     assert unlocked(db, world.admin, _Request(f"{zk.id}:{zk_receipt}")) == frozenset()

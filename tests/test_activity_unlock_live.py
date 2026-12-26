@@ -97,3 +97,28 @@ def test_a_name_recorded_as_a_fingerprint_stays_one_when_unlocked(admin, temp_va
     vid = temp_vault_pw["id"]
     receipt = admin.post(f"/activity/vaults/{vid}/unlock", json={"password": temp_vault_pw["_password"]}).json()["receipt"]
     assert _item(admin, row_id, f"{vid}:{receipt}").startswith("fp1:")
+
+
+def test_an_unlock_goes_on_when_the_session_is_renewed_and_not_after_the_sign_in(admin_creds, temp_vault_pw,
+                                                                                levels_restored):
+    """A session is renewed without a word while its person works. Mutation: the receipt tied to the session, so the
+    password is asked for again minutes after it was given."""
+    store(dict(levels_restored, names="full"))
+    me = ApiClient()
+    me.login(admin_creds["username"], admin_creds["password"])
+    name, vid = f"renewed-probe-{uuid.uuid4().hex}.txt", temp_vault_pw["id"]
+    row_id = _upload(me, temp_vault_pw, name)
+    out = me.post(f"/activity/vaults/{vid}/unlock", json={"password": temp_vault_pw["_password"]}).json()
+    header = f"{vid}:{out['receipt']}"
+    assert _item(me, row_id, header) == name
+
+    before = me.token
+    renewed = me.post("/auth/session/extend")
+    assert renewed.status_code == 200, renewed.text[:200]
+    me.token = renewed.json()["access_token"]
+    me.session.headers["Authorization"] = f"Bearer {me.token}"
+    assert me.token != before and _item(me, row_id, header) == name
+
+    assert me.post("/auth/sign-out").status_code == 200
+    me.login(admin_creds["username"], admin_creds["password"])
+    assert _item(me, row_id, header) == HIDDEN

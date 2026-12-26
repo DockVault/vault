@@ -268,7 +268,7 @@ def unlock_problem(db, user, vault) -> Optional[tuple]:
     return None
 
 
-def unlocked_vaults(db, user, session_hash: Optional[str], given: Mapping[str, str]) -> set:
+def unlocked_vaults(db, user, sign_in: Optional[str], given: Mapping[str, str]) -> set:
     """The owner's vaults whose names their receipts unlock now ({vault id: receipt} given with the request)."""
     from app.core import vault_unlock_receipts as receipts
     from app.core.models import Vault
@@ -278,7 +278,7 @@ def unlocked_vaults(db, user, session_hash: Optional[str], given: Mapping[str, s
         vault = db.get(Vault, vault_id) if vault_id is not None else None
         if vault is None or vault.owner_id != user.id:
             continue
-        if receipts.verify(receipt, purpose=receipts.PURPOSE_OWNER, session_hash=session_hash, vault_id=vault.id,
+        if receipts.verify(receipt, purpose=receipts.PURPOSE_OWNER, sign_in=sign_in, vault_id=vault.id,
                            user_id=user.id, credential=receipts.credential_digest(vault.password_hash)):
             out.add(str(vault.id))
     return out
