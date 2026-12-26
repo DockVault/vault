@@ -335,3 +335,47 @@ def test_whoever_asked_for_a_case_does_not_turn_it_down(db, people, monkeypatch)
     refused = _takes(db, STEPS[name], waiting, people.uma, monkeypatch)
     assert refused.status_code in (403, 409) and refused.detail["reason"] == ind.ASKED
     assert _takes(db, STEPS[name], waiting, people.bob, monkeypatch) is None
+
+
+CASE_STOPS = [n for n, step in STEPS.items() if step is not ALONE and step.kind is STOPS and "/cases/" in n
+              and step.waits not in (AHold, _a_released_hold)]      # turn down, narrow, close without a hold
+
+
+@pytest.mark.parametrize("days,refused", [(0, True), (13, True), (15, False)])
+@pytest.mark.parametrize("name", CASE_STOPS)
+def test_nobody_ends_a_case_through_an_administrator_its_person_made_lately(db, people, name, days, refused,
+                                                                             monkeypatch):
+    """olga's vault is in each case. If she made bob an administrator in the 14 days before, it would be olga who
+    turns the case down, narrows or closes it: refused, with a sentence of its own that says who can. After 14 days
+    he may, as 0.40.0 let him; another administrator may at once. Mutation: the person the case concerns not looked
+    for among who stood behind him: caught."""
+    step = STEPS[name]
+    waiting = step.waits(db, people)
+    admin_grants.record(db, people.bob.id, granted_by_id=people.olga.id, granted_by_name="olga",
+                        now=cc.utcnow() - days * DAY)
+    db.commit()
+    got = _takes(db, step, waiting, people.bob, monkeypatch)
+    if refused:
+        assert got.status_code == 403 and _reason(got) == cases.CONCERNED_BEHIND
+        assert got.detail["text"].endswith("the auditor or another administrator can do this")
+        assert _takes(db, step, waiting, _user(db, "ida", m.RoleEnum.ADMIN), monkeypatch) is None
+    else:
+        assert got is None
+
+
+@pytest.mark.parametrize("who", ["bob", "uma"])
+def test_the_auditor_is_told_when_somebody_else_narrows_their_case(db, people, monkeypatch, who):
+    """The owners are told what left the case; the auditor hears that it was narrowed, by whom, and nothing of what.
+    When the auditor narrows it, nobody tells them. Mutation: the auditor not told: caught."""
+    told = []
+    monkeypatch.setattr(cases, "_tell", lambda db, ids, title, body: told.append(([str(x) for x in ids], title, body)))
+    step = STEPS[f"PATCH {CASE}/scope"]
+    waiting = step.waits(db, people)
+    assert _takes(db, step, waiting, getattr(people, who), monkeypatch) is None
+    narrowed = [t for t in told if t[1] == "Case narrowed"]
+    if who == "uma":
+        assert narrowed == []
+    else:
+        assert narrowed == [([str(people.uma.id)], "Case narrowed",
+                             f"bob narrowed case {cases.reference(waiting.row)}. What it covers now is on the "
+                             "Compliance page.")]

@@ -1078,9 +1078,10 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id, *, usernam
     sso_only = policy["sso_password_login"] == "disabled"
     # The limits an invitation from the host granted (invite --entitlements), set as the account is made.
     from app.core import account_limits, credential_changes
+    made_as = credential_changes.made_as(db, inv.created_by, now, getattr(inv, "made_as", None))
     user = User(id=_uuid.uuid4(), username=account_username, email=email,
                 password_hash=hash_nobody_knows(),
-                role=role, created_by=inv.created_by, made_as=credential_changes.made_as(db, inv.created_by, now),
+                role=role, created_by=inv.created_by, made_as=made_as,
                 created_at=now, updated_at=now, is_active=True, is_locked=False,
                 failed_login_attempts=0, sftp_enabled=True, sso_only=sso_only, sftp_password_auth=not sso_only,
                 sftp_password_off_by_admin=sso_only,        # by the provider's rule (app/core/sftp_switches.py)
@@ -1117,7 +1118,8 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id, *, usernam
         inviter = (db.query(User).filter(User.id == inv.created_by).first() if inv.created_by else None)
         inviter_name = inviter.username if inviter is not None else "an administrator since deleted"
         try:
-            api._record_admin_grant(db, user, by=inviter, by_name=inviter_name, inherited=inv.inviter_lineage)
+            api._record_admin_grant(db, user, by=inviter, by_name=inviter_name, inherited=inv.inviter_lineage,
+                                    invited_as=getattr(inv, "made_as", None))
         except Exception:      # noqa: BLE001 -- the promotion rules refused (the auditor right): no account
             db.rollback()
             raise Refusal(INVITATION_UNUSABLE, "promotion_refused")

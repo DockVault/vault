@@ -434,6 +434,46 @@ def test_seed_leaves_a_sign_in_method_email_an_administrator_edited_as_it_is():
     assert existing["sign_in_method_changed"].body_html == edited
 
 
+# The reset email's default body as every release from 0.16.0 to 0.41.0 seeded it: it said a reset was asked for, also
+# to somebody made an administrator whose password was reset then, who asked for nothing.
+_RESET_BEFORE = (
+    "<h2>Reset your password</h2>"
+    "<p>Hi {{user.username}},</p>"
+    "<p>We received a request to reset the password for your <strong>{{vault.name}}</strong> account.</p>"
+    "<p><a href=\"{{action.link}}\">Choose a new password</a></p>"
+    "<p>This link expires {{action.expires}} and can be used once. If you didn't request a reset, "
+    "you can ignore this email — your password won't change.</p>"
+    "<hr>"
+    "<p><small>Sent by {{vault.name}}.</small></p>"
+)
+
+
+@pytest.mark.parametrize("stored", ["as written", "sanitized"])
+def test_seed_brings_a_reset_email_nobody_edited_to_words_true_for_whoever_gets_it(stored):
+    """The link also goes to somebody nobody asked it for: an account made an administrator whose password somebody
+    else had set. A row still at the earlier default was never edited: the boot gives it the current one, which says
+    a link was made, not that somebody asked. Mutation: the earlier body not listed: caught."""
+    body = _RESET_BEFORE if stored == "as written" else es.sanitize_email_html(_RESET_BEFORE)
+    existing = {k: _FakeTemplate(default_key=k) for k in ea.DEFAULT_TEMPLATES}
+    existing["password_reset"] = _FakeTemplate(default_key="password_reset", body_html=body)
+    sess = _FakeSession(existing_templates=existing, actions=_all_actions_unbound())
+    assert ea.seed_default_templates(sess) == 0
+    healed = existing["password_reset"].body_html
+    assert healed == es.sanitize_email_html(ea.DEFAULT_TEMPLATES["password_reset"]["body_html"])
+    assert "request" not in healed.lower() and "{{action.link}}" in healed
+    ea.seed_default_templates(sess)
+    assert existing["password_reset"].body_html == healed
+
+
+def test_seed_leaves_a_reset_email_an_administrator_edited_as_it_is():
+    edited = es.sanitize_email_html(_RESET_BEFORE.replace("can be used once", "can be used once only"))
+    existing = {k: _FakeTemplate(default_key=k) for k in ea.DEFAULT_TEMPLATES}
+    existing["password_reset"] = _FakeTemplate(default_key="password_reset", body_html=edited)
+    sess = _FakeSession(existing_templates=existing, actions=_all_actions_unbound())
+    ea.seed_default_templates(sess)
+    assert existing["password_reset"].body_html == edited
+
+
 def test_the_sign_in_method_email_is_described_by_everything_it_is_sent_for():
     """The administrator who reads the list of emails sees what this one tells a user of: it is sent for a
     passkey added or removed, an authenticator app set up, and a change to how the account signs in through a

@@ -619,7 +619,8 @@ The same goes for whoever approves an auditor's right, a compliance case, a lega
 administrator request from a directory. None of it keeps an administrator whose password is their own
 from a step that only stops or keeps something: turning a colleague's request down, narrowing a case or
 closing one without a hold, saying that a legal hold is still needed, or undoing the release of one. (A
-case that concerns them is not shown to them.) A refusal says which of these applied.
+case that concerns them is not shown to them, and nobody whose account somebody a case concerns made or
+changed in the 14 days before can end or narrow it.) A refusal says which of these applied.
 When an account holding a password someone else set is made an administrator, that password stops working,
 its sessions end, and the person chooses a new one with a reset link sent to their own address (the
 promoting administrator gets the link to hand over when no email can be sent). Every administrator is

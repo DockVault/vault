@@ -1638,6 +1638,36 @@ def _new(w, token, code, username="nina"):
         return user.id, room_id
 
 
+def test_a_guest_account_keeps_who_stood_behind_its_invitation_as_it_was_made(deal):
+    """Who could sign in as the one who invited (somebody set ada's password, and it became her own again 13 days
+    before) is kept with the invitation when it is made, and given to the account a guest makes with it six days
+    later, when ada's own record of it is older than 14 days. An invitation whose maker is gone answers as withdrawn,
+    so what it kept is all there is of who stood behind it. Mutations: nothing kept at the invitation, or what it kept
+    not given on: caught."""
+    from datetime import timedelta
+    from app.core import password_origin
+    w = deal
+    setter = _person(w, "sam", role=m.RoleEnum.ADMIN)
+
+    def her_own_since(days):
+        with w.factory() as db:
+            ada = db.get(m.User, w.ada)
+            if ada.password_set_by is None:
+                password_origin.set_by_other(ada, setter)
+                password_origin.set_by_self(ada)
+            ada.password_set_by_other_ended_at = R._now() - timedelta(days=days)
+            db.commit()
+    her_own_since(13)
+    inv_id, token = _invite(w, w.rid, w.ada, "nina@acme.example")
+    assert _inv(w, inv_id).made_as == {"requester": str(w.ada), "asked_as": [str(setter)]}
+    her_own_since(19)                    # six days go by
+    user_id, _room = _new(w, token, _code(w, token))
+    with w.factory() as db:
+        made = db.get(m.User, user_id)
+        assert made.created_by == w.ada
+        assert made.made_as == {"requester": str(w.ada), "asked_as": [str(setter)]}
+
+
 def test_a_manager_from_outside_invites_only_their_own_sides_addresses(deal):
     """As they add people, a manager from outside invites only addresses at their own side's domain that the list
     lets in; any other address, of another side on the list or off it, is answered as nobody they may add, and no

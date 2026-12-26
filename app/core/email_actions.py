@@ -81,10 +81,10 @@ DEFAULT_TEMPLATES: dict[str, dict] = {
         "body_html": (
             "<h2>Reset your password</h2>"
             "<p>Hi {{user.username}},</p>"
-            "<p>We received a request to reset the password for your <strong>{{vault.name}}</strong> account.</p>"
+            "<p>Here is a link to choose a new password for your <strong>{{vault.name}}</strong> account.</p>"
             "<p><a href=\"{{action.link}}\">Choose a new password</a></p>"
-            "<p>This link expires {{action.expires}} and can be used once. If you didn't request a reset, "
-            "you can ignore this email — your password won't change.</p>"
+            "<p>This link expires {{action.expires}} and can be used once. If you did not expect it, you can "
+            "ignore this email: the link changes nothing until it is used.</p>"
             "<hr>"
             "<p><small>Sent by {{vault.name}}.</small></p>"
         ),
@@ -473,7 +473,8 @@ _ACTION_META: tuple[tuple[str, str, str, str], ...] = (
     ("email_confirm", "Email address confirmation",
      "Sent to the address an account already holds when its owner asks to confirm it — carries the code.", SYSTEM),
     ("password_reset", "Password reset",
-     "Sent when a user requests a password reset — carries the reset link.", SYSTEM),
+     "Carries a password reset link: sent when a user asks for one, when an administrator emails one, and to "
+     "somebody made an administrator whose password somebody else had set.", SYSTEM),
     ("account_invite", "Account invitation",
      "Sent when an admin invites someone to create an account — carries the invitation link.", SYSTEM),
     ("account_welcome", "Welcome email",
@@ -681,6 +682,18 @@ def seed_email_actions(db: Session) -> int:
 # emails are sent from the stored row, so a vault upgraded from such a release would go on sending the old words: a
 # default row whose body is still one of these was never edited, and the boot gives it the current default body.
 EARLIER_DEFAULT_BODIES = {
+    # Until 0.42.0: said a reset was asked for, also to somebody made an administrator whose password was reset then,
+    # who asked for nothing.
+    "password_reset": (
+        "<h2>Reset your password</h2>"
+        "<p>Hi {{user.username}},</p>"
+        "<p>We received a request to reset the password for your <strong>{{vault.name}}</strong> account.</p>"
+        "<p><a href=\"{{action.link}}\">Choose a new password</a></p>"
+        "<p>This link expires {{action.expires}} and can be used once. If you didn't request a reset, "
+        "you can ignore this email — your password won't change.</p>"
+        "<hr>"
+        "<p><small>Sent by {{vault.name}}.</small></p>",
+    ),
     # 0.16.0 to 0.35.2: no word for an account that signs in only through its organisation, which has no password to
     # change.
     "login_alert": (

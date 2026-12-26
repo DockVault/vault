@@ -2091,9 +2091,11 @@ def invite(db, me, room_id, email, *, role: str = MEMBER):
     if why:
         raise RoomError(409, why)
     token, prefix = invitations.mint_invite()
+    from app.core import credential_changes
     inv = RoomInvitation(id=uuid.uuid4(), room_id=room.id, email=address, room_role=role, token_prefix=prefix,
                          token_hash=_hash(token, "token"), created_by=me.id, created_at=now,
-                         expires_at=now + timedelta(days=INVITATION_DAYS))
+                         expires_at=now + timedelta(days=INVITATION_DAYS),
+                         made_as=credential_changes.made_as(db, me.id, now))
     db.add(inv)
     db.commit()
     return inv, token
@@ -2346,9 +2348,13 @@ def _make_guest(db, inv, username, password_hash, take_address=False):
     why = _seats_left(db, room, but=inv)        # a new account is nobody's guest yet: it takes a new place
     if why:
         raise RoomError(409, why)
+    from app.core import credential_changes
+    # Who stood behind the invitation, as kept when it was made: its maker may be deleted by now (created_by is
+    # then empty), and the account may be made a user, or more, within the 14 days the rule reads it.
     user = User(id=uuid.uuid4(), username=username, email=inv.email, password_hash=password_hash,
                 role=RoleEnum.EXTERNAL, is_active=True, room_guest=True, sftp_enabled=False,
-                created_by=inv.created_by)
+                created_by=inv.created_by,
+                made_as=credential_changes.made_as(db, inv.created_by, _now(), inv.made_as))
     email_confirmation.confirm(user)
     db.add(user)
     try:

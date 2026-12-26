@@ -1996,6 +1996,10 @@ class AccountInvitation(Base):
     # any other invitation, and for one made before this column existed. Added to existing deployments
     # by the lightweight migrations; a release that does not know it ignores it.
     inviter_lineage = Column(JSON(none_as_null=True), nullable=True)   # None is stored as SQL NULL
+    # Who made it, and who could have signed in as them then, as users.made_as: given to the account that accepts it,
+    # which may be weeks later, when the maker's own records are gone. NULL: the host operator made it, or it was made
+    # before this column existed. Added by the lightweight migrations; a release that does not know it ignores it.
+    made_as = Column(JSON(none_as_null=True), nullable=True)
     # True for an invitation the server's operator made from the host (python -m app.core.host_operator invite):
     # the way a person enters a deployment that has no administrator, so it stands whether or not the
     # administrators' invitation switch (``invite_enabled``) is on (app/core/host_accounts.py). NULL for an
@@ -2586,6 +2590,10 @@ class RoomInvitation(Base):
     accepted_at = Column(DateTime, nullable=True)
     accepted_user_id = Column(UUID(as_uuid=True), ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
     revoked_at = Column(DateTime, nullable=True)
+    # Who made it, and who could have signed in as them then, as users.made_as: given to the account a guest makes
+    # with it, after its maker may have been deleted. NULL: made before this column existed. Added by the lightweight
+    # migrations; a release that does not know it ignores it.
+    made_as = Column(JSON(none_as_null=True), nullable=True)
     code_hash = Column(String(64), nullable=True)
     code_expires_at = Column(DateTime, nullable=True)
     code_sent_at = Column(DateTime, nullable=True)

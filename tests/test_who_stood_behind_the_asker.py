@@ -292,3 +292,27 @@ def test_two_who_stand_behind_each_other_come_to_an_end(db, people):
                                   requested_by_id=getattr(people, b).id, requested_by_name=b))
     db.commit()
     assert cc.could_sign_in_as(db, people.bob.id, cc.utcnow()) == {people.bob.id, people.mallory.id}
+
+
+@pytest.mark.parametrize("ended_days", [None, 13, 15], ids=["still hers", "his own 13 days", "his own 15 days"])
+def test_whom_a_notice_names_is_never_the_one_who_set_the_password(db, people, ended_days):
+    """mallory sets bob's password: the only other administrator is the one who could have changed it again as him, so
+    his notices name the person who runs the server, until his own password is 14 days old. With an administrator who
+    had no part in it they name an administrator; what bob did to nobody changes mallory's. Mutation: whoever could
+    sign in as the account not left out: caught."""
+    _edit(db, people.mallory, people.bob, password=CHOSEN)
+    db.refresh(people.bob)
+    if ended_days is not None:
+        _own(db, people.bob, CHOSEN, AGAIN)
+        back = cc.utcnow() - ended_days * DAY
+        people.bob.password_set_by_other_ended_at = back
+        db.query(m.CredentialChange).filter(m.CredentialChange.target_user_id == people.bob.id).update(
+            {"requested_at": back, "applied_at": back})      # the change's own record, as old
+        db.commit()
+    alone = ended_days is None or ended_days < 14
+    assert api._whom_to_tell(db, people.bob) == (api.WHO_RUNS_THE_SERVER if alone else api.AN_ADMINISTRATOR)
+    assert api._whom_to_tell(db, people.mallory) == api.AN_ADMINISTRATOR
+    said = api._password_is_new(db, people.bob, changed=True)["body"]
+    assert ("tell the person who runs the server at once" in said) is alone
+    _user(db, "ida", m.RoleEnum.ADMIN)
+    assert api._whom_to_tell(db, people.bob) == api.AN_ADMINISTRATOR

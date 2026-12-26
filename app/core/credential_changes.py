@@ -381,10 +381,15 @@ def kept_askers(db, account_id, at: datetime) -> List[str]:
     return sorted(str(x) for x in could_sign_in_as(db, account_id, at))
 
 
-def made_as(db, maker_id, at: datetime) -> Optional[dict]:
+def made_as(db, maker_id, at: datetime, kept: Optional[dict] = None) -> Optional[dict]:
     """What a change applied at once, an administrator's record and an account keep of who made them (could_sign_in_as).
-    None: nobody with an account did (the host operator, or somebody who signed up)."""
-    return {"requester": str(maker_id), "asked_as": kept_askers(db, maker_id, at)} if maker_id is not None else None
+    None: nobody with an account did (the host operator, or somebody who signed up). ``kept``: what an invitation
+    kept of its maker when it was made, counted beside it: whoever made it then may hold its link, however long
+    after it is accepted, and the maker's account may be gone by then."""
+    if maker_id is None:
+        return kept
+    askers = set(kept_askers(db, maker_id, at)) | set((kept or {}).get("asked_as") or ())
+    return {"requester": str(maker_id), "asked_as": sorted(askers)}
 
 
 def refusals(db, requester_id, *, target_id=None, requested_at: Optional[datetime] = None,

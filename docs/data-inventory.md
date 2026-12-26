@@ -1760,6 +1760,8 @@ Who could have acted in whose name, so that nobody is the second person of their
   administrator, and of those who could have signed in as that administrator then. Read for 14 days after it, and kept
   as long as the account or the record is. Empty for what was made before the update, by the server's operator or by
   somebody who signed up.
+- `account_invitations.made_as` and `room_invitations.made_as`: the same, kept with an invitation when it is made or
+  sent again, and given to the account that accepts it. Kept as long as the invitation is; empty for one from before.
 - `credential_changes.approval_snapshot` holds the same of a change that was made at once, and, for a request, who could
   have signed in as the one who asked. It goes with its row, 14 days after the change or the decision.
 - `compliance_cases.asked_as` and `auditor_grants.proposal_snapshot`: who could have signed in as the one who asked for

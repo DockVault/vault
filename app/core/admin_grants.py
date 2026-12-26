@@ -58,14 +58,15 @@ def lineage_through(db, admin_id) -> List[str]:
 
 
 def record(db, user_id, *, granted_by_id, granted_by_name, now: Optional[datetime] = None,
-           inherited: Optional[Iterable] = None) -> AdminGrant:
+           inherited: Optional[Iterable] = None, invited_as: Optional[dict] = None) -> AdminGrant:
     """Record that ``user_id`` became an administrator, made so by ``granted_by_id`` (None: the host
     operator, or an inviter since deleted), in the caller's transaction. Replaces an earlier record for
     the account. ``inherited`` is a lineage kept from earlier (an invitation's, see lineage_through): it
-    is added after the one read now, so nothing the inviter's record lost since is lost here."""
+    is added after the one read now, so nothing the inviter's record lost since is lost here. ``invited_as``: what
+    an invitation kept of who made it (credential_changes.made_as)."""
     from app.core import credential_changes
     now = now or utcnow()
-    made_as = credential_changes.made_as(db, granted_by_id, now)
+    made_as = credential_changes.made_as(db, granted_by_id, now, invited_as)
     lineage: List[str] = []
     for x in lineage_through(db, granted_by_id) + [str(i) for i in (inherited or [])]:
         if x != str(user_id) and x not in lineage:

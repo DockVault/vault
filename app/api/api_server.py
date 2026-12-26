@@ -7127,6 +7127,7 @@ async def create_invite(
     # An administrator's invitation keeps the inviter's lineage now, for the two-administrator rule: the
     # account that accepts it descends from the same administrators even if the inviter is demoted or
     # deleted before then (app/core/admin_grants.py).
+    from app.core import credential_changes
     inviter_lineage = None
     if is_admin_role(role):
         from app.core import admin_grants
@@ -7135,6 +7136,7 @@ async def create_invite(
         username=username, email=email, role=role,
         token_prefix=prefix, token_hash=invitations.hash_invite_token(plaintext, pepper),
         expires_at=expires_at, created_by=current_user.id, inviter_lineage=inviter_lineage,
+        made_as=credential_changes.made_as(db, current_user.id, now),
         full_name=payload.full_name, phone=payload.phone)
     db.add(inv)
     try:
@@ -7260,7 +7262,7 @@ async def resend_invite(
     administrator's invitation records its maker as the one who held the link. Only a pending invitation
     can be resent."""
     from app.core.models import AccountInvitation
-    from app.core import invitations
+    from app.core import credential_changes, invitations
     try:
         iid = uuid.UUID(str(invite_id))
     except (ValueError, TypeError):
@@ -7314,6 +7316,7 @@ async def resend_invite(
         username=inv.username, email=inv.email, role=inv.role,
         token_prefix=prefix, token_hash=invitations.hash_invite_token(plaintext, pepper),
         expires_at=now + timedelta(hours=_ttl_h), created_by=inv.created_by, inviter_lineage=inv.inviter_lineage,
+        made_as=credential_changes.made_as(db, inv.created_by, now, inv.made_as),
         full_name=inv.full_name, phone=inv.phone)
     db.add(made)
     try:
@@ -7750,9 +7753,11 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
         _audit_accept_failure(db, prefix, client_ip, reason="inviter_not_admin")
         raise generic_miss
     # The limits an invitation from the host granted (invite --entitlements), set as the account is made.
+    from app.core import credential_changes
     user = User(username=account_username, email=acct_email,
                 password_hash=password_hash,
                 role=role, created_by=inv.created_by,
+                made_as=credential_changes.made_as(db, inv.created_by, datetime.utcnow(), inv.made_as),
                 **account_limits.granted_columns(getattr(inv, "limits", None)))
     if inv.email:
         # The administrator wrote this address into the invitation: the vault's own word that it is the person's.
@@ -7803,7 +7808,8 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
     inviter = db.get(User, inv.created_by) if (is_admin_role(role) and inv.created_by) else None
     if is_admin_role(role):
         _record_admin_grant(db, user, by=inviter, by_name=inviter.username if inviter is not None
-                            else "an administrator since deleted", inherited=inv.inviter_lineage)
+                            else "an administrator since deleted", inherited=inv.inviter_lineage,
+                            invited_as=inv.made_as)
 
     # (i) The place, taken last under the places' turn, then one commit for the whole accept. The account uses the
     # place its invitation held: refused only when the active accounts, this one counted, would be more than the
@@ -9424,12 +9430,12 @@ def _set_role(db, user, new_role, *, actor, keep_room_admins: bool = True) -> li
     return change["removed"]
 
 
-def _record_admin_grant(db, user, *, by, by_name=None, inherited=None) -> None:
+def _record_admin_grant(db, user, *, by, by_name=None, inherited=None, invited_as=None) -> None:
     """``user`` has just become an administrator, made so by ``by`` (a User, or None for the host
     operator): record who and when, in the caller's transaction, for the two-administrator rule
     (app/core/admin_grants.py), and revoke the open reset links for them that someone who may not make
-    one for an administrator made. ``inherited`` is an invitation's kept lineage. Call it only on the
-    change INTO the role.
+    one for an administrator made. ``inherited`` is an invitation's kept lineage, ``invited_as`` what it kept of
+    who made it. Call it only on the change INTO the role.
 
     Refused (409) while COMPLIANCE_AUDITOR_NOT_ADMIN is on and the account holds the auditor right or a
     proposal for it (app/core/auditor_rights.py, promotion_refusal): the right is revoked first. Refused (409) too
@@ -9488,7 +9494,7 @@ def _record_admin_grant(db, user, *, by, by_name=None, inherited=None) -> None:
     sign_in.spend_sign_ins_under_way(db, user.id)
     admin_grants.record(db, user.id, granted_by_id=by.id if by is not None else None,
                         granted_by_name=by_name or (by.username if by is not None else cc.HOST_OPERATOR),
-                        inherited=inherited)
+                        inherited=inherited, invited_as=invited_as)
     # Open reset links for them that a user who manages users made would be refused when used; they are
     # revoked now (_revoke_reset_links_outranked_by).
     _revoke_reset_links_outranked_by(db, user, actor=by)
@@ -10361,15 +10367,24 @@ WHO_RUNS_THE_SERVER = "the person who runs the server"
 
 
 def _whom_to_tell(db, user) -> str:
-    """Who can put a stranger out of the account of ``user`` when its owner cannot: an administrator, or, for the only
-    one there is, and where there is none, whoever runs the server (python dockvault.py accounts). Never raises: a
-    notice is not lost to this."""
+    """Who can put a stranger out of the account of ``user`` when its owner cannot: an administrator, or, where there is
+    none but the account itself and those who could have signed in as it in the 14 days before (they set its password,
+    changed how it signs in, made it or made it an administrator: credential_changes.could_sign_in_as), whoever runs
+    the server (python dockvault.py accounts). The stranger may be one of those. Never raises: a notice is not lost to
+    this."""
+    from app.core import credential_changes
     from app.core.last_admin import can_administer
     try:
-        others = any(admin.id != user.id and can_administer(admin) for admin in _active_admins(db))
+        others = {admin.id for admin in _active_admins(db) if admin.id != user.id and can_administer(admin)}
     except Exception as e:  # noqa: BLE001
         print(f"⚠ the administrators could not be read for a notice: {type(e).__name__}")
         return AN_ADMINISTRATOR
+    if not others:
+        return WHO_RUNS_THE_SERVER
+    try:
+        others -= credential_changes.could_sign_in_as(db, user.id, credential_changes.utcnow())
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ who could sign in as the account could not be read for a notice: {type(e).__name__}")
     return AN_ADMINISTRATOR if others else WHO_RUNS_THE_SERVER
 
 
@@ -38678,6 +38693,8 @@ END $$;""",
             # it; a row without it is read as it stands.
             "ALTER TABLE admin_grants ADD COLUMN IF NOT EXISTS made_as JSON",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS made_as JSON",
+            "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS made_as JSON",
+            "ALTER TABLE room_invitations ADD COLUMN IF NOT EXISTS made_as JSON",
             # DB-backed login throttle (RateLimitRecord, used when Redis is down):
             # first collapse any duplicate (identifier, action) rows, then add the
             # UNIQUE constraint the ON CONFLICT upsert relies on. create_all adds it

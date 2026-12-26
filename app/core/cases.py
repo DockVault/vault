@@ -56,6 +56,7 @@ OBJECTION_MAX = 4000
 
 # Why a step is refused, beyond the case rules' own reasons.
 NOT_ALLOWED = "not_allowed"
+CONCERNED_BEHIND = "concerned_behind"    # somebody the case concerns could lately have signed in as them
 EXPIRED = "expired_unapproved"
 VERSION_MISMATCH = "version_mismatch"
 NO_REASON = "no_reason"
@@ -99,6 +100,8 @@ TEXTS = {
     rules.EXPORT_OFF: "exports are turned off on this deployment (COMPLIANCE_EXPORT=disabled)",
     rules.WIDENS: "that covers more than the case does: a wider scope needs a new case and its approval",
     NOT_ALLOWED: "you may not do this for this case",
+    CONCERNED_BEHIND: ("in the 14 days before, somebody the case concerns made your account, made you an "
+                       "administrator, or changed how you sign in: the auditor or another administrator can do this"),
     EXPIRED: "nobody approved the case in time: it expired",
     VERSION_MISMATCH: "the case changed since you read it: read it again first",
     NO_REASON: "say why",
@@ -245,10 +248,18 @@ def approver_refusal(db, case, person, now: Optional[datetime] = None) -> Option
     return case_eligibility.approver_refusal(db, case, person, now) if acts_as_admin(person) else NOT_ALLOWED
 
 
-def stopper_refusal(db, case, person) -> Optional[str]:
-    """Why the administrator ``person`` may not turn ``case`` down, narrow it or close it without a hold, or None."""
-    from app.core import case_eligibility
-    return case_eligibility.stopper_refusal(db, case, person) if acts_as_admin(person) else NOT_ALLOWED
+def stopper_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
+    """Why the administrator ``person`` may not turn ``case`` down, narrow it or close it without a hold, or None. Nor
+    may somebody whose account a person the case concerns made, or could have signed in to, in the 14 days before
+    (credential_changes.could_sign_in_as): it would be that person who ends the case about themselves."""
+    from app.core import case_eligibility, credential_changes
+    if not acts_as_admin(person):
+        return NOT_ALLOWED
+    why = case_eligibility.stopper_refusal(db, case, person)
+    if why is None and {str(p) for p in case_eligibility.concerned(db, case)} & set(
+            credential_changes.kept_askers(db, person.id, now or utcnow())):
+        return CONCERNED_BEHIND
+    return why
 
 
 def independent_approvers(db, case, now: Optional[datetime] = None) -> list:
@@ -511,7 +522,7 @@ def turn_down_refusal(db, case, person, now: Optional[datetime] = None) -> Optio
     why = _waiting_refusal(db, case, person, now or utcnow())
     if why or person is None:
         return why
-    return ind.ASKED if is_auditor_of(case, person) else stopper_refusal(db, case, person)
+    return ind.ASKED if is_auditor_of(case, person) else stopper_refusal(db, case, person, now)
 
 
 def _refresh_owners(db, case) -> None:
@@ -765,7 +776,7 @@ def narrow_refusal(db, case, person, now: Optional[datetime] = None) -> Optional
         return rules.NOT_NOW
     if is_auditor_of(case, person):
         return None
-    return stopper_refusal(db, case, person)
+    return stopper_refusal(db, case, person, now)
 
 
 def narrow(db, case, *, by, scope=None, chats=None, files_from=None, files_to=None, keep_range: bool = True,
@@ -836,6 +847,9 @@ def narrow(db, case, *, by, scope=None, chats=None, files_from=None, files_to=No
     if (removed or len(staying) < len(had)) and case.status != rules.PENDING:
         owner_notices.tell_owners(db, case, owner_notices.SCOPE_REMOVED, case_chats.with_chats(
             db, case, _owner_counts(db, case, removed, hold=False), whose=left), now=now)
+    if not is_auditor_of(case, by):
+        _tell(db, [case.auditor_id], "Case narrowed",
+              f"{_who(by.username)} narrowed case {reference(case)}. What it covers now is on the Compliance page.")
     return case
 
 
@@ -916,7 +930,7 @@ def close_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[
     held = bool(legal_holds.standing(db, case.id))
     if is_auditor_of(case, person):
         return legal_holds.starter_refusal(db, case, person, now) if held else None
-    return approver_refusal(db, case, person, now) if held else stopper_refusal(db, case, person)
+    return approver_refusal(db, case, person, now) if held else stopper_refusal(db, case, person, now)
 
 
 def _counts_since_approval(db, case) -> tuple:

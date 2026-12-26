@@ -62,10 +62,11 @@ Four ways remain in which one administrator can be both people of an approval by
 - Someone who changes another administrator's email address receives, 14 days later, what the vault
   sends to that address, a link for resetting the password among it.
 
-The last two need the other administrator to have no second factor. Every administrator is told when
-an administrator is created or promoted, and when the mail settings are changed. The account's user is
-told whenever somebody else changes their sign-in details, a changed address at the old address too, and
-of every new password. Require a second factor of every administrator.
+The last two need the other administrator to have no second factor, or one the single sign-on provider
+vouches for, which whoever changes the provider's settings can make it do. Every administrator is told when
+an administrator is created or promoted, and when the mail settings or a single sign-on provider are
+changed. The account's user is told whenever somebody else changes their sign-in details, a changed address
+at the old address too, and of every new password. Require a second factor of every administrator.
 
 From 0.42.0, nobody who could lately have signed in as another administrator is a second person to them.
 An administrator whose sign-in details someone else changed cannot approve anything until 14 days after
@@ -77,8 +78,9 @@ one of those, also when the account in between has been deleted since. (What was
 
 None of it keeps an administrator whose password is their own from a step that only stops or keeps
 something: turning a colleague's request down, narrowing a case or closing one without a hold, saying
-that a legal hold is still needed, or undoing the release of one. (A case that concerns them is not shown
-to them.)
+that a legal hold is still needed, or undoing the release of one. (A case that concerns them is not
+shown to them, and nobody whose account somebody a case concerns made or changed in the 14 days before
+can end or narrow it.)
 
 ## Reporting a vulnerability
 

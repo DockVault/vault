@@ -43,8 +43,8 @@ class Resolving(Harness):
         self.grants, self.admin_grants, self.announcements = [], [], []
         monkeypatch.setattr(endpoint_permissions, "grant_default_permissions_for_role",
                             lambda user_id, role, db, commit=True: self.grants.append((user_id, str(role), commit)) or [])
-        monkeypatch.setattr(S, "_record_admin_grant", lambda db, user, *, by, by_name=None, inherited=None: (
-            self.admin_grants.append((user.username, by_name, inherited))))
+        monkeypatch.setattr(S, "_record_admin_grant", lambda db, user, *, by, by_name=None, inherited=None,
+                            invited_as=None: self.admin_grants.append((user.username, by_name, inherited)))
         monkeypatch.setattr(S, "_announce_admin_granted", lambda db, user, *, by_name, how: (
             self.announcements.append((user.username, by_name, how))))
         if account_policy is not None:
@@ -96,6 +96,19 @@ def _accept(h, p, token, **claims):
 
 
 # --------------------------------------------------------------------------- an invitation accepted through the provider
+
+def test_an_invitation_through_the_provider_gives_on_what_it_kept_of_its_maker(monkeypatch):
+    """What the invitation kept of who stood behind its maker goes to the account it makes, beside who is found now:
+    the maker's own record of it may be older than 14 days by then. (An administrator's invitation is accepted with the
+    form only.) Mutation: what it kept not given on: caught."""
+    root, p = _user("root", role="admin"), _provider()
+    h = Resolving(monkeypatch, [root], [p])
+    kept = {"requester": str(root.id), "asked_as": ["0a0a0a0a-0000-4000-8000-000000000002"]}
+    token, _inv = h.invite(created_by=root.id, made_as=kept)
+    _accept(h, p, token)
+    (user,) = h.users_named("newbie")
+    assert user.made_as == kept
+
 
 def test_an_invitation_is_accepted_through_the_provider(monkeypatch):
     root, p = _user("root", role="admin"), _provider()
