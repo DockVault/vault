@@ -9,7 +9,8 @@
  *     { day, clock, minutes, zone, rule, without }          rule and without may be left out
  *     { day, days, allDay: true, rule, without }
  *
- * A repeat rule says everything itself, so a series cut in two goes on as it was:
+ * A repeat rule says everything itself, so a series cut in two goes on as it was (`goesOn`: `until` is the last day
+ * planned so far, and nothing here works out more):
  *
  *     { every: 'day', step }                                 every `step` days
  *     { every: 'week', step, days: [1, 3], weekStart: 1 }    Monday is 1, Sunday 7
@@ -211,6 +212,7 @@
         const rest = rule.count === undefined ? { ...rule } : { ...rule, count: rule.count - i };
         const before = { ...rule, until: addDays(at, -1) };
         delete before.count;
+        delete before.goesOn;
         return { before: i ? before : null, after: { rule: rest, day: at } };
     }
 

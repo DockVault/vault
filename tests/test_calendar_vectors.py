@@ -191,7 +191,9 @@ NOT_LOOKED_AT = {
     "a week without days", "an eighth day of the week", "a week that starts on day 0", "a rule for no times",
     "every 0 weeks", "a rule whose word is a list", "an eighth weekday", "the 32nd of a month",
     "the 13th month of a year", "a clock with one digit", "minutes below nothing", "nothing in the days left out",
-    "two names in one, in an entry", "a proposal that ends before it begins", "a proposal before 1970"}
+    "two names in one, in an entry", "a proposal that ends before it begins", "a proposal before 1970",
+    "a series that goes on as False", "a series that goes on as '2028-03-15'", "a series that goes on as 1",
+    "a series that goes on, and no day so far", "a series that goes on, before the day so far"}
 
 
 def test_the_server_refuses_every_other_one_but_for_what_it_was_never_told():

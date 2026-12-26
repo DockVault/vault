@@ -191,6 +191,17 @@
       "sha256": "d54e6bb843d2b5e6058cad86814f08f6aaab5b0b9017aabfecfdad7289b13630"
     },
     {
+      "name": "a series that goes on, with the times planned so far",
+      "kind": "event",
+      "copies": 0,
+      "saved_at": 1800000000000,
+      "size": 1024,
+      "words": [
+        "{\"title\":\"Lunch \u2028 \ud83c\udf5c \u007f\\t\\\"\\\\\",\"text\":\"line\\nline\",\"place\":\"\",\"icon\":\"lunch\",\"when\":[{\"day\":\"2027-03-01\",\"clock\":\"09:00\",\"minutes\":60,\"zone\":\"Europe/Athens\",\"rule\":{\"every\":\"week\",\"step\":1,\"days\":[1],\"weekStart\":1,\"until\":\"2027-03-15\",\"goesOn\":true}}],\"times\":[[1803884400,1803888000,0],[1804489200,1804492800,1],[1805094000,1805097600,2]],\"months\":null,\"all_day\":false,\"people_visible\":true,\"may_propose\":true,\"state\":\"planned\",\"vote_ends\":null,\"people\":[\"0000000a-0000-4000-8000-00000000000a\",\"0000000b-0000-4000-8000-00000000000b\"],\"series\":null,\"replaces\":null}"
+      ],
+      "sha256": "8dffda027215f6afc04909323b3f1f9c0cf49ab983eeaef0eb83e9b0f459af13"
+    },
+    {
       "name": "the first moment and the largest number",
       "kind": "event",
       "copies": 0,

@@ -521,7 +521,12 @@
             if (cancelled) top.append(el('p', 'cal-gone', w && w.state === 'cancelled' ?
                 `Cancelled by ${event.own ? 'you' : W.nameOf(event.organiser)}` : 'Cancelled, says the vault'));
             if (time) top.append(line(whenText(time, event.all_day, O.zone)));
-            if (entered && entered.rule && D.workable(w)) top.append(line(F.repeatText(entered.rule), 'cal-soft'));
+            if (entered && entered.rule && D.workable(w)) {
+                const last = entered.rule.goesOn && times.length ? T.local(times[times.length - 1][0] * 1000,
+                    event.all_day ? 'UTC' : O.zone).day : null;
+                top.append(line(`${F.repeatText(entered.rule)}${last
+                    ? `. Planned so far until ${words().dayText(last, DATE)}.` : ''}`, 'cal-soft'));
+            }
             if (entered && entered.zone && entered.zone !== O.zone && T.zoneKnown(entered.zone) && time) {
                 top.append(line(`${whenText(time, false, entered.zone)} in ${placeOf(entered.zone)}`, 'cal-soft'));
             }

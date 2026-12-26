@@ -100,7 +100,7 @@ RULE_NAMES = {"day": [[]], "week": [["days"], ["days", "weekStart"]], "month": [
               "year": [["month", "on"], ["month", "nth", "weekday"]]}
 RULE_TESTS = {"every": is_text, "step": whole(1), "days": list_of(whole(1, 7), 1), "weekStart": whole(1, 7),
               "on": whole(1, 31), "nth": one_of(-1, 1, 2, 3, 4), "weekday": whole(1, 7), "month": whole(1, 12),
-              "until": matches(DAY), "count": whole(1)}
+              "until": matches(DAY), "count": whole(1), "goesOn": one_of(True)}
 ENTRY_TESTS = {"day": matches(DAY), "clock": matches(CLOCK), "minutes": whole(0), "zone": is_text, "days": whole(1),
                "allDay": one_of(True), "rule": lambda value: is_rule(value), "without": list_of(matches(DAY), 1)}
 
@@ -108,7 +108,8 @@ ENTRY_TESTS = {"day": matches(DAY), "clock": matches(CLOCK), "minutes": whole(0)
 def is_rule(value) -> bool:
     if not isinstance(value, dict) or not is_text(value.get("every")) or value["every"] not in RULE_NAMES:
         return False
-    orders = [["every", "step", *middle, end] for middle in RULE_NAMES[value["every"]] for end in ("until", "count")]
+    orders = [["every", "step", *middle, *end] for middle in RULE_NAMES[value["every"]]
+              for end in (["until"], ["until", "goesOn"], ["count"])]
     return list(value) in orders and all(RULE_TESTS[name](v) for name, v in value.items())
 
 
@@ -185,7 +186,8 @@ def later_word(kind: str, words: dict) -> bool:
             continue
         rule = entry.get("rule")
         if set(entry) - set(ENTRY_TESTS) or (isinstance(rule, dict) and (
-                set(rule) - set(RULE_TESTS) or (is_text(rule.get("every")) and rule["every"] not in RULE_NAMES))):
+                set(rule) - set(RULE_TESTS) or (is_text(rule.get("every")) and rule["every"] not in RULE_NAMES)
+                or rule.get("goesOn", True) is not True)):
             return True
     return False
 

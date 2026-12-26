@@ -133,7 +133,15 @@ An entry of `when` is an object with these names in this order; what is in brack
 A `rule` has `every` (`"day"`, `"week"`, `"month"` or `"year"`) and `step` (from 1) first. Then, for a week, `days`
 (at least one of 1, Monday, to 7) and [`weekStart`] (1 to 7, else 1); for a month `on` (1 to 31, or the last day of a
 shorter month) or `nth` (1 to 4, or -1 for the last) and `weekday` (1 to 7); for a year `month` (1 to 12) and then the
-same as for a month. Last comes `until` (a day) or `count` (from 1). `static/js/calendar_time.js` works with them.
+same as for a month. Last comes `until` (a day), then [`goesOn`], `true`, or `count` (from 1).
+`static/js/calendar_time.js` works with them.
+
+**A series that goes on** has `goesOn`, and its `until` is the last day its times have been planned for so far: `times`
+holds them up to there, as always, and whoever plans further saves the series anew with a later `until`. A page shows
+"Every Wednesday, goes on" and the last time it knows. No page sets it yet. One that saves such an event for another
+reason keeps it, and it goes only where the organiser chooses another end or that the event does not repeat. The server
+is told the times alone, and not that there are more to come. It holds no other value than `true`: one that a page does
+not know is of a later page, and the whole text is not opened (3.5, step 7).
 
 A reader looks at the form of a day, of `zone` and of `without` only: it opens the 30th of February, a zone it does not
 know, an empty one, and days left out where there is no rule. The days of a week's rule and those of `without` stand in
@@ -215,7 +223,7 @@ hidden from the invited, and whose key was exchanged.
 6. All the fields of the text and at least one more, in any order and whatever stands in them: *unsupported*. Any other
    difference in the fields or their order: *damaged*.
 7. A text in `state`, in `answer`, or in the `every` of a rule that is none of the words above; a name in an entry of
-   `when` or in its rule that is none of those above: *unsupported*.
+   `when` or in its rule that is none of those above; anything but `true` in `goesOn`: *unsupported*.
 8. Anything that is not as the tables above say, but for the writer's column: *damaged*.
 
 *Unsupported* is `CONTENT_UNSUPPORTED` and *damaged* is `CONTENT_INVALID`. A page says of the second that the text "is

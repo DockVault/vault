@@ -138,6 +138,9 @@ def _good() -> list:
                        ("a year by its weekday", {"every": "year", "step": 1, "month": 3, "nth": 4, "weekday": 1,
                                                   "count": 2})):
         add(f"a rule: {name}", "event", {**ONE, "when": [{**MONTH, "rule": rule, "without": ["2027-04-30"]}]})
+    add("a series that goes on, with the times planned so far", "event", {**LUNCH, "when": [{
+        **WEEKLY, "rule": {**{k: v for k, v in WEEKLY["rule"].items() if k != "count"}, "until": "2027-03-15",
+                           "goesOn": True}}]})
     add("the first moment and the largest number", "event", {**ONE, "times": [[0, 2 ** 53 - 1, 0]]}, saved_at=0)
     add("the last moment", "note", NOTE, copies=1, saved_at=ref.LAST_MOMENT)
     add("an answer to all of an event, without words", "note", {
@@ -257,6 +260,12 @@ def _bad() -> list:
     event("a word for the state it does not know", "unsupported", state="held")
     event("a name in when it does not know", "unsupported", when=[{**entry, "room": 1}])
     event("a name in a rule it does not know", "unsupported", when=[{**entry, "rule": {**rule, "but": ["2027-08"]}}])
+    ends = {**{k: v for k, v in rule.items() if k != "count"}, "until": "2027-03-15"}
+    for value, answer in ((False, "unsupported"), ("2028-03-15", "unsupported"), (1, "unsupported")):
+        event(f"a series that goes on as {value!r}", answer, when=[{**entry, "rule": {**ends, "goesOn": value}}])
+    event("a series that goes on, and no day so far", "damaged", when=[{**entry, "rule": {**rule, "goesOn": True}}])
+    event("a series that goes on, before the day so far", "damaged", when=[{**entry, "rule": {
+        **{k: v for k, v in ends.items() if k != "until"}, "goesOn": True, "until": "2027-03-15"}}])
     event("a rule it does not know", "unsupported", when=[{**entry, "rule": {**rule, "every": "quarter"}}])
     event("a state that is no text", "damaged", state=1)
     event("a title that is a number", "damaged", title=5)

@@ -1209,6 +1209,40 @@ def test_people_stand_in_the_same_order_everywhere(win, people):
         "ada", "bob", "cyd", "dan", "eve"]
 
 
+def test_a_series_that_goes_on_is_shown_so_and_stays_one_until_an_end_is_chosen(win, people):
+    """No page begins one yet; one of a later page is read, shown and not cut short by saving something else of it.
+    Mutations: the form leaves the word out, it is shown as "until", a choice of an end keeps it: caught."""
+    weekly = {"every": "week", "step": 1, "days": [1], "weekStart": 1}
+    id_ = people.save("ada", people.new("ada", "bob", when=[{
+        "day": DAY, "clock": "09:00", "minutes": 60, "zone": "Europe/Athens",
+        "rule": {**weekly, "until": "2027-03-29", "goesOn": True}, "without": ["2027-03-29"]}]))
+    win.open("bob", id_)
+    win.says("Every Monday, goes on. Planned so far until March 22, 2027.")
+    def edit(event):
+        win.open("ada", event)
+        win.press("Edit")
+        win.box.get_by_label("The whole series").check()
+        win.press("Go on")
+    edit(id_)
+    end = win.box.get_by_label("It ends")
+    expect(end).to_have_value("on")
+    expect(win.box.get_by_label("Last day of the series")).to_be_hidden()
+    win.box.get_by_label("Title", exact=True).fill("Other")
+    win.press("Save")
+    win.closed()
+    rule = people.read("bob", id_)["words"]["when"][0]["rule"]
+    assert list(rule.items())[-2:] == [("until", "2027-03-29"), ("goesOn", True)]
+    edit(id_)
+    end.select_option("until")
+    win.press("Save")
+    win.closed()
+    assert people.read("bob", id_)["words"]["when"][0]["rule"] == {**weekly, "until": "2027-03-29"}
+    # No other series has the choice.
+    edit(_series(people))
+    expect(end).to_have_value("count")
+    assert end.locator("option").count() == 2
+
+
 def test_an_event_that_tells_the_server_only_its_months_is_moved_in_the_window(win, people):
     id_ = people.save("ada", people.new("ada", "bob", months=[202703, 202703]))
     win.open("ada", id_)

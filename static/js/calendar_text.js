@@ -64,14 +64,15 @@
         allDay: one(true), rule: isRule, without: listOf(isDay, 1),
     };
     const RULE_ORDER = {
-        day: /^every,step,(until|count)$/,
-        week: /^every,step,days(,weekStart)?,(until|count)$/,
-        month: /^every,step,(on|nth,weekday),(until|count)$/,
-        year: /^every,step,month,(on|nth,weekday),(until|count)$/,
+        day: /^every,step,(until(,goesOn)?|count)$/,
+        week: /^every,step,days(,weekStart)?,(until(,goesOn)?|count)$/,
+        month: /^every,step,(on|nth,weekday),(until(,goesOn)?|count)$/,
+        year: /^every,step,month,(on|nth,weekday),(until(,goesOn)?|count)$/,
     };
     const RULE = {
         every: isText, step: from(1), days: listOf(from(1, 7), 1), weekStart: from(1, 7), on: from(1, 31),
         nth: one(-1, 1, 2, 3, 4), weekday: from(1, 7), month: from(1, 12), until: isDay, count: from(1),
+        goesOn: one(true),
     };
     // Each name is looked at by itself too: one name can hold a comma.
     const named = (v, order, tests) => isObject(v) && order.test(Object.keys(v).join())
@@ -80,11 +81,12 @@
         return isObject(v) && Object.hasOwn(RULE_ORDER, v.every) && named(v, RULE_ORDER[v.every], RULE);
     }
     const isEntered = (v) => named(v, ORDER, WHEN);
-    // A name, or a word for how often, that a later page brought into it.
+    // A name, a word for how often or a way of going on that a later page brought into it.
     function unknownIn(entered) {
         const other = (v, tests) => isObject(v) && Object.keys(v).some((name) => !Object.hasOwn(tests, name));
         return Array.isArray(entered) && entered.some((v) => other(v, WHEN) || (isObject(v) && (other(v.rule, RULE)
-            || (isObject(v.rule) && isText(v.rule.every) && !Object.hasOwn(RULE_ORDER, v.rule.every)))));
+            || (isObject(v.rule) && ((isText(v.rule.every) && !Object.hasOwn(RULE_ORDER, v.rule.every))
+                || (Object.hasOwn(v.rule, 'goesOn') && v.rule.goesOn !== true))))));
     }
 
     const isKind = (v) => named(v, /^id,name,colour$/, { id: isText, name: isText, colour: isText });

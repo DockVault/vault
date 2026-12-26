@@ -114,8 +114,8 @@
             : `${rule.on} ${monthName(rule.month)}`}`;
     }
     const endText = (rule) => (rule.until ? `until ${longDay(rule.until)}` : `${rule.count} times`);
-    const repeatText = (rule) => (rule.until ? `${ruleText(rule)} ${endText(rule)}`
-        : `${ruleText(rule)}, ${endText(rule)}`);
+    const repeatText = (rule) => (rule.goesOn ? `${ruleText(rule)}, goes on`
+        : `${ruleText(rule)}${rule.until ? '' : ','} ${endText(rule)}`);
 
     // The rules offered for an event on `day`, each without its end.
     function offered(day) {
@@ -130,7 +130,7 @@
         ];
     }
     const withoutEnd = (rule) => {
-        const { until, count: times, ...rest } = rule;
+        const { until, count: times, goesOn, ...rest } = rule;
         return JSON.stringify(rest);
     };
 
@@ -448,8 +448,11 @@
 
         // ---- how it repeats ----
         const had = first.rule || null;
-        const endKind = select([['until', 'Until a day'], ['count', 'A number of times']],
-            had && had.count ? 'count' : 'until', 'It ends');
+        // One that goes on does so until its organiser chooses an end; nobody can begin one here.
+        const goesOn = Boolean(had && had.goesOn);
+        const endKind = select([...goesOn ? [['on', `Goes on, planned until ${longDay(had.until)}`]] : [],
+            ['until', 'Until a day'], ['count', 'A number of times']],
+        goesOn ? 'on' : had && had.count ? 'count' : 'until', 'It ends');
         const endDay = input('date', (had && had.until) || T.addDays(first.day || today, 91), 'Last day of the series');
         const endCount = input('number', String((had && had.count) || 10), 'How many times');
         endCount.min = '1';
@@ -473,6 +476,7 @@
             if (!rep.value || votes) return null;
             const base = rep.value === 'had' ? JSON.parse(withoutEnd(had))
                 : offered(day.value).find(([key]) => key === rep.value)[1];
+            if (endKind.value === 'on') return { ...base, until: had.until, goesOn: true };
             return endKind.value === 'until' ? { ...base, until: endDay.value }
                 : { ...base, count: Number(endCount.value) };
         }

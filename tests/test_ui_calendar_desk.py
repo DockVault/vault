@@ -806,6 +806,13 @@ def test_a_series_is_cut_at_one_of_its_times(people):  # noqa: F811
     assert got["before"]["when"][0]["without"] == ["2027-03-01"]
     assert (got["after"]["day"], got["after"]["rule"]["count"], got["after"]["without"]) == ("2027-03-08", 2, [])
     assert people.run("ada", "desk.readOne(a).then((s) => desk.split(s, b))", id_, NINE)["before"] is None
+    # What comes before the cut has an end, also where the series goes on.
+    rule = {**{k: v for k, v in WEEKLY["rule"].items() if k != "count"}, "until": "2027-03-15", "goesOn": True}
+    id_ = people.save("ada", people.new("ada", when=[{**WEEKLY, "rule": rule}]))
+    got = people.run("ada", "desk.readOne(a).then((s) => desk.split(s, b))", id_, NINE + WEEK)
+    assert got["before"]["when"][0]["rule"] == {**{k: v for k, v in rule.items() if k != "goesOn"},
+                                                "until": "2027-03-07"}
+    assert got["after"]["rule"] == rule
 
 
 def test_a_note_from_another_key_than_the_event_was_given_to_is_said(people):  # noqa: F811

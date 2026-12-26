@@ -69,7 +69,8 @@
         const { day, clock, minutes, zone, days, rule, without } = entered;
         const out = entered.allDay ? { day, days, allDay: true } : { day, clock, minutes, zone };
         if (rule) {
-            const names = ['every', 'step', 'month', 'days', 'weekStart', 'on', 'nth', 'weekday', 'until', 'count'];
+            const names = ['every', 'step', 'month', 'days', 'weekStart', 'on', 'nth', 'weekday', 'until', 'count',
+                'goesOn'];
             out.rule = Object.fromEntries(names.filter((name) => rule[name] !== undefined).map((n) => [n, rule[n]]));
         }
         if (rule && without && without.length) out.without = [...new Set(without)].sort();
