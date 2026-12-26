@@ -690,6 +690,7 @@ def test_what_is_on_the_page_stays_where_it_is_as_the_other_ways_in_arrive(page:
     # A button under the mouse lifts by a hair; that is not a move of the page.
     page.wait_for_function("""() => { const button = document.getElementById('login-submit');
         return button.matches(':hover') && !button.getAnimations().length; }""", timeout=8000)
+    page.locator("#login-submit").focus()
     before = page.evaluate(_STANDS)
     answer = _every_way_in()
     answer["signup_enabled"] = True
@@ -698,6 +699,7 @@ def test_what_is_on_the_page_stays_where_it_is_as_the_other_ways_in_arrive(page:
         expect(page.locator(part)).to_be_visible(timeout=8000)
     expect(page.locator("#sso-sign-in .sso-sign-in-btn").first).to_be_visible(timeout=8000)
     assert _moved(before, page.evaluate(_STANDS)) == {}, "as the other ways in came"
+    expect(page.locator("#login-submit")).to_be_focused()
     assert page.evaluate("([x, y]) => document.elementFromPoint(x, y).closest('button').id", [x, y]) == "login-submit"
     _no_wider_than_the_page(page)
 

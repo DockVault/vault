@@ -3641,7 +3641,9 @@ function _passkeyButtonLeads(on) {
     const button = document.getElementById('passkey-sign-in-btn');
     const submit = document.getElementById('login-submit');
     if (!button || !submit) return;
-    if (on) button.after(submit); else button.before(submit);
+    // Moved only where it stands elsewhere: a button put back where it is loses the press or the focus that is on it.
+    if (on && button.nextElementSibling !== submit) button.after(submit);
+    if (!on && submit.nextElementSibling !== button) button.before(submit);
     [[button, on], [submit, !on]].forEach(([one, strong]) => {
         one.classList.toggle('btn-primary', strong);
         one.classList.toggle('btn-secondary', !strong);
