@@ -46,9 +46,9 @@ const ORIGIN = 'https://vault.test';
 let authToken = signedIn ? 'token' : null;
 let entries = [{ url: ORIGIN + '/', state: null }];
 let at = 0;
-let said = 0;
-const showToast = () => { said += 1; };
-const _showReasonNote = () => { said += 1; };
+const said = [];
+const showToast = (m, k) => { said.push(['toast', m, k]); };
+const _showReasonNote = (m) => { said.push(['sign-in note', m]); };
 const taps = [];
 const document = { addEventListener(type, fn) { if (type === 'click') taps.push(fn); }, querySelector: () => null };
 // A tap on a link of the page: the click, then what follows from it.
@@ -247,7 +247,7 @@ if (scenario === 'tapped') {
 }
 out.href = location.href;
 out.ours = ours();
-if (said) out.said = said;
+if (said.length) out.said = said.length;
 if (!authToken) {
     // The sign-in that follows opens only a hash this page was loaded with.
     authToken = 'token';

@@ -2166,8 +2166,6 @@ PERSONAL_SKIPS = {
     "tests/test_temp_cred_scope_discipline.py::test_omitting_scope_does_not_bypass_the_delegate_gate":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_temp_cred_scope_discipline.py::test_one_time_credential_is_an_atomic_claim": NO_TEMPORARY_CREDENTIALS,
-    "tests/test_temp_cred_scope_discipline.py::test_password_endpoint_confines_a_scoped_delegate":
-        NO_TEMPORARY_CREDENTIALS,
     "tests/test_temp_cred_scope_discipline.py::test_uma_by_id_endpoints_confine_a_scoped_delegate":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_temp_cred_scope_discipline.py::test_uma_create_for_user_rejects_a_temp_session":

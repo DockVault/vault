@@ -614,11 +614,8 @@ from test_hash_left_by_history_steps import HARNESS as HISTORY_HARNESS  # noqa: 
 from test_hash_left_by_history_steps import _section as _history_section  # noqa: E402
 
 ARRIVES = r"""
-const said = [];
-function showToast(m, k) { said.push(['toast', m, k]); }
-function _showReasonNote(m) { said.push(['sign-in note', m]); }
 const screens = { active: authToken ? 'dashboard-screen' : 'login-screen' };
-const document = { querySelector(sel) { return sel === '.screen.active' ? { id: screens.active } : null; } };
+document.querySelector = (sel) => (sel === '.screen.active' ? { id: screens.active } : null);
 let started = 0;
 function initResetFlow() { started += 1; }
 const RESET = ORIGIN + '/#reset=TOK123';

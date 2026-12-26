@@ -417,8 +417,9 @@ def _expiring_public_links(db, user) -> list:
 
 
 def _expiring_note_links(db, user) -> list:
-    return [{"id": one, "title": title or "", "expires_at": until} for one, title, until in db.query(
-        NoteLink.id, NoteLink.title_snapshot, NoteLink.expires_at).filter(
+    # Whole rows: a title is opened as its row is loaded (app/core/models.py), and as a column it is sealed.
+    return [{"id": one.id, "title": one.title_snapshot or "", "expires_at": one.expires_at} for one in db.query(
+        NoteLink).filter(
         NoteLink.owner_id == user.id, NoteLink.revoked.is_(False), _ends_soon(NoteLink.expires_at)).order_by(
         NoteLink.created_at.desc(), NoteLink.id).limit(ROWS_OF_ONE)]
 
