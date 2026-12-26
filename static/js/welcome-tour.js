@@ -893,8 +893,7 @@
     }
 
     function showMenuItem(session) {
-        const item = document.getElementById('welcome-tour-btn');
-        if (item) item.hidden = !session || !!(session.is_temp_session || session.is_scoped_temp);
+        AccountMenu.show('welcome-tour-btn', session && !session.is_temp_session && !session.is_scoped_temp);
     }
 
     // The session, for the menu's entry, which comes with the answer. The vault was busy: asked again, as everything a

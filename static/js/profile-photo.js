@@ -162,8 +162,7 @@
             const node = document.getElementById(id);
             if (node) onto(node, person);
         });
-        const item = document.getElementById('my-photo-btn');
-        if (item) item.hidden = !(own && mine && (mine.enabled || mine.photo));
+        AccountMenu.show('my-photo-btn', own && mine && (mine.enabled || mine.photo));
         if (window.AccountWindow) window.AccountWindow.photo();
     }
 

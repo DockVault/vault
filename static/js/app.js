@@ -2226,8 +2226,9 @@ function updateProfileUI(user) {
         roleEl.textContent = roleMap[held] || held;
     }
     
-    // The menu's place is held until its items are decided.
+    // The menu's place is held until its items are decided, and so are the places in the account menu.
     SideMenu.hold();
+    AccountMenu.hold();
 
     // The administrators' sidebar items: shown for an administrator, hidden for anyone else. Both
     // ways, because this runs for every sign-in on a tab, and the person before on the same tab may

@@ -366,8 +366,7 @@
         P.turn += 1;
         P.config = null;
         const turn = P.turn;
-        const item = document.getElementById('push-notices-btn');
-        if (item) item.hidden = !me();              // also where notices cannot be turned on: the sound has its switch
+        AccountMenu.show('push-notices-btn', me());  // also where notices cannot be turned on: the sound has its switch
         const config = await loadConfig();
         if (turn !== P.turn) return;
         const sub = await existing();
@@ -745,8 +744,7 @@
         P.turn += 1;
         P.counts = {};
         stopHere(true);
-        const item = document.getElementById('push-notices-btn');
-        if (item) item.hidden = true;
+        AccountMenu.show('push-notices-btn', false);
         const modal = document.getElementById('push-notices-modal');
         if (modal) {
             modal.classList.remove('active');

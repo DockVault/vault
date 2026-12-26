@@ -316,6 +316,8 @@ global.apiRequest = async (path, options) => {
     return answers[key];
 };
 const refused = (status) => Object.assign(new Error('refused'), { status });
+// As static/js/account-menu.js shows an entry while the menu is closed.
+global.AccountMenu = { show(id, on) { const n = document.getElementById(id); if (n) n.hidden = !on; } };
 // The tour's file loaded once more: a new page in the same browser (its storage kept).
 const reload = () => { vm.runInThisContext(fs.readFileSync('static/js/welcome-tour.js', 'utf8'), { filename: 'welcome-tour.js' });
                        return window.WelcomeTour; };

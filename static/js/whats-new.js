@@ -634,7 +634,7 @@
             if (tab) window.AccountWindow.next(on ? tab : null);
         };
         return {
-            there: () => !!at(id) && !at(id).hidden && has(), find: [`#${id}`],
+            there: () => !!at(id) && !at(id).hidden && !at(id).hasAttribute('data-row') && has(), find: [`#${id}`],
             go: () => opened(true), after: () => opened(false),
         };
     }

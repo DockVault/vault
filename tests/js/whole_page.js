@@ -60,6 +60,9 @@ function load(options) {
         made[id] = el;
         return el;
     };
+    // The account menu (static/js/account-menu.js) as it is while closed: an entry comes and goes at once.
+    define('AccountMenu', { hold: quiet, close: quiet,
+                            show: (id, on) => { document.getElementById(id).hidden = !on; } });
     const scripts = ['transfer_gate.js', 'vault-receipts.js', 'side-menu.js', 'app.js'].concat((options && options.scripts) || []);
     scripts.forEach((name) => {
         const file = path.join(__dirname, '..', '..', 'static', 'js', name);

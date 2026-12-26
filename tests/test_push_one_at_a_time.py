@@ -91,7 +91,7 @@ function browser({ locks = true } = {}) {
         } }, navigator),
         document: { readyState: 'complete', visibilityState: 'hidden', hasFocus: () => false,
                     addEventListener: () => {}, getElementById: none, querySelector: none },
-        localStorage: { getItem: none, setItem: () => {}, removeItem: () => {} },
+        localStorage: { getItem: none, setItem: () => {}, removeItem: () => {} }, AccountMenu: { show: () => {} },
     };
     page.window = page;
     new vm.Script(PAGE).runInNewContext(page);

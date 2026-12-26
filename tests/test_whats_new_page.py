@@ -98,6 +98,8 @@ menuButton.appendChild(menuDot);
 const card = put('section', 'whats-new-card'); card.hidden = true;
 const page = put('div', 'whats-new-page');
 document.title = 'Acme Vault';
+// As static/js/account-menu.js shows an entry while the menu is closed.
+global.AccountMenu = { show(id, on) { const n = document.getElementById(id); if (n) n.hidden = !on; } };
 ['welcome-tour', 'dialogs', 'live', 'whats-new'].forEach((name) => vm.runInThisContext(
     fs.readFileSync(`static/js/${name}.js`, 'utf8'), { filename: `${name}.js` }));
 const W = window.WhatsNew;

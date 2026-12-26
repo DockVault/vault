@@ -11,7 +11,13 @@
 .appearance { position: relative; }
 .appearance-chevron { width: 14px; height: 14px; margin-left: auto; transform: rotate(90deg); }
 #appearance-btn[aria-expanded="true"] { background: var(--hover-overlay); color: var(--text-primary); }
-.profile-dropdown-item { font-family: inherit; }
+.profile-dropdown-item { font-family: inherit; position: relative; }
+/* The row of an entry that is not decided yet, and one left empty after a no, until the menu closes. */
+.profile-dropdown-item[data-row] { visibility: hidden; pointer-events: none; }
+.profile-dropdown-item[data-row="waits"]::after {
+    content: ''; visibility: visible; position: absolute; top: calc(50% - 4px); left: var(--space-md); right: 40%;
+    height: 8px; background: var(--surface-3); opacity: .6;
+}
 .profile-dropdown-item:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--brand-secondary); }
 
 .appearance-panel {

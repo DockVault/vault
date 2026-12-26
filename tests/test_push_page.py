@@ -156,6 +156,7 @@ function page({ owner = null, sub = null, user = 'u1', permission = 'granted', h
             if (path === '/push/subscriptions' && subscribed) await subscribed;
             return JSON.parse(JSON.stringify(answers[path] || {}));
         },
+        AccountMenu: { show: () => {} },
         showToast: () => {},
         navigateToSection: (s) => { log.push(['section', s]); },
         Chat: { want: (id) => { log.push(['want', id]); } },

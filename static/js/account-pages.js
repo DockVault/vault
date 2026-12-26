@@ -113,10 +113,7 @@
         discoveryKnown = null;
         contactsRead = null;
         if (own) discoveryPolicy();
-        MENU_ITEMS.forEach((itemId) => {
-            const item = document.getElementById(itemId);
-            if (item) item.hidden = !own;
-        });
+        MENU_ITEMS.forEach((itemId) => AccountMenu.show(itemId, own));
         if (!own) {
             ['my-plan-modal', 'find-me-modal', 'contacts-modal'].forEach((modalId) => {
                 const page = partsOf(modalId);

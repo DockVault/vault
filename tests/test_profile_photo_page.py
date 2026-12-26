@@ -59,6 +59,8 @@ URL.revokeObjectURL = (u) => revoked.push(u);
 let mine = { enabled: true, photo: null, size: 256, max_bytes: 102400 };
 const calls = [];
 global.apiRequest = async (path) => { calls.push(path); return mine; };
+// As static/js/account-menu.js shows an entry while the menu is closed.
+global.AccountMenu = { show(id, on) { const n = document.getElementById(id); if (n) n.hidden = !on; } };
 vm.runInThisContext(fs.readFileSync('static/js/people.js', 'utf8'));
 vm.runInThisContext(fs.readFileSync('static/js/profile-photo.js', 'utf8'));
 const P = window.ProfilePhoto;

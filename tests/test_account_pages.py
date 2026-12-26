@@ -74,6 +74,8 @@ global.apiRequest = async (path, options) => {
     if (answers[key] instanceof Error) throw answers[key];
     return answers[key];
 };
+// As static/js/account-menu.js shows an entry while the menu is closed.
+global.AccountMenu = { show(id, on) { const n = document.getElementById(id); if (n) n.hidden = !on; } };
 vm.runInThisContext(fs.readFileSync('static/js/account-pages.js', 'utf8'), { filename: 'account-pages.js' });
 const P = window.AccountPages;
 const GB = 1024 ** 3, MB = 1024 ** 2;
