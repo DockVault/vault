@@ -35,8 +35,8 @@ const storage = { getItem: (k) => (k in kept ? kept[k] : null), setItem: (k, v) 
 const PASSKEY_USED_HERE = 'passkeyUsedHere', PASSKEYS_HERE = 'passkeysHere', PASSKEY_LEADS = 'passkeyLeads';
 const buffer = (value) => new Uint8Array(Buffer.from(value, 'base64url')).buffer;
 let given = null;                                   // the passkey the person's device answers with
-window.Passkeys = global.Passkeys = { supported: () => true, get: async () => given, cancelled: () => false,
-    failureText: (e) => { throw e; }, _codec: { toBuffer: buffer } };
+window.Passkeys = global.Passkeys = { supported: () => true, kept: () => null, get: async () => given,
+    cancelled: () => false, failureText: (e) => { throw e; }, _codec: { toBuffer: buffer } };
 let _passwordStage = null, _passwordSending = false, _passkeyFlow = 0, _passkeyOffer = null, _passkeyRenewal = null;
 let authToken = null, isScopedTemp = false, sessionAccess = null, _pageEnded = false;
 const API_BASE = '', _SIGN_IN_AGAIN = { passkey: 'your passkey.' };

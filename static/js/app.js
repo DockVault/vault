@@ -3852,13 +3852,15 @@ async function _passkeySignIn({ conditional = false } = {}) {
     let said = '';                 // what the screen said when it ended here
     const refuse = (message) => { said = message; _showLoginError(message); };
     try {
+        // What came too late for the press before this one needs no asking, nor a wait that would lose this one too.
+        const kept = conditional ? null : Passkeys.kept('sign-in');
         // No username is sent: the options are the same for everyone and the authenticator offers its own keys.
-        const start = await fetch(`${API_BASE}/auth/passkeys/sign-in/options`, {
+        const start = kept ? null : await fetch(`${API_BASE}/auth/passkeys/sign-in/options`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({})
         }).catch(() => null);
-        const offer = start && await start.json().catch(() => null);
+        const offer = kept || (start && await start.json().catch(() => null));
         if (!current()) return;
-        if (!offer || !start.ok) {
+        if (!offer || !(kept || start.ok)) {
             if (conditional) return;
             refuse(_signInRefusal(start, offer, 'passkey', 'Passkey sign-in is not available right now.'));
             return;
@@ -3879,7 +3881,8 @@ async function _passkeySignIn({ conditional = false } = {}) {
                 }
             }, lifetime);
         }
-        const credential = await Passkeys.get(options, { conditional, signal: controller.signal });
+        const credential = await Passkeys.get(options, { conditional, signal: controller.signal,
+            keep: { place: 'sign-in', answer: offer } });
         if (!current()) return;
         if (conditional) _passkeyHoldsPage();        // a passkey picked from the field's offer: a sign-in from here
         const resp = await _signInFetch(`${API_BASE}/auth/passkeys/sign-in/verify`, {
@@ -4315,15 +4318,17 @@ function renderVerifyCard(box, opts) {
             passkey.disabled = true;
             try {
                 const headers = { 'Content-Type': 'application/json', ...authHeaders(preAuthToken) };
-                const start = await fetch(`${API_BASE}/auth/second-factor/passkey/options`, { method: 'POST', headers })
-                    .catch(() => null);
-                const offer = start && await start.json().catch(() => null);
-                if (!offer || !start.ok) {
+                const place = 'second-factor ' + preAuthToken;
+                const kept = Passkeys.kept(place);
+                const start = kept ? null : await fetch(`${API_BASE}/auth/second-factor/passkey/options`,
+                    { method: 'POST', headers }).catch(() => null);
+                const offer = kept || (start && await start.json().catch(() => null));
+                if (!offer || !(kept || start.ok)) {
                     _sfError(err, _signInRefusal(start, offer, 'passkey', 'Your passkey cannot be used right now.'));
                     return;
                 }
                 const { challenge_id, options } = offer;
-                const credential = await Passkeys.get(options);
+                const credential = await Passkeys.get(options, { keep: { place, answer: offer } });
                 const resp = await _signInFetch(`${API_BASE}/auth/second-factor/passkey/verify`, {
                     method: 'POST', headers, body: JSON.stringify({ challenge_id, credential })
                 }).catch(() => null);
@@ -4396,13 +4401,20 @@ function renderPasskeyEnrollment(box, opts) {
             add.disabled = true;
             try {
                 const headers = { 'Content-Type': 'application/json', ...authHeaders(preAuthToken) };
-                const start = await fetch(`${API_BASE}/users/me/passkeys/register/options`, { method: 'POST', headers, body: '{}' });
-                if (!start.ok) {
-                    _sfError(err, said(await start.json().catch(() => ({})), 'A passkey cannot be added right now.'));
-                    return;
+                const place = 'set-up ' + preAuthToken;
+                let offer = Passkeys.kept(place);
+                if (!offer) {
+                    const start = await fetch(`${API_BASE}/users/me/passkeys/register/options`,
+                        { method: 'POST', headers, body: '{}' });
+                    if (!start.ok) {
+                        const answer = await start.json().catch(() => ({}));
+                        _sfError(err, said(answer, 'A passkey cannot be added right now.'));
+                        return;
+                    }
+                    offer = await start.json();
                 }
-                const { challenge_id, options } = await start.json();
-                const credential = await Passkeys.create(options);
+                const { challenge_id, options } = offer;
+                const credential = await Passkeys.create(options, { keep: { place, answer: offer } });
                 const resp = await _signInFetch(`${API_BASE}/users/me/passkeys/register/verify`, {
                     method: 'POST', headers, body: JSON.stringify({ challenge_id, credential, label: null })
                 });
@@ -4813,10 +4825,14 @@ async function _stepUpByPasskey(payload) {
         return (e && typeof e.detail === 'string') ? e.detail : otherwise;
     };
     try {
-        const start = await fetch(`${API_BASE}/auth/passkeys/step-up/options`, { method: 'POST', headers });
-        if (!start.ok) return { message: await said(start, 'Your passkey cannot be used right now.') };
-        const { challenge_id, options } = await start.json();
-        const credential = await Passkeys.get(options);
+        let offer = Passkeys.kept('step-up');
+        if (!offer) {
+            const start = await fetch(`${API_BASE}/auth/passkeys/step-up/options`, { method: 'POST', headers });
+            if (!start.ok) return { message: await said(start, 'Your passkey cannot be used right now.') };
+            offer = await start.json();
+        }
+        const { challenge_id, options } = offer;
+        const credential = await Passkeys.get(options, { keep: { place: 'step-up', answer: offer } });
         const resp = await fetch(`${API_BASE}/auth/second-factor/step-up`, {
             method: 'POST', headers, body: JSON.stringify({ ...payload, challenge_id, credential })
         });
@@ -11620,9 +11636,11 @@ function _passkeyAskBox(first) {
 
 // `confirmed`: the page has just come back from the provider's fresh sign-in for this.
 async function _addPasskey({ confirmed = false } = {}) {
+    // The vault's answer to the press before, where it came too late for it: who asks is proved already.
+    let start = Passkeys.kept('add');
     // An account with no factor and no password it could type proves a fresh sign-in at its provider first: the
     // page leaves for the provider and comes back here to go on.
-    const proof = _passkeyFirstProof;
+    const proof = start ? null : _passkeyFirstProof;
     if (!confirmed && proof && proof.kind === 'provider' && window.Sso) {
         const provider = (Array.isArray(proof.providers) ? proof.providers : [])[0];
         if (!provider) { showError('No sign-in of your organisation can confirm you here. Ask an administrator.'); return; }
@@ -11642,9 +11660,8 @@ async function _addPasskey({ confirmed = false } = {}) {
     const body = {};
     const ask = _passkeyAskChoice ? _passkeyAskBox(_passkeyAskChoice.first) : null;
     for (let attempt = 0; attempt < 2; attempt++) {
-        let start;
         try {
-            start = await apiRequest('/users/me/passkeys/register/options', {
+            start = start || await apiRequest('/users/me/passkeys/register/options', {
                 method: 'POST', silent: true, body: JSON.stringify(body)
             });
         } catch (e) {
@@ -11661,7 +11678,7 @@ async function _addPasskey({ confirmed = false } = {}) {
             return;
         }
         let credential;
-        try { credential = await Passkeys.create(start.options); }
+        try { credential = await Passkeys.create(start.options, { keep: { place: 'add', answer: start } }); }
         catch (e) { if (!Passkeys.cancelled(e)) showError(Passkeys.failureText(e)); return; }
         const label = await showPrompt('A name for this passkey, so you can tell it apart (for example, this laptop).',
             'Name your passkey', { defaultValue: '' });

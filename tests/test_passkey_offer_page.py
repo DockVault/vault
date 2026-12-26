@@ -61,7 +61,7 @@ const _markPasskeyUsedHere = (id) => { used = true; marked = id || ''; };
 window.PublicKeyCredential = { isUserVerifyingPlatformAuthenticatorAvailable: async () => checks };
 let made = [{ id: 'made' }];
 const created = [];
-window.Passkeys = global.Passkeys = { supported: () => true,
+window.Passkeys = global.Passkeys = { supported: () => true, kept: () => null,
     create: async (options) => { created.push(options); const a = made.shift(); if (a instanceof Error) throw a; return a; },
     cancelled: (e) => e.name === 'NotAllowedError', failureText: (e) => 'why: ' + e.name };
 const named = (name) => Object.assign(new Error(name), { name });

@@ -213,10 +213,11 @@ window.PasskeyOffer = (function () {
     }
 
     // The device makes the passkey and the vault keeps it. Answers {done} (what to say, and to put away what asked) or
-    // {said} (why there is none), or nothing where the session is no longer the one that asked (`still`).
-    async function make(started, still) {
+    // {said} (why there is none), or nothing where the session is no longer the one that asked (`still`). `keep`: for a
+    // press that has to be made again (static/js/passkeys.js).
+    async function make(started, still, keep) {
         let credential;
-        try { credential = await Passkeys.create(started.options); }
+        try { credential = await Passkeys.create(started.options, { keep }); }
         catch (e) {
             if (!still()) return null;
             if (e && e.name === 'InvalidStateError') {
@@ -271,11 +272,13 @@ window.PasskeyOffer = (function () {
     async function setUpHere() {
         const mine = session;
         const still = () => mine === session;
-        const typed = await password();
-        if (!typed || !still()) return;
+        let started = Passkeys.kept('here');         // the password was typed for it a moment ago
+        const typed = started ? '' : await password();
+        if (!(started || typed) || !still()) return;
         try {
-            const started = await options({ current_password: typed, asked_after_password: false, this_device: true });
-            const got = still() ? await make(started, still) : null;
+            started = started
+                || await options({ current_password: typed, asked_after_password: false, this_device: true });
+            const got = still() ? await make(started, still, { place: 'here', answer: started }) : null;
             if (got && got.done) { putAway(); showSuccess(got.done); }
             else if (got) showError(got.said);
         } catch (e) {

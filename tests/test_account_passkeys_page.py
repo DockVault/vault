@@ -79,8 +79,8 @@ let _passkeyAskChoice = null;
 // The one-press way (static/js/passkey-offer.js has its own tests).
 let can = false; const touched = [];
 window.PasskeyOffer = global.PasskeyOffer = { canSetUpHere: async () => can, setUpHere: async () => { touched.push(1); } };
-global.Passkeys = { supported: () => true, create: async () => ({ id: 'made' }), cancelled: () => false,
-                    failureText: (e) => String(e) };
+global.Passkeys = { supported: () => true, kept: () => null, create: async () => ({ id: 'made' }),
+                    cancelled: () => false, failureText: (e) => String(e) };
 let _passkeyFirstProof = null;
 let _passkeyAddConfirmed = false;
 // The bell.

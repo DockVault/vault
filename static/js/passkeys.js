@@ -80,20 +80,56 @@
         return out;
     }
 
-    // Make a passkey from the server's registration options ({publicKey: ...}); answers the credential JSON.
-    async function create(options) {
-        const cred = await navigator.credentials.create({ publicKey: creationOptions(options.publicKey) });
+    // A browser may open its passkey window only just after a press. Where the vault took long to answer, that press is
+    // over, and Safari refuses at once, in the words it has for a person who cancelled. Nobody cancels that fast: the
+    // page asks for another press, and what the vault answered waits for it, as asking again would take as long.
+    const A_PRESS_LASTS_MS = 1000;
+    const AT_ONCE_MS = 500;
+    let pressedAt = -Infinity;
+    let waiting = null;                     // {place, answer, until}: for the next press at `place`
+    ['click', 'keydown'].forEach((kind) => window.addEventListener(kind, (event) => {
+        if (event.isTrusted) pressedAt = performance.now();
+    }, { capture: true, passive: true }));
+
+    // The browser's own window. `keep`: {place, answer}, what to keep for a press that is asked for again.
+    async function ceremony(kind, request, keep) {
+        const called = performance.now();
+        const late = request.mediation !== 'conditional' && called - pressedAt > A_PRESS_LASTS_MS;
+        try { return await navigator.credentials[kind](request); }
+        catch (error) {
+            const refused = error && error.name === 'NotAllowedError' && !certificateRefused(error);
+            if (!late || !refused || performance.now() - called > AT_ONCE_MS) throw error;
+            // Not to the last moment: the person still has to press, and to answer the browser.
+            if (keep) waiting = { ...keep, until: Date.now() + ((Number(keep.answer.expires_in) || 300) - 30) * 1000 };
+            throw Object.assign(new DOMException(`Press again to ${kind === 'create' ? 'make' : 'use'} your passkey.`,
+                'NotAllowedError'), { pressAgain: true });
+        }
+    }
+
+    // What the vault answered at `place` for a press that was over by then: once, and while the vault takes it.
+    function kept(place) {
+        const had = waiting;
+        waiting = null;
+        const left = had && had.place === place ? Math.floor((had.until - Date.now()) / 1000) : 0;
+        return left > 0 ? { ...had.answer, expires_in: left } : null;
+    }
+
+    // Make a passkey from the server's registration options ({publicKey: ...}); answers the credential JSON. `keep`: as
+    // for the ceremony.
+    async function create(options, { keep } = {}) {
+        const cred = await ceremony('create', { publicKey: creationOptions(options.publicKey) }, keep);
         if (!cred) throw new DOMException('No passkey was made.', 'NotAllowedError');
         return credentialJSON(cred);
     }
 
     // Prove a passkey for the server's request options ({publicKey: ...}). conditional: offer the person's passkeys on
     // the username field (the browser waits until one is chosen; abort it with signal). Answers the credential JSON.
-    async function get(options, { conditional = false, signal } = {}) {
+    // `keep`: as for the ceremony.
+    async function get(options, { conditional = false, signal, keep } = {}) {
         const request = { publicKey: requestOptions(options.publicKey) };
         if (conditional) request.mediation = 'conditional';
         if (signal) request.signal = signal;
-        const cred = await navigator.credentials.get(request);
+        const cred = await ceremony('get', request, keep);
         if (!cred) throw new DOMException('No passkey was chosen.', 'NotAllowedError');
         return credentialJSON(cred);
     }
@@ -105,9 +141,10 @@
     }
 
     // Whether an error is the person cancelling (or the browser's own timeout, which it reports the same way) or a
-    // ceremony aborted by the page: nothing to show. A refusal for the certificate is not one: it says why.
+    // ceremony aborted by the page: nothing to show. A refusal for the certificate is not one: it says why. Nor is one
+    // for a press that was over: it asks for another.
     function cancelled(error) {
-        if (certificateRefused(error)) return false;
+        if (certificateRefused(error) || (error && error.pressAgain)) return false;
         return !!error && (error.name === 'NotAllowedError' || error.name === 'AbortError');
     }
 
@@ -117,12 +154,13 @@
             return 'Passkeys need this vault\'s certificate to be trusted by this browser. Ask whoever runs the vault '
                 + 'for a certificate your browser trusts.';
         }
+        if (error && error.pressAgain) return error.message;
         if (error && error.name === 'InvalidStateError') return 'This device already holds a passkey for your account.';
         if (error && error.name === 'SecurityError') return 'Passkeys need this vault opened at its own address over https.';
         if (error && error.name === 'NotSupportedError') return 'This device cannot make a passkey the vault accepts.';
         return 'The passkey did not work. Try again.';
     }
 
-    window.Passkeys = { supported, conditionalAvailable, create, get, cancelled, failureText,
+    window.Passkeys = { supported, conditionalAvailable, create, get, kept, cancelled, failureText,
         _codec: { toBuffer, toBase64url, credentialJSON } };
 })();
