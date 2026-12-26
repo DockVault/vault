@@ -285,9 +285,9 @@ sign-on needs an `https` address, and an IP address serves it where the provider
   sign in removes a passkey they do not know under Your account; every sign-in made with it ends. Neither the new
   password nor the removal ends what else whoever was in the account can have made: look at its SSH keys (in the
   account's row under Users, or under Your account), its temporary credentials (under **Temp Credentials**: deactivate
-  those the person did not make) and its registered devices (no page shows them: `GET /devices` lists a person's own,
-  and `DELETE /devices/{device_id}` removes one) before you unlock it. While the account is locked none of them signs
-  in; after that each does again.
+  those the person did not make) and its registered devices (no page lists them: under **Activity**, each "Device added"
+  of that person shows the device's id, and `DELETE /devices/{device_id}` removes it) before you unlock it. While the
+  account is locked none of them signs in; after that each does again.
 - **Roles whose passkeys must be device-bound** refuses a synced passkey for those roles when one is added and in
   a compliance step-up. Without direct attestation the authenticator's own word is taken for whether a key is
   synced.

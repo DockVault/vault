@@ -635,8 +635,9 @@ have made any of it:
 
 - its SSH keys, in the account's row under Users: remove those the person does not know;
 - its temporary credentials, under **Temp Credentials**: deactivate those the person did not make;
-- its registered devices, which no page shows: the person lists them with `GET /devices`, and removes
-  one with `DELETE /devices/{device_id}`, as an administrator can.
+- its registered devices, which no page lists: under **Activity**, each "Device added" of that person
+  shows the device's id, and `DELETE /devices/{device_id}` removes it. The person lists their own with
+  `GET /devices` once the account is unlocked, and can remove one the same way.
 
 A person who removes a passkey themselves, or sets a new password, is told in the app and by email how
 many of each the account has.
