@@ -24647,38 +24647,38 @@ def _shared_with_me_dict(db: Session, claim: ShareClaim, share: Share,
     }
 
 
-def _shared_available_dict(db: Session, share: Share) -> Optional[dict]:
-    """A DIRECT-PUSH share addressed to the current user (named users/departments audience) that they
-    have NOT claimed yet — an 'available' card they can claim in one click. Returns None if the vault is
-    no longer shareable (deleted / zero-knowledge / password-protected) or the shared file has expired,
-    so a stale push isn't offered."""
-    vault = db.query(Vault).filter(Vault.id == share.vault_id, Vault.is_active.is_(True)).first()
-    if not vault or getattr(vault, "type", "standard") == "zero_knowledge" or vault.password_hash:
-        return None
+def _shared_available_dicts(db: Session, shares) -> list:
+    """The DIRECT-PUSH shares addressed to the current user (named users/departments audience) that they
+    have NOT claimed yet, as 'available' cards they can claim in one click, in the order given and in a number
+    of queries that does not grow with them. Left out: a share whose vault is no longer shareable (deleted /
+    zero-knowledge / password-protected) or whose file has expired, so a stale push isn't offered."""
+    from sqlalchemy import func
+    vault_ids = {share.vault_id for share in shares}
+    # The columns alone first, so that no name is opened of a vault whose shares are not offered.
+    offered = {vid for vid, kind, password in db.query(Vault.id, Vault.type, Vault.password_hash).filter(
+        Vault.id.in_(vault_ids), Vault.is_active.is_(True)).all()
+        if kind != "zero_knowledge" and not password} if vault_ids else set()
+    shares = [share for share in shares if share.vault_id in offered]
+    names = _share_target_names(db, shares)
     # Nor is a push whose file has expired: it could only be refused at claim.
-    if share.target_type == "file" and not db.query(File.id).filter(
-            File.id == share.target_file_id, file_expiry.live_clause()).first():
-        return None
+    shares = [share for share in shares if share.target_type != "file" or share.target_file_id in names["file"]]
     # A share whose recipient cap is already full can never be claimed by a new recipient — don't offer
     # a dead-end 'Claim' card (the claim would just 409). First-come-first-served among the pushed set.
-    if share.max_recipients is not None:
-        active = db.query(ShareClaim).filter(
-            ShareClaim.share_id == share.id, ShareClaim.revoked.is_(False)).count()
-        if active >= share.max_recipients:
-            return None
-    target_name = None
-    if share.target_type == "folder" and share.target_folder_id:
-        f = db.query(Folder).filter(Folder.id == share.target_folder_id).first()
-        target_name = f.name if f else None
-    elif share.target_type == "file" and share.target_file_id:
-        x = db.query(File).filter(File.id == share.target_file_id,
-                                  file_expiry.live_clause()).first()
-        target_name = x.original_name if x else None
+    capped = [share.id for share in shares if share.max_recipients is not None]
+    taken = dict(db.query(ShareClaim.share_id, func.count(ShareClaim.id)).filter(
+        ShareClaim.share_id.in_(capped), ShareClaim.revoked.is_(False)).group_by(ShareClaim.share_id).all()
+    ) if capped else {}
+    return [_shared_available_dict(share, *_share_names_of(db, share, names)) for share in shares
+            if share.max_recipients is None or taken.get(share.id, 0) < share.max_recipients]
+
+
+def _shared_available_dict(share: Share, vault_name: Optional[str], target_name: Optional[str]) -> dict:
+    """One 'available' card (_shared_available_dicts)."""
     return {
         "claim_id": None,
         "share_id": str(share.id),
         "vault_id": str(share.vault_id),
-        "vault_name": vault.name,
+        "vault_name": vault_name,
         "target_type": share.target_type,
         "target_folder_id": str(share.target_folder_id) if share.target_folder_id else None,
         "target_file_id": str(share.target_file_id) if share.target_file_id else None,
@@ -24724,7 +24724,7 @@ async def list_shared_with_me(
 
     def offers(session, _user):
         """What decides, beside the shares, which of those addressed to them are offered: their departments, and how
-        the vaults and files stand (_shared_available_dict)."""
+        the vaults and files stand (_shared_available_dicts)."""
         from sqlalchemy import and_
         gids, _claimed, pushed = _shares_to(session, who)
         stand = pushed.order_by(None).outerjoin(Vault, Vault.id == Share.vault_id).outerjoin(
@@ -24777,13 +24777,9 @@ def _shares_received(db: Session, who, gids, rows, pushed) -> list:
                                      and _share_effective_status(share) != "expired"])
     out = [_shared_with_me_dict(db, claim, share, sharer_names, names) for claim, share in rows]
 
-    for share in pushed:
-        if sharing_policy.user_matches_claim_audience(
-                share.claim_audience, share.audience_user_ids, share.audience_department_ids,
-                who, gids):
-            d = _shared_available_dict(db, share)
-            if d is not None:
-                out.append(d)
+    out.extend(_shared_available_dicts(db, [
+        share for share in pushed if sharing_policy.user_matches_claim_audience(
+            share.claim_audience, share.audience_user_ids, share.audience_department_ids, who, gids)]))
     return out
 
 

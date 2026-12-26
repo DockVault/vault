@@ -640,7 +640,6 @@ _READ_PATHS = [
     (API, "def _claim_resolved_share(", 1),
     (API, "def _share_target_names(", 1),           # a list's names, all at once
     (API, "def _share_names_of(", 1),               # one share's names when no list loaded them
-    (API, "def _shared_available_dict(", 2),        # not offered, and no name
     (SFTP, "    def _resolve_file(", 1),             # stat, open, remove, rename
     (SFTP, "    def list_folder(", 1),
     (SERVICE, "    def _resolve_download(", 1),      # web download + preview, SFTP open, copy
@@ -678,6 +677,13 @@ def test_a_shares_card_takes_its_names_from_the_paths_that_consult_the_rule():
         body = _function(API, head)
         assert body.count("_share_names_of(db, share, names)") == 1, head
         assert "File" not in body.replace("_share_names_of", ""), head
+
+
+def test_a_share_not_opened_yet_is_offered_only_while_its_file_is_among_the_live_names():
+    body = _function(API, "def _shared_available_dicts(")
+    assert body.count("names = _share_target_names(db, shares)") == 1
+    assert 'share.target_type != "file" or share.target_file_id in names["file"]' in body
+    assert "File" not in body and "File" not in _function(API, "def _shared_available_dict(")
 
 
 def test_the_download_lookups_answer_404_before_any_bytes_or_budget():

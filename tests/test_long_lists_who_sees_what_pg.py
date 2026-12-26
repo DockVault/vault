@@ -271,6 +271,34 @@ def test_an_offer_that_ends_and_comes_back_is_there(signed_in, monkeypatch):
     assert _got(_answer(w, monkeypatch, ask))[2] == before
 
 
+@pytest.mark.parametrize("change", ("left the department", "withdrawn", "the vault has a password"))
+def test_what_is_not_offered_any_more_is_not_sent_though_its_card_was_made(signed_in, monkeypatch, change):
+    """Three shares are three parts, and the change comes after the first of them, that of the newest share."""
+    w = signed_in
+    w.who = "sam"
+    _run(w, m.ShareClaim.__table__.delete(), m.Share.__table__.delete())
+    sales = _insert(w, "groups", name="Sales")
+    _run(w, m.user_groups.insert().values(user_id=w.sam, group_id=sales, group_role="member"))
+    theirs = dict(claim_audience="departments", audience_user_ids=[], audience_department_ids=[str(sales)])
+    now = datetime.utcnow()
+    _share(w, "file", created_at=now - timedelta(hours=2), **theirs)
+    own = _share(w, "file", created_at=now - timedelta(hours=1))
+    newest = _share(w, created_at=now, **theirs)
+    ask = _shares(w, "list_shared_with_me", "sam")
+    before = [card["share_id"] for card in json.loads(_cards(w, monkeypatch, ask))]
+    assert len(before) == 3 and before[:2] == [str(newest), str(own)]
+    monkeypatch.setattr(ll, "PART_ROWS", 1)
+    shares, members = m.Share.__table__, m.user_groups
+    steps = _at(monkeypatch, {3: [{
+        "left the department": lambda: _run(w, members.delete().where(members.c.user_id == w.sam)),
+        "withdrawn": lambda: _run(w, shares.update().where(shares.c.id == newest).values(status="revoked")),
+        "the vault has a password": _vault(w, password_hash="x")}[change]]})
+    got = _got(_answer(w, monkeypatch, ask))[2]
+    assert got == _cards(w, monkeypatch, ask) and len(steps) >= 6 and _none_held(w)
+    left = [card["share_id"] for card in json.loads(got)]
+    assert str(newest) not in left and len(left) == {"left the department": 1, "withdrawn": 2}.get(change, 0)
+
+
 # ---------------------------------------------------------------------------------- the vaults somebody reaches
 
 @pytest.fixture
