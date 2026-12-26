@@ -13,9 +13,18 @@ refuses, in this order:
     BECAME_ADMIN_AFTER);
   * an administrator whose password someone else set (PASSWORD_NOT_OWN), or was one someone else set until less than
     14 days ago, or whose sign-in details someone else changed in the last 14 days (SIGN_IN_CHANGED): whoever did it
-    could sign in as them, make the password "theirs", and approve their own request.
+    could sign in as them, make the password "theirs", and approve their own request;
+  * the same with the roles the other way round: whoever could have signed in as the one who asked, when they asked
+    (CHANGED_REQUESTER; credential_changes.could_sign_in_as). It is kept with the request.
 refusal_reason() is that rule, pure: the caller reads the records it needs. What it reads about the approver's own
-sign-in comes from sign_in_refusals(), for every kind of approval.
+sign-in comes from sign_in_refusals(), for every kind of approval. The last one the callers add.
+
+A step that opens something (it gives access or a right, changes how someone signs in, makes a hold stand or lets what
+it kept be deleted) asks for the whole rule. A step that only keeps, narrows, closes or turns down (``stops``) is
+stopped by none of what is about the last 14 days of sign-in details, the decider's or the asker's: whoever changes a
+colleague's details would otherwise keep them from it for longer than what they would save lasts. A password somebody
+else set, and still knows, stops every step but turning down a sign-in change or an auditor's right, which any other
+administrator does. tests/test_second_person_steps.py has every step and which of the two it is.
 
 Compliance access applies the same rule to approving an auditor grant, approving or extending a case, and
 confirming or releasing a legal hold, with the auditor as the account the request is about (the subject), and
@@ -64,10 +73,15 @@ CHANGED_ACCOUNT = "changed"      # they made or approved a change to that accoun
 BECAME_ADMIN_AFTER = "after"     # they became an administrator after the request was made
 NEW_ADMIN = "new"                # they had been one for less than TENURE when it was made
 PASSWORD_NOT_OWN = "password"    # their current password was set by someone else
+CHANGED_REQUESTER = "asked_as"   # they could have signed in as the one who asked, when they asked
 SIGN_IN_CHANGED = "sign_in"      # it was until less than TENURE ago, or someone else changed their sign-in since then
 # That reason in words, for every place that shows one. "May have been": an update from before 0.40.0 cannot always tell.
 SIGN_IN_CHANGED_TEXT = ("in the last 14 days your password was, or may have been, one you had not chosen yourself, or "
                         "someone else changed how you sign in")
+# And when that ends and who else can, for compliance access. The host decides only where no administrator can.
+SIGN_IN_CHANGED_ENDS = ("It ends once 14 days have passed. Another administrator can do this now; where none can, "
+                        "the person who runs the server approves a right or a case, or confirms a hold (python "
+                        "dockvault.py cases)")
 
 # The refusals compliance access adds.
 MADE_BY_SUBJECT = "made_by_subject"      # the auditor made them an administrator
@@ -82,21 +96,23 @@ MADE_BY_PROPOSER = "made_by_proposer"    # whoever proposed the auditor's grant 
 MADE_PROPOSER = "made_proposer"          # they made whoever proposed the auditor's grant an administrator
 
 
-def sign_in_refusals(db, approvers: Iterable, now: Optional[datetime] = None) -> dict:
+def sign_in_refusals(db, approvers: Iterable, now: Optional[datetime] = None, *, stops: bool = False) -> dict:
     """{account id: PASSWORD_NOT_OWN, SIGN_IN_CHANGED or None} for ``approvers`` (accounts), in one query for all of
     them: whether someone else could have signed in as them lately. The 14 days are counted back from ``now``, not from
     the request, so they end for every approver, also about a case that stands for years. A change by the host operator
     counts as someone else's. A person's own (their password replaced by another of their own, their own reset link)
-    leaves no record and does not count."""
+    leaves no record and does not count. For a step that only ``stops`` something (the module docstring), only a
+    password somebody else set."""
     from app.core import credential_changes, password_origin
     now = now or credential_changes.utcnow()
     approvers = [a for a in approvers if a is not None]
-    changed = credential_changes.recent_by_account(db, [a.id for a in approvers], now)
+    changed = {} if stops else credential_changes.recent_by_account(db, [a.id for a in approvers], now)
 
     def reason(account):
         if password_origin.is_set_by_other(account):
             return PASSWORD_NOT_OWN
-        lately = account.id in changed or password_origin.set_by_other_ended_since(account, now - TENURE)
+        lately = not stops and (account.id in changed
+                                or password_origin.set_by_other_ended_since(account, now - TENURE))
         return SIGN_IN_CHANGED if lately else None
     return {a.id: reason(a) for a in approvers}
 

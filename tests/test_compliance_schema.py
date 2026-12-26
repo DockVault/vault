@@ -158,9 +158,11 @@ def test_the_new_tables_are_new_so_create_all_builds_them_and_no_start_statement
     """The tables were new in 0.34.0, so that release built them whole. 0.36.0 adds one column to auditor_grants
     (the passkeys an auditor right was approved with), which a deployment on 0.34.0 gets at start-up, and 0.37.0
     widens compliance_cases.legal_basis to the model's width; 0.40.0 adds the conversations an export carries to
-    compliance_exports. Nothing else alters these tables at start."""
+    compliance_exports, and 0.42.0 who could have started a case in its starter's name to compliance_cases. Nothing
+    else alters these tables at start."""
     source = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
-    added = {"auditor_grants": {"approved_credential_ids"}, "compliance_exports": {"chat_ids"}}
+    added = {"auditor_grants": {"approved_credential_ids"}, "compliance_exports": {"chat_ids"},
+             "compliance_cases": {"asked_as"}}
     widened = {"compliance_cases": {"legal_basis"}}
     for table in TABLES:
         for statement in re.findall(rf"ALTER TABLE (?:IF EXISTS )?{table}\b[^\n\"]*", source):

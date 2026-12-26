@@ -238,13 +238,13 @@ def effective_status(db, case, now: Optional[datetime] = None) -> str:
     return rules.effective_status(case.status, access_enabled=access_enabled(), auditor_live=live)
 
 
-def approver_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
-    """Why the administrator ``person`` may not approve, turn down, extend or close ``case`` as the independent
-    second person, or None (app/core/case_eligibility.py)."""
+def approver_refusal(db, case, person, now: Optional[datetime] = None, *, stops: bool = False) -> Optional[str]:
+    """Why the administrator ``person`` may not approve or extend ``case`` (``stops``: turn it down, narrow or close
+    it) as the independent second person, or None (app/core/case_eligibility.py)."""
     from app.core import case_eligibility
     if not acts_as_admin(person):
         return NOT_ALLOWED
-    return case_eligibility.approver_refusal(db, case, person, now)
+    return case_eligibility.approver_refusal(db, case, person, now, stops=stops)
 
 
 def independent_approvers(db, case, now: Optional[datetime] = None) -> list:
@@ -344,7 +344,7 @@ def request_case(db, auditor, *, purpose, legal_basis, justification, owner_note
                  hold: Optional[bool] = None, now: Optional[datetime] = None):
     """Ask for a case as ``auditor`` (whose right the caller found in force), in the caller's transaction. Returns
     the pending case. Raises CaseRefused."""
-    from app.core import auditor_rights, legal_holds
+    from app.core import auditor_rights, credential_changes, legal_holds
     from app.core.models import (ComplianceCase, ComplianceCasePerson, ComplianceCaseScope, ComplianceCaseVault,
                                  User)
     from app.core.security import seal_case_field
@@ -431,6 +431,7 @@ def request_case(db, auditor, *, purpose, legal_basis, justification, owner_note
         art9_condition=(art9_condition or None) if special_category else None,
         criminal_offence=bool(criminal_offence), justification_enc="", owner_note_enc="", auditor_id=auditor.id,
         auditor_username=auditor.username, grant_id=standing.grant.id, requested_at=now, access_days=days,
+        asked_as=credential_changes.kept_askers(db, auditor.id, now),
         hold_requested=bool(hold), can_export=bool(can_export),
         password_override=bool(password_override), files_from=files_from, files_to=files_to, created_at=now,
         updated_at=now, version=1)
@@ -482,8 +483,8 @@ def check_version(case, if_match) -> None:
         raise CaseRefused(VERSION_MISMATCH, code=412)
 
 
-def decision_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
-    """Why ``person`` (None: the server's operator) may not approve or turn down ``case`` now, or None."""
+def decision_refusal(db, case, person, now: Optional[datetime] = None, *, stops: bool = False) -> Optional[str]:
+    """Why ``person`` (None: the server's operator) may not approve (``stops``: turn down) ``case`` now, or None."""
     now = now or utcnow()
     if rules.step_refusal(case.status, rules.APPROVE):
         return rules.NOT_NOW
@@ -491,7 +492,11 @@ def decision_refusal(db, case, person, now: Optional[datetime] = None) -> Option
         return EXPIRED
     if person is None:
         return NOT_INDEPENDENT_HOST if independent_approvers(db, case, now) else None
-    return approver_refusal(db, case, person, now)
+    return approver_refusal(db, case, person, now, stops=stops)
+
+
+def turn_down_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
+    return decision_refusal(db, case, person, now, stops=True)
 
 
 def _refresh_owners(db, case) -> None:
@@ -657,7 +662,7 @@ def reject(db, case, *, by=None, reason: str, now: Optional[datetime] = None):
     now = now or utcnow()
     if not _clean(reason):
         raise CaseRefused(NO_REASON, code=422)
-    why = decision_refusal(db, case, by, now)
+    why = turn_down_refusal(db, case, by, now)
     if why:
         raise CaseRefused(why, code=403 if why not in (rules.NOT_NOW, EXPIRED, NOT_INDEPENDENT_HOST) else 409)
     name = by.username if by is not None else HOST_OPERATOR
@@ -745,7 +750,7 @@ def narrow_refusal(db, case, person, now: Optional[datetime] = None) -> Optional
         return rules.NOT_NOW
     if is_auditor_of(case, person):
         return None
-    return approver_refusal(db, case, person, now)
+    return approver_refusal(db, case, person, now, stops=True)
 
 
 def narrow(db, case, *, by, scope=None, chats=None, files_from=None, files_to=None, keep_range: bool = True,
@@ -887,14 +892,16 @@ def record_objection(db, case, *, by, text_: str, now: Optional[datetime] = None
 
 def close_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
     """Why ``person`` may not close ``case`` now, or None: its auditor (while they stand as they did, when a hold
-    stands: closing releases it), or an independent administrator."""
+    stands: closing releases it), or an independent administrator. While a hold stands, closing asks for all that its
+    release asks for: what it kept is deleted some days later."""
     from app.core import legal_holds
     now = now or utcnow()
     if rules.step_refusal(case.status, rules.CLOSE):
         return rules.NOT_NOW
+    held = bool(legal_holds.standing(db, case.id))
     if is_auditor_of(case, person):
-        return legal_holds.starter_refusal(db, case, person, now) if legal_holds.standing(db, case.id) else None
-    return approver_refusal(db, case, person, now)
+        return legal_holds.starter_refusal(db, case, person, now) if held else None
+    return approver_refusal(db, case, person, now, stops=not held)
 
 
 def _counts_since_approval(db, case) -> tuple:
@@ -1160,7 +1167,7 @@ def case_view(db, case, viewer, *, now: Optional[datetime] = None, detail: bool 
     if light:
         return out
     out["you_may"] = {"approve": may(lambda d, c, p, n: decision_refusal(d, c, p, n) if admin else NOT_ALLOWED),
-                    "reject": may(lambda d, c, p, n: decision_refusal(d, c, p, n) if admin else NOT_ALLOWED),
+                    "reject": may(lambda d, c, p, n: turn_down_refusal(d, c, p, n) if admin else NOT_ALLOWED),
                     "extend": may(extend_refusal), "narrow": may(narrow_refusal), "close": may(close_refusal),
                     "withdraw": may(lambda d, c, p, n: (None if is_auditor_of(c, p) and c.status == rules.PENDING
                                                         else NOT_ALLOWED)),

@@ -50,9 +50,10 @@ REFUSAL_TEXTS = {
     "changed": "You made or approved a change to this account's sign-in details in the last 14 days.",
     "after": "You became an administrator after this request was made.",
     "new": "You have been an administrator for less than 14 days.",
-    "password": ("Your current password was set by someone else. Set one of your own; you can decide such requests 14 "
-                 "days after that."),
-    "sign_in": f"You cannot decide this: {SIGN_IN_CHANGED_TEXT}.",
+    "password": ("Your current password was set by someone else. Set one of your own: you can deny such requests then, "
+                 "and approve them 14 days after that."),
+    "sign_in": (f"You cannot approve this: {SIGN_IN_CHANGED_TEXT}. It ends once 14 days have passed. Another "
+                "administrator can approve it."),
 }
 
 
@@ -569,22 +570,24 @@ def expire_due(db, *, now: Optional[datetime] = None) -> int:
     return len(expired)
 
 
-def approver_refusal(db, approver, request, now: Optional[datetime] = None) -> Optional[str]:
+def approver_refusal(db, approver, request, now: Optional[datetime] = None, *, stops: bool = False) -> Optional[str]:
     """Why ``approver`` may not decide ``request``, as a reason code, or None: the approver rules of the credential
-    changes with no requester (a sign-in asked), and the account must be able to act."""
+    changes with no requester (a sign-in asked), and the account must be able to act. ``stops``: denying it."""
     from app.core import admin_grants, independence
     from app.core import credential_changes as cc
     if not cc.can_approve(approver):
         return "cannot_act"
     grants = admin_grants.of(db, [approver.id])
-    changed = cc.changers(db, request.user_id, request.requested_at - cc.WINDOW)
+    changed = set() if stops else cc.changers(db, request.user_id, request.requested_at - cc.WINDOW)
     return independence.refusal_reason(approver.id, requester_id=None, approver_grant=grants.get(approver.id),
                                        requester_grant=None, changed=changed, requested_at=request.requested_at,
                                        target_id=request.user_id,
-                                       approver_sign_in=independence.sign_in_refusals(db, [approver], now)[approver.id])
+                                       approver_sign_in=independence.sign_in_refusals(
+                                           db, [approver], now, stops=stops)[approver.id])
 
 
-def decision_refusal(db, request, approver, *, now: Optional[datetime] = None) -> Optional[Conflict]:
+def decision_refusal(db, request, approver, *, now: Optional[datetime] = None,
+                     stops: bool = False) -> Optional[Conflict]:
     """Why ``request`` cannot be decided by ``approver`` now, or None."""
     from app.core.models import SsoGroupMapping, SsoProvider, User
     from app.services.sso_sign_in import account_usable
@@ -617,7 +620,7 @@ def decision_refusal(db, request, approver, *, now: Optional[datetime] = None) -
     held_by_rule = auditor_rights.promotion_refusal(db, user)
     if held_by_rule:
         return Conflict("auditor_right", held_by_rule)
-    why = approver_refusal(db, approver, request, now)
+    why = approver_refusal(db, approver, request, now, stops=stops)
     if why is not None:
         return Conflict(why, REFUSAL_TEXTS.get(why, "You may not decide this request."))
     return None
@@ -627,10 +630,10 @@ def denial_refusal(db, request, approver, *, now: Optional[datetime] = None) -> 
     """Why ``request`` cannot be denied by ``approver`` now, or None. As for an approval, except that a request
     which can no longer be approved (:data:`NO_LONGER_GRANTABLE`) can still be denied by an administrator who may
     decide it: refused for both, it stayed in the list for its seven days with nothing anybody could do to it."""
-    conflict = decision_refusal(db, request, approver, now=now)
+    conflict = decision_refusal(db, request, approver, now=now, stops=True)
     if conflict is None or conflict.code not in NO_LONGER_GRANTABLE:
         return conflict
-    why = approver_refusal(db, approver, request, now)
+    why = approver_refusal(db, approver, request, now, stops=True)
     return Conflict(why, REFUSAL_TEXTS.get(why, "You may not decide this request.")) if why is not None else None
 
 

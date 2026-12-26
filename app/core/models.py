@@ -4749,6 +4749,9 @@ class ComplianceCase(Base):
     auditor_username = Column(String(255), nullable=False)
     grant_id = Column(UUID(as_uuid=True), ForeignKey('auditor_grants.id', ondelete='SET NULL'), nullable=True)
     requested_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    # Who could have started it in that account's name (credential_changes.could_sign_in_as): ids, as text. NULL on a
+    # case from before 0.42.0.
+    asked_as = Column(JSON(none_as_null=True), nullable=True)
     # When someone else first changed the sign-in details of the account that started the case, after it started,
     # and how (legal_holds.after_starter_change): kept with the case, so it outlives the change's own record
     # (deleted 14 days after it applied) and the account's flags (cleared when it sets its own password again).

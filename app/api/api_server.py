@@ -8907,6 +8907,12 @@ def _approval_refusal_text(reason, requester, *, short=False) -> str:
         return ("Your current password was set by someone else, who may still know it, so you cannot approve "
                 "changes to other people's sign-in details. Set a password of your own, in Your account or with a "
                 f"reset link from the sign-in page; you can approve such changes 14 days after that. {_OTHERS_CAN}")
+    if reason == cc.CHANGED_REQUESTER:
+        if short:
+            return f"You cannot approve this: you could have signed in as {requester} when they asked."
+        return (f"You could have signed in as {requester} when they asked, so you cannot approve their request: in the "
+                "14 days before, you had changed how they sign in, directly or through another administrator, or they "
+                f"used a password you had set. {_OTHERS_CAN}")
     if reason == cc.SIGN_IN_CHANGED:
         said = f"You cannot approve this: {SIGN_IN_CHANGED_TEXT}."
         return said if short else (f"{said} Whoever did could have signed in as you. It ends once 14 days have "
@@ -8952,6 +8958,9 @@ def _no_approver_text(refusals, target_name) -> str:
     if not_own:
         clauses.append(f"{_names_text(not_own)} {'holds a password' if len(not_own) == 1 else 'hold passwords'} "
                        "someone else set")
+    if by_reason.get(cc.CHANGED_REQUESTER):
+        clauses.append(f"{_names_text(by_reason[cc.CHANGED_REQUESTER])} could have signed in as you in the last 14 days, "
+                       "after changing how you sign in or setting the password you use")
     lately = by_reason.get(cc.SIGN_IN_CHANGED)
     if lately:
         clauses.append(f"in the last 14 days {_names_text(lately)} had, or may have had, a password they had not "
@@ -8959,13 +8968,13 @@ def _no_approver_text(refusals, target_name) -> str:
     return "; ".join(clauses)
 
 
-def _credential_request_dict(change, target_username, viewer_id=None, db=None) -> dict:
+def _credential_request_dict(change, target_username, viewer_id=None, db=None, sign_in=None) -> dict:
     """A held request as the lists show it. With ``db``, whether the viewer may approve it follows the
-    administrator records too (credential_changes.approval_refusal); without, only who asked."""
+    administrator records too (credential_changes.approval_refusal, and its ``sign_in``); without, only who asked."""
     from app.core import credential_changes as cc
     refusal = None
     if viewer_id is not None and db is not None:
-        refusal = cc.approval_refusal(db, change, viewer_id)
+        refusal = cc.approval_refusal(db, change, viewer_id, sign_in=sign_in)
     can_approve = viewer_id is not None and (refusal is None if db is not None else cc.may_approve(change, viewer_id))
     return {
         "id": str(change.id),
@@ -18920,8 +18929,9 @@ async def list_credential_requests(
     rows = cc.open_requests(db)
     names = dict(db.query(User.id, User.username).filter(
         User.id.in_([r.target_user_id for r in rows])).all()) if rows else {}
-    return {"requests": [_credential_request_dict(r, names.get(r.target_user_id), current_user.id, db=db)
-                         for r in rows]}
+    sign_in = cc.sign_in_refusals(db, [current_user]) if rows else None     # the viewer's own answer: once per list
+    return {"requests": [_credential_request_dict(r, names.get(r.target_user_id), current_user.id, db=db,
+                                                  sign_in=sign_in) for r in rows]}
 
 
 @app.post("/admin/credential-requests/{change_id}/approve")
@@ -18936,7 +18946,8 @@ async def approve_credential_request(
     """Approve a held credential change: it is made as it was asked for. Only an administrator
     independent of it may: not the one who asked, not one who made a change to that account within 14
     days of the request, not one in the asker's lineage nor with the asker in theirs, and one who had
-    been an administrator for 14 days when it was asked for (app/core/credential_changes.py). The
+    been an administrator for 14 days when it was asked for, and nobody who could have signed in as the
+    other: neither the asker nor the approver (app/core/credential_changes.py). The
     refusal (403) says which of those applied."""
     from app.core import credential_changes as cc
     change, target = _open_credential_request(db, change_id)
@@ -38147,6 +38158,8 @@ def _run_lightweight_migrations():
             "ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS asked_after_password BOOLEAN",
             # When its owner was told that a rule asks for it (see WebAuthnCredential in models.py). Nullable.
             "ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS asked_told_at TIMESTAMP",
+            # Who could have started a case in its starter's name (see ComplianceCase in models.py). Nullable.
+            "ALTER TABLE compliance_cases ADD COLUMN IF NOT EXISTS asked_as JSON",
             # Whether a passkey was registered under direct attestation (see WebAuthnCredential in models.py).
             "ALTER TABLE webauthn_credentials ADD COLUMN IF NOT EXISTS attested BOOLEAN NOT NULL DEFAULT FALSE",
             # The address a passkey was made at (see WebAuthnCredential in models.py). For a database whose table

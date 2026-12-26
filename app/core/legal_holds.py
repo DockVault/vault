@@ -139,7 +139,8 @@ TEXTS = {
     ind.OWN_ACCOUNT: "you started the case",
     ind.MADE_BY_REQUESTER: "the person who started the case made you an administrator",
     ind.MADE_REQUESTER: "you made the person who started the case an administrator",
-    ind.CHANGED_ACCOUNT: "you changed the sign-in details of the person who started the case recently",
+    ind.CHANGED_ACCOUNT: ("you could have signed in as the person who started the case when they started it, or "
+                          "changed how they sign in since"),
     ind.BECAME_ADMIN_AFTER: "you became an administrator after the case started",
     ind.NEW_ADMIN: "you had been an administrator for less than 14 days when the case started",
     ind.PASSWORD_NOT_OWN: "your own password was set by someone else",
@@ -221,17 +222,17 @@ def concerned(db, case) -> set:
 
 # --------------------------------------------------------------------------- who may decide
 
-def decider_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
+def decider_refusal(db, case, person, now: Optional[datetime] = None, *, stops: bool = False) -> Optional[str]:
     """Why the administrator ``person`` may not confirm, release, review or undo the release of ``case``'s holds as
     the independent second person, or None. The one rule (app/core/independence.py) with whoever started the case
     (its auditor, or the administrator who placed a hold-only case) as the one who asked and the account it is
-    about; for a case of an auditor's grant, the grant's exclusions too (case_eligibility)."""
-    from app.core import admin_grants, credential_changes as cc
+    about; for a case of an auditor's grant, the grant's exclusions too (case_eligibility). ``stops``: the step only
+    keeps what a hold keeps."""
+    from app.core import admin_grants, case_eligibility, credential_changes as cc
     from app.core.models import User
     now = now or utcnow()
     if case.grant_id is not None:
-        from app.core import case_eligibility
-        return case_eligibility.approver_refusal(db, case, person, now)
+        return case_eligibility.approver_refusal(db, case, person, now, stops=stops)
     if not cc.can_approve(person):
         return "not_able"
     from app.core.auditor_rights import creator_of
@@ -243,8 +244,8 @@ def decider_refusal(db, case, person, now: Optional[datetime] = None) -> Optiona
         person.id, requester_id=case.auditor_id, subject_id=case.auditor_id,
         approver_grant=records.get(person.id), requester_grant=records.get(case.auditor_id),
         subject_grant=records.get(case.auditor_id),
-        changed=cc.changers(db, case.auditor_id, min(requested_at, now) - cc.WINDOW), requested_at=requested_at,
-        approver_sign_in=ind.sign_in_refusals(db, [person], now)[person.id],
+        changed=case_eligibility.starter_changers(db, case, now, stops=stops), requested_at=requested_at,
+        approver_sign_in=ind.sign_in_refusals(db, [person], now, stops=stops)[person.id],
         subject_created_by=creator, creator_grant=creator_grant,
         credential_changers=[], concerned=concerned(db, case), proposer_id=None)
 
@@ -784,7 +785,7 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
     """Open a hold-only case holding ``vault_ids`` at once, and with them ``chats`` (the chat items of a case's
     scope: a person's chats, a secure room's channels), placed by ``placer``, in the caller's transaction (the caller
     commits). Raises HoldRefused."""
-    from app.core import auditor_rights, case_chats, case_numbers, cases
+    from app.core import auditor_rights, case_chats, case_numbers, cases, credential_changes
     from app.core.case_eligibility import owners_of
     from app.core.models import (ComplianceCase, ComplianceCasePerson, ComplianceCaseScope, ComplianceCaseVault,
                                  LegalHoldVault)
@@ -834,6 +835,7 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
                           lia_reference=_clean(lia_reference)[:255] or None, auditor_id=placer.id,
                           auditor_username=placer.username, justification_enc="", owner_note_enc="",
                           grant_id=standing_grant.grant.id if standing_grant.live else None,
+                          asked_as=credential_changes.kept_askers(db, placer.id, now),
                           requested_at=now, hold_requested=True, access_days=0,
                           settings_at_approval=cs.snapshot(), created_at=now, updated_at=now)
     case.justification_enc = seal_case_field(case.id, _clean(justification)[:TEXT_MAX], "justification")
@@ -939,12 +941,12 @@ def confirm(db, case, *, by=None, now: Optional[datetime] = None) -> int:
 # --------------------------------------------------------------------------- reviewing
 
 def review_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[str]:
-    """Why ``person`` may not say that ``case``'s hold is still needed, or None: as for a release."""
+    """Why ``person`` may not say that ``case``'s hold is still needed, or None: as for a release, but it only keeps."""
     if not standing(db, case.id):
         return NOTHING_TO_REVIEW
     if is_case_auditor(case, person):
         return starter_refusal(db, case, person, now)
-    return decider_refusal(db, case, person, now)
+    return decider_refusal(db, case, person, now, stops=True)
 
 
 def review(db, case, *, by, now: Optional[datetime] = None) -> int:
@@ -1107,7 +1109,9 @@ def undo_refusal(db, case, person, now: Optional[datetime] = None) -> Optional[s
         return NOTHING_TO_UNDO
     if any(h.purge_after is None or h.purge_after <= now for h in holds):
         return UNDO_TOO_LATE
-    return decider_refusal(db, case, person, now)
+    # It only keeps: whoever changed a colleague's sign-in details and released the hold alone would otherwise keep
+    # them from undoing it until after the purge.
+    return decider_refusal(db, case, person, now, stops=True)
 
 
 def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:

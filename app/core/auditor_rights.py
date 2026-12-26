@@ -93,7 +93,10 @@ TEXTS = {
     ind.BECAME_ADMIN_AFTER: "you became an administrator after it was proposed",
     ind.NEW_ADMIN: "you had been an administrator for less than 14 days when it was proposed",
     ind.PASSWORD_NOT_OWN: "your own password was set by someone else",
-    ind.SIGN_IN_CHANGED: ind.SIGN_IN_CHANGED_TEXT,
+    ind.SIGN_IN_CHANGED: f"{ind.SIGN_IN_CHANGED_TEXT}. {ind.SIGN_IN_CHANGED_ENDS}",
+    ind.CHANGED_REQUESTER: ("you could have signed in as the administrator who proposed it: in the 14 days before, you "
+                            "had changed how they sign in, directly or through another administrator, or they used a "
+                            "password you had set"),
     ind.MADE_BY_SUBJECT: "the account made you an administrator",
     ind.MADE_SUBJECT: "you made the account an administrator",
     ind.CREATED_SUBJECT: "you created the account, so you knew its first password",
@@ -311,6 +314,8 @@ def approver_refusal(db, grant, approver, now: Optional[datetime] = None) -> Opt
         return ind.MADE_REQUESTER
     if who in {ind._as_text(x) for x in (kept.get("changed") or [])}:
         return ind.CHANGED_ACCOUNT
+    if who in {ind._as_text(x) for x in (kept.get("asked_as") or [])}:
+        return ind.CHANGED_REQUESTER
     return None
 
 

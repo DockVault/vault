@@ -42,6 +42,7 @@ pytestmark = pytest.mark.unit
 
 APP = Path(__file__).resolve().parent.parent / "app"
 DAY, SECOND = timedelta(days=1), timedelta(seconds=1)
+PER_REQUEST = 3     # the questions to the database each waiting request of a list costs, as in 0.41.0
 OWN, CHOSEN, AGAIN = "Bobs-Own-Pass-8x!", "Mallory-Chose-8x!", "Mallory-As-Bob-8x!"
 SAID = ("in the last 14 days your password was, or may have been, one you had not chosen yourself, or someone else "
         "changed how you sign in")
@@ -233,8 +234,11 @@ class AHold:
 class ADirectoryRequest:
     """carol's sign-in through a provider whose group is mapped to the administrator role. mallory changed her
     sign-in details, so only bob may decide."""
+    changed = True
+
     def __init__(self, db, people):
-        _edit(db, people.mallory, people.carol, password="Carols-New-8x!")
+        if self.changed:
+            _edit(db, people.mallory, people.carol, password="Carols-New-8x!")
         provider = m.SsoProvider(id=uuid.uuid4(), kind="oidc", name="contoso", state="enabled",
                                  policy={"sso_admin_mapping": True})
         now = datetime.utcnow()
@@ -245,7 +249,7 @@ class ADirectoryRequest:
 
     def listed(self, db, who):
         (row,) = sso_routes.list_admin_requests(current_user=who, db=db)["held"]
-        assert row["you_may_deny"] is row["you_may_decide"]
+        assert row["you_may_deny"] is True, "turning it down is nobody else's to stop"
         return row["you_may_decide"], row["refusal"]
 
     def approve(self, db, who):
@@ -391,6 +395,77 @@ def test_the_host_may_step_in_for_compliance_once_nobody_is_left(db, people, kin
     assert independent(db, waiting.row) == [], "the host's tool approves exactly then"
 
 
+# --------------------------------------------------------------------------- the roles the other way round
+# bob decides, as himself, what was asked in the name of somebody he could have signed in as.
+
+def _address_changed_by(who, whom, *, days=10):
+    def did(db, people):
+        when = cc.utcnow() - days * DAY
+        db.add(m.CredentialChange(target_user_id=getattr(people, whom).id, kind=cc.EMAIL, status=cc.MADE,
+                                  requested_at=when, applied_at=when, requested_by_id=getattr(people, who).id,
+                                  requested_by_name=who))
+    return did
+
+
+def _password_set_long_ago(db, people):
+    po.set_by_other(people.mallory, people.bob.id, now=cc.utcnow() - 300 * DAY)
+
+
+def _through_a_colleague(db, people):
+    people.zoe = _user(db, "zoe", m.RoleEnum.ADMIN)
+    _address_changed_by("bob", "zoe")(db, people)
+    _address_changed_by("zoe", "mallory")(db, people)
+
+
+# What bob did, by who asks: an administrator (mallory), or for a case its auditor (uma).
+COULD_HAVE_ASKED = [
+    *[(kind, did) for kind in (ASignInChange, AnAuditorsRight, AHold)
+      for did in (_address_changed_by("bob", "mallory"), _password_set_long_ago, _through_a_colleague)],
+    (ACase, _address_changed_by("bob", "uma")),
+]
+
+
+@pytest.mark.parametrize("kind,did", COULD_HAVE_ASKED)
+def test_who_could_have_asked_in_the_askers_name_does_not_approve(db, people, kind, did):
+    """In the list and by the route, and still when the records it was read from are gone: a change's is deleted 14 days
+    after it, and mallory's password is "hers" again once anybody who knows it replaced it."""
+    did(db, people)
+    db.commit()
+    waiting = kind(db, people)
+    reason = {ASignInChange: cc.CHANGED_REQUESTER, AnAuditorsRight: ind.CHANGED_REQUESTER}.get(kind, ind.CHANGED_ACCOUNT)
+    for _ in range(2):
+        may, why = waiting.listed(db, people.bob)
+        assert may is False and "ou could have signed in as " in why
+        with pytest.raises(HTTPException) as refused:
+            waiting.approve(db, people.bob)
+        assert refused.value.status_code == 403
+        assert waiting.refusal(db, people.bob, cc.utcnow()) == reason
+        db.query(m.CredentialChange).filter(m.CredentialChange.status == cc.MADE).delete()
+        po.set_by_self(people.mallory, now=cc.utcnow())
+        db.commit()
+
+
+@pytest.mark.parametrize("kind", [ASignInChange, AnAuditorsRight, ACase, AHold])
+def test_what_somebody_else_did_to_the_asker_or_long_ago_refuses_nobody(db, people, kind):
+    people.zoe = _user(db, "zoe", m.RoleEnum.ADMIN)
+    _address_changed_by("zoe", "uma" if kind is ACase else "mallory")(db, people)
+    _address_changed_by("bob", "uma" if kind is ACase else "mallory", days=15)(db, people)
+    db.commit()
+    assert kind(db, people).listed(db, people.bob) == (True, None)
+
+
+def test_a_change_asked_for_that_only_who_could_have_asked_it_could_approve_is_refused_at_once(db, people):
+    """With two administrators the second change says why nobody may approve it, and what is left."""
+    _address_changed_by("bob", "mallory")(db, people)
+    _address_changed_by("mallory", "carol")(db, people)
+    db.commit()
+    with pytest.raises(HTTPException) as refused:
+        _edit(db, people.mallory, people.carol, email="another@example.com")
+    assert refused.value.status_code == 409
+    assert "bob could have signed in as you in the last 14 days" in refused.value.detail
+    assert "python dockvault.py accounts" in refused.value.detail
+
+
 # --------------------------------------------------------------------------- one place, asked once
 
 def _count(db, fn):
@@ -425,6 +500,37 @@ def test_the_lists_do_not_ask_the_database_once_per_administrator(db, people):
     assert len(admins) == 14 and _count(db, lambda: ind.sign_in_refusals(db, admins)) == 1
 
 
+def test_the_list_of_waiting_requests_reads_the_viewers_own_sign_in_once(db, people):
+    """However many wait: one question to the database about the viewer, and each request costs what it cost before the
+    viewer's own sign-in counted."""
+    mallory, bob = people.mallory.id, people.bob.id
+
+    def listed(waiting):
+        while db.query(m.CredentialChange).filter(m.CredentialChange.status == cc.HELD).count() < waiting:
+            who = _user(db, f"person{waiting}-{uuid.uuid4().hex[:6]}")
+            cc.hold(db, kind=cc.EMAIL, target_id=who.id, requester_id=mallory, requester_name="mallory", summary="s",
+                    payload={"email": "elsewhere@example.com"})
+            db.commit()
+        db.expunge_all()     # as a request finds it
+        viewer = db.get(m.User, bob)
+        asked = []
+        real = ind.sign_in_refusals
+
+        def reads(*a, **k):
+            asked.append(1)
+            return real(*a, **k)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(cc, "sign_in_refusals", reads)
+            count = _count(db, lambda: rows.extend(
+                run_coroutine(api.list_credential_requests(current_user=viewer, db=db))["requests"]))
+        assert len(asked) == 1 and len(rows) == waiting and all(r["can_approve"] for r in rows)
+        rows.clear()
+        return count
+    rows = []
+    one, five, ten = listed(1), listed(5), listed(10)
+    assert (five - one, ten - five) == (4 * PER_REQUEST, 5 * PER_REQUEST), (one, five, ten)
+
+
 def test_every_approval_asks_the_one_place():
     """No caller of the rule reads the approver's sign-in for itself: what it hands over is sign_in_refusals()'s."""
     calls = {}
@@ -440,10 +546,10 @@ def test_every_approval_asks_the_one_place():
                 calls.setdefault(path.name, set()).add(ast.unparse(handed))
     assert calls == {
         "auditor_rights.py": {"ind.sign_in_refusals(db, [approver], now)[approver.id]"},
-        "case_eligibility.py": {"ind.sign_in_refusals(db, [approver], now)[approver.id]"},
+        "case_eligibility.py": {"ind.sign_in_refusals(db, [approver], now, stops=stops)[approver.id]"},
         "credential_changes.py": {"sign_in[a.id]", "approver_sign_in"},
-        "legal_holds.py": {"ind.sign_in_refusals(db, [person], now)[person.id]"},
-        "sso_groups.py": {"independence.sign_in_refusals(db, [approver], now)[approver.id]"},
+        "legal_holds.py": {"ind.sign_in_refusals(db, [person], now, stops=stops)[person.id]"},
+        "sso_groups.py": {"independence.sign_in_refusals(db, [approver], now, stops=stops)[approver.id]"},
     }
     source = (APP / "core" / "credential_changes.py").read_text(encoding="utf-8")
     assert source.count("sign_in = sign_in_refusals(db, ") == 3

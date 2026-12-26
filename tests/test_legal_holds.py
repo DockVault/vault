@@ -459,7 +459,7 @@ def test_an_administrator_who_changed_the_starters_sign_in_details_decides_nothi
     at = NOW + timedelta(hours=1)
     assert holds.confirm_refusal(db, case, people.bob, at) == ind.CHANGED_ACCOUNT
     assert holds.release_refusal(db, case, people.bob, at) == ind.CHANGED_ACCOUNT
-    assert holds.review_refusal(db, case, people.bob, at) == ind.CHANGED_ACCOUNT
+    assert holds.review_refusal(db, case, people.bob, at) is None, "saying that it is still needed only keeps"
     carl = _user(db, "carl", m.RoleEnum.ADMIN)
     assert holds.confirm_refusal(db, case, carl, at) is None
 
@@ -478,10 +478,13 @@ def test_for_an_auditors_case_the_grants_exclusions_decide(db, people, monkeypat
     from app.core import case_eligibility
     asked = []
     monkeypatch.setattr(case_eligibility, "approver_refusal",
-                        lambda db_, case, person, now=None: asked.append(person.username) or ind.PROPOSED)
+                        lambda db_, case, person, now=None, *, stops: asked.append((person.username, stops))
+                        or ind.PROPOSED)
     case = _place(db, people.ada, [people.v1])
     case.grant_id = uuid.uuid4()
-    assert holds.decider_refusal(db, case, people.bob, NOW) == ind.PROPOSED and asked == ["bob"]
+    assert holds.decider_refusal(db, case, people.bob, NOW) == ind.PROPOSED
+    assert holds.decider_refusal(db, case, people.bob, NOW, stops=True) == ind.PROPOSED
+    assert asked == [("bob", False), ("bob", True)]
 
 
 def test_the_host_confirms_as_the_operator_when_no_administrator_could(db, people, clock_after_placing):

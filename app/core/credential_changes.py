@@ -37,7 +37,10 @@ the rule compliance access shares, with the records in app/core/admin_grants.py)
      takes such a password back as well; an administrator created with one keeps it until they set their
      own.) It has been theirs for 14 days, and nobody else, the host operator included, changed their
      sign-in details in that time: whoever set the password could sign in as them and replace it with
-     one that counts as theirs. With nobody left who may approve, the host tool can.
+     one that counts as theirs;
+  6. could not have signed in as the one who asked when they asked: the same trick with the roles the
+     other way round (could_sign_in_as, kept with the request).
+With nobody left who may approve, the host tool can.
 
 Only an administrator's second change is held. A user given the permission to manage users can make
 a first change to an ordinary user's account, but a second one within the window is refused when asked
@@ -79,13 +82,13 @@ change (and the approval that applies a held one) live in app/api/api_server.py 
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Set
 
-from app.core import account_targets
+from app.core import account_targets, password_origin
 from app.core.admin_power import holds_admin_role
 from app.core.models import CredentialChange, RoleEnum, User
 # The rule on who may approve, and its reasons, are shared with compliance access (app/core/independence.py).
 from app.core.independence import (  # noqa: F401 -- these names are this module's as well
-    ASKED, BECAME_ADMIN_AFTER, CHANGED_ACCOUNT, MADE_BY_REQUESTER, MADE_REQUESTER, NEW_ADMIN, OWN_ACCOUNT,
-    PASSWORD_NOT_OWN, REQUESTER_GONE, SIGN_IN_CHANGED, TENURE, refusal_reason, sign_in_refusals)
+    ASKED, BECAME_ADMIN_AFTER, CHANGED_ACCOUNT, CHANGED_REQUESTER, MADE_BY_REQUESTER, MADE_REQUESTER, NEW_ADMIN,
+    OWN_ACCOUNT, PASSWORD_NOT_OWN, REQUESTER_GONE, SIGN_IN_CHANGED, TENURE, refusal_reason, sign_in_refusals)
 
 WINDOW = timedelta(days=14)
 HOLD = timedelta(days=7)
@@ -334,6 +337,26 @@ def changers(db, target_id, since: datetime) -> Set:
     return out
 
 
+def could_sign_in_as(db, account_id, at: datetime) -> Set:
+    """The administrators who could have signed in as ``account_id`` around ``at``, and so have asked in its name: who
+    changed its sign-in details in the 14 days before, whoever set the password it still holds, and whoever could have
+    signed in as one of those. A request keeps them when it is made: a change's record is deleted 14 days after it, and
+    a password is "their own" again once anybody who knows it has replaced it."""
+    found, look = set(), {account_id} - {None}
+    while look:
+        people = set().union(*(changers(db, one, at - WINDOW) for one in look))
+        people |= {a.password_set_by for a in db.query(User).filter(User.id.in_(look))
+                   if password_origin.is_set_by_other(a)}
+        look = people - found - {None}
+        found |= look
+    return found
+
+
+def kept_askers(db, account_id, at: datetime) -> List[str]:
+    """could_sign_in_as() as a request keeps it."""
+    return sorted(str(x) for x in could_sign_in_as(db, account_id, at))
+
+
 def refusals(db, requester_id, *, target_id=None, requested_at: Optional[datetime] = None,
              now: Optional[datetime] = None) -> Dict:
     """{administrator: why they may not approve, or None when they may} for every administrator other
@@ -347,17 +370,19 @@ def refusals(db, requester_id, *, target_id=None, requested_at: Optional[datetim
     grants = admin_grants.of(db, [a.id for a in admins] + [requester_id])
     changed = changers(db, target_id, min(requested_at, now) - WINDOW) if target_id is not None else set()
     sign_in = sign_in_refusals(db, admins, now)
+    asked_as = could_sign_in_as(db, requester_id, requested_at)
     return {a: refusal_reason(a.id, requester_id=requester_id, approver_grant=grants.get(a.id),
                               requester_grant=grants.get(requester_id), changed=changed,
                               requested_at=requested_at, target_id=target_id,
-                              approver_sign_in=sign_in[a.id])
+                              approver_sign_in=sign_in[a.id]) or (CHANGED_REQUESTER if a.id in asked_as else None)
             for a in admins}
 
 
 def snapshot(db, *, requester_id, target_id, requested_at: datetime) -> dict:
     """What rules 2 and 3 read about a request, as it stands when it is held, for the held row to keep:
-    the administrator who asked, their lineage (who made them one, and so on), and the administrators
-    who made a change to the account in the 14 days before (changers). Ids as strings.
+    the administrator who asked, their lineage (who made them one, and so on), who could have asked in
+    their name (could_sign_in_as), and the administrators who made a change to the account in the 14 days
+    before (changers). Ids as strings.
 
     Demoting the one who asked deletes their lineage, and deleting them deletes it and the name on
     their earlier change, so the records at approval time alone would no longer refuse the
@@ -366,6 +391,7 @@ def snapshot(db, *, requester_id, target_id, requested_at: datetime) -> dict:
     grant = admin_grants.of(db, [requester_id]).get(requester_id) if requester_id is not None else None
     return {"requester": str(requester_id) if requester_id is not None else None,
             "lineage": [str(x) for x in ((grant.lineage or []) if grant is not None else [])],
+            "asked_as": kept_askers(db, requester_id, requested_at),
             "changed": sorted(str(x) for x in changers(db, target_id, requested_at - WINDOW))}
 
 
@@ -393,6 +419,8 @@ def _held_refusal(change: CredentialChange, approver_id, *, approver_grant, requ
         return MADE_REQUESTER
     if str(approver_id) in (kept.get("changed") or []):
         return CHANGED_ACCOUNT
+    if str(approver_id) in (kept.get("asked_as") or []):
+        return CHANGED_REQUESTER
     return None
 
 
@@ -509,20 +537,23 @@ def may_approve(change: CredentialChange, approver_id) -> bool:
     return approver_id is None or approver_id != change.requested_by_id
 
 
-def approval_refusal(db, change: CredentialChange, approver_id, now: Optional[datetime] = None) -> Optional[str]:
+def approval_refusal(db, change: CredentialChange, approver_id, now: Optional[datetime] = None, *,
+                     sign_in: Optional[Dict] = None) -> Optional[str]:
     """Why ``approver_id`` may not approve ``change`` (one of the reasons above), or None when they
     may: not the one who asked, not the person the change is for, the one who asked still an active
     administrator, the rules on who made whom and who changed the account both against the records as
     they stand and against what was kept when it was held (snapshot), the approver's tenure, and an
     approver nobody else could have signed in as lately (sign_in_refusals). None is the host operator,
-    who may approve any request."""
+    who may approve any request. ``sign_in``: sign_in_refusals() for the approver, worked out once for a
+    list of requests; read here when it is not handed in."""
     if approver_id is None:
         return None
     if approver_id == change.requested_by_id:
         return ASKED
     now = now or utcnow()
     grants, requester, changed = _held_context(db, change, [approver_id], now)
-    sign_in = sign_in_refusals(db, [db.get(User, approver_id)], now)
+    if sign_in is None:
+        sign_in = sign_in_refusals(db, [db.get(User, approver_id)], now)
     return _held_refusal(change, approver_id, approver_grant=grants.get(approver_id),
                          requester_grant=grants.get(change.requested_by_id), requester=requester,
                          changed=changed, approver_sign_in=sign_in.get(approver_id))

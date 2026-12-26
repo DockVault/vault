@@ -1024,12 +1024,13 @@ def approve_case(case_id: uuid.UUID, request: Request, if_match: Optional[str] =
 @router.post("/compliance/cases/{case_id}/reject")
 def reject_case(case_id: uuid.UUID, body: Reason, request: Request,
                 current_user: User = Depends(require_interactive_admin), db: Session = Depends(get_db)):
-    """Turn a case down, with a reason its auditor reads: the administrators who could approve it."""
+    """Turn a case down, with a reason its auditor reads: the administrators who could approve it, and one whose own
+    sign-in details, or the auditor's, were changed lately."""
     from app.core import cases
     reason = body.reason.strip()
     if not reason:
         raise HTTPException(status_code=422, detail={"reason": cases.NO_REASON, "text": cases.text(cases.NO_REASON)})
-    kw = dict(action="case_rejected", refusal=cases.decision_refusal)
+    kw = dict(action="case_rejected", refusal=cases.turn_down_refusal)
     _check_case(case_id, current_user, db, **kw)
     STEP_UP_CASE_APPROVE(db, current_user, request)
     return _take_case_step(case_id, current_user, db,
