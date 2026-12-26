@@ -159,17 +159,15 @@
     }
     // The two things that are for this person alone. `told`: the server knows this person's time zone, without which it
     // cannot say when a whole day begins for them. `months`: whether it knows only the months of
-    // this event; `tell` is told when the organiser lets it know the times. `unanswered`: somebody
-    // else's event, which this person has not answered.
-    function mineFields(mine, told = true, { months = false, tell = null, unanswered = false, usual } = {}) {
+    // this event; `tell` is told when the organiser lets it know the times.
+    function mineFields(mine, told = true, { months = false, tell = null, usual } = {}) {
         const now = mine || { shows_as: 'busy', reminder_minutes: null };
         const remind = select(remindOptions(now.reminder_minutes, usual), now.reminder_minutes ?? '');
         const shows = select([['busy', 'Busy'], ['free', 'Free']], now.shows_as);
         const noDay = el('small', null, 'To be reminded of whole days, tell the vault your time zone in the calendar '
             + 'settings.');
         noDay.hidden = true;
-        const once = unanswered ? el('small', null, 'Until you answer, you are reminded only once.') : null;
-        const nodes = [field('Remind me', remind, ...[once, noDay].filter(Boolean)), field('Others see me as', shows)];
+        const nodes = [field('Remind me', remind, noDay), field('Others see me as', shows)];
         let silent = months;
         if (silent) {
             remind.disabled = true;
@@ -213,6 +211,7 @@
         const who = choices.length > 1
             ? select(choices.map((one) => [one.readers, one.line]), now.readers, 'Who can open this?') : null;
         const chosen = () => (who ? choices.find((one) => one.readers === who.value) : now);
+        const sign = el('span');
         const says = el('span');
         says.setAttribute('aria-live', 'polite');
         const more = el('small');
@@ -232,10 +231,16 @@
             const its = `${readers === 'nobody' && alone() ? 'Only you can read it' : line}.`;
             if (says.textContent !== its) says.textContent = its;
             more.textContent = text;
+            // An open eye where administrators can read it, a closed lock where they cannot.
+            sign.replaceChildren(words().icon(readers === 'nobody' ? 'lock' : 'eye'));
+            const nobody = who && [...who.options].find((one) => one.value === 'nobody');
+            if (nobody) {
+                nobody.text = alone() ? 'Only I can read it' : choices.find((one) => one.readers === 'nobody').line;
+            }
         }
         if (who) who.addEventListener('change', say);
         say();
-        return { node: el('div', 'cal-opens', el('p', null, words().icon('lock'), says, opener), inside), who, say,
+        return { node: el('div', 'cal-opens', el('p', null, sign, says, opener), inside), who, say,
             value: () => chosen().readers };
     }
 
@@ -799,7 +804,8 @@
     }
 
     window.CalendarForm = Object.freeze({
-        mount, repeatText, mineFields, onlyMine, opensPart, reminds, toldText, stateOf, face, endsEarly, shorter,
+        mount, ruleText, repeatText, mineFields, onlyMine, opensPart, reminds, toldText, stateOf, face, endsEarly,
+        shorter,
         parts: Object.freeze({ el, button, input, select, field, group, minuteOf, clockOf, REMIND }),
     });
 }());

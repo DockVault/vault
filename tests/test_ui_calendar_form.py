@@ -166,7 +166,7 @@ def test_who_can_open_it_is_what_the_event_says_and_not_what_a_new_one_starts_wi
     assert form.draft()["readers"] == "server"
     page = form()
     assert form.draft()["readers"] == "nobody"
-    said, more = page.locator(".cal-opens p span"), page.get_by_label("Who can open this?", exact=True)
+    said, more = page.locator(".cal-opens p > span").last, page.get_by_label("Who can open this?", exact=True)
     assert said.inner_text() == "Only you can read it." and not more.is_visible()
     page.evaluate("() => window.form.join([{ id: 'b-bob', name: 'bob' }])")
     assert said.inner_text() == "Only the people in it."

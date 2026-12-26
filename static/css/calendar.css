@@ -183,8 +183,10 @@
 }
 .cal .is-ask:is(.cal-ev, .cal-band) { background: var(--surface-0); outline: 1px dashed var(--k); outline-offset: -1px; }
 .cal .is-no:is(.cal-ev, .cal-band) { border-left-style: dotted; background: color-mix(in srgb, var(--k) 8%, var(--surface-0)); color: var(--text-secondary); }
-.cal .is-gone { opacity: .7; }
-.cal .is-gone:is(.cal-ev, .cal-band, .cal-line, .cal-agenda-row) :is(b, span) { text-decoration: line-through; }
+/* cancelled: only the title is struck through; when it was, and that it is cancelled, are to be read */
+.cal .is-gone:is(.cal-ev, .cal-band) { background: color-mix(in srgb, var(--k) 8%, var(--surface-0)); }
+.cal .is-gone:is(.cal-ev, .cal-agenda-row) b,
+.cal .is-gone:is(.cal-band, .cal-line) > span { color: var(--text-secondary); text-decoration: line-through; }
 .cal .is-on:is(.cal-ev, .cal-band) { background: color-mix(in srgb, var(--k) 26%, var(--surface-0)); box-shadow: 0 0 0 1px var(--k); }
 .cal .cal-shut:is(.cal-ev, .cal-band) { background: var(--surface-2); color: var(--text-secondary); }
 .cal .cal-ev:focus-visible, .cal .cal-band:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 0; }
@@ -259,7 +261,6 @@
 .cal-agenda-row:hover { background: var(--surface-1); }
 .cal-agenda-row time { min-width: 52px; font-family: var(--font-mono); font-size: 12px; line-height: 1.45; }
 .cal-agenda-row time span { display: block; color: var(--text-tertiary); }
-.cal .is-gone.cal-agenda-row time span { text-decoration: none; }
 .cal-agenda-row > i { align-self: stretch; border-radius: 2px; background: var(--k); }
 .cal-agenda-row.is-ask > i { background: repeating-linear-gradient(var(--k) 0 4px, transparent 4px 7px); }
 .cal-line.is-no i, .cal-agenda-row.is-no > i { background: none; box-shadow: inset 0 0 0 1px var(--border-secondary, var(--text-tertiary)); }
@@ -482,7 +483,7 @@
 .cal-mine .cal-f { flex: 1 1 9rem; margin: 0; }
 .cal-mine .cal-f:first-child { flex-basis: 15rem; }    /* the reminder says a whole sentence */
 .cal-answer { display: grid; flex: 1 1 100%; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; }
-.cal-answer .cal-answers, .cal-answer input { grid-column: 1 / -1; }
+.cal-answer :is(.cal-again, .cal-answers, input) { grid-column: 1 / -1; }
 .cal-own h4 { margin: 0 0 .5rem; font-size: var(--text-sm); color: var(--text-secondary); }
 .cal-form .cal-own { padding-top: .85rem; border-top: 1px solid var(--surface-3); }
 .cal-theirs { margin-bottom: .85rem; }

@@ -12,8 +12,9 @@ under a new key at every save. The key words MUST, MUST NOT, SHOULD and MAY are 
 ## 1. What the server knows beside the texts
 
 - **Of an event:** who made it; when each of its times begins and ends, which of them are left out and which have an
-  event of their own; whether it is of whole days, and whether it is a vote and until when; that it is cancelled;
-  whether everybody sees who is invited; who can read it; every save and its moment.
+  event of their own; when it began before it was given another time; whether it is of whole days, and whether it is a
+  vote and until when; that it is cancelled; whether everybody sees who is invited; who can read it; every save and its
+  moment.
 - **Of the people in it:** who they are, since when, and who left; what they answered, to which time and when, whether
   their note suggests another time (not which one), and whether the organiser took it; whether they are busy or free
   meanwhile, and how long before they are reminded; which of their keys the event is wrapped for.

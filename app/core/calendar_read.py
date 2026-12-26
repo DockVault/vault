@@ -275,8 +275,10 @@ def _event(user, event, mine, people, times, answers, left, moved, names, keys, 
     the organiser lets them, but for answers from before that (_whole reads nobody else). The organiser alone is told
     how many there are where they are hidden, who left (``closed``: and cannot come back), who has no key that opens
     the event (``stale``: they have an encryption key, and the event was not wrapped for that one), which events stand
-    for times of it (``moved``), and of how many of those somebody has never been part (``missing``)."""
+    for times of it (``moved``), and of how many of those somebody has never been part (``missing``). ``was``: when it
+    began before it had these times, for whoever answered it then."""
     own = event.organiser_id == user.id
+    before = any(row.user_id == user.id and row.revision < event.asked_revision for row in answers)
     said: Dict[uuid.UUID, list] = {}
     for row in answers:
         if own or row.user_id == user.id or (event.people_visible and row.revision >= event.open_since):
@@ -287,7 +289,8 @@ def _event(user, event, mine, people, times, answers, left, moved, names, keys, 
     return {
         "id": str(event.id), "tag": _tag(event, mine, own), "revision": event.revision,
         "text_sha384": event.text_sha384, "state": event.state, "vote_ends": _at(event.vote_ends),
-        "asked_revision": event.asked_revision, "all_day": event.all_day, "own": own,
+        "asked_revision": event.asked_revision, **({"was": _at(event.was_at)} if before and event.was_at else {}),
+        "all_day": event.all_day, "own": own,
         "organiser": str(event.made_by), "organiser_deleted": event.organiser_id is None,
         "cancelled_from": _at(event.cancelled_from),
         "readers": event.readers, "people_visible": event.people_visible,

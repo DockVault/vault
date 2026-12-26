@@ -9,7 +9,7 @@ import base64
 import hashlib
 import json
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -735,6 +735,26 @@ def test_one_time_goes_back_into_its_series_with_a_save_of_the_series(w, monkeyp
         cal.delete(db, _me(db, w.ada), other)
         assert cal.delete(db, _me(db, w.ada), series).tell == {str(w.ada), str(w.bob), str(w.cyd)}
     assert all(_rows(w, table) == [] for table in ("calendar_events", "calendar_times", "calendar_people"))
+
+
+def test_whoever_answered_an_earlier_time_reads_when_it_was(w):
+    """Mutations: whoever did not answer reads it too, a series has one, whole days and hours are mixed: caught."""
+    ten = (NINE[0] + timedelta(hours=1), NINE[1] + timedelta(hours=1), 0)
+    id_ = _create(w, w.ada, w.bob, w.cyd).id
+    _answer(w, w.bob, id_, 1)
+    assert "was" not in _one(w, w.bob, id_)
+    _change(w, w.ada, id_, 1, w.bob, w.cyd, times=(ten,))
+    assert _one(w, w.bob, id_)["was"] == int(NINE[0].replace(tzinfo=timezone.utc).timestamp())
+    assert "was" not in _one(w, w.cyd, id_) and "was" not in _one(w, w.ada, id_)
+    _answer(w, w.bob, id_, 2)
+    assert "was" not in _one(w, w.bob, id_), "they answered the time it has"
+    day = (DAY, DAY + timedelta(days=1), 0)
+    _change(w, w.ada, id_, 2, w.bob, w.cyd, times=(day,), all_day=True)
+    assert "was" not in _one(w, w.bob, id_), "a whole day was never at an hour"
+    series = _create(w, w.ada, w.bob, times=WEEKLY[:2]).id
+    _answer(w, w.bob, series, 1)
+    _change(w, w.ada, series, 1, w.bob, times=(ten,))
+    assert "was" not in _one(w, w.bob, series)
 
 
 def test_who_said_yes_to_a_series_is_not_asked_again_for_what_was_taken_out_of_it(w):

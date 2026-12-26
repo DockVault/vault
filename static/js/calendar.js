@@ -252,6 +252,7 @@
             askWhatWaits();
         },
         says: (text) => showToast(text, 'success'),
+        sheetOf: (id) => (C.sheets.get(id) || {}).sheet || null,
         kinds: { now: () => C.kinds, kept(sheet) { C.kinds = sheet; draw(); } },
         kept(book) {
             C.habits = habitsOf(book);
@@ -551,7 +552,8 @@
                 id: times.length > 1 ? `${e.id} ${start}` : e.id, event: e.id, start, answer, gone, own: may,
                 title: w ? w.title : sheet.why === 'locked' ? null : CLOSED,
                 place: w ? w.place : '', icon: w ? w.icon : '', kind: own ? own.colour : 'teal', called: own && own.name,
-                private: e.own && e.people.length === 1,
+                private: e.own && e.people.length === 1, repeats: times.length > 1 && !vote || Boolean(e.series),
+                yes: !vote && !e.own && Boolean(said) && said.answer === 'yes',
             };
             if (e.all_day) {
                 const day = (moment) => T.local(moment, 'UTC').day;

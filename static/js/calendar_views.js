@@ -15,6 +15,7 @@
  *     place, room, call, join     what is written under the title; `join`: the call can be joined now
  *     answer                      'ask' (not answered yet), 'maybe', 'no', or nothing
  *     gone, own, private          cancelled; may be moved by this person; nobody else is in it
+ *     repeats, yes                one time of a series; this person said yes to it
  *     pause                       minutes kept free after it
  *
  * What a person does is told to the page, which decides: open(item, node), create(when), move(item, when), join(item),
@@ -409,6 +410,8 @@
         // The organiser's icon stands before the title; where there is no room for both, the title stays (calendar.css).
         const titled = (t) => [known(t) && window.CalendarIcons.draw(t.item.icon),
             nameOf(t)].filter(Boolean);
+        // Small signs beside the title: it is one time of a series, and nobody else is in it.
+        const signs = ({ item }) => [item.repeats && 'repeat', item.private && 'lock'].filter(Boolean).map(icon);
         const kindOf = (t) => (known(t) ? `cal-k-${KINDS.includes(t.item.kind) ? t.item.kind : 'grey'}` : 'cal-shut');
         function stateOf(t) {
             const answer = known(t) && { ask: 'is-ask', maybe: 'is-maybe', no: 'is-no' }[t.item.answer];
@@ -423,8 +426,10 @@
         function label(t) {
             const i = t.item;
             const more = known(t) ? [window.CalendarIcons.nameOf(i.icon), i.called, i.place,
-                i.room && `room ${i.room}`, i.call && 'call', i.private && 'private',
-                !i.gone && { ask: 'not answered yet', maybe: 'maybe', no: 'you said no' }[i.answer]] : [];
+                i.room && `room ${i.room}`, i.call && 'call', i.private && 'only you',
+                i.repeats && 'repeats',
+                !i.gone && (i.yes ? 'you said yes'
+                    : { ask: 'not answered yet', maybe: 'maybe', no: 'you said no' }[i.answer])] : [];
             return [nameOf(t), whenText(t), ...more, i.gone && 'cancelled'].filter(Boolean).join(', ');
         }
         // The button that an event is, in every view but the agenda.
@@ -598,8 +603,7 @@
             b.classList.toggle('is-short', tall < 34);
             b.classList.toggle('one-line', tall < 62 || p.wide < p.of);
             const name = el('b', '');
-            if (i.private && known(t)) name.append(icon('lock'));
-            name.append(...titled(t));
+            name.append(...signs(t), ...titled(t));
             b.append(name);
             const joins = i.join && known(t) && !i.gone;
             // Beside "Join" there is room for the start alone.
@@ -676,6 +680,7 @@
             if (!phone) { card.classList.add('cal-fit'); return [card]; }
             const under = el('div', 'cal-card cal-agenda');
             under.append(...agendaDay(S.day));
+            if (!on(S.day).length) under.append(el('p', 'cal-nothing', 'Nothing on this day.'));
             return [card, under];
         }
         function monthBand(p, i, begins) {
@@ -728,7 +733,10 @@
             const where = known(t) ? whereOf(i) : null;
             if (said) sub.append(el('span', '', said));
             if (where) sub.append(...where.childNodes);
-            if (!said && !where && i.private && known(t)) sub.append(icon('lock'), el('span', '', 'Private'));
+            if (known(t)) {
+                if (i.repeats) sub.append(icon('repeat'));
+                if (i.private) sub.append(icon('lock'), ...!said && !where ? [el('span', '', 'Only you')] : []);
+            }
             if (sub.childNodes.length) b.append(sub);
             row.append(time, el('i', ''), b);
             if (i.join && known(t) && !i.gone) row.append(joinButton(t));
@@ -744,10 +752,11 @@
             const card = el('div', 'cal-card cal-agenda');
             const until = dayText(list[list.length - 1], { day: 'numeric', month: 'long' });
             // Today is always there, also when it is empty; of the other days those with something. The days between
-            // are one line, which says until when nothing is planned.
+            // are one line, which says until when nothing is planned, and at the end that nothing more is.
             let free = false;
             const gap = (to) => {
-                if (free) card.append(el('p', 'cal-nothing', `Nothing planned until ${to}`));
+                const says = to ? `Nothing planned until ${to}` : 'Nothing more planned.';
+                if (free) card.append(el('p', 'cal-nothing', says));
                 free = false;
             };
             for (const [n, day] of list.entries()) {
@@ -758,7 +767,7 @@
                 if (has || day === today()) card.append(...agendaDay(day));
                 free = !has;
             }
-            gap(until);
+            gap();
             const later = button('cal-later btn btn-secondary btn-sm', `Show more, after ${until}`, () => {
                 go(T.addDays(S.day, AGENDA_DAYS));
             });

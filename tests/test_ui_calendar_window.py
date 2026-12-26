@@ -32,7 +32,8 @@ OPEN = """async ([name, id, who, what, readers, now, habits]) => {
             .map(([one, its]) => ({ id: its, name: one })),
         unlock: async () => { window.unlocked += 1; if (window.spare) window.has[name] = window.spare; return true; },
         says: (text) => window.corner.push(text), moved: () => window.corner.push('moved at once'),
-        saved: (one) => window.saved.push(one), kept: (habits) => { window.kept_habits = habits; },
+        sheetOf: (one) => (window.sheets || {})[one] || null, saved: (one) => window.saved.push(one),
+        kept: (habits) => { window.kept_habits = habits; },
     });
     window.made = 'move' in what ? await events.move(...what.move)
         : 'look' in what ? await events.look(what.look, what.start)
@@ -703,10 +704,12 @@ def test_the_organiser_keeps_the_time_and_the_suggestion_is_put_aside(win, peopl
     win.press("Keep the time")
     expect(row).to_contain_text(re.compile("15:00|3:00"))
     expect(win.box.locator(".cal-news")).to_have_text(re.compile("just now.*suggests another time.*Nothing was done"))
-    assert people.read("bob", id_)["event"]["people"][1]["answers"][0]["suggestion"] == "made"
+    [bob] = [one for one in people.read("bob", id_)["event"]["people"] if one["id"] == people.id["bob"]]
+    assert bob["answers"][0]["suggestion"] == "made"
     win.press("Keep the time")
     expect(row).to_contain_text("You keep the time.")
     expect(row.get_by_role("button")).to_have_text(["Take this time"])
+    win.page.wait_for_function("() => window.corner.length")
     assert win.said() == "The time stays. bob is told."
     win.open("bob", id_)
     expect(win.box.locator(".cal-answer")).to_contain_text(f"ada keeps the time: {win.when(DAY, '09:00')}.")
@@ -832,7 +835,7 @@ def test_one_time_of_a_series_gets_an_event_of_its_own(win, people):
     win.press("Edit")
     win.title("Edit this event")
     win.press("Go on")
-    win.title("Edit this time")
+    win.title("Only Mon, Mar 8")
     expect(win.box.get_by_label("Day", exact=True)).to_have_value("2027-03-08")
     expect(win.box.get_by_label("Repeat", exact=True)).to_be_hidden()               # one time does not repeat
     win.box.get_by_label("From", exact=True).fill("11:00")
@@ -887,28 +890,38 @@ def test_one_time_is_cancelled_and_then_the_series(win, people):
     id_ = _series(people, "bob")
     win.open("ada", id_, at("2027-03-08", "09:00") // 1000)
     win.press("Cancel event")
-    win.box.locator(".modal-footer").get_by_role("button", name="Cancel event").click()
+    # What becomes of it follows the choice: one goes, of the series the word stays.
+    win.says("Everybody invited is told. This one goes out of their calendars.")
+    win.box.get_by_label("The whole series").check()
+    win.says("Everybody invited is told. It stays in their calendars, marked as cancelled.")
+    win.box.get_by_label("This one and all after it").check()
+    win.says("Everybody invited is told. These go out of their calendars.")
+    win.box.get_by_label("Only this one").check()
+    win.press("Cancel the meeting")
     win.title("Every week")
     assert [one[2] for one in people.read("bob", id_)["event"]["times"]] == [0, 1, 0, 0]
     win.press("Cancel event")
     win.box.get_by_label("The whole series").check()
-    win.box.locator(".modal-footer").get_by_role("button", name="Cancel event").click()
+    win.press("Cancel the meeting")
     expect(win.box.locator(".cal-gone")).to_have_text("Cancelled by you")
     win.open("bob", id_)
     expect(win.box.locator(".cal-gone")).to_have_text("Cancelled by ada")
     expect(win.box.locator(".cal-answers")).to_have_count(0)
+    expect(win.box).not_to_contain_text("Every Monday")
+    expect(win.box.get_by_role("button", name="Take the whole series out of my calendar")).to_be_visible()
 
 
 def test_of_a_cancelled_event_the_day_the_people_and_the_way_out_are_left(win, people):
     id_ = people.save("ada", people.new("ada", "bob", "cyd", text="Bring the plan", place="Room 2"))
     people.do("bob", ANSWER, id_, {"answer": "yes"})
+    people.do("cyd", "desk.leave(a)", id_)
     people.do("ada", "desk.readOne(a).then((s) => desk.cancel(s, b))", id_)
-    for name, out in (("ada", "Take it out of the calendar"), ("bob", "Take it out of my calendar")):
+    for name, out in (("ada", "Delete for everybody"), ("bob", "Take it out of my calendar")):
         win.open(name, id_)
         win.title("Lunch")
         expect(win.box.locator(".cal-gone")).to_contain_text("Cancelled by ")
-        win.says("2 invited")
-        assert win.box.locator(".cal-state").all_inner_texts() == ["Organiser"]
+        # Whoever left is not gone without a word.
+        assert win.box.locator(".cal-state").all_inner_texts() == ["Organiser", *["Left"] * (name == "ada")]
         expect(win.box.locator("select, input, .cal-leave, .cal-counts:not(:empty)")).to_have_count(0)
         for text in ("Remind me", "can read it", "Category", "answered", "Room 2", "Bring the plan", "calendar file"):
             expect(win.box.locator(".modal-body")).not_to_contain_text(text)
@@ -918,8 +931,8 @@ def test_of_a_cancelled_event_the_day_the_people_and_the_way_out_are_left(win, p
     with pytest.raises(Failed):
         people.read("bob", id_)
     win.open("ada", id_)
-    win.press("Take it out of the calendar")
-    win.says("It goes out of everybody's calendar for good.")
+    win.press("Delete")                             # bob and cyd are out of it already
+    win.says("It goes out of the calendar for good.")
     win.press("Delete")
     assert win.closed() == id_
     with pytest.raises(Failed):
@@ -1134,15 +1147,83 @@ def test_a_reminder_is_for_this_person_alone_and_saved_at_once(win, people):
     assert people.read("ada", id_)["event"]["mine"]["reminder_minutes"] is None
 
 
-def test_that_one_is_reminded_only_once_is_said_until_the_answer(win, people):
+def test_whoever_says_no_is_offered_no_reminder(win, people):
+    """Nobody is reminded of what they said no to, and it takes none of their time. Another answer brings both back."""
     id_ = people.save("ada", people.new("ada", "bob"))
-    once = win.box.get_by_text("Until you answer, you are reminded only once.")
+    remind, shows = win.box.get_by_label("Remind me"), win.box.get_by_label("Others see me as")
     win.open("bob", id_)
-    expect(once).to_be_visible()
-    win.press("Maybe")
-    expect(once).to_have_count(0)
-    win.open("ada", id_)
-    expect(once).to_have_count(0)
+    expect(win.box.locator(".cal-answer > p")).to_have_text("You have not answered yet.")
+    for answer, there, said in (("Maybe", 1, "maybe"), ("No", 0, "no"), ("Yes", 1, "yes")):
+        win.box.get_by_role("button", name=answer, exact=True).click()
+        expect(win.box.locator(".cal-answer > p")).to_have_text(f"You said {said}.")
+        expect(remind).to_have_count(there)
+        expect(shows).to_have_count(there)
+    # No to one week of a series is no to that week: the reminder is of all of them.
+    series = _series(people, "bob")
+    win.open("bob", series, at(DAY, "09:00") // 1000)
+    which = win.box.get_by_label("Your answer is for")
+    counts = win.box.get_by_text("Your answer counts for all of them.")
+    expect(counts).to_be_visible()
+    which.select_option("one")
+    expect(counts).to_be_hidden()
+    win.box.get_by_role("button", name="No", exact=True).click()
+    expect(win.box.locator(".cal-answer > p")).to_have_text("You said no.")
+    expect(remind).to_have_count(1)
+
+
+def test_who_can_read_it_has_an_open_eye_or_a_closed_lock(win, people):
+    sign = win.box.locator(".cal-part", has_text="can read it").locator("use").first
+    for readers, icon in (("server", "#i-eye"), ("nobody", "#i-lock")):
+        win.open("ada", people.save("ada", people.new("ada", "bob", readers=readers)))
+        expect(sign).to_have_attribute("href", icon)
+    win.open("ada")
+    win.press("Change who can open this")
+    who, sign = win.box.get_by_label("Who can open this?"), win.box.locator(".cal-opens use").first
+    who.select_option("server")
+    expect(sign).to_have_attribute("href", "#i-eye")
+    who.select_option("nobody")
+    expect(sign).to_have_attribute("href", "#i-lock")
+    # With nobody invited there is nobody else who could.
+    option = who.locator("option[value=nobody]")
+    assert option.text_content() == "Only I can read it"
+    win.invite("bob")
+    assert option.text_content() == "Only the people invited can read it"
+
+
+def test_one_meeting_of_a_series_says_of_which_and_when_it_was(win, people):
+    """Mutations: the day it was is left out, the title of the series, the heading names no day: caught."""
+    series = _series(people, "bob")
+    second = at("2027-03-08", "09:00") // 1000
+    win.open("ada", series, second)
+    win.press("Edit")
+    win.press("Go on")
+    win.title("Only Mon, Mar 8")
+    win.box.get_by_label("Day", exact=True).fill("2027-03-10")
+    win.press("Save")
+    win.closed()
+    [[_start, one]] = people.read("ada", series)["event"]["moved"]
+    win.open("bob", one)
+    win.says("One meeting of a series. It was on Mon, Mar 8.")
+    # Its title is known where the page has read the series.
+    win.page.evaluate("""async ([id]) => {
+        window.sheets = { [id]: await window.desks.bob.readOne(id) }; }""", [series])
+    win.open("bob", one)
+    win.says("One meeting of the weekly series Every week. It was on Mon, Mar 8.")
+
+
+def test_whoever_answered_before_reads_what_is_new(win, people):
+    """Mutations: the server says it to everybody, says none, the repeating reads as another time: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    draft = people.draft("ada", id_)
+    weekly = {"every": "week", "step": 1, "days": [1], "weekStart": 1, "count": 3}
+    people.save("ada", {**draft, "people": [people.id[name] for name in ("ada", "bob", "cyd")],
+                        "when": [{**draft["when"][0], "rule": weekly}]})
+    win.open("bob", id_)
+    expect(win.box.locator(".cal-again")).to_have_text("It repeats every Monday now. Please answer again.")
+    win.open("cyd", id_)
+    expect(win.box.locator(".cal-again")).to_have_count(0)
+    assert "was" not in people.read("cyd", id_)["event"]
 
 
 @pytest.mark.parametrize("change, said", [
@@ -1334,7 +1415,10 @@ def test_an_answer_to_an_earlier_time_of_the_event_is_none(win, people):
     win.open("ada", id_)
     expect(win.box.locator(".cal-person", has_text="bob")).to_contain_text("Not answered")
     win.open("bob", id_)
-    expect(win.box.locator(".cal-again")).to_have_text("The time has changed. Please answer again.")
+    expect(win.box.locator(".cal-again")).to_have_text(
+        f"The time has changed. It was {win.when(DAY, '09:00')}. Please answer again.")
+    wide = [win.box.locator(one).bounding_box()["width"] for one in (".cal-again", ".cal-answers")]
+    assert wide[0] == pytest.approx(wide[1], abs=1), "it has the whole line"
     win.press("Yes")
     expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
     expect(win.box.locator(".cal-again")).to_have_count(0)
@@ -1708,9 +1792,10 @@ def test_an_event_nobody_was_invited_to_or_that_is_cancelled_is_deleted(win, peo
     for id_ in (alone, shared):
         win.open("ada", id_)
         expect(win.box.get_by_role("button", name="Cancel event")).to_have_count(0)
-        win.press("Delete" if id_ == alone else "Take it out of the calendar")
+        win.press("Delete" if id_ == alone else "Delete for everybody")
         win.title("Delete this event?")
-        win.press("Delete")
+        win.says(f"It goes out of {'the' if id_ == alone else "everybody's"} calendar for good.")
+        win.press("Delete" if id_ == alone else "Delete for everybody")
         assert win.closed() == id_
         with pytest.raises(Failed) as gone:
             people.read("ada", id_)
@@ -2063,7 +2148,7 @@ def test_the_window_is_one_dialog_all_the_way(win, people):
     for name in ("Edit", "Go on", "Find a time when everybody can"):
         win.press(name)
         assert win.page.locator(".modal.active").count() == 1
-    for title in ("Edit this time", "Edit this event", "Every week"):
+    for title in ("Only Mon, Mar 1", "Edit this event", "Every week"):
         win.page.keyboard.press("Escape")
         win.title(title)
     win.page.keyboard.press("Escape")

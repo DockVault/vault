@@ -537,6 +537,7 @@ def _write(db, user, event, book, save: Save, *, scope: str, together: Optional[
         taken = _take(db, event, save, again) if save.takes else None
         if again:
             event.asked_revision = event.revision
+            event.was_at = _one_time(was, before, save)
         if save.people_visible and not event.people_visible:
             event.open_since = event.revision
         event.sealed_text, event.text_sha384 = text, cf.text_sha384(text)
@@ -631,6 +632,13 @@ def _times_of(db, event_id) -> list:
     from app.core.models import CalendarTime
     return [tuple(row) for row in db.query(CalendarTime.starts_at, CalendarTime.ends_at, CalendarTime.what).filter(
         CalendarTime.event_id == event_id).order_by(CalendarTime.starts_at)]
+
+
+def _one_time(was, before, save: Save) -> Optional[datetime]:
+    """When an event began that takes place at another time now, for whoever had answered it: where it had one time, and
+    is of hours or of whole days as it was. ``was``: as for _news."""
+    starts = [start for start, _end, what in before if what == TAKES_PLACE]
+    return starts[0] if was and was[:2] == (PLANNED, save.all_day) and len(before) == len(starts) == 1 else None
 
 
 def _asks_again(event, before, save: Save, months) -> bool:

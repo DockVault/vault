@@ -182,14 +182,14 @@ def test_only_what_is_new_is_read_again(people):  # noqa: F811
     expect(page.event("Lunch")).to_be_visible()
 
 
-@pytest.mark.parametrize("answer, says", [("no", "you said no"), ("maybe", "maybe"), ("yes", None)])
+@pytest.mark.parametrize("answer, says", [("no", "you said no"), ("maybe", "maybe"), ("yes", "you said yes")])
 def test_an_answer_is_seen_in_the_week(people, answer, says):  # noqa: F811
     id_ = people.save("ada", people.new("ada", "bob"))
     people.do("bob", ANSWER, id_, {"answer": answer})
     page = Page(people, "bob").open()
     label = page.event("Lunch").get_attribute("aria-label")
-    assert label.endswith(f", {says}") if says else label.endswith("10:00")
-    expect(page.event("Lunch")).to_have_class(re.compile(f"is-{answer}") if says else re.compile("^(?!.*is-no)"))
+    assert label.endswith(f", {says}")
+    expect(page.event("Lunch")).to_have_class(re.compile("^(?!.*is-)" if answer == "yes" else f"is-{answer}"))
 
 
 def test_a_cancelled_event_and_a_vote_are_seen_as_such(people):  # noqa: F811

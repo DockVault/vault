@@ -304,7 +304,7 @@ def test_it_can_be_stopped_and_gone_on_with(people, stop):  # noqa: F811
     _look(page, _many(50))
     # Pressed as soon as the first ones are in.
     people.page.evaluate("""(stop) => new MutationObserver(() => {
-        const says = document.querySelector('.cal-window [role=status]');
+        const says = document.querySelector('.cal-window .cal-ask [role=status]');
         if (says && says.textContent.startsWith('20 of 50') && !window.pressed) {
             window.pressed = true;
             document.querySelector(`.cal-window ${stop}`).click();
@@ -438,7 +438,7 @@ def test_a_key_that_is_locked_meanwhile_ends_it_and_the_window_says_so(people): 
     page = Page(people, "ada").open()
     _look(page, _many(50))
     people.page.evaluate("""() => new MutationObserver(() => {
-        const says = document.querySelector('.cal-window [role=status]');
+        const says = document.querySelector('.cal-window .cal-ask [role=status]');
         if (says && says.textContent.startsWith('20 of 50') && window.zkState.privateKey) {
             window.has.ada = null;
             window.lock();

@@ -11,7 +11,7 @@
  * `me`: { id, name }; `habits`: { minutes, pause, from, to, working, told, keptDays }, where `told` says that the
  * server knows the person's time zone; `moved(when, undo, id)` is told of an event moved at once; `readers`: that
  * part of GET /calendar/config; `search(text)` gives people, each { id, name }; `unlock()` asks for the key and answers
- * whether it is open;
+ * whether it is open; `sheetOf(id)` gives an event the page has read already, or null;
  * `saved(id, when)` is told of what was saved, and when it is where that was written anew; `says(text)` puts a word in
  * the corner of the page; `kept(habits)` is told of other settings. `kinds`: { now(), kept(sheet) }, the person's own
  * kinds of events as the page has them (a sheet of desk.kinds(), or null), and what is told of others.
@@ -130,6 +130,35 @@
             corner([others ? `${cancelled ? 'Cancelled.' : first} ${people}` : '',
                 invited ? `Invitations sent to ${some(invited, 'person', 'people')}.` : '',
                 suggested ? 'Sent to the organiser.' : ''].filter(Boolean).join(' '));
+        }
+        const localOf = (start, allDay) => T.local(start * 1000, allDay ? 'UTC' : O.zone);
+        const dayText_ = ([start], allDay) => words().dayText(localOf(start, allDay).day, SHORT);
+        const OFTEN = { day: 'daily', week: 'weekly', month: 'monthly', year: 'yearly' };
+        // An event that stands for one time of a series: of which, where the calendar has that one, and when it was.
+        function ofSeries(event, time) {
+            const whole = O.sheetOf && O.sheetOf(event.series);
+            const its = whole && whole.words;
+            const rule = its && its.when[0].rule;
+            const often = rule && rule.step === 1 ? `${OFTEN[rule.every]} ` : '';
+            const first = `One ${event.all_day ? 'event' : 'meeting'} of ${its ? `the ${often}series ${its.title}`
+                : 'a series'}.`;
+            const [was, is] = [[event.replaces], time].map((one) => (one ? shortText(one, event.all_day) : ''));
+            if (!time || was === is) return first;
+            const [day, now_] = [[event.replaces], time].map((one) => dayText_(one, event.all_day));
+            const clock = words().clockText(localOf(event.replaces, event.all_day).clock);
+            return `${first} It was ${day === now_ ? `at ${clock}` : `on ${day}`}.`;
+        }
+        // What is new for whoever answered before it was so.
+        function whatChanged({ event, words: w }) {
+            const rule = w && w.when[0].rule;
+            const times = event.times.filter((one) => one[2] === D.TAKES_PLACE);
+            const same = event.was !== undefined && times.length > 0 && times[0][0] === event.was;
+            if (same && times.length > 1 && rule) {
+                const text = F.ruleText(rule);
+                return `It repeats ${text[0].toLowerCase()}${text.slice(1)} now.`;
+            }
+            return `The time has changed.${event.was === undefined || same ? ''
+                : ` It was ${shortText([event.was], event.all_day)}.`}`;
         }
         // The one time of a draft in short words, where it has one.
         const SHORT = { weekday: 'short', day: 'numeric', month: 'short' };
@@ -521,7 +550,7 @@
             if (cancelled) top.append(el('p', 'cal-gone', w && w.state === 'cancelled' ?
                 `Cancelled by ${event.own ? 'you' : W.nameOf(event.organiser)}` : 'Cancelled, says the vault'));
             if (time) top.append(line(whenText(time, event.all_day, O.zone)));
-            if (entered && entered.rule && D.workable(w)) {
+            if (entered && entered.rule && D.workable(w) && !cancelled) {
                 const last = entered.rule.goesOn && times.length ? T.local(times[times.length - 1][0] * 1000,
                     event.all_day ? 'UTC' : O.zone).day : null;
                 top.append(line(`${F.repeatText(entered.rule)}${last
@@ -530,7 +559,7 @@
             if (entered && entered.zone && entered.zone !== O.zone && T.zoneKnown(entered.zone) && time) {
                 top.append(line(`${whenText(time, false, entered.zone)} in ${placeOf(entered.zone)}`, 'cal-soft'));
             }
-            if (event.series) top.append(line('This stands for one time of a series.', 'cal-soft'));
+            if (event.series) top.append(line(ofSeries(event, time), 'cal-soft'));
             box.append(top);
             // The vote, or the answer: what an invited person came for. The answer is always in sight.
             // A time somebody suggested becomes the event's: they have said yes to it. The others are asked again.
@@ -633,14 +662,15 @@
             // Who can open it.
             const who = (O.readers.choices.find((one) => one.readers === event.readers) || {}).line
                 || (event.readers === 'server' ? 'Administrators can read it' : 'Only the people invited can read it');
-            box.append(part('lock', line(`${event.readers === 'nobody' && event.own && !others.length
-                ? 'Only you can read it' : who}.`),
-            sheet.by === 'vault' ? el('small', null, 'The vault opened it for you.') : null));
+            const onlyI = event.readers === 'nobody' && event.own && !others.length;
+            box.append(part(event.readers === 'nobody' ? 'lock' : 'eye',
+                line(`${onlyI ? 'Only you can read it' : who}.`),
+                sheet.by === 'vault' ? el('small', null, 'The vault opened it for you.') : null));
 
             // For this person alone.
             const me_ = event.people.find((one) => one.id === me.id);
             const mine = F.mineFields(event.mine, O.habits.told, { months: !event.times.length, usual: O.habits.remind,
-                unanswered: !event.own && Boolean(me_) && !answerOf(event, me_, at) });
+                });
             mine.wholeDay(event.all_day);
             const kept = el('small');
             kept.setAttribute('aria-live', 'polite');
@@ -655,7 +685,11 @@
                 await keepKinds(K.given(K.keyOf(event), id));
                 kept.textContent = 'Saved.';
             }));
-            box.append(part('bell', F.onlyMine(...mine.nodes, kind && kind.node), kept));
+            // Whoever said no to all of it is not reminded of it, and it takes none of their time.
+            const its = me_ && !event.own ? answerOf(event, me_, at) : null;
+            const theirs_ = [...its && its.answer === 'no' && (!isSeries || its.time === ALL) ? [] : mine.nodes,
+                ...kind ? [kind.node] : []];
+            if (theirs_.length) box.append(part('bell', F.onlyMine(...theirs_), kept));
 
             if (w && event.state === 'planned') {
                 box.append(part('download', button('btn btn-secondary btn-sm', () => W.run(async () => {
@@ -699,13 +733,14 @@
             const { event, words: w } = sheet;
             foot.push(event.own ? button('btn btn-secondary',
                 () => W.go(goneStep(W, sheet, null, false, true, does, others.length > 0)),
-                'Take it out of the calendar')
+                others.length ? 'Delete for everybody' : 'Delete')
                 : button('btn btn-secondary', () => W.run(async () => {
                     await desk.leave(event.id);
                     saved(event.id);
                     corner('Taken out of your calendar.');
                     W.close();
-                }), 'Take it out of my calendar'));
+                }), event.times.length > 1 && !event.series ? 'Take the whole series out of my calendar'
+                    : 'Take it out of my calendar'));
             return { title: (w && w.title) || 'Event', icon: w && w.icon, box, foot,
                 about: [...top.querySelectorAll('p')], focus: foot[0] };
         }
@@ -743,7 +778,9 @@
             const invited = event.people.filter((person) => person.id !== event.organiser);
             if (cancelled) {
                 list.replaceChildren(...invited.map((person) => el('li', 'cal-person', F.face(W.nameOf(person.id)),
-                    el('div', null, named(person)))));
+                    el('div', null, named(person)))), ...(event.left || []).map((one) => el('li', 'cal-person',
+                    F.face(W.nameOf(one.id), ''), el('div', null, W.nameOf(one.id)),
+                    el('small', 'cal-state', 'Left'))));
                 return;
             }
             const count = { yes: 0, maybe: 0, no: 0, open: 0 };
@@ -829,19 +866,28 @@
             row.setAttribute('aria-label', 'Your answer');
             // An answer to a time the event does not have any more is none, and whoever gave it is told so here.
             const asked = its ? null : mine && mine.answers.some((one) => one.revision < event.asked_revision)
-                ? 'The time has changed. Please answer again.'
+                ? `${whatChanged(sheet)} Please answer again.`
                 : event.series && event.times.length && event.times[0][0] !== event.replaces
                     ? 'The time has changed. Please answer.' : null;
+            const said = its && { yes: 'You said yes.', maybe: 'You said maybe.', no: 'You said no.' }[its.answer];
             const says_ = asked || (its && its.suggestion === 'taken'
                 ? `${W.nameOf(event.organiser)} took the time you suggested.` : its && its.suggestion === 'kept'
-                    ? `${W.nameOf(event.organiser)} keeps the time: ${shortText([at], event.all_day)}.` : null);
+                    ? `${W.nameOf(event.organiser)} keeps the time: ${shortText([at], event.all_day)}.`
+                    : said || 'You have not answered yet.');
+            // One press answers for every week, unless another choice stands above it.
+            const all = which && el('small', null, 'Your answer counts for all of them.');
+            if (all) {
+                const say = () => { all.hidden = which.value !== 'all'; };
+                which.addEventListener('change', say);
+                say();
+            }
             const canWrite = sheet.by === 'key';
             if (canWrite && sheet.words.may_propose && !event.all_day) {
                 row.append(button('btn btn-secondary', () => W.go(anotherStep(W, sheet, at, time, does, typed)),
                     'Another time'));
             }
             return { typed, node: el('div', 'cal-answer', says_ && line(says_, asked ? 'cal-again' : null), which,
-                canWrite ? words_ : null, row) };
+                canWrite ? words_ : null, row, all) };
         }
 
         // Another time, suggested to the organiser with the answer.
@@ -912,10 +958,21 @@
             const times = (w && w.times.length ? w.times : event.times).filter((t) => t[2] !== D.LEFT_OUT);
             const canCut = isSeries && canSplit(w) && ![w.state, event.state].includes('cancelled');
             const pick = canCut ? choice(SCOPE(times.find((one) => one[0] === at), times, event, O.zone)) : null;
-            const gone = quiet ? `It goes out of ${others ? 'everybody\'s' : 'the'} calendar for good.`
-                : pick ? 'Everybody invited is told. The whole series stays in their calendars, marked as cancelled; '
-                    + 'single times go out of them.'
-                    : 'Everybody invited is told. The event stays in their calendars, marked as cancelled.';
+            // What becomes of it follows the choice.
+            const says_ = line('');
+            says_.setAttribute('aria-live', 'polite');
+            const say = () => {
+                const which = pick ? pick.value() : 'all';
+                const goes = which === 'after' && times[0][0] !== at;
+                says_.textContent = quiet
+                    ? which === 'all' ? `It goes out of ${others ? 'everybody\'s' : 'the'} calendar for good.`
+                        : which === 'one' ? 'Only this one goes out of the calendar.' : 'These go out of the calendar.'
+                    : which === 'one' ? 'Everybody invited is told. This one goes out of their calendars.'
+                        : goes ? 'Everybody invited is told. These go out of their calendars.'
+                            : 'Everybody invited is told. It stays in their calendars, marked as cancelled.';
+            };
+            if (pick) pick.box.addEventListener('change', say);
+            say();
             const act = () => {
                 const which = pick ? pick.value() : 'all';
                 if (which === 'one') { does((said) => desk.setTime(sheet, at, D.LEFT_OUT, said)); return; }
@@ -932,9 +989,10 @@
             };
             return {
                 title: quiet ? 'Delete this event?' : 'Cancel this event?',
-                box: el('div', 'cal-ask', pick && pick.box, line(gone)),
+                box: el('div', 'cal-ask', pick && pick.box, says_),
                 foot: [button('btn btn-secondary', () => W.back(), 'Keep it'),
-                    button('btn btn-danger', act, quiet ? 'Delete' : 'Cancel event')],
+                    button('btn btn-danger', act, quiet ? others ? 'Delete for everybody' : 'Delete'
+                        : `Cancel the ${event.all_day ? 'event' : 'meeting'}`)],
             };
         }
 
@@ -1108,7 +1166,8 @@
             const invites = () => form.people().length > 1;
             const send = button('btn btn-primary', save, 'Save');
             const step = {
-                title: !sheet ? 'New event' : one ? 'Edit this time' : cut ? 'Edit from here on' : 'Edit event',
+                title: !sheet ? 'New event' : one ? `Only ${dayText_(one, sheet.event.all_day)}`
+                    : cut ? 'Edit from here on' : 'Edit event',
                 form: true, box, foot: [button('btn btn-secondary', () => W.made.close(), 'Close'), send],
                 // Who has answered meanwhile counts among those who are asked again. A new text is met at the save.
                 follow: (next) => { if (on && next.event.text_sha384 === on.event.text_sha384) on = next; },

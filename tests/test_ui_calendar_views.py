@@ -158,7 +158,7 @@ def test_the_label_says_what_the_picture_shows(opened):
     for said in ("Security training, Thursday 21 January, 13:00 to 13:50, call, not answered yet",
                  "Hiring, next steps, Thursday 21 January, 13:15 to 14:15, maybe",
                  "Budget, first draft, Tuesday 19 January, 15:00 to 15:50, cancelled",
-                 "Write the report, Wednesday 20 January, 14:00 to 15:30, private",
+                 "Write the report, Wednesday 20 January, 14:00 to 15:30, only you",
                  "Contract, second reading, Tuesday 19 January, 10:00 to 11:25, room Merger",
                  "Elif is away, Tuesday 19 January to Thursday 21 January, all day"):
         assert said in labels
@@ -458,10 +458,49 @@ def test_the_agenda_leaves_empty_days_out_but_not_today(opened):
     # Between them one line says until when nothing is planned: the day by its name in the first week, then its date.
     assert page.locator(".cal-agenda > :is(h3, p)").all_inner_texts() == [
         "Today, Wednesday 20 January", "Nothing planned until Saturday", "Saturday 23 January",
-        "Nothing planned until 9 February", "Tuesday 9 February"]
+        "Nothing planned until 9 February", "Tuesday 9 February"]       # and nothing after a day with something
     page.get_by_role("button", name="Show more, after 9 February").click()
     assert page.locator(".cal-agenda > :is(h3, p)").all_inner_texts() == [
-        "Wednesday 10 February", "Nothing planned until 2 March"]
+        "Wednesday 10 February", "Nothing more planned."]
+
+
+def test_a_day_without_anything_says_so_under_the_month(opened):
+    page = opened(390, 844)
+    show(page, [event("2027-01-21", "10:00", "11:00", "Market")], view="month")
+    under = page.locator(".cal-agenda")
+    expect(under).to_contain_text("Nothing on this day.")
+    page.locator('.cal-month [data-day="2027-01-21"]').click()
+    expect(under).to_contain_text("Market")
+    expect(under).not_to_contain_text("Nothing")
+
+
+def test_of_a_cancelled_event_only_the_title_is_struck_through(opened):
+    """The time and the word "Cancelled" were struck through as well, and pale."""
+    page = opened()
+    struck = """() => { const out = []; const all = document.createTreeWalker(document.querySelector('.cal'),
+        NodeFilter.SHOW_TEXT); for (let n = all.nextNode(); n; n = all.nextNode()) {
+            for (let e = n.parentElement; e; e = e.parentElement) if (getComputedStyle(e).textDecorationLine
+                === 'line-through') { out.push(n.data); break; } } return out; }"""
+    things = [event("2027-01-20", "10:00", "11:00", "Market", gone=True),
+              whole("2027-01-20", "2027-01-20", "Fair", gone=True)]
+    for view in ("agenda", "day", "week", "month"):
+        show(page, things, view=view)
+        assert sorted(set(page.evaluate(struck))) == ["Fair", "Market"], view
+
+
+def test_a_series_and_what_nobody_else_is_in_have_a_small_sign_and_every_answer_is_heard(opened):
+    page = opened()
+    both = event("2027-01-20", "10:00", "11:00", "Gym", repeats=True, private=True)
+    show(page, [both, event("2027-01-20", "13:00", "14:00", "Lunch", yes=True)], view="week")
+    gym, lunch = page.locator(".cal-ev", has_text="Gym"), page.locator(".cal-ev", has_text="Lunch")
+    signs = gym.locator("use").evaluate_all("(all) => all.map((one) => one.getAttribute('href'))")
+    assert signs == ["#i-repeat", "#i-lock"]
+    assert lunch.locator("use").count() == 0
+    expect(gym).to_have_accessible_name(re.compile("only you, repeats"))
+    expect(lunch).to_have_accessible_name(re.compile("you said yes"))
+    for said, words in (("ask", "not answered yet"), ("maybe", "maybe"), ("no", "you said no")):
+        show(page, [event("2027-01-20", "13:00", "14:00", "Lunch", answer=said)], view="week")
+        expect(lunch).to_have_accessible_name(re.compile(words))
 
 
 def test_no_more_than_62_days_are_ever_asked_for(opened):
@@ -651,7 +690,7 @@ PALE = """() => {
     const words = document.createTreeWalker(document.getElementById('calendar-section'), NodeFilter.SHOW_TEXT);
     for (let n = words.nextNode(); n; n = words.nextNode()) {
         const e = n.parentElement;
-        if (!n.textContent.trim() || !e.checkVisibility() || e.closest('.sr-only, .is-gone, .cal-bar, .btn')) continue;
+        if (!n.textContent.trim() || !e.checkVisibility() || e.closest('.sr-only, .cal-bar, .btn')) continue;
         const under = [];
         for (let a = e; a; a = a.parentElement) under.unshift(rgba(getComputedStyle(a).backgroundColor));
         const ground = under.reduce((b, t) => over(t, b), [255, 255, 255]);
