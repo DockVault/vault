@@ -853,7 +853,8 @@ def test_the_references_wraps_are_the_documents_and_the_registrys():
     assert REGISTRY.by_id(f"0x{ref.KEY_SUITE_HYBRID:04x}").name == design.HYBRID_KEY
     assert REGISTRY.by_id(f"0x{ref.KEY_SUITE_P384:04x}").name == "dv-key-p384"
     labels = {row[0] for row in design._label_rows()}
-    assert labels == {w.label for w in ref.WRAPS.values()} | {ref.POP_LABEL}
+    # The last is that of the calls (tests/call_keys_reference.py): listed so that no wrap takes it.
+    assert labels == {w.label for w in ref.WRAPS.values()} | {ref.POP_LABEL, "dv-call-half"}
 
 
 def test_the_references_sizes_are_the_documents():

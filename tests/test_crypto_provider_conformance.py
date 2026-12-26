@@ -98,6 +98,9 @@ _ROUND_TRIP = ("no frozen wrap of this kind is kept: the kem-dem wrap is held by
 _PUSH = ("web push is encrypted and signed in app/core/web_push.py with the cryptography library, not through a "
          "provider; RFC 8291's own example is its vector there (tests/test_web_push.py), and no published P-256 "
          "or AES-128-GCM answer is kept as a vector file")
+_SFRAME = ("the frames of a call are sealed in a worker of their own (static/js/call_frames.worker.js), not through a "
+           "provider; RFC 9605's own values are its vectors there (tests/test_call_frames.py), and no published "
+           "HKDF-SHA512 answer is kept as a vector file")
 KEM_DEM_BODY = ("body", "kem-dem")
 # A component that names no algorithm: the key derivation of the version-2 private-key envelope, which each
 # envelope names in its passphrase slot. It is no algorithm to run or to keep a vector for; the suite an envelope
@@ -125,6 +128,7 @@ OWED = {
     "dv-oidc-es256": ((("signature", "ECDSA P-256 with SHA-256"),), _SIGNATURE),
     "dv-push-message-aes128gcm": ((("kem", "ECDH P-256"), ("aead", "AES-128-GCM")), _PUSH),
     "dv-push-vapid-es256": ((("signature", "ECDSA P-256 with SHA-256"),), _PUSH),
+    "dv-call-frame-sframe-gcm-v1": ((("kdf", "HKDF-SHA512"),), _SFRAME),
 }
 
 

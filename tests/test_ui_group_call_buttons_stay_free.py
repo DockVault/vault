@@ -59,6 +59,12 @@ HOLD = """() => {
         'cannot be reached': { connected: false, unreachable: true },
         lost: { quiet: true }, back: {},
     };
+    // Who stands on the call's list, with their connection: what the page draws its tiles and the line about the
+    // encryption from.
+    const all = () => Array.from(call.people, ([id, peer]) => ({ person: id, shown: peer.named, name: id, peer,
+        wrong: null, late: false, flows: peer.connected, connected: peer.connected }));
+    Object.defineProperty(call.mesh, 'each', { configurable: true, get: all });
+    const own = call.mesh.shown();
     const draw = (people, state, shows) => {
         call.people.clear();
         const conversation = window.Chat._state.byId.get(String(call.conversationId));
@@ -67,8 +73,11 @@ HOLD = """() => {
             if (!conversation.members.some((m) => m.id === id)) {
                 conversation.members.push({ id, username: i % 2 ? `p${i}` : `somebody.with.a.long.name.${i}` });
             }
-            const s = Object.assign({ connected: true, quiet: false, unheard: false, unreachable: false },
-                STATES[state]);
+            const s = Object.assign({ connected: true, quiet: false, unheard: false, unreachable: false,
+                shows: { video: shows === 'screen' ? 'screen' : 'camera' },
+                named: conversation.members.find((m) => m.id === id).username }, STATES[state]);
+            // On screen for a while already, so also where nothing is heard of them.
+            call.seen.set(id, { at: 0, before: true, shown: true });
             call.people.set(id, Object.assign(s, {
                 userId: id, device: id, pc: null, dc: null, outbox: [], pending: [],
                 stream: window.__stream(shows === 'nothing' ? [] : ['video']),
@@ -77,6 +86,8 @@ HOLD = """() => {
                          screen: shows === 'screen' && i === 1 },
             }));
         }
+        call.sign.listed(own.concat(all().map(({ person, shown, name }) => ({ person, shown, name }))));
+        call.sign.stands(all());
         call.lost = state === 'lost';
         call.stage.toggleAttribute('data-lost', call.lost);
         if (call.lost) call.lostPanel.show(75); else call.lostPanel.hide();
