@@ -55,6 +55,9 @@ Some operations take a header you get from another one first. Their types name i
   private-key envelope). Send it only for the formats your app opens: the server serves a format only to a request
   that lists it, records which apps read the envelope without it, and requires `replaces` on an envelope write
   that lists `0x0503`.
+- `x-carried-file`: `1` on each piece of a file that your app copies or moves to another vault, after
+  `POST /vaults/{vault_id}/files/{file_id}/carry` for it. That answer is recorded in the activity as the download, and
+  the pieces then get no row of their own. Without the first, a piece is recorded as any download.
 
 `X-DV-Client` and `X-DV-Session` belong to the vault's own page, which keeps its session in a cookie. Do not send them: a
 sign-in with `X-DV-Client: page` gets no token.

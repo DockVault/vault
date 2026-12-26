@@ -13,7 +13,8 @@ import inspect
 from pathlib import Path
 
 # What each holds is in packages/api/README.md.
-KNOWN = {"X-Second-Factor", "X-ZK-Key-Proof", "X-Activity-Unlock", "X-Case-Unlock", "X-DV-Crypto"}
+KNOWN = {"X-Second-Factor", "X-ZK-Key-Proof", "X-Activity-Unlock", "X-Case-Unlock", "X-DV-Crypto",
+         "X-Carried-File"}
 # Sent by the vault's own page, whose session is in a cookie (app/core/session_cookie.py). An app keeps its token and
 # sends it as a bearer token: these are in no type, or every operation would seem to ask for them.
 PAGE_ONLY = {"x-dv-client", "x-dv-session"}

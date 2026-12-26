@@ -150,8 +150,8 @@ def carry_refusal(db, user, source, dest, *, action: str, must_use_zero_knowledg
     return None
 
 
-# A request for a piece of a file that is being carried says so. It is believed for this long after /carry.
-PIECE_HEADER = "X-Carried-File"
+# A request for a piece of a file that is being carried says so (X-Carried-File: 1). It is believed for this long after
+# /carry.
 READ_WITHIN = timedelta(hours=12)
 
 
