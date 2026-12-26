@@ -458,6 +458,38 @@ def test_a_notice_does_not_wait_for_a_pointer_that_only_rests_on_the_menu(page: 
     expect(page.locator("#key-line")).not_to_have_attribute("hidden", "")
 
 
+@pytest.mark.only_browser("chromium")            # the device's own fingerprint reader is Chromium's
+def test_the_offer_of_a_passkey_waits_until_the_pointer_has_left_the_menu(page: Page, person):
+    """It comes two seconds after a sign-in, when a hand is on its way to the menu, and takes the place of the line
+    about the encryption key."""
+    tools = page.context.new_cdp_session(page)
+    tools.send("WebAuthn.enable")
+    tools.send("WebAuthn.addVirtualAuthenticator", {"options": {
+        "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
+        "isUserVerified": True}})
+    asked = []
+
+    def offer(route):
+        asked.append(route.request.method)
+        _answer(route, {"offer": True, "ticket": "0" * 64, "origin": page.evaluate("location.origin")})
+
+    page.route("**/users/me/passkeys/offer", offer)
+    page.route(ABOVE["key-line"][0], lambda route: _answer(route, ABOVE["key-line"][1]))
+    _sign_in(page, person)
+    _menu_is_there(page)
+    _all_decided(page)
+    expect(page.locator("#key-line")).to_be_visible()
+    before = _tops(page)
+    _item(page, "shared").hover()
+    page.wait_for_timeout(4000)     # longer than the card takes to come
+    assert asked == ["POST"], asked
+    expect(page.locator("#passkey-offer")).to_be_hidden()
+    assert _tops(page) == before, "the menu moved under the pointer"
+    page.mouse.move(700, 400)
+    expect(page.locator("#passkey-offer")).to_be_visible()
+    expect(page.locator("#key-line")).to_be_hidden()
+
+
 @pytest.mark.parametrize("name", list(ABOVE))
 def test_what_the_person_takes_away_above_the_menu_goes_at_once(page: Page, boss, name):
     """With the keyboard, while the mouse rests on the menu."""

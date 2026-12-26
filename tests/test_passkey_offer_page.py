@@ -48,6 +48,15 @@ const dialog = make('div', 'a-dialog'); dialog.className = 'modal';
 const open = (on) => dialog.classList.toggle('active', on);
 let aside = 0;
 window.KeyReminder = global.KeyReminder = { giveWay: () => { aside += 1; } };
+// The side menu (static/js/side-menu.js): what comes above it waits while the pointer is on it.
+let onTheMenu = false, waits = null;
+global.SideMenu = window.SideMenu = { above: (name, change) => { if (onTheMenu) waits = change; else change(); } };
+const leaveTheMenu = async () => {
+    const change = waits;
+    onTheMenu = false; waits = null;
+    if (change) change();
+    await settle();
+};
 // The person presses, types or scrolls anywhere on the page.
 const hand = (kind) => (document.listeners[kind] || []).forEach((f) => f({ type: kind }));
 global.location = window.location = { origin: 'https://vault.example.test' };
@@ -151,6 +160,31 @@ seen.push(!card.hidden);
 out({ seen, left: timers.length });
 """)
     assert got["seen"] == [False, False, False, True, False] and got["left"] == 0
+
+
+def test_it_does_not_push_the_side_menu_from_under_a_pointer():
+    """It comes when the pointer has left the menu, and then only where nothing else has come in its way: a press there
+    meant that the person is at work, a dialog has opened, or the offer is over."""
+    got = page(r"""
+onTheMenu = true;
+const waited = [await shows()];
+await pass(20000);
+waited.push(!card.hidden, aside);
+await leaveTheMenu();
+const left = [!card.hidden, aside];
+const next = async (who, meanwhile) => {
+    PasskeyOffer.reset(); authToken = who; CLAIMS[who] = {}; onTheMenu = true;
+    await shows(); await meanwhile(); await leaveTheMenu();
+    return !card.hidden;
+};
+const pressed = await next('two', async () => hand('pointerdown'));
+const dialog = [await next('three', async () => open(true))];
+open(false); await pass(1500); dialog.push(!card.hidden);
+const over = await next('four', () => pass(30 * 60 * 1000));
+out({ waited, left, pressed, dialog, over });
+""")
+    assert got == {"waited": [False, False, 0], "left": [True, 1], "pressed": False, "dialog": [False, True],
+                   "over": False}
 
 
 @pytest.mark.parametrize("node, over", [
@@ -404,6 +438,7 @@ const { document } = dom.install();
 document.documentElement.style.setProperty = () => {};
 const line = document.createElement('div'); line.id = 'key-line'; line.hidden = true; document.body.appendChild(line);
 window.addEventListener = () => {};
+global.SideMenu = { above: (name, change) => change() };                  // nobody's pointer is on the side menu
 let kept = {}, broken = false;
 const storage = { getItem: (k) => { if (broken) throw new Error('none'); return k in kept ? kept[k] : null; },
     setItem: (k, v) => { if (broken) throw new Error('none'); kept[k] = v; }, removeItem: (k) => { delete kept[k]; } };

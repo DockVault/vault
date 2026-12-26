@@ -18,9 +18,10 @@
  * menu, otherwise when they have left it: the mouse, the finger, the keyboard, or the open drawer. An entry that waits
  * to go is refused already (hidden), so a press on it does not open its page.
  *
- * What comes above the menu (a notice to read, the line about the encryption key) pushes the whole menu down. It waits
- * for the pointer too. Not for the keyboard: nothing goes from under that, and the notice has to be read. A notice does
- * not wait for a pointer that only rests there: once it has neither moved nor pressed for RESTS_MS, the notice comes.
+ * What comes above the menu (a notice to read, the offer of a passkey, the line about the encryption key) pushes the
+ * whole menu down. It waits for the pointer too. Not for the keyboard: nothing goes from under that, and the notice has
+ * to be read. A notice does not wait for a pointer that only rests there: once it has neither moved nor pressed for
+ * RESTS_MS, the notice comes.
  *
  * show(name, on) is the one way an entry comes or goes; above(name, change, how) the one for what stands above it.
  */

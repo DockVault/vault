@@ -12,11 +12,13 @@
  * "Don't ask again" are kept with the account, so they hold on the person's other devices.
  *
  * The card is no window: it takes no focus and lies over nothing. It comes into the page's flow, so it must not come
- * under a hand that is on its way: whoever pressed or typed since the sign-in sees it after another one, and a press in
- * its first moment does nothing. It waits while a dialog, a call, a file or a conversation is open, while a text field
- * has the cursor, and while What's new or a notice to read stands there. One ask at a time: it takes the place of the
- * line about the encryption key, which comes at every sign-in, and that line stays away until the next. A screen reader
- * says once that it came. It counts as shown from when it is in view: a page may stand lower than its own top.
+ * under a hand that is on its way: whoever pressed or typed since the sign-in sees it after another one, and a press
+ * in its first moment does nothing. It waits while a dialog, a call, a file or a conversation is open, while a text
+ * field has the cursor, and while What's new or a notice to read stands there. It pushes the page down, the side
+ * menu with it: not while the pointer is on that (static/js/side-menu.js). One ask at a time: it takes the place of
+ * the line about the encryption key, which comes at every sign-in, and that line stays away until the next. A screen
+ * reader says once that it came. It counts as shown from when it is in view: a page may stand lower than its own
+ * top.
  *
  * PasskeyOffer.afterSignIn()  a session has just begun on this page, or the page was loaded again.
  * PasskeyOffer.reset()        the session ended.
@@ -101,6 +103,13 @@ window.PasskeyOffer = (function () {
         if (!offer || !$('passkey-offer').hidden) return;
         if (Date.now() > offer.until) { offer = null; return; }     // the next sign-in asks again
         if (somethingInTheWay()) { waiting = setTimeout(draw, LOOKS_AGAIN_MS); return; }
+        SideMenu.above('passkey-offer', come);
+    }
+
+    // The way is free, and the pointer is not on the side menu. It may have been there for a while: looked at again.
+    function come() {
+        if (!offer || !$('passkey-offer').hidden) return;
+        if (Date.now() > offer.until || somethingInTheWay()) { draw(); return; }
         coming = false;
         came = Date.now();
         $('passkey-offer').hidden = false;
