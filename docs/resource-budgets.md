@@ -33,7 +33,8 @@ work: a second vault ran beside them.
   time. A hundred people of whom a few work at a time are nearer to the office.
 - **More cores help less than one would think.** The web server is one process, and its work on requests stays at about
   one core however many there are. With four cores instead of two the hundred had their answers about a fifth sooner,
-  measured shortly before the last changes of this release.
+  measured shortly before the last changes of this release. The compose files let the vault use two (`cpus: 2.0`), so
+  four take a change there. A server with one core needs `cpus: 1.0`: Docker does not start the vault otherwise.
 - In the first three rows the database had 128 MiB and Redis 24. With SFTP the database came to 121 of its 128, so
   there we advise 192. In the other rows the two were not held to a size, and what they needed at most is counted.
 - From 396 MiB on, or 510 with the SFTP server, the check of a password also waits until its own memory is free (Signing
