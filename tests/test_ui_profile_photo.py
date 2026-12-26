@@ -22,6 +22,7 @@ from playwright.sync_api import Page, expect
 from _sf_helpers import confirm_with_the_password
 from conftest import ApiClient, BASE_URL, unique
 from test_api_profile_photo import picture, send_photo
+from test_ui_sso_sign_in import kept_in
 
 pytestmark = pytest.mark.ui
 
@@ -41,7 +42,7 @@ def pair(admin):
 def errors(page: Page):
     seen = []
     page.on("console", lambda m: seen.append(m.text) if m.type == "error" else None)
-    page.on("pageerror", lambda e: seen.append(str(e)))
+    page.on("pageerror", kept_in(seen))
     return seen
 
 

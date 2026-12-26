@@ -24,6 +24,7 @@ import pytest
 from playwright.sync_api import Browser, Page, expect
 
 from _account_change_helpers import psql
+from _activity_ui import ENTRIES_CAME
 from _auditor_helpers import compliance_receipt, forget_grants, grant_right, new_auditor_account, two_admins
 from _owner_notice_helpers import approved_case, forget_cases, outbox, owner_with_vault
 from _ui_hand_over import ANSWERED, SIGN_OUT_STANDS, added, replaced, sign_out_as, wait_replaced, watch_added
@@ -107,6 +108,7 @@ def _step_up(page: Page, world):
 
 
 def _workspace(page: Page, world):
+    page.evaluate(ENTRIES_CAME)
     page.locator("#nav-compliance").click()
     expect(page.locator("#compliance-section.active .cmp-title")).to_be_visible(timeout=15000)
     page.locator(f'.cmp-case-row[data-case-id="{world["case"]["id"]}"]').click()

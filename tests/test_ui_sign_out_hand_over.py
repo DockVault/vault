@@ -31,6 +31,7 @@ from _sign_out_helpers import session_row, tab_session
 from _ui_hand_over import (expect_reason, expect_reason_once, mark_old, new_folder_through_the_page, replaced,
                            sign_in_on_the_tab, sign_out, still_old, wait_new_page)
 from conftest import unique
+from test_ui_sso_sign_in import kept_in
 
 pytestmark = pytest.mark.ui
 
@@ -75,7 +76,7 @@ def test_a_question_left_open_at_a_sign_out_is_cancelled_and_takes_nothing_of_th
         page: Page, two, kind):
     ana, ben, ben_c, vault = two
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", kept_in(errors))
     sent = []
     page.on("request", lambda r: r.method != "GET" and sent.append((r.method, r.url, r.post_data or "")))
     sign_in_on_the_tab(page, ana)

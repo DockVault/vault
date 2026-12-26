@@ -12,6 +12,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from conftest import unique
+from test_ui_sso_sign_in import kept_in
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -240,7 +241,7 @@ def test_no_console_errors_when_staging_and_opening_the_panel(page: Page, admin,
     fid = _upload(admin, vid, unique("doc") + ".txt", b"data")
     errors = []
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("pageerror", kept_in(errors))
     try:
         _login(page, admin_creds["username"], admin_creds["password"])
         _open_vault(page, vid)

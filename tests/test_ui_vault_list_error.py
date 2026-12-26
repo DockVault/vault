@@ -7,6 +7,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _ui_hand_over import sign_in_on_the_tab
+from test_ui_sso_sign_in import kept_in
 
 pytestmark = pytest.mark.ui
 
@@ -22,7 +23,7 @@ def ana(admin):
 
 def test_a_vault_list_that_cannot_be_read_shows_the_answer_as_text(page: Page, ana):
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", kept_in(errors))
     sign_in_on_the_tab(page, ana)
     page.route("**/vaults", lambda route: route.fulfill(
         status=500, content_type="application/json", body=json.dumps({"detail": DETAIL}))

@@ -18,6 +18,7 @@ from _sf_helpers import confirm_a_credential_made_in_the_page
 from _ui_hand_over import expect_reason, replaced
 from _users_ui import search_users
 from _ui_encryption_key import MAIN, at, enter, leave_the_rest, set_up_a_key
+from test_ui_sso_sign_in import kept_in
 
 pytestmark = pytest.mark.ui
 
@@ -290,7 +291,7 @@ def test_vault_chunked_upload_via_ui(logged_in: Page, admin):
     lands in the vault and that the client flow runs with no uncaught JS errors."""
     page = logged_in
     errors = []
-    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("pageerror", kept_in(errors))
     vault = admin.create_vault(name=_u("uiupload"))
     vid = vault["id"]
     try:
@@ -328,7 +329,7 @@ def test_vault_chunked_upload_into_a_password_vault_via_ui(logged_in: Page, admi
     file lands; the password goes only to the vault it was typed for."""
     page = logged_in
     errors = []
-    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("pageerror", kept_in(errors))
     secret = _u("pw") + "-Aa1!"
     vault = admin.create_vault(name=_u("uipwupload"), password=secret)
     vid = vault["id"]
