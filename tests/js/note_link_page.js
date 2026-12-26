@@ -35,6 +35,7 @@ const L = require(path.join(STATIC, 'js/note-links-encrypted.js'));
 // Until nothing the page asked for is under way: neither a request nor the opening of a copy.
 let busy = 0;
 const turn = () => new Promise(done => setImmediate(done));
+let held = null;                // what the answers' text waits for, where a scenario holds it back
 const during = async (run) => { busy += 1; try { return await run(); } finally { busy -= 1; } };
 const rest = async () => { do { await turn(); await turn(); } while (busy); };
 function counted(Crypto) {
@@ -65,12 +66,16 @@ function visit(hash, server, crypto = webcrypto, inPath = '', search = '') {
         asked.push([to, JSON.parse(body)]);
         await turn();
         const [status, answer] = server(JSON.parse(body));
-        return { status, json: async () => JSON.parse(JSON.stringify(answer)) };
+        return { status, json: () => during(async () => {
+            if (held) await held;
+            return JSON.parse(JSON.stringify(answer));
+        }) };
     });
     new Function('window', 'document', 'fetch', 'counted', 'require', 'module', PAGE)(window, document, fetch, counted);
     const by = id => document.getElementById(id);
     return {
         asked, by, location, press: async (id, event = 'click') => { by(id).dispatch(event); await rest(); },
+        tell: (event) => listeners[event](),
         go: async (to) => { location.hash = to; listeners.hashchange(); await rest(); },
         seen: () => ['loading', 'secret-form', 'reveal', 'content', 'notice'].filter(id =>
             !by(id).classList.contains('hidden')).join(),
@@ -184,6 +189,20 @@ function visit(hash, server, crypto = webcrypto, inPath = '', search = '') {
     await rest();
     await cut.go(end);                                  // the whole link, pasted into the same tab
     out.cut.then = [cut.seen(), cut.location.hash];
+    // The answer to one address is still being read when another is opened in the same tab.
+    const two = visit(end, honest());
+    await rest();
+    let release;
+    held = new Promise(done => { release = done; });
+    two.by('reveal-btn').dispatch('click');
+    for (let i = 0; i < 5; i++) await turn();
+    held = null;
+    two.location.hash = '#' + 'A'.repeat(64);
+    two.tell('hashchange');
+    for (let i = 0; i < 20; i++) await turn();
+    release();
+    await rest();
+    out.earlier = [two.seen(), two.note(), two.views()];
     out.noCrypto = await opened(end, honest(), null);
     // A browser that has what is asked for at first, and refuses it when the note is opened.
     const refuses = { getRandomValues: a => webcrypto.getRandomValues(a), subtle: new Proxy(webcrypto.subtle, {

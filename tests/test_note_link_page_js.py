@@ -108,6 +108,11 @@ def test_the_whole_link_pasted_into_the_same_tab_opens(seen):
     assert seen["cut"]["then"] == ["reveal", ""]
 
 
+def test_an_answer_to_an_earlier_address_is_not_shown(seen):
+    """The note was asked for with one address, and another was opened in the tab before it was there."""
+    assert seen["earlier"] == ["reveal", NOTHING, 1]
+
+
 def test_what_was_put_behind_the_address_does_not_keep_the_note_closed(seen):
     """A full stop, a bracket, a tracker's words: none can be of a key. Mutation: not cut off."""
     assert seen["added"] == [READ] * 6

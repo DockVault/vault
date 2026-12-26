@@ -110,6 +110,8 @@ def test_encrypted_notes_are_asked_of_the_two_engines_the_shards_do_not_have():
     job, path = _ENGINES["jobs"]["playwright"], "tests/test_ui_notes_encrypted.py"
     names = [step.get("name", "") for step in job["steps"]]
     assert names.index("Start a vault for the encrypted notes") > names.index("Refuse an engine that was not asked")
+    (step,) = [step for step in job["steps"] if path in step.get("run", "")]
+    assert step["timeout-minutes"] == 35, "both engines take about ten minutes each, more on a slow day"
     # A YAML fold makes one line of the command, so its words are the shell's.
     asked = _command(job, path)
     assert asked[:6] == ["python", "-m", "pytest", path, "-k", "firefox or webkit"]

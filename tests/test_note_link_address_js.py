@@ -122,6 +122,9 @@ def test_what_the_pages_themselves_have_to_say():
     page = (static / "index.html").read_text(encoding="utf-8")
     (address,) = re.findall(r'<input[^>]*id="note-public-link-value"[^>]*>', page)
     assert 'autocomplete="off"' in address, "a browser would offer the address, with its key, to who comes next"
+    for field in ("note-editor-title-input", "note-editor-body-input", "note-public-message"):
+        (tag,) = re.findall(rf'<(?:input|textarea)[^>]*id="{field}"[^>]*>', page)
+        assert 'autocomplete="off"' in tag, f"a browser would keep what was typed in {field} on the disk"
     (button,) = re.findall(r'<button[^>]*id="notes-go-on"[^>]*>', page)
     assert " hidden" in button
     assert "<noscript>" in (static / "note-link.html").read_text(encoding="utf-8")

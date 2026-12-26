@@ -252,6 +252,7 @@
         const made = built.get(dialog);
         if (made) made.close(null);         // closed by its class alone: answered and taken off the page too
         focusBack(dialog);
+        snapshots.delete(dialog);           // what its fields held does not wait for the next time
     }
 
     // A dialog made by a script. ``title`` is a text or a node, ``body`` a node or several, ``size`` 'sm' (440px) or

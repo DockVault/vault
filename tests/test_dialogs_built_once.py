@@ -116,3 +116,33 @@ def test_a_dialog_that_cannot_be_seen_is_not_the_one_on_top():
     assert json.loads(done.stdout.strip().splitlines()[-1]) == {
         "both": "beside", "inside": "inside", "unseen": None, "beside": "beside", "hidden": None,
         "anOlderBrowser": "inside"}
+
+
+KEPT = OPEN[:OPEN.index("const section = ")] + r"""
+const tell = (el) => watchers.forEach((f) => f([{ type: 'attributes', target: el }]));
+const dialog = make('one', document.body), field = document.createElement('input');
+dialog.className = 'modal';
+dialog.querySelectorAll = (what) => (what.includes('input') ? [field] : []);
+field.type = 'text'; field.value = 'an address';
+const out = {};
+dialog.className = 'modal active'; tell(dialog);
+out.untouched = window.Dialogs.hasEdits(dialog);
+field.value = 'another'; out.typed = window.Dialogs.hasEdits(dialog);
+dialog.className = 'modal'; tell(dialog);
+out.closed = window.Dialogs.hasEdits(dialog);
+dialog.className = 'modal active'; tell(dialog);
+out.again = window.Dialogs.hasEdits(dialog);
+field.value = 'a third'; out.typedAgain = window.Dialogs.hasEdits(dialog);
+console.log(JSON.stringify(out));
+"""
+
+
+def test_what_the_fields_held_goes_with_the_dialog():
+    """It waited in the page's memory for the next opening, a link's whole address among it."""
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    done = subprocess.run([node, "-"], input=KEPT, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                          cwd=str(ROOT))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == {
+        "untouched": False, "typed": True, "closed": False, "again": False, "typedAgain": True}
