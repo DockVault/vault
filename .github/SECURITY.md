@@ -50,15 +50,13 @@ images and tags: nothing is removed, and no new release is made from it.
 
 ### Accepted residuals
 
-Two ways round the rule that another administrator's credential change needs an independent
-approver remain in 0.33.x, and each step of them is announced to every administrator or to the
-account's user:
+One way round the rule that another administrator's credential change needs an independent
+approver remains, and each step of it is announced to every administrator or to the account's
+user: someone who creates several administrator accounts and waits 14 days can approve their own
+changes through them.
 
-- someone who creates several administrator accounts and waits 14 days can approve their own
-  changes through them;
-- an administrator whose current password someone else set can still approve another
-  administrator's credential change, so whoever set that password can approve through that
-  account. 0.34.0 refuses such approvals.
+An administrator whose sign-in details someone else changed cannot be the second person of any
+approval until 14 days after that, and after they chose a password of their own (from 0.41.0).
 
 ## Reporting a vulnerability
 

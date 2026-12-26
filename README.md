@@ -611,8 +611,10 @@ have made the other an administrator (directly, or through administrators they m
 included); the approver must have been an administrator for 14 days when the request was made
 (administrators from before 0.33.0, and the first one, count as long-standing); and the approver's
 current password must be one they set themselves, not one an administrator, a user who manages users,
-the host operator or someone else's reset link set. A refusal says which of these applied. When an
-account holding a password someone else set is made an administrator, that password stops working,
+the host operator or someone else's reset link set. For 14 days after they replaced such a password, or
+after someone else changed any of their sign-in details, they cannot approve either. The same goes for
+whoever approves an auditor's right, a compliance case, a legal hold or an administrator request from a
+directory. A refusal says which of these applied. When an account holding a password someone else set is made an administrator, that password stops working,
 its sessions end, and the person chooses a new one with a reset link sent to their own address (the
 promoting administrator gets the link to hand over when no email can be sent). Every administrator is
 told when an administrator is created or promoted, and the user of every change to their sign-in
@@ -621,10 +623,9 @@ added keys to other people's accounts is demoted, deactivated, locked or deleted
 owner is told again, by email too, with the way to remove the key, and so are the other administrators.
 The keys keep working until someone removes them. What remains, and is accepted: someone who creates
 several administrator accounts and waits 14 days can approve their own changes through them, in full
-view of those notices; and, until 0.34.0, an administrator whose current password someone else set
-can still approve another administrator's change, so whoever set it can approve through that account.
-On a deployment with one administrator, or when no administrator may approve,
-whoever runs the server acts from the host instead.
+view of those notices. On a deployment with one administrator, or when no administrator may approve
+(with two of them, for 14 days after one was given a new password and chose their own), whoever runs
+the server acts from the host instead.
 
 **When somebody else is in an account:** lock the account first, under Users. That ends every
 sign-in to it at once, and it is no change to its sign-in details. Then use **Change Password**, or
