@@ -10338,12 +10338,27 @@ def _before_a_new_password(db, user) -> Optional[str]:
             f"do not know {which}, remove it now, under Passkeys, before you change the password.")
 
 
+def _if_the_new_password_is_not_yours(db, user, *, changed: bool) -> str:
+    """For the owner of an account whose password was changed or reset by whoever was in it: their own password signs
+    in no more, so they are told what works without it. "Forgot your password?" only where the sign-in page has it and
+    it sends this account a link, and only after a change (``changed``): whoever used a link reads where links go."""
+    whom = _whom_to_tell(db, user)
+    if (changed and _password_reset_policy(db)[0] and _smtp_configured(db) and _public_base_url()
+            and not getattr(user, "sso_only", False) and (_self_service_reset_destination(db, user) or ("",))[0]):
+        return ('If you did not change it, set a new one at once with "Forgot your password?" on the sign-in page, and '
+                f"tell {whom}.")
+    lock = "lock your account and " if whom == AN_ADMINISTRATOR else ""
+    return (f"If you did not {'change' if changed else 'reset'} it, tell {whom} at once. They can {lock}set a new "
+            "password for you.")
+
+
 def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str] = None) -> Optional[dict]:
     """The notice that tells ``user`` of what the account keeps that signs in without the password, its passkeys, its
     SSH keys, its registered devices and its temporary credentials, for _send_ssh_key_reminder; None for an account
     with none of them. It opens with how the password came to be new: reset by a link, changed by the person
-    (``changed``), or ``opening`` in the caller's own words. The web app shows no devices, so who ends one is an
-    administrator (DELETE /devices/{device_id})."""
+    (``changed``), each with what to do where it was somebody else (:func:`_if_the_new_password_is_not_yours`), or
+    ``opening`` in the caller's own words. The web app shows no devices, so who ends one is an administrator (DELETE
+    /devices/{device_id})."""
     from app.core.health import check_sftp_status
     from app.core.models import UserSSHKey
     kept = db.query(UserSSHKey.id).filter(UserSSHKey.user_id == user.id).count()
@@ -10353,7 +10368,8 @@ def _ssh_key_reminder(db, user, *, changed: bool = False, opening: Optional[str]
     passkeys, way = _passkeys_after_a_password(db, user)
     if not (kept or devices or passkeys or temporary):
         return None
-    said = [opening or f"Your password was {'changed' if changed else 'reset'}."]
+    said = [opening or (f"Your password was {'changed' if changed else 'reset'}. "
+                        + _if_the_new_password_is_not_yours(db, user, changed=changed))]
     if passkeys:
         said.append(f"Your account has {_passkeys_in_words(passkeys)}. A new password does not remove a passkey. "
                     + _passkeys_say(db, user, passkeys, way))

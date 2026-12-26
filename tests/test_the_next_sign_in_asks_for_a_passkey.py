@@ -121,8 +121,9 @@ def test_every_place_says_what_the_next_sign_in_asks_for_and_what_can_be_done(db
     ((title, body),) = told
     named = TWO if len(keys) == 2 else MAC
     assert title == "Your account keeps its passkeys" and told.emails == [body]
-    assert body == (f"Your password was changed. Your account has {named}. A new password does not remove a passkey. "
-                    + says)
+    assert body == ("Your password was changed. If you did not change it, tell an administrator at once. They can lock "
+                    f"your account and set a new password for you. Your account has {named}. A new password does not "
+                    "remove a passkey. " + says)
 
 
 def test_an_authenticator_app_is_a_way_in_of_the_owners_own(db, monkeypatch):

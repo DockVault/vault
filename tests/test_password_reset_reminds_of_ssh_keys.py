@@ -29,6 +29,11 @@ from app.core.models import RoleEnum, User, UserSSHKey  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
+# How the reminder opens where the account has no administrator to ask, as in most tests here: whoever did not do it
+# themselves reads what to do first, since their own password signs in no more.
+RESET, CHANGED = (f"Your password was {done}. If you did not {do} it, tell the person who runs the server at once. They "
+                  "can set a new password for you. " for do, done in (("reset", "reset"), ("change", "changed")))
+
 
 @pytest.fixture
 def db():
@@ -138,7 +143,7 @@ def test_an_account_with_passkeys_is_told_they_sign_in_without_the_password(db, 
     assert ids == [str(alice.id)] and ntype == "account_changed" and target == "#profile/sign-in"
     assert title == "Your account keeps its passkeys"
     # By its name and the day it was added: the one somebody else made is told from the others by that.
-    assert body == ('Your password was reset. Your account has 1 passkey: "Mac" (added on 3 December 2026). A new '
+    assert body == (RESET + 'Your account has 1 passkey: "Mac" (added on 3 December 2026). A new '
                     "password does not remove a passkey. It still signs you in without the password. If you do not "
                     "know it, sign in and remove it under Your account.")
     # One from the offer signs in alone just the same.
@@ -148,7 +153,7 @@ def test_an_account_with_passkeys_is_told_they_sign_in_without_the_password(db, 
     api._remind_of_ssh_keys(db, alice, changed=True)
     _ids, _ntype, title, body, target = told[-1]
     assert title == "Your account keeps its passkeys, SSH keys and devices" and target == "#profile/sign-in"
-    assert body.startswith('Your password was changed. Your account has 2 passkeys: "Mac" (added on 3 December 2026) '
+    assert body.startswith(CHANGED + 'Your account has 2 passkeys: "Mac" (added on 3 December 2026) '
                            'and "Windows computer" (added on 9 December 2026). A new password does not remove a '
                            "passkey. They still sign you in ")
     assert "Your account has 1 SSH key." in body and "Your account also has 1 registered device." in body
@@ -254,7 +259,7 @@ def test_an_account_with_devices_is_told_they_are_kept(db, told):
     ((ids, ntype, title, body, target),) = told
     assert (ids, ntype, title, target) == ([str(alice.id)], "account_changed", "Your account keeps its devices",
                                            "#profile")
-    assert body == ("Your password was reset. Your account has 1 registered device. It still syncs the vaults you gave "
+    assert body == (RESET + "Your account has 1 registered device. It still syncs the vaults you gave "
                     "it: a new password does not remove a device. If you do not know of one, ask an administrator to "
                     "remove it.")
 
@@ -343,7 +348,7 @@ def test_a_change_of_ones_own_password_is_followed_by_the_reminder(db, world, to
     ((ids, ntype, title, body, target),) = told
     assert ids == [str(alice.id)] and ntype == "account_changed" and target == "#profile/sftp"
     assert title == "Your account keeps its SSH keys"
-    assert body.startswith("Your password was changed. Your account has 2 SSH keys. They still sign in to SFTP as you")
+    assert body.startswith(CHANGED + "Your account has 2 SSH keys. They still sign in to SFTP as you")
     assert "a new password does not remove an SSH key" in body and "remove any you do not recognise" in body
     assert "reset" not in body
 
@@ -352,7 +357,7 @@ def test_the_reminder_after_a_reset_still_says_reset(db, told):
     alice = _user(db, "alice")
     _key(db, alice, "laptop")
     api._remind_of_ssh_keys(db, alice)
-    assert told[-1][3].startswith("Your password was reset. Your account has 1 SSH key. It still signs in to SFTP")
+    assert told[-1][3].startswith(RESET + "Your account has 1 SSH key. It still signs in to SFTP")
 
 
 def test_a_change_that_leaves_the_password_alone_reminds_of_nothing(db, world, told):

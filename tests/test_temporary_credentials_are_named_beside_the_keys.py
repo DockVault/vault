@@ -231,6 +231,37 @@ def test_what_cannot_be_read_is_left_out_and_the_notice_goes_all_the_same(db, to
     assert len(told) == len(told.emails) == 1
 
 
+# ---- a password that somebody else changed ----
+
+@pytest.mark.parametrize("policy, mail, address, sso_only, self_service", [
+    (True, True, "https://vault.example.test", False, True), (False, True, "https://vault.example.test", False, False),
+    (True, False, "https://vault.example.test", False, False), (True, True, "", False, False),
+    (True, True, "https://vault.example.test", True, False)])
+def test_whose_password_somebody_else_changed_reads_what_works_without_it(db, told, monkeypatch, policy, mail, address,
+                                                                          sso_only, self_service):
+    """Their own password signs in no more, so "sign in and remove it" helps them nothing. The way on the sign-in page
+    is named only where it is there and sends them a link. Mutations: named where it is off, where no email goes, or
+    where the vault knows no address of its own: caught."""
+    monkeypatch.setattr(api, "_password_reset_policy", lambda db: (policy, 15))
+    monkeypatch.setattr(api, "_smtp_configured", lambda db: mail)
+    monkeypatch.setattr(api, "_public_base_url", lambda: address)
+    _account(db, "ada", RoleEnum.ADMIN)
+    anna = _account(db)
+    anna.sso_only = sso_only
+    _ssh_key(db, anna)
+    api._remind_of_ssh_keys(db, anna, changed=True)
+    theirs = ('set a new one at once with "Forgot your password?" on the sign-in page, and tell an administrator. '
+              if self_service else
+              "tell an administrator at once. They can lock your account and set a new password for you. ")
+    assert told[0][1].startswith(f"Your password was changed. If you did not change it, {theirs}Your account has 1 SSH")
+    assert told.emails == [told[0][1]]
+    assert ">Forgot your password?</a>" in (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    # Whoever used a link that was not theirs reads where links go: the owner is not sent for another one.
+    api._remind_of_ssh_keys(db, anna)
+    assert told[1][1].startswith("Your password was reset. If you did not reset it, tell an administrator at once. They "
+                                 "can lock your account and set a new password for you. Your account has 1 SSH key.")
+
+
 # ---- the documents ----
 
 def _between(name, start, end):
