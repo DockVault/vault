@@ -92,7 +92,10 @@ def test_the_invitation_page_asks_only_an_account_from_outside_to_sign_in():
 def test_an_invitation_link_is_its_page_before_any_cached_session():
     boot = _read("static", "js", "auth-boot.js")
     assert "(invite|room_invitation)=" in boot
-    assert boot.index("(invite|room_invitation)=") < boot.index("localStorage.getItem('authToken')")
+    # The first question there only finds out whether the page may keep anything; what it answers is not looked at.
+    asked = "localStorage.getItem('authToken')"
+    assert boot.count("\n        " + asked + ";\n") == 1
+    assert boot.index("(invite|room_invitation)=") < boot.index("= " + asked)
 
 
 def test_the_rooms_item_waits_for_the_server():
