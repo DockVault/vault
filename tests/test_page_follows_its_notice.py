@@ -139,10 +139,12 @@ process.exit(0);
 """
 
 
-def _page(body):
+def _page(body, *more_scripts):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
-    done = subprocess.run([node, "-"], input=PAGE.replace("BODY", body), capture_output=True, text=True,
+    page = PAGE.replace("'compliance.js']", ", ".join(["'compliance.js'", *map(repr, more_scripts)]) + "]")
+    page = page.replace("BODY", body)
+    done = subprocess.run([node, "-"], input=page, capture_output=True, text=True,
                           encoding="utf-8", timeout=60, cwd=str(ROOT), env=dict(os.environ, TZ="UTC"))
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -524,6 +526,29 @@ out.links = state.noteLinks.map((l) => l.id);
 out.tab = state.notesTab;
 """)
     assert got == {"received": ["n2"], "links": ["l1"], "tab": "received"}
+
+
+def test_a_note_encrypted_while_its_page_was_read_again_leaves_no_words():
+    """In another tab, while the links were still on their way. Its words would stay after a lock. Mutation: the page
+    drawn without a look."""
+    got = _page(r"""
+state.notes = [{ id: 'n1', title: 'One', body: 'words' }]; state.notesReceived = [];
+state.noteLinks = []; state.notesTab = 'mine'; state.notesQuery = '';
+open('notes');
+answers['/notes'] = { notes: [{ id: 'n1', title: 'One now', body: 'words' }, { id: 'n2', title: 'Two', body: '' }] };
+const links = new Promise((done) => { out.come = done; });
+global.apiRequest = async (path) => {
+    const got = await answer(path);
+    if (path === '/note-links') await links;
+    return got;
+};
+frame('#notes'); await pass(0);
+localStorage.setItem('dv-note-revisions:me', JSON.stringify([['n1', 1, 'x']]));
+out.come(); delete out.come; await pass(0);
+out.notes = state.notes.map((n) => [n.title, n.body, !!n.encrypted]);
+out.shown = box('notes-list').textContent.includes('One now');
+""", "notes-encrypted.js", "note-links-encrypted.js", "notes-encrypted-page.js")
+    assert got == {"notes": [["", "", True], ["Two", "", False]], "shown": False}
 
 
 @pytest.mark.parametrize("came", ["null", "{ notes: 1 }", "new Error('No answer.')"])

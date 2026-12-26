@@ -67,7 +67,8 @@ class Server {
 }
 
 const { document } = install(global);
-global.window = { crypto: webcrypto, innerHeight: 800 };
+const heard = {};               // what the page listens to on its window
+global.window = { crypto: webcrypto, innerHeight: 800, addEventListener: (name, run) => { heard[name] = run; } };
 global.CSS = { escape: t => t };
 console.error = console.warn = () => {};
 const Library = require('../../static/js/ecc_crypto.js');
@@ -965,6 +966,65 @@ const SCENARIOS = {
         waits.push(!!row.sealed);
         await rest();
         return { text, open, locked: ['closed: |', cards()[1]], kept, idle, waits, came: cards() };
+    },
+
+    // This tab shows a readable note, and another tab of the same browser encrypts it.
+    async another_tab_encrypts_a_note_that_stands_here() {
+        const plain = global.wholeList;
+        global.wholeList = async (route, name) => {             // as app.js reads a list of notes
+            const before = N.known();
+            return N.came((await apiRequest(route))[name], before);
+        };
+        const stands = () => [cards().filter((c) => c.includes('secret')).length,
+            state.notes.filter((n) => (n.title + n.body).includes('secret')).length];
+        const elsewhereSealed = async (id) => {
+            await elsewhere('secret one', 'secret words', id);
+            const { text } = server.notes.get(id).sealed;
+            const key = 'dv-note-revisions:' + ME;
+            localStorage.setItem(key, JSON.stringify([...JSON.parse(localStorage.getItem(key) || '[]'),
+                [id, 1, sha256(text).slice(0, 32)]]));
+            await rest();                                       // what is kept is read afresh
+            return key;
+        };
+        const out = {};
+        try {
+            for (const way of ['lock', 'told', 'followed']) {
+                server.notes.clear();
+                localStorage.clear();
+                const id = randomUUID();
+                note('secret one', 'secret words', id);
+                note('other', 'words', randomUUID());
+                server.policy.choice = 'later';
+                await loadNotes();
+                await zkEnsureUnlocked('x');
+                const seen = [stands()];
+                const key = await elsewhereSealed(id);
+                if (way === 'lock') {
+                    lock();
+                    seen.push(stands());
+                } else if (way === 'told') {
+                    state.noteEdited = { id, revision: 1, sealed: false, saving: true, began: ['', ''] };
+                    state.noteViewId = id;
+                    const views = t.views;
+                    heard.storage({ key: 'something else' });
+                    seen.push(stands());
+                    heard.storage({ key });
+                    seen.push(stands(), state.noteEdited.sealed, by('note-editor-who').textContent, t.views > views);
+                    state.noteEdited = null;
+                    await until(() => state.notes[0].sealed && stands()[0]);
+                    seen.push(stands(), cards()[1]);            // read again, and opened with the key that is open
+                    lock();
+                    seen.push(stands());
+                } else {
+                    seen.push(P.forgetLate().length, P.forgetLate().length, stands()[1]);
+                }
+                out[way] = seen;
+                lock();
+            }
+        } finally {
+            global.wholeList = plain;
+        }
+        return out;
     },
 
     async a_person_can_look_at_the_notes_before_they_say_yes() {

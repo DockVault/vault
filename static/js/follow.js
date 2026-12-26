@@ -328,6 +328,8 @@
         draw: (now) => {
             state.notes = now.mine; state.notesReceived = now.received; state.noteLinks = now.links;
             state.noteLinksMissing = now.missing;
+            // One that became encrypted while the other lists were on their way would keep its words after a lock.
+            if (typeof NotesPage !== 'undefined') NotesPage.forgetLate();
             renderNotes();
         },
     };

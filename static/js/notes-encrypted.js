@@ -107,6 +107,8 @@ const EncryptedNotes = (() => {
     const cameLate = (rows, before) => rows.some((row) => !before.has(row.id) && wasEncrypted(row));
     // The readable rows of a list that became encrypted here after it was asked for.
     const late = (rows) => rows.filter((row) => sentBefore.has(row) && wasEncrypted(row));
+    // Where that is kept: the browser tells every other tab when one writes there.
+    const seenKey = () => SEEN_KEY + me();
     // The server took the encryption off, or lost it: the person is told.
     const lostIt = (note) => wasEncrypted(note) && !sentBefore.has(note);
 
@@ -444,7 +446,7 @@ const EncryptedNotes = (() => {
         orderly,
         holdKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted, accept,
         hashOf, bytesOf, base64Of, wholeCharacters, nameOf, account: () => account, wasEncrypted, known, came, cameLate,
-        late,        lostIt, wordsOf, toDo, nobodyHere, sayYes, sayNo, saidYes, agreed, stillOld, putOff, wasPutOff,
+        late, seenKey, lostIt, wordsOf, toDo, nobodyHere, sayYes, sayNo, saidYes, agreed, stillOld, putOff, wasPutOff,
     });
 })();
 

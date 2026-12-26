@@ -4,7 +4,7 @@
  *
  * app.js calls it: policyIs() with the server's answer (GET /zk-enabled), keyIs(), keyOpened() and keyLocked() as the
  * account key comes and goes, signedOut(), drawn() after each drawing of the lists and came() when the person came to
- * Notes.
+ * Notes. follow.js calls forgetLate() with a list it asked for by itself.
  *
  * Going to Notes asks for the passphrase once in a tab, and only where an encrypted note is listed. A person who
  * closes that dialog sees which notes are encrypted and a button to unlock. Nothing here asks in the background.
@@ -127,6 +127,7 @@ const NotesPage = (() => {
         EncryptedNotes.forget();
         EncryptedLinks.forget();
         try {
+            forgetLate();
             ['note-link-snapshot-modal', 'note-public-link-modal'].forEach((id) => {
                 const dialog = byId(id);
                 if (dialog && links().some((l) => l.encrypted)) dialog.classList.remove('active');
@@ -144,6 +145,39 @@ const NotesPage = (() => {
         } catch (_) { /* drawn again when the page is opened */ }
         /^/.test('');                               // the browser keeps the last text that a pattern was tried on
     }
+
+    // The notes among `list` that became encrypted since the server was asked for it, in this tab or another: they stand
+    // there readable, and lose their words. Answers their ids. What an editor has of one is saved encrypted from now on.
+    function forgetLate(list = state.notes || []) {
+        const these = EncryptedNotes.late(list);
+        these.forEach((n) => Object.assign(n, { encrypted: true, sealed: null, title: '', body: '' }));
+        const ids = these.map((n) => n.id);
+        const edited = state.noteEdited;
+        if (edited && ids.includes(edited.id)) {
+            edited.sealed = true;
+            sayWhoReads();
+        }
+        return ids;
+    }
+
+    // Another tab encrypted a note, or opened one: what this one still shows of it goes at once, and once the other is
+    // through, the server is asked for them as they are now.
+    let soon = null;
+    function anotherTabWrote() {
+        const ids = forgetLate();
+        if (!ids.length) return;
+        fillIn(ids);
+        if (ids.includes(state.noteViewId)) renderNoteView();       // also where it is closed
+        sayState();
+        drawLock();
+        clearTimeout(soon);
+        soon = setTimeout(async () => {
+            try {
+                asListed((await wholeList('/notes', 'notes', { silent: true })).filter((n) => n.encrypted));
+            } catch (_) { /* they are there when Notes is opened again */ }
+        }, 1000);
+    }
+    window.addEventListener?.('storage', (event) => { if (event.key === EncryptedNotes.seenKey()) anotherTabWrote(); });
 
     // An open editor stays with what was typed in it, which is asked for the key when it is saved. One in which nothing
     // was changed only shows an encrypted note, and goes; one that is closed keeps no text, whoever closed it.
@@ -206,6 +240,7 @@ const NotesPage = (() => {
     function signedOut() {
         EncryptedNotes.signedOut();
         EncryptedLinks.forget();
+        clearTimeout(soon);
         policy = NOTHING;
         choosing = null;
         askedForKey = askedToEncrypt = askedForOld = again = trouble = false;
@@ -976,7 +1011,7 @@ const NotesPage = (() => {
         policyIs, sealsNew, keyIs, keyOpened, keyLocked, signedOut, drawn, came, readable, wordsFor, wordsForOlder,
         wordsBeforeEdit, readableLink, wordsForLink, sealsLink, whoReadsLink, sealLink, whatHolds, heardWhy,
         sayWhoReads, mayWrite, kept,
-        send, drawChoice, accept, tookOne, tookOver, asListed, dialogsClosed,
+        send, drawChoice, accept, tookOne, tookOver, asListed, dialogsClosed, forgetLate,
     });
 })();
 

@@ -20,6 +20,7 @@ NOT_THESE = ("The server can still read copies you sent to somebody, public link
              "before.")
 LEFT_OUT = " 1 note could not be encrypted, so the server can still read it: \u201cnote 2\u201d."
 QUESTION = "Encrypt your notes?"
+ONLY_YOU = "Encrypted in your browser. The server cannot read this note."
 
 
 @pytest.fixture(scope="module")
@@ -443,6 +444,19 @@ def test_a_save_goes_by_the_answer_not_by_when_it_arrives(did):
     assert got["elsewhere"] == {"error": None, "readable": False, "kept": [True]}
     assert got["off"] == ["notes_encryption_off", [], nothing, ["Save this note unencrypted?"], False, 1]
     assert got["link"] == [None, "The server did not say whether your notes are encrypted. No link was made."]
+
+
+def test_a_note_that_another_tab_encrypted_leaves_no_words_here(did):
+    """Its words stood in this tab's list and in its memory, also after a lock, until the page was read again.
+    Mutations: the lock that does not look; the word of the other tab not heard, or heard for any other; the open editor
+    that says still that administrators can read what it saves; the viewer that keeps the text."""
+    got = did["another_tab_encrypts_a_note_that_stands_here"]
+    assert got["lock"] == [[1, 1], [0, 0]]
+    shown, other, told, sealed, who, viewed, again, second, locked = got["told"]
+    assert shown == other == [1, 1] and told == [0, 0] == locked
+    assert sealed is True and who == ONLY_YOU and viewed is True
+    assert again == [1, 0] and second.startswith("open: other|words")
+    assert got["followed"] == [[1, 1], 1, 0, 0]
 
 
 def test_a_link_is_made_of_what_the_note_is_now(did):

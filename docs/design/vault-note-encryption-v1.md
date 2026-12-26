@@ -414,6 +414,9 @@ A page never shows part of a note: title and text come out together or not at al
 - Saving needs the private key. Where it was locked away while a person was writing, the page asks for it at the save,
   and what was typed stays. Everything else goes from the page with the key: opened titles and texts, an editor in
   which nothing was changed, a question that names a note, and the address of a link, also of one still being made.
+- A readable note that becomes encrypted loses its words wherever they still stand: in a list that was on its way, and
+  in another tab of the same browser, which hears of it by what the first one remembers (8.2). It looks once more at a
+  lock.
 
 ### 8.2 Older states
 
