@@ -158,7 +158,8 @@ print("REQUEST=" + str(request))
         def listed(bob):
             (row,) = [q for q in bob.client.get("/admin/sso/admin-requests").json()["held"] if q["id"] == request]
             return row["you_may_decide"], row["refusal"]
-        yield (listed, lambda bob: bob.client.post(f"/admin/sso/admin-requests/{request}/approve"),
+        yield (listed, lambda bob: bob.client.post(f"/admin/sso/admin-requests/{request}/approve",
+                                                   headers=_receipt(bob, "admin.auth_policy.write")),
                lambda: psql(f"SELECT role FROM users WHERE id = '{carol['id']}'").lower() == "admin")
     finally:
         psql(f"DELETE FROM sso_providers WHERE id = '{provider}'")
