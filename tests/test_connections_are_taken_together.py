@@ -67,11 +67,9 @@ def test_many_are_taken_each_time_the_loop_comes_round(came, tls, stock):
 
 def test_each_address_it_listens_on_is_listened_on_as_often():
     """(only the first one's connections are taken together: a vault that listens on IPv6 too waits there as before)"""
-    loop = rg.new_loop()
-
     async def go():
         try:
-            server = await loop.create_server(asyncio.Protocol, host=["127.0.0.1", "::1"], port=0)
+            server = await asyncio.get_running_loop().create_server(asyncio.Protocol, host=["127.0.0.1", "::1"], port=0)
         except OSError:
             pytest.skip("no IPv6 here")
         try:
@@ -79,10 +77,8 @@ def test_each_address_it_listens_on_is_listened_on_as_often():
                 [one.getsockname()[:2] for each in (server._first, *server._others) for one in each.sockets]
         finally:
             server.close()
-    try:
-        addresses, all_of_them = loop.run_until_complete(go())
-    finally:
-        loop.close()
+    with Server(rg.server_options()) as running:                    # its loop is the one the vault runs on
+        addresses, all_of_them = asyncio.run_coroutine_threadsafe(go(), running.loop).result(20)
     assert len(addresses) == 2 and sorted(all_of_them) == sorted(addresses * rg.LISTENERS)
 
 
