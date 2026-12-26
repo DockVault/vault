@@ -21,6 +21,7 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _account_change_helpers import psql
+from _activity_ui import ENTRIES_CAME
 from _settings_ui import open_drawer
 from _sf_helpers import enroll_totp, enrolled_admin, put_settings_allowing_longer_sessions, step_up_receipt, totp
 from conftest import ApiClient, BASE_URL, page_sign_in, unique
@@ -82,7 +83,9 @@ def _sign_in(page: Page, user):
 
 def _sign_out_by_hand(page: Page):
     page.click("#profile-btn")
-    page.click("#dropdown-logout-btn")
+    # With the keyboard: soon after a sign-in the menu still gains entries above this one, which move it from under a
+    # pointer.
+    page.locator("#dropdown-logout-btn").press("Enter")
 
 
 def _go(page: Page, section: str):
@@ -653,6 +656,8 @@ def test_an_answer_that_comes_after_the_sign_out_does_nothing_on_the_page(page: 
         page.goto("/")
         _sign_in(page, boss)
         held = _hold(page, "**/storage/stats")
+        page.evaluate(ENTRIES_CAME)      # they move the entry for Settings down
+        expect(page.locator('.sidebar-item[data-section="settings"]').first).to_be_visible(timeout=15000)
         _go(page, "settings")
         for _ in range(100):
             if held:
