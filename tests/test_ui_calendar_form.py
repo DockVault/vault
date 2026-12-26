@@ -227,7 +227,7 @@ def test_the_rest_is_open_where_something_in_it_is_set(form, start, mine):
 def test_the_rest_opens_where_a_whole_day_has_no_reminder(form):
     zone = "To be reminded of whole days, tell the vault your time zone in the calendar settings."
     for told in (True, False):
-        page = form(habits={"minutes": 60, "pause": 0, "told": told})
+        page = form(habits={"pause": 0, "minutes": 60, "told": told})
         assert not page.get_by_text(zone).is_visible()
         page.get_by_label("Whole days").check()
         assert page.get_by_text(zone).is_visible() is not told
