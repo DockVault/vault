@@ -181,9 +181,10 @@
         /** The tile of one of the others, as group_calls.js made it, with what stands with them (Mesh.each). */
         dress(t, one) {
             // Nothing comes from them by a message of theirs, only by what opened: until then it says what is wrong.
+            // Where nothing is, the line keeps the words group_calls.js has for it.
             const text = trouble(one.wrong, one.shown);
             const weak = one.wrong === 'cannot-hear' || one.wrong === 'out-of-step';
-            say(t.weak, weak ? text : 'Connecting');
+            if (weak) say(t.weak, text);
             if (one.wrong) t.weak.hidden = !weak;
             const again = one.wrong === 'no-keys' || one.wrong === 'changed';
             say(t.note.firstChild, again ? text

@@ -544,15 +544,19 @@ def test_what_a_tile_says_of_the_connection_to_somebody():
     got = run("""
 const [ada, ben] = await join('ada', 'ben');
 const el = () => document.createElement('div');
-const says = (one) => {
+const says = (one, silent) => {
     const t = { tile: el(), weak: el(), note: el() };
     t.note.appendChild(el());
-    t.weak.hidden = t.note.hidden = true;               // as group_calls.js leaves them for somebody connected
+    t.weak.hidden = !silent;                            // as group_calls.js leaves them for somebody connected
+    t.weak.textContent = silent ? 'No sound comes' : 'Connecting';
+    t.note.hidden = true;
     ada.sign.dress(t, { person: ben.id, shown: 'ben', name: ben.mesh.tab.name, wrong: null, ...one });
     return [text(t.weak), text(t.note), t.tile.dataset.wrong, t.tile.querySelectorAll('.group-call-check').length];
 };
-out([says({}), says({ wrong: 'cannot-hear' }), says({ wrong: 'no-keys' }), says({ wrong: 'changed' })]);""")
-    assert got == [[None, None, "", 1], ["Can't hear ben yet", None, "cannot-hear", 1],
+out([says({}), says({}, true), says({ wrong: 'cannot-hear' }), says({ wrong: 'cannot-hear' }, true),
+    says({ wrong: 'no-keys' }), says({ wrong: 'changed' })]);""")
+    assert got == [[None, None, "", 1], ["No sound comes", None, "", 1],
+                   ["Can't hear ben yet", None, "cannot-hear", 1], ["Can't hear ben yet", None, "cannot-hear", 1],
                    [None, "ben's page sent no keys. Ask them to reload it, then try again.", "no-keys", 1],
                    [None, "The connection to ben was changed on the way. Try again.", "changed", 1]]
 
