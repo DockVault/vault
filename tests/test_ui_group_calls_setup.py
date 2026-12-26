@@ -5,10 +5,11 @@ Real browsers, each with a fake microphone and camera:
   * two people pressing Join at the same moment both end up connected to everyone, with sound;
   * an offer that arrives before the join's own answer (someone joined just after) is kept and answered, not lost;
     someone who leaves while that answer is on its way gets no tile;
-  * when both sides of a pair offer at once, one offer stands (the same rule on both sides) and the pair connects;
-    the offer that lost, reaching the other side late, is not applied;
+  * when both sides of a pair offer at once, the offer that lost, reaching the other side late, is not applied (that
+    one stands, and the pair connects: tests/test_ui_group_calls_encrypted.py);
   * an offer that is lost is offered again, more than once, until the pair connects;
-  * a pair that cannot connect says so on the tile, on both sides, and its button starts the pair over;
+  * a pair that cannot connect: the one outside is told, and can go in without the other; then it says so on the
+    tile, on both sides, and its button starts the pair over;
   * one network outage uses one try, so the pair comes back by itself when the network does;
   * a connection that drops (the network changed) is set up again within seconds;
   * a camera the browser may not use, or one another app is using: one joins with sound only;
@@ -68,6 +69,13 @@ def _join_button(page):
     card = page.locator(".group-call-card")
     expect(card).to_be_visible(timeout=15000)
     return card.get_by_role("button", name="Join", exact=True)
+
+
+def _outside(page):
+    """What somebody who joins sees until they hear the others (static/js/call_waiting.js)."""
+    view = page.locator("#group-call-waiting .call-waiting")
+    expect(view).to_be_visible(timeout=15000)
+    return view
 
 
 def _connected_within(pages, seconds):
@@ -184,58 +192,6 @@ def _session_line(sdp):
     return next((line for line in sdp.splitlines() if line.startswith("o=")), "")
 
 
-def test_when_both_sides_of_a_pair_offer_one_offer_stands_and_they_connect(browsers, trio):
-    """True glare between bob and cyd. bob's join answer is held until cyd has joined, then given back with cyd in
-    it, so bob offers to cyd; cyd's own offer to bob is held until bob's has gone out. Each side then gets the
-    other's offer while holding its own. The same rule on both sides keeps one of the two."""
-    ada, bob, cyd = trio
-    title, _ = _team(trio)
-    errors = []
-    a, b, d = (_page(br, u, errors) for br, u in zip(browsers, trio))
-    for p in (a, b, d):
-        _open(p, title)
-    _start(a)
-    held = _Held(b)
-    _join_button(b).click()
-    held.wait(b)
-    d.evaluate(FRAMES)
-
-    cyd_offers = []
-
-    def hold_offer_to_bob(route):
-        body = json.loads(route.request.post_data or "{}")
-        if _offer_in(route.request.post_data) and body.get("to_user") == bob["id"] and not cyd_offers:
-            cyd_offers.append(route)
-            return
-        route.continue_()
-    d.route("**/chat/group-calls/*/signal", hold_offer_to_bob)
-    bob_offered = []
-    b.on("request", lambda r: bob_offered.append(1) if r.url.endswith("/signal") and _offer_in(r.post_data)
-         and json.loads(r.post_data).get("to_user") == cyd["id"] else None)
-
-    _join_button(d).click()
-    end = time.monotonic() + 15
-    while not cyd_offers:
-        assert time.monotonic() < end, "cyd never offered to bob"
-        d.wait_for_timeout(100)
-    held.release(b, add={"user_id": cyd["id"], "device": d.evaluate("() => window.GroupCalls._device"),
-                         "joined_at": None})
-    end = time.monotonic() + 15
-    while not bob_offered:
-        assert time.monotonic() < end, "bob never offered to cyd"
-        b.wait_for_timeout(100)
-    b.wait_for_function("(id) => { const c = window.GroupCalls._state.call; const p = c && c.people.get(id);"
-                        " return !!p; }", arg=cyd["id"], timeout=10000)
-    d.wait_for_function("(id) => window.__frames.some((ev) => ev.call_event === 'signal' && ev.signal"
-                        " && ev.signal.type === 'offer' && String(ev.actor_id) === id)", arg=bob["id"],
-                        timeout=15000)                # bob's offer reached cyd while cyd held its own
-    cyd_offers.pop().continue_()
-    _connected_within([a, b, d], 12)
-    for p in (a, b, d):
-        _sound_flows(p)
-    assert errors == [], errors
-
-
 # Counts, on a page, the offers that reach it and the offers it applies to a connection.
 COUNT_OFFERS = """() => {
     window.__offersSeen = 0;
@@ -254,10 +210,10 @@ COUNT_OFFERS = """() => {
 
 
 def test_an_offer_that_lost_when_two_crossed_and_comes_late_is_not_applied(browsers, trio):
-    """bob and cyd offer to each other at once. The offer of the one whose offer loses (the same rule on both sides)
-    is held on its way until the pair has connected through the other offer; it then reaches the winner, from a
-    connection the loser has closed. The winner must leave it, or its working connection is set up again towards a
-    connection that no longer exists."""
+    """bob and cyd start their connection over at the same moment, so they offer to each other at once. The offer of
+    the one whose offer loses (the same rule on both sides) is held on its way until the pair has connected through
+    the other offer; it then reaches the winner, from a connection the loser has closed. The winner must leave it, or
+    its working connection is set up again towards a connection that no longer exists."""
     ada, bob, cyd = trio
     title, _ = _team(trio)
     errors = []
@@ -265,6 +221,10 @@ def test_an_offer_that_lost_when_two_crossed_and_comes_late_is_not_applied(brows
     for p in (a, b, d):
         _open(p, title)
     _start(a)
+    _join_button(b).click()
+    _connected_within([a, b], 30)
+    _join_button(d).click()
+    _connected_within([a, b, d], 30)
     pages = {bob["id"]: b, cyd["id"]: d}
     held = {bob["id"]: [], cyd["id"]: []}
 
@@ -278,20 +238,9 @@ def test_an_offer_that_lost_when_two_crossed_and_comes_late_is_not_applied(brows
         return h
     b.route("**/chat/group-calls/*/signal", hold_first_offer(bob["id"], cyd["id"]))
     d.route("**/chat/group-calls/*/signal", hold_first_offer(cyd["id"], bob["id"]))
-
-    joining = _Held(b)
-    _join_button(b).click()
-    joining.wait(b)
-    _join_button(d).click()
-    end = time.monotonic() + 15
-    while not held[cyd["id"]]:
-        assert time.monotonic() < end, "cyd never offered to bob"
-        d.wait_for_timeout(100)
-    joining.release(b, add={"user_id": cyd["id"], "device": d.evaluate("() => window.GroupCalls._device"),
-                            "joined_at": None})
-    while not held[bob["id"]]:
-        assert time.monotonic() < end, "bob never offered to cyd"
-        b.wait_for_timeout(100)
+    for me, other in (bob["id"], cyd["id"]), (cyd["id"], bob["id"]):
+        pages[me].evaluate("(id) => { window.GroupCalls._state.call.mesh.tryAgain(id); }", other)
+    _wait_until(d, lambda: held[bob["id"]] and held[cyd["id"]], "not both have offered")
     # Both hold an offer of their own. The pages keep the offer from the larger id: that one goes first.
     winner, loser = sorted((bob["id"], cyd["id"]), reverse=True)
     held[winner].pop().continue_()
@@ -299,10 +248,7 @@ def test_an_offer_that_lost_when_two_crossed_and_comes_late_is_not_applied(brows
     pages[winner].evaluate(COUNT_OFFERS)
     held[loser].pop().continue_()                  # the loser's first offer, from the connection it closed
     w = pages[winner]
-    end = time.monotonic() + 10
-    while not w.evaluate("() => window.__offersSeen"):
-        assert time.monotonic() < end, "the late offer never reached the winner"
-        w.wait_for_timeout(100)
+    _wait_until(w, lambda: w.evaluate("() => window.__offersSeen"), "the late offer never reached the winner", 10)
     w.wait_for_timeout(3000)
     assert w.evaluate("() => window.__offersApplied") == 0
     assert w.evaluate("(id) => { const p = window.GroupCalls._state.call.people.get(id);"
@@ -632,7 +578,7 @@ def test_closing_the_tab_while_its_join_is_on_the_way_frees_the_place_too(browse
     assert errors == [], errors
 
 def test_a_join_waiting_on_the_microphone_can_be_left_at_once(browsers, trio):
-    """bob presses Join and his browser takes its time to open the microphone. The bar says at once that he is joining
+    """bob presses Join and his browser takes its time to open the microphone. The page says at once that he is joining
     the call, with Leave; he presses it, and when the microphone opens at last the join goes no further: nothing is
     sent and the microphone is closed again."""
     title, _ = _team(trio)
@@ -652,7 +598,7 @@ def test_a_join_waiting_on_the_microphone_can_be_left_at_once(browsers, trio):
     _start(a)
     _join_button(b).click()
     b.wait_for_function("() => !!window.__openMicrophone", timeout=10000)
-    leave = b.locator(".group-call-card").get_by_role("button", name="Leave")
+    leave = _outside(b).get_by_role("button", name="Leave")
     expect(leave).to_be_visible(timeout=3000)
     leave.click()
     b.wait_for_function("() => !window.GroupCalls.inCall()", timeout=5000)
@@ -695,7 +641,7 @@ def test_leaving_while_the_join_is_on_its_way_frees_the_place_at_once(browsers, 
     while people() != {ada["id"], bob["id"]}:              # the join took bob's place
         assert time.monotonic() < end, "bob's join did not take a place"
         a.wait_for_timeout(200)
-    b.locator(".group-call-card").get_by_role("button", name="Leave").click()
+    _outside(b).get_by_role("button", name="Leave").click()
     left = time.monotonic()
     while people() != {ada["id"]}:
         assert time.monotonic() - left < 10, "bob's place was not freed"
@@ -721,9 +667,9 @@ def _clocked_page(browser, user, errors):
 
 
 def test_a_pair_that_cannot_connect_says_so_on_the_tile_and_its_button_tries_again(browsers, trio):
-    """Every answer ada sends to bob is lost on the way, so their pair never connects. bob, who offers, tries again
-    three times and gives up; ada, who answers, gives up once no new offer has come for a while. Each page then
-    says plainly, on the other person's tile, that it cannot reach them, with one button. The network is then fine
+    """Every answer ada sends to bob is lost on the way, so their pair never connects. bob waits outside the call and
+    is told that ada cannot be reached; he goes in without her. His page, which offers, tries again three times and
+    gives up; ada's, which answers, gives up once no new offer has come for a while. Each page then says plainly, on the other person's tile, that it cannot reach them, with one button. The network is then fine
     again: ada's button starts the pair over, bob's page takes her new connection, and they talk."""
     ada, bob, _ = trio
     title, _ = _team(trio)
@@ -746,11 +692,15 @@ def test_a_pair_that_cannot_connect_says_so_on_the_tile_and_its_button_tries_aga
     a.route("**/chat/group-calls/*/signal", drop_answers)
     _start(a)
     _join_button(b).click()
-    expect(b.locator(".group-call-stage")).to_be_visible(timeout=15000)
+    outside = _outside(b)
     end = time.monotonic() + 15
     while not lost:
         assert time.monotonic() < end, "ada never answered"
         a.wait_for_timeout(100)
+    b.clock.fast_forward(9000)                       # before the first retry bob is told whom he waits for
+    expect(outside).to_contain_text(f"{ada['_username']} cannot be reached yet.", timeout=10000)
+    outside.get_by_role("button", name=f"Go in without {ada['_username']}").click()
+    expect(b.locator(".group-call-stage")).to_be_visible(timeout=15000)
 
     bob_sees = b.locator(f".group-call-tile[data-user='{ada['id']}'] .group-call-unreachable")
     ada_sees = a.locator(f".group-call-tile[data-user='{bob['id']}'] .group-call-unreachable")
@@ -1111,7 +1061,7 @@ def test_video_calls_turned_off_during_a_video_call_the_next_offer_has_no_pictur
         expect(a.locator(".group-call-stage")).to_be_visible(timeout=15000)
         _join_button(b)
         b.locator(".group-call-card").get_by_role("button", name="Join with video").click()
-        expect(b.locator(".group-call-stage")).to_be_visible(timeout=15000)
+        _outside(b)
         end = time.monotonic() + 15
         while not lost:
             assert time.monotonic() < end, "bob never offered"
@@ -1224,9 +1174,7 @@ def test_a_join_given_up_whose_answer_comes_after_joining_again_does_not_end_the
     held = _Held(b)
     _join_button(b).click()
     held.wait(b)
-    # The card drawn again while the join is on its way (as when the conversation is opened again) offers Leave.
-    b.evaluate("() => { const [bar, cid] = [...window.GroupCalls._state.bars][0]; window.GroupCalls.attach(bar, cid); }")
-    b.locator(".group-call-card").get_by_role("button", name="Leave").click()
+    _outside(b).get_by_role("button", name="Leave").click()
     b.wait_for_function("() => !window.GroupCalls.inCall()", timeout=10000)
     leaves = []
     b.on("request", lambda r: leaves.append(r.url) if r.url.endswith("/leave") else None)
