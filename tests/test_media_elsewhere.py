@@ -17,6 +17,7 @@ from app.core import media_check as mc  # noqa: E402
 from app.core import media_elsewhere as me  # noqa: E402
 from app.core import media_server as ms  # noqa: E402
 from _tls_pair import write_pair  # noqa: E402
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -350,7 +351,7 @@ def test_the_card_on_the_settings_page_never_builds_markup_from_text():
     html = (root / "static" / "index.html").read_text(encoding="utf-8")
     assert "innerHTML" not in js and "'/admin/calls/media-server'" in js
     chat = html[html.index('id="settings-tab-chat"'):html.index('id="settings-tab-email"')]
-    assert 'id="media-server-box"' in chat and "/static/js/settings-media-server.js?v=" in html
+    assert 'id="media-server-box"' in chat and pf.count(html, "/static/js/settings-media-server.js")
 
 
 def test_the_vaults_name_and_the_media_servers_address_are_compared(monkeypatch, asked):

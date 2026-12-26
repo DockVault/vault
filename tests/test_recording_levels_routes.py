@@ -31,6 +31,7 @@ from app.core import sftp_versions  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.models import AuditLog, AuditPrivacyPolicy, RoleEnum, SftpProcess, User  # noqa: E402
 from app.services.audit_logger import AuditLogger  # noqa: E402
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -368,7 +369,7 @@ def test_the_tab_and_its_script_are_on_the_page():
     page = (root / "static" / "index.html").read_text(encoding="utf-8")
     assert page.count('data-tab="records">Activity and records</button>') == 1
     assert page.count('<div id="settings-tab-records" class="settings-tab-content">') == 1
-    assert page.count('<script src="/static/js/settings-records.js?v=') == 1
+    assert pf.count(page, "/static/js/settings-records.js") == 1
     script = (root / "static" / "js" / "settings-records.js").read_text(encoding="utf-8")
     assert "innerHTML" not in script and "'/settings/recording'" in script
     assert "Save All Changes" not in script.split("*/", 1)[1]

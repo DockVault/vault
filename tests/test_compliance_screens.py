@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -41,8 +42,8 @@ def test_the_page_has_the_nav_item_the_section_and_the_stylesheet_once():
     assert page.count('id="nav-compliance-count" hidden') == 1
     assert page.count('<div id="compliance-section" class="content-section compliance">') == 1
     assert page.count('<div id="cmp-root"></div>') == 1
-    assert len(re.findall(r'<link rel="stylesheet" href="/static/css/compliance\.css\?v=\d+a" integrity="sha384-[A-Za-z0-9+/]+={0,2}">', page)) == 1
-    assert len(re.findall(r'<script src="/static/js/compliance\.js\?v=\d+a" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', page)) == 1
+    assert len(re.findall(pf.stylesheet("compliance.css"), page)) == 1
+    assert len(re.findall(pf.script("compliance.js"), page)) == 1
 
 
 def test_the_app_opens_the_section_through_init_compliance():

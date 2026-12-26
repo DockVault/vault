@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from _real_tools import needs_linux
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -154,7 +155,7 @@ def test_the_box_is_closed_and_hidden_until_the_vault_says_so(page):
     assert "http" not in box and "/u/" not in box and "/p/" not in box, "the script writes the commands"
     assert len(_places(page)) == 4 and box.count("<button") == 4
     script = "upload-link.js" if page == "upload-link.html" else "public-link.js"
-    assert html.index("/static/js/link-terminal.js?v=") < html.index(f"/static/js/{script}?v=")
+    assert pf.at(html, "/static/js/link-terminal.js") < pf.at(html, f"/static/js/{script}")
     code = (STATIC / "js" / script).read_text(encoding="utf-8")
     assert code.count("terminal === true") == 1, "an older vault's answer, or none, shows no box"
 

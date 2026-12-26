@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+import _page_files as pf
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,8 +33,8 @@ SINKS = ("inner" + "HTML", "outer" + "HTML", "insertAdjacent" + "HTML", "documen
 
 
 def test_the_page_loads_the_module_and_its_styles_and_the_menu_offers_it_hidden():
-    assert len(re.findall(r'<script src="/static/js/account-pages\.js\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', INDEX)) == 1
-    assert len(re.findall(r'<link rel="stylesheet" href="/static/css/account-pages\.css\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}">', INDEX)) == 1
+    assert len(re.findall(pf.script("account-pages.js"), INDEX)) == 1
+    assert len(re.findall(pf.stylesheet("account-pages.css"), INDEX)) == 1
     item = re.search(r'<button[^>]*id="my-plan-btn"[^>]*>', INDEX)
     assert item and " hidden" in item.group(0) and 'type="button"' in item.group(0), \
         "hidden until the session is known to be the account's own"

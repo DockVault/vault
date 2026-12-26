@@ -30,6 +30,7 @@ from app.core import second_factor_policy as pol  # noqa: E402
 from app.core.models import (AuditLog, OtpCode, RoleEnum, SecondFactorAction, SecondFactorEnrollment,  # noqa: E402
                              SecondFactorRecoveryCode, User)
 from app.core.security import encrypt_secret, hash_password  # noqa: E402
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -342,4 +343,4 @@ def test_the_web_app_shows_them_below_the_matrix_without_a_switch():
     assert not [c for c in ("button(", "input(", "select(", "check(", "addEventListener", "onclick",
                             "contentEditable", "tabIndex") if c in fixed]
     assert app.count("window.renderFixedStepUps((data && data.fixed) || [])") == 1
-    assert index.count('<script src="/static/js/compliance.js?v=') == 1
+    assert pf.count(index, "/static/js/compliance.js") == 1

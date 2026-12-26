@@ -40,6 +40,7 @@ from app.core.config import settings  # noqa: E402
 from app.core.models import (AuditLog, BackupCredentialDecoy, OtpCode, RoleEnum, SecondFactorAction,  # noqa: E402
                              SecondFactorEnrollment, SecondFactorRecoveryCode, SecurityAlert, SystemSetting, User)
 from _route_walk import served_routes  # noqa: E402
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -568,7 +569,7 @@ SCRIPT = ROOT / "static" / "js" / "settings-decoys.js"
 def test_the_records_page_draws_the_decoys_and_asks_before_a_rotation():
     script = SCRIPT.read_text(encoding="utf-8")
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-    assert re.search(r'<script src="/static/js/settings-decoys\.js\?v=\w+" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', html)
+    assert re.search(pf.script("settings-decoys.js"), html)
     records = html[html.index('id="settings-tab-records"'):]
     records = records[:records.find('class="settings-tab-content"', len('id="settings-tab-records" class=""'))]
     assert 'id="decoys-card"' in records and 'id="decoys-list"' in records

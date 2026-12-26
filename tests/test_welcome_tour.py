@@ -33,6 +33,7 @@ set_bare_api_env()
 from app.api import api_server as api  # noqa: E402
 from app.core import surfaces  # noqa: E402
 from app.core.models import RoleEnum, User, UserPreference  # noqa: E402
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -191,8 +192,8 @@ def test_a_row_another_request_made_meanwhile_gets_the_time_and_keeps_its_prefer
 # --------------------------------------------------------------------------- the page
 
 def test_the_page_loads_the_tour_from_files_and_offers_it_again_in_the_menu():
-    assert INDEX.count('<script src="/static/js/welcome-tour.js?v=') == 1
-    assert INDEX.index('/static/js/app.js?v=') < INDEX.index('/static/js/welcome-tour.js?v=')
+    assert pf.count(INDEX, "/static/js/welcome-tour.js") == 1
+    assert pf.at(INDEX, "/static/js/app.js") < pf.at(INDEX, "/static/js/welcome-tour.js")
     links = re.findall(r'<link rel="stylesheet" href="/static/css/([a-z0-9-]+)\.css', INDEX)
     assert links.count("welcome-tour") == 1 and links.index("welcome-tour") < links.index("mobile")
     menu = INDEX[INDEX.index('<div class="profile-menu">'):INDEX.index("</nav>", INDEX.index('<div class="profile-menu">'))]

@@ -39,6 +39,7 @@ from app.core.config import Settings, settings  # noqa: E402
 from app.core.models import ActiveSession, CredentialChange, User, UserKeyPair  # noqa: E402
 from app.core.session_hash_utils import hash_session_token  # noqa: E402
 from app.services.zk_key_proof import KeyProofRefusal  # noqa: E402
+import _page_files as pf
 
 pytestmark = pytest.mark.unit
 
@@ -466,7 +467,7 @@ def test_every_new_passphrase_passes_the_rule_and_an_old_one_is_only_nudged():
     nudge = _function("zkNudgeWeakPassphrase")
     assert "throw" not in nudge and "showWarning(" in nudge
     index = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-    assert index.index('<script src="/static/js/zk_passphrase.js?v=') < index.index('<script src="/static/js/app.js?v=')
+    assert pf.at(index, "/static/js/zk_passphrase.js") < pf.at(index, "/static/js/app.js")
 
 
 @pytest.fixture(scope="module")
