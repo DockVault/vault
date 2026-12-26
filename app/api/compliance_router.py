@@ -424,9 +424,12 @@ def revoke_auditor_right(user_id: uuid.UUID, body: Optional[OptionalReason] = Bo
 #     GET  /compliance/holds                              the cases whose holds the caller may see
 #     POST /compliance/holds                              place: a hold-only case; a live auditor or an administrator
 #     POST /compliance/cases/{id}/hold/confirm            an independent administrator, not the one who placed it
-#     POST /compliance/cases/{id}/hold/review             the case's auditor or an independent administrator
+#     POST /compliance/cases/{id}/hold/review             the case's auditor or an administrator
 #     POST /compliance/cases/{id}/hold/release            {reason}: the case's auditor or an independent administrator
-#     POST /compliance/cases/{id}/hold/undo-release       an independent administrator, before the purge
+#     POST /compliance/cases/{id}/hold/undo-release       an administrator, before the purge
+#
+# "An administrator", without "independent": the step only stops or keeps something, and is refused only to one whose
+# password is still one somebody else set, or whom the case concerns (app/core/independence.py, stopping_refusal).
 
 class ScopeItemIn(BaseModel):
     kind: str = Field(..., max_length=16)
@@ -731,8 +734,8 @@ def confirm_hold(case_id: uuid.UUID, request: Request, current_user: User = Depe
 @router.post("/compliance/cases/{case_id}/hold/review")
 def review_hold(case_id: uuid.UUID, current_user: User = Depends(require_interactive_account),
                 db: Session = Depends(get_db)):
-    """Say that a case's legal hold is still needed: its auditor, or an independent administrator. It only
-    records the answer, so it asks for no code."""
+    """Say that a case's legal hold is still needed: its auditor, or an administrator whose password is their own.
+    It only records the answer, so it asks for no code."""
     from app.core import legal_holds as holds
     return _take_decision(case_id, current_user, db, action="hold_reviewed", refusal=_review_refusal,
                           step=lambda case: holds.review(db, case, by=current_user))
@@ -757,7 +760,8 @@ def release_hold(case_id: uuid.UUID, body: Reason, request: Request,
 def undo_hold_release(case_id: uuid.UUID, request: Request, current_user: User = Depends(require_interactive_admin),
                       db: Session = Depends(get_db)):
     """Undo the release of a case's legal hold before what it kept is purged: the same holds stand again, with
-    their confirmation. An independent administrator. Refused while an SFTP server of another version may run."""
+    their confirmation. An administrator whose password is their own. Refused while an SFTP server of another
+    version may run."""
     from app.core import legal_holds as holds
     case = _check_decision(case_id, current_user, db, action="hold_release_undone", refusal=_undo_refusal)
     asked = _no_receipt(request)
@@ -780,12 +784,13 @@ def undo_hold_release(case_id: uuid.UUID, request: Request, current_user: User =
 #     POST  /compliance/cases                         ask for one: a live auditor, with the step-up
 #     GET   /compliance/cases/{id}                    one case, as the caller may see it; its version in ETag
 #     POST  /compliance/cases/{id}/approve            an independent administrator, step-up, If-Match: version
-#     POST  /compliance/cases/{id}/reject             {reason}: as for approving
+#     POST  /compliance/cases/{id}/reject             {reason}: an administrator, but not who asked
 #     POST  /compliance/cases/{id}/withdraw           the auditor, while it waits
 #     POST  /compliance/cases/{id}/extend             {days}: an independent administrator, step-up, If-Match
-#     POST  /compliance/cases/{id}/close              {reason}: the auditor or an independent administrator
+#     POST  /compliance/cases/{id}/close              {reason}: the auditor or an administrator (an independent
+#                                                     one where a hold stands: closing releases it)
 #     POST  /compliance/cases/{id}/objection          {text}: an owner of one of its vaults, or an administrator
-#     PATCH /compliance/cases/{id}/scope              narrow only: the auditor or an independent administrator
+#     PATCH /compliance/cases/{id}/scope              narrow only: the auditor or an administrator
 #     GET   /compliance/vault-picker?owner=           one owner's vaults, and the secure rooms they are in and how many
 #                                                     conversations; names only where already readable
 
@@ -1025,8 +1030,8 @@ def approve_case(case_id: uuid.UUID, request: Request, if_match: Optional[str] =
 @router.post("/compliance/cases/{case_id}/reject")
 def reject_case(case_id: uuid.UUID, body: Reason, request: Request,
                 current_user: User = Depends(require_interactive_admin), db: Session = Depends(get_db)):
-    """Turn a case down, with a reason its auditor reads: the administrators who could approve it, and one whose own
-    sign-in details, or the auditor's, were changed lately."""
+    """Turn a case down, with a reason its auditor reads: every administrator whose password is their own, but not
+    the auditor who asked."""
     from app.core import cases
     reason = body.reason.strip()
     if not reason:
@@ -1069,8 +1074,9 @@ def extend_case(case_id: uuid.UUID, body: Extension, request: Request,
 @router.post("/compliance/cases/{case_id}/close")
 def close_case(case_id: uuid.UUID, body: Reason, request: Request,
                current_user: User = Depends(require_interactive_account), db: Session = Depends(get_db)):
-    """Close a case with a reason: its auditor or an independent administrator. Its legal holds are released (with
-    the step-up a release asks for); the owners are told with a summary."""
+    """Close a case with a reason: its auditor, or an administrator whose password is their own. Its legal holds are
+    released (with the step-up a release asks for), so where one stands it takes an independent administrator, as a
+    release does; the owners are told with a summary."""
     from app.core import cases
     reason = body.reason.strip()
     if not reason:
@@ -1112,8 +1118,8 @@ def record_case_objection(case_id: uuid.UUID, body: ObjectionIn,
 @router.patch("/compliance/cases/{case_id}/scope")
 def narrow_case(case_id: uuid.UUID, body: Narrowing, current_user: User = Depends(require_interactive_account),
                 db: Session = Depends(get_db)):
-    """Narrow a case: its auditor or an independent administrator, no approval. Anything wider is refused (409):
-    it needs a new case."""
+    """Narrow a case: its auditor, or an administrator whose password is their own; no approval. Anything wider is
+    refused (409): it needs a new case."""
     from app.core import cases
     fields = body.model_fields_set
     scope, chats = [None if given is None else [{"kind": s.kind, "target_id": s.target_id} for s in given]

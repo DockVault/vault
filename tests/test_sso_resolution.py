@@ -114,6 +114,7 @@ def test_an_invitation_is_accepted_through_the_provider(monkeypatch):
     (user,) = h.users_named("newbie")
     from app.core.models import RoleEnum
     assert user.role == RoleEnum.USER and user.email == "alice@example.test" and user.created_by == root.id
+    assert user.made_as == {"requester": str(root.id), "asked_as": []}      # credential_changes.could_sign_in_as
     # Made through the provider, with a password nobody knows: it signs in only through the provider, as the
     # accounts made at a first sign-in do, unless the provider lets the accounts it makes set a password.
     assert user.password_hash.startswith("argon2:") and user.sso_only is True and user.sftp_password_auth is False

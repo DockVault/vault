@@ -127,10 +127,11 @@ def test_what_the_second_account_of_an_administrator_changed(db, people, zoe):
 
 def test_a_colleague_deleted_after_they_changed_the_asker(db, people, zoe):
     """mallory as bob changes nia's address, deletes bob, and asks as nia."""
-    nia = _user(db, "nia", m.RoleEnum.ADMIN)
+    nia, bob = _user(db, "nia", m.RoleEnum.ADMIN), people.bob.id
     _take_over(db, people)
     _edit(db, people.bob, nia, email="nia@elsewhere.example.com")
     _delete(db, people.bob)
+    assert cc.could_sign_in_as(db, nia.id, cc.utcnow()) == {bob, people.mallory.id}
     asked = _asked(db, people, nia)
     assert asked(people.mallory) == NOT_MALLORY
     assert asked(zoe) == NOBODY
@@ -150,6 +151,20 @@ def test_a_password_set_long_ago_and_replaced_since(db, people, zoe, times, days
     assert not po.is_set_by_other(people.bob) and people.bob.password_set_by_other_ended_at == ended
     asked = _asked(db, people, people.bob)
     assert asked(people.mallory) == (NOT_MALLORY if refused else NOBODY)
+    assert asked(zoe) == NOBODY
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["as it is kept now", "from before the update"])
+def test_who_asked_for_a_change_and_who_approved_it_both_count(db, people, zoe, kept):
+    """bob's address was changed at mallory's word and with ann's approval."""
+    ann, now = _user(db, "ann", m.RoleEnum.ADMIN), cc.utcnow()
+    db.add(m.CredentialChange(target_user_id=people.bob.id, kind=cc.EMAIL, status=cc.APPROVED, requested_at=now,
+                              requested_by_id=people.mallory.id, requested_by_name="mallory", applied_at=now,
+                              decided_by_id=ann.id, decided_by_name="ann", decided_at=now,
+                              approval_snapshot=cc.made_as(db, people.mallory.id, now) if kept else None))
+    db.commit()
+    asked = _asked(db, people, people.bob)
+    assert asked(people.mallory) == asked(ann) == NOT_MALLORY
     assert asked(zoe) == NOBODY
 
 
@@ -226,6 +241,21 @@ def test_records_from_before_the_update_are_read_as_they_stand(db, people, zoe):
     _delete(db, people.bob)
     assert asked(people.mallory) == NOT_MALLORY, "a request keeps what it found when it was made"
     assert cc.could_sign_in_as(db, nia.id, cc.utcnow()) == set()
+
+
+@pytest.mark.parametrize("how", ["bob made the account", "bob made her an administrator"])
+def test_who_made_an_account_from_before_the_update_counts_for_its_first_14_days(db, people, how):
+    _take_over(db, people)
+    db.query(m.CredentialChange).update({"approval_snapshot": None})
+    nia, now = _user(db, "nia"), cc.utcnow()
+    if how == "bob made the account":
+        nia.created_by, nia.created_at = people.bob.id, now
+    else:
+        admin_grants.record(db, nia.id, granted_by_id=people.bob.id, granted_by_name="bob", now=now).made_as = None
+    db.commit()
+    assert nia.made_as is None
+    assert cc.could_sign_in_as(db, nia.id, now) == {people.bob.id, people.mallory.id}
+    assert cc.could_sign_in_as(db, nia.id, now + 15 * DAY) == set()
 
 
 def test_what_is_kept_names_nobody_and_nothing_of_the_host(db, people):

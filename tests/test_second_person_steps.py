@@ -23,7 +23,7 @@ from test_second_person_sign_in import (  # noqa: F401
 from app.api import api_server as api
 from app.api import compliance_router as cr
 from app.api import sso_admin_router as sso_routes
-from app.core import admin_grants, cases
+from app.core import admin_grants, case_eligibility, cases
 from app.core import credential_changes as cc
 from app.core import independence as ind
 from app.core import legal_holds as holds
@@ -318,7 +318,20 @@ def test_a_step_that_stops_something_is_still_for_administrators_who_can_act_and
     people.bob.is_locked = True
     db.commit()
     assert _takes(db, STEPS[name], waiting, people.olga, monkeypatch).status_code == 404
+    assert case_eligibility.stopper_refusal(db, waiting.row, people.olga) == ind.CONCERNED    # nor if she were shown it
     assert _takes(db, STEPS[name], waiting, people.bob, monkeypatch) is not None
     people.bob.is_locked = False
     db.commit()
+    assert _takes(db, STEPS[name], waiting, people.bob, monkeypatch) is None
+
+
+def test_whoever_asked_for_a_case_does_not_turn_it_down(db, people, monkeypatch):
+    """uma, the auditor who asked, is an administrator as well. She takes it back (withdraw); "turned down" is somebody
+    else's word."""
+    name = f"POST {CASE}/reject"
+    waiting = STEPS[name].waits(db, people)
+    people.uma.role = m.RoleEnum.ADMIN
+    db.commit()
+    refused = _takes(db, STEPS[name], waiting, people.uma, monkeypatch)
+    assert refused.status_code in (403, 409) and refused.detail["reason"] == ind.ASKED
     assert _takes(db, STEPS[name], waiting, people.bob, monkeypatch) is None

@@ -25,11 +25,12 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from app.api import compliance_router as cr  # noqa: E402
-from app.core import admin_grants  # noqa: E402
+from app.core import access_notices, admin_grants  # noqa: E402
 from app.core import auditor_rights as rights  # noqa: E402
 from app.core import compliance_settings as cs  # noqa: E402
 from app.core import credential_changes as cc  # noqa: E402
 from app.core import independence as ind  # noqa: E402
+from app.core import password_origin  # noqa: E402
 from app.core.models import (AdminGrant, AuditLog, AuditorGrant, CredentialChange, RoleEnum,  # noqa: E402
                              SecondFactorEnrollment, User, WebAuthnCredential)
 from app.core.security import open_case_field  # noqa: E402
@@ -589,6 +590,14 @@ def test_whoever_approves_the_right_reads_which_passkeys_it_is_bound_to(db, peop
     assert [key["label"] for key in named] == ["", "Phone"]
     assert [key["created_at"][:10] for key in named] == ["2026-09-03", "2026-09-09"]
     assert len(rights.passkey_ids(db, people.uma.id)) == 2
+    # A password of their own since: who set the one before is kept with the account, and told no more.
+    password_origin.set_by_self(made)
+    db.commit()
+    seen = rights.provenance(db, made)
+    assert made.password_set_by == people.ada.id
+    told = access_notices.person_facts(db, made)            # what an owner is told of someone given access
+    for facts in (seen, told):
+        assert (facts["password_set_by_other"], facts["password_set_by"], facts["password_set_at"]) == (False, None, None)
 
 
 # --------------------------------------------------------------------------- time
