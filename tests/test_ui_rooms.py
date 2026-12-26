@@ -824,7 +824,7 @@ def test_the_rooms_settings_are_drawn_on_the_chats_and_rooms_page(page: Page, ad
     expect(item).to_have_text("Chats and rooms")
     item.click()
     panel = page.locator("#settings-tab-chat")
-    expect(panel.locator(".card-header h3")).to_have_text("Chats and rooms")
+    expect(panel.locator(".card-header h3").first).to_have_text("Chats and rooms")
     rooms = panel.locator('.retention-group[data-group="rooms"]')
     expect(rooms).to_be_visible(timeout=10000)
     expect(rooms.locator("h4")).to_have_text("Secure rooms")

@@ -104,7 +104,8 @@ def test_a_busy_list_says_it_is_still_coming_and_comes(page: Page, admin_creds, 
     place = page.locator("#share-tags-list")
     expect(place).to_contain_text("The list is still coming.", timeout=15000)
     expect(place).not_to_contain_text("No share tags yet")
-    page.unroute_all()                      # busy until the sentence was seen, however slow this machine is
+    # Busy until the sentence was seen, however slow this machine is; the later answer goes first, with no gap between
+    # the two in which the vault's own list would come.
     asked = _answers(page, "/share-tags", [])
     expect(place).to_contain_text("No share tags yet", timeout=15000)
     assert busy and asked

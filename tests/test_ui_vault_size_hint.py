@@ -91,9 +91,7 @@ def test_user_without_the_group_is_not_promised_it(page: Page, admin, fresh_user
     assert r.status_code < 300, (r.status_code, r.text)
     # Non-vacuous anchor: prove the revoke actually landed, so a hint missing for some unrelated
     # reason cannot pass this test.
-    perms = admin.get(f"/permissions/users/{fresh_user['id']}").json()
-    groups = {p["endpoint_group"] for p in perms.get("permissions", perms)} if isinstance(
-        perms, dict) else {p["endpoint_group"] for p in perms}
+    groups = admin.get(f"/permissions/users/{fresh_user['id']}").json()["granted_groups"]
     assert "VAULT_SETTINGS" not in groups, groups
 
     _login(page, fresh_user["_username"], fresh_user["_password"])

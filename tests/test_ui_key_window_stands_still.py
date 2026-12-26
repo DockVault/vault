@@ -75,7 +75,7 @@ def test_the_window_opens_with_everything_it_says(page: Page, person, size):
     set_up_a_key(page, "a passphrase kept for this test 7")
     page.evaluate("() => { window.__pictures.length = 0; }")
     _open(page)
-    expect(page.locator(STATUS)).to_contain_text("Key fingerprint", timeout=15000)
+    expect(page.locator(STATUS)).to_contain_text("Security code", timeout=15000)
     expect(page.locator("#encryption-key-recovery")).to_be_visible()
     page.wait_for_timeout(500)
     pictures = _pictures(page)

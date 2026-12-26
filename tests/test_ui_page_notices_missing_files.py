@@ -28,10 +28,11 @@ KEY = "dockvault.page_files"
 SOON = "(() => { const now = Date.now; Date.now = () => now() * 100; })();"
 
 #: Every question the page's code asks, with how the page it stands on was reached.
+# Kept outside the tab's own store, which the page empties of what it does not know (static/js/tab-store.js).
 ASKS = """(() => { const real = window.fetch; window.fetch = (...a) => {
-    const all = JSON.parse(sessionStorage.getItem('asks') || '[]');
+    const all = JSON.parse(localStorage.getItem('asks') || '[]');
     all.push([performance.getEntriesByType('navigation')[0].type, String((a[0] && a[0].url) || a[0])]);
-    sessionStorage.setItem('asks', JSON.stringify(all));
+    localStorage.setItem('asks', JSON.stringify(all));
     return real(...a); }; })();"""
 
 
@@ -196,7 +197,7 @@ def test_a_one_time_link_is_not_used_up_by_the_load_that_lacked_files(vault, pag
     second = len(vault.asked) - 1 - vault.asked[::-1].index("/")
     asked = [i for i, path in enumerate(vault.asked) if re.search(r"invit", path)]
     assert asked and min(asked) > second, vault.asked
-    of_page = page.evaluate("() => JSON.parse(sessionStorage.getItem('asks'))")
+    of_page = page.evaluate("() => JSON.parse(localStorage.getItem('asks'))")
     assert [kind for kind, url in of_page if "not-a-real-one" in url] == ["reload"], of_page
 
 
@@ -272,7 +273,7 @@ def test_a_public_page_heals_and_the_vault_was_asked_nothing_before(vault, page,
     page.wait_for_timeout(600)
     assert vault.asked.count(path) == 2 and page.url.endswith(path + "#kept")
     expect(note(page)).to_have_count(0)
-    asked = page.evaluate("() => JSON.parse(sessionStorage.getItem('asks'))")
+    asked = page.evaluate("() => JSON.parse(localStorage.getItem('asks'))")
     if which != "the recording notice":                           # that one reads what everybody may read
         assert [kind for kind, url in asked if "not-a-real-one" in url] == ["reload"], asked
 

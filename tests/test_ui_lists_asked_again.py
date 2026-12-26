@@ -1,7 +1,7 @@
 """The lists of vaults and chats in a real browser: sent once, then only when something in them is new.
 
-The page asks for both again and again (the list of chats twice at a sign-in, the vaults at the dashboard, at the vaults'
-page and at each return). An answer that nothing is new carries no list, and what the page shows is right all the same.
+The page asks for both again and again (the list of chats twice at a sign-in, the vaults at the vaults' page and at
+each return). An answer that nothing is new carries no list, and what the page shows is right all the same.
 """
 import time
 from urllib.parse import urlsplit
@@ -67,7 +67,7 @@ def test_a_list_is_sent_again_only_when_something_in_it_is_new(page: Page, pair,
     expect(page.locator(".vault-card", has_text=kept)).to_be_visible(timeout=15000)
     page.wait_for_timeout(1000)
     first, *later = _of(answers, VAULTS)
-    assert first == 200 and len(later) >= 2 and set(later) == {304}, answers
+    assert first == 200 and set(later) == {304}, answers
 
     # Something new is sent, and shown.
     del answers[:]
