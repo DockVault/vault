@@ -15,6 +15,7 @@ from playwright.sync_api import Page, expect
 
 from _account_window import show_tab
 from _sf_helpers import enrolled_admin, step_up_receipt
+from _ui_hand_over import mark_old, wait_new_page
 from conftest import ApiClient, BASE_URL, as_one_that_never_set_one_up
 from test_ui_accessibility import _findings, _said
 from test_ui_e2e import _gen_ssh_pubkey
@@ -131,7 +132,7 @@ def test_one_press_sets_it_up_and_the_password_alone_still_signs_in_elsewhere(
     row = page.locator("#us-passkeys-body .passkey-row")
     expect(row).to_have_count(1)
     expect(row.locator(".passkey-asked input")).not_to_be_checked()
-    expect(row).to_contain_text("computer")
+    expect(row).to_contain_text(re.compile("computer|Mac"))           # by the system the browser says it runs on
     expect(row.locator(".passkey-this-device")).to_have_text("This device")
     expect(page.locator("#us-2fa-body")).to_contain_text("Two-factor authentication is off.")
     _sign_out(page)
@@ -709,7 +710,9 @@ def test_whoever_is_asked_for_a_strangers_passkey_reads_whom_to_tell(page: Page,
         for field, text in (("#us-cur-pw", user["_password"]), ("#us-new-pw", "Another-Pass-9x!"),
                             ("#us-new-pw2", "Another-Pass-9x!")):
             theirs.fill(field, text)
+        mark_old(theirs)
         theirs.click("#us-password-save")
+        wait_new_page(theirs)                                   # what is typed on the page that ends goes with it
         note = theirs.locator("#login-error")
         expect(note).to_contain_text("The next sign-in asks for it. If it is not yours, tell an administrator at once.",
                                      timeout=15000)
