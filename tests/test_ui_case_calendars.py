@@ -124,7 +124,8 @@ def _row(page, event):
 def test_a_calendar_is_asked_for_approved_and_read(browser: Browser, world):
     uma, codes, olga, otto = world["uma"], world["codes"], world["olga"], world["otto"]
     bob, _bob_c, bob_codes = world["admins"]["bob"]
-    u, b, o = (_page(browser, "v2", at=BASE_URL) for _ in range(3))
+    # West of UTC, where a whole day begins on the day before.
+    u, b, o = (_page(browser, "v2", at=BASE_URL, timezone_id="America/New_York") for _ in range(3))
     try:
         # Asked for: by itself it is read, never held; the preview says what the person will be told.
         _login(u, uma, codes)
@@ -196,7 +197,8 @@ def test_a_calendar_is_asked_for_approved_and_read(browser: Browser, world):
         u.locator(".cmp-calendar-after").click()
         away = _row(u, world["away"])
         expect(away).to_contain_text("Away")
-        expect(away.locator(".cmp-calendar-time")).to_contain_text("all day")
+        expect(away.locator(".cmp-calendar-time")).to_have_text(
+            f"{NEXT:%b} 10, {NEXT:%Y} to {NEXT:%b} 11, {NEXT:%Y}, all day")
         expect(budget).to_have_count(0)
         expect(u.locator(".cmp-calendar-after")).to_be_disabled()
 

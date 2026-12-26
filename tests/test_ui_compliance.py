@@ -42,12 +42,13 @@ NOTE = "Your vault is part of an internal review; nothing in it is changed."
 ERRORS, SKINS = {}, {}
 
 
-def _page(browser: Browser, skin: str, viewport=DESK, at=None) -> Page:
-    context = browser.new_context(base_url=at or BASE_URL, viewport=viewport, accept_downloads=True)
+def _page(browser: Browser, skin: str, viewport=DESK, at=None, **more) -> Page:
+    context = browser.new_context(base_url=at or BASE_URL, viewport=viewport, accept_downloads=True, **more)
     context.add_init_script(f"try {{ localStorage.setItem('ui', '{skin}'); }} catch (e) {{}}")
     page = context.new_page()
     ERRORS[id(page)], SKINS[id(page)] = [], skin
-    page.on("pageerror", lambda exc: ERRORS[id(page)].append(str(exc)))
+    # The browser's note that a resize is told of in the next frame: Safari's engine calls it an error.
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else ERRORS[id(page)].append(str(exc)))
     return page
 
 
