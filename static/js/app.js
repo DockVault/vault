@@ -33521,10 +33521,10 @@ function applyAccountLook(prefs, late) {
         let stored = false;
         try { localStorage.setItem('ui', prefs.ui); stored = localStorage.getItem('ui') === prefs.ui; } catch (_) {}
         if (stored) {
-            // A call taken on a page that still opens (static/js/calls.js askFirst) would be hung up by a reload, and
-            // the caller told that it was declined; and a message begun meanwhile would be gone. The skin shows the
-            // next time the page is loaded.
-            if (late || (window.Calls && Calls.inCall()) || goesWithThePage()) return false;
+            // A call taken on a page that still opens (static/js/calls.js askFirst), or ringing, would be hung up by a
+            // reload, and the caller told that it was declined; and a message begun meanwhile would be gone. The skin
+            // shows the next time the page is loaded.
+            if (late || tm.inACall() || goesWithThePage()) return false;
             window.location.reload();   // ui-boot.js re-applies the skin pre-paint on reload
             return true;                // reload pending — caller stops here
         }

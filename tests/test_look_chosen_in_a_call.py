@@ -160,6 +160,21 @@ def test_the_accounts_look_at_the_sign_in_waits_for_it_too():
     assert out == [[False, 0, "v1"], [True, 1, "v1"]]
 
 
+def test_the_accounts_look_at_the_sign_in_waits_for_every_call():
+    """A group call, and one that rings, as well as a call between two. Mutation: asked of the calls between two
+    alone, as it was: caught."""
+    out = _in_the_app("""
+    window.Chat = chat;
+    for (const [there, gone] of [
+        [() => { two.on = true; }, () => { two.on = false; }],
+        [() => { group.on = true; }, () => { group.on = false; }],
+        [() => { two._state.incoming.set('c', {}); }, () => { two._state.incoming.clear(); }]]) {
+        there(); out.push([applyAccountLook({ ui: 'v1' }), did.loads, kept.ui]); gone();
+    }
+    out.push([applyAccountLook({ ui: 'v1' }), did.loads]);""")
+    assert out == [[False, 0, "v1"]] * 3 + [[True, 1]]
+
+
 @pytest.mark.parametrize("ends", ["answer();", "cap();"], ids=["the server answers", "it does not"])
 def test_without_a_call_the_page_is_loaded_with_the_new_look(ends):
     before, after = _run(f"""
