@@ -814,4 +814,4 @@ def test_the_list_of_purposes_is_the_registrys():
     held = [int(number, 16) for number in re.findall(r"^\| `0x([0-9a-f]{2})` \| [A-Z]", text, re.M)]
     assert numbers == sorted(numbers) and held == sorted(held) and len(numbers) == len(rows)
     # Every number has one line, in one of the two lists: no suite has a number that is held for later.
-    assert sorted(numbers + held) == list(range(1, 0x12))
+    assert sorted(numbers + held) == list(range(1, 0x14))

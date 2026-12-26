@@ -325,7 +325,7 @@ key, and any new column that stores one, also needs its entry in `app/core/crypt
 **The purposes of the `DVZ2` family.** A payload that begins with `DVZ2` says in its sixth byte what it is for. This is the
 one list of those bytes. A number has one meaning in every version and is never given again; a new one takes the next
 free line here and comes with a new version of its header (`vault-client-crypto-errors-v1.md`, the amendment of
-2026-11-25). The numbers `0x0a` to `0x11` are given out by the second list, in any order, and stay in version 4: a
+2026-11-25). The numbers `0x0a` to `0x13` are given out by the second list, in any order, and stay in version 4: a
 reader states the kind it expects, so a release without that kind has no place it would read one of them from.
 `tests/test_crypto_suites_drift.py` holds the list to the registry. A number of the second list is held: nothing writes
 it, no suite has it and there are no vectors for it, so a reader that meets one refuses it.
@@ -352,6 +352,8 @@ it, no suite has it and there are no vectors for it, so a reader that meets one 
 | `0x0e` | A copy of a key for a key the organisation holds outside the vault. | | |
 | `0x10` | A share of a key that is released in a compliance case. | | |
 | `0x11` | Who is in an event, and for which key each of them was wrapped, for its organiser alone. | the event; its organiser; the list's own number | `DVR1` |
+| `0x12` | The key of a public link to a file of a zero-knowledge vault, for whoever made the link. | the copy the link opens; its maker; 1 | `DVF1` |
+| `0x13` | The key of a copy of a file sent to a person. | the copy; that person; the copy's revision | `DVF1` |
 
 What holds for all of them when they are built:
 
@@ -363,8 +365,8 @@ What holds for all of them when they are built:
 - A wrap says who sealed it only to whoever cannot make it: a holder of the recipient's key can make one in anybody's
   name. The keys of `0x0d`, `0x0e` and `0x10` are held by several, so among those a wrap is no proof of who made it.
 - **Only the P-384 form is defined for them.** A hybrid wrap to somebody else has no proof of who sealed it yet, so
-  there is none, and no reader accepts one. `0x0c`, and the second wrap of `0x0b`, are a person's wraps for themselves:
-  for those two the hybrid form of a note's own wrap would work, and is a suite of its own when it is needed.
+  there is none, and no reader accepts one. `0x0c`, `0x12`, and the second wrap of `0x0b`, are a person's wraps for
+  themselves: for those three the hybrid form of a note's own wrap would work, and is a suite of its own when it is needed.
 - The first four bytes of a text's block are the feature's own, with 28 zero bytes after them, and no reader opens a
   text without them: this is what keeps a text from having two meanings under two keys. The same holds for every later
   layout, and for any feature that is not in this table. The byte after those says
