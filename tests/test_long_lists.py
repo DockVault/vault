@@ -2,9 +2,11 @@
 PostgreSQL in test_note_encryption.py.
 """
 import asyncio
+import contextlib
 import inspect
 import json
 import re
+import time
 
 import pytest
 
@@ -230,6 +232,43 @@ def test_who_was_served_longest_ago_is_next_and_one_that_does_not_fit_keeps_nobo
         await asyncio.gather(*waiting)
         assert order[-1] == "large"
     run_coroutine(go())
+
+
+@pytest.mark.parametrize("who, room_kept", (("ada", True), (ll.Visitor("a link"), True), (ll.Visitor("late"), False)))
+def test_small_ones_do_not_pass_a_longer_one_for_ever(monkeypatch, who, room_kept):
+    """There are always more of them, each takes what another gave back, and a longer one never had enough. (never the
+    room kept for the one that waits; kept for one more visitor where visitors have their half)"""
+    monkeypatch.setattr(ll, "KEPT_AFTER_SECONDS", 0.2)
+    lists, _ = _lists()
+    MiB, over, together = 1024 * KiB, [], []
+
+    async def small(at):
+        while not over:
+            async with lists.going_out(f"s{at}", MiB):
+                together.append(len(lists._out))
+                await asyncio.sleep(0.02 + 0.001 * at)               # never all of them at one moment
+
+    async def go():
+        async with contextlib.AsyncExitStack() as has:
+            for at in range(0 if room_kept else 2):
+                await has.enter_async_context(lists.going_out(ll.Visitor(f"v{at}"), 4 * MiB))
+            others = [asyncio.ensure_future(small(at)) for at in range(24)]
+            late = []
+            try:
+                await asyncio.sleep(0.1)
+                began = time.monotonic()
+                assert await _tries(lists, who, 40 * MiB if who == "ada" else 4 * MiB, 1) == room_kept
+                assert not room_kept or time.monotonic() - began > 0.15
+                late += [] if room_kept else [asyncio.ensure_future(_tries(lists, who, 4 * MiB, 0.6))]
+                await asyncio.sleep(0.4)
+                together.clear()
+                await asyncio.sleep(0.1)
+                assert max(together) == (16 if room_kept else 10), "the small ones have all that is left"
+            finally:
+                over.append(True)
+                await asyncio.gather(*others, *late)
+    run_coroutine(go())
+    assert not lists._out and not lists._line
 
 
 def test_a_client_that_hardly_takes_anything_gives_way_only_when_somebody_waits_for_its_room(monkeypatch):

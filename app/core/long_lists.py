@@ -79,6 +79,7 @@ NOT_SIGNED_IN = TOGETHER // 2                            # of TOGETHER, for all 
 MOST_WAITING_OF_ONE = 16
 MOST_VISITORS_WAITING = 32                               # in the line for room: of all links, from however many places
 WAIT_SECONDS = 20.0
+KEPT_AFTER_SECONDS = 5.0                                 # so long small ones may pass a longer one (Lists._next)
 # How many lists are asked at once how long they are, in a vault that may use COUNTED_TOGETHER_FROM bytes; in a smaller
 # one it is one. Such a question is one short statement, on a connection of its own.
 COUNTED_TOGETHER = 2
@@ -274,7 +275,7 @@ class Lists:
         self._visitors = asyncio.Lock()                  # one of them alone stands in the line for it
         self._makers = {}                                # account -> [its own turn, how many wait for it or have it]
         self._out: List[GoingOut] = []
-        self._line: List[tuple] = []                     # (account, size, its event), the first to come first
+        self._line: List[tuple] = []                     # (account, size, its event, since when), in the order they came
         self._served = collections.OrderedDict()         # account -> the count of its last turn
         self._turns = 0
 
@@ -285,10 +286,11 @@ class Lists:
         mine = self._of(account)
         return not mine or (len(mine) < OPEN_OF_ONE and sum(out.size for out in mine) + size <= ONE_ACCOUNT)
 
-    def _fits(self, account: str, size: int, without: Sequence[GoingOut] = ()) -> bool:
-        """Whether there is room for ``size`` more of ``account``, ``without`` some of those that are on their way. Of
+    def _fits(self, account: str, size: int, without: Sequence[GoingOut] = (), beside: Sequence[tuple] = ()) -> bool:
+        """Whether there is room for ``size`` more of ``account``, ``without`` some of those that are on their way, and
+        ``beside`` others that are not yet ((whether of a visitor, the size) of each). Of
         the large ones there is one at a time, and beside it one of a visitor where this vault can hold both."""
-        out = [(isinstance(one.account, Visitor), one.size) for one in self._out if one not in without]
+        out = [*beside, *((isinstance(one.account, Visitor), one.size) for one in self._out if one not in without)]
         visitor = isinstance(account, Visitor)
         if size > ONE_ACCOUNT:
             large = [(theirs, one) for theirs, one in out if one > ONE_ACCOUNT]
@@ -301,14 +303,26 @@ class Lists:
         return sum(min(one, ONE_ACCOUNT) for _, one in [*out, (visitor, size)]) <= TOGETHER
 
     def _next(self) -> Optional[tuple]:
-        """Whose turn it is, of those there is room for: ``min`` keeps the first to come among equals."""
-        return min((me for me in self._line if self._its_account_lets(me[0], me[1]) and self._fits(me[0], me[1])),
+        """Whose turn it is, of those there is room for: ``min`` keeps the first to come among equals. The first of those
+        that have waited KEPT_AFTER_SECONDS has the room kept that comes free: of the others only who fits beside it goes.
+        Otherwise the small ones would take it each time, and a longer one would never have enough."""
+        may, now = [me for me in self._line if self._its_account_lets(me[0], me[1])], _clock()
+        kept = next((me for me in may if now - me[3] >= KEPT_AFTER_SECONDS and self._small_ones_keep_out(me)), None)
+        beside = [] if kept is None else [(isinstance(kept[0], Visitor), kept[1])]
+        return min((me for me in may if self._fits(me[0], me[1], beside=[] if me is kept else beside)),
                    default=None, key=lambda me: [at for one in (_whose(me[0]), me[0])
                                                  for at in (len(self._of(one)), self._served.get(one, 0))])
 
+    def _small_ones_keep_out(self, me: tuple) -> bool:
+        """Whether ``me`` waits only for room that small ones have. Not where another large one is in its way, nor where
+        visitors have all that is for them: no room of those who are signed in is kept for one more of these."""
+        visitor = isinstance(me[0], Visitor)
+        return self._fits(me[0], me[1], [one for one in self._out if one.size <= ONE_ACCOUNT
+                                         and not (visitor and isinstance(one.account, Visitor))])
+
     def others_wait_for(self, out: GoingOut) -> bool:
         """Whether somebody else waits for whom ``out`` has to go."""
-        return any(out in self._to_go_for(account, size) for account, size, _ in self._line
+        return any(out in self._to_go_for(account, size) for account, size, *_ in self._line
                    if self._its_account_lets(account, size))
 
     def _to_go_for(self, account: str, size: int) -> List[GoingOut]:
@@ -373,7 +387,7 @@ class Lists:
         it had room and needs more, so the line may be long."""
         if sum(me[0] == account for me in self._line) >= MOST_WAITING_OF_ONE:
             raise hash_slots.Busy("too many long answers of one account waited")
-        me, until = (account, size, asyncio.Event()), _clock() + WAIT_SECONDS
+        me, until = (account, size, asyncio.Event(), _clock()), _clock() + WAIT_SECONDS
         self._line.append(me)
         if isinstance(account, Visitor) and not it_had:
             self._keep_the_line_short(me)
