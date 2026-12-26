@@ -262,6 +262,8 @@
             placeWindow();
         });
         const drop = () => { start = null; f.toggleAttribute('data-moving', false); };
+        // Text that is selected would be dragged in its place (Firefox does), and the window would stay.
+        f.addEventListener('dragstart', (e) => { if (D.frame === f) e.preventDefault(); });
         f.addEventListener('pointerup', drop);
         f.addEventListener('pointercancel', drop);
     }

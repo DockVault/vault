@@ -94,12 +94,34 @@ def _still(page: Page, what="#call-tab") -> dict:
 def _drag(page: Page, to, hold=1150):
     """Press the middle of the tab for `hold` ms, move to `to`, and let go."""
     box = _still(page)
-    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-    page.mouse.down()
-    page.wait_for_timeout(hold)
-    page.mouse.move(*to, steps=6)
-    page.mouse.up()
+    at = (box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    if page.context.browser.browser_type.name == "firefox":
+        # As a phone, the test's Firefox makes no pointer events of its mouse, as a real one does of a finger.
+        page.evaluate(FINGER, [*at, *to, hold])
+    else:
+        page.mouse.move(*at)
+        page.mouse.down()
+        page.wait_for_timeout(hold)
+        page.mouse.move(*to, steps=6)
+        page.mouse.up()
     page.wait_for_timeout(500)
+
+
+# A finger on the tab from one place to another, held first; the click that ends it goes to what was pressed.
+FINGER = """async ([x, y, toX, toY, hold]) => {
+    const tab = document.elementFromPoint(x, y).closest('#call-tab');
+    const send = (kind, atX, atY, Kind = PointerEvent) => tab.dispatchEvent(new Kind(kind, { bubbles: true,
+        cancelable: true, clientX: atX, clientY: atY, pointerId: 7, pointerType: 'touch', isPrimary: true,
+        detail: kind === 'click' ? 1 : 0 }));
+    send('pointerdown', x, y);
+    await new Promise((r) => setTimeout(r, hold));
+    for (let i = 1; i <= 6; i++) {
+        send('pointermove', x + (toX - x) * i / 6, y + (toY - y) * i / 6);
+        await new Promise((r) => setTimeout(r, 16));
+    }
+    send('pointerup', toX, toY);
+    send('click', toX, toY, MouseEvent);
+}"""
 
 
 def _covers(page: Page) -> list:
@@ -215,6 +237,21 @@ def test_a_place_kept_as_nonsense_is_the_first_place(opened):
     assert _still(page)["x"] == 0 and _covers(page) == []
 
 
+def _drag_window(page: Page, to) -> dict:
+    """Take the small window by its name, clear of its round corner, move the mouse to `to`, and let go: where the
+    window is once the page has the end of it (Firefox tells the page of its mouse a moment later)."""
+    name = page.locator("#mini span").bounding_box()
+    page.evaluate("""() => { window.ended = false;
+        for (const kind of ['pointerup', 'pointercancel']) document.addEventListener(kind, () => { window.ended = true; },
+            { capture: true, once: true }); }""")
+    page.mouse.move(name["x"] + 14, name["y"] + 11)
+    page.mouse.down()
+    page.mouse.move(*to, steps=8)
+    page.mouse.up()
+    page.wait_for_function("() => window.ended")
+    return _still(page, "#mini")
+
+
 def test_on_a_laptop_the_small_window_is_dragged_and_keeps_its_place(opened):
     page = opened(LAPTOP)
     mini = page.locator("#mini")
@@ -222,31 +259,32 @@ def test_on_a_laptop_the_small_window_is_dragged_and_keeps_its_place(opened):
     expect(page.locator("#call-tab")).to_have_count(0)
     start = _still(page, "#mini")
 
-    def drag(to):
-        name = mini.locator("span").bounding_box()
-        page.mouse.move(name["x"] + 3, name["y"] + 3)
-        page.mouse.down()
-        page.mouse.move(*to, steps=8)
-        page.mouse.up()
-
-    drag((300, 300))
-    there = mini.bounding_box()
+    there = _drag_window(page, (300, 300))
     assert there["x"] < 320 and 200 < there["y"] < 320 and there != start
     assert page.evaluate("() => window.opened") == 0
     page.reload()
     again = _still(page, "#mini")
     assert abs(again["x"] - there["x"]) <= 1 and abs(again["y"] - there["y"]) <= 1
-    # Never out of the window, nor over the top bar.
-    drag((-500, -500))
-    corner = mini.bounding_box()
+    # Never out of the window, nor over the top bar (the test's Firefox tells no page of a mouse let go outside it).
+    corner = _drag_window(page, (2, 2))
     assert corner["x"] >= 0 and corner["y"] >= 56, corner
-    drag((5000, 5000))
-    corner = mini.bounding_box()
+    corner = _drag_window(page, (1277, 797))
     assert corner["x"] + corner["width"] <= 1280 and corner["y"] + corner["height"] <= 800, corner
     # Its buttons are still buttons.
     page.evaluate("() => { document.getElementById('mute').onclick = () => { window.muted = 1; }; }")
     page.click("#mute")
     assert page.evaluate("() => window.muted") == 1 and mini.bounding_box() == corner
+    assert page.wrong == []
+
+
+def test_the_small_window_moves_while_its_words_are_selected(opened):
+    """Everything on the page selected, or a sweep over it: Firefox dragged the words, and the window stayed.
+    Mutation: the drag of the words let go on: caught in Firefox."""
+    page = opened(LAPTOP)
+    before = _still(page, "#mini")
+    page.evaluate("() => getSelection().selectAllChildren(document.getElementById('mini'))")
+    after = _drag_window(page, (300, 300))
+    assert after["x"] < 320 and after["y"] < 320, (before, after)
     assert page.wrong == []
 
 
