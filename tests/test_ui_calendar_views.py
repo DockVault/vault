@@ -668,6 +668,13 @@ PALE = """() => {
 }"""
 
 
+def pale(page) -> list:
+    """The words too pale to read. A section comes in from nothing, also where that takes no time: read in its first
+    frame every word would be missing, so what comes in has to be there."""
+    page.wait_for_function("() => document.getAnimations().every((one) => !one.pending && one.playState !== 'running')")
+    return page.evaluate(PALE)
+
+
 @pytest.mark.parametrize("skin", ["v2", "v1"])
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_every_word_can_be_read(opened, skin, theme):
@@ -676,7 +683,7 @@ def test_every_word_can_be_read(opened, skin, theme):
              for i, k in enumerate(("teal", "blue", "plum", "amber", "rose", "grey"))]
     for view in ("work", "month", "agenda"):
         show(page, week() + kinds + [event("2027-01-19", "17:00", "17:55", None)], skin=skin, theme=theme, view=view)
-        assert page.evaluate(PALE) == [], view
+        assert pale(page) == [], view
 
 
 def test_on_a_phone(opened):

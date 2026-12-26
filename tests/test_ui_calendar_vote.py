@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from _calendar_page import at, show_vote, told
-from test_ui_calendar_views import PALE, opened  # noqa: F401
+from test_ui_calendar_views import opened, pale  # noqa: F401
 
 pytestmark = pytest.mark.ui
 
@@ -197,4 +197,4 @@ def test_every_word_can_be_read_here_too(opened, skin, theme):  # noqa: F811
     page = opened(color_scheme=theme)
     show_vote(page, _vote(own=False), me="ben", skin=skin, theme=theme)
     page.locator(".cal-vote summary").first.click()
-    assert page.evaluate(PALE) == []
+    assert pale(page) == []

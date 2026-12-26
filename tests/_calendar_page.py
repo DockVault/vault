@@ -88,10 +88,18 @@ def _answer(route):
     route.fulfill(body=file.read_bytes(), content_type=mimetypes.guess_type(file.name)[0] or "application/octet-stream")
 
 
-def show(page, items=None, now: str = NOW, skin: str = "v2", theme: str = "light", **options):
-    """Opens the calendar on ``page``. What a person does is written down in ``window.told``: [name, ...]."""
+def _open(page, skin: str, theme: str) -> None:
     page.route("**/*", _answer)
     page.goto(f"http://calendar.test/?{skin}&{theme}")
+    missing = page.evaluate("""() => [...document.querySelectorAll('link[rel="stylesheet"]')]
+        .filter((one) => !one.disabled && !(one.sheet && one.sheet.cssRules.length))
+        .map((one) => one.getAttribute('href'))""")
+    assert missing == [], f"the page stands there without {missing}"
+
+
+def show(page, items=None, now: str = NOW, skin: str = "v2", theme: str = "light", **options):
+    """Opens the calendar on ``page``. What a person does is written down in ``window.told``: [name, ...]."""
+    _open(page, skin, theme)
     page.wait_for_function("() => window.CalendarViews")
     page.evaluate("""([items, now, options]) => {
         window.now = now;
@@ -121,8 +129,7 @@ def show(page, items=None, now: str = NOW, skin: str = "v2", theme: str = "light
 
 def show_find(page, people: list, answers: dict, now: str = NOW, skin: str = "v2", theme: str = "light", **options):
     """Opens the search for a time. ``answers``: what the server says of each id, or a sentence it refuses with."""
-    page.route("**/*", _answer)
-    page.goto(f"http://calendar.test/?{skin}&{theme}")
+    _open(page, skin, theme)
     page.wait_for_function("() => window.CalendarFind")
     page.evaluate("""([people, answers, now, options]) => {
         window.now = now;
@@ -145,8 +152,7 @@ def show_find(page, people: list, answers: dict, now: str = NOW, skin: str = "v2
 
 def show_vote(page, event: dict, now: str = NOW, skin: str = "v2", theme: str = "light", **options):
     """Opens a vote. ``event``: as POST /calendar/read gives it. ``window.refuse`` makes the next save fail."""
-    page.route("**/*", _answer)
-    page.goto(f"http://calendar.test/?{skin}&{theme}")
+    _open(page, skin, theme)
     page.wait_for_function("() => window.CalendarVote")
     page.evaluate("""([event, now, options]) => {
         window.told = [];
