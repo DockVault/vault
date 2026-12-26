@@ -35,6 +35,11 @@ work: a second vault ran beside them.
   one core however many there are. With four cores instead of two the hundred had their answers about a fifth sooner,
   measured shortly before the last changes of this release. The compose files let the vault use two (`cpus: 2.0`), so
   four take a change there. A server with one core needs `cpus: 1.0`: Docker does not start the vault otherwise.
+- **The family and the team of five also work on one processor core**, with the database and Redis on that same core.
+  Measured for ten minutes each, with the memory we advise: nothing was stopped or refused for want of room, and a
+  sign-in took 0.19 seconds instead of 0.14. A page's own requests came within 0.6 seconds for the family and 1.5 for
+  the team. What takes longer is several large transfers at once: while the team's program copied both ways by SFTP, a
+  video of 700 MB went up in 163 seconds, on two cores in 51.
 - In the first three rows the database had 128 MiB and Redis 24. With SFTP the database came to 121 of its 128, so
   there we advise 192. In the other rows the two were not held to a size, and what they needed at most is counted.
 - From 396 MiB on, or 510 with the SFTP server, the check of a password also waits until its own memory is free (Signing

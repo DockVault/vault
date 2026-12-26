@@ -225,7 +225,8 @@ size, change its `mem_limit` in `deploy/docker-compose.secure.yml`.
 
 The same file lets it use two processor cores (`cpus: 2.0`). For a hundred people, write `4.0`. **On a server with one
 core, write `1.0` before you start the vault**: Docker does not start a container that may use more cores than the
-server has. Everything then takes longer than measured here.
+server has. One core is enough for the first two rows; only large files that go in and out at the same time take
+longer there.
 
 ## Deployment modes: combined vs split
 
