@@ -121,6 +121,7 @@ class _World:
         page = self.page
         page.locator("#copied-items-btn").click()
         expect(page.locator("#copied-items-panel")).to_be_visible()
+        page.mouse.move(5, 300)             # a message that came under the pointer stays while it is on it
         page.locator("#ci-select-all").check()
 
     def go(self, action):
