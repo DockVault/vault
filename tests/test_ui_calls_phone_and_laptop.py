@@ -724,6 +724,44 @@ def test_a_group_call_made_small_covers_a_corner_of_a_narrow_or_a_zoomed_window(
     assert errors == [], errors
 
 
+def test_a_group_call_keeps_the_keyboard_while_it_fills_the_window(browsers, trio):  # noqa: F811
+    """Tab went on into the vault behind it, which nobody sees; and its button said "Make the call small" also while it
+    was small. Mutations: the keys not looked at, looked at while small too, the name kept, the focus not taken as it
+    opens: caught."""
+    errors = []
+    a, b, _ = _group(browsers, trio, errors, PHONE_UPRIGHT)
+    _join(b)
+    _connected_within([a, b], 30)
+    stage = a.locator(".group-call-stage")
+    inside = "() => !!document.activeElement.closest('.group-call-stage')"
+    expect(stage).to_have_attribute("aria-modal", "true")
+    expect(stage).to_have_attribute("role", "dialog")
+    expect(stage.get_by_role("button", name="Leave the call")).to_be_focused()
+    seen = set()
+    for key in ["Tab"] * 8 + ["Shift+Tab"] * 8:
+        a.keyboard.press(key)
+        assert a.evaluate(inside), f"{key} left the call"
+        seen.add(a.evaluate("() => document.activeElement.getAttribute('aria-label')"))
+    assert {"Make the call small", "Mute", "Leave the call"} <= seen
+
+    # Small, it is a part of the page: the keyboard goes on to the rest of it, and the button says what it does.
+    a.keyboard.press("Escape")
+    small = a.locator(".group-call-stage.is-mini")
+    expect(small).to_have_attribute("role", "region")
+    assert small.get_attribute("aria-modal") is None
+    expect(small.get_by_role("button", name="Make the call small")).to_have_count(0)
+    small.get_by_role("button", name="Leave the call").focus()
+    a.keyboard.press("Tab")
+    assert not a.evaluate(inside)
+    a.locator("#profile-btn").focus()
+    a.evaluate("() => document.querySelector('.group-call-stage [aria-label=\"Open the call\"]').click()")
+    expect(stage).to_be_focused()
+    expect(stage.get_by_role("button", name="Make the call small")).to_be_visible()
+    for page in (a, b):
+        page.locator(".group-call-stage").get_by_role("button", name="Leave the call").click()
+    assert errors == [], errors
+
+
 def test_everyone_in_a_group_call_sees_the_same_call_time(browsers, trio):  # noqa: F811
     errors = []
     a, b, since = _group(browsers, trio, errors, PHONE_UPRIGHT, (CLOCK_AHEAD,))

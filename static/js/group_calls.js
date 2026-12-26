@@ -2181,7 +2181,6 @@
         root.id = 'group-call-root';
         root.hidden = !!call.wait;             // until the others are heard (looksIn)
         const stage = el('div', 'call-stage group-call-stage');
-        stage.setAttribute('role', 'dialog');
         stage.setAttribute('aria-label', 'Group call');
         const top = el('div', 'call-top');
         const who = el('div', 'call-top-who');
@@ -2192,8 +2191,8 @@
         call.comingNode.setAttribute('role', 'status');
         call.comingNode.setAttribute('aria-live', 'polite');
         who.append(call.titleNode, call.statusNode, call.comingNode);
-        const shrink = roundButton('is-ghost', 'minimize', 'Make the call small', () => { if (call.view === 'mini') expand(); else shrinkStage(); });
-        top.append(who, shrink);
+        call.sizeBtn = roundButton('is-ghost', 'minimize', '', () => { if (call.view === 'mini') expand(); else shrinkStage(); });
+        top.append(who, call.sizeBtn);
         call.grid = el('div', 'group-call-grid');
         // A tile's size changes with the window, the number of people, a screen shown and the small window: each
         // picture is fitted again.
@@ -2222,7 +2221,9 @@
             call.lostPanel = window.CallConnection.lostPanel();
             stage.append(call.lostPanel.node);
         }
+        stage.tabIndex = -1;
         stage.addEventListener('keydown', (e) => {
+            if (call.view === 'full' && window.CallDock) window.CallDock.goesRound(e, stage);
             if (e.key !== 'Escape') return;
             e.preventDefault();
             if (!call.sign || !call.sign.shut()) shrinkStage();     // the numbers of a check go first
@@ -2231,18 +2232,31 @@
         document.body.appendChild(root);
         call.root = root;
         call.stage = stage;
+        sized(call);
         call.selfTile = makeTile(call, me(), true);
         if (call.sign) call.sign.dressOwn(call.selfTile.tile);
         call.leaveBtn = hang;
         if (!call.wait) hang.focus();
     }
 
+    // The call as it now is: the whole window, where the keyboard stays in it, or a small one beside the page.
+    function sized(call) {
+        const small = call.view === 'mini';
+        call.stage.classList.toggle('is-mini', small);
+        call.stage.setAttribute('role', small ? 'region' : 'dialog');
+        if (small) call.stage.removeAttribute('aria-modal'); else call.stage.setAttribute('aria-modal', 'true');
+        const says = small ? 'Open the call' : 'Make the call small';
+        call.sizeBtn.title = says;
+        call.sizeBtn.setAttribute('aria-label', says);
+        call.sizeBtn.replaceChildren(icon(small ? 'maximize' : 'minimize'));
+        dock(call);
+    }
+
     function shrinkStage() {
         const call = G.call;
         if (!call || !call.stage) return;
         call.view = 'mini';
-        call.stage.classList.add('is-mini');
-        dock(call);
+        sized(call);
         renderBars(call.conversationId);
     }
 
@@ -2250,8 +2264,9 @@
         const call = G.call;
         if (!call || !call.stage) return;
         call.view = 'full';
-        call.stage.classList.remove('is-mini');
-        dock(call);
+        sized(call);
+        // Opened from the tab or from the chat, the keyboard is still outside it.
+        if (!call.stage.contains(document.activeElement)) call.stage.focus({ preventScroll: true });
     }
 
     // Whether a person's picture fills its tile (cover) or is shown whole in it (contain): it fills it when the two

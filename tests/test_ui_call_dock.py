@@ -4,6 +4,8 @@ On a touch screen it is a tab at the edge of the screen: a tap opens the call; p
 and down and to the other side, and stays where it was put, also after the page is loaded again; it covers neither the
 top bar nor the main buttons nor the box a message is written in; the keyboard opens and moves it, and it says what it
 is. With a mouse, the small window is dragged instead, and keeps its place too.
+
+A call that fills the window keeps the keyboard in it, and so does the page shown on the way into a group call.
 """
 import mimetypes
 from pathlib import Path
@@ -245,4 +247,73 @@ def test_on_a_laptop_the_small_window_is_dragged_and_keeps_its_place(opened):
     page.evaluate("() => { document.getElementById('mute').onclick = () => { window.muted = 1; }; }")
     page.click("#mute")
     assert page.evaluate("() => window.muted") == 1 and mini.bounding_box() == corner
+    assert page.wrong == []
+
+
+# A call that fills the window: a button that is off, one that is not shown, and a choice between them.
+FULL = """() => {
+    const f = document.createElement('div');
+    f.id = 'full'; f.tabIndex = -1;
+    for (const [tag, name, how] of [['button', 'off', 'disabled'], ['button', 'first'], ['select', 'middle'],
+                                    ['button', 'last'], ['button', 'away', 'hidden']]) {
+        const n = document.createElement(tag);
+        n.id = name;
+        if (how) n[how] = true;
+        f.append(n);
+    }
+    document.body.append(f);
+    f.addEventListener('keydown', (e) => { window.took = CallDock.goesRound(e, f); });
+    f.focus();
+}"""
+AT = "() => document.activeElement.id || document.activeElement.className || document.activeElement.tagName"
+
+
+def _goes(page, *keys):
+    out = []
+    for key in keys:
+        page.keyboard.press(key)
+        out.append(page.evaluate(AT))
+    return out
+
+
+def test_the_keyboard_stays_in_a_call_that_fills_the_window(opened):
+    """Mutations: backwards from the window itself, or from the last button on, left to the browser: caught."""
+    page = opened(LAPTOP)
+    page.evaluate(FULL)
+    assert _goes(page, "Shift+Tab", "Tab", "Shift+Tab", "Shift+Tab") == ["last", "first", "last", "middle"]
+    assert _goes(page, "Tab", "Tab", "Tab", "Tab") == ["last", "first", "middle", "last"]
+    assert page.evaluate("() => window.took")
+    page.keyboard.press("a")
+    assert not page.evaluate("() => window.took"), "another key is the call's own"
+    # Nothing to go to: it stays on the window.
+    page.evaluate("() => { document.querySelectorAll('#full > *').forEach((n) => { n.disabled = true; });"
+                  " document.getElementById('full').focus(); }")
+    assert _goes(page, "Tab", "Shift+Tab") == ["full", "full"]
+    assert page.wrong == []
+
+
+def test_the_keyboard_stays_in_the_page_on_the_way_into_a_group_call(opened):
+    """Until somebody is heard, the vault behind it cannot be used. Mutation: the keys not looked at there: caught."""
+    page = opened(LAPTOP)
+    page.add_script_tag(url="/static/js/call_waiting.js")
+    page.evaluate("""() => { const nothing = () => {};
+        window.view = new CallWaiting.View({ title: 'Group call', initials: 'AL', again: nothing, goIn: nothing,
+            mute: nothing, camera: nothing, leave: nothing }); }""")
+    box = page.get_by_role("dialog", name="Joining the group call")
+    expect(box).to_be_focused()
+    expect(box).to_have_attribute("aria-modal", "true")
+    inside = "() => !!document.activeElement.closest('.call-waiting')"
+    # Before the microphone is given there is one button, Leave; then there are three.
+    for _ in range(3):
+        page.keyboard.press("Tab")
+        assert page.evaluate("() => document.activeElement.title") == "Leave"
+    # The picture is not what is looked at, and Safari's engine under test ends at a stream with nothing in it.
+    page.evaluate("() => { Object.defineProperty(view.video, 'srcObject', { value: null, writable: true });"
+                  " view.shows({ local: {}, muted: false, camOn: false, picture: true }); }")
+    seen = []
+    for key in ["Tab"] * 4 + ["Shift+Tab"] * 4:
+        page.keyboard.press(key)
+        assert page.evaluate(inside)
+        seen.append(page.evaluate("() => document.activeElement.title"))
+    assert seen == ["Mute", "Turn the camera on", "Leave", "Mute", "Leave", "Turn the camera on", "Mute", "Leave"]
     assert page.wrong == []

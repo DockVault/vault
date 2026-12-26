@@ -166,6 +166,9 @@
             box.setAttribute('role', 'dialog');
             box.setAttribute('aria-label', 'Joining the group call');
             box.tabIndex = -1;
+            box.setAttribute('aria-modal', 'true');
+            // It fills the window: the keyboard stays in it (static/js/call_dock.js).
+            box.addEventListener('keydown', (e) => { if (window.CallDock) window.CallDock.goesRound(e, box); });
             const head = el('div', 'call-waiting-head');
             this.who = el('div', 'call-waiting-who');
             head.append(el('div', 'call-waiting-title', on.title), this.who);

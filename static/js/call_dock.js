@@ -9,6 +9,9 @@
  *
  * With a mouse the small window stays, and can be dragged to another place, also kept in this browser.
  *
+ * A call that fills the window keeps the keyboard in it (goesRound), here as well for the calls and the way into one
+ * (static/js/call_waiting.js).
+ *
  * Nothing here uses markup strings: every node is built with createElement and textContent.
  */
 (function () {
@@ -319,8 +322,23 @@
         if (f) { f.toggleAttribute('data-docked', false); unplace(f); }
     }
 
+    // Tab in a call that fills the window: from its last button on to its first, and back. True when it was Tab.
+    function goesRound(e, frame) {
+        if (e.key !== 'Tab') return false;
+        const items = Array.from(frame.querySelectorAll('button, select, [tabindex="0"]'))
+            .filter((b) => !b.disabled && b.offsetParent !== null);
+        const at = document.activeElement;
+        const first = items[0], last = items[items.length - 1];
+        const to = !items.length ? frame : e.shiftKey ? (at === first || at === frame) && last : at === last && first;
+        if (to) {
+            e.preventDefault();
+            to.focus();
+        }
+        return true;
+    }
+
     window.addEventListener('resize', refresh);
     if (window.visualViewport) window.visualViewport.addEventListener('resize', settle);
 
-    window.CallDock = { show, clear, HOLD_MS, KEEP_CLEAR };
+    window.CallDock = { show, clear, goesRound, HOLD_MS, KEEP_CLEAR };
 })();

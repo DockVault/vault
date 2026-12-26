@@ -185,7 +185,7 @@
     display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto auto; justify-items: center; gap: .75rem;
     background: var(--call-bg); color: var(--call-text); text-align: center;
 }
-.call-waiting:focus { outline: none; }
+.call-waiting:focus, .group-call-stage:focus { outline: none; }
 .call-waiting-title { font-weight: 600; overflow-wrap: anywhere; }
 .call-waiting-who {
     margin-top: .2rem; color: var(--call-dim); font-size: var(--text-sm, .875rem); overflow-wrap: anywhere;

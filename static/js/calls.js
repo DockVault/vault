@@ -2100,17 +2100,7 @@
             if (!closeDevices() && !closeCheck()) shrink();
             return;
         }
-        if (e.key !== 'Tab') return;
-        const items = Array.from(e.currentTarget.querySelectorAll('button:not([disabled]), select, [tabindex="0"]'))
-            .filter((b) => b.offsetParent !== null);
-        if (!items.length) { e.preventDefault(); return; }
-        const first = items[0];
-        const last = items[items.length - 1];
-        if (e.shiftKey && (document.activeElement === first || document.activeElement === e.currentTarget)) {
-            e.preventDefault(); last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-            e.preventDefault(); first.focus();
-        }
+        if (window.CallDock) window.CallDock.goesRound(e, e.currentTarget);
     }
 
     // Where the focus was before the call filled the window, given back when it shrinks or ends.
