@@ -439,6 +439,7 @@ class ScopeItemIn(BaseModel):
 class HoldPlacement(BaseModel):
     vault_ids: list[uuid.UUID] = Field(..., min_length=1, max_length=1000)
     chats: list[ScopeItemIn] = Field(default_factory=list, max_length=1000)      # person_chats, room_chats
+    calendars: list[ScopeItemIn] = Field(default_factory=list, max_length=1000)  # person_events
     purpose: str = Field(..., max_length=32)
     legal_basis: str = Field(..., max_length=32)
     lia_reference: Optional[str] = Field(default=None, max_length=255)
@@ -663,6 +664,7 @@ def place_hold(body: HoldPlacement, request: Request, current_user: User = Depen
     try:
         case = holds.place_hold_only(db, current_user, body.vault_ids, purpose=body.purpose,
                                      chats=[{"kind": c.kind, "target_id": c.target_id} for c in body.chats],
+                                     calendars=[{"kind": c.kind, "target_id": c.target_id} for c in body.calendars],
                                      legal_basis=body.legal_basis, lia_reference=body.lia_reference,
                                      justification=body.justification, owner_note=body.owner_note)
         db.commit()
@@ -825,9 +827,11 @@ class ObjectionIn(BaseModel):
 
 
 class Narrowing(BaseModel):
-    # What stays. Left out, the vaults stay as they are; an empty list leaves every one out. Likewise ``chats``.
+    # What stays. Left out, the vaults stay as they are; an empty list leaves every one out. Likewise ``chats``
+    # and ``calendars``.
     scope: Optional[list[ScopeItemIn]] = Field(default=None, max_length=1000)
     chats: Optional[list[ScopeItemIn]] = Field(default=None, max_length=1000)
+    calendars: Optional[list[ScopeItemIn]] = Field(default=None, max_length=1000)
     files_from: Optional[datetime] = None
     files_to: Optional[datetime] = None
 
@@ -1122,10 +1126,11 @@ def narrow_case(case_id: uuid.UUID, body: Narrowing, current_user: User = Depend
     refused (409): it needs a new case."""
     from app.core import cases
     fields = body.model_fields_set
-    scope, chats = [None if given is None else [{"kind": s.kind, "target_id": s.target_id} for s in given]
-                    for given in (body.scope, body.chats)]
+    scope, chats, calendars = [None if given is None else [{"kind": s.kind, "target_id": s.target_id} for s in given]
+                               for given in (body.scope, body.chats, body.calendars)]
     return _take_case_step(case_id, current_user, db, action="case_scope_narrowed", refusal=cases.narrow_refusal,
                            step=lambda case: cases.narrow(db, case, by=current_user, scope=scope, chats=chats,
+                                                          calendars=calendars,
                                                           files_from=_naive(body.files_from),
                                                           files_to=_naive(body.files_to),
                                                           keep_range=not ({"files_from", "files_to"} & fields)))

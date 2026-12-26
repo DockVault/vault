@@ -1,0 +1,157 @@
+"""The calendars a compliance case covers: whose, and what the approval writes of them.
+
+A case asks for a person's calendar by a scope item of its own (``person_events``), never because it asks for their
+vaults or their chats. The approval writes a row of ``compliance_case_events`` for each time that person was in an
+event, its organiser among its people; the database keeps those rows true from then on (app/core/kept_calendar.py). What a case
+reads is those rows, as long as the scope item they came through stands: a narrowing takes it away, and the rows stay.
+
+The record is of who was in which event, never of what it says. Somebody who left an event is recorded with the last
+revision of it that stood while they were in it, so that a text written later is never shown as one they saw.
+"""
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import timedelta
+from typing import List
+
+from app.core import case_cover
+from app.core import case_rules as rules
+
+logger = logging.getLogger(__name__)
+
+COVERED = "case_events_covered"         # the audit row of a cover written after an upgrade (cover_unrecorded)
+WORD = "events"                         # how many events a step covered, in the details of its audit row
+
+# As for the chats (app/core/case_chats.py): shorter than the database's deadlock_timeout, so that a save, an answer or
+# an account's deletion that goes through the same events is never the one the database ends.
+LOCK_WAIT_MS, LOCK_TRIES = 400, 20
+Busy = case_cover.Busy
+
+NOT_KNOWN = 0                           # last_revision: they were in it, and which text stood then is not known
+# The same going, told by the clock of the application and by that of the database.
+SAME_MOMENT = timedelta(minutes=1)
+
+
+def items(db, case) -> list:
+    """The calendar items of the case's scope (case_rules.ScopeItem), in id order."""
+    return [rules.ScopeItem(rules.PERSON_EVENTS, who) for who in subjects(db, case)]
+
+
+def subjects(db, case) -> List[uuid.UUID]:
+    """Whose calendars ``case`` covers now (or asks for, while it waits)."""
+    from app.core.models import ComplianceCaseScope as S
+    return [who for (who,) in db.query(S.target_id).filter(
+        S.case_id == case.id, S.kind == rules.PERSON_EVENTS).order_by(S.target_id)]
+
+
+def asked(db, case) -> bool:
+    return bool(subjects(db, case))
+
+
+def recorded(db, case) -> bool:
+    """Whether ``case`` has records of what it covers: a narrowing leaves them, and while the case's hold stands or
+    waits for its purge they go on holding."""
+    from app.core.models import ComplianceCaseEvent as C
+    return db.query(C.case_id).filter(C.case_id == case.id).first() is not None
+
+
+def ever(db, case) -> List[uuid.UUID]:
+    """Whose calendars ``case`` covers or did: those a narrowing left out too."""
+    from app.core.models import ComplianceCaseEvent as C
+    now = subjects(db, case)
+    had = db.query(C.through_id).filter(C.case_id == case.id).distinct().order_by(C.through_id)
+    return now + [who for (who,) in had if who not in now]
+
+
+# --------------------------------------------------------------------------- the approval
+
+def lock(db, case, *, held: bool = True, records: bool = False) -> None:
+    """Before ``case``'s cover is written (cover): take the turn of who is in which event (kept_calendar.TURN), and with
+    ``held`` (a hold will stand) the rows of the events it will cover, until the transaction ends: a save, an answer or
+    a deletion meanwhile waits, then finds the hold. A series comes before what stands for its times, as every write of
+    the calendar holds them (app/core/calendar_gone.py). With ``records`` (an undo of a release) the events are also
+    those the case recorded, which a person it follows may have left since, and the records themselves are locked too:
+    they stand for an event deleted since, which has no row. Raises Busy, the transaction as it was, when they are not
+    to be had. Nothing outside PostgreSQL.
+
+    Taken BEFORE the turn of the chats (case_chats.lock): an account's deletion goes through its events first."""
+    from app.core import kept_calendar
+    bind = db.get_bind()
+    if bind is None or bind.dialect.name != "postgresql":
+        return
+    case_cover.under_the_turn(db, kept_calendar.TURN, lambda: _take(db, case, held=held, records=records),
+                              tries=LOCK_TRIES, wait_ms=LOCK_WAIT_MS)
+
+
+def _take(db, case, *, held: bool, records: bool) -> None:
+    from sqlalchemy import or_, select
+    from app.core.models import CalendarEvent, CalendarPastPerson, CalendarPerson, ComplianceCaseEvent as C
+    whose = subjects(db, case)
+    which = [CalendarEvent.id.in_(select(place.event_id).where(place.user_id.in_(whose)))
+             for place in (CalendarPerson, CalendarPastPerson)] if held and whose else []
+    if records:
+        which.append(CalendarEvent.id.in_(select(C.event_id).where(C.case_id == case.id)))
+    if which:
+        db.query(CalendarEvent.id).filter(or_(*which)).order_by(
+            CalendarEvent.series_id.isnot(None), CalendarEvent.id).with_for_update(of=CalendarEvent).all()
+    if records:
+        key = (C.case_id, C.event_id, C.through_id, C.since)
+        db.query(*key).filter(C.case_id == case.id).order_by(*key).with_for_update().all()
+
+
+def cover(db, case) -> int:
+    """Write what ``case`` covers of the calendars, as it is now, the turn taken (lock). Written again (a release
+    undone), it adds what came since. Returns how many events."""
+    from app.core.models import CalendarEvent, CalendarPastPerson, CalendarPerson, ComplianceCaseEvent as C
+    whose = subjects(db, case)
+    if not whose:
+        return 0
+    open_, ended, rows, found = set(), {}, [], set()
+    for row in db.query(C.event_id, C.through_id, C.until).filter(C.case_id == case.id):
+        if row.until is None:
+            open_.add((row.event_id, row.through_id))
+        else:
+            ended.setdefault((row.event_id, row.through_id), []).append(row.until)
+    for row in db.query(CalendarPerson.event_id, CalendarPerson.user_id, CalendarPerson.added_at).filter(
+            CalendarPerson.user_id.in_(whose)):
+        found.add(row.event_id)
+        if (row.event_id, row.user_id) not in open_:
+            rows.append(C(case_id=case.id, event_id=row.event_id, through_id=row.user_id, since=row.added_at))
+    P, E = CalendarPastPerson, CalendarEvent
+    for row in db.query(P.event_id, P.user_id, P.since, P.left_with, P.key_revision, E.revision, E.changed_at).join(
+            E, E.id == P.event_id).filter(P.user_id.in_(whose)):
+        found.add(row.event_id)
+        if any(abs(until - row.since) <= SAME_MOMENT for until in ended.get((row.event_id, row.user_id), ())):
+            continue
+        # When they came into it is not written down anywhere: it ends where it begins.
+        rows.append(C(case_id=case.id, event_id=row.event_id, through_id=row.user_id, since=row.since, until=row.since,
+                      last_revision=_last_seen(row)))
+    db.add_all(rows)
+    db.flush()
+    return len(found)
+
+
+def _last_seen(gone) -> int:
+    """The last revision that stood while somebody who left before the case was in the event. Saved again since, only
+    the key they left with says it (one the organiser took out leaves none). Whoever is taken out goes with a new
+    revision, which is not theirs any more."""
+    if gone.changed_at <= gone.since:
+        return gone.revision if gone.left_with is not None else gone.revision - 1
+    return gone.key_revision or NOT_KNOWN
+
+
+def unrecorded(db) -> list:
+    """The open cases that ask for somebody's calendar and that a release without them approved or held."""
+    return case_cover.unrecorded(db, (rules.PERSON_EVENTS,), WORD, COVERED)
+
+
+def cover_unrecorded(db) -> list:
+    """Cover the calendars of each case a release that knew none approved or held: going back to it and returning
+    leaves a case that asks for somebody's calendar with no record of an event. Run at each start and in the pruner's
+    daily pass. Returns the ids of the cases covered."""
+    def write(case) -> int:
+        lock(db, case)
+        return cover(db, case)
+    return case_cover.cover_unrecorded(db, unrecorded(db), write, word=WORD, action=COVERED, what="calendars",
+                                       logger=logger)

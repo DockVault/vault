@@ -711,12 +711,15 @@ KEY_OF_A_PLACE = ("sealed_key", "key_sha384", "key_revision", "sender_key")
 
 def _out(db, places, **left) -> None:
     """These people's places go, with their answers. ``left``: they leave by themselves, so their key is kept for when
-    they come back, with what else stands there (CalendarPastPerson)."""
+    they come back, with what else stands there (CalendarPastPerson). That is written first: by it a case that covers
+    them tells who left from who was taken out (app/core/kept_calendar.py)."""
     from app.core.models import CalendarPastPerson, CalendarPerson
     for row in places:
         kept = {name: getattr(row, name) for name in KEY_OF_A_PLACE} if left else {}
         db.add(CalendarPastPerson(event_id=row.event_id, user_id=row.user_id, answer_no=row.answer_no, **left, **kept))
         db.expunge(row)
+    db.flush()
+    for row in places:
         db.query(CalendarPerson).filter(CalendarPerson.event_id == row.event_id,
                                         CalendarPerson.user_id == row.user_id).delete(synchronize_session=False)
     db.flush()

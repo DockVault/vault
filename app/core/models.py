@@ -4939,7 +4939,7 @@ class ComplianceCaseScope(Base):
     __tablename__ = 'compliance_case_scopes'
 
     case_id = Column(UUID(as_uuid=True), ForeignKey('compliance_cases.id', ondelete='CASCADE'), primary_key=True)
-    kind = Column(String(16), primary_key=True)          # 'vault' | 'folder' | 'custodian'
+    kind = Column(String(16), primary_key=True)          # app/core/case_rules.py SCOPE_KINDS
     target_id = Column(UUID(as_uuid=True), primary_key=True)
 
 
@@ -5097,6 +5097,29 @@ class ComplianceCaseChat(Base):
     to_seq = Column(BigInteger, nullable=True)
 
     __table_args__ = (Index('idx_compliance_case_chat_conversation', 'conversation_id'),)
+
+
+class ComplianceCaseEvent(Base):
+    """A calendar event a case covers, through somebody whose calendar it asks for (``through_id``): a row for each time
+    they were in it, its organiser among its people, from ``since`` until ``until`` (NULL: they still are).
+    ``first_revision``: the event's revision when they came into it, where the database saw it; ``last_revision``: the
+    last one that stood while they were in it, 0 where it is not known, NULL for an event deleted with them in it.
+    Somebody who had left before the case has a row whose two times are the same, when they left: when they came is not
+    known. Written by the approval and by the triggers of app/core/kept_calendar.py. No foreign key to the event or the
+    person: the record outlives both.
+
+    A NEW table: created by create_all(), no lightweight-migration entry; an earlier release does not know it."""
+    __tablename__ = 'compliance_case_events'
+
+    case_id = Column(UUID(as_uuid=True), ForeignKey('compliance_cases.id', ondelete='CASCADE'), primary_key=True)
+    event_id = Column(UUID(as_uuid=True), primary_key=True)
+    through_id = Column(UUID(as_uuid=True), primary_key=True)
+    since = Column(DateTime, primary_key=True)
+    until = Column(DateTime, nullable=True)
+    first_revision = Column(Integer, nullable=True)
+    last_revision = Column(Integer, nullable=True)
+
+    __table_args__ = (Index('idx_compliance_case_event_event', 'event_id'),)
 
 
 class ComplianceCaseRoom(Base):

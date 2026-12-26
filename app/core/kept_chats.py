@@ -231,8 +231,17 @@ def problems(db) -> list:
     for table in (TEXTS, COVERED):
         if not kt.columns_of(db, table):
             found.append(f"the table {table} is missing")
-    rows = {r[0]: r for r in db.execute(text(kt._TRIGGER_SQL), {"names": [t.name for t in TRIGGERS]}).fetchall()}
-    for trigger in TRIGGERS:
+    found += trigger_problems(db, TRIGGERS)
+    if all(live_columns.values()):
+        found += function_problems(db, function_bodies(live_columns))
+    return found
+
+
+def trigger_problems(db, triggers) -> list:
+    """What is wrong with ``triggers`` as they stand in the database, in plain words."""
+    found = []
+    rows = {r[0]: r for r in db.execute(text(kt._TRIGGER_SQL), {"names": [t.name for t in triggers]}).fetchall()}
+    for trigger in triggers:
         row = rows.get(trigger.name)
         if row is None:
             found.append(f"the trigger {trigger.name} is missing")
@@ -250,12 +259,14 @@ def problems(db) -> list:
             found.append(f"the trigger {trigger.name} does not fire for every row")
         if trigger.column and f"UPDATE OF {trigger.column} " not in (definition or ""):
             found.append(f"the trigger {trigger.name} does not fire on a change of {trigger.column}")
-    if all(live_columns.values()):
-        expected = function_bodies(live_columns)
-        have = dict(db.execute(text(kt._FUNCTION_SQL), {"names": sorted(expected)}).fetchall())
-        found += [f"the function {name} is missing, or was not made for the columns its table has now"
-                  for name, body in expected.items() if have.get(name) != body]
     return found
+
+
+def function_problems(db, expected: dict) -> list:
+    """What is wrong with the trigger functions, which must have the bodies ``expected``."""
+    have = dict(db.execute(text(kt._FUNCTION_SQL), {"names": sorted(expected)}).fetchall())
+    return [f"the function {name} is missing, or was not made for the columns its table has now"
+            for name, body in expected.items() if have.get(name) != body]
 
 
 def verify(db) -> None:

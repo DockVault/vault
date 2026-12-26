@@ -79,12 +79,13 @@ TEXTS = {
     rules.NO_OWNER_NOTE: "write the note the vaults' owners read",
     rules.NO_ART9_CONDITION: "special-category data needs the condition of Art. 9(2) the case rests on",
     rules.BAD_ART9_CONDITION: "that is not a condition of Art. 9(2) a case may rest on",
-    rules.NO_SCOPE: "say which vaults, folders or people the case covers",
-    rules.BAD_SCOPE_KIND: "a case covers vaults, folders, custodians, secure rooms and chats only",
+    rules.NO_SCOPE: "say which vaults, folders, chats, calendars or people the case covers",
+    rules.BAD_SCOPE_KIND: "a case covers vaults, folders, custodians, secure rooms, chats and calendars only",
     rules.NO_SUCH_ROOM: "one of those secure rooms does not exist",
-    rules.HOLD_NEEDS_VAULT: ("a legal hold stands on vaults, and the chats follow it: add a vault of the person or of "
-                             "the secure room to the case, or ask for it without a hold"),
+    rules.HOLD_NEEDS_VAULT: ("a legal hold stands on vaults, and the chats and calendars follow it: add a vault of the "
+                             "person or of the secure room to the case, or ask for it without a hold"),
     rules.CHATS_BUSY: "the chats it covers are being changed just now: try again in a moment",
+    rules.EVENTS_BUSY: "the calendars it covers are being changed just now: try again in a moment",
     rules.NO_SUCH_VAULT: "one of those vaults does not exist",
     rules.NO_SUCH_FOLDER: "one of those folders does not exist",
     rules.NO_SUCH_PERSON: "one of those people does not exist",
@@ -394,7 +395,7 @@ def request_case(db, auditor, *, purpose, legal_basis, justification, owner_note
     except rules.CaseRuleRefused as refused:
         raise _scope_refusal(refused)
     why = rules.vault_count_refusal(len(resolution.vaults), int(cs.current(cs.MAX_CASE_VAULTS)),
-                                    chats=resolution.chats)
+                                    beside=resolution.chats or bool(resolution.events_of))
     if why:
         raise CaseRefused(why, code=422)
     if hold is None:
@@ -466,25 +467,28 @@ def request_case(db, auditor, *, purpose, legal_basis, justification, owner_note
     db.flush()
     _audit(db, "case_requested", case, actor=auditor,
            details={"purpose": purpose, "vaults": len(resolution.vaults), "days": days,
-                    "hold": case.hold_requested, **_chats_asked(resolution)})
+                    "hold": case.hold_requested, **_beside_asked(resolution)})
     approvers = [a.id for a in independent_approvers(db, case, now)]
     _tell(db, approvers or _admins(db, case), "A case waits for approval",
           f"{auditor.username} asked for case {reference(case)} "
-          f"({_covers_words(len(resolution.vaults), resolution.chats)}, {days} days). "
+          f"({_covers_words(len(resolution.vaults), resolution.chats, resolution.events_of)}, "
+          f"{days} days). "
           + ("An independent administrator approves or turns it down on the Compliance page."
              if approvers else "No administrator can approve it: the server's operator decides on the host."))
     return case
 
 
-def _chats_asked(resolution) -> dict:
-    """For the request's record: whose chats it asks for, counted."""
-    return {"chats": len(resolution.chats_of) + len(resolution.chats_in)} if resolution.chats else {}
+def _beside_asked(resolution) -> dict:
+    """For the request's record: whose chats and whose calendars it asks for, counted."""
+    return {**({"chats": len(resolution.chats_of) + len(resolution.chats_in)} if resolution.chats else {}),
+            **({"calendars": len(resolution.events_of)} if resolution.events_of else {})}
 
 
-def _covers_words(vaults: int, chats: bool) -> str:
-    """"3 vaults and chats", "1 vault", "chats"."""
-    words = [f"{vaults} vault{'' if vaults == 1 else 's'}"] if vaults or not chats else []
-    return " and ".join(words + (["chats"] if chats else []))
+def _covers_words(vaults: int, chats, calendars) -> str:
+    """"3 vaults and chats", "1 vault", "chats", "3 vaults, chats and calendars"."""
+    beside = [word for word, there in (("chats", chats), ("calendars", calendars)) if there]
+    words = ([f"{vaults} vault{'' if vaults == 1 else 's'}"] if vaults or not beside else []) + beside
+    return " and ".join([", ".join(words[:-1]), words[-1]]) if len(words) > 1 else words[0]
 
 
 # --------------------------------------------------------------------------- approving and turning down
@@ -566,19 +570,27 @@ def _owner_counts(db, case, rows, *, hold: bool) -> dict:
     return out
 
 
-def _lock_chats(db, case, *, conversations: bool) -> None:
-    from app.core import case_chats
-    try:
-        case_chats.lock(db, case, conversations=conversations)
-    except case_chats.Busy:
-        raise CaseRefused(rules.CHATS_BUSY)
+def _lock_beside(db, case, *, held: bool) -> None:
+    """The turns of who is in which event and in which conversation, for the calendars and chats ``case`` asks for, and
+    with ``held`` the rows a hold will keep. The calendars first (case_events.lock)."""
+    from app.core import case_chats, case_events
+    if case_events.asked(db, case):
+        try:
+            case_events.lock(db, case, held=held)
+        except case_events.Busy:
+            raise CaseRefused(rules.EVENTS_BUSY)
+    if case_chats.asked(db, case):
+        try:
+            case_chats.lock(db, case, conversations=held)
+        except case_chats.Busy:
+            raise CaseRefused(rules.CHATS_BUSY)
 
 
 def approve(db, case, *, approver=None, now: Optional[datetime] = None):
     """Approve ``case`` as ``approver`` (None: the server's operator), in the caller's transaction, the case locked
     by the caller. Everything the approval gives, and every owner's notice of it, is written here or nothing is.
     Raises CaseRefused."""
-    from app.core import case_chats, case_eligibility, case_numbers, legal_holds
+    from app.core import case_chats, case_eligibility, case_events, case_numbers, legal_holds
     from app.core.models import LegalHoldVault
     now = now or utcnow()
     if not access_enabled():
@@ -589,15 +601,13 @@ def approve(db, case, *, approver=None, now: Optional[datetime] = None):
     live, _standing = auditor_standing(db, case, now)
     if not live:
         raise CaseRefused(rules.AUDITOR_NOT_LIVE)
-    held_chats = bool(case.hold_requested) and case_chats.asked(db, case)
     if case.hold_requested:
         # The holds must cover every deletion that commits after them: wait for a deletion that holds a vault's
         # row (every deleting path takes it FOR NO KEY UPDATE), each row in id order as placing a hold does. The
         # owners are read below, after the wait; a vault deleted meanwhile is gone there and covers nothing.
         legal_holds._lock_vaults(db, [row.vault_id for row in vault_rows(db, case, covering_only=True)],
                                  missing_ok=True)
-        if held_chats:
-            _lock_chats(db, case, conversations=True)   # as for the vaults: a message deleted meanwhile waits
+        _lock_beside(db, case, held=True)   # as for the vaults: a message or an event deleted meanwhile waits
     _refresh_owners(db, case)
     # Again, now that the owners are read afresh: a vault that came to the auditor concerns them.
     why = rules.auditor_refusal(case.auditor_id, {p: None for p in case_eligibility.concerned(db, case)})
@@ -608,10 +618,10 @@ def approve(db, case, *, approver=None, now: Optional[datetime] = None):
         if why:
             raise CaseRefused(why, code=403)
     rows = vault_rows(db, case, covering_only=True)
-    chats = case_chats.asked(db, case)
-    if chats and not held_chats:
-        _lock_chats(db, case, conversations=False)      # who joins or leaves a conversation meanwhile is waited for
-    why = rules.vault_count_refusal(len(rows), int(cs.current(cs.MAX_CASE_VAULTS)), chats=chats)
+    chats, calendars = case_chats.asked(db, case), case_events.asked(db, case)
+    if not case.hold_requested:
+        _lock_beside(db, case, held=False)  # who comes into or leaves a conversation or an event is waited for
+    why = rules.vault_count_refusal(len(rows), int(cs.current(cs.MAX_CASE_VAULTS)), beside=chats or calendars)
     if why is None and case.hold_requested and not rows:
         why = rules.HOLD_NEEDS_VAULT    # its vaults were deleted since it was asked for
     if why:
@@ -648,10 +658,11 @@ def approve(db, case, *, approver=None, now: Optional[datetime] = None):
     case.version = (case.version or 1) + 1
     case.updated_at = now
     db.flush()
-    conversations = case_chats.cover(db, case) if chats else 0
+    covered = {**({"chats": case_chats.cover(db, case)} if chats else {}),
+               **({case_events.WORD: case_events.cover(db, case)} if calendars else {})}
     _audit(db, "case_approved", case, actor=approver, actor_name=name,
            details={"vaults": len(rows), "days": case.access_days, "hold": case.hold_requested,
-                    "by_operator": approver is None, **({"chats": conversations} if chats else {})})
+                    "by_operator": approver is None, **covered})
     if case.hold_requested:
         # The auditor places the holds the case asked for: their row names their account (the audit log's check
         # takes a row naming an account it is not linked to for one a database writer unlinked).
@@ -676,8 +687,8 @@ def approve(db, case, *, approver=None, now: Optional[datetime] = None):
     case.notice_written_at = now
     _tell(db, [case.auditor_id] + _admins(db, case), "Case approved",
           f"{_who(name)} approved case {case.number}: {case.auditor_username} can open "
-          f"{_covers_words(len(rows), chats)} until {case.access_ends_at:%Y-%m-%d %H:%M} UTC. "
-          + ("The people concerned were told." if chats else "Their owners were told."))
+          f"{_covers_words(len(rows), chats, calendars)} until {case.access_ends_at:%Y-%m-%d %H:%M} UTC. "
+          + ("The people concerned were told." if covered else "Their owners were told."))
     return case
 
 
@@ -779,14 +790,15 @@ def narrow_refusal(db, case, person, now: Optional[datetime] = None) -> Optional
     return stopper_refusal(db, case, person, now)
 
 
-def narrow(db, case, *, by, scope=None, chats=None, files_from=None, files_to=None, keep_range: bool = True,
-           now: Optional[datetime] = None):
+def narrow(db, case, *, by, scope=None, chats=None, calendars=None, files_from=None, files_to=None,
+           keep_range: bool = True, now: Optional[datetime] = None):
     """Narrow ``case`` to ``scope`` (and the time range), with no approval, as its auditor or an independent
     administrator, in the caller's transaction (the case locked). Anything wider is refused (WIDENS). A vault left
     out covers nothing from then on and, once the case is active, its owner is told; a hold on it stays. ``scope``
-    None leaves the vaults as they are, and ``chats`` (the chat items that stay) None the chats: those given must all
-    be the case's own, and whoever's chats are left out are told likewise. Raises CaseRefused."""
-    from app.core import case_chats
+    None leaves the vaults as they are, ``chats`` (the chat items that stay) None the chats, and ``calendars`` (the
+    calendar items that stay) None the calendars: those given must all be the case's own, and whoever's chats are left
+    out are told likewise. Raises CaseRefused."""
+    from app.core import case_chats, case_events
     from app.core.models import ComplianceCaseScope
     now = now or utcnow()
     why = narrow_refusal(db, case, by, now)
@@ -794,17 +806,21 @@ def narrow(db, case, *, by, scope=None, chats=None, files_from=None, files_to=No
         raise CaseRefused(why, code=409 if why == rules.NOT_NOW else 403)
     rows = vault_rows(db, case)
     old = scope_map(rows)
-    had = case_chats.items(db, case)
+    had = {kinds: found for kinds, found in ((rules.CHAT_KINDS, case_chats.items(db, case)),
+                                             ((rules.PERSON_EVENTS,), case_events.items(db, case)))}
     try:
-        staying = had if chats is None else (rules.parse_scope(chats) if chats else [])
-        # Every vault left out, chats that stay are enough (what stays of both is checked below); none, the rule says so.
+        stay = {kinds: was if given is None else (rules.parse_scope(given) if given else [])
+                for (kinds, was), given in zip(had.items(), (chats, calendars))}
+        staying = [item for some in stay.values() for item in some]
+        # Every vault left out, what stays beside them is enough (all of it is checked below); none, the rule says so.
         items = None if scope is None else (rules.parse_scope(scope) if scope or not staying else [])
         new = old if items is None else resolve(db, items).vaults if items else {}
     except rules.CaseRuleRefused as refused:
         raise _scope_refusal(refused)
-    if any(i.kind in rules.CHAT_KINDS for i in items or ()) or any(i.kind not in rules.CHAT_KINDS for i in staying):
+    if any(i.kind in kinds for i in items or () for kinds in had) or any(
+            i.kind not in kinds for kinds, some in stay.items() for i in some):
         raise CaseRefused(rules.BAD_SCOPE_KIND, code=422)
-    if set(staying) - set(had):
+    if any(set(stay[kinds]) - set(was) for kinds, was in had.items()):
         raise CaseRefused(rules.WIDENS)
     if all(folders is not None and not folders for folders in new.values()):
         if not staying:
@@ -828,23 +844,25 @@ def narrow(db, case, *, by, scope=None, chats=None, files_from=None, files_to=No
         if before != [] and row.folder_ids == []:
             removed.append(row)
     case.files_from, case.files_to = files_from, files_to
-    left = case_chats.grouped(i for i in had if i not in staying)
+    gone = [i for was in had.values() for i in was if i not in staying]
+    left = case_chats.grouped(i for i in gone if i.kind in rules.CHAT_KINDS)
     scopes = db.query(ComplianceCaseScope).filter(ComplianceCaseScope.case_id == case.id)
     if items is not None:
-        scopes.filter(ComplianceCaseScope.kind.notin_(rules.CHAT_KINDS)).delete(synchronize_session=False)
+        scopes.filter(ComplianceCaseScope.kind.notin_([k for kinds in had for k in kinds])).delete(
+            synchronize_session=False)
         for item in items:
             db.add(ComplianceCaseScope(case_id=case.id, kind=item.kind, target_id=item.target_id))
-    for item in had:
-        if item not in staying:
-            scopes.filter(ComplianceCaseScope.kind == item.kind,
-                          ComplianceCaseScope.target_id == item.target_id).delete(synchronize_session=False)
+    for item in gone:
+        scopes.filter(ComplianceCaseScope.kind == item.kind,
+                      ComplianceCaseScope.target_id == item.target_id).delete(synchronize_session=False)
     case.version = (case.version or 1) + 1
     case.updated_at = now
     db.flush()
     _audit(db, "case_scope_narrowed", case, actor=by,
            details={"vaults": sum(1 for r in rows if r.folder_ids != []), "removed": len(removed),
-                    **({"chats": len(staying)} if had else {})})
-    if (removed or len(staying) < len(had)) and case.status != rules.PENDING:
+                    **{word: len(stay[kinds]) for (kinds, was), word in zip(had.items(), ("chats", "calendars"))
+                       if was}})
+    if (removed or gone) and case.status != rules.PENDING:
         owner_notices.tell_owners(db, case, owner_notices.SCOPE_REMOVED, case_chats.with_chats(
             db, case, _owner_counts(db, case, removed, hold=False), whose=left), now=now)
     if not is_auditor_of(case, by):

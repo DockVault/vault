@@ -117,6 +117,7 @@ NO_SUCH_ROOM = "no_such_room"
 NO_VAULTS = "no_vaults"
 HOLD_NEEDS_VAULT = "hold_needs_vault"
 CHATS_BUSY = "chats_busy"
+EVENTS_BUSY = "events_busy"
 TOO_MANY_VAULTS = "too_many_vaults"
 TOO_MANY_CASES = "too_many_cases"
 AUDITOR_CONCERNED = "auditor_concerned"
@@ -227,10 +228,11 @@ def open_cases_refusal(open_count: int) -> Optional[str]:
     return TOO_MANY_CASES if open_count >= MAX_OPEN_CASES else None
 
 
-def vault_count_refusal(count: int, max_vaults: int, *, chats: bool = False) -> Optional[str]:
-    """A case covers vaults, or chats (``chats``), or both, and no more vaults than the deployment allows."""
+def vault_count_refusal(count: int, max_vaults: int, *, beside: bool = False) -> Optional[str]:
+    """A case covers vaults, or something ``beside`` them (chats, calendars), or both, and no more vaults than the
+    deployment allows."""
     if count < 1:
-        return None if chats else NO_VAULTS
+        return None if beside else NO_VAULTS
     return TOO_MANY_VAULTS if count > max_vaults else None
 
 
@@ -284,7 +286,9 @@ VAULT, FOLDER, CUSTODIAN, ROOM = "vault", "folder", "custodian", "room"
 # Chats are asked for by themselves, never because a vault or a person is in the scope (app/core/case_chats.py).
 PERSON_CHATS, ROOM_CHATS = "person_chats", "room_chats"
 CHAT_KINDS = (PERSON_CHATS, ROOM_CHATS)
-SCOPE_KINDS = (VAULT, FOLDER, CUSTODIAN, ROOM) + CHAT_KINDS
+# So is a person's calendar, by itself too (app/core/case_events.py).
+PERSON_EVENTS = "person_events"
+SCOPE_KINDS = (VAULT, FOLDER, CUSTODIAN, ROOM) + CHAT_KINDS + (PERSON_EVENTS,)
 _NOT_THERE = {VAULT: NO_SUCH_VAULT, FOLDER: NO_SUCH_FOLDER, ROOM: NO_SUCH_ROOM, ROOM_CHATS: NO_SUCH_ROOM}
 
 
@@ -316,12 +320,13 @@ class RoomFacts:
 @dataclass
 class Resolution:
     """What a scope covers: per vault, None (the whole vault) or the folders it covers; the vaults' facts; the
-    custodians asked for; and the chats: whose, and of which secure rooms (with their admins)."""
+    custodians asked for; the chats: whose, and of which secure rooms (with their admins); and whose calendars."""
     vaults: Dict[uuid.UUID, Optional[FrozenSet[uuid.UUID]]] = field(default_factory=dict)
     facts: Dict[uuid.UUID, VaultFacts] = field(default_factory=dict)
     custodians: List[uuid.UUID] = field(default_factory=list)
     chats_of: List[uuid.UUID] = field(default_factory=list)
     chats_in: Dict[uuid.UUID, RoomFacts] = field(default_factory=dict)
+    events_of: List[uuid.UUID] = field(default_factory=list)
 
     @property
     def chats(self) -> bool:
@@ -400,6 +405,10 @@ def resolve_scope(items: Iterable[ScopeItem], *, vault: Callable[[uuid.UUID], Op
                 if item.target_id not in out.chats_of:
                     out.chats_of.append(item.target_id)
                 continue
+            if item.kind == PERSON_EVENTS:
+                if item.target_id not in out.events_of:
+                    out.events_of.append(item.target_id)
+                continue
             if item.target_id not in out.custodians:
                 out.custodians.append(item.target_id)
             for facts in owned_by(item.target_id):
@@ -422,7 +431,7 @@ def persons_concerned(resolution: Resolution, named: Iterable[uuid.UUID]) -> Dic
         if person not in out or WHY_ORDER.index(why) < WHY_ORDER.index(out[person]):
             out[person] = why
 
-    for person in [*resolution.custodians, *resolution.chats_of]:
+    for person in [*resolution.custodians, *resolution.chats_of, *resolution.events_of]:
         add(person, "custodian")
     for found in resolution.chats_in.values():
         for person in found.admins:

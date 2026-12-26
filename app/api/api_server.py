@@ -40023,10 +40023,11 @@ END $$;""",
             # at once; the check below refuses to serve if this did not land.
             kept_step = "conditional: the legal hold's kept tables and triggers, built from files and folders"
             try:
-                from app.core import kept_chats, kept_tables
+                from app.core import kept_calendar, kept_chats, kept_tables
                 db.execute(text("SET LOCAL lock_timeout = 0"))
                 kept_tables.install(db)
                 kept_chats.install(db)
+                kept_calendar.install(db)
                 db.commit()
                 recorder.record(kept_step, SchemaStep.OUTCOME_APPLIED)
                 # While holds stand or kept rows remain, an older release must not start on this data.
@@ -40066,6 +40067,9 @@ END $$;""",
     from app.core import kept_chats as _kept_chats
     with _ctx() as _db:
         _kept_chats.verify(_db)
+    from app.core import kept_calendar as _kept_calendar
+    with _ctx() as _db:
+        _kept_calendar.verify(_db)
 
     # An older release deletes an account without what this one does for its events (app/core/calendar_gone.py).
     from app.core import calendar_gone as _calendar_gone
@@ -40192,18 +40196,20 @@ def _clear_kept_dates_under_standing_holds():
 
 
 def _cover_cases_without_chat_records():
-    """A case approved or held by an earlier release that knew no chats has no record of the chats it asks for, so it
-    reads none and its hold keeps none: its cover is written now, as its approval writes it
-    (app/core/case_chats.py: cover_unrecorded). Never stops the start: a case left uncovered is covered at the next."""
-    try:
-        from app.core import case_chats
-        from app.core.database import get_db_context
-        with get_db_context() as db:
-            covered = case_chats.cover_unrecorded(db)
-        if covered:
-            print(f"[OK] Wrote what {len(covered)} case(s) cover of the chats, approved by a release without chats")
-    except Exception as e:  # noqa: BLE001 -- best-effort, never block boot
-        print(f"⚠ the chats of cases approved by an earlier release not covered: {type(e).__name__}")
+    """A case approved or held by an earlier release that knew no chats, or no calendar, has no record of those it asks
+    for, so it reads none and its hold keeps none: its cover is written now, as its approval writes it (cover_unrecorded
+    of app/core/case_chats.py and app/core/case_events.py). Never stops the start: a case left uncovered is covered at
+    the next."""
+    from app.core import case_chats, case_events
+    from app.core.database import get_db_context
+    for what, module in (("calendars", case_events), ("chats", case_chats)):
+        try:
+            with get_db_context() as db:
+                covered = module.cover_unrecorded(db)
+            if covered:
+                print(f"[OK] Wrote what {len(covered)} case(s) cover of the {what}, approved by a release without them")
+        except Exception as e:  # noqa: BLE001 -- best-effort, never block boot
+            print(f"⚠ the {what} of cases approved by an earlier release not covered: {type(e).__name__}")
 
 
 def _end_sessions_on_a_new_surface_mode():

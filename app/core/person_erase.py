@@ -761,7 +761,8 @@ COVERAGE: Dict[str, str] = {
     "compliance_exports": IDS_ONLY, "compliance_case_people": IDS_ONLY, "compliance_case_scopes": IDS_ONLY,
     "compliance_case_vaults": IDS_ONLY, "compliance_case_counters": NO_PERSON,
     "held_files": HELD, "held_folders": HELD, "held_name_history": HELD,
-    "compliance_case_chats": CASE_IDS, "compliance_case_rooms": CASE_IDS, "held_chat_messages": HELD_CHATS,
+    "compliance_case_events": CASE_IDS, "compliance_case_chats": CASE_IDS, "compliance_case_rooms": CASE_IDS,
+    "held_chat_messages": HELD_CHATS,
     "held_chat_texts": HELD_CHATS, "held_chat_attachments": HELD_CHATS, "held_chat_conversations": HELD_CHATS,
     "held_chat_members": HELD_CHATS,
     # Outside the database (the data inventory's other sections).

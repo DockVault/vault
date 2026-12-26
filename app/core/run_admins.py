@@ -782,13 +782,14 @@ CHANGES_NOTHING = frozenset((
     "audit_integrity_failed", "audit_rows_sealed_late", "tripwire_response_hit", "tripwire_decoy_presented",
     "tripwire_heartbeat_missing", "tripwire_expected", "device_secret_reuse_revoke", "device_secret_reuse_suspend",
     # Under compliance access: what was refused, looked at or read out, the notice to an owner written, sent or seen,
-    # a held file the server kept from its deletion, and the chats an approved case asked for that the server covered
-    # on its own after an upgrade.
+    # a held file the server kept from its deletion, and the chats or calendars an approved case asked for that the
+    # server covered on its own after an upgrade.
     "auditor_grant_refused", "case_access_refused", "hold_blocked_delete", "auditor_events_viewed",
     "case_picker_viewed", "case_folder_listed", "case_file_viewed", "case_chat_viewed", "case_chat_exported", "case_search",
     "case_chats_listed", "case_names_viewed", "case_vault_unlocked", "audit_name_revealed", "owner_access_unlocked", "case_export_started",
     "case_export_completed", "case_export_aborted", "owner_notice_written", "owner_notice_email_sent",
     "owner_notice_email_failed", "owner_notice_seen", "held_file_kept", "case_chats_covered",
+    "case_events_covered",
     # Items opened with the vault's own copy of their key: read, nothing changed.
     "item_copies_opened",
 ))

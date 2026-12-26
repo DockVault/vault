@@ -11,11 +11,10 @@ from __future__ import annotations
 
 import json
 import logging
-import random
-import time
 import uuid
 from typing import Dict, List, Optional
 
+from app.core import case_cover
 from app.core import case_rules as rules
 
 logger = logging.getLogger(__name__)
@@ -31,9 +30,7 @@ OWN, ROOMS, BOTH = "own", "rooms", "both"         # whose chats a notice says th
 LOCK_WAIT_MS, LOCK_TRIES = 400, 20
 
 
-class Busy(Exception):
-    """The conversations to cover stayed with other work: nothing of the chats is locked, and the step can be asked for
-    again."""
+Busy = case_cover.Busy                 # the conversations to cover stayed with other work
 
 
 def _iso(value) -> Optional[str]:
@@ -344,10 +341,6 @@ def _stints(db, people, *, conversations=None) -> dict:
     return out
 
 
-# What a lock not had raises: lock_timeout (55P03), the statement's own timeout (57014), a deadlock ended here (40P01).
-_NOT_HAD = ("55P03", "57014", "40P01")
-
-
 def lock(db, case, *, conversations: bool = True, records: bool = False) -> None:
     """Before ``case``'s cover is written (cover): take the turn of who is in which conversation (kept_chats.TURN), and
     with ``conversations`` (a hold will stand) the rows of those it will cover, until the transaction ends: a message
@@ -360,9 +353,7 @@ def lock(db, case, *, conversations: bool = True, records: bool = False) -> None
     The groups' lines are read before the turn, which would otherwise hold every join and leave of the deployment
     while they are; under it only the groups written in meanwhile are read again (_stints_again), and what the case
     covers is kept for its cover in this transaction (cover), which does not read them a third time."""
-    from sqlalchemy import text
-    from sqlalchemy.exc import DBAPIError
-    from app.core import kept_chats, settings_store
+    from app.core import kept_chats
     from app.core.models import ChatConversation, ComplianceCaseChat as C
     bind = db.get_bind()
     if bind is None or bind.dialect.name != "postgresql":
@@ -371,35 +362,21 @@ def lock(db, case, *, conversations: bool = True, records: bool = False) -> None
     people = list(whose[PERSON])
     seen = _group_seqs(db) if people else {}
     early = _stints(db, people) if people else {}
-    own = db.execute(text("SELECT current_setting('lock_timeout')")).scalar()
-    limit = text("SELECT set_config('lock_timeout', :wait, true)")
-    for _ in range(LOCK_TRIES):
-        point = db.begin_nested()
-        try:
-            db.execute(limit, {"wait": f"{LOCK_WAIT_MS}ms"})
-            db.execute(text("SELECT pg_advisory_xact_lock(:c, :k)"), dict(zip("ck", kept_chats.TURN)))
-            settings_store.forget(db)
-            places = _places(db, whose, stints=_stints_again(db, people, early, seen) if people else {})
-            wanted = {p[0] for p in places} if conversations else set()
-            if records:
-                wanted |= {r[0] for r in db.query(C.conversation_id).filter(C.case_id == case.id)}
-            if wanted:
-                (db.query(ChatConversation.id).filter(ChatConversation.id.in_(wanted)).order_by(ChatConversation.id)
-                 .with_for_update().all())
-            if records:
-                key = (C.case_id, C.conversation_id, C.through_id, C.from_seq)
-                db.query(*key).filter(C.case_id == case.id).order_by(*key).with_for_update().all()
-            db.execute(limit, {"wait": own})
-        except DBAPIError as exc:
-            point.rollback()                    # every lock taken since goes with it, and the setting
-            if getattr(getattr(exc, "orig", None), "pgcode", None) not in _NOT_HAD:
-                raise
-            time.sleep(random.uniform(0.05, 0.2))
-            continue
-        point.commit()
-        db.info[_PLACES] = (db.get_transaction(), case.id, places)
-        return
-    raise Busy()
+
+    def take() -> list:
+        places = _places(db, whose, stints=_stints_again(db, people, early, seen) if people else {})
+        wanted = {p[0] for p in places} if conversations else set()
+        if records:
+            wanted |= {r[0] for r in db.query(C.conversation_id).filter(C.case_id == case.id)}
+        if wanted:
+            (db.query(ChatConversation.id).filter(ChatConversation.id.in_(wanted)).order_by(ChatConversation.id)
+             .with_for_update().all())
+        if records:
+            key = (C.case_id, C.conversation_id, C.through_id, C.from_seq)
+            db.query(*key).filter(C.case_id == case.id).order_by(*key).with_for_update().all()
+        return places
+    places = case_cover.under_the_turn(db, kept_chats.TURN, take, tries=LOCK_TRIES, wait_ms=LOCK_WAIT_MS)
+    db.info[_PLACES] = (db.get_transaction(), case.id, places)
 
 
 _PLACES = "case_chats.places"         # what lock read under the turn, for cover in the same transaction
@@ -416,60 +393,23 @@ def _places_now(db, case) -> list:
 COVERED = "case_chats_covered"                      # the audit row of a cover written after an upgrade (cover_unrecorded)
 
 
-# The cases whose chats a cover may still be written for: open ones.
-_OPEN = (rules.ACTIVE, rules.SUSPENDED, rules.HOLD_ONLY)
-
-
 def unrecorded(db) -> list:
-    """The ids of the open cases (active, suspended, or keeping only their hold) whose scope asks for chats and that
-    a release knowing no chats approved or held: no row under the case says what of the chats its approval, its hold
-    or a later cover covered (a ``chats`` count in the details of ``case_approved``, ``hold_placed`` or COVERED). A
-    case whose cover found no conversations has such a row, and is not asked for again. The question is put to the
-    audit log: should a case's rows be archived or removed while it is open, the case is covered again, once (it then
-    has a COVERED row), which adds nothing it did not cover."""
-    from app.core.models import AuditLog, ComplianceCase, ComplianceCaseScope as S
-    ids = [i for (i,) in db.query(ComplianceCase.id).filter(
-        ComplianceCase.status.in_(_OPEN),
-        ComplianceCase.id.in_(db.query(S.case_id).filter(S.kind.in_(rules.CHAT_KINDS)))).order_by(ComplianceCase.id)]
-    out = []
-    for case_id in ids:
-        said = db.query(AuditLog.details).filter(
-            AuditLog.case_id == case_id, AuditLog.action.in_(("case_approved", "hold_placed", COVERED)))
-        if not any(isinstance(details, dict) and "chats" in details for (details,) in said):
-            out.append(case_id)
-    return out
+    """The open cases whose scope asks for chats and that a release knowing no chats approved or held: no row under the
+    case counts the conversations its approval, its hold or a later cover covered (case_cover.unrecorded)."""
+    return case_cover.unrecorded(db, rules.CHAT_KINDS, "chats", COVERED)
 
 
 def cover_unrecorded(db) -> list:
     """Cover the chats of each case a release that knew no chats approved or held (unrecorded): going back to it and
     returning leaves a case whose scope asks for chats with no record of them, which reads none and whose hold keeps
     none. Its cover is written as its approval writes it (lock, then cover), with an audit row under the case saying
-    how many conversations, one case per transaction. A case that fails, its conversations busy or any other error,
-    is rolled back and asked for again at the next start or daily pass; the others go on. The container's log says
-    that there is one and the error's kind, never which: the Compliance page shows it to those who may see it. Run at
-    each start and in the pruner's daily pass. Returns the ids of the cases covered."""
-    from app.core import cases
-    from app.core.models import ComplianceCase
-    done = []
-    for case_id in unrecorded(db):
-        try:
-            # The case's row first, as an approval or a close holds it, and its status read again under it: a case
-            # closed since the question above is left as it is.
-            case = (db.query(ComplianceCase).filter(ComplianceCase.id == case_id).populate_existing()
-                    .with_for_update().first())
-            if case is None or case.status not in _OPEN:
-                db.rollback()
-                continue
-            lock(db, case)
-            covered = cover(db, case)
-            cases._audit(db, COVERED, case, actor_name=cases.SYSTEM, details={"chats": covered})
-            db.commit()
-            done.append(case_id)
-        except Exception as exc:  # noqa: BLE001 -- one case's failure never stops the others
-            db.rollback()
-            logger.warning("The chats of a compliance case are not covered yet (%s): asked again at the next pass. "
-                           "Look at the cases on the Compliance page.", type(exc).__name__)
-    return done
+    how many conversations (case_cover.cover_unrecorded). Run at each start and in the pruner's daily pass. Returns the
+    ids of the cases covered."""
+    def write(case) -> int:
+        lock(db, case)
+        return cover(db, case)
+    return case_cover.cover_unrecorded(db, unrecorded(db), write, word="chats", action=COVERED, what="chats",
+                                       logger=logger)
 
 
 def cover(db, case) -> int:

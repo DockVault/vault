@@ -61,6 +61,8 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 - ``addresses-taken-out-of-the-audit-log``: a removal of the addresses in the audit log that .env asked for stands in
   the log's chain (app/core/audit_value_removal.py, request_no_addresses). A release before 0.42.0 takes no removal
   from the server and none without a waiting time: its check of the audit log fails. For good, as the chain is.
+- ``cases-asking-for-calendars``: such a case asks for a person's calendar. A release before 0.43.0 knows no calendar:
+  a case approved or held there records none of its events.
 - ``older-releases-refuse-pq-wraps``: a person's hybrid key, or a private-key envelope of version 2 or later
   exists (app/core/pq_wrap_marker.py). A release before 0.41.0 reads neither.
 - ``older-releases-refuse-pq-only-vaults``: a zero-knowledge vault keeps a file or a name under a key epoch with no
@@ -73,13 +75,13 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
 ``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
-``people-group-choices`` and the hybrid keys, 0.42.0 for the two of addresses, 0.43.0 for the encrypted notes. A build
-made before that release asks for its own version instead, so it starts on its own data (required_version). A row about
-records no release up to 0.42 reads (the version-3 wraps and the vaults that only they open) asks for 0.43.0, so that
-none of them starts on data a later release wrote; a release without the reader raises it, the one that brings the
-reader makes it its own version
-(see ROWS). A build older than the version a row already asks for leaves that row as it is, also when
-ALLOW_START_ON_NEWER_DATA started it (recording_marker.asks_above_this_build).
+``people-group-choices`` and the hybrid keys, 0.42.0 for the two of addresses, 0.43.0 for the encrypted notes and
+``cases-asking-for-calendars``. A build made before that release asks for its own version instead, so it starts on its
+own data (required_version). A row about records no release up to 0.42 reads (the version-3 wraps and the vaults that
+only they open) asks for 0.43.0, so that none of them starts on data a later release wrote; a release without the reader
+raises it, the one that brings the reader makes it its own version (see ROWS). A build older than the version a row
+already asks for leaves that row as it is, also when ALLOW_START_ON_NEWER_DATA started it
+(recording_marker.asks_above_this_build).
 
 How a row keeps in step with its state. sync(db, key) answers the question in the caller's transaction and writes
 the row (recording_marker.write_row, the shared upsert) or removes it. It first takes a lock of its own for the row
@@ -134,6 +136,7 @@ RUN_ADMINISTRATORS = "run-administrators"
 SECURE_ROOMS = "secure-rooms"
 FROM_OUTSIDE = "people-from-outside-narrowed"
 CASE_CHATS = "cases-asking-for-chats"
+CASE_EVENTS = "cases-asking-for-calendars"
 GROUP_CHOICES = "people-group-choices"
 NO_ADDRESSES = "keeps-no-addresses"
 ADDRESSES_REMOVED = "addresses-taken-out-of-the-audit-log"
@@ -309,12 +312,23 @@ def _rooms(db, now) -> bool:
 
 
 def _case_chats(db, now) -> bool:
+    from app.core import case_rules as rules
+    return _case_asks_for(db, rules.CHAT_KINDS)
+
+
+def _case_events(db, now) -> bool:
+    from app.core import case_rules as rules
+    return _case_asks_for(db, (rules.PERSON_EVENTS,))
+
+
+def _case_asks_for(db, kinds) -> bool:
+    """Whether a case that is not closed asks for one of ``kinds``."""
     from sqlalchemy import select
     from app.core import case_rules as rules
     from app.core.models import ComplianceCase, ComplianceCaseScope
     return db.execute(select(ComplianceCaseScope.case_id).join(
         ComplianceCase, ComplianceCase.id == ComplianceCaseScope.case_id).where(
-        ComplianceCaseScope.kind.in_(rules.CHAT_KINDS), ComplianceCase.status.notin_(rules.FINAL)).limit(1)).first() \
+        ComplianceCaseScope.kind.in_(kinds), ComplianceCase.status.notin_(rules.FINAL)).limit(1)).first() \
         is not None
 
 
@@ -520,6 +534,16 @@ ROWS = (
         _addresses_removed, ("system_settings",), "0.42.0"),
     Row(ENCRYPTED_NOTES, note_encryption_marker.REASON, note_encryption_marker.UNDO, note_encryption_marker.holds,
         note_encryption_marker.TABLES, "0.43.0"),
+    Row(CASE_EVENTS,
+        "Compliance cases that are not closed ask for people's calendars. A release before {introduced} knows no "
+        "calendar: a case approved or held there records none of its events, so its auditor reads none, while the "
+        "case says it covers them.",
+        "Narrow each such case to leave its calendars out. A case under a legal hold is best narrowed, or waited for "
+        "until its hold ends: closing it releases the hold, and what the hold kept is purged after the delay. A case "
+        "with no hold may also be closed, withdrawn or rejected; " + _THEN_START + " Or accept that the earlier "
+        "release covers none of their calendars (this version covers them again at its next start): "
+        "ALLOW_START_ON_NEWER_DATA=true starts it.",
+        _case_events, ("compliance_cases", "compliance_case_scopes"), "0.43.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
@@ -752,8 +776,9 @@ _CHANGES = {
                "admin_run_id": (RUN_ADMINISTRATORS,), "room_guest": (SECURE_ROOMS,)}),
     "rooms": ((SECURE_ROOMS,), (SECURE_ROOMS,), {"state": (SECURE_ROOMS,)}),
     "notes": ((ENCRYPTED_NOTES,), (ENCRYPTED_NOTES,), {"sealed_at": (ENCRYPTED_NOTES,)}),
-    "compliance_cases": ((), (CASE_CHATS,), {"status": (CASE_CHATS,)}),
-    "compliance_case_scopes": ((CASE_CHATS,), (CASE_CHATS,), {"kind": (CASE_CHATS,), "case_id": (CASE_CHATS,)}),
+    "compliance_cases": ((), (CASE_CHATS, CASE_EVENTS), {"status": (CASE_CHATS, CASE_EVENTS)}),
+    "compliance_case_scopes": ((CASE_CHATS, CASE_EVENTS), (CASE_CHATS, CASE_EVENTS),
+                               {column: (CASE_CHATS, CASE_EVENTS) for column in ("kind", "case_id")}),
     **{table: ((LINKS,), (LINKS,), {column: (LINKS,) for column in ("revoked", "expires_at", "owner_id",
                                                                     _USES[table][1])})
        for table in LINK_TABLES},

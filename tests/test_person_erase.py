@@ -660,11 +660,11 @@ def test_each_table_of_the_key_wraps_says_what_the_accounts_deletion_does_to_it(
 
 
 def test_what_a_case_keeps_of_chats_is_described_as_it_is_kept():
-    """A case's records of the chats it covers, and of the rooms someone it holds left, have no key to the account and
-    are not cleared with it: they go with the case (the data inventory says nothing else deletes them). What a hold
-    keeps of a chat is a chat's, not a vault's, and its sealed texts may name the person."""
+    """A case's records of the chats and calendar events it covers, and of the rooms someone it holds left, have no key
+    to the account and are not cleared with it: they go with the case (the data inventory says nothing else deletes
+    them). What a hold keeps of a chat is a chat's, not a vault's, and its sealed texts may name the person."""
     inventory = (Path(__file__).resolve().parent.parent / "docs" / "data-inventory.md").read_text(encoding="utf-8")
-    for table in ("compliance_case_chats", "compliance_case_rooms"):
+    for table in ("compliance_case_chats", "compliance_case_events", "compliance_case_rooms"):
         assert "with the account" not in pe.COVERAGE[table] and "kept with its case" in pe.COVERAGE[table], table
         assert not any(fk.column.table.name == "users" for fk in Base.metadata.tables[table].foreign_keys), table
     assert "Nothing deletes them" in inventory

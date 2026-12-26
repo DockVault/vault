@@ -103,8 +103,8 @@ TEXTS = {
     NO_VAULTS: "name at least one vault",
     TOO_MANY_VAULTS: "that is more vaults than one case may hold (COMPLIANCE_MAX_CASE_VAULTS)",
     NO_SUCH_VAULT: "one of those vaults does not exist",
-    PLACER_CONCERNED: ("you own one of those vaults, or are an admin of its secure room, or those are your chats: a hold "
-                       "on it must be placed by someone it does not concern"),
+    PLACER_CONCERNED: ("you own one of those vaults, or are an admin of its secure room, or those are your chats or "
+                       "your calendar: a hold on it must be placed by someone it does not concern"),
     PLACE_BLOCKED: (f"a hold you placed on one of those vaults ended unconfirmed (it lapsed, or it was released) "
                     f"less than {PLACE_BLOCK_DAYS} days ago: another person must place the next one"),
     TOO_MANY_UNCONFIRMED: (f"{MAX_UNCONFIRMED_CASES} legal holds you placed are waiting for another person to "
@@ -736,17 +736,18 @@ def _lock_vaults(db, vault_ids: List[uuid.UUID], *, missing_ok: bool = False) ->
     return rows
 
 
-def _check_block(db, placer, vault_ids, now: datetime, chats: Iterable = ()) -> None:
-    """Refuse a placing by whoever placed a hold on one of ``vault_ids``, or covering one of ``chats``, that ended unconfirmed (it lapsed, or it
-    was released before anyone confirmed it) less than PLACE_BLOCK_DAYS ago. Releasing one's own unconfirmed hold
-    and placing another would otherwise keep deleted data for good with no second person ever agreeing."""
+def _check_block(db, placer, vault_ids, now: datetime, beside: Iterable = ()) -> None:
+    """Refuse a placing by whoever placed a hold on one of ``vault_ids``, or covering one of ``beside`` (somebody's
+    chats or calendar), that ended unconfirmed (it lapsed, or it was released before anyone confirmed it) less than
+    PLACE_BLOCK_DAYS ago. Releasing one's own unconfirmed hold and placing another would otherwise keep deleted data
+    for good with no second person ever agreeing."""
     from sqlalchemy import and_, or_
     from app.core.models import ComplianceCaseScope, LegalHoldVault
     since = now - timedelta(days=PLACE_BLOCK_DAYS)
-    same_chats = [and_(ComplianceCaseScope.kind == c.kind, ComplianceCaseScope.target_id == c.target_id) for c in chats]
+    same = [and_(ComplianceCaseScope.kind == c.kind, ComplianceCaseScope.target_id == c.target_id) for c in beside]
     covering = [LegalHoldVault.vault_id.in_(vault_ids)]
-    if same_chats:
-        covering.append(LegalHoldVault.case_id.in_(db.query(ComplianceCaseScope.case_id).filter(or_(*same_chats))))
+    if same:
+        covering.append(LegalHoldVault.case_id.in_(db.query(ComplianceCaseScope.case_id).filter(or_(*same))))
     blocked = (db.query(LegalHoldVault.vault_id)
                .filter(or_(*covering), LegalHoldVault.placed_by == placer.id,
                        LegalHoldVault.confirmed_at.is_(None), LegalHoldVault.released_at.isnot(None),
@@ -771,21 +772,26 @@ def _check_unconfirmed(db, placer, now: datetime) -> None:
         raise HoldRefused(TOO_MANY_UNCONFIRMED)
 
 
-def _lock_chats(db, case, *, records: bool = False) -> None:
-    from app.core import case_chats, case_rules, cases
-    try:
-        case_chats.lock(db, case, records=records)
-    except case_chats.Busy:
-        raise HoldRefused(case_rules.CHATS_BUSY, detail=cases.text(case_rules.CHATS_BUSY))
+def _lock_beside(db, case, *, chats: bool, events: bool, records: bool = False) -> None:
+    """What the hold of ``case`` will keep of the calendars (``events``) and of the ``chats``, the calendars first
+    (case_events.lock)."""
+    from app.core import case_chats, case_events, case_rules, cases
+    for wanted, module, busy in ((events, case_events, case_rules.EVENTS_BUSY),
+                                 (chats, case_chats, case_rules.CHATS_BUSY)):
+        if wanted:
+            try:
+                module.lock(db, case, records=records)
+            except module.Busy:
+                raise HoldRefused(busy, detail=cases.text(busy))
 
 
 def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basis: str, justification: str,
-                    owner_note: str, chats: Iterable = (), lia_reference: Optional[str] = None,
-                    now: Optional[datetime] = None):
-    """Open a hold-only case holding ``vault_ids`` at once, and with them ``chats`` (the chat items of a case's
-    scope: a person's chats, a secure room's channels), placed by ``placer``, in the caller's transaction (the caller
-    commits). Raises HoldRefused."""
-    from app.core import auditor_rights, case_chats, case_numbers, cases, credential_changes
+                    owner_note: str, chats: Iterable = (), calendars: Iterable = (),
+                    lia_reference: Optional[str] = None, now: Optional[datetime] = None):
+    """Open a hold-only case holding ``vault_ids`` at once, and with them ``chats`` and ``calendars`` (the items of a
+    case's scope: a person's chats, a secure room's channels; a person's calendar), placed by ``placer``, in the
+    caller's transaction (the caller commits). Raises HoldRefused."""
+    from app.core import auditor_rights, case_chats, case_events, case_numbers, cases, credential_changes
     from app.core.case_eligibility import owners_of
     from app.core.models import (ComplianceCase, ComplianceCasePerson, ComplianceCaseScope, ComplianceCaseVault,
                                  LegalHoldVault)
@@ -810,9 +816,12 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
     take_turn(db, shared=False)
     try:
         chats = case_rules.parse_scope(chats) if chats else []
-        if any(c.kind not in case_rules.CHAT_KINDS for c in chats):
+        calendars = case_rules.parse_scope(calendars) if calendars else []
+        if any(c.kind not in case_rules.CHAT_KINDS for c in chats) or any(
+                c.kind != case_rules.PERSON_EVENTS for c in calendars):
             raise case_rules.CaseRuleRefused(case_rules.BAD_SCOPE_KIND)
-        whose = cases.resolve(db, chats)
+        beside = chats + calendars
+        whose = cases.resolve(db, beside)
     except case_rules.CaseRuleRefused as refused:
         raise HoldRefused(refused.reason, code=422 if refused.reason == case_rules.BAD_SCOPE_KIND else 404,
                           detail=cases.text(refused.reason))
@@ -827,7 +836,7 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
     if str(placer.id) in people:
         raise HoldRefused(PLACER_CONCERNED, code=403)
     sftp_guard(db)
-    _check_block(db, placer, ids, now, chats)
+    _check_block(db, placer, ids, now, beside)
     _check_unconfirmed(db, placer, now)
 
     standing_grant = auditor_rights.auditor_live(db, placer)
@@ -854,22 +863,24 @@ def place_hold_only(db, placer, vault_ids: Iterable, *, purpose: str, legal_basi
         _audit(db, "hold_placed", case, actor=placer, vault_id=v.id,
                details={"confirm_by": _iso(deadline), "hold_only": True})
     clear_kept_dates(db, [v.id for v in vaults])
-    for c in chats:
+    for c in beside:
         db.add(ComplianceCaseScope(case_id=case.id, kind=c.kind, target_id=c.target_id))
     for person, why in people.items():
         db.add(ComplianceCasePerson(case_id=case.id, user_id=uuid.UUID(person), why=why))
     db.flush()
     tie_rooms_of(db, case, now=now)               # the rooms the people whose chats it holds are in: kept
-    if chats:
+    if beside:
         case.notice_written_at = now
-        _lock_chats(db, case)
-        _audit(db, "hold_placed", case, actor=placer, details={"chats": case_chats.cover(db, case), "hold_only": True,
+        _lock_beside(db, case, chats=bool(chats), events=bool(calendars))
+        covered = {**({"chats": case_chats.cover(db, case)} if chats else {}),
+                   **({case_events.WORD: case_events.cover(db, case)} if calendars else {})}
+        _audit(db, "hold_placed", case, actor=placer, details={**covered, "hold_only": True,
                                                                "confirm_by": _iso(deadline)})
     _owner_notices(db, case, [(v.id, v.owner_id) for v in vaults], "hold_placed", now)
     _tell(db, case, "Legal hold placed",
-          f"{placer.username} placed a legal hold under case {case.number} on {len(vaults)} vault"
-          f"{'' if len(vaults) == 1 else 's'}{' and chats' if chats else ''}. Another administrator must confirm it by {deadline:%Y-%m-%d}, "
-          "or it lapses.")
+          f"{placer.username} placed a legal hold under case {case.number} on "
+          f"{cases._covers_words(len(vaults), chats, calendars)}. Another administrator must confirm it by "
+          f"{deadline:%Y-%m-%d}, or it lapses.")
     _sync_marker(db)
     return case
 
@@ -1123,14 +1134,15 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
     """Restore the holds of the case's last release, with their confirmation, in the caller's transaction (the
     caller has checked undo_refusal and the SFTP guard). A hold-only case the release closed opens again.
 
-    The vaults' rows are locked FOR UPDATE first, as a placing locks them, then the rows of the conversations the case
-    covers now or recorded before (its chats, and one a person it follows has left since), then the case's own records
-    of what it covers (compliance_case_chats, which stand for a conversation deleted since: it has no row), a case
-    narrowed to its vaults alone included (its records stay, and keep holding), and the purge time is read again once
-    they are: the purge leaves a vault, a conversation or a record so locked for its next pass, and a purge that took
-    one first has finished with it by then, so its time has come and the undo is refused (UNDO_TOO_LATE). A hold is
-    never restored over kept rows, kept messages or files its conversations point at, that a purge has already taken."""
-    from app.core import case_chats
+    The vaults' rows are locked FOR UPDATE first, as a placing locks them, then the rows of the calendar events and of
+    the conversations the case covers now or recorded before (one a person it follows has left since too), then the
+    case's own records of what it covers (compliance_case_events and compliance_case_chats, which stand for an event or
+    a conversation deleted since: it has no row), a case narrowed to its vaults alone included (its records stay, and
+    keep holding), and the purge time is read again once they are: the purge leaves a vault, a conversation or a record
+    so locked for its next pass, and a purge that took one first has finished with it by then, so its time has come and
+    the undo is refused (UNDO_TOO_LATE). A hold is never restored over kept rows, kept messages or files its
+    conversations point at, that a purge has already taken."""
+    from app.core import case_chats, case_events
     now = now or utcnow()
     take_turn(db, shared=False)
     # Whoever undoes it, their account deleted while the step waited for the turn, is refused here as one who may not
@@ -1142,8 +1154,8 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
     # A case narrowed to its vaults alone asks for no chats, but its records stay and the hold it restores keeps what
     # they cover (kept_chats.purgeable): they are locked all the same.
     chats = bool(holds) and (case_chats.asked(db, case) or case_chats.recorded(db, case))
-    if chats:
-        _lock_chats(db, case, records=True)
+    events = bool(holds) and (case_events.asked(db, case) or case_events.recorded(db, case))
+    _lock_beside(db, case, chats=chats, events=events, records=True)
     at = max(now, utcnow())
     if any(h.purge_after is None or h.purge_after <= at for h in holds):
         raise HoldRefused(UNDO_TOO_LATE)
@@ -1156,6 +1168,8 @@ def undo_release(db, case, *, by, now: Optional[datetime] = None) -> int:
         # The conversations joined since the release (their rows locked above): nothing followed them while no hold
         # stood.
         case_chats.cover(db, case)
+    if events:
+        case_events.cover(db, case)         # and the events
     _set_kept_purge(db, [h.vault_id for h in holds], None)
     if holds:
         _hold_rooms_again(db, case, now)

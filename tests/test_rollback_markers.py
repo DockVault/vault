@@ -777,7 +777,8 @@ def test_downgrade_blockers_names_it(make, monkeypatch):
 LATER = {rbm.RUN_ADMINISTRATORS: "0.39.0", rbm.SECURE_ROOMS: "0.40.0", rbm.FROM_OUTSIDE: "0.40.0",
          rbm.CASE_CHATS: "0.40.0", rbm.GROUP_CHOICES: "0.41.0", rbm.PQ_WRAPS: "0.41.0",
          rbm.PQ_ONLY_VAULTS: "0.43.0", rbm.PQ_KEY_WRAPS: "0.43.0",
-         rbm.NO_ADDRESSES: "0.42.0", rbm.ADDRESSES_REMOVED: "0.42.0", rbm.ENCRYPTED_NOTES: "0.43.0"}
+         rbm.NO_ADDRESSES: "0.42.0", rbm.ADDRESSES_REMOVED: "0.42.0", rbm.ENCRYPTED_NOTES: "0.43.0",
+         rbm.CASE_EVENTS: "0.43.0"}
 
 
 def _guest(db, *, room_guest=True, active=True):
@@ -861,53 +862,59 @@ def _chat_case(db, status="pending", kind="person_chats"):
     return case
 
 
-def test_the_way_back_past_a_held_case_asking_for_chats_does_not_start_by_closing_it():
+@pytest.mark.parametrize("row,what", [(rbm.CASE_CHATS, "chats"), (rbm.CASE_EVENTS, "calendars")])
+def test_the_way_back_past_a_held_case_asking_for_them_does_not_start_by_closing_it(row, what):
     """Closing a case under a legal hold releases the hold, and what it kept is purged after the delay: the text that
     says how to go back gives narrowing the case, or waiting for its hold to end, before closing, and says what
     closing a held case does."""
-    undo = rbm.texts(rbm.CASE_CHATS)[1]
-    assert undo.startswith("Narrow each such case to leave its chats out.")
+    undo = rbm.texts(row)[1]
+    assert undo.startswith(f"Narrow each such case to leave its {what} out.")
     assert "waited for until its hold ends: closing it releases the hold" in undo
     assert undo.index("releases the hold") < undo.index("A case with no hold may also be closed, withdrawn or rejected")
 
 
-def test_a_case_asking_for_chats_keeps_an_earlier_release_from_starting_until_it_is_closed(make, monkeypatch):
-    """A case that asks for chats and is not closed holds its row: approved or held on 0.39.1, which knows no chats,
-    it would record none of them, so nothing would read or keep them while the case says it covers them. Closed,
-    or its chats narrowed out, the row goes; a case asking for vaults alone holds none. The same through statements.
+@pytest.mark.parametrize("row,kinds,running,before", [
+    (rbm.CASE_CHATS, ("room_chats", "person_chats"), "0.40.0", "0.39.1"),
+    (rbm.CASE_EVENTS, ("person_events", "person_events"), "0.43.0", "0.42.0")])
+def test_a_case_asking_for_chats_or_calendars_keeps_an_earlier_release_from_starting_until_it_is_closed(
+        make, monkeypatch, row, kinds, running, before):
+    """A case that asks for chats, or for a calendar, and is not closed holds its row: approved or held on a release
+    that knows none, it would record none of them, so nothing would read or keep them while the case says it covers
+    them. Closed, or narrowed to leave them out, the row goes; a case asking for vaults alone holds none. The same
+    through statements.
     Mutations: the question's kinds or statuses, or a column of the two tables left out of the changes: caught."""
     from sqlalchemy import delete, update
-    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.40.0")
+    monkeypatch.setattr(recording_marker, "running_version", lambda: running)
     db = make()
     vaults = _chat_case(db, kind="vault")
     db.commit()
-    assert rbm.CASE_CHATS not in _rows(make)
-    case = _chat_case(db, kind="room_chats")
+    assert row not in _rows(make)
+    case = _chat_case(db, kind=kinds[0])
     db.commit()
     rows = _rows(make)
-    assert rows[rbm.CASE_CHATS] == ("0.40.0", *rbm.texts(rbm.CASE_CHATS))
+    assert rows[row] == (running, *rbm.texts(row))
     with pytest.raises(dr.NewerDataRefusal):
-        dr.check(db.connection(), "0.39.1", allow=False)
+        dr.check(db.connection(), before, allow=False)
     for status in ("active", "suspended", "hold_only"):
         case.status = status
         db.commit()
-        assert rbm.CASE_CHATS in _rows(make), status
+        assert row in _rows(make), status
     case.status = "closed"
     db.commit()
-    assert rbm.CASE_CHATS not in _rows(make)
+    assert row not in _rows(make)
     db.execute(update(m.ComplianceCase).where(m.ComplianceCase.id == case.id).values(status="active"))
     db.commit()
-    assert rbm.CASE_CHATS in _rows(make)
+    assert row in _rows(make)
     db.execute(delete(m.ComplianceCaseScope).where(m.ComplianceCaseScope.case_id == case.id))
     db.commit()
-    assert rbm.CASE_CHATS not in _rows(make)
-    db.add(m.ComplianceCaseScope(case_id=vaults.id, kind="person_chats", target_id=uuid.uuid4()))
+    assert row not in _rows(make)
+    db.add(m.ComplianceCaseScope(case_id=vaults.id, kind=kinds[1], target_id=uuid.uuid4()))
     db.commit()
-    assert rbm.CASE_CHATS in _rows(make)
+    assert row in _rows(make)
     for case_row in (vaults, case):
         db.delete(case_row)
     db.commit()
-    assert rbm.CASE_CHATS not in _rows(make)
+    assert row not in _rows(make)
 
 
 @pytest.mark.parametrize("key,narrow", sorted(rbm.FROM_OUTSIDE_NARROWED.items()))
@@ -967,9 +974,9 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
     """Built as 0.42.0, every row asks for the release that introduced it and says so, so 0.37.0 and 0.38.1 still
     start on the first rows' state; the temporary administrators' asks for 0.39.0, the two of the rooms for 0.40.0,
     people's choice about groups and the hybrid keys for 0.41.0, the two of a vault without addresses for 0.42.0, the
-    encrypted notes, the version-3 wraps and the vaults only they open for 0.43.0, which this build, older than that,
-    writes as its own version. Mutation: required_version answering one version for every row, or texts naming it:
-    caught."""
+    encrypted notes, the calendars of cases, the version-3 wraps and the vaults only they open for 0.43.0, which this
+    build, older than that, writes as its own version. Mutation: required_version answering one version for every row, or
+    texts naming it: caught."""
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.42.0")
     db = _all_rows_written(make, monkeypatch)
     rows = _rows(make)
@@ -988,13 +995,13 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.39.0")}
     assert unmet & set(rbm.KEYS) == {rbm.SECURE_ROOMS, rbm.FROM_OUTSIDE, rbm.CASE_CHATS, rbm.GROUP_CHOICES,
                                      rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED, rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS,
-                                     rbm.PQ_KEY_WRAPS, rbm.ENCRYPTED_NOTES}
+                                     rbm.PQ_KEY_WRAPS, rbm.ENCRYPTED_NOTES, rbm.CASE_EVENTS}
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.40.0")}
     assert unmet & set(rbm.KEYS) == {rbm.GROUP_CHOICES, rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED, rbm.PQ_WRAPS,
-                                     rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS, rbm.ENCRYPTED_NOTES}
+                                     rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS, rbm.ENCRYPTED_NOTES, rbm.CASE_EVENTS}
     unmet = {r.key for r in dr.unmet(dr.read_requirements(db.connection()), "0.41.0")}
     assert unmet & set(rbm.KEYS) == {rbm.NO_ADDRESSES, rbm.ADDRESSES_REMOVED, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS,
-                                     rbm.ENCRYPTED_NOTES}
+                                     rbm.ENCRYPTED_NOTES, rbm.CASE_EVENTS}
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.38.1")
     assert rbm.required_version(rbm.RUN_ADMINISTRATORS) == "0.38.1", "a build before the release starts on its data"
     assert rbm.required_version(rbm.CREDENTIALS) == "0.37.0"
@@ -1020,6 +1027,7 @@ def _all_rows_written(make, monkeypatch):
     _room_row(db)
     _narrow(db, "external_sftp", False)
     _chat_case(db)
+    _chat_case(db, kind="person_events")
     hybrid = m.UserKeyComponent(user_id=eve.id, key_suite_id=0x0102, generation=1, public_key="hybrid",
                                 fingerprint="a" * 96, status="active")
     v3_only = m.Vault(id=uuid.uuid4(), name="v3", owner_id=eve.id, type="zero_knowledge", v3_only_epoch=1)

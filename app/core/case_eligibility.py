@@ -55,10 +55,11 @@ def in_rooms_of(db, user_id) -> set:
 def concerned(db, case) -> list:
     """The ids of the people the case concerns: the owners of its vaults (as recorded, and whoever owns one now: a
     vault that changed hands concerns its new owner at once, before the approval reads the owners again; a secure
-    room's vault: the room's admins, likewise), custodians, people whose chats it covers and the admins of the rooms
-    whose channels it does, the admins of the rooms its hold keeps through someone in them (compliance_case_rooms:
-    their room is kept, so none of them decides on the hold, though nothing tells them of it), and people named."""
-    from app.core import case_chats
+    room's vault: the room's admins, likewise), custodians, people whose calendar or chats it covers and the admins of
+    the rooms whose channels it does, the admins of the rooms its hold keeps through someone in them
+    (compliance_case_rooms: their room is kept, so none of them decides on the hold, though nothing tells them of it),
+    and people named."""
+    from app.core import case_chats, case_events
     from app.core.models import ComplianceCasePerson, ComplianceCaseRoom, ComplianceCaseVault, RoomMember, Vault
     from app.core.rooms import ADMIN
     people = [row[0] for row in db.query(ComplianceCasePerson.user_id).filter(ComplianceCasePerson.case_id == case.id)]
@@ -69,6 +70,7 @@ def concerned(db, case) -> list:
                         .filter(ComplianceCaseVault.case_id == case.id, Vault.owner_id.is_(None))):
         owners += owners_of(db, vault_id, None)
     owners += [uuid.UUID(p) for p in case_chats.told(db, case_chats.subjects(db, case))]
+    owners += case_events.subjects(db, case)
     owners += [row[0] for row in db.query(RoomMember.user_id)
                .join(ComplianceCaseRoom, ComplianceCaseRoom.room_id == RoomMember.room_id)
                .filter(ComplianceCaseRoom.case_id == case.id, RoomMember.room_role == ADMIN)
@@ -93,7 +95,7 @@ def concerning(db, person_id) -> set:
         db.query(vault.case_id).join(Vault, Vault.id == vault.vault_id).filter(
             or_(Vault.owner_id == person_id, and_(Vault.owner_id.is_(None), Vault.room_id.in_(my_rooms)))),
         db.query(scope.case_id).filter(or_(
-            and_(scope.kind == rules.PERSON_CHATS, scope.target_id == person_id),
+            and_(scope.kind.in_((rules.PERSON_CHATS, rules.PERSON_EVENTS)), scope.target_id == person_id),
             and_(scope.kind == rules.ROOM_CHATS, scope.target_id.in_(my_rooms)))),
         db.query(ComplianceCaseRoom.case_id).filter(ComplianceCaseRoom.room_id.in_(my_rooms)))
     return {row[0] for rows in found for row in rows}

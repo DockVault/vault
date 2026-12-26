@@ -222,7 +222,8 @@ def custodian_keeping(db, user_id, now: Optional[datetime] = None) -> Optional[K
     cases = {r[0] for r in db.query(ComplianceCasePerson.case_id)
              .filter(ComplianceCasePerson.user_id == uid, ComplianceCasePerson.why == "custodian").all()}
     cases |= {r[0] for r in db.query(ComplianceCaseScope.case_id)
-              .filter(ComplianceCaseScope.kind.in_(("custodian", "person_chats")), ComplianceCaseScope.target_id == uid).all()}
+              .filter(ComplianceCaseScope.kind.in_(("custodian", "person_chats", "person_events")),
+                      ComplianceCaseScope.target_id == uid).all()}
     return _cases_keeping(db, cases, now or _now())
 
 

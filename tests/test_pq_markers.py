@@ -116,7 +116,7 @@ def test_each_row_asks_for_its_version_with_its_words():
     place = rbm.KEYS.index(rbm.GROUP_CHOICES)
     assert rbm.KEYS[place:place + 4] == (rbm.GROUP_CHOICES, rbm.PQ_WRAPS, rbm.PQ_ONLY_VAULTS, rbm.PQ_KEY_WRAPS), (
         "a row added since stands after these, so each keeps its lock")
-    assert rbm.KEYS.index(rbm.ENCRYPTED_NOTES) == len(rbm.KEYS) - 1, "the newest row takes the next lock"
+    assert rbm.KEYS[-2:] == (rbm.ENCRYPTED_NOTES, rbm.CASE_EVENTS), "the newest row takes the next lock"
     assert rbm.texts(rbm.PQ_WRAPS)[1] == (
         "This cannot be undone. Restore a backup taken before the first post-quantum key was made. Under "
         "ALLOW_START_ON_NEWER_DATA, do not restore anyone from a recovery kit. A person it removes and adds back keeps "
