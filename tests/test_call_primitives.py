@@ -104,6 +104,8 @@ def test_no_copy_of_a_secret_is_left_behind(seen):
     assert seen["wiped"]["copies"] >= 4, "the platform saw the copies"
     assert seen["wiped"]["left"] == 0
     assert seen["wiped"]["given"] == 0, "the platform got a copy, never the caller's own bytes"
+    # A key and a nonce are derived from the secret of each seal: once to seal, once to open.
+    assert (seen["wiped"]["shared"], seen["wiped"]["sharedLeft"]) == (4, 0)
 
 
 def test_the_library_is_fetched_once_with_the_first_call_and_again_after_a_failure(seen):

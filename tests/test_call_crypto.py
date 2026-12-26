@@ -178,6 +178,49 @@ def test_a_page_that_cannot_encrypt_a_call_makes_none_and_says_why(without, why)
     assert said is None if why is None else why in said
 
 
+# Whether a call can be made here, tried: the worker answers as it is told to, and the cryptography has checked itself
+# or not. What is said to the person, and whether the worker was let go.
+TRIED = """
+const fs = require('fs');
+const vm = require('vm');
+const { worker, failed } = JSON.parse(fs.readFileSync(0, 'utf8'));
+const type = (...names) => { const T = class {}; names.forEach((n) => { T.prototype[n] = null; }); return T; };
+let gone = 0;
+const window = { RTCRtpScriptTransform: type(), RTCRtpSender: type('transform'), RTCRtpReceiver: type('transform'),
+    RTCRtpTransceiver: type('setCodecPreferences'), RTCCertificate: type('getFingerprints'),
+    RTCPeerConnection: Object.assign(type(), { generateCertificate() {} }),
+    CallPrimitives: { ready: async () => { if (failed) throw failed; } } };
+class Worker {
+    postMessage({ id }) { setImmediate(() => this.onmessage({ data: { op: 'answer', id, ...worker } })); }
+    terminate() { gone += 1; }
+}
+window.Worker = Worker;
+const context = vm.createContext({ window, Worker, navigator: {}, CallKeys: {}, performance, setTimeout, clearTimeout,
+    setInterval, clearInterval, safeMessageForCode: (code, flow) => `${code} for a ${flow}` });
+vm.runInContext(fs.readFileSync('static/js/call_crypto.js', 'utf8'), context);
+window.CallCrypto.whyNot().then((said) => process.stdout.write(JSON.stringify([said, gone])));
+"""
+
+
+@pytest.mark.parametrize("worker, failed, said", [
+    ({}, None, None),
+    ({}, {"isCryptoError": True, "code": "CRYPTO_UNAVAILABLE"}, "CRYPTO_UNAVAILABLE for a call"),
+    ({}, {"isCryptoError": True, "code": "CRYPTO_NOT_LOADED"}, "CRYPTO_NOT_LOADED for a call"),
+    ({}, {"name": "TypeError"}, "a file is missing"),
+    ({"ok": False}, None, "a file is missing"),
+    ({"format": 2}, None, "Reload it, then call."),
+], ids=["good", "wrong check", "not loaded", "broken", "worker says no", "worker of another release"])
+def test_a_check_of_the_cryptography_that_failed_means_no_call(worker, failed, said):
+    node = shutil.which("node")
+    assert node, "these tests need Node"
+    told = {"worker": {"ok": True, "format": 1, "messages": 1, **worker}, "failed": failed}
+    done = subprocess.run([node, "-e", TRIED], input=json.dumps(told), capture_output=True, text=True,
+                          encoding="utf-8", cwd=ROOT, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+    got, gone = json.loads(done.stdout)
+    assert gone == 1 and (got is None if said is None else said in got), (got, gone)
+
+
 # The watch over a call, beat by beat, with what the browser says it sent and what the worker says it sealed at each
 # look.
 BEAT = """

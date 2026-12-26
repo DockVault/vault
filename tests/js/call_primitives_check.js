@@ -201,10 +201,12 @@ async function answers() {
     };
 }
 
-// The platform is handed the copies: each that holds one of these secrets is looked at once the work is done.
+// The platform is handed the copies: each that holds one of these secrets is looked at once the work is done. So is the
+// secret HPKE seals and opens with, which it is handed as the salt of a derivation.
 async function wiped() {
     const secrets = new Set();
     const seen = [];
+    const salts = [];
     const keep = (value) => {
         const bytes = value instanceof ArrayBuffer ? new Uint8Array(value) : value;
         if (bytes && ArrayBuffer.isView(bytes) && secrets.has(hex(bytes))) seen.push(bytes);
@@ -213,7 +215,11 @@ async function wiped() {
         get(target, name) {
             const value = target[name];
             if (typeof value !== 'function') return value;
-            return (...args) => { args.forEach(keep); return value.apply(target, args); };
+            return (...args) => {
+                args.forEach(keep);
+                if (args[0] && args[0].salt) salts.push(args[0].salt);
+                return value.apply(target, args);
+            };
         },
     });
     const { functions } = pageFunctions({ subtle: watched });
@@ -224,9 +230,11 @@ async function wiped() {
     await functions.hkdfSha384(ikm, some(48), some(20), 32);
     await functions.aesGcmSeal(key, some(12), plain);
     const { publicKey, privateKey } = await functions.newKeyPair();
+    salts.length = 0;
     const sealed = await functions.sealTo(publicKey, some(61), half);
     await why(() => functions.openFrom(privateKey, some(61), sealed));
     return {
+        shared: salts.length, sharedLeft: salts.filter((one) => new Uint8Array(one).some((byte) => byte)).length,
         copies: seen.length, left: seen.filter((one) => secrets.has(hex(one)) && !mine.includes(one)).length,
         given: seen.filter((one) => mine.includes(one)).length,
     };
