@@ -860,9 +860,9 @@ _LOOK_SECONDS = 300                               # as long as an ANALYZE of the
 _LOOK_EVERY, _LOOK_BACK = timedelta(days=1), timedelta(hours=2)
 
 
-def _in_time(p, look):
-    """What ``look(db)`` returns, in a transaction with the time a look through the audit log may take; None where that
-    ran out, which the log then says."""
+def _in_time(p, question):
+    """What ``question(db)`` returns, in a transaction with the time a look through the audit log may take; None where
+    that ran out, which the log then says."""
     from sqlalchemy import text
     from sqlalchemy.exc import DBAPIError
     from app.core import retention
@@ -870,7 +870,7 @@ def _in_time(p, look):
         with p.transaction() as db:
             if db.get_bind().dialect.name == "postgresql":
                 db.execute(text(f"SET LOCAL statement_timeout = {_LOOK_SECONDS * 1000}"))
-            return look(db)
+            return question(db)
     except DBAPIError as exc:
         if _pgcode(exc) != "57014":                                                # statement_timeout ran out
             raise
@@ -893,13 +893,13 @@ def _audit_rows_left(p) -> List[str]:
     # The details from as far back as _written_after_gone reads them: what that finds, this finds.
     read_to = removal_scope(st.view.requests[seq])[1] - _LOOK_BACK
 
-    def look(db):
+    def one_left(db):
         left, ahead = removal.address_left(db, st.view, p.now, read_to), _dated_ahead(db, p.now)
         found = left.at or _written_beside(db)
         if found is None:
             _note(db, ahead=ahead)
         return left, found, ahead
-    seen = _in_time(p, look)
+    seen = _in_time(p, one_left)
     if seen is None:
         return [LOOK_NOT_ENDED]
     left, found, ahead = seen
@@ -935,12 +935,12 @@ def _written_after_gone(p) -> Optional[datetime]:
     # A last look dated after now was made by a clock that was ahead, less than a day of running time ago.
     since = min(last, p.now - _LOOK_EVERY) - _LOOK_BACK
 
-    def look(db):
+    def one_since(db):
         left = removal.address_left(db, ai.state().view, p.now, since, True)
         found = left.at or left.latest or _written_beside(db)
         _note(db, **({"looked": _iso(p.now)} if found is None else {"cleared_at": None, "fresh": False}))
         return found
-    return _in_time(p, look)
+    return _in_time(p, one_since)
 
 
 def _unreached(left) -> List[str]:
