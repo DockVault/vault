@@ -650,13 +650,13 @@ def test_which_times_are_changed_is_a_named_choice(win, people):
     win.title("Edit this event")
     expect(win.box.get_by_role("radiogroup", name="Which times")).to_be_visible()
     one = win.box.get_by_label("Only this one")
+    expect(one).to_be_focused()
+    expect(one).to_have_accessible_description("Edit this event")
     # The ring stands around the choice, so that it is seen whether it is chosen.
     win.page.keyboard.press("Tab")
     one.focus()
     assert one.evaluate("(one) => [getComputedStyle(one).outlineStyle, getComputedStyle(one).outlineOffset]") == [
         "solid", "2px"]
-    expect(one).to_be_focused()
-    expect(one).to_have_accessible_description("Edit this event")
 
 
 def test_an_answer_without_a_note_is_named_as_the_vaults_word(win, people):

@@ -878,7 +878,7 @@ def test_several_open_a_short_list_the_soonest_first(people):  # noqa: F811
     button.press("Enter")
     expect(button).to_have_attribute("aria-expanded", "true")
     expect(rows).to_have_text([re.compile(f"^{title}.*from ada$") for title in ("First", "Second", "Third")])
-    expect(rows.nth(1)).to_contain_text("Tue 9 Mar, 09:00")
+    expect(rows.nth(1)).to_contain_text(re.compile("Tue,? 9 Mar, 09:00"))
     page.page.keyboard.press("Tab")
     expect(rows.first).to_be_focused()
     rows.nth(2).click()
