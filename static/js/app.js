@@ -2860,6 +2860,10 @@ window.dvHistoryState = dvHistoryState;
 // fire the event too (this handler's included) and end what was kept, so a kind left by an earlier navigation never
 // speaks for a later step. Only 'push' and 'replace' keep a hash.
 let _lastNavigation = null;
+// What the browser says of the entry it now stands on, once it stands there. WebKit reports a link pasted into the
+// address bar only here. The page's own pushState and replaceState are reported here too, and every step after them says
+// 'traverse' in their place before the page hears of it.
+let _lastEntry = null;
 try {
     if (window.navigation && typeof window.navigation.addEventListener === 'function') {
         window.navigation.addEventListener('navigate', (event) => {
@@ -2869,6 +2873,9 @@ try {
             const again = event.userInitiated === true && to === location.href;
             const kept = to && (event.hashChange === true || again);
             _lastNavigation = kept ? { how: event.navigationType || '', to: String(to) } : null;
+        });
+        window.navigation.addEventListener('currententrychange', (event) => {
+            _lastEntry = { how: event.navigationType || '', to: location.href };
         });
     }
 } catch (_) { /* no Navigation API: every step to an unmarked entry is treated as one through history */ }
@@ -2883,8 +2890,9 @@ function _sayToOpenInANewTab() {
 }
 
 function _dropAHashThisPageDidNotWrite() {
-    const last = _lastNavigation;
+    const last = _lastNavigation || _lastEntry;
     _lastNavigation = null;
+    _lastEntry = null;
     const how = last && last.to === location.href ? last.how : '';
     if (!location.hash) return;
     // A reset link is used only as the page loads (_takeResetLink). One that reaches a page already loaded (pasted into

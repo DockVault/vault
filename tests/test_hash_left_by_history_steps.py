@@ -13,6 +13,10 @@ the last navigation came about speaks only for the address it went to, and the p
 ``replaceState`` (the handler's own included) never leave a kind behind for a later step, even at the address it
 shows, so a step the browser reports without a ``navigate`` event of its own is dropped, as
 where there is no Navigation API at all.
+
+The entry the browser stands on is reported as well (``currententrychange``), for every one of these: 'push' or
+'replace' for a link and for the page's own writes, 'traverse' for a step. WebKit says of a link pasted into the address
+bar nothing else, with no ``navigate`` event, and there the link is kept by it.
 """
 import json
 import shutil
@@ -41,6 +45,7 @@ let entries = [{ url: ORIGIN + '/', state: null }];
 let at = 0;
 const listeners = {};
 const navigateListeners = [];
+const entryListeners = [];
 const abs = (url) => new URL(url, entries[at].url).href;
 const location = {
     get href() { return entries[at].url; },
@@ -51,12 +56,14 @@ const location = {
 function navigate(navigationType, url, hashChange, userInitiated) {
     for (const fn of navigateListeners) fn({ navigationType, hashChange, userInitiated, destination: { url } });
 }
+function stand(navigationType) { for (const fn of entryListeners) fn({ navigationType }); }
 const history = {
     get state() { return entries[at].state; },
     replaceState(state, _title, url) {
         const to = abs(url);
         navigate('replace', to, false, false);
         entries[at] = { url: to, state };
+        stand('replace');
     },
     pushState(state, _title, url) {
         const to = abs(url);
@@ -64,22 +71,28 @@ const history = {
         entries = entries.slice(0, at + 1);
         entries.push({ url: to, state });
         at += 1;
+        stand('push');
     },
 };
 const window = {
     addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
     navigation: withNavigationApi
-        ? { addEventListener(type, fn) { if (type === 'navigate') navigateListeners.push(fn); } }
+        ? { addEventListener(type, fn) {
+            if (type === 'navigate') navigateListeners.push(fn);
+            if (type === 'currententrychange') entryListeners.push(fn);
+        } }
         : undefined,
 };
 function fire(type) { for (const fn of listeners[type] || []) fn({}); }
-// A link followed or pasted into the address bar ('push'), or a location.replace ('replace'), to another hash.
-function link(url, how) {
+// A link followed or pasted into the address bar ('push'), or a location.replace ('replace'), to another hash;
+// announced says whether the browser fires a navigate event for it.
+function link(url, how, announced = true) {
     const to = abs(url);
     const hashMoved = new URL(to).hash !== location.hash;
-    navigate(how, to, hashMoved, true);
+    if (announced) navigate(how, to, hashMoved, true);
     if (how === 'push') { entries = entries.slice(0, at + 1); entries.push({ url: to, state: null }); at += 1; }
     else entries[at] = { url: to, state: null };
+    stand(how);
     fire('popstate');
     if (hashMoved) fire('hashchange');
 }
@@ -89,6 +102,7 @@ function enter(how) {
     const here = location.href;
     if (how === 'push') { entries = entries.slice(0, at + 1); entries.push({ url: here, state: null }); at += 1; }
     else entries[at] = { url: here, state: null };
+    stand(how);
     fire('popstate');
 }
 // Back or Forward by delta; announced says whether the browser fires a navigate event for the step.
@@ -97,6 +111,7 @@ function step(delta, announced) {
     const hashMoved = new URL(entries[target].url).hash !== location.hash;
     if (announced) navigate('traverse', entries[target].url, hashMoved, true);
     at = target;
+    stand('traverse');
     fire('popstate');
     if (hashMoved) fire('hashchange');
 }
@@ -159,6 +174,14 @@ if (scenario === 'own-write-then-silent-step') {
     step(-1, false);
 } else if (scenario === 'link') {
     link('/#activity?q=pasted', 'push');
+} else if (scenario === 'pasted-in-webkit') {
+    link('/#activity?q=pasted', 'push', false);
+} else if (scenario === 'pasted-in-webkit-then-back') {
+    // The same, then a step back to an entry an earlier page left.
+    entries = [{ url: EARLIER, state: null }, { url: ORIGIN + '/', state: null }];
+    at = 1;
+    link('/#activity?q=pasted', 'push', false);
+    step(-2, true);
 } else if (scenario === 'replace-link') {
     link('/#activity?q=pasted', 'replace');
 } else if (scenario === 'announced-back') {
@@ -231,6 +254,16 @@ def test_a_kind_is_spent_on_the_first_step_that_reads_it(signed_in):
 @pytest.mark.parametrize("how", ["link", "replace-link"])
 def test_a_link_followed_while_signed_in_is_kept_and_marked(how):
     assert _run(True, True, how) == {"href": HOME + "#activity?q=pasted", "ours": True}
+
+
+def test_a_link_pasted_into_a_browser_that_reports_only_the_entry_is_kept():
+    assert _run(True, True, "pasted-in-webkit") == {"href": HOME + "#activity?q=pasted", "ours": True}
+    assert _run(True, False, "pasted-in-webkit") == {
+        "href": HOME, "ours": False, "afterSignIn": HOME + "#activity?q=pasted"}
+
+
+def test_a_step_back_after_such_a_link_leaves_the_address():
+    assert _run(True, True, "pasted-in-webkit-then-back") == _dropped(True)
 
 
 def test_a_link_followed_on_the_sign_in_screen_waits_for_the_sign_in():
