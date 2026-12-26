@@ -251,8 +251,10 @@ def test_a_drag_that_starts_in_the_page_is_never_a_file(page: Page, pair, admin,
     took = page.evaluate(DROP, [".chat-main .chat-scroll", "pixel.png", ".chat-main .chat-file-thumb"])
     assert took["veil"] is False, took                       # not offered as a drop
     page.evaluate(DROP, [".chat-main .chat-scroll", "control.txt", None])     # a drop that counts, after it
-    expect(page.locator(".chat-main .chat-chip", has_text="control.txt")).to_be_visible(timeout=10000)
-    expect(page.locator(".chat-main .chat-chip")).to_have_count(1)
+    chip = page.locator(".chat-main .chat-chip")
+    expect(chip).to_have_count(1)
+    expect(chip).to_contain_text("control.txt")
+    expect(chip).not_to_have_class(re.compile(r"is-uploading"), timeout=15000)
     assert len(uploads) == 1, uploads                        # the file from the computer, and nothing else
 
     # Nor by a vault's Files tab.

@@ -1761,28 +1761,30 @@
         }
 
         // Files chosen on this computer: put in the person's main vault (its top folder), then attached as files of
-        // the vault are. Shown as chips while they go up.
+        // the vault are. Shown as chips from the moment they are chosen: a message sent while the vault is still being
+        // asked about would go without them.
         async uploadFiles(list) {
             if (inChannel(this)) { await addComputerFiles(this, list); return; }
             const conversation = this.id;       // they go into its message, wherever the person is by then
             const { drafts } = S;
-            const most = setting('max_files_per_message', 10);
-            const room = most - this.files.length;
-            if (room <= 0) { showToast(`A message carries at most ${most} files.`, 'info'); return; }
-            const take = list.slice(0, room);
-            if (list.length > room) showToast(`A message carries at most ${most} files: ${room} added.`, 'info');
+            const message = this.draft;
+            const take = asManyAsFit(message, list);
+            if (!take.length) return;
+            const chips = take.map((f) => ({ name: f.name, size: f.size, mime: f.type || '', uploading: true }));
+            message.files.push(...chips);
+            redrawFiles(conversation);
+            const none = (why, kind) => { takeOut(conversation, chips); showToast(why, kind || 'info'); };
             const main = window.MainVault ? await window.MainVault.main() : { available: false };
             if (!main) {
-                showToast('Your main vault could not be loaded, so nothing was added. Try again in a moment.', 'error');
+                none('Your main vault could not be loaded, so nothing was added. Try again in a moment.', 'error');
                 return;
             }
             if (!main.available) {
-                showToast(main.detail
-                    || 'You have no main vault to upload into. Attach files from your vaults.', 'info');
+                none(main.detail || 'You have no main vault to upload into. Attach files from your vaults.');
                 return;
             }
             if (typeof uploadManager === 'undefined' || typeof uploadManager.enqueueNamed !== 'function') {
-                showToast('Uploading is not available here. Attach files from your vaults.', 'info');
+                none('Uploading is not available here. Attach files from your vaults.');
                 return;
             }
             // A main vault given a password takes no upload from here: the password is asked only on the vault's own
@@ -1790,7 +1792,7 @@
             try {
                 const v = await api(`/vaults/${encodeURIComponent(main.vault_id)}`);
                 if (v && v.has_password) {
-                    showToast('Your main vault has a password. Upload the files there, then attach them from your vaults.', 'info');
+                    none('Your main vault has a password. Upload the files there, then attach them from your vaults.');
                     return;
                 }
             } catch (_) { /* the upload itself says what is wrong */ }
@@ -1802,13 +1804,13 @@
                 taken = new Set(((root && root.items) || []).map((i) => i.name));
             } catch (_) { /* the server refuses a clash anyway */ }
             if (S.drafts !== drafts || !conv(conversation)) return;     // signed out meanwhile, or not in it any more
-            const message = draftOf(conversation);
             const entries = [];
-            for (const f of take) {
+            take.forEach((f, i) => {
+                const chip = chips[i];
+                if (!message.files.includes(chip)) return;      // taken out again before it went up
                 const name = typeof uniqueUploadName === 'function' ? uniqueUploadName(f.name, taken) : f.name;
                 taken.add(name);
-                const chip = { name, size: f.size, mime: f.type || '', uploading: true };
-                message.files.push(chip);
+                chip.name = name;
                 const settle = () => redrawFiles(conversation);
                 entries.push({ file: f, name, watch: {
                     done: (up) => {
@@ -1822,7 +1824,7 @@
                         showToast(`${name}: ${why || 'could not be uploaded'}`, 'error');
                     },
                 } });
-            }
+            });
             redrawFiles(conversation);
             uploadManager.enqueueNamed(entries, { vaultId: main.vault_id, folderId: null });
         }
@@ -1839,7 +1841,7 @@
             const over = this.input.value.length > most;
             const files = this.editing ? [] : this.files;
             this.sendBtn.disabled = (!text && !files.length) || over || files.some((f) => f.uploading)
-                || this.input.disabled;
+                || this.input.disabled || (!this.editing && S.checking.has(this.id));
             const left = most - this.input.value.length;
             this.counter.textContent = left < 200 ? `${left} characters left` : '';
             this.counter.classList.toggle('is-over', over);
@@ -3127,7 +3129,7 @@
     async function loadChannelInfo(view) {
         const c = view && view.id ? conv(view.id) : null;
         if (!c || !c.room_id) return null;
-        const id = view.id;
+        const { id } = view;
         let info;
         try {
             const enc = encodeURIComponent;
@@ -3138,21 +3140,27 @@
         } catch (_) {
             info = { id, room_id: String(c.room_id), open: false, vaults: [], own: null };
         }
-        if (view.id !== id) return null;
-        view.channelInfo = info;
-        view.updateSend();
+        if (view.id === id) {
+            view.channelInfo = info;
+            view.updateSend();
+        }
         return info;
     }
 
     // Files from this computer can go into the channel's vault: the room is open, and the person adds files to it,
     // or it is not made yet (the check at Send says when they cannot make it).
     function channelTakesUploads(view) {
-        const info = view.channelInfo;
-        if (!inChannel(view) || !info || info.id !== view.id || !info.open) return false;
-        return info.own ? !!info.own.can_add : true;
+        return inChannel(view) && channelKnown(view) && takesUploads(view.channelInfo);
     }
 
+    const takesUploads = (info) => !!info && info.open && (info.own ? !!info.own.can_add : true);
     const channelKnown = (view) => !!view.channelInfo && view.channelInfo.id === view.id;
+
+    // What loadChannelInfo says of the channel shown now, waited for when it is still being read; of that channel also
+    // when the person has gone elsewhere by then.
+    async function channelInfo(view) {
+        return channelKnown(view) ? view.channelInfo : (view.channelLoading || loadChannelInfo(view));
+    }
 
     // Files from this computer are taken while what the channel allows is still being read, and decided once known.
     function channelDropKind(view, e) {
@@ -3174,19 +3182,35 @@
         ];
     }
 
-    // Files from this computer, as chips of the message: nothing goes up before Send.
-    async function addComputerFiles(view, list) {
-        const id = view.id;
-        if (!channelKnown(view)) await (view.channelLoading || loadChannelInfo(view));
-        if (view.id !== id) return;
-        if (!channelTakesUploads(view)) { showToast('You cannot add files to this channel’s files.', 'info'); return; }
+    // As many of ``list`` as the message still takes; says so when that is not all of them.
+    function asManyAsFit(message, list) {
         const most = setting('max_files_per_message', 10);
-        const room = most - view.files.length;
-        if (room <= 0) { showToast(`A message carries at most ${most} files.`, 'info'); return; }
-        const take = list.slice(0, room);
-        if (list.length > room) showToast(`A message carries at most ${most} files: ${room} added.`, 'info');
-        take.forEach((f) => view.files.push({ key: newClientId(), local: f, name: f.name, size: f.size, mime: f.type || '' }));
+        const room = most - message.files.length;
+        if (room <= 0) showToast(`A message carries at most ${most} files.`, 'info');
+        else if (list.length > room) showToast(`A message carries at most ${most} files: ${room} added.`, 'info');
+        return list.slice(0, Math.max(0, room));
+    }
+
+    // Files from this computer, as chips of the message: nothing goes up before Send. They are in the message from the
+    // moment they are chosen, also while what the channel allows is still being read: sent meanwhile, the message
+    // waits for that (sendInChannel) and has them. Where the channel takes none they are taken out again.
+    async function addComputerFiles(view, list) {
+        const { id, draft } = view;
+        const { drafts } = S;
+        const take = asManyAsFit(draft, list);
+        if (!take.length) return;
+        const chips = take.map((f) => ({ key: newClientId(), local: f, name: f.name, size: f.size, mime: f.type || '' }));
+        draft.files.push(...chips);
         redrawFiles(id);
+        const info = await channelInfo(view);
+        if (S.drafts !== drafts || !conv(id)) return;
+        if (!takesUploads(info)) {
+            takeOut(id, chips);
+            showToast(inFront(id) ? 'You cannot add files to this channel’s files.'
+                : `You cannot add files to the files of "${titleOf(conv(id))}".`, 'info');
+            return;
+        }
+        if (view.id !== id) return;
         view.addedLine.textContent = '';
         const said = take.length === 1 ? `Added ${take[0].name} to your message` : `Added ${take.length} files to your message`;
         setTimeout(() => { view.addedLine.textContent = said; }, 30);
@@ -3195,18 +3219,22 @@
     // Sent wherever the person goes while its files are checked: the message is the one of the press, to the channel it
     // was written in. Until it is sent it stays in that channel's box, and so it does when it is refused.
     async function sendInChannel(view, text) {
-        const id = view.id;
+        const { id, draft } = view;
         const c = conv(id);
         const { drafts, checking } = S;
-        const { replyTo } = view;
-        const chips = view.files.slice();
+        const { replyTo } = draft;
+        const chips = draft.files.slice();
         const ups = chips.filter((f) => f.local);
         if (checking.has(id)) return;       // Enter again while the check runs sends nothing twice
         chips.forEach((f) => { delete f.why; });
-        view.sendBtn.disabled = true;
         checking.add(id);
+        view.updateSend();
         try {
-            const names = await uploadNames(view, ups);
+            const info = ups.length ? await channelInfo(view) : null;
+            // Signed out, or the channel takes no files after all: they are out of the message, and it was said
+            // (addComputerFiles).
+            if (S.drafts !== drafts || chips.some((f) => !draft.files.includes(f))) return;
+            const names = await uploadNames(info, ups);
             await api(`/chat/conversations/${encodeURIComponent(id)}/files/check`, {
                 method: 'POST',
                 body: JSON.stringify({
@@ -3319,9 +3347,8 @@
     // The names the files from this computer go up under, in order, as uploadOne gives them: each free in the
     // channel's vault's top folder and among those before it (a second ".env" goes up as ".env - 1", which the
     // vault's file types judge by its own last dot). One already up keeps its name.
-    async function uploadNames(view, ups) {
-        const info = view.channelInfo;
-        const own = info && info.id === view.id ? info.own : null;
+    async function uploadNames(info, ups) {
+        const own = info && info.own;
         const taken = own && ups.some((f) => !f.sentAs) ? await namesIn(own.id) : new Set();
         return ups.map((f) => {
             if (f.sentAs) return f.name || '';

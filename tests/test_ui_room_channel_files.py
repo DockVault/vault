@@ -10,6 +10,8 @@
   * the check refusing: nothing is uploaded or written, and the chips say why;
   * a message that fails after its file went up: the message keeps Try again, the card says the file is already in
     the channel's files, and Try again sends the message without uploading it again;
+  * a file is in the message from the moment it is dropped, also while the page still reads what the channel allows: a
+    message sent meanwhile waits for that and has its file, and is not sent where the channel takes none;
   * someone from outside in a read-only channel vault is offered no file from the computer, by drop or by the
     paperclip, and may still send a pointer to a file they can view;
   * the card of a room's file: its picture drawn once it scrolls into view, two at a time, each read recorded as a
@@ -573,6 +575,240 @@ def test_a_message_that_fails_after_its_upload_is_sent_again_without_uploading(p
     assert list(_names(ada, cvault)) == ["minutes.txt"]
     assert _files_seen(bob, room, "minutes attached") == [("minutes.txt", "ref", True)]
     assert [e for e in errors if "409" not in e] == []
+
+
+class _Held:
+    """One thing the page asks for by ``method`` at ``pattern``, the first after ``past`` others, waits here until it is
+    let go, as it is or with an answer. Every other one goes on."""
+
+    def __init__(self, page, pattern, method="GET", past=0):
+        self.page, self.method, self.past, self.route = page, method, past, None
+        page.route(pattern, self._take)
+
+    def _take(self, route):
+        if self.route or route.request.method != self.method or self.past:
+            self.past -= bool(self.past and route.request.method == self.method)
+            route.fallback()
+        else:
+            self.route = route
+
+    def until_asked(self):
+        end = time.monotonic() + 20
+        while not self.route:
+            assert time.monotonic() < end, "never asked"
+            self.page.wait_for_timeout(50)
+
+    def let_go(self, **answer):
+        if answer:
+            self.route.fulfill(**answer)
+        else:
+            self.route.continue_()
+
+
+ROOM_VAULTS = re.compile(r".*/rooms/[0-9a-f-]{36}/vaults$")
+
+
+def _channel_read(page):
+    """The room's page reads the room's vaults before it is drawn; the channel shown on it reads them once more, for
+    what may be added to it. That second one waits."""
+    return _Held(page, ROOM_VAULTS, past=1)
+
+
+READ_ONLY_NOW = {"status": 409, "content_type": "application/json", "body": '{"detail": "The room is read only now."}'}
+
+
+def _another_channel(ada, room):
+    _ok(ada.post(f"/rooms/{room['id']}/channels", json={"name": "elsewhere"}))
+
+
+def _go_to(page: Page, name):
+    page.locator("#rooms-section .rooms-channel-item", has_text=name).click()
+    expect(page.locator("#rooms-section .chat-input")).to_be_visible(timeout=15000)
+
+
+@pytest.mark.parametrize("person", ["presses_once", "presses_twice", "opens_another_channel",
+                                    "leaves_the_channels"])
+def test_a_message_sent_while_the_channel_is_still_being_read_has_its_file(page: Page, people, errors, person):
+    """The file dropped as soon as the channel shows is in the message at once. Sent before the page knows what the
+    channel allows, the message waits for that, goes once, and with its file; refused, it still shows it."""
+    ada, ada_u = people("ada")
+    bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Dunlin deal"))
+    _another_channel(ada, room)
+    reading = _channel_read(page)
+    refusal = _Held(page, MESSAGES, "POST")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u)
+    _open_room(page, room["name"])
+    reading.until_asked()
+    seen = _requests(page)
+    assert page.evaluate(DROP, ["minutes.txt"])["drop"]
+    chip = page.locator("#rooms-section .chat-chip", has_text="minutes.txt")
+    expect(chip).to_be_visible(timeout=2000)
+    text = page.locator("#rooms-section .chat-input")
+    text.fill("minutes attached")
+    text.press("Enter")
+    if person == "presses_twice":
+        text.press("Enter")
+        expect(page.locator("#rooms-section .chat-send")).to_be_disabled()
+    page.wait_for_timeout(400)
+    assert seen == [], "nothing is sent without the file"
+    expect(chip).to_be_visible()
+    if person == "opens_another_channel":
+        _go_to(page, "elsewhere")
+    elif person == "leaves_the_channels":
+        page.locator('#rooms-section .tab-btn[data-tab="people"]').click()
+    if person in ("opens_another_channel", "leaves_the_channels"):
+        expect(chip).to_have_count(0)
+    reading.let_go()
+    refusal.until_asked()
+    refusal.let_go(**READ_ONLY_NOW)
+    if person in ("opens_another_channel", "leaves_the_channels"):
+        expect(page.locator("#toast-container .toast", has_text='"minutes.txt" not sent to ')).to_be_visible()
+        if person == "leaves_the_channels":
+            page.locator('#rooms-section .tab-btn[data-tab="channels"]').click()
+        _go_to(page, "General")
+    failed = page.locator("#rooms-section .chat-row.is-mine", has_text="minutes attached")
+    expect(failed).to_have_count(1)
+    expect(failed.locator(".chat-failed")).to_contain_text("The room is read only now.", timeout=20000)
+    expect(failed.locator(".chat-file-name")).to_have_text("minutes.txt")
+    expect(failed.locator(".chat-file-sub")).to_have_text("Already in Channel files")
+    expect(chip).to_have_count(0)                                          # in the message, not in the box as well
+    expect(text).to_have_value("")
+    assert seen == ["check", "vault", "upload", "message"], seen
+    failed.locator(".chat-failed .chat-link", has_text="Try again").click()
+    _sent(page, "minutes attached")
+    assert seen == ["check", "vault", "upload", "message", "check", "message"], seen
+    assert _files_seen(bob, room, "minutes attached") == [("minutes.txt", "ref", True)]
+    assert [e for e in errors if "409" not in e] == []
+
+
+def test_a_channel_that_takes_no_file_says_so_and_sends_nothing(page: Page, people, errors):
+    """Dropped and sent before the page knows that this person adds no files here: the file is taken out again, and
+    the message stays in the box instead of going without it."""
+    ada, _ada_u = people("ada")
+    dom = f"{uuid.uuid4().hex[:10]}.example"
+    eve, eve_u = people("eve", role="external", domain=dom)
+    room = _ok(ada.post("/rooms", json={"name": unique("Supplier room")}))
+    _ok(ada.post(f"/rooms/{room['id']}/allow", json={"kind": "domain", "value": dom}))
+    _ok(ada.post(f"/rooms/{room['id']}/members", json={"user_id": eve_u["id"], "role": "member"}))
+    cvault = _channel_vault(ada, room)
+    _ok(ada.patch(f"/rooms/{room['id']}/vaults/{cvault}", json={"read_only": True}))
+    reading = _channel_read(page)
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, eve_u)
+    _open_room(page, room["name"])
+    reading.until_asked()
+    seen = _requests(page)
+    page.evaluate(DROP, ["mine.txt"])
+    chip = page.locator("#rooms-section .chat-chip")
+    expect(chip).to_contain_text("mine.txt")
+    text = page.locator("#rooms-section .chat-input")
+    text.fill("mine is attached")
+    text.press("Enter")
+    reading.let_go()
+    expect(page.locator("#toast-container .toast", has_text="You cannot add files to this channel’s files.")).to_be_visible()
+    expect(chip).to_have_count(0)
+    page.wait_for_timeout(400)
+    assert seen == [], seen
+    expect(text).to_have_value("mine is attached")
+    text.press("Enter")                                                    # without it, if the person wants that
+    expect(page.locator("#rooms-section .chat-row.is-mine .chat-receipt")).to_have_count(1, timeout=20000)
+    assert _files_seen(eve, room, "mine is attached") == []
+    assert errors == []
+
+
+@pytest.mark.parametrize("comes", ["at_once", "once_the_file_is_up", "while_elsewhere", "before_the_row_is_drawn"])
+def test_a_refused_message_shows_its_file_whenever_the_refusal_comes(page: Page, people, errors, comes):
+    """The refusal held back and let go at one moment after another. Then Try again, pressed twice: the message goes
+    once, and the file is not uploaded again."""
+    ada, ada_u = people("ada")
+    bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Knot deal"))
+    _another_channel(ada, room)
+    _ok(bob.post(f"/chat/conversations/{room['general_id']}/messages", json={"text": "any minutes?"}))
+    page.set_viewport_size({"width": 1440, "height": 900})
+    _login(page, ada_u)
+    _open_room(page, room["name"])
+    earlier = page.locator("#rooms-section .chat-text", has_text="any minutes?")
+    expect(earlier).to_be_visible(timeout=10000)
+    seen = _requests(page)
+    refusal = _Held(page, MESSAGES, "POST")
+    assert page.evaluate(DROP, ["minutes.txt"])["drop"]
+    text = page.locator("#rooms-section .chat-input")
+    text.fill("minutes attached")
+    if comes == "before_the_row_is_drawn":                  # the list is not drawn anew under a press
+        earlier.hover()
+        page.mouse.down()
+    text.press("Enter")
+    row = page.locator("#rooms-section .chat-row.is-mine", has_text="minutes attached")
+    refusal.until_asked()
+    if comes == "once_the_file_is_up":
+        expect(row.locator(".chat-file-sub")).to_have_text("Already in Channel files")
+        page.wait_for_timeout(300)
+    if comes == "while_elsewhere":
+        _go_to(page, "elsewhere")
+    refusal.let_go(**READ_ONLY_NOW)
+    if comes == "while_elsewhere":
+        expect(page.locator("#toast-container .toast", has_text='"minutes.txt" not sent to ')).to_be_visible()
+        _go_to(page, "General")
+    if comes == "before_the_row_is_drawn":
+        page.wait_for_timeout(300)
+        page.mouse.up()
+    expect(row.locator(".chat-failed")).to_contain_text("The room is read only now.", timeout=20000)
+    expect(row.locator(".chat-file-name")).to_have_text("minutes.txt")
+    expect(row.locator(".chat-file-sub")).to_have_text("Already in Channel files")
+    expect(page.locator("#rooms-section .chat-chip")).to_have_count(0)
+    assert seen == ["check", "vault", "upload", "message"], seen
+    row.locator(".chat-failed .chat-link", has_text="Try again").dblclick()
+    _sent(page, "minutes attached")
+    page.wait_for_timeout(300)
+    assert seen == ["check", "vault", "upload", "message", "check", "message"], seen
+    assert list(_names(ada, _channel_vault_of(ada, room))) == ["minutes.txt"]
+    said = [m.get("text") for m in _ok(bob.get(f"/chat/conversations/{room['general_id']}/messages"))["messages"]]
+    assert said.count("minutes attached") == 1, said
+    assert _files_seen(bob, room, "minutes attached") == [("minutes.txt", "ref", True)]
+    assert [e for e in errors if "409" not in e] == []
+
+
+def test_a_message_whose_answer_was_lost_is_there_once_after_a_reload(page: Page, people, errors):
+    """The vault had the message and its answer did not arrive. After a reload it stands there once, with its file,
+    and nothing is uploaded or sent again."""
+    ada, ada_u = people("ada")
+    bob, bob_u = people("bob")
+    room = _room(ada, bob_u, unique("Godwit deal"))
+    page.set_viewport_size({"width": 1440, "height": 900})
+    page.on("dialog", lambda d: d.accept())                                 # leaving with a message not sent is asked
+    _login(page, ada_u)
+    _open_room(page, room["name"])
+    seen = _requests(page)
+    lost = []
+
+    def lose(route):
+        if route.request.method != "POST" or lost:
+            route.fallback()
+            return
+        assert route.fetch().ok
+        route.abort()
+        lost.append(True)
+    page.route(MESSAGES, lose)
+    assert page.evaluate(DROP, ["minutes.txt"])["drop"]
+    text = page.locator("#rooms-section .chat-input")
+    text.fill("minutes attached")
+    text.press("Enter")
+    end = time.monotonic() + 20
+    while not lost:
+        assert time.monotonic() < end
+        page.wait_for_timeout(100)
+    assert _files_seen(bob, room, "minutes attached") == [("minutes.txt", "ref", True)]
+    page.reload()
+    _back_in_room(page, room["name"])
+    row = _sent(page, "minutes attached")
+    expect(row).to_have_count(1)
+    expect(row.locator(".chat-file-name")).to_have_text("minutes.txt")
+    page.wait_for_timeout(500)
+    assert seen == ["check", "vault", "upload", "message"], seen
+    assert list(_names(ada, _channel_vault_of(ada, room))) == ["minutes.txt"]
 
 
 # --------------------------------------------------------------------------- someone from outside

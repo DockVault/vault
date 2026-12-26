@@ -372,6 +372,37 @@ def test_a_file_uploaded_for_one_chat_stays_with_it(page: Page, people, errors):
     assert ("here it is", ["terms.txt"]) not in _said(cy, second)
 
 
+def test_a_message_in_a_chat_does_not_go_without_the_file_chosen_for_it(page: Page, people, errors):  # noqa: F811
+    """Sent as soon as the file was chosen, while the page still asks about the vault it goes up into: the file is in
+    the message already, and nothing is sent without it. Taken out again meanwhile, it does not go up at all.
+    Mutation: the file put into the message once the vault is known (uploadFiles): caught."""
+    ada, _cy, bob, first, _second = _two_chats(page, people)
+    held = _held(page, r"/main-vault|/vaults/[0-9a-f-]{36}/files$")
+    choose = page.locator(".chat-main .chat-composer input[type=file]")
+    choose.set_input_files([TERMS, {"name": "wrong.txt", "mimeType": "text/plain", "buffer": b"wrong"}])
+    chips = page.locator(".chat-main .chat-chip")
+    expect(chips).to_have_count(2)
+    page.locator(CHATS_BOX).fill("here it is")
+    page.locator(CHATS_BOX).press("Enter")
+    expect(page.locator(TOAST, has_text="Wait for the upload to finish, then send.")).to_be_visible()
+    page.get_by_role("button", name="Remove wrong.txt").click()
+    _wait_for(page, lambda: held)
+    assert "here it is" not in [text for text, _files in _said(ada, first)]
+    for _ in range(30):
+        while held:
+            held.pop(0).continue_()
+        page.wait_for_timeout(100)
+    expect(chips).to_have_count(1)
+    expect(chips).not_to_have_class(re.compile(r"is-uploading"), timeout=15000)
+    page.locator(CHATS_BOX).press("Enter")
+    _wait_for(page, lambda: ("here it is", ["terms.txt"]) in _said(ada, first), 15)
+    assert [text for text, _files in _said(ada, first)].count("here it is") == 1
+    own = _ok(bob.get("/vaults/default"))["vault_id"]
+    names = [item["name"] for item in _ok(bob.get(f"/vaults/{own}/files"))["items"]]
+    assert "terms.txt" in names and "wrong.txt" not in names, names
+    assert errors == []
+
+
 def _chat(page, cid, line):
     page.locator(f'.chat-item[data-conversation-id="{cid}"]').click()
     expect(page.locator(".chat-main .chat-text", has_text=line)).to_be_visible(timeout=8000)
