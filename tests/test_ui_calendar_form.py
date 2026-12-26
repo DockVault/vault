@@ -185,9 +185,69 @@ def test_what_the_invited_may_do_is_asked_once_somebody_is(form):
     ticks = [page.get_by_label("Show everybody who is invited"), page.get_by_label("People may suggest another time")]
     assert [tick.is_visible() for tick in ticks] == [False, False]
     page = form({"people": [BOB]})
+    page.get_by_role("button", name="More options").click()
     assert [tick.is_visible() for tick in ticks] == [True, True]
-    y = [page.locator(sel).bounding_box()["y"] for sel in (".cal-people", ".cal-theirs", ".cal-opens", ".cal-own")]
-    assert y == sorted(y)
+
+
+def test_the_form_begins_with_what_everybody_fills_in(form):
+    """In that order. The list of people grows, so nothing that everybody fills in stands below it."""
+    page = form()
+    rest = [page.get_by_label(name, exact=True) for name in ("Description", "Remind me", "Others see me as")]
+    first = [page.get_by_label(name, exact=True) for name in ("Title", "Day", "From", "Whole days", "Place", "People")]
+    more = page.get_by_role("button", name="More options")
+    y = [one.bounding_box()["y"] for one in (*first, page.locator(".cal-opens"), more)]
+    assert y == sorted(y) and not any(one.is_visible() for one in rest)
+    assert page.locator(".cal-people li").count() == 0, "nobody is invited: no list of oneself"
+    repeat = page.get_by_label("Repeat", exact=True)
+    day = page.get_by_label("Whole days").bounding_box()
+    its = repeat.bounding_box()
+    assert its["x"] > day["x"] and its["y"] < day["y"] + day["height"] and its["y"] + its["height"] > day["y"]
+    assert page.get_by_text("Description, reminder and more", exact=True).is_visible()
+    assert more.get_attribute("aria-expanded") == "false"
+    more.click()
+    assert all(one.is_visible() for one in rest)
+    fewer = page.get_by_role("button", name="Fewer options")
+    assert fewer.get_attribute("aria-expanded") == "true"
+    assert not page.get_by_text("Description, reminder and more", exact=True).is_visible()
+    fewer.click()
+    assert not any(one.is_visible() for one in rest)
+
+
+@pytest.mark.parametrize("start, mine", [
+    ({"text": "Bring the plan"}, None), ({"people_visible": False}, None), ({"may_propose": False}, None),
+    ({"months": [202703, 202703]}, None), ({}, {"shows_as": "free", "reminder_minutes": None}),
+    ({}, {"shows_as": "busy", "reminder_minutes": 0})])
+def test_the_rest_is_open_where_something_in_it_is_set(form, start, mine):
+    assert form(start, mine=mine).get_by_role("button", name="Fewer options").is_visible()
+
+
+def test_the_rest_opens_where_a_whole_day_has_no_reminder(form):
+    zone = "To be reminded of whole days, tell the vault your time zone in the calendar settings."
+    for told in (True, False):
+        page = form(habits={"minutes": 60, "pause": 0, "told": told})
+        assert not page.get_by_text(zone).is_visible()
+        page.get_by_label("Whole days").check()
+        assert page.get_by_text(zone).is_visible() is not told
+
+
+def test_a_long_list_of_people_is_opened_by_a_press(form):
+    names = [f"p{n:02}" for n in range(16)]
+
+    def with_(count):
+        return form({"people": names[:count]}, names=[[name, name] for name in names])
+    page = with_(16)
+    shown = page.locator(".cal-people li:visible")
+    others = page.locator(".cal-others")
+    assert shown.count() == 5 and others.inner_text() == "and 12 more"          # with oneself: 17
+    page.wait_for_function("() => window.waiting.length")
+    page.evaluate("""() => { const [[what, answer]] = window.waiting.slice(-1);
+        answer(what.people.map((id, n) => ({ id, shown: true, busy: n > 13 ? [[0, 4e9]] : [] }))); }""")
+    page.wait_for_function("() => document.querySelector('.cal-others').textContent === 'and 12 more, 2 of them busy'")
+    others.click()
+    assert shown.count() == 17 and not others.is_visible()
+    assert page.evaluate("() => document.activeElement.getAttribute('aria-label')") == "Take p04 out"
+    # One too many is shown: the line that says so would be as long.
+    assert with_(5).locator(".cal-people li:visible").count() == 6 and not others.is_visible()
 
 
 @pytest.mark.parametrize("day, said", [
@@ -203,6 +263,7 @@ def test_when_one_is_reminded_is_said_with_the_time_of_the_setting(form):
     for minutes, said in ((10, "10 minutes before (my setting)"), (-1, "Not at all (my setting)"),
                           (25, "25 minutes before (my setting)")):
         page = form(habits={"pause": 0, "minutes": 60, "remind": minutes})
+        page.get_by_role("button", name="More options").click()
         assert page.get_by_label("Remind me").locator("option").first.inner_text() == said
     assert page.get_by_role("group", name="Only for you").get_by_label("Remind me").count() == 1
 

@@ -12,6 +12,9 @@
  * cannot work with when it is: that part is shown and not changed), names (id -> name), search(text) -> people,
  * busy({ people, from, to }) -> answers, find() (the button "Find a time"), edited() (something was changed),
  * again({ when, months, people }) -> how many have answered and are asked again when it is saved so.
+ *
+ * It shows what everybody fills in: the title, when, where, who comes, and who can read it. The rest is behind "More
+ * options", which are open from the beginning where the event has something set there.
  */
 (function () {
     'use strict';
@@ -186,6 +189,7 @@
         }
         return {
             nodes, remind, shows,
+            isSet: () => remind.value !== '' || shows.value !== 'busy',
             wholeDay: (whole) => { noDay.hidden = told || silent || !whole; },
             value: () => ({ shows_as: shows.value,
                 reminder_minutes: remind.value === '' ? null : Number(remind.value) }),
@@ -235,9 +239,31 @@
             value: () => chosen().readers };
     }
 
+    /*
+     * What most events need nothing of, behind a button that says what is there (`about`). `open`: something in it is
+     * set, so nothing an event has is hidden.
+     */
+    function moreOptions(about, inside, open) {
+        const rest = el('div', 'cal-options', ...inside);
+        rest.id = `cal-field-${count += 1}`;
+        const says = el('small', null, about);
+        const turn = button('btn btn-secondary btn-block', () => show(rest.hidden));
+        turn.setAttribute('aria-controls', rest.id);
+        function show(on) {
+            rest.hidden = !on;
+            says.hidden = on;
+            turn.textContent = on ? 'Fewer options' : 'More options';
+            turn.setAttribute('aria-expanded', String(on));
+        }
+        show(open);
+        return { node: el('div', 'cal-rest', turn, says, rest), open: () => { if (rest.hidden) show(true); } };
+    }
+
     // Those whose answers a new time takes away.
     const askedAgain = (count) => (count === 1 ? '1 person has answered. They are asked again.'
         : `${count} people have answered. They are asked again.`);
+
+    const AT_FIRST = 5;                                     // how many of the people are shown before "and 12 more"
 
     const initials = (name) => (name || '?').split(/[\s._-]+/).filter(Boolean).slice(0, 2)
         .map((part) => [...part][0].toUpperCase()).join('');
@@ -373,7 +399,10 @@
         const early = input('checkbox', '');
         const earlySays = el('span');
         const earlyLabel = el('label', 'checkbox-label', early, earlySays);
-        const one = el('div', null, el('div', 'cal-f-row', day), clocks, until, earlyLabel, wholeLabel);
+        const rep = select([['', 'Does not repeat']], '', 'Repeat');
+        const endRow = el('div', 'cal-f-row');
+        const one = el('div', null, el('div', 'cal-f-row', day), clocks, until, earlyLabel,
+            el('div', 'cal-f-row cal-f-how', wholeLabel, rep), endRow);
         const several = el('ul', 'cal-votes');
         const ends = input('datetime-local', '', 'The vote ends');
         const atLocal = (seconds) => { const l = T.local(seconds * 1000, O.zone); return `${l.day}T${l.clock}`; };
@@ -408,15 +437,13 @@
 
         // ---- how it repeats ----
         const had = first.rule || null;
-        const rep = select([['', 'Does not repeat']], '');
         const endKind = select([['until', 'Until a day'], ['count', 'A number of times']],
             had && had.count ? 'count' : 'until', 'It ends');
         const endDay = input('date', (had && had.until) || T.addDays(first.day || today, 91), 'Last day of the series');
         const endCount = input('number', String((had && had.count) || 10), 'How many times');
         endCount.min = '1';
         endCount.max = String(T.MOST_TIMES);
-        const endRow = el('div', 'cal-f-row', endKind, endDay, endCount);
-        const repeat = field('Repeat', rep, endRow);
+        endRow.append(endKind, endDay, endCount);
         let wanted = had ? 'had' : '';
         function drawRepeat() {
             if (!T.isDay(day.value)) return;
@@ -427,7 +454,7 @@
             if (had && !as) list.push(['had', ruleText(had)]);
             redraw(rep, [list, wanted], () => [['', 'Does not repeat'], ...list]
                 .map(([key, text]) => new Option(text, key, false, key === wanted)));
-            endRow.hidden = !rep.value;
+            endRow.hidden = O.single || !rep.value;
             endDay.hidden = endKind.value !== 'until';
             endCount.hidden = endKind.value !== 'count';
         }
@@ -473,10 +500,16 @@
         // What the invited may see and do says something once somebody is invited.
         const theirs = el('div', 'cal-theirs', tick(visible, 'Show everybody who is invited'), hidden,
             tick(propose, 'People may suggest another time'));
+        const find = button('cal-quiet cal-find-open', () => O.find(), 'Find a time when everybody can');
         const sayTheirs = () => {
             hidden.hidden = visible.checked;
-            theirs.hidden = !invited.length;
+            theirs.hidden = find.hidden = !invited.length;
         };
+        const kinds = O.kind && O.kind.node;
+        const options = moreOptions(`Description, reminder${kinds ? ', category' : ''} and more`,
+            [field('Description', text), theirs, onlyMine(...mine.nodes, kinds)],
+            Boolean(text.value || !visible.checked || !propose.checked || months || mine.isSet()
+                || (kinds && O.kind.value())));
 
         // ---- who is invited ----
         const search = input('text', '');
@@ -487,7 +520,13 @@
         rows.setAttribute('aria-label', 'Invited');
         const said = el('small');
         said.setAttribute('aria-live', 'polite');
-        const invite = field('Invite', search, found, said);
+        const invite = field('People', search, found, said);
+        let all = false;                                    // everybody in a long list is shown
+        const others = button('cal-quiet cal-others', () => {
+            all = true;
+            drawPeople();
+            rows.children[AT_FIRST].querySelector('button').focus();
+        });
         let asked = 0;
         let waits = null;
         function drawPeople() {
@@ -510,10 +549,19 @@
             };
             opens.say();
             sayTheirs();
-            const people = [O.me, ...invited];
+            const people = invited.length ? [O.me, ...invited] : [];        // one's own event needs no list of one
             redraw(rows, people.map(({ id, name }) => [id, name]), () => people.map(row));
             for (const [i, { id }] of invited.entries()) {
                 rows.children[i + 1].querySelector('.cal-state').textContent = state(id);
+            }
+            // A list with one person too many is as long as the line that would say so.
+            const few = !all && people.length > AT_FIRST + 1;
+            for (const [i, li] of [...rows.children].entries()) li.hidden = few && i >= AT_FIRST;
+            others.hidden = !few;
+            if (few) {
+                const busy = people.slice(AT_FIRST).filter(({ id }) => state(id) === STATE.busy).length;
+                const says = `and ${people.length - AT_FIRST} more${busy ? `, ${busy} of them busy` : ''}`;
+                if (others.textContent !== says) others.textContent = says;
             }
         }
         async function look() {
@@ -586,10 +634,12 @@
             one.hidden = Boolean(votes);
             several.hidden = !votes;
             voteEnds.hidden = !votes;
-            repeat.hidden = Boolean(votes) || O.single;
+            rep.hidden = Boolean(O.single);
             clocks.hidden = whole.checked;
             until.hidden = !whole.checked && !longer;
             mine.wholeDay(whole.checked);
+            // Below them it says why nobody is reminded of a whole day: that is not to be missed.
+            if (whole.checked && !votes && O.habits.told === false) options.open();
             if (votes) {
                 redraw(several, votes, () => votes.map((at) => {
                     const l = T.local(at, O.zone);
@@ -641,11 +691,8 @@
             lasted = span() || lasted;
         });
         rep.addEventListener('change', () => { wanted = rep.value; });
-        const box = el('div', 'cal-form cal-two',
-            el('div', null, titleField, when, voteEnds, repeat, field('Place', place), field('Description', text)),
-            el('div', null, invite, rows, theirs, opens.node, button('btn btn-secondary btn-block cal-find-open',
-                () => O.find(), words().icon('search'), 'Find a time'),
-            onlyMine(...mine.nodes, O.kind && O.kind.node)));
+        const box = el('div', 'cal-form cal-one', titleField, when, voteEnds, field('Place', place), invite, rows,
+            others, find, opens.node, options.node);
         box.addEventListener('input', (event) => { if (event.target.type !== 'date' && O.edited) O.edited(); });
         box.addEventListener('change', (event) => { if (event.target !== search) changed(); });
         box.addEventListener('click', icon.pressed);

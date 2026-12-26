@@ -39,6 +39,7 @@ def test_every_icon_has_a_name_and_a_shape_of_its_own(form):  # noqa: F811
 
 def test_an_icon_is_chosen_with_the_keyboard_alone(form):  # noqa: F811
     page = form()
+    page.set_viewport_size({"width": 600, "height": 800})       # as wide as the window the form is in
     page.add_style_tag(path=str(ROOT / "static/css/calendar.css"))
     opener = page.get_by_role("button", name="Icon: none")
     grid = page.get_by_role("listbox", name="Icon")

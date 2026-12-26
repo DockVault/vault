@@ -184,6 +184,7 @@ def test_a_new_event_gets_its_kind_with_it(people):  # noqa: F811
     page = Page(people, "ada").open()
     page.root.get_by_role("button", name="New event").click()
     page.window.get_by_label("Title").fill("At home")
+    page.window.get_by_role("button", name="More options").click()
     page.window.get_by_label("Category", exact=True).select_option("Home")
     page.window.get_by_role("button", name="Save", exact=True).click()
     expect(page.event("At home")).to_have_class(re.compile("cal-k-amber"))
@@ -197,6 +198,7 @@ def test_one_time_of_a_series_goes_by_the_series(people):  # noqa: F811
     page.event("Every week").focus()
     for key in ("m", "ArrowRight", "Enter"):
         people.page.keyboard.press(key)
+    page.window.get_by_role("button", name="More changes").click()
     expect(page.window.get_by_label("Category", exact=True)).to_have_value("a")
     page.window.get_by_role("button", name="Save", exact=True).click()
     expect(page.event("Every week")).to_have_attribute("aria-label", re.compile("Tuesday 2 March"))

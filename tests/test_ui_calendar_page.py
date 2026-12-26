@@ -604,12 +604,52 @@ def test_a_move_that_others_or_a_series_are_in_is_seen_before_it_is_saved(people
     before = people.read("ada", id_)["event"]["revision"]
     _by_a_day(page, "Every week" if series else "Lunch")
     expect(page.window).to_be_visible()
-    expect(page.window.get_by_label("Day", exact=True).first).to_have_value("2027-03-02")
+    page.titled(re.compile("^Move to Tue,? 2 Mar, 09:00\\?$"))
     assert people.read("ada", id_)["event"]["revision"] == before
-    page.window.get_by_role("button", name="Save", exact=True).click()
+    page.window.get_by_role("button", name="Move", exact=True).click()
     expect(page.event("Every week" if series else "Lunch")).to_have_attribute(
         "aria-label", re.compile("Tuesday 2 March"))
     assert people.read("ada", id_)["event"]["revision"] > before
+
+
+@pytest.mark.parametrize("wide, high", [(360, 760), (1366, 768)])
+def test_the_form_is_narrow_and_everything_in_it_fits(people, wide, high):  # noqa: F811
+    people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "ada").open()
+    page.page.set_viewport_size({"width": wide, "height": high})
+    page.root.get_by_role("button", name="New event").click()
+    content = page.window.locator(".modal-content")
+    assert content.bounding_box()["width"] == min(wide, 600)
+    body = page.window.locator(".modal-body")
+    page.window.get_by_label("Repeat", exact=True).select_option("month-weekday")
+    whole, repeat, to = [page.window.get_by_label(name, exact=True).bounding_box()
+                         for name in ("Whole days", "Repeat", "To")]
+    assert repeat["y"] >= to["y"] + to["height"] + 4 and repeat["width"] <= 260, "below the times, at the right"
+    assert abs(repeat["x"] + repeat["width"] - (content.bounding_box()["x"] + content.bounding_box()["width"])) < 40
+    assert whole["y"] + whole["height"] > repeat["y"]
+    page.window.get_by_role("button", name="More options").click()
+    assert body.evaluate("(one) => one.scrollWidth <= one.clientWidth")
+    page.window.get_by_label("Repeat", exact=True).select_option("")
+    page.page.keyboard.press("Escape")
+    page.window.get_by_role("button", name="Leave", exact=True).click()
+    # The three buttons of a move: as high as every other, and long words of another language below each other.
+    _by_a_day(page, "Lunch")
+    foot = page.window.locator(".modal-footer")
+    buttons = foot.locator(".btn")
+    expect(buttons).to_have_text(["Go back", "More changes", "Move"])
+
+    def boxes():
+        page.page.wait_for_function("() => document.getAnimations().every((one) => one.playState !== 'running')")
+        return [{name: round(value) for name, value in one.bounding_box().items()} for one in buttons.all()]
+    assert len({box["y"] for box in boxes()}) == 1
+    assert all(box["height"] >= (44 if wide < 641 else 30) for box in boxes())
+    foot.evaluate("""(one) => { const words = ['Zur\u00fcckgehen', 'Weitere \u00c4nderungen vornehmen',
+        '\u039c\u03b5\u03c4\u03b1\u03ba\u03af\u03bd\u03b7\u03c3\u03b7'];
+        [...one.querySelectorAll('.btn')].forEach((button, n) => { button.textContent = words[n]; }); }""")
+    edge = content.bounding_box()
+    assert all(box["x"] >= edge["x"] and box["x"] + box["width"] <= edge["x"] + edge["width"] for box in boxes())
+    assert buttons.evaluate_all("(all) => all.every((one) => one.scrollWidth <= one.clientWidth + 1)")
+    assert wide > 640 or len({box["y"] for box in boxes()}) > 1
 
 
 def test_a_move_the_server_did_not_take_is_said_in_the_window(people):  # noqa: F811
@@ -698,7 +738,7 @@ def test_a_later_sign_in_still_knows_whose_key_was_taken(people):  # noqa: F811
     def write(title):
         page.root.get_by_role("button", name="New event").click()
         page.window.get_by_label("Title").fill(title)
-        page.window.get_by_label("Invite", exact=True).fill("bob")
+        page.window.get_by_label("People", exact=True).fill("bob")
         page.window.locator(".cal-found-one", has_text="bob").click()
         page.window.get_by_role("button", name="Send invitations").click()
     write("First")

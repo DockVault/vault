@@ -166,6 +166,7 @@
             function draw(step) {
                 heading.replaceChildren(...[window.CalendarIcons.draw(step.icon), step.title].filter(Boolean));
                 made.modal.querySelector('.modal-content').classList.toggle('is-wide', Boolean(step.wide));
+                made.modal.querySelector('.modal-content').classList.toggle('is-form', Boolean(step.form));
                 place.replaceChildren(step.box);
                 made.foot.replaceChildren(...(step.foot || []));
                 made.foot.hidden = !(step.foot || []).length;
@@ -911,7 +912,7 @@
             const send = button('btn btn-primary', save, 'Save');
             const step = {
                 title: !sheet ? 'New event' : one ? 'Edit this time' : cut ? 'Edit from here on' : 'Edit event',
-                wide: true, box, foot: [button('btn btn-secondary', () => W.made.close(), 'Close'), send],
+                form: true, box, foot: [button('btn btn-secondary', () => W.made.close(), 'Close'), send],
             };
             // Written only when it is another word: Safari forgets a press on a button whose text is replaced.
             const label = () => {
@@ -960,21 +961,16 @@
 
         /*
          * An event, or one time of a series, was moved by hand to `when` ({ day, clock, minutes } in this person's
-         * zone, { day } for whole days). Where nobody else is in it, it is saved at once. Else its form opens with the
-         * new time, and what is asked of the others is seen before anything is sent. Gives the window, or null where
-         * none was needed.
+         * zone, { day } for whole days). Where nobody else is in it, it is saved at once. Else a question says where it
+         * goes and what the others are asked before anything is sent, and the form is one press away. Gives the window,
+         * or null where none was needed.
          */
         async function move(id, start, when) {
             try {
                 const sheet = await desk.readOne(id);
                 if (!sheet.words) return await look(id, start);
-                const time = sheet.words.times.find((one) => one[0] === start);
                 const [entered] = sheet.words.when;
-                const { zone } = entered;
-                const l = when.clock && T.local(T.moment(when.day, when.clock, O.zone), zone);
-                const moved = !l ? { day: when.day, days: entered.days, allDay: true }
-                    : { day: l.day, clock: l.clock, minutes: when.minutes, zone };
-                const series = sheet.words.times.length > 1;
+                const { time, moved, series } = movedTo(sheet, start, when);
                 if (!series && sheet.event.people.length === 1) {
                     const got = await desk.save(desk.draftOf(sheet, { when: [moved] }));
                     if (!got.asks) {
@@ -994,11 +990,63 @@
                 }
                 const W = open();
                 W.learn(sheet.event);
-                W.go(formStep(W, { sheet, one: series ? time : null, moved }));
+                W.go(time && sheet.words.state === 'planned' ? moveStep(W, sheet, start, when)
+                    : formStep(W, { sheet, one: series ? time : null, moved }));
                 return W.made;
             } catch (error) {
                 return look(id, start, failure(error));
             }
+        }
+        // The time of `sheet` that begins at `start`, and what is entered for it when it goes to `when`.
+        function movedTo(sheet, start, when) {
+            const [{ zone, days }] = sheet.words.when;
+            const l = when.clock && T.local(T.moment(when.day, when.clock, O.zone), zone);
+            return { time: sheet.words.times.find((one) => one[0] === start), series: sheet.words.times.length > 1,
+                moved: !l ? { day: when.day, days, allDay: true }
+                    : { day: l.day, clock: l.clock, minutes: when.minutes, zone } };
+        }
+        function moveStep(W, sheet, start, when) {
+            const { event, words: w } = sheet;
+            const { time, moved, series } = movedTo(sheet, start, when);
+            const allDay = Boolean(moved.allDay);
+            const draft = { ...desk.draftOf(sheet, { when: [moved] }),
+                ...(series ? { id: desk.newId(), base: null, series: { sheet, start } } : {}) };
+            const [to] = D.timesOf(draft.when);
+            const clock = (at) => words().clockText(T.local(at * 1000, O.zone).clock);
+            // Only its end was pulled: then it is the end that is asked about.
+            const pulled = !allDay && to[0] === time[0];
+            const others = event.people.length - 1;
+            const again = others ? desk.askedAgain(sheet, draft, series ? { one: time } : {}).length : 0;
+            const says = `${w.title || 'This event'} was ${pulled ? 'until' : 'on'} `
+                + `${pulled ? clock(time[1]) : shortText(time, allDay)}.`;
+            const asks = !others ? '' : `${some(others, 'person is', 'people are')} told${
+                !again ? '.' : again === others ? ' and asked again.'
+                    : `. ${some(again, 'of them has answered and is', 'of them have answered and are')} asked again.`}`;
+            const goBack = button('btn btn-secondary', () => W.close(), 'Go back');
+            return {
+                title: pulled ? `Let it end at ${clock(to[1])}?` : `Move to ${shortText(to, allDay)}?`,
+                box: el('div', 'cal-ask', line(says), series ? line('The other times of the series stay.') : null,
+                    asks ? line(asks) : null),
+                focus: goBack,
+                foot: [goBack,
+                    button('btn btn-secondary', () => W.go(formStep(W, { sheet, one: series ? time : null, moved })),
+                        'More changes'),
+                    button('btn btn-primary', () => W.run(async () => {
+                        const got = await W.ask((said) => desk.save(draft, said));
+                        if (!got) return;
+                        saved(draft.id);
+                        W.close();
+                        toldOf(got.told, draft, time);
+                    }, async (error) => {
+                        if (error.reason !== 'changed') return false;
+                        const now_ = await desk.readOne(event.id);
+                        W.learn(now_.event);
+                        const there = now_.words && movedTo(now_, start, when).time;
+                        W.show(there ? moveStep(W, now_, start, when) : sheetStep(W, now_, start));
+                        W.say('This event was changed on another page of yours meanwhile.');
+                        return true;
+                    }), pulled ? 'Save' : 'Move')],
+            };
         }
 
         // ---- the person's own settings ----

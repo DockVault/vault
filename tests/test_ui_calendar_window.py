@@ -30,10 +30,11 @@ OPEN = """async ([name, id, who, what, readers, now, habits]) => {
         search: async (text) => Object.entries(who).filter(([one]) => one.includes(text.toLowerCase()))
             .map(([one, its]) => ({ id: its, name: one })),
         unlock: async () => { window.unlocked += 1; if (window.spare) window.has[name] = window.spare; return true; },
-        says: (text) => window.corner.push(text),
+        says: (text) => window.corner.push(text), moved: () => window.corner.push('moved at once'),
         saved: (one) => window.saved.push(one), kept: (habits) => { window.kept_habits = habits; },
     });
-    window.made = 'look' in what ? await events.look(what.look, what.start)
+    window.made = 'move' in what ? await events.move(...what.move)
+        : 'look' in what ? await events.look(what.look, what.start)
         : 'create' in what ? events.create(what.create) : await events.settings();
 }"""
 DAY = "2027-03-01"
@@ -55,6 +56,14 @@ class Window:
         return self._open(name, {"look": look, "start": start} if look else {
             "create": create or {"day": DAY, "clock": "09:00"}})
 
+    def move(self, name, id_, start, **when):
+        """Somebody drags the time ``start`` of an event to ``when``."""
+        return self._open(name, {"move": [id_, start, when]})
+
+    def more(self):
+        """What the form has behind "More options"."""
+        self.press("More options")
+
     def _open(self, name, what):
         self.page.evaluate("() => document.querySelectorAll('.cal-window').forEach((one) => one.remove())")
         rule = {**readers.for_page(calendar_settings.EVENT), "own_labels": ""}
@@ -69,7 +78,7 @@ class Window:
 
     def invite(self, *names):
         for name in names:
-            self.box.get_by_label("Invite", exact=True).fill(name)
+            self.box.get_by_label("People", exact=True).fill(name)
             self.box.locator(".cal-found-one", has_text=name).click()
 
     def closed(self):
@@ -321,7 +330,8 @@ def test_going_back_from_finding_a_time_ends_it(win):
         window.CalendarFind = { mount: (...all) => { const find = mount(...all);
             return { ...find, close: () => { window.ended += 1; find.close(); } }; } }; }""")
     win.open("ada")
-    win.press("Find a time")
+    win.invite("bob")
+    win.press("Find a time when everybody can")
     win.press("Go back")
     assert win.page.evaluate("() => window.ended") == 1
 
@@ -330,7 +340,7 @@ def test_a_time_is_found_and_taken_into_the_form(win):
     win.open("ada")
     win.box.get_by_label("Title").fill("Lunch")
     win.invite("bob")
-    win.press("Find a time")
+    win.press("Find a time when everybody can")
     win.title("Find a time")
     win.box.locator(".cal-find-offered button").nth(1).click()
     win.box.get_by_role("button", name=re.compile("^Take ")).click()
@@ -906,7 +916,8 @@ def test_an_answer_is_always_in_sight_and_leaving_is_at_the_end(win, people):
 
 def test_what_finding_a_time_is_for_is_always_in_sight(win):
     win.open("ada")
-    win.press("Find a time")
+    win.invite("bob")
+    win.press("Find a time when everybody can")
     take = win.box.locator(".modal-footer").get_by_role("button", name=re.compile("^Take "))
     expect(take).to_be_in_viewport(ratio=1)
     expect(win.box.locator(".modal-footer").get_by_role("button", name="Ask for votes instead")).to_be_visible()
@@ -933,7 +944,7 @@ def test_an_event_that_tells_the_server_only_its_months_is_moved_in_the_window(w
     win.box.get_by_label("Repeat", exact=True).select_option("month")
     win.box.get_by_label("It ends").select_option("count")
     win.box.get_by_label("How many times").fill("2")
-    win.press("Find a time")
+    win.press("Find a time when everybody can")
     expect(win.box.get_by_role("button", name="Ask for votes instead")).to_have_count(0)
     win.press("Go back")
     win.press("Save")
@@ -1169,6 +1180,112 @@ def test_another_time_is_only_offered_where_the_organiser_takes_one(win, people)
     expect(win.box.get_by_role("button", name="Another time")).to_have_count(0)
 
 
+# ---- moved by hand ----
+
+def _moved_to(win, day, clock):
+    return f"Move to {win.when(day, clock)}?"
+
+
+def test_moving_what_others_are_in_asks_and_says_what_it_asks_of_them(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", "dan"))
+    first = at(DAY, "09:00") // 1000
+    was = f"Lunch was on {win.when(DAY, '09:00')}."
+    for who, says in ((None, "3 people are told."),
+                      ("bob", "3 people are told. 1 of them has answered and is asked again."),
+                      ("cyd", "3 people are told. 2 of them have answered and are asked again."),
+                      ("dan", "3 people are told and asked again.")):
+        if who:
+            people.do(who, ANSWER, id_, {"answer": "yes"})
+        win.move("ada", id_, first, day="2027-03-02", clock="10:00", minutes=60)
+        win.title(_moved_to(win, "2027-03-02", "10:00"))
+        assert win.box.locator(".cal-ask p").all_inner_texts() == [was, says]
+        expect(win.box.get_by_role("button", name="Go back")).to_be_focused()       # nothing is sent by one more press
+        win.press("Go back")
+        expect(win.box).to_have_count(0)
+    assert people.read("ada", id_)["event"]["revision"] == 1
+    win.move("ada", id_, first, day="2027-03-02", clock="10:00", minutes=60)
+    win.press("Move")
+    assert win.closed() == id_ and win.said() == f"Moved to {win.when('2027-03-02', '10:00')}. 3 people are told."
+    seen = people.read("bob", id_)
+    assert seen["words"]["times"] == [[at("2027-03-02", "10:00") // 1000, at("2027-03-02", "11:00") // 1000, 0]]
+    assert seen["event"]["asked_revision"] == 2
+
+
+def test_more_changes_opens_the_form_at_the_new_time_and_goes_back_to_the_question(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.move("ada", id_, at(DAY, "09:00") // 1000, day="2027-03-02", clock="10:00", minutes=60)
+    assert win.box.locator(".cal-ask p").last.inner_text() == "1 person is told."
+    win.press("More changes")
+    win.title("Edit event")
+    expect(win.box.get_by_label("Day", exact=True)).to_have_value("2027-03-02")
+    expect(win.box.get_by_label("From", exact=True)).to_have_value("10:00")
+    win.page.keyboard.press("Escape")
+    win.title(_moved_to(win, "2027-03-02", "10:00"))
+    win.press("More changes")
+    win.box.get_by_label("Title").fill("Dinner")
+    win.press("Save")
+    win.closed()
+    words = people.read("bob", id_)["words"]
+    assert (words["title"], words["times"][0][0]) == ("Dinner", at("2027-03-02", "10:00") // 1000)
+
+
+@pytest.mark.parametrize("others", [["bob"], []])
+def test_one_time_of_a_series_is_moved_and_the_others_stay(win, people, others):
+    id_ = _series(people, *others)
+    second = at("2027-03-08", "09:00") // 1000
+    if others:
+        people.do("bob", ANSWER, id_, {"answer": "yes"})
+    win.move("ada", id_, second, day="2027-03-09", clock="09:00", minutes=60)
+    asks = ["1 person is told and asked again."] if others else []
+    win.title(_moved_to(win, "2027-03-09", "09:00"))
+    assert win.box.locator(".cal-ask p").all_inner_texts() == [
+        f"Every week was on {win.when('2027-03-08', '09:00')}.", "The other times of the series stay.", *asks]
+    win.press("Move")
+    own = win.closed()
+    seen = people.read("ada", own)["event"]
+    assert own != id_ and (seen["series"], seen["replaces"]) == (id_, second)
+    assert seen["times"][0][0] == at("2027-03-09", "09:00") // 1000
+    assert [time[2] for time in people.read("ada", id_)["words"]["times"]] == [0, 2, 0, 0]
+
+
+def test_an_end_that_was_pulled_is_asked_about_as_one(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.move("ada", id_, at(DAY, "09:00") // 1000, day=DAY, clock="09:00", minutes=90)
+    ends = [win.when(DAY, clock).split(", ")[-1] for clock in ("10:30", "10:00")]
+    win.title(f"Let it end at {ends[0]}?")
+    expect(win.box.locator(".cal-ask p").first).to_have_text(f"Lunch was until {ends[1]}.")
+    win.press("Save")
+    win.closed()
+    assert people.read("bob", id_)["words"]["times"][0][1] == at(DAY, "10:30") // 1000
+
+
+def test_what_changed_while_the_question_stood_there_is_asked_about_anew(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    first = at(DAY, "09:00") // 1000
+    win.move("ada", id_, first, day="2027-03-02", clock="10:00", minutes=60)
+    people.save("ada", people.draft("ada", id_, title="Dinner"))
+    win.press("Move")
+    win.says("This event was changed on another page of yours meanwhile.")
+    expect(win.box.locator(".cal-ask p").first).to_contain_text("Dinner was on")
+    win.press("Move")
+    win.closed()
+    assert people.read("bob", id_)["words"]["title"] == "Dinner"
+    # Where that time is gone, the event itself is shown.
+    now = at("2027-03-02", "10:00") // 1000
+    win.move("ada", id_, now, day="2027-03-03", clock="10:00", minutes=60)
+    people.save("ada", people.draft("ada", id_, when=[{"day": "2027-03-05", "clock": "10:00", "minutes": 60,
+                                                       "zone": "Europe/Athens"}]))
+    win.press("Move")
+    win.title("Dinner")
+    win.says("This event was changed on another page of yours meanwhile.")
+
+
+def test_one_s_own_event_is_moved_without_a_question(win, people):
+    id_ = people.save("ada", people.new("ada"))
+    win.move("ada", id_, at(DAY, "09:00") // 1000, day="2027-03-02", clock="10:00", minutes=60)
+    assert win.closed() == id_ and win.said() == "moved at once"
+
+
 # ---- what is done with it ----
 
 def test_an_event_nobody_was_invited_to_or_that_is_cancelled_is_deleted(win, people):
@@ -1250,6 +1367,7 @@ def test_the_reminder_of_the_form_is_kept_and_a_failure_of_it_is_not_one_of_the_
     for fails in (False, True):
         win.open("ada")
         win.box.get_by_label("Title").fill("Lunch")
+        win.more()
         win.box.get_by_label("Remind me").select_option("30")
         if fails:
             win.page.evaluate("""() => { const real = window.fetch; window.fetch = (url, options) => (
@@ -1284,9 +1402,10 @@ def test_a_key_that_changed_or_is_flagged_is_not_ticked(win, people):
 
 def test_going_back_a_step_goes_back_to_where_it_was_left_from(win):
     win.open("ada")
-    win.press("Find a time")
+    win.invite("bob")
+    win.press("Find a time when everybody can")
     win.press("Go back")
-    expect(win.box.get_by_role("button", name="Find a time")).to_be_focused()
+    expect(win.box.get_by_role("button", name="Find a time when everybody can")).to_be_focused()
 
 
 # ---- ending early ----
@@ -1329,10 +1448,11 @@ def test_an_event_ends_early_and_one_press_turns_it_off(win, people):
 def test_a_vote_is_about_times_as_long_as_was_chosen(win, people):
     win.open("ada")
     win.box.get_by_label("Title").fill("Release plan")
-    win.press("Find a time")
+    win.invite("bob")
+    win.press("Find a time when everybody can")
     win.box.get_by_label("How long").select_option("30")
     win.press("Ask for votes instead")
-    win.press("Save")
+    win.press("Send invitations")
     got = people.read("ada", win.closed())["event"]
     assert got["state"] == "vote" and {end - start for start, end, _what in got["times"]} == {1800}
 
@@ -1525,7 +1645,7 @@ def test_an_event_is_made_without_a_mouse(win, people):
 def test_the_window_is_one_dialog_all_the_way(win, people):
     id_ = _series(people, "bob")
     win.open("ada", id_)
-    for name in ("Edit", "Go on", "Find a time"):
+    for name in ("Edit", "Go on", "Find a time when everybody can"):
         win.press(name)
         assert win.page.locator(".modal.active").count() == 1
     for title in ("Edit this time", "Edit this event", "Every week"):
