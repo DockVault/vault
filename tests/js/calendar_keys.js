@@ -55,6 +55,16 @@ async function person({ id, scalar, point }) {
         event.place, [{ id: who.bob.id, point: who.bob.raw }]));
     out.by_copy = await answerOf(who.bob.keys.open('event', { text: mine.text, copy: mine.key }, event.place).then(
         (got) => JSON.stringify(got.words)));
+    // Bob's wrap in Ada's hands, as a wrap for a key she does not have: is it a newer page's?
+    const heads = { today: [], version: [[4, 5]], suite: [[7, 0x82]], longer: [[7, 0x82]], purpose: [[5, 0x0b]] };
+    out.from_later = {};
+    for (const [name, changes] of Object.entries(heads)) {
+        const wrap = [...Buffer.from(mine.keys[who.bob.id].key, 'base64')];
+        if (name === 'longer') wrap.push(...Array(1568).fill(7));
+        changes.forEach(([at, byte]) => { wrap[at] = byte; });
+        out.from_later[name] = await answerOf(who.ada.keys.fromLater('event', { text: mine.text, key: b64(wrap) },
+            event.place));
+    }
     out.look = await answerOf(who.ada.keys.look(b64(who.bob.raw)).then(
         ({ point, sha384, fingerprint }) => ({ point: b64(point), sha384, fingerprint })));
     // A key whose public half the library never worked out seals nothing: nobody else's word for it is taken.

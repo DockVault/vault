@@ -108,6 +108,12 @@ def test_what_does_not_open_is_damaged_or_of_a_later_page_as_the_document_says(s
     assert len(seen["refused"]) == len(refused)
 
 
+def test_a_wrap_for_another_key_is_told_as_a_newer_pages_by_its_first_bytes(seen):
+    """The vault's own library looks at them before it uses a key. Mutation: a suite nobody knows is damaged there, and
+    a person is told that an event is lost where loading the page again would open it: caught."""
+    assert seen["from_later"] == {"today": False, "version": True, "suite": True, "longer": True, "purpose": False}
+
+
 @pytest.mark.parametrize("kind", TEXTS)
 def test_what_the_page_seals_the_reference_opens_for_each_person(seen, kind):
     got, text, by = seen["sealed"][kind], TEXTS[kind], WRITTEN_BY[kind]
