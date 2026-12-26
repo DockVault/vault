@@ -809,7 +809,7 @@ def test_who_no_case_concerns_and_a_vault_without_a_case_ask_nothing_more(db, pe
 def test_every_row_written_under_a_case_is_a_compliance_event():
     """The hidden rows' category is said: each action the code writes under a case, or about one, is of it."""
     for action in ("case_file_viewed", "case_search", "case_access_refused", "case_names_viewed", "case_requested",
-                   "case_approved", "case_closed", "case_chat_viewed", "case_calendar_viewed", "case_calendars_listed",
+                   "case_approved", "case_closed", "case_chat_viewed", "case_calendar_viewed", "case_calendars_listed", "case_calendar_exported",
                    "case_export_started", "hold_placed",
                    "hold_released", "hold_blocked_delete", "held_file_kept", "owner_notice_written",
                    "owner_notice_seen", "owner_notice_email_sent", *case_rows.OF_A_VAULT, case_rows.OF_A_CHAT):

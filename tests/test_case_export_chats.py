@@ -144,7 +144,7 @@ def test_a_case_that_may_not_export_exports_no_chat(db, people, storage, codes):
 def _stream(db, people, case, chats):
     from sqlalchemy.orm import sessionmaker
     out = _prepare(db, people, case, chats=chats)
-    case_, export, entries, listed = ce.claim(db, case.id, out["export_id"], people.uma, sign_in=SESSION)
+    case_, export, entries, listed, _calendars = ce.claim(db, case.id, out["export_id"], people.uma, sign_in=SESSION)
     return ce.ExportStream(sessionmaker(bind=db.get_bind(), autoflush=False), case_.id, export.id, people.uma.id, entries,
                            chats=listed)
 

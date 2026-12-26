@@ -1,0 +1,87 @@
+# Calendars in investigations: reading and export
+
+A compliance case can cover a person's calendar as it covers vaults and chats: the case's auditor reads the events they
+are in, and the case's export carries them. This page says what is covered, what is shown, who is told, and what this
+does not do. The rules of a case (who asks, who approves, the window, the records) are the Compliance page's own;
+nothing here weakens one. For chats: `chat-holds-and-export.md`. For what the vault itself knows of an event and what
+only its people do: `vault-calendar-encryption-v1.md`.
+
+## 1. What a case names
+
+One scope beside the others: **a person's calendar** (`person_events`), the events that person organises and those they
+are invited to. It is covered only when asked for, never because their vaults or their chats are: the approver reads
+whose calendars they are beside the purpose. A case may name calendars alone. Widening a case to a calendar needs a new
+case, as any widening does; narrowing can leave one out.
+
+The case's dates ("files from", "files to") choose events by when they take place, never by when they were written or
+changed: an event counts when one of its times falls inside, and is then shown whole.
+
+The approval writes down which events the person is in, and from when to when (`compliance_case_events`: ids, dates and
+version numbers, never what an event says). The database keeps the record true from then on: an event they are invited to
+later is added, one they leave is ended. Somebody who left an event is recorded with the last version that stood while
+they were in it.
+
+## 2. Reading
+
+The case's auditor, inside its window, opens **Calendars** beside the case's files, and reads one person's calendar a
+month at a time. An event is shown as that person sees it, not more:
+
+- Its title, text and place come from the vault's own copy of the event's key. An event made for "Nobody else" has no
+  such copy: only the organiser and the people invited can read what it says. The auditor sees that it exists, when it
+  is, who organised it and who is in it, and that it cannot be opened by administrators. Nobody can be made to open it
+  from the vault's side.
+- Where the organiser does not show who is invited, the case does not either, unless the calendar is the organiser's.
+- What was written with an answer is shown to the organiser's calendar for everybody, and to anybody else's for that
+  person alone. It is asked for event by event.
+- Of an event the person has left, the text only while it is the one that stood when they went, and nobody else in it.
+  One that was changed since is counted, not shown: its text is not one they saw. One deleted since is counted too.
+
+Each reading is recorded before a key is opened (`case_calendar_viewed`: whose calendar, which events, how many), and
+counts in the hourly limit on views; the opening of the vault's copies is recorded by itself (`item_copies_opened`),
+under the case. The list of calendars is recorded too (`case_calendars_listed`, once in ten minutes).
+
+## 3. Export
+
+A case that covers calendars and allows exports can put them in the archive, one or all, with files and chats or
+without. Under `calendars/` each has three files, made from one reading of its events:
+
+- `.json`: everything section 2 shows of each event, with what was written with its answers, for a machine.
+- `.txt`: the same, for a person. What somebody wrote is indented, and a title stands on one line, so it cannot pass for
+  another event. Of an event with many times it lists the first 20 and says how many more there are.
+- `.ics`: the events that have words, as a calendar program reads them. Each time stands in it by itself, in UTC. What an
+  event says is written with its first time alone. Who is in it and what they answered is in the other two.
+
+A long calendar goes on in further files ("part 2"), so the export's memory stays bounded and each key is opened once.
+
+**An event only its people can read is never copied out**, not even as it is encrypted, and neither is a key of
+anybody. A copy outside the vault would open for whoever has a key of one of its people one day, long after the event
+is deleted, and nobody who chose "Nobody else" was told of that. The `.json` names the text instead: `text_sha384`, the
+SHA-384 of the text as the vault holds it, `text_bytes`, its size, and `text_revision`, which version it is. That is what
+matters to a case: which text it was. Whoever is in the event can open it at the vault, and the digest shows whether a
+text handed over is the one that was there. The same holds for a note written with an answer, and for a text the vault's
+copy of the key does not open.
+
+The manifest lists each calendar with whose it is, how many events it has, how many of them could not be opened, how many
+were changed after the person had left or deleted since the case began, and the SHA-256 of its files. An event deleted
+while the export runs is left out and counted (`gone_meanwhile`).
+
+The case, and whose calendars it covers, are checked before every page of events: an export stops when the access ends or
+the calendar leaves the case, and is recorded as stopped. Each page is recorded before a key is opened
+(`case_calendar_exported`: the export, whose calendar, which events).
+
+## 4. Who is told
+
+- The person whose calendar it is, at each step, as a vault's owner is: when the case is approved, when an export is
+  fetched (how many of their events), when the access ends. On **Access to my vaults** they see that the case covers
+  their calendar, and each time some of it was read or exported: when, and how many events.
+- The others in an event are not told, for the reason section 6 of `chat-holds-and-export.md` gives.
+
+## 5. Limits
+
+- A person's own calendar (the names they gave their kinds of event, and which event has which) is not covered, by a
+  case or by a hold. It is encrypted for that person alone and the vault never has a key of it, so what was read or kept
+  would be a text that nobody but that person can open; and it is about how they see their events, not about what was
+  planned with others. Their working hours and time zone, which the vault does know, are settings and no event.
+- What was deleted before the case was approved is not recorded, and what is deleted after is counted alone.
+- The digest of a text says nothing about what is in it. It proves that a text is the same one, not who wrote it.
+- Where a deployment has no compliance cases, none of this is reachable.

@@ -205,7 +205,8 @@ _IDENTIFIER_KEYS = (
     # legal holds: the case's number, a hold's dates, and what it kept and why (never a name); of a calendar event,
     # how many of its revisions and answers a purge deleted
     "case_number", "confirm_by", "hold_only", "purge_after", "by_release", "kept_reason", "kept_at", "held_by_case",
-    "texts", "chats", "calendars", "chats_missing", "first_seq", "last_seq", "revisions", "answers",
+    "texts", "chats", "calendars", "chats_missing", "calendars_missing", "first_seq", "last_seq", "revisions",
+    "answers",
     # an owner's notice: how many of its vaults are secure rooms'; a guest's address taken from a sign-up that never
     # confirmed it (the id of the account it was on)
     "rooms", "address_taken_from",

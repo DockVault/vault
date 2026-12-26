@@ -1,0 +1,169 @@
+"""A calendar of a compliance case's export (app/core/case_export.py) as text to read, and as a calendar file.
+
+Both are made of what the export's ``.json`` holds of the same events, page by page, and never say more than it does.
+What somebody wrote is indented in the text, and a name or a title stands on one line: it cannot pass for another event.
+
+The calendar file (RFC 5545) holds the events that have words. Every time stands in it by itself, as a moment in UTC:
+the server works out no rule of a series and knows no time zone, and a calendar program shows each time right all the
+same. What an event says is written with its first time alone, or a long text in a long series would make the file
+hundreds of times as large.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from typing import Iterable, Iterator, List, Optional
+
+from app.core import calendar as cal
+from app.core import case_calendar_access as access
+
+GONE = "an account that has gone"
+TIMES_SHOWN = 20                # of one event, in the text; all are in the .json
+INDENT = "    "
+_WHY = {
+    access.PEOPLE_ONLY: "exists, cannot be opened by administrators: only the people in it can read what it says",
+    access.CANNOT_OPEN: "exists, could not be opened: what it says is not in this export",
+}
+_NOTE_WHY = {access.PEOPLE_ONLY: "cannot be opened by administrators", access.CANNOT_OPEN: "could not be opened"}
+
+
+def _one_line(text: Optional[str]) -> str:
+    return " ".join((text or "").split())
+
+
+def _name(username: Optional[str]) -> str:
+    return _one_line(username) or GONE
+
+
+def _moment(seconds: int) -> datetime:
+    return cal.EPOCH + timedelta(seconds=seconds)
+
+
+def _time(time, all_day: bool) -> str:
+    """A time, [its start, its end, ...], in words."""
+    start, end = _moment(time[0]), _moment(time[1])
+    if all_day:
+        last = max(start, end - timedelta(days=1))
+        return f"{start:%Y-%m-%d}" + (f" to {last:%Y-%m-%d}" if last > start else "") + ", all day"
+    if end <= start:
+        return f"{start:%Y-%m-%d %H:%M} UTC"
+    return f"{start:%Y-%m-%d %H:%M} to " + (f"{end:%H:%M}" if end.date() == start.date() else f"{end:%Y-%m-%d %H:%M}"
+                                            ) + " UTC"
+
+
+def _taking_place(event: dict) -> list:
+    """The times at which it takes place; where there is none, all it has, as a case's page shows them."""
+    return [t for t in event["times"] if t[2] == cal.TAKES_PLACE] or event["times"]
+
+
+def _answers(answers: Iterable[dict], event: dict) -> str:
+    """"yes", or "no for 2027-05-03 09:00 to 10:00 UTC; maybe for ..."."""
+    said, times = [], {t[0]: t for t in event["times"]}
+    for a in answers:
+        of = "" if a["time"] < 0 else f" for {_time(times.get(a['time'], (a['time'], a['time'])), event['all_day'])}"
+        said.append(f"{a['answer']}{of}{', suggested another time' if a.get('suggests') else ''}")
+    return "; ".join(said) or "no answer"
+
+
+def _indented(text: str, by: str) -> str:
+    return ("\n" + by).join(text.splitlines() or [""])
+
+
+def head_text(calendar: dict) -> str:
+    """What the text begins with. ``calendar``: as the .json says whose it is."""
+    out = [f"Calendar of {_name(calendar['username'])}", f"Person {calendar['id']}", "All times are in UTC."]
+    if calendar["changed"]:
+        out.append(f"Events they had left, changed since and so not here: {calendar['changed']}")
+    if calendar["deleted"]:
+        out.append(f"Events deleted since the case began, and so not here: {calendar['deleted']}")
+    return "\n".join(out) + "\n\n"
+
+
+def event_text(event: dict, username: Optional[str]) -> str:
+    """One event of the calendar of ``username`` as the text shows it."""
+    times = _taking_place(event)
+    first = _time(times[0], event["all_day"]) if times else "{} to {}, the vault was not told when".format(
+        *(f"{month // 100}-{month % 100:02d}" for month in event["months"]))
+    marks = [_WHY[event["why"]] if event["why"] else None,
+             "cancelled" if event["state"] == cal.CANCELLED else
+             f"cancelled after {_moment(event['cancelled_from']):%Y-%m-%d %H:%M} UTC"
+             if event["cancelled_from"] is not None else "a vote on the time" if event["state"] == cal.VOTE else None,
+             f"{_name(username)} was in it until {event['left_at'][:16].replace('T', ' ')} UTC" if event["left_at"]
+             else None]
+    title = "An event" if event["why"] else _one_line(event["title"]) or "No title"
+    out = [f"[{first}] {title}" + "".join(f" ({mark})" for mark in marks if mark), f"{INDENT}event {event['id']}"]
+    if event["series"]:
+        out.append(f"{INDENT}one time of the series {event['series']}")
+    out += [f"{INDENT}also: {_time(t, event['all_day'])}" for t in times[1:TIMES_SHOWN]]
+    if len(times) > TIMES_SHOWN:
+        out.append(f"{INDENT}and {len(times) - TIMES_SHOWN} more times: all are in the .json")
+    if event["place"]:
+        out.append(f"{INDENT}where: {_one_line(event['place'])}")
+    out.append(f"{INDENT}organised by: {_name(event['organiser']['username'])}")
+    if event["people"] is not None:
+        out += [f"{INDENT}in it: {_name(p['username'])}" + (
+            "" if p["id"] == event["organiser"]["id"] else f" ({_answers(p['answers'], event)})")
+            for p in event["people"]]
+    elif event["people_why"] == access.HIDDEN:
+        out.append(f"{INDENT}who else is invited is shown to the organiser only")
+    if event["answers"]:
+        out.append(f"{INDENT}their answer: {_answers(event['answers'], event)}")
+    if event["text"]:
+        out += [f"{INDENT}text:", f"{INDENT * 2}{_indented(event['text'], INDENT * 2)}"]
+    for note in event["notes"]:
+        said = _NOTE_WHY[note["why"]] if note["why"] else _indented(note["text"], INDENT * 2)
+        if note["proposes"]:
+            said += f"{' ' if said else ''}(suggests {_time(note['proposes'], event['all_day'])})"
+        out.append(f"{INDENT}{_name(note['username'])} wrote ({_answers([note], event)}): {said}")
+    return "\n".join(out) + "\n\n"
+
+
+# --------------------------------------------------------------------------- the calendar file
+
+ICS_HEAD = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//DockVault//Case export//EN\r\nCALSCALE:GREGORIAN\r\n"
+ICS_END = "END:VCALENDAR\r\n"
+_STATUS = {cal.VOTE: "TENTATIVE", cal.CANCELLED: "CANCELLED"}
+
+
+def _escaped(text: str) -> str:
+    """A text as a value of the file: a line in it is no line of the file, and no control character is left."""
+    out = text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,")
+    return "".join(ch for ch in "\\n".join(out.splitlines()) if ch >= " " and ch != "\x7f" or ch == "\t")
+
+
+def _folded(line: str) -> str:
+    """At most 75 bytes in a line, and no letter cut in two."""
+    out: List[str] = []
+    part, size = "", 0
+    for letter in line:
+        its = len(letter.encode("utf-8"))
+        if size + its > 75:
+            out.append(part)
+            part, size = " ", 1
+        part, size = part + letter, size + its
+    return "\r\n".join([*out, part]) + "\r\n"
+
+
+def ics(event: dict, now: datetime) -> Iterator[str]:
+    """The entries of ``event`` in the calendar file, one for each time at which it takes place; none without words."""
+    if event["why"]:
+        return
+    cancelled_from = event["cancelled_from"]
+    first = True
+    for start, end, what in event["times"]:
+        if what != cal.TAKES_PLACE:
+            continue
+        lines = ["BEGIN:VEVENT", f"UID:{event['id']}-{start}@dockvault", f"DTSTAMP:{now:%Y%m%dT%H%M%SZ}"]
+        for name, at in (("DTSTART", start), ("DTEND", end)):
+            if name == "DTSTART" or end > start:
+                lines.append(f"{name};VALUE=DATE:{_moment(at):%Y%m%d}" if event["all_day"]
+                             else f"{name}:{_moment(at):%Y%m%dT%H%M%SZ}")
+        lines.append(f"SUMMARY:{_escaped(event['title'])}")
+        if event["place"]:
+            lines.append(f"LOCATION:{_escaped(event['place'])}")
+        if event["text"]:
+            lines.append("DESCRIPTION:" + _escaped(event["text"] if first else "What it says is with its first time."))
+        over = cancelled_from is not None and start > cancelled_from
+        state = cal.CANCELLED if over else event["state"]
+        lines += [f"STATUS:{_STATUS.get(state, 'CONFIRMED')}", "END:VEVENT"]
+        first = False
+        yield "".join(_folded(line) for line in lines)

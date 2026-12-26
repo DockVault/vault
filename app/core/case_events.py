@@ -109,11 +109,23 @@ def events_read(db, case) -> Dict[str, int]:
 
 def read_of(db, case, user_id) -> list:
     """Each time ``user_id``'s calendar was read or exported under ``case``, newest first: when, and how many events.
-    ``notes``: what was written with the answers to an event was read."""
+    ``notes``: what was written with the answers to an event was read. An export writes a row for each page it reads,
+    and is one time here, when it began."""
     from app.core.models import AuditLog
-    return [{"at": row.timestamp.isoformat() + "Z", "events": int((row.details or {}).get("events") or 0),
-             "notes": bool((row.details or {}).get("notes")), "exported": row.action == EXPORTED}
-            for row in _reads(db, case).filter(AuditLog.resource_id == str(user_id)).limit(READS_SHOWN)]
+    out, exports = [], {}
+    for row in _reads(db, case).filter(AuditLog.resource_id == str(user_id)).yield_per(READS_SHOWN):
+        said = row.details or {}
+        one = exports.get(said.get("export_id")) if row.action == EXPORTED else None
+        if one is None:
+            if len(out) == READS_SHOWN:
+                break
+            one = {"events": 0, "notes": bool(said.get("notes")), "exported": row.action == EXPORTED}
+            out.append(one)
+            if one["exported"]:
+                exports[said.get("export_id")] = one
+        one["at"] = row.timestamp.isoformat() + "Z"
+        one["events"] += int(said.get("events") or 0)
+    return out
 
 
 def cases_telling(db, user_id) -> list:

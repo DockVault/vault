@@ -1684,7 +1684,8 @@ def search_case(case_id: uuid.UUID, body: CaseSearch, request: Request,
 # --------------------------------------------------------------------------- exporting from a case
 # (app/core/case_export.py)
 #
-#     POST /compliance/cases/{id}/exports                {file_ids} or {all: true}, {chat_ids} or {all_chats: true}, with the
+#     POST /compliance/cases/{id}/exports                {file_ids} or {all: true}, {chat_ids} or {all_chats: true},
+#                                                       {calendar_ids} (whose) or {all_calendars: true}, with the
 #                                                       step-up: an export id
 #     GET  /compliance/cases/{id}/exports/{export_id}    the archive, streamed, once, by the auditor who made it
 
@@ -1694,6 +1695,8 @@ class ExportRequest(BaseModel):
     all: bool = False                       # every file of the case
     chat_ids: Optional[list[uuid.UUID]] = Field(default=None, max_length=2_000)
     all_chats: bool = False                 # every conversation of the case
+    calendar_ids: Optional[list[uuid.UUID]] = Field(default=None, max_length=2_000)     # the people whose they are
+    all_calendars: bool = False             # every calendar of the case
 
 
 @router.post("/compliance/cases/{case_id}/exports", status_code=201)
@@ -1712,9 +1715,11 @@ def prepare_case_export(case_id: uuid.UUID, body: ExportRequest, request: Reques
         chats = []
         if body.chat_ids or body.all_chats:
             chats = case_export.choose_chats(db, case, chat_ids=body.chat_ids, every=body.all_chats)
-        files = [] if chats and not (body.file_ids or body.all) else case_export.choose(
-            db, case, file_ids=body.file_ids, every=body.all, unlocked=unlocked, alone=not chats)
-        return case, unlocked, files, chats
+        calendars = case_export.choose_calendars(db, case, person_ids=body.calendar_ids, every=body.all_calendars)
+        beside = bool(chats or calendars)
+        files = [] if beside and not (body.file_ids or body.all) else case_export.choose(
+            db, case, file_ids=body.file_ids, every=body.all, unlocked=unlocked, alone=not beside)
+        return case, unlocked, files, chats, calendars
 
     limit_statements(db)
     try:
@@ -1725,13 +1730,14 @@ def prepare_case_export(case_id: uuid.UUID, body: ExportRequest, request: Reques
     STEP_UP_CASE_EXPORT(db, current_user, request)
     limit_statements(db)
     try:
-        case, unlocked, found, chats = chosen()
-        export = case_export.prepare(db, case, current_user, found, chats=chats, unlocked=unlocked)
+        case, unlocked, found, chats, calendars = chosen()
+        export = case_export.prepare(db, case, current_user, found, chats=chats, calendars=calendars,
+                                     unlocked=unlocked)
         db.commit()
     except case_access.Refused as refused:
         _read_refused(db, case_id, current_user, refused, resource_type="case", resource_id=case_id)
     return {"export_id": str(export.id), "files": export.file_count, "bytes": export.total_bytes,
-            "chats": len(export.chat_ids or []),
+            "chats": len(export.chat_ids or []), "calendars": len(export.calendar_ids or []),
             "expires_at": export.expires_at.isoformat() + "Z"}
 
 
@@ -1763,15 +1769,15 @@ def fetch_case_export(case_id: uuid.UUID, export_id: uuid.UUID, request: Request
     from app.core import live_session
     limit_statements(db)
     try:
-        case, export, entries, chats = case_export.claim(db, case_id, export_id, current_user,
-                                                  unlocked_given=case_access.parse_unlock_header(x_case_unlock),
-                                                  sign_in=_sign_in_of(request, current_user))
+        case, export, entries, chats, calendars = case_export.claim(
+            db, case_id, export_id, current_user, unlocked_given=case_access.parse_unlock_header(x_case_unlock),
+            sign_in=_sign_in_of(request, current_user))
     except case_access.Refused as refused:
         _read_refused(db, case_id, current_user, refused, resource_type="case", resource_id=case_id)
     name = f"case-{case.number or 'export'}-{str(export.id)[:8]}.zip"
     asked_in = live_session.DownloadSession(_bearer_credentials(request).credentials)
     parts = case_export.ExportStream(_stream_sessions(db), case.id, export.id, current_user.id, entries,
-                                     chats=chats, session=asked_in)
+                                     chats=chats, calendars=calendars, session=asked_in)
 
     async def body():
         try:

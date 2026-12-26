@@ -181,6 +181,7 @@ class Facts:
     rooms: int = 0          # how many of ``vaults`` are a secure room's, whose admins are told as an owner is
     calendar: bool = False  # the case covers their calendar (app/core/case_events.py)
     events_read: int = 0
+    events: int = 0         # exported
 
 
 def _plural(n: int, one: str, many: Optional[str] = None) -> str:
@@ -304,9 +305,12 @@ def notice_text(f: Facts) -> tuple:
     if f.kind == HOLD_LAPSED:
         return ("Legal hold lapsed",
                 [f"The legal hold under case {f.number} on {owned} lapsed: nobody confirmed it in time."])
-    if f.kind == EXPORT and chats:
-        copies = [_plural(f.files, "file") + " from your vaults"] if f.files else []
-        copies.append(_plural(f.conversations, "conversation") + f" of {chats}")
+    if f.kind == EXPORT and beside:
+        copies = [text for text, there in (
+            (_plural(f.files, "file") + " from your vaults", f.files),
+            (_plural(f.conversations, "conversation") + f" of {chats}", chats),
+            (_plural(f.events, "event") + f" of {CALENDAR}", f.calendar)) if there]
+        copies = [", ".join(copies[:-1]), copies[-1]] if copies[1:] else copies
         return (f"Copies of {subject} were exported",
                 [f"{case}: {_who(f.by)} (auditor) exported copies of {' and '.join(copies)}.", contact])
     if f.kind == EXPORT:
@@ -375,6 +379,7 @@ def facts(db, case, kind: str, details: Optional[Mapping] = None) -> Facts:
                  zero_knowledge=int(d.get("zero_knowledge") or 0), with_password=int(d.get("with_password") or 0),
                  hold=bool(d.get("hold")), rooms=int(d.get("rooms") or 0), chats=d.get("chats"),
                  calendar=bool(d.get("calendar")), events_read=int(d.get("events_read") or 0),
+                 events=int(d.get("events") or 0),
                  chats_read=int(d.get("chats_read") or 0), conversations=int(d.get("conversations") or 0),
                  purge_after=when("purge_after"), files_opened=int(d.get("files_opened") or 0),
                  exports=int(d.get("exports") or 0), files=int(d.get("files") or 0), contact=contact(db))

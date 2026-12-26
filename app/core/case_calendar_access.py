@@ -16,9 +16,10 @@ which case before it hands one out.
 """
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import datetime, timedelta
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 from app.core import calendar as cal
 from app.core import calendar_format as cf
@@ -63,11 +64,11 @@ class Calendar(NamedTuple):
     deleted: int
 
 
-def calendar_of(db, case, person: uuid.UUID, event: Optional[uuid.UUID] = None) -> Calendar:
-    """The events the case recorded of ``person``, whose calendar it covers now (or the one ``event``)."""
+def calendar_of(db, case, person: uuid.UUID, only: Optional[Iterable[uuid.UUID]] = None) -> Calendar:
+    """The events the case recorded of ``person``, whose calendar it covers now (or, of those, ``only`` these)."""
     from sqlalchemy import select
     from app.core.models import CalendarEvent as E, CalendarTime as T, ComplianceCaseEvent as C
-    of = [C.case_id == case.id, C.through_id == person, *([C.event_id == event] if event is not None else [])]
+    of = [C.case_id == case.id, C.through_id == person, *([C.event_id.in_(list(only))] if only is not None else [])]
     parts: Dict[uuid.UUID, list] = {}
     for row in db.query(C.event_id, C.until, C.last_revision).filter(*of):
         parts.setdefault(row.event_id, []).append(row)
@@ -115,6 +116,13 @@ def months_of(case, event: Theirs) -> Dict[int, datetime]:
         # It is over as its end begins: one until midnight is not in the next day.
         add(start, max(start, end - timedelta(seconds=1)))
     return out
+
+
+def in_order(case, calendar: Calendar) -> List[Theirs]:
+    """The events of ``calendar`` that take place within the case's dates, the earliest first."""
+    found = [(min(when.values()), str(event.id), event) for event in calendar.events
+             for when in (months_of(case, event),) if when]
+    return [event for _when, _id, event in sorted(found, key=lambda one: one[:2])]
 
 
 def _person(db, case, person_id) -> uuid.UUID:
@@ -189,7 +197,7 @@ def _words(sealed: Sealed, key):
 
 # --------------------------------------------------------------------------- a month of one calendar
 
-def _fits(db, ids: List[uuid.UUID]) -> List[uuid.UUID]:
+def fits(db, ids: List[uuid.UUID]) -> List[uuid.UUID]:
     """As many of ``ids``, from the first, as one page holds."""
     from sqlalchemy import func
     from app.core.models import CalendarAnswer, CalendarPerson, CalendarTime
@@ -285,8 +293,8 @@ def page(db, case_id, user, person_id, month: int, *, offset: int = 0, now=None)
     found = sorted(((when[month], str(event.id), event) for event in calendar_of(db, case, person).events
                     for when in (months_of(case, event),) if month in when), key=lambda one: one[:2])
     some = [event for _when, _id, event in found[offset:offset + PAGE]]
-    fits = set(_fits(db, [event.id for event in some])) if some else set()
-    some = [event for event in some if event.id in fits]
+    held = set(fits(db, [event.id for event in some])) if some else set()
+    some = [event for event in some if event.id in held]
     out = []
     if some:
         ids = [str(event.id) for event in some]
@@ -298,18 +306,19 @@ def page(db, case_id, user, person_id, month: int, *, offset: int = 0, now=None)
 
 # --------------------------------------------------------------------------- what was written with the answers
 
-def sealed_notes(db, person: uuid.UUID, event_id: uuid.UUID, *, after=None, limit: Optional[int] = None) -> list:
-    """[(what stands beside the note, the note)] of one event that ``person`` can read: to its organiser every one, to
-    anybody else in it their own."""
+def sealed_notes(db, person: uuid.UUID, events: List[uuid.UUID], *, after=None,
+                 limit: Optional[int] = None) -> list:
+    """[(what stands beside the note, the note)] of ``events`` that ``person`` can read: to their organiser every one,
+    to anybody else in them their own. Which event a note is with: the first it may be ``of``."""
+    from sqlalchemy import or_
     from app.core.models import CalendarAnswer as A, CalendarEvent as E
-    event = db.query(E.organiser_id, E.series_id).filter(E.id == event_id).one()
-    query = db.query(A).filter(A.event_id == event_id, A.sealed_note.isnot(None),
-                               *([] if event.organiser_id == person else [A.user_id == person]),
-                               *([A.id > after] if after is not None else [])).order_by(A.id)
-    of = (event_id,) if event.series_id is None else (event_id, event.series_id)
+    query = db.query(A, E.series_id).join(E, E.id == A.event_id).filter(
+        A.event_id.in_(events), A.sealed_note.isnot(None), or_(E.organiser_id == person, A.user_id == person),
+        *([A.id > after] if after is not None else [])).order_by(A.id)
     return [({"id": str(a.id), "person": str(a.user_id), "answer": a.answer, "time": cf.seconds(a.time_at)},
-             Sealed(cs.ANSWER, a.id, a.number, a.readers or readers.NOBODY, a.sealed_note, a.user_id, of))
-            for a in (query.limit(limit) if limit is not None else query)]
+             Sealed(cs.ANSWER, a.id, a.number, a.readers or readers.NOBODY, a.sealed_note, a.user_id,
+                    (a.event_id,) if series is None else (a.event_id, series)))
+            for a, series in (query.limit(limit) if limit is not None else query)]
 
 
 def told_notes(db, case, user, notes: list) -> List[dict]:
@@ -334,14 +343,40 @@ def notes(db, case_id, user, person_id, event_id, *, after=None, now=None) -> di
     now = now or ca.utcnow()
     case = ca.case_for(db, case_id, user, now=now)
     person, wanted = _person(db, case, person_id), rules.as_id(event_id)
-    theirs = [e for e in calendar_of(db, case, person, wanted).events if e.until is None and months_of(case, e)
+    theirs = [e for e in calendar_of(db, case, person, [wanted]).events if e.until is None and months_of(case, e)
               ] if wanted is not None else []
     if not theirs:
         raise ca.Refused(NO_SUCH_EVENT)
-    found = sealed_notes(db, person, wanted, after=rules.as_id(after) if after else None, limit=NOTES_PAGE + 1)
+    found = sealed_notes(db, person, [wanted], after=rules.as_id(after) if after else None, limit=NOTES_PAGE + 1)
     more = found[NOTES_PAGE - 1][0]["id"] if len(found) > NOTES_PAGE else None
     found = found[:NOTES_PAGE]
     if not found:
         return {"notes": [], "more": None}
     _record(db, case, user, person, now, events=1, notes=len(found), item_ids=[str(wanted)])
     return {"notes": told_notes(db, case, user, found), "more": more}
+
+
+# --------------------------------------------------------------------------- for an export
+
+def whole(db, case, user, person: uuid.UUID, events: List[Theirs]) -> List[dict]:
+    """``events`` as read() gives them, each with what was written with its answers (``notes``). An event or a note
+    without words says which sealed text it was (_named). The caller has recorded the read."""
+    entries, sealed = _shown(db, person, events)
+    beside = sealed_notes(db, person, [event.id for event in events if event.until is None])
+    words = opened(db, case, user, sealed)
+    texts = {str(s.id): s for _beside, s in beside}
+    notes: Dict[uuid.UUID, list] = {}
+    for note in told_notes(db, case, user, beside):
+        its = texts[note["id"]]
+        notes.setdefault(its.of[0], []).append(_named(note, its))
+    return [_named({**_tell(entry, words[s.id]), "notes": notes.get(s.id, [])}, s)
+            for entry, s in zip(entries, sealed)]
+
+
+def _named(entry: dict, sealed: Sealed) -> dict:
+    """``entry``, and where it has no words the digest of its sealed text, its size and its revision, never the text: a
+    copy outside the vault would open for whoever has a key of its people one day, long after the event is deleted. The
+    digest shows whether a text handed over later is the one that was there."""
+    return entry if entry["why"] is None else {
+        **entry, "text_sha384": hashlib.sha384(sealed.text).hexdigest(), "text_bytes": len(sealed.text),
+        "text_revision": sealed.number}

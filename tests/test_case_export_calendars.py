@@ -1,0 +1,376 @@
+"""Calendars in a compliance case's export (app/core/case_export.py, app/core/case_calendar_export.py): chosen by whose
+they are or all of them, told to those people before the first byte, written as JSON, as text and as a calendar file
+that never say more than one another, and listed in the manifest with their hashes."""
+# ruff: noqa: F811 -- the fixtures are imported by name and used as parameters
+import hashlib
+import json
+import uuid
+from datetime import datetime, timedelta
+
+import pytest
+
+from test_case_export import (  # noqa: F401 -- the fixtures are used by name
+    SESSION, _archive, _body, _call, _file, _manifest, _refused, _request, _rows, _vaults, codes, db, people, quiet,
+    session, settings, storage)
+from test_case_calendar_read import AT, HOUR, _answer, _event
+from test_case_events import _calendars
+
+from _case_access_helpers import case as _case
+from app.api import compliance_router as cr
+from app.core import calendar_format as cf
+from app.core import case_access as ca
+from app.core import case_calendar_access as cca
+from app.core import case_calendar_export as text_of
+from app.core import case_export as ce
+from app.core import cases
+from app.core import models as m
+from app.core import owner_access as oa
+
+pytestmark = pytest.mark.unit
+DAY = timedelta(days=1)
+
+
+def _prepare(db, people, case, *, files=None, whose=None, every=False, all_calendars=False):
+    body = cr.ExportRequest(file_ids=[f.id for f in files] if files else None, all=every,
+                            calendar_ids=[p.id for p in whose] if whose else None, all_calendars=all_calendars)
+    return cr.prepare_case_export(case.id, body, _request(), x_case_unlock=None, current_user=people.uma, db=db)
+
+
+def _export(db, people, case, **kw):
+    prepared = _prepare(db, people, case, **kw)
+    return prepared, _archive(_body(cr.fetch_case_export(case.id, uuid.UUID(prepared["export_id"]), _request(),
+                                                         x_case_unlock=None, current_user=people.uma, db=db)))
+
+
+def _note(db, person):
+    return db.query(m.Notification).filter_by(user_id=person.id).order_by(m.Notification.created_at.desc()).first()
+
+
+def _covers(db, people, *whose, more=(), **kw):
+    return _case(db, people, _calendars(*whose) + list(more), can_export=True, **kw)
+
+
+def _names(archive):
+    return sorted(n for n in archive.namelist() if n.startswith("calendars/"))
+
+
+def _three(archive):
+    """(the .json, the text, the calendar file) of the one calendar there is, in one part."""
+    ics, whole, text = _names(archive)
+    return json.loads(archive.read(whole)), archive.read(text).decode(), archive.read(ics).decode()
+
+
+def _unfolded(ics):
+    assert all(len(line.encode()) <= 75 for line in ics.split("\r\n")) and "\n" not in ics.replace("\r\n", "")
+    return ics.replace("\r\n ", "").split("\r\n")
+
+
+# --------------------------------------------------------------------------- what is in it
+
+def test_a_calendar_is_exported_three_ways_and_listed_with_its_hashes(db, people, codes):
+    event = _event(db, people.otto, people.olga, people.mallory,
+                   text="Bring the figures\n[2027-01-01 09:00 UTC] Forged")
+    _answer(db, event, people.olga, "maybe", text="Late\nby an hour", proposes=[cf.seconds(AT), cf.seconds(AT + HOUR)])
+    _answer(db, event, people.mallory, "no", text="Not for olga")
+    case = _covers(db, people, people.olga)
+    prepared, archive = _export(db, people, case, whose=[people.olga])
+    assert (prepared["files"], prepared["chats"], prepared["calendars"]) == (0, 0, 1) and codes == ["uma"]
+    assert _names(archive) == [f"calendars/olga {str(people.olga.id)[:8]}.{e}" for e in ("ics", "json", "txt")]
+    whole, text, ics = _three(archive)
+    assert whole["calendar"] == {"id": str(people.olga.id), "username": "olga", "changed": 0, "deleted": 0, "part": 1}
+    (said,) = whole["events"]
+    assert (said["title"], said["place"], said["why"]) == ("Budget", "Room 4", None) and "text_sha384" not in said
+    assert [(n["username"], n["text"], bool(n["proposes"])) for n in said["notes"]] == [
+        ("olga", "Late\nby an hour", True)]
+    heads = [line for line in text.splitlines() if line.startswith("[")]
+    assert heads == ["[2027-05-03 09:00 to 10:00 UTC] Budget"], "what somebody wrote never passes for an event"
+    for line in ("    where: Room 4", "    organised by: otto", "    in it: olga (maybe, suggested another time)",
+                 "    in it: mallory (no)", "        [2027-01-01 09:00 UTC] Forged", "    olga wrote (maybe): Late",
+                 "        by an hour (suggests 2027-05-03 09:00 to 10:00 UTC)"):
+        assert line in text.splitlines(), line
+    assert "Not for olga" not in text + json.dumps(whole), "to anybody but the organiser their own alone"
+    lines = _unfolded(ics)
+    assert lines[0] == "BEGIN:VCALENDAR" and lines[-2:] == ["END:VCALENDAR", ""]
+    for line in ("DTSTART:20270503T090000Z", "DTEND:20270503T100000Z", "SUMMARY:Budget", "STATUS:CONFIRMED",
+                 "DESCRIPTION:Bring the figures\\n[2027-01-01 09:00 UTC] Forged"):
+        assert line in lines, line
+    (listed,) = _manifest(archive)["calendars"]
+    assert (listed["username"], listed["status"], listed["events"], listed["not_opened"]) == ("olga", "live", 1, 0)
+    sums = dict(reversed(line.split("  ", 1)) for line in archive.read("SHA256SUMS").decode().splitlines())
+    assert sorted(e["entry"] for e in listed["entries"]) == _names(archive)
+    for entry in listed["entries"]:
+        assert hashlib.sha256(archive.read(entry["entry"])).hexdigest() == entry["sha256"] == sums[entry["entry"]]
+    document = json.loads(archive.read("case.json"))
+    assert document["case"]["calendars"] == {"people": 1} and document["export"]["calendars"] == 1
+    assert "olga" not in archive.read("case.json").decode()
+
+
+def test_an_event_only_its_people_can_read_is_named_by_its_digest_and_never_copied(db, people, codes):
+    import base64
+    event = _event(db, people.otto, people.olga, readers_="nobody", title="Secret")
+    _answer(db, event, people.olga, "no", text="Never", readers_="nobody")
+    lost = _event(db, people.olga, at=(AT + DAY,), copy=False)
+    case = _covers(db, people, people.olga)
+    note = db.query(m.CalendarAnswer).one()
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    whole, text, ics = _three(archive)
+    closed, unopened = whole["events"]
+    for entry, sealed, why in ((closed, event.sealed_text, "people_only"), (unopened, lost.sealed_text, "cannot_open"),
+                               (closed["notes"][0], note.sealed_note, "people_only")):
+        assert (entry["why"], entry["text"], entry["text_revision"], entry["text_bytes"]) == (why, None, 1, len(sealed))
+        assert entry["text_sha384"] == hashlib.sha384(sealed).hexdigest()
+        for name in archive.namelist():
+            assert sealed not in archive.read(name) and base64.b64encode(sealed)[:60] not in archive.read(name), name
+    assert {p["username"] for p in closed["people"]} == {"otto", "olga"} and closed["times"]
+    for name in archive.namelist():
+        for field in (b"sealed_key", b"sender_key", b"sealed_own_key", b"Secret"):
+            assert field not in archive.read(name), (name, field)
+    assert ("[2027-05-03 09:00 to 10:00 UTC] An event (exists, cannot be opened by administrators: only the people in "
+            "it can read what it says)") in text.splitlines()
+    assert "    olga wrote (no): cannot be opened by administrators" in text.splitlines()
+    assert "BEGIN:VEVENT" not in ics
+    (listed,) = _manifest(archive)["calendars"]
+    assert (listed["events"], listed["not_opened"]) == (2, 2)
+    assert '"text_sha384"' in archive.read("README.txt").decode()
+
+
+def test_neither_file_tells_who_is_invited_where_the_organiser_hides_it(db, people, codes):
+    event = _event(db, people.otto, people.olga, people.mallory, visible=False)
+    _answer(db, event, people.mallory)
+    _answer(db, event, people.olga, "yes")
+    _out, archive = _export(db, people, _covers(db, people, people.olga), whose=[people.olga])
+    whole, text, ics = _three(archive)
+    assert "mallory" not in json.dumps(whole) + text + ics and str(people.mallory.id) not in json.dumps(whole)
+    assert "    who else is invited is shown to the organiser only" in text.splitlines()
+    assert "    their answer: yes" in text.splitlines()
+
+
+def test_each_time_of_a_series_stands_by_itself_and_its_text_once(db, people, codes):
+    at = tuple(AT + n * 7 * DAY for n in range(30))
+    event = _event(db, people.olga, at=at, title="Round, table; \\ x", text="Ä" * 100)
+    db.query(m.CalendarTime).filter_by(event_id=event.id, starts_at=at[1]).update({"what": 1})
+    event.cancelled_from = at[-2] - HOUR
+    db.commit()
+    _out, archive = _export(db, people, _covers(db, people, people.olga), whose=[people.olga])
+    whole, text, ics = _three(archive)
+    lines = _unfolded(ics)
+    assert lines.count("BEGIN:VEVENT") == 30 and lines.count("STATUS:CANCELLED") == 2
+    assert lines.count("SUMMARY:Round\\, table\\; \\\\ x") == 30
+    assert len({line for line in lines if line.startswith("UID:")}) == 30
+    assert lines.count("DESCRIPTION:" + "Ä" * 100) == 1
+    assert sum(line.startswith("    also: ") for line in text.splitlines()) == text_of.TIMES_SHOWN - 1
+    assert "    and 10 more times: all are in the .json" in text.splitlines()
+
+
+def test_a_time_left_out_and_whole_days_and_control_characters():
+    day = cf.seconds(datetime(2027, 5, 3))
+    event = dict(id="e", why=None, title="Trip\x00\x07", place="", text="", state="vote", all_day=True,
+                 cancelled_from=None, times=[
+                     [day, day + 86400, 0], [day + 86400, day + 172800, 1], [day + 172800, day + 345600, 0]])
+    one, two = text_of.ics(event, datetime(2027, 1, 1))
+    assert "DTSTART;VALUE=DATE:20270503\r\nDTEND;VALUE=DATE:20270504\r\nSUMMARY:Trip\r\nSTATUS:TENTATIVE\r\n" in one
+    assert "DTSTART;VALUE=DATE:20270505\r\nDTEND;VALUE=DATE:20270507\r\n" in two
+    assert [text_of._time(t, True) for t in event["times"][1:]] == [
+        "2027-05-04, all day", "2027-05-05 to 2027-05-06, all day"]
+
+
+def test_a_note_that_went_along_from_the_series_stands_with_the_event_it_is_with_now(db, people, codes):
+    series = _event(db, people.olga, people.otto, title="Round")
+    moved = _event(db, people.olga, people.otto, at=(AT + HOUR,), title="Moved", series=str(uuid.uuid4()))
+    db.get(m.CalendarAnswer, _answer(db, series, people.otto, text="Fine")).event_id = moved.id
+    moved.series_id, moved.replaces = series.id, AT
+    db.commit()
+    _out, archive = _export(db, people, _covers(db, people, people.olga), whose=[people.olga])
+    whole, text, _ics = _three(archive)
+    assert [(e["title"], [n["text"] for n in e["notes"]]) for e in whole["events"]] == [
+        ("Round", []), ("Moved", ["Fine"])]
+    assert f"    one time of the series {series.id}" in text.splitlines()
+
+
+def test_nothing_somebody_wrote_begins_a_line_of_the_text_as_an_event_does():
+    forged = "x\n[2027-01-01 09:00 UTC] Forged\u2028[2027-01-02 09:00 UTC] Too"
+    person = {"id": "p", "username": forged, "answers": []}
+    event = dict(id="e", why=None, title=forged, place=forged, text=forged, state="planned", all_day=False,
+                 cancelled_from=None, series=None, left_at="2027-01-01T00:00:00Z", months=[202701, 202701],
+                 times=[[0, 3600, 0]], organiser=person, people=[person, {**person, "id": "q"}], people_why=None,
+                 answers=None, notes=[dict(id="n", username=forged, answer="yes", time=-1, text=forged, proposes=None,
+                                           why=None)])
+    lines = text_of.event_text(event, forged).splitlines()
+    assert len([line for line in lines if not line.startswith("    ")]) == 2, "its first, and an empty one at its end"
+    head = text_of.head_text({"id": "p", "username": forged, "changed": 1, "deleted": 2})
+    assert not [line for line in head.splitlines() if line.startswith("[")]
+
+
+def test_only_what_is_within_the_cases_dates_is_exported(db, people, codes):
+    _event(db, people.olga, title="Early"), _event(db, people.olga, at=(AT + 40 * DAY,), title="Late")
+    case = _covers(db, people, people.olga, files_from=AT + 10 * DAY)
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    assert [e["title"] for e in _three(archive)[0]["events"]] == ["Late"]
+    assert "1 event of your calendar" in _note(db, people.olga).body
+
+
+def test_a_long_calendar_goes_on_in_another_part_and_each_key_is_opened_once(db, people, codes, monkeypatch):
+    ids = [str(_event(db, people.olga, at=(AT + n * HOUR,), title=f"Number {n}").id) for n in range(5)]
+    case = _covers(db, people, people.olga)
+    monkeypatch.setattr(ce, "EVENTS_AT_ONCE", 2)
+    monkeypatch.setattr(ce, "CALENDAR_PART_BYTES", 2_000)
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    parts = [json.loads(archive.read(n)) for n in sorted(
+        (n for n in _names(archive) if n.endswith(".json")), key=lambda n: (len(n), n))]
+    assert len(parts) > 1 and [p["calendar"]["part"] for p in parts] == list(range(1, len(parts) + 1))
+    assert [e["id"] for p in parts for e in p["events"]] == ids, "each once, the earliest first"
+    assert len(_names(archive)) == 3 * len(parts)
+    for name in _names(archive):
+        body = archive.read(name).decode()
+        assert not name.endswith(".ics") or body.startswith(text_of.ICS_HEAD) and body.endswith(text_of.ICS_END)
+    opened = [i for row in _rows(db, "item_copies_opened") for i in row.details["item_ids"]]
+    assert sorted(opened) == sorted(ids)
+
+
+def test_a_calendar_with_nothing_in_it_is_there_all_the_same(db, people, codes):
+    _out, archive = _export(db, people, _covers(db, people, people.olga), whose=[people.olga])
+    assert _three(archive)[0]["events"] == [] and _manifest(archive)["calendars"][0]["status"] == "live"
+    assert _rows(db, "case_calendar_exported")[0].details["events"] == 0
+
+
+# --------------------------------------------------------------------------- choosing
+
+def test_files_and_calendars_go_together_and_files_alone_take_no_calendar(db, people, storage, codes):
+    _file(db, storage, people.v1), _event(db, people.olga)
+    case = _covers(db, people, people.olga, more=_vaults(people.v1))
+    prepared, archive = _export(db, people, case, every=True, all_calendars=True)
+    assert (prepared["files"], prepared["calendars"]) == (1, 1) and len(_names(archive)) == 3
+    assert _note(db, people.olga).title == "Copies of your vaults and your calendar were exported"
+    assert "copies of 1 file from your vaults and 1 event of your calendar." in _note(db, people.olga).body
+    prepared, archive = _export(db, people, case, every=True)
+    assert prepared["calendars"] == 0 and "calendars" not in _manifest(archive) and _names(archive) == []
+    assert _note(db, people.olga).title == "Files exported from your vaults"
+
+
+def test_a_calendar_outside_the_case_is_refused_and_costs_no_code(db, people, codes):
+    case = _covers(db, people, people.olga)
+    for whose in ([people.otto], [people.olga, people.otto]):
+        assert _call(_prepare, db, people, case, whose=whose)[1].status_code == 404
+    assert codes == [] and _refused(db) == [cca.NO_SUCH_CALENDAR] * 2
+    assert _call(_prepare, db, people, case)[1].status_code == 422
+    alone = _case(db, people, _calendars(people.olga))
+    assert _call(_prepare, db, people, alone, whose=[people.olga])[1].status_code == 403
+    assert _refused(db)[-1] == ce.CASE_NO_EXPORT
+
+
+def test_only_whose_calendar_it_is_is_told_and_before_the_first_byte(db, people, codes):
+    _event(db, people.otto, people.olga)
+    case = _covers(db, people, people.olga, people.otto)
+    count = {p: db.query(m.Notification).filter_by(user_id=p.id).count() for p in (people.otto, people.olga)}
+    out = _prepare(db, people, case, whose=[people.olga])
+    resp = cr.fetch_case_export(case.id, uuid.UUID(out["export_id"]), _request(), x_case_unlock=None,
+                                current_user=people.uma, db=db)
+    assert _note(db, people.olga).title == "Copies of your calendar were exported"
+    assert _rows(db, "case_calendar_exported") == [], "nothing read yet"
+    _body(resp)
+    assert {p: db.query(m.Notification).filter_by(user_id=p.id).count() - n for p, n in count.items()} == {
+        people.otto: 0, people.olga: 1}
+
+
+# --------------------------------------------------------------------------- the stream
+
+def _stream(db, people, case, *whose):
+    from sqlalchemy.orm import sessionmaker
+    out = _prepare(db, people, case, whose=whose)
+    case_, export, entries, _chats, calendars = ce.claim(db, case.id, out["export_id"], people.uma,
+                                                         sign_in=SESSION)
+    return ce.ExportStream(sessionmaker(bind=db.get_bind(), autoflush=False), case_.id, export.id, people.uma.id,
+                           entries, calendars=calendars)
+
+
+def test_a_calendar_left_out_since_the_fetch_is_listed_and_nothing_of_it_read(db, people, codes):
+    _event(db, people.olga)
+    case = _covers(db, people, people.olga, people.otto)
+    stream = _stream(db, people, case, people.olga)
+    cases.narrow(db, case, by=people.uma, calendars=_calendars(people.otto))
+    db.commit()
+    archive = _archive(b"".join(stream))
+    (listed,) = _manifest(archive)["calendars"]
+    assert (listed["status"], listed["entries"], listed["username"]) == (ce.LEFT_CASE, [], None)
+    assert _names(archive) == [] and _rows(db, "case_calendar_exported") == []
+    (end,) = _rows(db, "case_export_completed")
+    assert (end.details["calendars"], end.details["events"], end.details["calendars_missing"]) == (0, 0, 1)
+
+
+@pytest.mark.parametrize("ends", ("access", "narrowed"))
+def test_an_export_stops_halfway_through_a_calendar(db, people, codes, monkeypatch, ends):
+    for n in range(4):
+        _event(db, people.olga, at=(AT + n * HOUR,))
+    case = _covers(db, people, people.olga, people.otto)
+    monkeypatch.setattr(ce, "EVENTS_AT_ONCE", 2)
+    stream = _stream(db, people, case, people.olga)
+    next(stream)                                        # the first page is read
+    if ends == "access":
+        case.access_ends_at = ca.utcnow() - timedelta(seconds=1)
+    else:
+        cases.narrow(db, case, by=people.uma, calendars=_calendars(people.otto))
+    db.commit()
+    with pytest.raises(ce.Stopped) as stopped:
+        list(stream)
+    stream.close()
+    assert stopped.value.reason == ("access_ended" if ends == "access" else ce.LEFT_CASE)
+    (row,) = _rows(db, "case_export_aborted", "failure")
+    assert row.details["calendars"] == 0
+    (read,) = oa.page(db, people.olga)["cases"][0]["calendar_read"]
+    assert read["events"] == 2 and read["exported"], "what was read is said"
+
+
+def test_an_event_deleted_while_the_export_runs_is_counted_and_a_new_one_is_not_there(db, people, codes, monkeypatch):
+    events = [_event(db, people.olga, at=(AT + n * HOUR,)) for n in range(4)]
+    case = _covers(db, people, people.olga)
+    monkeypatch.setattr(ce, "EVENTS_AT_ONCE", 2)
+    stream = _stream(db, people, case, people.olga)
+    out = next(stream)
+    left = [str(e.id) for e in events[:3]]
+    db.delete(events[3])
+    _event(db, people.olga, at=(AT + 9 * HOUR,))
+    db.commit()
+    archive = _archive(out + b"".join(stream))
+    assert [e["id"] for e in _three(archive)[0]["events"]] == left
+    (listed,) = _manifest(archive)["calendars"]
+    assert (listed["events"], listed["gone_meanwhile"]) == (3, 1)
+
+
+def test_a_full_page_ends_where_its_people_and_times_are_many(db, people, codes, monkeypatch):
+    ids = [str(_event(db, people.olga, people.otto, at=(AT + n * HOUR,)).id) for n in range(4)]
+    case = _covers(db, people, people.olga)
+    monkeypatch.setattr(cca, "ROWS_AT_ONCE", 6)
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    assert [e["id"] for e in _three(archive)[0]["events"]] == ids
+    assert [row.details["events"] for row in _rows(db, "case_calendar_exported")] == [2, 2]
+    assert _manifest(archive)["calendars"][0]["gone_meanwhile"] == 0
+
+
+def test_no_key_is_opened_without_its_record(db, people, codes, monkeypatch):
+    _event(db, people.olga)
+    stream = _stream(db, people, _covers(db, people, people.olga), people.olga)
+    seen = []
+
+    def opens(db_, items, **kw):
+        seen.append(len(_rows(db_, "case_calendar_exported")))
+        raise RuntimeError("the row cannot be written")
+    monkeypatch.setattr(cca.readers, "open_copies", opens)
+    with pytest.raises(ce.Stopped) as stopped:
+        list(stream)
+    stream.close()
+    assert stopped.value.reason == ca.RECORD_FAILED and seen == [1]
+
+
+def test_the_person_sees_one_export_once_however_many_pages_it_read(db, people, codes, monkeypatch):
+    for n in range(5):
+        _event(db, people.olga, at=(AT + n * HOUR,))
+    case = _covers(db, people, people.olga)
+    monkeypatch.setattr(ce, "EVENTS_AT_ONCE", 2)
+    for _ in range(2):
+        _export(db, people, case, whose=[people.olga])
+    cca.page(db, case.id, people.uma, people.olga.id, 202705)
+    assert len(_rows(db, "case_calendar_exported")) == 6
+    read = oa.page(db, people.olga)["cases"][0]["calendar_read"]
+    assert [(r["events"], r["exported"]) for r in read] == [(5, False), (5, True), (5, True)]
+    (row,) = [r for r in _rows(db, "case_export_completed")][:1]
+    assert (row.details["calendars"], row.details["events"], row.details["calendars_missing"]) == (1, 5, 0)

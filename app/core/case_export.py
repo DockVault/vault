@@ -20,9 +20,15 @@ is told ("N files exported from your vaults"), in the app and through the email 
                                             changed (when, by whom), status, the SHA-256 of the bytes exported
                                             and whether it matches the checksum stored for the file;
                                             per conversation (manifest.json): id, title, people, how many
-                                            messages, from when to when, and the SHA-256 of its two files
+                                            messages, from when to when, and the SHA-256 of its two files;
+                                            per calendar: whose, how many events, how many of them could not be
+                                            opened, and the SHA-256 of its files
     chats/<title> <id>.json, .txt           each conversation the export carries, as the case reads it
                                             (app/core/case_chat_access.py): every field, and as text
+    calendars/<person> <id>.json, .txt,     each calendar the export carries, as the case reads it
+              .ics                          (app/core/case_calendar_access.py): every field, as text, and as a
+                                            calendar file (app/core/case_calendar_export.py). What only the people in
+                                            an event can read is named by its digest, never copied out
     case.json                               number, purpose, legal basis, scope, auditor, approver, dates (never
                                             the justification, the owners' note or the people named)
     README.txt                              how to check it, and that it is personal data
@@ -36,7 +42,7 @@ zero-knowledge, or in a vault that has a password the fetch did not open (a pass
 included), is left out and listed as having left the case, by its id and status alone. Files are decrypted piece by
 piece and written straight into the archive, so memory stays bounded whatever their size. The stored checksum is
 used only to compare and is never written out. When the stream ends, ``case_export_completed`` records the
-manifest's SHA-256, the number of files and conversations and the bytes; a stream that stops early (the client went
+manifest's SHA-256, the number of files, conversations and calendars and the bytes; a stream that stops early (the client went
 away, the case's access ended, the auditor signed out, a file could not be read to its end) records
 ``case_export_aborted``, once, whether or not a byte was sent: a new export is then needed, and is recorded too.
 """
@@ -55,8 +61,10 @@ from datetime import datetime, timedelta
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from app.core import case_access as ca
+from app.core import case_calendar_access as calendars_of
 from app.core import case_chat_access as cca
 from app.core import case_chats
+from app.core import case_events
 from app.core import case_rules as rules
 from app.core import compliance_settings as cs
 
@@ -64,6 +72,10 @@ from app.core import compliance_settings as cs
 MAX_FILES = 10_000
 # The most conversations one export carries.
 MAX_CHATS = 2_000
+# The events read at once for a calendar, and how large its three files grow before others go on: each event's key is
+# opened once, so what the three say of it is held until they are written.
+EVENTS_AT_ONCE = 200
+CALENDAR_PART_BYTES = 8 * 1024 * 1024
 # While one file streams, the case is checked again once this many seconds have passed since the last check: a long
 # file stops soon after the case's access ends, not at its own end.
 RECHECK_SECONDS = 10
@@ -80,7 +92,7 @@ EXPIRED = "export_expired"
 TEXTS = {
     CASE_NO_EXPORT: "This case was not approved to export.",
     EXPORT_OFF: "Exports are turned off on this deployment.",
-    NO_FILES: "Choose the files or the conversations to export, or all of the case's.",
+    NO_FILES: "Choose the files, conversations or calendars to export, or all of the case's.",
     TOO_MANY_CHATS: f"An export carries at most {MAX_CHATS:,} conversations: choose fewer.",
     TOO_MANY_FILES: f"An export carries at most {MAX_FILES:,} files: choose fewer.",
     NO_SUCH_EXPORT: "No such export.",
@@ -166,8 +178,8 @@ def _all_files(db, case, unlocked, now) -> List[str]:
 def choose(db, case, *, file_ids: Optional[Iterable] = None, every: bool = False, unlocked: Iterable = (),
            alone: bool = True, now: Optional[datetime] = None) -> List[ca.Found]:
     """The files an export of ``case`` carries: ``file_ids``, or ``every`` file the case covers. Each passes the
-    checks of reading one. Raises Refused, also when there is none (unless conversations go with them: not
-    ``alone``)."""
+    checks of reading one. Raises Refused, also when there is none (unless conversations or calendars go with them:
+    not ``alone``)."""
     now = now or ca.utcnow()
     if every == bool(file_ids):
         raise ca.Refused(NO_FILES, record=False)
@@ -201,24 +213,37 @@ def choose_chats(db, case, *, chat_ids: Optional[Iterable] = None, every: bool =
     return [str(i) for i in ids]
 
 
+def choose_calendars(db, case, *, person_ids: Optional[Iterable] = None, every: bool = False) -> List[str]:
+    """Whose calendars an export of ``case`` carries: those of ``person_ids``, or ``every`` one the case covers. Raises
+    Refused."""
+    covered = case_events.subjects(db, case)
+    ids = covered if every else list(dict.fromkeys(rules.as_id(i) for i in person_ids or ()))
+    if any(i not in covered for i in ids):
+        raise ca.Refused(calendars_of.NO_SUCH_CALENDAR)
+    return [str(i) for i in ids]
+
+
 # --------------------------------------------------------------------------- preparing
 
-def prepare(db, case, user, found: List[ca.Found], *, chats: Iterable[str] = (), unlocked: Iterable = (),
-            now: Optional[datetime] = None):
-    """The export row for ``found`` and the conversations ``chats``, with its ``case_export_started`` row, in the caller's transaction."""
+def prepare(db, case, user, found: List[ca.Found], *, chats: Iterable[str] = (), calendars: Iterable[str] = (),
+            unlocked: Iterable = (), now: Optional[datetime] = None):
+    """The export row for ``found``, the conversations ``chats`` and the ``calendars`` of these people, with its
+    ``case_export_started`` row, in the caller's transaction."""
     from app.core.models import ComplianceExport
     now = now or ca.utcnow()
     ttl = int(cs.case_value(cs.EXPORT_TTL_HOURS, case.settings_at_approval))
     export = ComplianceExport(id=uuid.uuid4(), case_id=case.id, created_by=user.id, created_at=now,
                               expires_at=now + timedelta(hours=ttl), status="ready",
                               file_ids=[str(f.item.id) for f in found], file_count=len(found),
-                              chat_ids=list(chats) or None,
+                              chat_ids=list(chats) or None, calendar_ids=list(calendars) or None,
                               total_bytes=sum(int(f.item.size_bytes or 0) for f in found))
     db.add(export)
     details = {"export_id": str(export.id), "file_count": len(found), "total_bytes": export.total_bytes,
                "vault_ids": sorted({str(f.vault.id) for f in found}), "expires_at": ca._iso(export.expires_at)}
     if export.chat_ids:
         details["chats"] = len(export.chat_ids)
+    if export.calendar_ids:
+        details["calendars"] = len(export.calendar_ids)
     if any(ca.content_opening(case, f, unlocked).override for f in found):
         details["password_override"] = True
     ca._row(db, case, user, "case_export_started", resource_type="case", resource_id=case.id, details=details)
@@ -265,6 +290,19 @@ class Chat:
     sums: Dict[str, str] = field(default_factory=dict)
 
 
+@dataclass
+class Calendar:
+    """One person's calendar in the export: what the manifest says of it, once it is written."""
+    id: str                                 # the person's
+    status: str = MISSING
+    about: Optional[dict] = None            # whose it is, and what the case cannot show of it
+    events: int = 0
+    not_opened: int = 0                     # of them, those without words
+    gone: int = 0                           # events there as it began, and not when their turn came
+    arcname: Optional[str] = None           # without its ending
+    sums: Dict[str, str] = field(default_factory=dict)
+
+
 def owners_counted(db, files) -> dict:
     """{owner: {files, vaults, rooms}} of ``files`` (each vault with how many of its files): who is told of an export.
     A secure room's vault counts for each of the room's admins."""
@@ -281,9 +319,9 @@ def owners_counted(db, files) -> dict:
 
 
 def claim(db, case_id, export_id, user, *, unlocked_given=None, sign_in=None, now: Optional[datetime] = None):
-    """(case, export, entries, chats) for fetching ``export_id``: the case and every file checked again, then, in one
-    transaction, the export marked fetched (only once, only by its maker, before it expires) and each owner, and each
-    person whose conversations it carries, told.
+    """(case, export, entries, chats, calendars) for fetching ``export_id``: the case and every file checked again,
+    then, in one transaction, the export marked fetched (only once, only by its maker, before it expires) and each
+    owner, and each person whose conversations or calendar it carries, told.
     Raises Refused before anything changes."""
     from sqlalchemy import update
     from app.core import owner_notices
@@ -324,6 +362,9 @@ def claim(db, case_id, export_id, user, *, unlocked_given=None, sign_in=None, no
         if rules.as_id(cid) not in covered:
             raise ca.Refused(cca.NO_SUCH_CHAT)
         chats.append(Chat(id=str(cid)))
+    calendars = [Calendar(id=person) for person in choose_calendars(db, case, person_ids=export.calendar_ids)]
+    events = {c.id: len(calendars_of.in_order(case, calendars_of.calendar_of(db, case, uuid.UUID(c.id))))
+              for c in calendars}
     taken = db.execute(update(ComplianceExport).where(
         ComplianceExport.id == export.id, ComplianceExport.fetched_at.is_(None),
         ComplianceExport.created_by == user.id, ComplianceExport.expires_at > now)
@@ -334,10 +375,12 @@ def claim(db, case_id, export_id, user, *, unlocked_given=None, sign_in=None, no
     counts = owners_counted(db, files.values())
     for person, (whose, n) in case_chats.told_of(db, case, [uuid.UUID(c.id) for c in chats]).items():
         counts.setdefault(person, {"files": 0, "vaults": 0}).update(chats=whose, conversations=n)
+    for person, n in events.items():
+        counts.setdefault(person, {"files": 0, "vaults": 0}).update(calendar=True, events=n)
     owner_notices.tell_owners(db, case, owner_notices.EXPORT, counts, now=now, details={"by": case.auditor_username})
     db.commit()
     db.refresh(export)
-    return case, export, entries, chats
+    return case, export, entries, chats, calendars
 
 
 # --------------------------------------------------------------------------- the archive's names
@@ -489,6 +532,17 @@ def chat_rows(chats: List[Chat]) -> List[dict]:
     return out
 
 
+def calendar_rows(calendars: List[Calendar]) -> List[dict]:
+    out = []
+    for c in calendars:
+        about = c.about or {}
+        out.append({"person_id": c.id, "username": about.get("username"), "status": c.status, "events": c.events,
+                    "not_opened": c.not_opened, "changed_since": about.get("changed"),
+                    "deleted_since": about.get("deleted"), "gone_meanwhile": c.gone,
+                    "entries": [{"entry": name, "sha256": digest} for name, digest in c.sums.items()]})
+    return out
+
+
 def _chat_name(about: dict) -> str:
     """What a conversation's files are called: its title, else who is in it."""
     people = ", ".join(p["username"] or "someone" for p in about["people"][:4])
@@ -555,10 +609,11 @@ def case_document(db, case, export) -> dict:
                      "scope": [{"vault_id": str(v), "covers": "whole" if r.folder_ids is None else "folders",
                                 "folders": list(r.folder_ids or [])}
                                for v, r in sorted(rows.items(), key=lambda x: str(x[0]))],
-                     "chats": {"people": len(whose[case_chats.PERSON]), "rooms": len(whose[case_chats.ROOM])}},
+                     "chats": {"people": len(whose[case_chats.PERSON]), "rooms": len(whose[case_chats.ROOM])},
+                     "calendars": {"people": len(case_events.subjects(db, case))}},
             "export": {"id": str(export.id), "prepared_at": ca._iso(export.created_at),
                        "fetched_at": ca._iso(export.fetched_at), "files": len(export.file_ids or []),
-                       "conversations": len(export.chat_ids or [])}}
+                       "conversations": len(export.chat_ids or []), "calendars": len(export.calendar_ids or [])}}
 
 
 README = """This archive is an export of files from a compliance case of a DockVault deployment.
@@ -584,6 +639,20 @@ What it holds
                                      files/ when it was exported too: find it by its id). The .txt is the same, to
                                      read. manifest.json lists each with its people, dates and SHA-256; one listed
                                      as "missing" or "left_case" is not here, as for files.
+  calendars/<person> <id>.json,      the calendars, if the export carries any: the events the case covers that take
+            .txt, .ics               place within its dates, their own and those they were invited to, as that person
+                                     sees them, with the answers and what was written with them. The .txt is the same,
+                                     to read; the .ics opens in a calendar program, with each time of a series by
+                                     itself. A long calendar goes on in "part 2" and so on. manifest.json lists each
+                                     calendar with how many events it has, how many of them could not be opened, and
+                                     how many the case could not show because they were changed after the person had
+                                     left, or deleted.
+                                     Some events say "cannot be opened by administrators": only the organiser and the
+                                     people invited can read what such an event says. This export has when it is, who
+                                     organised it and, where the person may see it, who was invited and what they
+                                     answered; it is not in the .ics. The text stays in the vault while a legal hold
+                                     keeps it. "text_sha384" in the .json, the SHA-384 of the text as the vault holds
+                                     it, shows whether a text that is handed over later is the one that was there.
   case.json                          the case: its number, purpose, legal basis, scope, auditor, approver and dates.
   SHA256SUMS                         the SHA-256 of every file above.
 
@@ -644,13 +713,16 @@ class ExportStream:
     has ended, as every download asks: the export stops there (Stopped)."""
 
     def __init__(self, db_factory: Callable, case_id, export_id, user_id, entries: List[Entry], *,
-                 chats: Iterable[Chat] = (), now: Optional[datetime] = None, session=None):
+                 chats: Iterable[Chat] = (), calendars: Iterable[Calendar] = (), now: Optional[datetime] = None,
+                 session=None):
         self._db_factory = db_factory
         self._session = session
         self.case_id, self.export_id, self.user_id = case_id, export_id, user_id
         self.entries = entries
         self.chats = list(chats)
         self.chats_done = 0
+        self.calendars = list(calendars)
+        self.calendars_done = 0
         self.now = now or ca.utcnow()
         self.files_done = 0
         self.bytes_done = 0
@@ -705,7 +777,8 @@ class ExportStream:
                     partial = {"partial_file_id": str(file_id)}
                 details = {"export_id": str(self.export_id), "file_count": self.files_done,
                            "bytes": self.bytes_done, "reason": self.reason or "stopped", **partial,
-                           **({"chats": self.chats_done} if self.chats else {})}
+                           **({"chats": self.chats_done} if self.chats else {}),
+                           **({"calendars": self.calendars_done} if self.calendars else {})}
                 _finish(self._db_factory, self.case_id, self.export_id, self.user_id, completed=False,
                         details=details)
 
@@ -834,6 +907,100 @@ class ExportStream:
         finally:
             db.close()
 
+    def _calendar_pages(self, calendar: Calendar) -> Iterator[List[dict]]:
+        """The calendar's events within the case's dates, the earliest first, a page at a time: the case and whom it
+        covers checked before each, and the page recorded before a key is opened. None when the case covers it no longer
+        (listed LEFT_CASE). An event deleted, or changed after they had left it, since it began is left out, and
+        counted."""
+        from app.core.models import User
+        person, ids, at = uuid.UUID(calendar.id), None, 0
+        while ids is None or at < len(ids):
+            db = self._db_factory()
+            try:
+                now = ca.utcnow()
+                case = self._case(db, now)
+                if person not in case_events.subjects(db, case):
+                    if ids is not None:
+                        raise Stopped(LEFT_CASE)    # half a calendar never passes for the whole of it
+                    calendar.status = LEFT_CASE
+                    return
+                if ids is None:
+                    its = calendars_of.calendar_of(db, case, person)
+                    ids = [event.id for event in calendars_of.in_order(case, its)]
+                    calendar.about = {"id": calendar.id, "username": ca._usernames(db, [person]).get(calendar.id),
+                                      "changed": its.changed, "deleted": its.deleted}
+                some = ids[at:at + EVENTS_AT_ONCE]
+                there = {event.id: event for event in calendars_of.in_order(
+                    case, calendars_of.calendar_of(db, case, person, some))}
+                standing = [i for i in some if i in there]
+                held = calendars_of.fits(db, standing)
+                if len(held) < len(standing):       # the rest of them begin the next page
+                    some = some[:some.index(standing[len(held)])]
+                at += len(some)
+                calendar.gone += len(some) - len(held)
+                user, page = db.get(User, self.user_id), []
+                try:
+                    ca.record(db, case, user, case_events.EXPORTED, resource_type="calendar", resource_id=person,
+                              details={"export_id": str(self.export_id), "events": len(held),
+                                       "item_ids": [str(i) for i in held]})
+                    if held:
+                        page = calendars_of.whole(db, case, user, person, [there[i] for i in held])
+                except ca.Refused as refused:
+                    raise Stopped(refused.reason)
+            finally:
+                db.close()
+            yield page
+
+    def _write_calendar(self, archive, sink, calendar: Calendar, taken: set) -> Iterator[bytes]:
+        """The calendar's three files: every field (.json), as text (.txt) and as a calendar file (.ics). They are
+        gathered as its pages are read, so that they agree and each key is opened once, and written when they grow large
+        (then others go on, "part 2") and at the end."""
+        from app.core import case_calendar_export as as_text
+        part, count, size, gathered = 1, 0, 0, None
+
+        def write() -> None:
+            name = calendar.arcname if part == 1 else unique_path(f"{calendar.arcname} part {part}", taken)
+            for ending, close in (("json", "\n]}\n"), ("txt", ""), ("ics", as_text.ICS_END)):
+                data = "".join([*gathered[ending], close]).encode("utf-8")
+                info = zipfile.ZipInfo(f"{name}.{ending}", date_time=_zip_time(self.now))
+                info.external_attr = 0o644 << 16
+                archive.writestr(info, data)
+                calendar.sums[info.filename] = hashlib.sha256(data).hexdigest()
+                self.bytes_done += len(data)
+
+        def begin() -> dict:
+            return {"json": ['{"calendar": ', json.dumps({**calendar.about, "part": part}, ensure_ascii=False),
+                             ', "events": ['], "txt": [as_text.head_text(calendar.about)], "ics": [as_text.ICS_HEAD]}
+
+        for page in self._calendar_pages(calendar):
+            if gathered is None:
+                name = safe_segment(_one_line(calendar.about["username"]), "calendar").replace(".", "_")
+                calendar.arcname = unique_path(f"calendars/{name} {calendar.id[:8]}", taken)
+                gathered = begin()
+            for event in page:
+                if size >= CALENDAR_PART_BYTES:
+                    write()
+                    yield sink.take()
+                    part, count, size = part + 1, 0, 0
+                    gathered = begin()
+                for ending, texts in (
+                        ("json", [(",\n" if count else "\n") + json.dumps(event, ensure_ascii=False)]),
+                        ("txt", [as_text.event_text(event, calendar.about["username"])]),
+                        ("ics", as_text.ics(event, self.now))):
+                    for text in texts:
+                        gathered[ending].append(text)
+                        size += len(text)
+                count += 1
+                calendar.events += 1
+                calendar.not_opened += event["why"] is not None
+            yield sink.take()                       # nothing, most often: the client is found gone all the same
+        if gathered is None:
+            return
+        write()
+        yield sink.take()
+        calendar.status = ca.LIVE
+        self.calendars_done += 1
+
     def _may_read(self, entry: Entry) -> bool:
         """Before each file: the case still gives its auditor access, and export (else the export stops: Stopped);
         and the file is still one the case may export, as the fetch checked it, now: else it is left out, listed
@@ -923,10 +1090,14 @@ class ExportStream:
             for chat in self.chats:
                 yield from self._write_chat(archive, sink, chat, taken)
                 sums += [(digest, name) for name, digest in chat.sums.items()]
+            for calendar in self.calendars:
+                yield from self._write_calendar(archive, sink, calendar, taken)
+                sums += [(digest, name) for name, digest in calendar.sums.items()]
             rows = manifest_rows(self.entries)
             manifest = json.dumps({"case_number": number, "case_id": str(self.case_id),
                                    "export_id": str(self.export_id), "fields": list(MANIFEST_FIELDS), "files": rows,
-                                   **({"chats": chat_rows(self.chats)} if self.chats else {})},
+                                   **({"chats": chat_rows(self.chats)} if self.chats else {}),
+                                   **({"calendars": calendar_rows(self.calendars)} if self.calendars else {})},
                                   indent=2, ensure_ascii=False).encode("utf-8") + b"\n"
             table = io.StringIO()
             writer = csv.writer(table, lineterminator="\r\n")
@@ -956,7 +1127,9 @@ class ExportStream:
             "left_case": sum(1 for e in self.entries if e.status == LEFT_CASE),
             "mismatched": sum(1 for e in self.entries if e.integrity == MISMATCH),
             **({"chats": self.chats_done, "messages": sum(c.messages for c in self.chats),
-                "chats_missing": len(self.chats) - self.chats_done} if self.chats else {})},
+                "chats_missing": len(self.chats) - self.chats_done} if self.chats else {}),
+            **({"calendars": self.calendars_done, "events": sum(c.events for c in self.calendars),
+                "calendars_missing": len(self.calendars) - self.calendars_done} if self.calendars else {})},
             manifest_sha256=manifest_sha256)
 
 
