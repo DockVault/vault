@@ -484,6 +484,7 @@
         file.doing = move ? 'Moving' : 'Copying';
         file.finishing = move ? 'Removing the original…' : 'Finalising…';
         file.asked = 0;
+        file.unsure = false;
         // Called by the uploader once the copy is stored. Answers null when all is done, or what is left to say
         // ({left, again}): ``again`` when removing the original may be tried once more. ``cancelled``: the person took
         // it back while the copy was being stored, so that a move leaves the original where it is.
@@ -509,7 +510,10 @@
         const move = entry.action === 'move';
         const where = quoted(entry.sourceVaultName || 'its vault');
         const newId = committed && committed.id;
-        const kept = (why, again) => (move ? { left: `Copied, but not removed from ${where}. ${why}`, again } : null);
+        // Once an answer was lost, a later refusal does not tell whether the original went with the first try.
+        const kept = (why, again) => (!move ? null : { left: `${file.unsure
+            ? `Copied. It is not known whether it was removed from ${where}.`
+            : `Copied, but not removed from ${where}.`} ${why}`, again });
         if (!newId) return kept('See that the copy is there, then remove the file yourself.', false);
         for (let tries = 0; ; tries++) {
             try {
@@ -526,6 +530,7 @@
                 return null;
             } catch (e) {
                 const status = e && e.status;
+                file.unsure = file.unsure || !!(e && e.unanswered);
                 if (e && (e.unanswered || status === 503) && tries < 3) {
                     await pause(WAITS_MS[tries + 1]);
                     continue;

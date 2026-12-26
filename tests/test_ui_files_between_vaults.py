@@ -344,6 +344,33 @@ def test_an_original_that_could_not_be_removed_is_said_and_removed_at_the_second
     assert len(w.rows(dst)) == 1 and w.said(fid) == ["file_move:success"]
 
 
+@pytest.mark.parametrize("then", ["refused", "lost again"])
+def test_where_the_answer_to_the_removal_was_lost_the_row_does_not_say_that_it_failed(w, then):
+    """The server removed the original, and the page never heard of it. Mutation: "not removed": it was."""
+    src, src_name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(w.page, src)
+    name = unique("unheard") + ".txt"
+    fid = w.put(src, name, b"went, and nobody was told")
+    asked = []
+
+    def unheard(route):
+        asked.append(1)
+        if len(asked) == 1:
+            route.fetch()
+        if len(asked) == 1 or then == "lost again":
+            route.abort("connectionreset")
+        else:
+            route.fulfill(status=403, json={"detail": "Not for you."})
+    w.page.route(re.compile(rf"/files/{fid}/carried"), unheard)
+    w.staged(src, fid, "move", dst)
+    row = _row(w.page, name)
+    why = "Not for you." if then == "refused" else "The connection was lost."
+    expect(row).to_contain_text(f'Copied. It is not known whether it was removed from "{src_name}". {why}',
+                                timeout=90000)
+    assert w.rows(src) == [] and len(w.rows(dst)) == 1
+
+
 @pytest.mark.parametrize("answer", ["late", "lost"])
 def test_a_move_cancelled_while_its_copy_is_being_stored_leaves_the_original(w, answer):
     """Cancel and the storing crossed: the copy stands. Mutations: the original removed all the same, though the person
