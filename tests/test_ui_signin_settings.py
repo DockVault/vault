@@ -45,7 +45,8 @@ def _save_with_the_password(page: Page, row, admin_creds):
 
 def test_the_page_says_where_passkeys_are_made_and_lists_the_settings(page: Page, admin_creds):
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    # WebKit reports a measuring that goes on in the next frame as an error, which it is not.
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc)))
     _open(page, admin_creds)
     line = page.locator("#signin-passkey-readiness")
     expect(line).to_be_visible()

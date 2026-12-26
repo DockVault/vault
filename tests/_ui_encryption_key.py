@@ -49,7 +49,8 @@ def leave_the_rest(page: Page):
 
 
 def close_the_accounts_key(page: Page):
-    page.locator(f"{ACCOUNTS} .close-modal-btn").first.click()
+    # By the keyboard: the window grows as its lines come in, and its buttons move away from a pointer.
+    page.locator(f"{ACCOUNTS} .close-modal-btn").first.press("Enter")
     expect(page.locator(ACCOUNTS)).to_be_hidden(timeout=5000)
 
 

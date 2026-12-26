@@ -25,6 +25,7 @@ from _settings_ui import open_drawer
 from _sf_helpers import enroll_totp, enrolled_admin, put_settings_allowing_longer_sessions, step_up_receipt, totp
 from conftest import ApiClient, BASE_URL, page_sign_in, unique
 from _ui_encryption_key import set_up_a_key
+from test_ui_sso_sign_in import kept_in
 
 pytestmark = pytest.mark.ui
 
@@ -329,7 +330,7 @@ def test_a_request_on_its_way_when_the_session_ends_cannot_write_into_the_new_pa
     names = [client.create_vault(name=unique("AnaHeld"))["name"] for _ in range(2)]
     try:
         errors = []
-        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("pageerror", kept_in(errors))
         page.goto("/")
         _sign_in(page, ana)
         page.wait_for_load_state("networkidle", timeout=15000)
@@ -648,7 +649,7 @@ def test_an_answer_that_comes_after_the_sign_out_does_nothing_on_the_page(page: 
     boss = admin.create_user(role="admin")
     try:
         errors = []
-        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("pageerror", kept_in(errors))
         page.goto("/")
         _sign_in(page, boss)
         held = _hold(page, "**/storage/stats")
@@ -818,7 +819,7 @@ def _open_the_vault(page: Page, vault_id: str):
 def _watch_downloads(page: Page) -> dict:
     seen = {"downloads": [], "errors": [], "failed": []}
     page.on("download", lambda d: seen["downloads"].append(d.suggested_filename))
-    page.on("pageerror", lambda exc: seen["errors"].append(str(exc)))
+    page.on("pageerror", kept_in(seen["errors"]))
     page.on("requestfailed", lambda r: seen["failed"].append(r.url) if "/download" in r.url else None)
     return seen
 

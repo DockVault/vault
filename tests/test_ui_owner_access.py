@@ -48,7 +48,8 @@ def _login(page: Page, user):
 
 def test_the_owner_reads_the_banner_opens_the_page_and_the_banner_goes(page: Page, world):
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    # WebKit reports a measuring that goes on in the next frame as an error, which it is not.
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc)))
     _login(page, world["olga"])
     banner = page.locator('#notice-banners .notice-banner[data-notice="compliance-access"]')
     expect(banner).to_be_visible(timeout=15000)
@@ -85,7 +86,8 @@ def test_the_owner_reads_the_banner_opens_the_page_and_the_banner_goes(page: Pag
 
 def test_a_member_sees_a_neutral_banner_on_the_vault(page: Page, world):
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    # WebKit reports a measuring that goes on in the next frame as an error, which it is not.
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc)))
     _login(page, world["mia"])
     page.evaluate("(id) => openVault(id)", world["vid"])
     banner = page.locator("#vault-review-banner")
@@ -128,7 +130,8 @@ def test_the_page_lists_a_name_revealed_from_the_owners_vault(page: Page, world)
     with when, who and the reason's category, never the reason's text."""
     from _account_change_helpers import psql
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    # WebKit reports a measuring that goes on in the next frame as an error, which it is not.
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc)))
     reveal = psql("INSERT INTO compliance_reveals (id, event_id, auditor_username, vault_id, reason_category, "
                   "reason_text_enc, created_at) VALUES (gen_random_uuid(), gen_random_uuid(), "
                   f"'{world['auditor']}', '{world['vid']}', 'regulator_request', 'not-a-sealed-reason', "
@@ -149,7 +152,8 @@ def test_a_case_past_its_records_time_says_its_list_of_files_opened_may_not_be_c
     """While a case's records are kept, an empty list of files opened says none were; past their time the case's
     audit rows follow the audit log's retention, and the page says the list may not be complete instead."""
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    # WebKit reports a measuring that goes on in the next frame as an error, which it is not.
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc)))
 
     def past_its_time(route):
         response = route.fetch()

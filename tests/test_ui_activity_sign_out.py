@@ -28,6 +28,7 @@ from _activity_ui import login, open_activity, rows, sign_in, sign_out, summary,
 from _recording_levels import levels_restored, store, wait_for  # noqa: F401 -- a fixture
 from _ui_hand_over import ANSWERED, SIGN_OUT_STANDS, expect_reason, replaced, sign_out_as, wait_replaced
 from conftest import ApiClient, unique
+from test_ui_sso_sign_in import kept_in
 
 pytestmark = pytest.mark.ui
 
@@ -64,7 +65,7 @@ def test_answers_for_the_person_who_signed_out_are_drawn_for_nobody(page: Page, 
     ada, ben = two_admins
     marker = unique("left-signed-out")
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", kept_in(errors))
     held, holding = [], {"on": True}
 
     def hold(route):
@@ -123,7 +124,7 @@ def test_a_step_on_its_way_at_a_sign_out_leaves_the_next_person_free_to_step(pag
     for _ in range(max(0, 30 - total)):       # more events than a page of 25 holds: a sign-in each
         ApiClient().login(ada["_username"], ada["_password"])
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("pageerror", kept_in(errors))
     login(page, ada)
     open_activity(page)
     page.select_option("#act-page-size", "25")

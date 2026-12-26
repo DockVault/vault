@@ -48,7 +48,8 @@ def _open_security(page: Page, admin_creds, width=1440, height=900):
 
 def test_the_compliance_steps_are_listed_as_always_required_without_a_switch(page: Page, admin_creds):
     errors = []
-    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    # WebKit reports a measuring that goes on in the next frame as an error, which it is not.
+    page.on("pageerror", lambda exc: None if "ResizeObserver loop" in str(exc) else errors.append(str(exc)))
     _open_security(page, admin_creds)
     box = page.locator("#mfa-fixed-table")
     expect(box).to_contain_text("Always required", timeout=10000)

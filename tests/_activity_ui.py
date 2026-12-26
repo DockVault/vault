@@ -46,7 +46,13 @@ def sign_out(page: Page):
         page.click("#dropdown-logout-btn")
 
 
+# After a sign-in the entries for the chats and the rooms come in above the Activity page's, each with its own answer,
+# and move it down: a press at that moment lands on another entry.
+ENTRIES_CAME = "async () => { for (const part of [window.Chat, window.Rooms]) if (part) await part.start(); }"
+
+
 def open_activity(page: Page):
+    page.evaluate(ENTRIES_CAME)
     open_drawer(page)   # on a phone; the menu button collapses the rail on a wide screen
     page.click('.sidebar-item[data-section="activity"]')
     expect(page.locator("#activity-section")).to_be_visible(timeout=10000)

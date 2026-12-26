@@ -523,6 +523,8 @@ def test_signing_out_drops_what_the_panel_held(page: Page, pair, admin, errors):
     # A room's channel with its Room files open: the reset drops the drag and what the panel showed, and the panel's
     # Escape goes too (on an overlay's width it would close a panel of a session that ended).
     page.reload()
+    # Its entry above too: it may come second, and moves this one down as it does.
+    expect(page.locator("#nav-chats")).to_be_visible(timeout=10000)
     expect(page.locator("#nav-rooms")).to_be_visible(timeout=10000)
     page.click("#nav-rooms")
     page.locator(".rooms-card", has_text=room["name"]).click()

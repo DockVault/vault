@@ -30,6 +30,7 @@ from playwright.sync_api import Page, expect
 from _chat_settings_live import put_chat_setting
 from conftest import ApiClient, BASE_URL, unique
 from test_ui_chat_files import _overlay_leaves_the_message_box
+from test_ui_sso_sign_in import kept_in
 
 pytestmark = pytest.mark.ui
 
@@ -109,7 +110,7 @@ def people(admin):
 def errors(page: Page):
     seen = []
     page.on("console", lambda m: seen.append(m.text) if m.type == "error" else None)
-    page.on("pageerror", lambda e: seen.append(str(e)))
+    page.on("pageerror", kept_in(seen))
     return seen
 
 
@@ -552,6 +553,7 @@ def test_a_message_that_fails_after_its_upload_is_sent_again_without_uploading(p
     page.route(MESSAGES, once)
 
     assert page.evaluate(DROP, ["minutes.txt"])["drop"]
+    expect(page.locator("#rooms-section .chat-chip", has_text="minutes.txt")).to_be_visible()
     text = page.locator("#rooms-section .chat-input")
     text.fill("minutes attached")
     text.press("Enter")
