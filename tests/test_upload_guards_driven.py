@@ -458,6 +458,7 @@ const radios = ['autorename', 'overwrite', 'rename'].map((value) => Object.assig
 const modal = Object.assign(part('upload-conflict-modal'), { querySelectorAll: () => radios,
     querySelector: () => radios.find((r) => r.checked) || null });
 const document = { getElementById: part };
+const forgetNamesAskedAbout = () => {};           // in a browser: test_ui_a_left_vault_is_forgotten.py
 let closeIt = null;                                // what Escape and a click beside the window call (dialogs.js)
 const window = { Dialogs: { own: (dialog, close) => { closeIt = close; } } };
 %s

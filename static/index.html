@@ -1664,7 +1664,7 @@
                         </div>
                         <div class="modal-body">
                             <div id="pfl-form">
-                                <p class="text-secondary mb-sm">Anyone with the link can download <strong id="pfl-target-name">this item</strong> — no sign-in. You can make a link stricter than its type allows, never looser.</p>
+                                <p class="text-secondary mb-sm">Anyone with the link can download <strong id="pfl-target-name" data-file-name>this item</strong> — no sign-in. You can make a link stricter than its type allows, never looser.</p>
                                 <div class="form-group">
                                     <label for="pfl-tag">Link type</label>
                                     <select id="pfl-tag" class="form-control"></select>
@@ -3606,7 +3606,7 @@
                             <button class="close-modal-btn modal-close" aria-label="Close">&times;</button>
                         </div>
                         <div class="modal-body">
-                            <p class="text-secondary text-sm mb-sm">Sharing: <span id="share-target-label" class="font-bold"></span></p>
+                            <p class="text-secondary text-sm mb-sm">Sharing: <span id="share-target-label" data-file-name class="font-bold"></span></p>
                             <div id="share-create-fields">
                                 <div class="form-group">
                                     <label for="share-tag-select">Classification tag</label>
@@ -4642,13 +4642,13 @@
                     <div class="modal-body">
                         <div class="form-group">
                             <label for="rename-name-input">Name</label>
-                            <input type="text" id="rename-name-input" class="form-control" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+                            <input type="text" id="rename-name-input" data-file-name class="form-control" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
                         </div>
                         <div class="form-group" id="rename-ext-wrap">
                             <label for="rename-ext-input">Extension</label>
                             <div class="rename-ext-row">
                                 <span class="rename-dot" aria-hidden="true">.</span>
-                                <input type="text" id="rename-ext-input" class="form-control" readonly autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" title="Double-click to change the extension">
+                                <input type="text" id="rename-ext-input" data-file-name class="form-control" readonly autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" title="Double-click to change the extension">
                             </div>
                             <p class="text-xs text-secondary" id="rename-ext-hint" style="margin:4px 0 0 0;">Double-click to change the extension.</p>
                         </div>
@@ -4849,18 +4849,18 @@
                         <button class="close-modal-btn modal-close" id="uc-close" aria-label="Close">×</button>
                     </div>
                     <div class="modal-body">
-                        <p class="mb-md">A file named <strong id="uc-name" class="mono"></strong> <span id="uc-what">already exists in this folder.</span></p>
+                        <p class="mb-md">A file named <strong id="uc-name" data-file-name class="mono"></strong> <span id="uc-what">already exists in this folder.</span></p>
                         <div class="form-group">
-                            <label class="radio-row"><input type="radio" name="uc-action" value="autorename" checked><span>Keep both — save as <span id="uc-auto" class="mono"></span></span></label>
+                            <label class="radio-row"><input type="radio" name="uc-action" value="autorename" checked><span>Keep both — save as <span id="uc-auto" data-file-name class="mono"></span></span></label>
                             <label class="radio-row"><input type="radio" name="uc-action" value="overwrite" aria-describedby="uc-links-end"><span id="uc-replace-label">Replace the existing file</span></label>
                             <p id="uc-links-end" class="text-sm text-secondary" style="margin: 0 0 var(--space-xs) 23px;">If you replace a file, shares and links of the old one stop working.</p>
                             <label class="radio-row"><input type="radio" name="uc-action" value="rename"><span>Rename to:</span></label>
-                            <input type="text" id="uc-rename" autocomplete="off" class="form-control mt-xs" disabled aria-describedby="uc-error">
+                            <input type="text" id="uc-rename" data-file-name autocomplete="off" class="form-control mt-xs" disabled aria-describedby="uc-error">
                             <p id="uc-error" class="alert alert-error mt-xs" role="alert" hidden></p>
                             <p id="uc-may-not" class="text-sm text-secondary mt-xs" hidden>You can add files here, but only somebody who may delete them can replace one.</p>
                         </div>
                         <label class="checkbox-row"><input type="checkbox" id="uc-applyall"><span id="uc-applyall-label">Apply to all remaining conflicts</span></label>
-                        <ul id="uc-others" class="text-sm" style="max-height: 9em; overflow-y: auto;" hidden></ul>
+                        <ul id="uc-others" data-file-name class="text-sm" style="max-height: 9em; overflow-y: auto;" hidden></ul>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn btn-secondary" id="uc-skip">Skip this file</button>
@@ -4987,7 +4987,7 @@
     <script src="/static/js/key-reminder.js?v=20261228a" integrity="sha384-Mb0EhXncDmM0ctlyJCmoJxrs4T9BSQBigaSyx4hm2l4D7U32qAYFcQh1a3vUEEP4"></script>
     <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
     <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-ruxspp2Z+g3bRYQfddttOhh8UgLyqDoiVUnwZ6S/QWbrUHuzNX5kKGds2ZLMTkVo"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-lyoyBaIMmVIgPVwWYQogvA1zHzPkV5+/Z5BuujutHliGKxZyw/VOJmBiK86aET4Q"></script>
+    <script src="/static/js/app.js?v=20261228a" integrity="sha384-+/ihtUcxm/kPFgU+rIODGCx3tsE3MZ94/AVpmt39zAEcmD7PMLNHmAOwhPSHVukL"></script>
     <script src="/static/js/follow.js?v=20261228a" integrity="sha384-mswvtxgQU/AkiGE0lGoHQH0NjmvbjvT83zT5zB/FoFUxzAqHSS/BhfofMnsA89Mx"></script>
     <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
     <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>

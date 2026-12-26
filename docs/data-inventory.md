@@ -1735,6 +1735,8 @@ What the browser keeps of the person signed in:
   next time the vault is opened there.
 - The password of a vault that somebody opened is kept no longer, neither in the tab's storage nor in the page's memory:
   the vault gives receipts for it (`dv_vault_receipts`, above).
+- Once a vault is left, the page no longer holds the names of its files and folders: not in its lists, its path, its search
+  or a closed window. Uploads that are under way keep theirs, and so does what was copied or cut.
 - The web app no longer writes the account's name, the name of an opened vault, what somebody searched for or the answer
   to a refused request to the browser's console.
 - What an administrator types about somebody else (the name, address and password of a new account, an invitation, a changed

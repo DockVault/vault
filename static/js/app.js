@@ -1197,6 +1197,7 @@ function showConfirm(message, title = 'Confirm Action', requireInput = null, con
         const cleanup = () => {
             if (confirmModalResolver === cancelHandler) confirmModalResolver = null;
             modal.classList.remove('active');
+            writeConfirmModal('', '');           // what was asked about often has a file's name in it
             // Clear here as well as in showPrompt, so "the field is empty once a dialog closes"
             // holds for both primitives rather than one. Today's requireInput callers pass a
             // username to type back, not a secret — but the two functions share one input, and an
@@ -1276,7 +1277,7 @@ function showPrompt(message, title = 'Enter value', options = {}) {
             inputEl.type = 'text';
             inputEl.style.display = 'none';
             inputEl.removeAttribute('aria-describedby');
-            writeConfirmProblem(null);
+            writeConfirmModal('', '');
             confirmBtn.removeEventListener('click', onConfirm);
             cancelBtn.removeEventListener('click', onCancel);
             closeBtn.removeEventListener('click', onCancel);
@@ -5735,22 +5736,14 @@ function logout(how, reason) {
     window.VaultGroups?.reset();
 
     // Tear down any open vault session + its watchers.
-    if (state.accessCheckInterval) { clearInterval(state.accessCheckInterval); state.accessCheckInterval = null; }
-    stopVaultFileWatch();
+    leaveOpenVault();
     forgetWhatIsGone();
-    state.currentVault = null;
-    state.currentVaultId = null;
-    state.currentFolderId = null;
-    state.currentPath = [];
-    state.vaultKey = null;
-    uncoverVault();
 
     // Drop the previous user's per-user CONTENT — in-memory AND its rendered DOM — so the NEXT user on
     // this shared tab can't briefly see it. showScreen('login-screen') only toggles
     // the .screen wrappers, so the dashboard's inner DOM (vault list, open file browser, dashboard tiles)
     // and the body-level upload tray survive the screen swap unless emptied here. Server authz is intact
     // (any click 403s); this closes the visual residue.
-    state.currentFiles = [];
     state.allVaults = [];
     state.dashboardVaults = null;   // the lanes' vaults, with any decrypted zero-knowledge names
     state.dashboardShared = null;
@@ -5758,14 +5751,13 @@ function logout(how, reason) {
     // What the server said of upload links for this person (on, and with which tags): the next person asks again.
     state._receiverPolicy = undefined;
     state._receiversEnabled = undefined;
-    state.selectedFileIds = new Set();
     try { clearMoveCopy(); } catch (_) {}          // move/copy clipboard + its floating bar
     try { uploadManager.reset(); } catch (_) {}    // upload tray items + DOM (no server cancels)
     // The transfers' slots (static/js/transfer_gate.js) are all free again for the next person, and what this person
     // had queued never starts: a download or upload waiting for their account key never ends once they have signed
     // out (see _zkSignOuts), so it would keep its slot for the life of the page.
     try { transferGate.reset(); } catch (_) {}
-    ['vaults-list', 'vault-files-grid', 'vault-files-table-body', 'receivers-list',
+    ['vaults-list', 'receivers-list',
      'dashboard-vaults-count', 'dashboard-storage', 'dashboard-temp-creds-count',
      'dashboard-users-count', 'lane-waiting', 'lane-favourites', 'lane-recent'].forEach(id => {
         const el = document.getElementById(id);
@@ -23121,7 +23113,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
         // vault is previewed from just its first window via a Range request. ZK content is decrypted
         // end-to-end in the browser, so a windowed range can't apply there: a big text file of a ZK
         // vault is refused as big media is, before anything is fetched.
-        const _meta = src ? { size: src.size } : (state.currentFiles || []).find(i => i.id === fileId);
+        const _meta = src ? { size: src.size } : of.item;
         const _sizeOf = (stored) => (stored && isZkVault(pv) ? zkPlainSize(stored) : stored || 0);
         const _fsize = _sizeOf(_meta && _meta.size);
         const _ext0 = (fileName.split('.').pop() || '').toLowerCase();
@@ -23366,6 +23358,7 @@ function showRenameDialog(currentName, type) {
         let settled = false;
         const cleanup = () => {
             modal.classList.remove('active');
+            forgetNamesAskedAbout();
             saveBtn.removeEventListener('click', onSave);
             cancelBtn.removeEventListener('click', onCancel);
             closeBtn.removeEventListener('click', onCancel);
@@ -24257,19 +24250,49 @@ async function openCoveredVault(typed) {
     }
 }
 
-function closeVault() {
-    goneLineOver();
+// The open vault is left, by whichever way: its watchers stop and the page forgets it. The names of its files and
+// folders go too, from the lists, the path and the search, so they do not stay in a page that shows something else.
+// An upload under way goes on: it keeps the file, its name and its vault's key itself, and so does a download.
+function leaveOpenVault() {
     if (state.accessCheckInterval) { clearInterval(state.accessCheckInterval); state.accessCheckInterval = null; }
     stopVaultFileWatch();
+    state.fileWatch = null;
     state.lastFilesSignature = null;
     state.canWriteCurrentVault = true;
-    state.tempVaultCaps = null;
     state.currentVault = null;
     state.currentVaultId = null;
     state.currentFolderId = null;
     state.currentPath = [];
+    state.currentFiles = [];
+    state.visibleFiles = [];
+    state.listed = null;
+    state.selectedFileIds = new Set();
+    state.filesFilter = '';
     state.vaultKey = null;
     uncoverVault();
+    ['vault-files-table-body', 'vault-files-grid', 'vault-breadcrumb', 'vault-view-title', 'vault-view-description']
+        .forEach((id) => document.getElementById(id)?.replaceChildren());
+    const search = document.getElementById('files-filter');
+    if (search) search.value = '';
+    const matches = document.getElementById('files-filter-status');
+    if (matches) matches.textContent = '';
+    forgetNamesAskedAbout();
+}
+
+// The windows that say a file's name keep it no longer than they are open (index.html marks the places). One that is
+// still open keeps it.
+function forgetNamesAskedAbout() {
+    document.querySelectorAll('.modal [data-file-name]').forEach((el) => {
+        if (el.closest('.modal.active')) return;
+        if ('value' in el) el.value = ''; else el.replaceChildren();
+    });
+    if (!document.getElementById('public-file-link-modal')?.classList.contains('active')) state._pflTarget = null;
+}
+
+function closeVault() {
+    goneLineOver();
+    leaveOpenVault();
+    state.tempVaultCaps = null;
     // Back to the section this vault was opened FROM. It was hardcoded to the vault list, so
     // leaving a drop vault opened from Upload links dropped the person onto a page they had never
     // been on and lost their place in the one they had.
@@ -26897,6 +26920,7 @@ function resolveUploadConflict(name, autoName, heldBy, standing) {
             if (answered) return;
             answered = true;
             modal.classList.remove('active');
+            forgetNamesAskedAbout();
             radios.forEach(r => r.removeEventListener('change', onRadio));
             confirmBtn.removeEventListener('click', onConfirm);
             skipBtn.removeEventListener('click', onSkip);
@@ -31839,6 +31863,7 @@ function closeModal() {
         modal.classList.remove('active');
     });
     closeFilePreview(); // free any in-memory decrypted preview blob
+    forgetNamesAskedAbout();
     clearCredentialInputsOnClose();
     if (typeof _stepUpSettle === 'function') _stepUpSettle(null);
 }
@@ -31920,21 +31945,9 @@ function cleanupPreviousView(newSection) {
         }
     }
     
-    // Leaving the open vault via the sidebar: stop its watchers and drop the
-    // in-memory password. The remembered-unlock entry (sessionStorage) still lets
-    // the user re-enter without a prompt while the unlock window is valid.
-    if (state.currentVault) {
-        if (state.accessCheckInterval) { clearInterval(state.accessCheckInterval); state.accessCheckInterval = null; }
-        stopVaultFileWatch();
-        state.lastFilesSignature = null;
-        state.canWriteCurrentVault = true;
-        state.currentVault = null;
-        state.currentVaultId = null;
-        state.currentFolderId = null;
-        state.currentPath = [];
-        state.vaultKey = null;
-        uncoverVault();
-    }
+    // Leaving the open vault via the sidebar. The receipt this tab keeps still lets the person in again without the
+    // password, for as long as they chose to be remembered.
+    if (state.currentVault) leaveOpenVault();
 }
 
 // ============================================================================
