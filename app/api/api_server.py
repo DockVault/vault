@@ -1799,8 +1799,8 @@ class UserResponse(BaseModel):
     # through a provider and never had a password, and one ends that for good (app/core/sso_only.py,
     # password_set_notes). Filled in by the admin users list; null for every other account.
     password_set_note: Optional[str] = None
-    # What they are told before setting it where the two of them are the only administrators
-    # (app/core/credential_changes.py, other_of_two). Filled in by the admin users list.
+    # What they are told before any change to how it signs in, where the two of them are the only administrators who
+    # can approve (app/core/credential_changes.py, other_of_two). Filled in by the admin users list.
     approvals_note: Optional[str] = None
     # The account's storage override in bytes: null = inherits the deployment default,
     # -1 = exempt, otherwise an exact budget. The effective number (and what the account has

@@ -588,7 +588,8 @@ def test_a_reset_link_of_ones_own_is_ones_own_doing(db, people, monkeypatch):
 
 # --------------------------------------------------------------------------- said before it is saved
 
-TWO = "For 14 days you two cannot approve for each other. Whoever runs the server can."
+TWO = ("For at least 14 days you two cannot approve for each other. Whoever runs the server can approve a sign-in "
+       "change, an auditor, a case or a legal hold.")
 
 
 def _said_of(db, viewer):
@@ -599,12 +600,17 @@ def _said_of(db, viewer):
 
 
 @pytest.mark.parametrize("third,said", [
-    (None, True), ("in the way", False), ("locked", True), ("deactivated", True), ("a user", True)])
+    (None, True), ("in the way", False), ("temporary", True), ("locked", True), ("deactivated", True), ("a user", True)])
 def test_the_users_page_says_when_two_administrators_stop_approving_for_each_other(db, people, third, said):
     if third is not None:
         carl = _user(db, "carl", m.RoleEnum.USER if third == "a user" else m.RoleEnum.ADMIN)
         carl.is_active, carl.is_locked = third != "deactivated", third == "locked"
+        if third == "temporary":        # made for a few hours, and gone after them: it never has the 14 days
+            carl.admin_run_id = uuid.uuid4().hex
+            admin_grants.record(db, carl.id, granted_by_id=None, granted_by_name=cc.HOST_OPERATOR)
         db.commit()
+        if third == "temporary":
+            assert _said_of(db, carl) == {} and cc.refusals(db, people.bob.id)[carl] == ind.NEW_ADMIN
     assert _said_of(db, people.mallory) == ({"bob": TWO} if said else {})
     assert _said_of(db, people.bob) == ({"mallory": TWO} if said else {})
     # And it is so: before, each could approve for the other; after, neither can until the 14 days are over.

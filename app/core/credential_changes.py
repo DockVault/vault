@@ -489,16 +489,20 @@ def approvers(db, requester_id, change: Optional[CredentialChange] = None, *, ta
     return [a for a, reason in found.items() if reason is None]
 
 
-# What the Users page says before one of two administrators sets the other's password.
-TWO_NOTE = (f"For {WINDOW.days} days you two cannot approve for each other. Whoever runs the server can.")
+# What the Users page says before one of two administrators changes how the other signs in. "At least": a new password
+# or a reset link counts until 14 days after the other chose a password of their own. The host (dockvault.py accounts
+# and cases) decides the four that are named; it extends no case, releases no hold and changes no directory.
+TWO_NOTE = (f"For at least {WINDOW.days} days you two cannot approve for each other. Whoever runs the server can approve "
+            "a sign-in change, an auditor, a case or a legal hold.")
 
 
 def other_of_two(db, admin_id):
-    """The account of the other administrator, where two can act and ``admin_id`` is one of them; else None. None as well
-    where one of the two made the other an administrator: those never approve for each other, so nothing ends."""
-    from app.core import admin_grants
+    """The account of the other administrator, where two can approve and ``admin_id`` is one of them; else None (a
+    temporary administrator never has the 14 days it takes, so one more of those changes nothing). None as well where
+    one of the two made the other an administrator: those never approve for each other, so nothing ends."""
+    from app.core import admin_grants, run_admins
     pair = [a.id for a in db.query(User).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all()
-            if can_approve(a)]
+            if can_approve(a) and not run_admins.is_one(a)]
     if len(pair) != 2 or admin_id not in pair:
         return None
     other = pair[1 - pair.index(admin_id)]

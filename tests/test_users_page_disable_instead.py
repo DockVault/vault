@@ -97,7 +97,7 @@ const fields = { 'edit-user-id': { value: 'u-cy' }, 'edit-user-email': { value: 
                  'edit-user-role': { value: 'user' }, 'edit-user-active': { checked: false } };
 const document = { getElementById: (id) => fields[id] };
 const usersView = { users: [{ id: 'u-cy', username: 'cy', email: null, role: 'user', is_active: true }] };
-const pendingApproval = () => false, addQuotaChange = () => {}, closeModal = () => {};
+const askFirst = () => false, addQuotaChange = () => {}, closeModal = () => {};
 let submit;
 const editUserForm = { addEventListener: (_what, f) => { submit = f; } };
 """ + handler + r"""

@@ -164,7 +164,8 @@ out({ before, lines: lines(), badge: renderUserRow(carol).includes('Passkey requ
 NEVER = ("carol was made at its first sign-in through Okta and has never had a password. With one, this account "
          "keeps a password from now on, also if Okta later stops letting the accounts it makes set one.")
 
-TWO = "For 14 days you two cannot approve for each other. Whoever runs the server can."
+TWO = ("For at least 14 days you two cannot approve for each other. Whoever runs the server can approve a sign-in "
+       "change, an auditor, a case or a legal hold.")
 
 _DIALOG = r"""
 for (const id of ['change-password-user-id', 'change-password-new', 'change-password-confirm', 'change-password-modal',
@@ -206,6 +207,76 @@ out({ bob, rest, carol: shown('change-password-approvals'), asked });
     assert got["rest"]["hidden"] is True
     assert got["carol"] == {"text": "", "hidden": True, "display": "none"}
     assert got["asked"] == []
+
+
+def _edit_forms_save():
+    js = APP_JS.read_text(encoding="utf-8")
+    start = js.index("        editUserForm.addEventListener('submit', async (e) => {")
+    return js[start:js.index("\n        });\n", start) + len("\n        });\n")]
+
+
+_CHANGES = r"""
+usersView.users.push({ id: 'u-bob', username: 'bob', role: 'admin', groups: [], is_active: true, email: 'bob@example.test',
+                       approvals_note: '""" + TWO + r"""' });
+const window = {}, addQuotaChange = () => {}, closeModal = () => {}, loadUsers = async () => {};
+for (const u of usersView.users) for (const cls of ['copy-reset-link-btn', 'send-reset-link-btn']) {
+    const b = document.createElement('button');
+    b.className = cls;
+    b.id = cls + u.id;
+    b.setAttribute('data-user-id', u.id);
+    b.setAttribute('data-username', u.username);
+    document.body.appendChild(b);
+}
+for (const id of ['edit-user-id', 'edit-user-email', 'edit-user-role', 'edit-user-active']) {
+    const field = document.createElement('input');
+    field.id = id;
+    document.body.appendChild(field);
+}
+attachUserListeners();
+const typed = { id: 'users', querySelector: (s) => ({ value: s.includes('ssh-key-name') ? 'laptop' : 'ssh-ed25519 AAAA' }) };
+let save;
+const editUserForm = { addEventListener: (_what, f) => { save = f; } };
+""" + _edit_forms_save() + r"""
+const changes = {
+    copied: (u) => { document.getElementById('copy-reset-link-btn' + u.id).click(); },
+    sent: (u) => { document.getElementById('send-reset-link-btn' + u.id).click(); },
+    factor: (u) => resetUserSecondFactor(u.id),
+    key: (u) => addSshKey(u.id, typed),
+    key_gone: (u) => deleteSshKey(u.id, 'k1', 'laptop', typed),
+    address: (u, now = 'new@example.test') => {
+        for (const [id, value] of [['id', u.id], ['email', now], ['role', u.role]])
+            document.getElementById('edit-user-' + id).value = value;
+        document.getElementById('edit-user-active').checked = true;
+        return save({ preventDefault() {} });
+    },
+    same_address: (u) => changes.address(u, u.email),
+};
+const seen = {};
+for (const u of usersView.users) for (const [what, change] of Object.entries(changes)) {
+    asked.length = confirms.length = 0;
+    await change(u);
+    await tick();
+    seen[u.username + ' ' + what] = { said: confirms.map((c) => c[0]), title: (confirms[0] || [])[1], sent: asked.length };
+}
+out(seen);
+"""
+
+
+def test_whatever_changes_how_the_other_administrator_signs_in_says_it_first():
+    """Every change that stops the two of them approving for each other, asked about before it is sent (each question
+    was declined here). An address or a key that changes nothing between them is saved without a question, as before;
+    taking a key away is no change to how somebody signs in that the vault counts, and says nothing of it."""
+    seen = _node(_CHANGES, ("_changedBy", "pendingApproval", "askFirst", "confirmCredentialChange", "fillSsoStandingBadges",
+                            "attachUserListeners", "_passkeysCounted", "_passkeysHeld", "_resetEnds",
+                            "resetUserSecondFactor", "addSshKey", "deleteSshKey"))
+    for what in ("copied", "sent", "factor", "key", "address"):
+        bob, carol = seen[f"bob {what}"], seen[f"carol {what}"]
+        (said,) = bob["said"]
+        assert said.endswith(" " + TWO) and "bob" in said and bob["title"] and bob["sent"] == 0, what
+        assert not any(TWO in c for c in carol["said"]), what
+        assert (carol["said"] == [], carol["sent"]) == ((True, 1) if what in ("key", "address") else (False, 0)), what
+    assert TWO not in seen["bob key_gone"]["said"][0]
+    assert seen["bob same_address"] == {"said": [], "sent": 1}
 
 
 def test_the_new_password_field_is_described_by_the_note_and_the_password_rule():

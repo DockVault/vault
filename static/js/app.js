@@ -10003,12 +10003,19 @@ function pendingApproval(u) {
     return ends && ends > new Date() ? c : null;
 }
 
+// Whether a change to someone's sign-in details that is otherwise made without a question is asked about first: it
+// waits for another administrator, or the two of them, the only administrators, then approve nothing for each other
+// for a while (GET /users approvals_note).
+function askFirst(u) {
+    return !!(pendingApproval(u) || (u && u.approvals_note));
+}
+
 // Confirm a change to someone's sign-in details. When it will be held, say so BEFORE it is sent, in
 // place of a confirmation that reads as if it will happen: `outcome` finishes "... only when another
 // administrator approves it" ("This link is created"); `after` is said last. `choice` as showConfirm takes it.
 function confirmCredentialChange(u, outcome, message, title, after, choice) {
     const c = pendingApproval(u);
-    if (!c) return showConfirm(message, title, null, null, choice);
+    if (!c) return showConfirm([message, u && u.approvals_note].filter(Boolean).join(' '), title, null, null, choice);
     const who = _changedBy(c.by);
     return showConfirm(who + ' already changed ' + u.username + '’s sign-in details on ' + formatDayMonth(c.at)
         + '. ' + outcome + ' only when another administrator approves it.' + (after ? ' ' + after : ''),
@@ -11017,7 +11024,8 @@ async function addSshKey(userId, root = document) {
         return;
     }
     const u = (usersView.users || []).find(x => x.id === userId);
-    if (pendingApproval(u) && !await confirmCredentialChange(u, 'The key is added')) return;
+    if (askFirst(u) && !await confirmCredentialChange(u, 'The key is added',
+        'Add an SSH key to the account of ' + u.username + '?', 'Add SSH key?')) return;
     try {
         const r = await apiRequest(`/users/${userId}/ssh-keys`, { method: 'POST', body: JSON.stringify({ name, public_key: publicKey }) });
         if (nameEl) nameEl.value = '';
@@ -33680,8 +33688,9 @@ document.addEventListener('DOMContentLoaded', () => {
             const role = document.getElementById('edit-user-role').value;
             const isActive = document.getElementById('edit-user-active').checked;
             const u = (usersView.users || []).find(x => x.id === userId);
-            if (u && (email.trim() || null) !== (u.email || null) && pendingApproval(u)
-                && !await confirmCredentialChange(u, 'The new address is saved', null, null, 'Your other changes are saved now.')) return;
+            if (u && (email.trim() || null) !== (u.email || null) && askFirst(u)
+                && !await confirmCredentialChange(u, 'The new address is saved', 'Change the email address of ' + u.username
+                    + '?', 'Change the address?', 'Your other changes are saved now.')) return;
             if (u && role === 'admin' && u.role !== 'admin' && !await confirmPromotion(u)) return;
 
             // Disabling an account takes away what enabling it does not give back: say so first.
