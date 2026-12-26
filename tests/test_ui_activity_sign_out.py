@@ -199,7 +199,7 @@ def test_the_vault_unlocks_of_the_person_who_signed_out_are_forgotten(page: Page
     page.set_viewport_size({"width": 1440, "height": 900})
     page.goto("/")
     sign_in(page, {"_username": admin_creds["username"], "_password": admin_creds["password"]})
-    page.goto(f"/#activity?ev={row_id}")
+    page.evaluate("(to) => { location.hash = to; }", f"#activity?ev={row_id}")   # as a link: see test_ui_chat_layout
     page.reload()
     detail = page.locator("#act-detail")
     form = detail.locator("form.act-unlock")

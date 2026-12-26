@@ -624,7 +624,8 @@ def test_the_vault_as_an_overlay_and_as_a_phones_sheet(page: Page, pair, browser
     phone = ctx.new_page()
     try:
         _login(phone, ada["_username"], ada["_password"])
-        phone.goto(f"/#chat={cid}")                                             # the menu is folded away on a phone
+        # The menu is folded away on a phone. A link in the page, not an address typed: see test_ui_chat_layout.
+        phone.evaluate("(to) => { location.hash = to; }", f"#chat={cid}")
         expect(phone.locator(".chat-main .chat-input")).to_be_visible(timeout=15000)
         phone.locator(".chat-main .chat-input").fill("draft kept")
         sheet = _open_panel(phone)
