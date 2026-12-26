@@ -5,12 +5,14 @@
 // and prints a line for each: { "result": ... }, or { "error": ... } when the step threw. tests/test_call_keys.py
 // drives it, and holds as many tabs in one process as it wants.
 //
-// The page hands the module its cryptography. Here that is WebCrypto, noble's hybrid KEM from the test-only bundle
-// (tests/js/vendor/noble-hybrid-test.js), and HPKE's key schedule written out below on the platform's HMAC.
+// The page hands the module its cryptography. Here that is, for each tab as it joins, one of two: the page's own
+// (static/js/call_primitives.js), or one written for these tests: WebCrypto, noble's hybrid KEM from the test-only
+// bundle (tests/js/vendor/noble-hybrid-test.js), and HPKE's key schedule written out below on the platform's HMAC.
 //
 // Steps; every byte string is hex, every tab has a name of the test's own:
 //   {"do": "random", "values": [...]}                 the next random values, in order; real ones after that
-//   {"do": "join", "tab", "call", "seed"}             a tab joins; the seed of its key pair, or a random one
+//   {"do": "join", "tab", "call", "seed", "with"}     a tab joins; the seed of its key pair, or a random one; with the
+//                                                     functions of the "page", or those of the "tests"
 //   {"do": "begins", "tab", "call"}                   the id of a call that had none when its tab joined
 //   {"do": "offer" | "again" | "close", "tab", "to", "kind", "mine"}
 //   {"do": "offered" | "answered", "tab", "to", "kind", "message", "mine"}
@@ -20,7 +22,8 @@
 //   {"do": "make" | "take", "tab", "message"} and {"do": "sealFor", "tab", "to"}
 //   {"do": "begin", "tab", "round", "people"}, {"do": "promised" | "showed", "tab", "name", "value"}, {"do": "stop"}
 //   {"do": "listed", "tab", "people"}, {"do": "heard", "tab", "round", "name", "fits"}, {"do": "state", "tab"}
-//   {"do": "leave", "tab"}                            how many pairs still hold something afterwards
+//   {"do": "leave", "tab"}                            how many pairs still hold something afterwards, and whether the
+//                                                     private key was given back to be forgotten
 //   {"do": "count", "tab"}    how many connections the tab has counted
 //   {"do": "together", "steps": [...]}                started at the same moment
 //   {"do": "inTurn", "steps": [...]}                  one after the other, to stand beside others in "together"
@@ -44,6 +47,7 @@ const nodeCrypto = require('crypto');
 
 const ROOT = path.resolve(__dirname, '../..');
 const CallKeys = require(path.join(ROOT, 'static/js/call_keys.js'));
+const { pageFunctions } = require(path.join(ROOT, 'tests/js/call_page_functions.js'));
 
 function load(file, name) {
     const context = { crypto: nodeCrypto.webcrypto };
@@ -103,27 +107,16 @@ function draw(length) {
     return value;
 }
 const seeds = [];
-const primitives = {
-    random: async length => {
-        const value = draw(length);
-        if (length === 32) drawn.push(value);
-        return value;
-    },
+const written = {
+    random: async length => draw(length),
     sha384: async bytes => new Uint8Array(await nodeCrypto.webcrypto.subtle.digest('SHA-384', bytes)),
     async hkdfSha384(secret, salt, info, length) {
-        if (Buffer.from(info).includes('dv-call-secret')) {
-            usedKeys.push(secret);
-            if (gate.shut) {
-                gate.shut.ask();
-                await gate.shut.open;
-            }
-        }
         const key = await nodeCrypto.webcrypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveBits']);
         const how = { name: 'HKDF', hash: 'SHA-384', salt, info };
         return new Uint8Array(await nodeCrypto.webcrypto.subtle.deriveBits(how, key, length * 8));
     },
-    aesGcmSeal: (key, nonce, bytes) => { usedKeys.push(key); return aes('encrypt', key, nonce, bytes); },
-    aesGcmOpen: (key, nonce, sealed) => { usedKeys.push(key); return aes('decrypt', key, nonce, sealed); },
+    aesGcmSeal: (key, nonce, bytes) => aes('encrypt', key, nonce, bytes),
+    aesGcmOpen: (key, nonce, sealed) => aes('decrypt', key, nonce, sealed),
     async newKeyPair() {
         const seed = seeds.shift() || Uint8Array.from(nodeCrypto.randomBytes(32));
         return { publicKey: Uint8Array.from(kem.keygen(seed).publicKey), privateKey: seed };
@@ -135,11 +128,75 @@ const primitives = {
     },
     async openFrom(privateKey, info, sealed) {
         const { key, nonce } = schedule(kem.decapsulate(sealed.slice(0, 1665), privateKey), info);
-        const half = await aes('decrypt', key, nonce, sealed.subarray(1665));
+        return aes('decrypt', key, nonce, sealed.subarray(1665));
+    },
+    forget: async privateKey => { privateKey.fill(0); },
+    ready: async () => {},
+};
+// In the page a new key pair is a draw of 32 bytes from the browser's random source, which the test may give. What a seal
+// draws is one value for the tests' functions, ML-KEM's 32 bytes and a scalar of P-384; the page draws the 32 bytes and
+// has the browser make the one-time key of P-384. So the value given for a seal is taken apart here.
+const SEAL_DRAW = 80;
+const P384 = { name: 'ECDH', namedCurve: 'P-384' };
+async function oneTimeKey(scalar) {
+    const { subtle } = nodeCrypto.webcrypto, ecdh = nodeCrypto.createECDH('secp384r1');
+    ecdh.setPrivateKey(scalar);
+    const point = ecdh.getPublicKey(), url = bytes => bytes.toString('base64url');
+    const jwk = { kty: 'EC', crv: 'P-384', x: url(point.subarray(1, 49)), y: url(point.subarray(49)) };
+    return {
+        publicKey: await subtle.importKey('jwk', jwk, P384, true, []),
+        privateKey: await subtle.importKey('jwk', { ...jwk, d: url(scalar) }, P384, false, ['deriveBits']),
+    };
+}
+const subtleOfThePage = new Proxy(nodeCrypto.webcrypto.subtle, {
+    get(target, name) {
+        if (name !== 'generateKey') return typeof target[name] === 'function' ? target[name].bind(target) : target[name];
+        return async (...args) => {
+            const given = queue.length ? Buffer.from(queue[0], 'hex') : null;
+            if (!given || given.length !== SEAL_DRAW || args[0].namedCurve !== 'P-384') return target.generateKey(...args);
+            queue[0] = given.subarray(0, 32).toString('hex');
+            return oneTimeKey(given.subarray(32));
+        };
+    },
+});
+const seedOfThePage = [];
+const ofThePage = pageFunctions({
+    subtle: subtleOfThePage, random: length => (length === 32 && seedOfThePage.shift()) || draw(length),
+}).functions;
+const forgotten = [];
+
+/** The functions, and what the tests ask about their use. */
+const watched = functions => ({
+    ...functions,
+    random: async length => {
+        const value = await functions.random(length);
+        if (length === 32) drawn.push(value);
+        return value;
+    },
+    async hkdfSha384(secret, salt, info, length) {
+        if (Buffer.from(info).includes('dv-call-secret')) {
+            usedKeys.push(secret);
+            if (gate.shut) {
+                gate.shut.ask();
+                await gate.shut.open;
+            }
+        }
+        return functions.hkdfSha384(secret, salt, info, length);
+    },
+    aesGcmSeal: (key, nonce, bytes) => { usedKeys.push(key); return functions.aesGcmSeal(key, nonce, bytes); },
+    aesGcmOpen: (key, nonce, sealed) => { usedKeys.push(key); return functions.aesGcmOpen(key, nonce, sealed); },
+    newKeyPair() {
+        if (functions === ofThePage && seeds.length) seedOfThePage.push(seeds.shift());
+        return functions.newKeyPair();
+    },
+    async openFrom(privateKey, info, sealed) {
+        const half = await functions.openFrom(privateKey, info, sealed);
         openedHalves.push(half);
         return half;
     },
-};
+    async forget(privateKey) { forgotten.push(privateKey); await functions.forget(privateKey); },
+});
+const primitives = { tests: watched(written), page: watched(ofThePage) };
 
 // ---- Random orders of what happens to a check --------------------------------------------------------------------
 
@@ -340,7 +397,7 @@ const steps = {
     random: step => { queue.push(...step.values); return queue.length; },
     async join(step) {
         if (step.seed) seeds.push(raw(step.seed));
-        const tab = await CallKeys.join(primitives, step.call);
+        const tab = await CallKeys.join(primitives[step.with], step.call);
         tabs.set(step.tab, tab);
         return { publicKey: tab.publicKey, name: tab.name };
     },
@@ -375,9 +432,9 @@ const steps = {
     state: step => tabs.get(step.tab).checks.state(),
     suspicious: step => tabs.get(step.tab).checks.suspicious,
     async leave(step) {
-        const tab = tabs.get(step.tab), pairs = [...tab.pairs.values()];
+        const tab = tabs.get(step.tab), pairs = [...tab.pairs.values()], key = tab.privateKey;
         await tab.leave();
-        return pairs.filter(pair => pair.secret || pair.now).length;
+        return { left: pairs.filter(pair => pair.secret || pair.now).length, forgotten: forgotten.includes(key) };
     },
     holds: async step => Boolean((await pairOf(step)).secret),
     keysLeft: () => usedKeys.filter(key => key.some(byte => byte !== 0)).length,
@@ -397,7 +454,7 @@ const steps = {
     openedZeroed: () => zeroed(openedHalves),
     pass: step => { clock += step.ms; return clock; },
     orders: playOrders,
-    hash: async step => CallKeys[step.which](primitives, step.people, step.keeper),
+    hash: async step => CallKeys[step.which](primitives.page, step.people, step.keeper),
 };
 
 const lines = require('readline').createInterface({ input: process.stdin });

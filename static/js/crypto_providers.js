@@ -122,6 +122,12 @@ const CryptoProviders = (() => {
         'proof.key-change': { suite: 'dv-proof-key-change-v1' },
         // A challenge sealed to a hybrid key, and the MAC that answers it. HPKE's own HMACs are the same algorithm.
         'proof.possession': { suite: 'dv-proof-registration-hybrid-v1', unlisted: { hash: 'SHA-384' } },
+        // A call (static/js/call_primitives.js): half of a secret sealed to the key the other browser made for it, with
+        // HPKE's own HMACs; the secrets themselves; and every hash of a call, those of the check by voice among them.
+        // The frames are the worker's own (static/js/call_frames.worker.js).
+        'call.half': { suite: 'dv-call-half-mlkem1024-p384-v1', unlisted: { mac: 'HMAC-SHA384' } },
+        'call.secret': { suite: 'dv-call-secret-sha384-gcm-v1' },
+        'call.check': { suite: 'dv-call-check-sha384-v1' },
         'check.dek': { suite: 'dv-keycheck-dek-v1' },
         // The tag is a MAC over a digest of what the rotation installs.
         'check.lineage': { suite: 'dv-keycheck-lineage-v1', unlisted: { hash: 'SHA-256' } },

@@ -41,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / "tests" / "js" / "crypto_providers.js"
 MODULE = ROOT / "static" / "js" / "crypto_providers.js"
 CLIENT = ROOT / "static" / "js" / "ecc_crypto.js"
+CALLS = ROOT / "static" / "js" / "call_primitives.js"
 INDEX = ROOT / "static" / "index.html"
 FAMILIES = ("kem", "kem-hybrid", "kdf", "mac", "aead", "key-wrap", "hash")
 # Each provider by its place in the set: a family with a second provider has a second place.
@@ -59,6 +60,7 @@ UNLISTED = {
     "check.lineage": {"hash": "SHA-256"},
     **{use: {"mac": "HMAC-SHA384", "hash": "SHA-384"} for use in HYBRID_WRAPS},
     "proof.possession": {"hash": "SHA-384"},
+    "call.half": {"mac": "HMAC-SHA384"},
 }
 
 # A use whose suite the registry still reserves: the code is here, and nothing reaches it until the registry says so.
@@ -365,8 +367,9 @@ def test_the_table_of_uses_cannot_be_changed_by_the_page(seen):
     }
 
 
-def test_every_suite_the_browser_module_implements_has_a_use_and_no_other_suite_does(seen):
-    browser = {s.name for s in crypto_suites.REGISTRY.suites if "static/js/ecc_crypto.js" in s.source}
+def test_every_suite_the_browser_modules_implement_has_a_use_and_no_other_suite_does(seen):
+    browser = {s.name for s in crypto_suites.REGISTRY.suites
+               if {"static/js/ecc_crypto.js", "static/js/call_primitives.js"} & set(s.source)}
     table = seen["selection"]["table"]
     reserved = _reserved(table)
     assert reserved <= MAY_BE_RESERVED
@@ -681,13 +684,19 @@ def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
         assert (suite.id, suite.params["info_label"]) == (number, label), name
         named.add(name)
     assert calls > 100 and passed_on > 20
-    assert named == uses
+    # The functions of a call are in a file of their own, over the same providers.
+    calls_file = CALLS.read_text(encoding="utf-8")
+    of_calls = set(re.findall(r"\.(?:hybridKem|kdf|mac|aead|hash)\('([^']*)'\)", calls_file))
+    assert of_calls == {name for name in uses if name.startswith("call.")} and len(of_calls) == 3
+    assert not named & of_calls
+    assert named | of_calls == uses
     for suite in crypto_suites.REGISTRY.suites:
-        assert suite.name not in source, suite.name
+        assert suite.name not in source and suite.name not in calls_file, suite.name
 
 
 def test_the_page_loads_the_registry_and_the_providers_before_the_crypto_module():
     index = INDEX.read_text(encoding="utf-8")
-    tags = re.findall(r'<script src="/static/js/(crypto_suites|crypto_providers|ecc_crypto)\.js\?v=\d{8}[a-z]"'
-                      r' integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', index)
-    assert tags == ["crypto_suites", "crypto_providers", "ecc_crypto"]
+    tags = re.findall(r'<script src="/static/js/(crypto_suites|crypto_providers|ecc_crypto|app|call_primitives|call_crypto)'
+                      r'\.js\?v=\d{8}[a-z]" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', index)
+    # The functions of a call take the page's crypto module and app.js's loader of its library as they load.
+    assert tags == ["crypto_suites", "crypto_providers", "ecc_crypto", "app", "call_primitives", "call_crypto"]

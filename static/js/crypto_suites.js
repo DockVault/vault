@@ -698,14 +698,14 @@ const CryptoSuites = (() => {
       "key_suite": "dv-key-mlkem1024-p384-cg", "body": "hpke",
       "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"info_label": "dv-call-half", "half_length": 32},
-      "source": ["static/js/call_keys.js"]
+      "source": ["static/js/call_keys.js", "static/js/call_primitives.js"]
     },
     {
       "id": "0x0262", "name": "dv-call-secret-sha384-gcm-v1", "kind": "call-secret", "status": "preferred",
       "summary": "The secrets of a call. Two browsers derive the one they share from both halves, bound to a hash of everything the two seals named. In a call through a media server one browser makes the call's secret and seals it for each other browser under a key derived from the secret the two share and bound to a hash of the list of who is in the call; a mark derived from a secret tells whether two browsers hold the same one.",
       "components": [{"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "hash", "alg": "SHA-384", "spec": "FIPS 180-4"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"pair_label": "dv-call-pair v1", "secret_label": "dv-call-secret v1", "list_label": "dv-call-list v1", "mark_label": "dv-call-mark v1", "secret_length": 32, "mark_length": 16},
-      "source": ["static/js/call_keys.js"]
+      "source": ["static/js/call_keys.js", "static/js/call_primitives.js"]
     },
     {
       "id": "0x0301", "name": "dv-content-zk-gcm-legacy", "kind": "content-zk", "status": "legacy-read-only",
@@ -931,7 +931,7 @@ const CryptoSuites = (() => {
       "summary": "The check by voice: every browser in the call first promises a random value by its SHA-384 hash and then shows it; the eight digits all of them show come from a SHA-384 hash over the call, the round, everybody's name and key as this browser holds them, and all the values. Whoever stands between two people makes the numbers differ, all but once in a hundred million rounds.",
       "components": [{"role": "hash", "alg": "SHA-384", "spec": "FIPS 180-4"}],
       "params": {"people_label": "dv-call-people v1", "promise_label": "dv-call-check v1", "code_label": "dv-call-code v1", "digits": 8},
-      "source": ["static/js/call_keys.js"]
+      "source": ["static/js/call_keys.js", "static/js/call_primitives.js"]
     },
     {
       "id": "0x0731", "name": "dv-pkce-s256", "kind": "pkce", "status": "preferred",

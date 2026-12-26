@@ -2,7 +2,7 @@
 
 // Several tabs of one group call through a media server in one Node process, with a pretended vault between them: the
 // list, the keys, the secret and the frame worker of the page (static/js/call_list.js, call_keys.js, call_secret.js,
-// call_frames.worker.js) are the real ones, with the cryptography of the browser tests. Pretended are the vault, which
+// call_frames.worker.js) are the real ones, with the page's own cryptography. Pretended are the vault, which
 // follows the main rules of app/core/call_list.py, and the media server, which hands each frame to everybody else.
 // tests/test_call_secret.py drives it.
 //
@@ -21,8 +21,7 @@ const ROOT = path.resolve(__dirname, '../..');
 const run = (file) => vm.runInThisContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), { filename: file });
 
 globalThis.window = globalThis;
-run('tests/js/vendor/noble-hybrid-test.js');
-run('tests/js/call_primitives.js');
+globalThis.CallPrimitives = require('./call_page_functions.js').pageFunctions().functions;
 const CallKeys = require(path.join(ROOT, 'static/js/call_keys.js'));
 globalThis.CallKeys = CallKeys;
 const CallList = require(path.join(ROOT, 'static/js/call_list.js'));

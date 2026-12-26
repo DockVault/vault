@@ -2,7 +2,7 @@
 
 // Several tabs of one encrypted group call in one Node process, with a pretended vault between them: the page's own
 // list, keys and connections (static/js/call_list.js, call_keys.js, group_call_crypto.js) are the real ones, with the
-// cryptography of the browser tests. Pretended are the browser's connections, which only exchange their texts and
+// page's own cryptography. Pretended are the browser's connections, which only exchange their texts and
 // notice when two of them name each other's certificate, and the frame worker, of which only the secrets it was given
 // are kept. tests/test_group_call_crypto.py drives it; tests/test_group_call_sign.py drives the page's sign and check.
 //
@@ -19,8 +19,7 @@ const ROOT = path.resolve(__dirname, '../..');
 const run = (file) => vm.runInThisContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), { filename: file });
 
 globalThis.window = globalThis;
-run('tests/js/vendor/noble-hybrid-test.js');
-run('tests/js/call_primitives.js');
+globalThis.CallPrimitives = require('./call_page_functions.js').pageFunctions().functions;
 globalThis.CallKeys = require(path.join(ROOT, 'static/js/call_keys.js'));
 globalThis.CallList = require(path.join(ROOT, 'static/js/call_list.js'));
 run('static/js/call_crypto.js');

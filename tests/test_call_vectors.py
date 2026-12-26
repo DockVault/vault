@@ -1,7 +1,8 @@
 """The frozen vectors of a call, ``tests/fixtures/crypto/call-v1/``: the page gives them back byte for byte.
 
 ``static/js/call_keys.js`` is given the random values of the file and makes its halves, its secrets, its sealed secret
-and its number; ``static/js/call_frames.worker.js`` opens every frame and seals the ones it can count to. The files are
+and its number, once with the functions the page has (``static/js/call_primitives.js``) and once with those written for
+the tests; ``static/js/call_frames.worker.js`` opens every frame and seals the ones it can count to. The files are
 made by the second implementation (``tests/fixtures/crypto/tools/gen_call.py``), which
 ``tests/test_crypto_vector_generators.py`` runs again. A change here is a change of the format: calls between two pages
 of different versions would no longer open each other's frames.
@@ -46,9 +47,9 @@ def test_the_file_is_the_pinned_one():
     assert hashlib.sha256((FIXTURE / "call-v1.json").read_bytes()).hexdigest() == manifest["vectors"][0]["sha256"]
 
 
-@pytest.fixture
-def page():
-    page = Page()
+@pytest.fixture(params=["page", "tests"])
+def page(request):
+    page = Page([request.param])
     yield page
     page.close()
 

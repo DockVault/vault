@@ -1,8 +1,9 @@
 """The keys of a call: the secret of two tabs, the shared secret of a call through a media server, and the check.
 
-``static/js/call_keys.js`` runs here on Node (``tests/js/call_keys.js``), with noble's hybrid KEM and the platform's
-cryptography. ``tests/call_keys_reference.py`` is a second implementation on the server's library, and the two are held
-to each other, both ways. Whoever carries the messages is the attacker in these tests: they change, swap, repeat, keep
+``static/js/call_keys.js`` runs here on Node (``tests/js/call_keys.js``), with the functions the page gives it
+(``static/js/call_primitives.js``). Each test runs twice: with those for every tab, and with every second tab on
+functions written for these tests alone, so that each opens what the other sealed. ``tests/call_keys_reference.py`` is a
+second implementation on the server's library, and it and the page are held to each other, both ways. Whoever carries the messages is the attacker in these tests: they change, swap, repeat, keep
 back and make up what passes. Each such test then goes on with the real message, so that a tab that refuses everything
 fails here too.
 """
@@ -45,9 +46,10 @@ def refused(why):
 # ---- Driving the module ---------------------------------------------------------------------------------------------
 
 class Page:
-    """One process with as many tabs as a test wants."""
+    """One process with as many tabs as a test wants. ``computed``: whose functions the tabs have, in turn."""
 
-    def __init__(self):
+    def __init__(self, computed=("page",)):
+        self.computed = itertools.cycle(computed)
         node = shutil.which("node")
         assert node, "these tests need Node"
         self.process = subprocess.Popen([node, str(HARNESS)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -65,7 +67,7 @@ class Page:
         return answer["result"]
 
     def join(self, tab, call=CALL, seed=None):
-        return PageTab(self, tab, **self.do("join", tab=tab, call=call, seed=seed))
+        return PageTab(self, tab, **self.do("join", tab=tab, call=call, seed=seed, **{"with": next(self.computed)}))
 
     def close(self):
         self.timer.cancel()
@@ -104,9 +106,9 @@ class PageTab:
         return self.do("answered", to=by.public_key, kind=kind, message=message)
 
 
-@pytest.fixture
-def page():
-    page = Page()
+@pytest.fixture(params=[("page",), ("page", "tests")], ids=["the page's functions", "and the tests' own"])
+def page(request):
+    page = Page(request.param)
     yield page
     page.close()
 
@@ -994,7 +996,7 @@ def test_what_was_drawn_is_wiped_once_it_is_used(page):
     assert page.do("keysLeft") == 0
     agree(ada, ben)
     assert [ada.do("holds", to=ben.public_key, kind=kind) for kind in ("server", "direct")] == [True, False]
-    assert ada.do("leave") == 0
+    assert ada.do("leave") == {"left": 0, "forgotten": True}
     assert page.do("zeroed") == [9, 9]
     assert ada.do("meet", key=ben.public_key, kind="direct") is None
 

@@ -34,6 +34,11 @@
  *                                             HKDF-SHA384 and AES-256-GCM, no associated data: the KEM's output, then
  *                                             the sealed bytes. Fails for a public key that is not one
  *     openFrom(privateKey, info, sealed)      fails when it does not open
+ *     forget(privateKey)                      the call is over: the key opens nothing more
+ *     ready()                                 waits until all of the above can be used, and fails when they cannot. It is
+ *                                             for whoever begins a call (static/js/call_crypto.js), before a key is made
+ *
+ * In the page that is static/js/call_primitives.js.
  *
  * A method reads or copies the bytes it is given before it waits for anything, and keeps none of them: this file
  * overwrites a secret as soon as it is done with it, and one read later would be zeros, which the vault knows too. The
@@ -252,9 +257,11 @@ const CallKeys = (() => {
         /** The call is over for this tab. */
         async leave() {
             const pairs = [...this.pairs.values()];
+            const key = this.privateKey;
             this.pairs.clear();
             this.privateKey = null;
-            await Promise.all([...pairs.map(pair => pair.close()), this.shared.close()]);
+            await Promise.all([...pairs.map(pair => pair.close()), this.shared.close(),
+                key === null ? null : this.primitives.forget(key)]);
         }
     }
 

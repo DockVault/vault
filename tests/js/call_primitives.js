@@ -1,11 +1,10 @@
-// The cryptography an encrypted call takes from the page, for tests in a browser: noble's hybrid KEM
-// (tests/js/vendor/noble-hybrid-test.js, loaded before this) with the browser's own hashes and AES.
+// The functions a call computes with, written a second time for the tests alone: noble's hybrid KEM
+// (tests/js/vendor/noble-hybrid-test.js, loaded before this) with the platform's own hashes and AES. What the page's
+// own (static/js/call_primitives.js) seal, these open, and the other way round (tests/js/call_primitives_check.js).
 //
 // HPKE, base mode: RFC 9180, sections 4 and 5.1, with KEM 0x0051, HKDF-SHA384 and AES-256-GCM.
 (() => {
     'use strict';
-    // A test may put this into a page that is not the vault's, or not served securely.
-    if (!window.crypto || !crypto.subtle) return;
     const kem = DockVaultNobleTest.ml_kem1024_p384;
     const { subtle } = crypto;
     const cat = (...parts) => {
@@ -60,5 +59,7 @@
             const shared = kem.decapsulate(sealed.slice(0, 1665), privateKey);
             return aes('decrypt', ...await schedule(shared, info), sealed.slice(1665));
         },
+        forget: async privateKey => { privateKey.fill(0); },
+        ready: async () => {},
     };
 })();
