@@ -278,9 +278,10 @@ db.commit()
 """
 
 
-def _answers(page, event) -> list:
+def _answers(page, event, moved) -> list:
     """The calendars of the case as the server might answer: with changes of which it is not known when the events
-    were, and a month that is busy at first and then comes in two pages. What was sent as ``after``, by request."""
+    were, and a month that is busy at first and then comes in two pages, where ``moved`` leaves out the first of the
+    times it now has. What was sent as ``after``, by request."""
     asked = []
 
     def answer(route):
@@ -299,6 +300,10 @@ def _answers(page, event) -> list:
         got = route.fetch(url=route.request.url.split("&after=")[0])
         out = got.json()
         events = [{**e, "changed_since": "2027-01-05T10:00:00Z"} for e in out["events"] if e["id"] == event["id"]]
+        for e in (e for e in out["events"] if e["id"] == moved["id"]):
+            start, end, takes_place = e["moved"]["times"][0]
+            left_out = [start - 730 * 86400, end - 730 * 86400, 1]
+            events.append({**e, "moved": {**e["moved"], "times": [left_out, [start, end, takes_place]]}})
         out = ({**out, "events": [], "more": "on from here", "gone": 1, "outside": 0} if asked[-1] is None
                else {**out, "events": events, "more": None, "gone": 1, "outside": 2})
         return route.fulfill(response=got, json=out)
@@ -349,7 +354,7 @@ def test_what_became_of_an_event_after_the_approval_is_said(browser: Browser, wo
 
         # What only happens while others write, or when many read: said by the server's answers here.
         page.locator(".cmp-ws .cmp-back, .cmp-ws-head button").first.click()
-        asked = _answers(page, same)
+        asked = _answers(page, same, moved)
         page.locator(".cmp-open-ws").click()
         expect(item).to_contain_text("2 changed or deleted, not known when they were", timeout=15000)
         item.click()
@@ -361,6 +366,8 @@ def test_what_became_of_an_event_after_the_approval_is_said(browser: Browser, wo
         expect(left).to_contain_text("2 events changed or went while this was read")
         expect(left).to_contain_text("2 events in this month take place outside the case's dates, and are not shown.")
         expect(_row(page, same)).to_contain_text(", after the case began")
+        expect(row).to_contain_text(f"{HERE + timedelta(days=3650):%Y}")
+        expect(row).not_to_contain_text("other time")
         assert [a for a in asked if a] == ["on from here"], asked
         assert len(asked) == 3, "a busy answer is waited for"
         _fits(page)
