@@ -47,8 +47,17 @@ class _Statements:
                 if s.upper().startswith("UPDATE VAULTS") and (thread is None or t == thread)]
 
 
+def _forget_what_others_left():
+    """A write for a database that is gone is tried again for ever, as it should be in a vault, and flush() waits for
+    every write of the process: also for one of an earlier test that took its database away."""
+    with vault_access._cond:
+        assert vault_access._cond.wait_for(lambda: not vault_access._writing, 30)
+        vault_access._waiting.clear()
+
+
 @pytest.fixture
 def world():
+    _forget_what_others_left()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'vaults.db'}")
         m.Vault.__table__.create(engine)
