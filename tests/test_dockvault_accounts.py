@@ -131,7 +131,47 @@ def test_a_password_reset_says_which_passkeys_go_on_signing_in(app, monkeypatch,
     app.accounts(_args("--action", "reset-password", "--username", "alice", "--confirm-username", "alice",
                        "--non-interactive"))
     out = " ".join(capsys.readouterr().out.split())
-    assert (said in out and "reset-second-factor too" in out) if said else "passkey" not in out
+    assert (said in out and "reset-second-factor next" in out) if said else "passkey" not in out
+
+
+NEW_PASSWORD = "python dockvault.py accounts --action reset-password --temporary-password"
+
+
+@pytest.mark.parametrize("role", ["admin", "user"])
+def test_a_reset_of_the_second_factor_names_the_order_that_leaves_no_moment(app, monkeypatch, capsys, role):
+    """Whoever knows the password signs in right after the reset and sets up the next factor first. So the new password
+    comes first, one that ends the old at once, and it is said before anything is changed. A passkey signs a person in
+    alone, never an administrator, so only there an open door is left between the two, which a lock closes. Mutations:
+    said only after the change; the other order; a reset link named; the lock left out, or asked of an administrator."""
+    account = {"ok": True, "account": dict(ACCOUNT["account"], role=role)}
+    tool = _Tool({"lookup": account, "reset-second-factor": {"ok": True, "account": "alice"}})
+    monkeypatch.setattr(app, "_run_account_tool", tool)
+    with pytest.raises(SystemExit):                     # not confirmed: nothing is changed, and it was said already
+        app.accounts(_args("--action", "reset-second-factor", "--username", "alice", "--non-interactive"))
+    before = " ".join(capsys.readouterr().out.split())
+    assert [c[0] for c in tool.calls] == ["lookup"]
+    assert ("If somebody else may know this account's password, first set a new one, then reset the second factor: "
+            f"{NEW_PASSWORD} python dockvault.py accounts --action reset-second-factor The other way round, or with a "
+            "reset link instead, they can still sign in with the old password") in before
+    assert ("have the account locked before the first step and unlocked after the second" in before) is (role == "user")
+    app.accounts(_args("--action", "reset-second-factor", *NAMED, "--non-interactive"))
+    after = " ".join(capsys.readouterr().out.split("Second factor reset for alice.")[1].split())
+    assert after.endswith("If somebody else may know the password and you set no new one before this, they can still "
+                          "sign in with it and set up the next factor first. Set a new password now, then reset the "
+                          f"second factor once more: {NEW_PASSWORD}")
+    args = _args(*NEW_PASSWORD.split()[3:])             # the command it names is one the tool takes
+    assert (args.account_action, args.temporary_password) == ("reset-password", True)
+
+
+def test_the_order_is_said_at_no_other_action_and_not_where_no_password_is(app, monkeypatch, capsys):
+    monkeypatch.setattr(app, "_run_account_tool", _Tool(dict(ANSWERS)))
+    app.accounts(_args("--action", "unlock", *NAMED, "--non-interactive"))
+    provider = {"ok": True, "account": dict(ACCOUNT["account"], sso_only=True,
+                                            providers=[{"name": "contoso", "on": True}])}
+    monkeypatch.setattr(app, "_run_account_tool", _Tool({"lookup": provider, "reset-second-factor": {
+        "ok": True, "account": "alice", "sso_only": True}}))
+    app.accounts(_args("--action", "reset-second-factor", *NAMED, "--non-interactive"))
+    assert "somebody else" not in capsys.readouterr().out
 
 
 def test_approving_passes_the_confirmation_and_shows_a_link_on_the_terminal(app, monkeypatch, capsys):

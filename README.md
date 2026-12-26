@@ -648,6 +648,18 @@ python dockvault.py accounts   # reset a password or a second factor, approve a 
 python dockvault.py accounts --action reset-password --username alice --confirm-username alice --non-interactive
 ```
 
+When somebody else may know the password, and there is no administrator who can do the above (the only
+administrator's own account, say), set a new password first and reset the second factor right after it:
+
+```bash
+python dockvault.py accounts --action reset-password --temporary-password
+python dockvault.py accounts --action reset-second-factor
+```
+
+The other way round, or with a reset link in place of the temporary password, whoever knows the old password can
+still sign in with it and set up the next second factor before the account's owner does. Then look at the SSH
+keys, temporary credentials and devices of the account as above: the two steps end none of them.
+
 The account's username has to be typed twice. A password reset link (or, with `--temporary-password`
 or when reset links are not configured, a temporary password) is shown once on your terminal and
 nowhere else. Each change is recorded and audited as the host operator's (`operator@host`), and the

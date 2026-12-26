@@ -8007,6 +8007,27 @@ def username_confirmation_problem(username, typed_again):
     return None
 
 
+# A new password that ends the old one at once. A reset link does not: until it is used the old password signs in.
+# The account is not named in it: the command asks for it, and the name of an account comes from whoever made it.
+NEW_PASSWORD_COMMAND = "python dockvault.py accounts --action reset-password --temporary-password"
+
+
+def password_first_advice(administrator) -> str:
+    """Said before a second factor is reset. Whoever knows the password signs in right after it and sets up the next
+    factor before the person does, so a password somebody else may know is set anew first. ``administrator``: a passkey
+    is asked for after an administrator's password and signs nobody in without it. On another account one may sign in
+    alone until the factor is reset, which only a locked account stops (Users, in the web app)."""
+    said = ("  If somebody else may know this account's password, first set a new one, then reset the second factor:\n"
+            "    %s\n"
+            "    python dockvault.py accounts --action reset-second-factor\n"
+            "  The other way round, or with a reset link instead, they can still sign in with the old password and set "
+            "up the next factor first." % NEW_PASSWORD_COMMAND)
+    if not administrator:
+        said += (" A passkey they added can sign them in until the second factor is reset: if there is an "
+                 "administrator, have the account locked before the first step and unlocked after the second.")
+    return said
+
+
 class StartRefused(SystemExit):
     """The vault in the image about to start refuses the .env (_refuse_what_the_vault_refuses): exit status 1, after
     the refusal is said. A command whose deployment is already down (restore) catches it to say how to finish."""
@@ -15055,6 +15076,8 @@ class DockVault:
             self._fail("name the account with --username")
         account = self._account_or_fail(username)
         self._show_account(account)
+        if action == "reset-second-factor" and not account.get("sso_only"):
+            print(pal.paint(password_first_advice(account.get("role") == "admin"), "yellow"))
         typed = getattr(args, "confirm_username", None) if args else None
         if typed is None and interactive:
             typed = ask("Type the username again to confirm", pal)
@@ -15097,6 +15120,10 @@ class DockVault:
                    else "with their own password, at the next sign-in")
             print(pal.paint("  Second factor reset for %s. Their sessions ended; they set up a new factor, %s."
                             % (username, how), "green"))
+            if not answer.get("sso_only"):
+                print(pal.paint("  If somebody else may know the password and you set no new one before this, they can "
+                                "still sign in with it and set up the next factor first. Set a new password now, then "
+                                "reset the second factor once more:\n    %s" % NEW_PASSWORD_COMMAND, "yellow"))
             return
         if action == "clear-passkey-requirement":
             print(pal.paint("  Passkey requirement lifted for %s: the role's requirement no longer applies to this "
@@ -15127,7 +15154,7 @@ class DockVault:
         stay = answer.get("passkeys_stay")
         if isinstance(stay, int) and stay > 0:
             print(pal.paint("  %s keeps %d passkey%s, and a new password does not end %s: %s without it. If somebody "
-                            "else may have had the account, use reset-second-factor too, which ends them all."
+                            "else may have had the account, use reset-second-factor next, which ends them all."
                             % (username, stay, "" if stay == 1 else "s", "it" if stay == 1 else "them",
                                "it signs in" if stay == 1 else "they sign in"), "yellow"))
         self._emit_secret("\n".join([
