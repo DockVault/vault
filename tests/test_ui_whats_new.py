@@ -358,9 +358,10 @@ def test_a_finger_drawn_sideways_moves_between_the_highlights(page: Page, person
     _open_from_the_card(page)
     titles = [h["title"] for h in _theirs(VERSIONS[0], False)]
     swipe = """(by) => { const n = document.querySelector('#whats-new-window .modal-body');
-        const at = (x) => [new Touch({ identifier: 1, target: n, clientX: x, clientY: 300 })];
+        // Only Chromium lets a page make a Touch of its own: the same words on an event of any kind.
+        const at = (x) => [{ identifier: 1, target: n, clientX: x, clientY: 300 }];
         const send = (type, touches, changedTouches) => n.dispatchEvent(
-            new TouchEvent(type, { touches, changedTouches, bubbles: true }));
+            Object.assign(new Event(type, { bubbles: true }), { touches, changedTouches }));
         send('touchstart', at(200), at(200));
         send('touchend', [], at(200 + by)); }"""
     page.evaluate(swipe, -90)

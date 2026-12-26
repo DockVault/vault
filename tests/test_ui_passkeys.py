@@ -714,7 +714,9 @@ def test_a_page_opened_at_another_address_says_where_passkeys_work_and_offers_no
     expect(page.locator("#us-passkey-add")).to_have_count(0)
 
 
-def test_at_the_configured_address_nothing_is_said_of_another(page: Page, no_offer, fresh_user):
+def test_at_the_configured_address_nothing_is_said_of_another(page: Page, no_offer, fresh_user, browser_name):
+    if browser_name == "webkit":
+        pytest.skip("this WebKit has no passkeys (navigator.credentials is missing), so the page offers none")
     page.goto("/")
     expect(page.locator("#passkey-sign-in-btn")).to_be_visible(timeout=8000)
     expect(page.locator("#login-origin-note")).to_be_hidden()

@@ -61,8 +61,10 @@ def _create_open_note_link(page: Page) -> str:
     return url
 
 
-def test_owner_with_a_keypair_can_show_a_note_link_again(page: Page, admin, links_on):
-    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+def test_owner_with_a_keypair_can_show_a_note_link_again(page: Page, admin, links_on, browser_name):
+    reads = browser_name == "chromium"               # the only one that lets a test read the clipboard
+    if reads:
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     user = admin.create_user(role="user")
     _client_for(user).post("/notes", json={"title": unique("RC"), "body": "b"}).raise_for_status()
     try:
@@ -79,8 +81,9 @@ def test_owner_with_a_keypair_can_show_a_note_link_again(page: Page, admin, link
         # The key is unlocked, so the reveal copies the URL to the clipboard.
         expect(page.locator(".toast, #toast, .notification").filter(
             has_text=re.compile("Link copied", re.I))).to_be_visible(timeout=10000)
-        revealed = page.evaluate("() => navigator.clipboard.readText()")
-        assert revealed == created, "the revealed URL does not match the one shown at creation"
+        if reads:
+            revealed = page.evaluate("() => navigator.clipboard.readText()")
+            assert revealed == created, "the revealed URL does not match the one shown at creation"
     finally:
         admin.delete_user(user["id"])
 

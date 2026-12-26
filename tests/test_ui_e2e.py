@@ -857,7 +857,7 @@ def test_zero_knowledge_vault_end_to_end(page: Page, admin):
         admin.put("/settings", json={"zero_knowledge_enabled": False})
 
 
-def test_zero_knowledge_upload_resumes_across_reload(page: Page, admin):
+def test_zero_knowledge_upload_resumes_across_reload(page: Page, admin, browser_name):
     """Zero-knowledge upload resume across a full page reload.
 
     A ZK upload encrypts the whole file in the browser and streams the CIPHERTEXT
@@ -867,6 +867,8 @@ def test_zero_knowledge_upload_resumes_across_reload(page: Page, admin):
     Re-opening the vault must restore the upload from IndexedDB and finish it by
     replaying the remaining ciphertext chunks, with the server only ever seeing
     ciphertext (never the plaintext or the DEK) and reassembling the exact bytes."""
+    if browser_name == "webkit":
+        pytest.skip("a WebKit context of a test keeps no Blob, and a record of the old writer holds one")
     from conftest import ApiClient
 
     admin.put("/settings", json={"zero_knowledge_enabled": True})
@@ -1533,12 +1535,14 @@ def test_zero_knowledge_upload_not_resumable_without_local_ciphertext(page: Page
         admin.put("/settings", json={"zero_knowledge_enabled": False})
 
 
-def test_zero_knowledge_upload_init_persists_client_file_id(page: Page, admin):
+def test_zero_knowledge_upload_init_persists_client_file_id(page: Page, admin, browser_name):
     """The production upload path (_init) MUST persist the client-generated file id to IndexedDB,
     so a resume completes under the SAME id the v2 name was sealed with. This drives the real
     uploadManager._init (not a hand-rolled persist) and asserts the record it writes carries that
     id. Without it, a real UI upload interrupted by a reload would resume, complete under a fresh
     server id, and leave the obj-id-bound (zk2:) name permanently undecryptable."""
+    if browser_name == "webkit":
+        pytest.skip("a WebKit context of a test keeps no Blob, and a record of the old writer holds one")
     from conftest import ApiClient
 
     admin.put("/settings", json={"zero_knowledge_enabled": True})
@@ -1632,9 +1636,11 @@ def test_zero_knowledge_upload_init_persists_client_file_id(page: Page, admin):
         admin.put("/settings", json={"zero_knowledge_enabled": False})
 
 
-def test_zero_knowledge_upload_cancel_and_prune_clear_indexeddb(page: Page, admin):
+def test_zero_knowledge_upload_cancel_and_prune_clear_indexeddb(page: Page, admin, browser_name):
     """Cancelling a ZK upload deletes both the server session and the saved ciphertext, and
     the TTL prune evicts stale records — so abandoned uploads leave no dead encrypted blobs."""
+    if browser_name == "webkit":
+        pytest.skip("a WebKit context of a test keeps no Blob, and a record of the old writer holds one")
     from conftest import ApiClient
 
     admin.put("/settings", json={"zero_knowledge_enabled": True})
@@ -1705,7 +1711,7 @@ def test_zero_knowledge_upload_store_cleared_on_logout(logged_in: Page):
     page = logged_in
     had = page.evaluate(
         """async () => {
-            await zkUploadStore.put({ sessionId: 'logout-sid', vaultId: 'v', blob: new Blob(['z']),
+            await zkUploadStore.put({ sessionId: 'logout-sid', vaultId: 'v', pipelined: true,
                 totalChunks: 1, chunkSize: 64, createdAt: Date.now() });
             return (await zkUploadStore.get('logout-sid')) != null;
         }"""
@@ -1727,7 +1733,7 @@ def test_zk_upload_store_surfaces_quota_exceeded(logged_in: Page):
         """async () => {
             // Baseline: a normal put succeeds and reports ok.
             const ok = await zkUploadStore.put({ sessionId: 'quota-ok', vaultId: 'v',
-                blob: new Blob(['x']), createdAt: Date.now() });
+                pipelined: true, createdAt: Date.now() });
             await zkUploadStore.delete('quota-ok');
             // Force the next put to hit a storage-quota error by making the object-store put
             // throw a QuotaExceededError DOMException (engines raise it sync or via the

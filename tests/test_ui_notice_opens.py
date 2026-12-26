@@ -16,7 +16,8 @@ from playwright.sync_api import Page, expect
 
 from conftest import ApiClient, BASE_URL, unique
 
-pytestmark = pytest.mark.ui
+# Only Chromium hands a test the vault's worker (the others' browser contexts list none), and the tap is made in it.
+pytestmark = [pytest.mark.ui, pytest.mark.only_browser("chromium")]
 
 
 @pytest.fixture
