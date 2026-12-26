@@ -629,6 +629,7 @@ def test_the_vault_as_an_overlay_and_as_a_phones_sheet(page: Page, pair, browser
     phone = ctx.new_page()
     try:
         _login(phone, ada["_username"], ada["_password"])
+        phone.goto("about:blank")                         # a page that is open may take a link for the way back
         # The menu is folded away on a phone. A link in the page, not an address typed: see test_ui_chat_layout.
         phone.evaluate("(to) => { location.hash = to; }", f"#chat={cid}")
         expect(phone.locator(".chat-main .chat-input")).to_be_visible(timeout=15000)

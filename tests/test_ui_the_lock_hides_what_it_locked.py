@@ -116,6 +116,7 @@ def test_a_dialog_over_the_vault_keeps_what_is_typed_and_shows_it_after_the_unlo
     page.evaluate("(id) => { renameVaultItem(id, 'salaries.txt', 'file'); }", row)
     dialog = page.locator("#rename-modal")
     expect(dialog).to_be_visible()
+    expect(page.locator("#rename-name-input")).to_be_focused()        # the window has placed its caret
     page.fill("#rename-name-input", "half a new na")
     page.evaluate("() => zkLockAllVaults()")
     expect(dialog).to_be_hidden()
@@ -164,6 +165,7 @@ def test_a_password_set_while_the_key_was_locked_is_asked_for_after_the_unlock(o
             give(before)
         row = page.evaluate("() => state.currentFiles.find((i) => i.name === 'salaries.txt').id")
         page.evaluate("(id) => { renameVaultItem(id, 'salaries.txt', 'file'); }", row)
+        expect(page.locator("#rename-name-input")).to_be_focused()        # the window has placed its caret
         page.fill("#rename-name-input", "half a new na")
         page.evaluate("() => zkLockAllVaults()")
         set_it(before, "Another-Passw0rd!")
