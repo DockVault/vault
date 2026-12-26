@@ -261,7 +261,7 @@ def test_a_renewal_answered_late_is_not_written_over_another_sign_in(theirs):
 
 
 def test_a_renewal_answered_late_gives_way_to_the_same_person_s_newer_session():
-    got = _node(LATE % ("window.SessionTabs = { follows: () => true, underWay: () => false };"
+    got = _node(LATE % ("window.SessionTabs = { follows: () => true, underWay: () => false, sending: () => {} };"
                         "store.set('authToken', token({ ...person, sign_in_id: 's-2' }, 'theirs'));"))
     assert got == {"held": "theirs", "logouts": 0, "ended": [True], "note": "", "stored": "theirs"}
 

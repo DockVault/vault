@@ -39,13 +39,13 @@ Object.assign(globalThis, {
     document: { visibilityState: 'visible', addEventListener: (type, fn) => { heard[type] = fn; },
         getElementById: (id) => forms[id] || null, removeEventListener: () => {} },
     BroadcastChannel: function () { this.addEventListener = (t, fn) => channels.push(fn);
-        this.postMessage = (m) => posted.push(m.type); },
+        this.postMessage = (m) => posted.push(m.again ? m.type + ' again' : m.type); },
 });
 globalThis.storage = localStorage;
 globalThis.SessionWatch = { takeToldRenewal: (t) => { took.push(t); return true; } };
 const load = () => vm.runInThisContext(fs.readFileSync('static/js/session-tabs.js', 'utf8'),
     { filename: 'session-tabs.js' });
-const say = (word) => channels.forEach((fn) => fn({ data: { type: word } }));
+const say = (word, more) => channels.forEach((fn) => fn({ data: { type: word, ...more } }));
 const out = (v) => console.log(JSON.stringify(v));
 const soon = (ms) => new Promise((done) => setTimeout(done, ms || 5));
 load();
@@ -229,6 +229,23 @@ def test_a_tab_waits_for_a_sign_in_another_tab_has_sent_and_not_for_long():
             False, True, True, False, True, False, False]
 
 
+@pytest.mark.parametrize("told, shown, waits", [
+    pytest.param("{ again: true }", "authToken", [True, False], id="the same person, not shown yet"),
+    pytest.param("{ again: true }", "mark('ana', 'two')", [False, False], id="the same person, shown"),
+    pytest.param("{ again: false }", "authToken", [False, False], id="somebody else"),
+    pytest.param("{}", "authToken", [False, False], id="a page of an earlier release"),
+    pytest.param("{ again: 'yes' }", "authToken", [False, False], id="something else on the channel"),
+])
+def test_a_sign_in_told_of_before_it_is_shown_is_waited_for_a_moment(told, shown, waits):
+    """Firefox may bring a tab another's message before what that one stored. Only the same person's new session is
+    waited for: anybody else's sign-in ends the tab's session at once. Mutations: the waiting over with the message, and
+    the wait for whoever signed in: caught."""
+    assert _run("""let now = Date.now(); Date.now = () => now; const seen = [];
+        authToken = mark('ana', 'one'); storage.setItem('authToken', %s);
+        say('signing-in'); say('signed-in', %s); seen.push(SessionTabs.underWay()); now += 1100;
+        seen.push(SessionTabs.underWay()); out(seen);""" % (shown, told)) == waits
+
+
 def test_that_the_person_is_signed_in_in_another_tab_is_said_no_longer_than_it_is_so():
     assert _run(ENDED + "storage.setItem('authToken', mark('ana', 'two')); heard.storage({ key: 'authToken' });"
                 "const running = dropped.length; storage.removeItem('authToken'); heard.storage({ key: 'authToken' });"
@@ -238,6 +255,16 @@ def test_that_the_person_is_signed_in_in_another_tab_is_said_no_longer_than_it_i
 def test_a_tab_says_when_it_signs_in():
     assert _run("SessionTabs.sending(true); SessionTabs.sending(false); SessionTabs.signedIn(mark('ana', 'one'));"
                 "out(posted);") == ["signing-in", "answered", "signed-in"]
+
+
+@pytest.mark.parametrize("next_one, word", [
+    pytest.param("mark('ana', 'two')", "signed-in again", id="the same person"),
+    pytest.param("mark('ben', 'two')", "signed-in", id="another account"),
+    pytest.param("mark('ana', 'two', { is_temporary: true })", "signed-in", id="a temporary credential of theirs"),
+])
+def test_a_tab_says_whether_the_same_person_signed_in_again(next_one, word):
+    assert _run("SessionTabs.signedIn(mark('ana', 'one')); SessionTabs.signedIn(%s); out(posted);" % next_one) == [
+        "signed-in", word]
 
 
 UNSENT = ENDED + "_endedUnsent = true; SessionTabs.write(); _endedUnsent = false;\n"

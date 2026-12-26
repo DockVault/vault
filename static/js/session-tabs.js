@@ -19,8 +19,8 @@
 // so does one of a temporary credential: that is another person than the account it was made from, both ways.
 //
 // A tab learns of a sign-in from the storage event, and when it is shown again (a phone may have put it to sleep). A
-// refusal may reach it first, while the other tab's sign-in is still on its way: that tab says when it sends one
-// (sending), and a refused tab waits for it (underWay) before it signs out.
+// refusal may reach it first, while the other tab's sign-in, or its "Stay signed in", is still on its way: that tab
+// says when it sends one (sending), and a refused tab waits for it (underWay) before it signs out.
 //
 // What is kept in this tab's sessionStorage after a session has ended (ENDED_KEY): the account's id, which session it
 // was (nameOf), and where the tab was, as ids only: no name of a vault, a folder or a person. It opens nothing and is
@@ -303,11 +303,13 @@
         if (typeof BroadcastChannel === 'function') channel = new BroadcastChannel('dockvault-sign-in');
     } catch (_) { /* the storage event alone, then */ }
     let until = 0;                            // when to stop waiting for another tab's sign-in
-    const tell = (word) => { try { if (channel) channel.postMessage({ type: word }); } catch (_) {} };
+    const tell = (word, more) => {
+        try { if (channel) channel.postMessage({ type: word, ...more }); } catch (_) {}
+    };
 
     function sending(on) { tell(on ? 'signing-in' : 'answered'); }
 
-    // Whether another tab of this browser has sent a sign-in that is not over yet.
+    // Whether another tab of this browser has sent a sign-in, or a renewal of its session, that is not over yet.
     function underWay() { return Date.now() < until; }
 
     if (channel) {
@@ -315,7 +317,13 @@
             const word = event && event.data && event.data.type;
             if (word === 'signing-in') until = Date.now() + UNDER_WAY_MS;
             else if (word === 'answered' && underWay()) until = Math.min(until, Date.now() + STORING_MS);
-            else if (word === 'signed-in') { until = 0; look(); }
+            // Stored, but maybe not shown to this tab yet, which still reads the marker it holds: a browser may bring
+            // the message first. Waited for only where the same person signed in again: anybody else's sign-in ends
+            // this tab's session, and at once.
+            else if (word === 'signed-in') {
+                until = event.data.again === true && readMarker() === authToken ? Date.now() + STORING_MS : 0;
+                look();
+            }
         });
     }
 
@@ -325,8 +333,9 @@
     function signedIn(marker) {
         const before = claimsOf(storage.getItem('authToken'));
         const now = claimsOf(marker);
+        const again = running(before) && samePerson(before, now) && !!before.sign_in_id && !!now.sign_in_id;
         try {
-            if (running(before) && samePerson(before, now) && before.sign_in_id && now.sign_in_id) {
+            if (again) {
                 const kept = read(local, OVER_KEY);
                 const earlier = kept && kept.id === before.sign_in_id && Array.isArray(kept.over) ? kept.over : [];
                 localStorage.setItem(OVER_KEY, JSON.stringify(
@@ -340,7 +349,7 @@
         ended = null;
         try { sessionStorage.removeItem(ENDED_KEY); } catch (_) {}
         storage.setItem('authToken', marker);
-        tell('signed-in');
+        tell('signed-in', { again });
     }
 
     // After a sign-in in two steps the page opens as a reload does (app.js, finishSecondFactorLogin): there the tab

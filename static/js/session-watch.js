@@ -673,6 +673,8 @@
             // a 401 even when another tab of this browser has just renewed the sign-in.
             let res;
             let body = null;
+            // As a sign-in is told to the other tabs: a refusal that reaches them first waits for the new marker.
+            if (window.SessionTabs) SessionTabs.sending(true);
             try {
                 res = await fetch(`${API_BASE}/auth/session/extend`, {
                     method: 'POST', headers: sessionHeaders(sent),
@@ -681,6 +683,7 @@
                 try { body = await res.json(); } catch (_) {}
             } finally {
                 if (giveUp) clearTimeout(giveUp);
+                if (window.SessionTabs) SessionTabs.sending(false);
             }
             if (res.status === 401 || res.status === 403) {
                 // A 401: the token sent is spent, perhaps by another tab's renewal of this sign-in, whose token is

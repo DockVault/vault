@@ -112,7 +112,8 @@ def _another(page: Page, *scripts) -> Page:
 
 def _sign_out(page: Page):
     page.click("#profile-btn")
-    page.click("#dropdown-logout-btn")
+    # By the keyboard: for a moment after a sign-in, entries still come in above it and move it away from a pointer.
+    page.locator("#dropdown-logout-btn").press("Enter")
 
 
 def _settled(page: Page):
@@ -356,6 +357,64 @@ def _load_unanswered(tab: Page, status=502, headers=None):
         status=status, headers={"Content-Type": "text/html", **(headers or {})}, body="Bad gateway"))
     tab.goto("/")
     _out(tab)
+
+
+# A browser may show a tab what another has stored a moment after it has brought it the other's message: Firefox does,
+# by up to 0.3 seconds on a busy computer. Here every browser does, and by half a second.
+SHOWN_LATE = """(() => {
+    const own = Storage.prototype.getItem;
+    let old = null;                                              // what this tab is still shown
+    const behind = [];
+    Storage.prototype.getItem = function (key) {
+        return old && this === window.localStorage && old.has(key) ? old.get(key) : own.call(this, key); };
+    window.addEventListener('storage', (e) => { if (old) { e.stopImmediatePropagation(); behind.push(e); } }, true);
+    const shown = () => {
+        old = null;
+        behind.splice(0).forEach(({ key, oldValue, newValue }) => window.dispatchEvent(new StorageEvent('storage',
+            { key, oldValue, newValue, storageArea: window.localStorage })));
+    };
+    window.__channels = ['dockvault-sign-in', 'dockvault-sign-out'].map((name) => new BroadcastChannel(name));
+    window.__channels.forEach((channel) => { channel.onmessage = (e) => {
+        if (old && ['signed-in', 'renewed'].includes(e.data && e.data.type)) setTimeout(shown, 500); }; });
+    window.__fromNowOn = () => {                                 // and what the tab asks meanwhile is refused
+        old = new Map(['authToken', 'dv_sign_in_over'].map((key) => [key, own.call(window.localStorage, key)]));
+        setInterval(() => { if (authToken) apiRequest('/users/me', { silent: true }).catch(() => {}); }, 50);
+    };
+})()"""
+
+
+# Not the one it had: the next one, or none.
+ANOTHER_MARKER = "(old) => typeof authToken !== 'undefined' && authToken !== old"
+
+
+@pytest.mark.parametrize("how", ["signs in again", "stays signed in"])
+def test_a_tab_carries_on_though_it_is_shown_late_what_another_has_stored(page: Page, ana, errors, how):
+    """The session the tab holds has ended on the server, what it asks meanwhile is refused, and the marker of the new
+    one cannot be read yet: it waits for it, and nobody is told that their session has ended."""
+    page.add_init_script(SHOWN_LATE)
+    _sign_in(page, ana)
+    before = _marker(page)
+    if how == "signs in again":
+        other = page.context.new_page()
+        _load_unanswered(other)
+        other.unroute(ASKS_THE_SESSION)
+        page.evaluate("() => window.__fromNowOn()")
+        _submit(other, ana)
+        _in(other, ana)
+    else:
+        other = _another(page)
+        _in(other, ana)
+        other.evaluate("() => SessionWatch.armAt(Date.now() + 60500)")
+        expect(other.locator("#session-stay")).to_be_visible(timeout=5000)
+        page.evaluate("() => window.__fromNowOn()")
+        other.click("#session-stay")
+    other.wait_for_function(ANOTHER_MARKER, arg=before, timeout=15000)
+    page.wait_for_function(ANOTHER_MARKER, arg=before, timeout=15000)
+    page.wait_for_timeout(1500)                                  # a tab that signs out is replaced by now
+    _in(page, ana)
+    assert _marker(page) == _marker(other)
+    _in(other, ana)
+    assert errors == []
 
 
 def test_a_tab_that_could_not_check_its_sign_in_takes_nothing_from_the_others(page: Page, admin, ana, errors):

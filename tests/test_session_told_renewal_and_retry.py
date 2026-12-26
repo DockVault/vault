@@ -196,6 +196,29 @@ out({{ here, posted, expected: {{ type: 'renewed', token: _tokenTail(mine), next
     assert out["there"] is True
 
 
+@pytest.mark.parametrize("answered", ["answer(200, { session: renewed })", "answer(503, {})", "null"],
+                         ids=["renewed", "a busy vault", "no answer"])
+def test_the_other_tabs_are_told_that_a_renewal_is_under_way_before_it_is_sent(answered):
+    """The server ends the session the others hold before this tab has the answer: what they ask meanwhile is refused,
+    and they wait for the new marker (session-tabs.js, underWay). Mutations: neither told, and the end told only when
+    an answer came: caught."""
+    out = _node(TOLD + f"""
+vm.runInThisContext({json.dumps(CHANNEL)}, {{ filename: 'app-channel.js' }});
+const order = [];
+globalThis.showError = () => {{}};
+globalThis.SessionTabs = {{ sending: (on) => order.push(on), underWay: () => false, follows: () => false }};
+route = (url) => {{
+    if (!url.endsWith('/auth/session/extend')) return Promise.resolve(answer(200, {{}}));
+    order.push('sent');
+    const got = {answered};
+    return got ? Promise.resolve(got) : Promise.reject(new Error('no network'));
+}};
+await stay();
+out(order);
+""")
+    assert out == [True, "sent", False]
+
+
 @pytest.mark.parametrize("stored", [
     "token({ sub: '9', username: 'quinn', is_temporary: false, iat: NOW, exp: NOW + 3600 }, 'quinn')",  # another account
     "token({ ...person, iat: NOW, exp: NOW + 3600 }, 'again')",                       # the same person's new sign-in
