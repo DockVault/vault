@@ -131,9 +131,34 @@ const makePc = () => {
     if (onMade) onMade(pc);
     return pc;
 };
-// A call between two, connected: what static/js/calls.js does from its first connection on. ``more``: the names, the
-// code and the call's own things of an encrypted one (ENCRYPTED).
-const pair = (role, more) => {
+// A call between two, connected (number 1 on both sides): what static/js/calls.js does from its first connection on,
+// with the keys, the worker and the browser's lines left out. A half 'bad' opens nowhere, and 'other' is another answer
+// to an offer answered before.
+let wires = 0;
+let broken = 0;                         // how many connections cannot be made
+let page;
+const keys = { n: 1, now: { number: 1, half: 'mine 1' }, seen: 1, open: true };
+const opens = ({ number, half }, answer) => {
+    if (half === 'bad') return { result: 'refused', why: 'not opened' };
+    if (half === 'other') return { result: 'refused', why: 'answered', startOver: true };
+    if (number < keys.seen) return { result: 'old' };
+    if (number === keys.seen) return { result: 'same', answer };
+    keys.seen = number;
+    return { result: 'new', secret: 's', answer };
+};
+const half = () => { keys.n += 1; keys.now = { number: keys.n, half: 'mine ' + keys.n }; return keys.now; };
+const makeWire = () => {
+    if (broken) { broken -= 1; throw new Error('no certificate'); }
+    wires += 1;
+    say('connection');
+    const wire = { pc: makePc(), dc: { readyState: 'open', send() {}, close() {} }, fingerprint: 'F', mine: 0, theirs: 0,
+        tried: 0, asks: 0, numbered: false, held: [], flows: false, close() {}, quiet() {}, carry: async () => true,
+        agreed: () => true, unlock: async () => true, flow: async () => { wire.flows = true; } };
+    wire.pc.connectionState = 'new';
+    return wire;
+};
+win.CallCrypto = { fits: () => true, taken: (sdp) => sdp };
+const pair = (role) => {
     const src = text('calls.js');
     const C = { call: null, config: { alive_seconds: ALIVE } };
     const over = (what) => (why) => {
@@ -141,34 +166,69 @@ const pair = (role, more) => {
         C.call.timers.forEach(clock.clearTimeout);
         C.call = null;
     };
+    const first = makeWire();
+    Object.assign(first, { mine: 1, theirs: 1, flows: true, said: true });
+    first.pc.connectionState = 'connected';
+    log.length = 0;
     const names = Object.assign({ C, DEVICE: 'd', window: win, api, renewAppSocket, render() {}, tick() {},
-        quality() {}, noteVault() {}, answeredMeanwhile() {}, flushRemote() {}, addLines() {},
-        pictureAllowed: () => true, shownTrack: () => null,
-        makePeer() { return { pc: makePc(), dc: { close() {} } }; },
-        finish: over('finish'), hangUp: over('hangUp') }, clock, more && more.names);
+        quality() {}, noteVault() {}, answeredMeanwhile() {}, pictureAllowed: () => true,
+        newWire: async () => makeWire(), knows: async () => true, ownText: () => 'v=0', put() {}, putPicture() {},
+        watchSpeech() {}, adaptPicture() {}, firstLines: async (c, w) => w.pc.setLocalDescription(),
+        finish: over('finish'), hangUp: over('hangUp') }, clock);
     const code = part(src, '    function sendSignal(call, data) {', '    // Whether the microphone gives')
-        + part(src, '    function pcEnded(pc) {', '    function onConnection(call) {')
-        + part(src, '    // From the first time the call connects', '    // ---- placing a call')
-        + part(src, '    function onSignal(ev) {', '    function flushRemote(call) {')
+        + part(src, '    function pcEnded(pc) {', '    // ---- placing a call')
+        + part(src, '    function onSignal(ev) {', "    // ---- the call's encryption")
+        + part(src, '    // One step after another: a message about the keys', '    async function prepareSealed(')
+        + part(src, '    // The call goes over this connection from', '    // The answer came, with the other')
+        + part(src, "    // The caller's half of the secret", "    // A line's first frame opened")
+        + part(src, '    // Sound comes, and none of it opens', '    const WHY_ENDED = {')
         + part(src, '    async function sayHere(call) {', '    const LOST_FOR_GOOD');
-    const f = run(names, code + (more ? more.code(src) : '')
-        + '\nreturn { watchLink, keepAlive, onSignal, lose, sayAgain, relayGiven, offerAnew'
-        + (more ? ', onConnection, hearsNothing, offerSealed' : '') + ' };');
-    const call = { id: 'c', role, pc: makePc(), timers: [], state: 'connected', sendChain: Promise.resolve(), tries: 0,
-        offeredAt: 0, asked: false, reconnecting: false, lostAt: 0, line: N.line(api),
-        renewals: N.renewals(), renewLater: null, turns: Promise.resolve(), relay: null, unheard: false,
-        peerState: { mic: true, cam: false, screen: false }, voice: null,
-        madeWith: 0, heard: 0, theirs: '', toldAt: -Infinity, pendingLocal: [], remote: { getTracks: () => [] },
-        local: { getAudioTracks: () => [] }, dc: { readyState: 'open', send() {}, close() {} } };
-    if (more) more.call(call);
+    page = run(names, code + '\nreturn { watchLink, keepAlive, onSignal, lose, relayGiven, offerAnew, onConnection, '
+        + 'hearsNothing, offerSealed };');
+    const call = { id: 'c', role, timers: [], state: 'connected', sendChain: Promise.resolve(), tries: 0,
+        offeredAt: 0, asked: false, reconnecting: false, lostAt: 0, line: N.line(api), offerSent: true, replaced: 0,
+        turns: Promise.resolve(), relay: null, unheard: false, pendingRemote: [], heard: 0, voice: null,
+        peerState: { mic: true, cam: false, screen: false }, remote: { getTracks: () => [] },
+        local: { getAudioTracks: () => [] }, wire: first, pc: first.pc, dc: first.dc,
+        sign: { stands() {}, has() {} }, seal: { links: [], tab: { publicKey: 'K' } },
+        pair: { name: 'them', again: () => ({ ...keys.now }), close: async () => {}, offer: async () => half(),
+            offered: async (m) => opens(m, m.number === keys.seen ? keys.now : half()),
+            answered: async (m) => opens(m) } };
     C.call = call;
     net.answer = () => ({ call: { state: 'active' } });
-    f.keepAlive(call);
-    f.watchLink(call);
-    return { C, call, page: f, sayAgain: f.sayAgain, relayGiven: f.relayGiven, offer: f.offerAnew, lose: () => f.lose(call),
-        get: (signal) => f.onSignal({ call_id: 'c', to_device: 'd', signal }) };
+    page.keepAlive(call);
+    page.watchLink(call);
+    const get = (signal) => page.onSignal({ call_id: 'c', to_device: 'd', signal });
+    let theirs = 1;
+    const it = { C, call, page, get, relayGiven: page.relayGiven, offer: page.offerAnew, lose: () => page.lose(call),
+        // The other side: a new connection of theirs offered, the last offer of this side answered; and it is up.
+        offers: (more) => { theirs += 1; return get({ type: 'offer', gen: theirs, key: 'K', half: 'H', sdp: 'v=0',
+            ...more }); },
+        answers: (more) => { theirs += 1; return get({ type: 'answer', gen: theirs, half: 'H', sdp: 'v=0',
+            ...(call.wire.tried ? { try: call.wire.tried } : null), ...more }); },
+        up: () => { call.pc.connectionState = 'connected'; page.onConnection(call); },
+        // The connection's own encryption ends, and the browser says so or does not.
+        ends: (told) => {
+            call.pc.dtls = 'failed';
+            if (told) { call.pc.connectionState = 'failed'; page.onConnection(call); }
+        },
+        // One made in the place of the one that ended, whichever side begins it.
+        whole: async () => {
+            const n = wires;
+            for (let k = 0; k < 200 && wires === n && C.call; k += 1) await pass(50);
+            if (!C.call) return false;
+            await (role === 'caller' ? it.answers() : it.offers());
+            await settle();
+            it.up();
+            return true;
+        },
+    };
+    return it;
 };
+const types = () => sent.map((d) => [d.type, d.gen || 0, d.ended || 0, d.try || 0]);
 // A group call with these people (each {offerer}) connected: what static/js/group_calls.js does about lost connections.
+// It has no ``mesh``, so it shows how the page's own steps settle on one connection; no call is like that any more
+// (tests/test_group_call_page.py, tests/test_group_call_crypto.py have the ones with keys).
 const group = (people, mine = 'me') => {
     const src = text('group_calls.js');
     const G = { call: null, config: { video: true } };
@@ -502,9 +562,9 @@ await pass(1000);
 net.media = false;
 await pass(7000);
 const tries = call.tries;
-await get({ type: 'answer', sdp: 'late', try: tries - 1 });
+await get({ type: 'answer', gen: 1, half: 'H', sdp: 'late', try: tries - 1 });
 const late = call.pc.taken.slice();
-await get({ type: 'answer', sdp: 'fits', try: tries });
+await get({ type: 'answer', gen: 1, half: 'H', sdp: 'fits', try: tries });
 out({ tries, late, taken: call.pc.taken });
 """)
     assert got["tries"] >= 2 and got["late"] == [] and got["taken"] == ["fits"], got
@@ -613,11 +673,15 @@ SDP = """const sdp = (print) => 'v=0\\r\\na=ice-ufrag:x\\r\\na=fingerprint:sha-2
 const kinds = (from) => sent.slice(from || 0).filter((d) => d.type !== 'candidate')
     .map((d) => d.type + (d.try || '') + (d.ended === undefined ? '' : ' ended' + d.ended));
 """
+KINDS = """// What this side said of the connection: the kind, its number, and what goes with it.
+const kinds = (from) => sent.slice(from || 0).filter((d) => d.type !== 'candidate')
+    .map((d) => d.type + (d.gen || '') + (d.try ? ' try' + d.try : '') + (d.ended === undefined ? '' : ' ended' + d.ended));
+"""
 
 
 def test_a_connection_that_ended_is_replaced_by_the_caller_at_once_and_once():
     """New addresses are offered first, as for any loss; then the browser says that the connection has ended."""
-    got = _node(SDP + """
+    got = _node(KINDS + """
 const { call } = pair('caller');
 await pass(3000);
 const first = call.pc;
@@ -629,17 +693,18 @@ await pass(600);
 const now1 = [made, kinds(), call.pc !== first, first.closed];
 win.dockvaultSocketState = 'open';
 await pass(12000);
-out({ before, now1, made, offers: kinds().length });
+out({ before, now1, made, offers: kinds() });
 """)
-    assert got["before"] == [1, ["offer1"]], got
-    assert got["now1"] == [2, ["offer1", "offer2"], True, True], got
-    assert got["made"] == 2 and got["offers"] > 2, got              # offered again, the same new connection
+    assert got["before"] == [1, ["offer1 try1"]], got
+    assert got["now1"] == [2, ["offer1 try1", "offer2"], True, True], got
+    # Offered again, the same new connection.
+    assert got["made"] == 2 and len(got["offers"]) > 2 and {o.split()[0] for o in got["offers"][1:]} == {"offer2"}, got
 
 
 def test_the_person_called_says_which_connection_ended_and_asks_for_addresses_only_while_it_has_not():
-    got = _node(SDP + """
+    got = _node(KINDS + """
 const { call, get } = pair('callee');
-await get({ type: 'offer', sdp: sdp('AA'), try: 4 });
+await get({ type: 'offer', gen: 1, key: 'K', half: 'H', sdp: 'v=0', try: 4 });
 await pass(3000);
 net.media = false;
 await pass(2600);
@@ -650,15 +715,17 @@ const ended = kinds(plain.length);
 await pass(9000);
 out({ plain, ended, later: kinds(plain.length + ended.length), made });
 """)
-    assert got["plain"] == ["answer4", "restart"] and got["ended"] == ["restart ended4"], got
-    assert set(got["later"]) == {"restart ended4"} and 2 <= len(got["later"]) <= 4 and got["made"] == 1, got
+    assert got["plain"] == ["answer1 try4", "restart"] and got["ended"] == ["restart ended1"], got
+    assert set(got["later"]) == {"restart ended1"} and 2 <= len(got["later"]) <= 4 and got["made"] == 2, got
 
 
-@pytest.mark.parametrize("role, says", [("caller", ["offer1", "offer2"]), ("callee", ["answer4", "restart ended4"])])
+@pytest.mark.parametrize("role, says", [
+    ("caller", ["offer1 try1", "offer2"]), ("callee", ["answer1 try4", "restart ended1"])])
 def test_a_connection_that_ended_right_after_an_offer_is_told_of_without_another_look_at_it(role, says):
-    got = _node(SDP + f"const role = {json.dumps(role)};" + """
+    got = _node(KINDS + f"const role = {json.dumps(role)};" + """
 const { call, get, lose } = pair(role);
-await get(role === 'caller' ? { type: 'restart' } : { type: 'offer', sdp: sdp('AA'), try: 4 });
+await get(role === 'caller' ? { type: 'restart' }
+    : { type: 'offer', gen: 1, key: 'K', half: 'H', sdp: 'v=0', try: 4 });
 await settle();
 call.pc.dtls = 'failed';
 call.pc.getStats = () => new Promise(() => {});
@@ -666,12 +733,12 @@ lose();
 await settle();
 out({ said: kinds(), made });
 """)
-    assert got == {"said": says, "made": 2 if role == "caller" else 1}
+    assert got == {"said": says, "made": 2}
 
 
 def test_asked_for_a_new_connection_twice_the_caller_makes_one():
     """Both sides say at once that it ended, or a request is heard twice: they settle on one new connection."""
-    got = _node(SDP + """
+    got = _node(KINDS + """
 const { call, get } = pair('caller');
 await pass(3000);
 await get({ type: 'restart' });
@@ -687,8 +754,8 @@ await pass(300);
 await get({ type: 'restart', ended: 1 });
 await settle();
 const twice = [made, kinds()];
-await pass(1500);
-await get({ type: 'restart', ended: call.madeWith });
+await pass(4000);
+await get({ type: 'restart', ended: call.wire.mine });
 await settle();
 const theNewOne = made;
 await pass(1500);
@@ -696,14 +763,14 @@ await get({ type: 'restart' });
 await settle();
 out({ plain, own, twice, theNewOne, after: made });
 """)
-    assert got["plain"] == [1, ["offer1"]], got
+    assert got["plain"] == [1, ["offer1 try1"]], got
     assert got["own"][0] == 2 and got["own"][1][1] == "offer2", got
     assert got["twice"][0] == 2 and len(got["twice"][1]) > len(got["own"][1]), got     # the new one is offered again
     assert got["theNewOne"] == got["after"] == 3, got       # that one ended too; then only addresses are asked for
 
 
 def test_told_of_an_ended_connection_the_caller_replaces_it_at_once_also_just_after_an_offer():
-    got = _node(SDP + """
+    got = _node(KINDS + """
 const { call, get } = pair('caller');
 await pass(3000);
 await get({ type: 'restart' });
@@ -712,13 +779,12 @@ await get({ type: 'restart', ended: 1 });
 await settle();
 out({ made, offers: kinds() });
 """)
-    assert got == {"made": 2, "offers": ["offer1", "offer2"]}
+    assert got == {"made": 2, "offers": ["offer1 try1", "offer2"]}
 
 
 def test_a_late_reading_of_the_connection_replaced_since_does_not_ask_for_another():
-    got = _node(SDP + """
-const { call, get } = pair('callee');
-await get({ type: 'offer', sdp: sdp('AA') });
+    got = _node(KINDS + """
+const { call, offers } = pair('callee');
 await pass(3000);
 const first = call.pc;
 let read = null;
@@ -727,7 +793,7 @@ net.media = false;
 gone('event');
 await pass(700);
 back('event');
-await get({ type: 'offer', sdp: sdp('BB'), try: 2 });
+await offers();
 first.dtls = 'failed';
 const from = sent.length;
 read(new Map());
@@ -737,62 +803,47 @@ out({ made, reading: !!read, said: kinds(from) });
     assert got == {"made": 2, "reading": True, "said": []}
 
 
-def test_an_offer_with_another_certificate_is_a_new_connection_and_an_older_offer_is_left():
-    got = _node(SDP + """
-const { call, get } = pair('callee');
-await get({ type: 'offer', sdp: sdp('AA') });
-await get({ type: 'offer', sdp: sdp('AA'), try: 1 });
+def test_an_offer_of_another_number_is_a_new_connection_and_an_older_offer_is_left():
+    got = _node(KINDS + """
+const { call, get, offers } = pair('callee');
+const old = (n) => get({ type: 'offer', gen: 1, key: 'K', half: 'H', sdp: 'v=0', try: n });
+await old(0);
+await old(1);
 const same = made;
 const first = call.pc;
-await get({ type: 'offer', sdp: sdp('BB'), try: 3 });
+await offers();
 const other = [made, first.closed, call.pc.taken.length];
-await get({ type: 'offer', sdp: sdp('AA'), try: 2 });
-out({ same, other, late: made, answers: kinds() });
+const { pc } = call;
+await old(2);
+out({ same, other, stands: call.pc === pc, answers: kinds() });
 """)
-    assert got == {"same": 1, "other": [2, True, 1], "late": 2, "answers": ["answer", "answer1", "answer3"]}
-
-
-def test_addresses_offered_for_a_connection_that_ended_here_are_told_so_not_answered():
-    """The caller's browser can go on taking it for connected. A page older than this one offers addresses again: it is
-    answered as before, and told now and then."""
-    got = _node(SDP + """
-const { call, get } = pair('callee');
-await get({ type: 'offer', sdp: sdp('AA') });
-call.pc.dtls = 'failed';
-await get({ type: 'offer', sdp: sdp('AA'), try: 1 });
-await get({ type: 'offer', sdp: sdp('AA'), try: 2 });
-await settle();
-out(kinds());
-""")
-    assert got == ["answer", "restart ended1", "answer2"]
+    assert got == {"same": 1, "other": [2, True, 1], "stands": True, "answers": ["answer1", "answer1 try1", "answer2"]}
 
 
 @pytest.mark.parametrize("state, offers", [("ringing", 1), ("connected", 0)])
 def test_an_answer_said_twice_takes_a_call_up_once(state, offers):
-    """The event that a call was answered can come after the page has learned it from the server: the call stands."""
+    """The event that a call was answered can come after the page has learned it from the server: the call stands. A
+    second half of the keys would be made for the same connection too."""
     got = _node("""
         const src = text('calls.js');
-        const C = { call: { id: 'c', role: 'caller', state: STATE, ready: Promise.resolve(), timers: [],
-            pc: { localDescription: { sdp: 'x' }, signalingState: 'have-local-offer' } } };
-        const sent = [];
-        const f = run(Object.assign({ C, DEVICE: 'd', window: win, noteVault() {}, render() {}, sendHeld() {},
-            finish: (w) => say('finish ' + w), hangUp: (w) => say('hangUp ' + w),
-            later: (c, fn, ms) => clock.setTimeout(fn, ms), sendSignal: async (c, d) => sent.push(d.type) }, clock),
+        const C = { call: { id: 'c', role: 'caller', state: STATE, ready: Promise.resolve(), timers: [], pc: {} } };
+        const met = [];
+        const f = run(Object.assign({ C, DEVICE: 'd', window: win, noteVault() {}, render() {},
+            finish: (w) => say('finish ' + w), hangUp: (w) => say('hangUp ' + w), inTurn: (c, step) => step(),
+            later: (c, fn, ms) => clock.setTimeout(fn, ms), meetThem: (c, key) => met.push(key) }, clock),
             part(src, '    async function onAnswered(ev) {', "    // The socket's word that the call was answered")
-            + part(src, '    function connectWithin(call) {', '    // ---- setup messages')
-            + part(src, '    function sayAgain(call, pc, n) {', "    // ---- the relay's credential")
-            + 'return onAnswered;');
-        await f({ call_id: 'c', device: 'e' });
+            + part(src, '    function connectWithin(call) {', '    // ---- setup messages') + 'return onAnswered;');
+        await f({ call_id: 'c', device: 'e', about_keys: { key: 'K' } });
         if (STATE === 'ringing') { C.call.state = 'connected'; await f({ call_id: 'c', device: 'e' }); }
         await pass(30000);
-        out({ sent, state: C.call.state, log });
+        out({ met, state: C.call.state, log });
     """.replace("STATE", json.dumps(state)))
-    assert (got["sent"], got["state"], got["log"]) == (["offer"] * offers, "connected", [])
+    assert (got["met"], got["state"], got["log"]) == (["K"] * offers, "connected", [])
 
 
 def test_a_connection_closed_while_it_was_read_does_not_stop_the_call_from_coming_back():
-    got = _node(SDP + """
-const { call } = pair('caller');
+    got = _node("""
+const { call, answers, up } = pair('caller');
 await pass(3000);
 call.pc.getStats = () => new Promise(() => {});
 await pass(1000);
@@ -800,6 +851,9 @@ call.pc.dtls = 'failed';
 gone('event');
 await pass(1000);
 back('event');
+await settle();
+await answers();
+up();
 await pass(3000);
 out({ made, lost: call.reconnecting });
 """)
@@ -1051,84 +1105,29 @@ out({ during, seen, lost: call.lost, going: !!G.call });
 
 # ---- setup messages in order, and said again
 
-LINES = """
-// The lines of the other side's offers: a new one each, as an offer that takes the place of an unanswered one brings.
-const mic = { kind: 'audio', id: 'mic' };
-const lines = (pc) => pc.lines.map((t) => t.sender.track && t.sender.track.id);
-const bring = (pc) => {
-    const take = pc.setRemoteDescription;
-    pc.setRemoteDescription = async (d) => {
-        await new Promise((r) => { clock.setTimeout(r, 200); });
-        if (pc.closed) return new Promise(() => {});
-        const t = { receiver: { track: { kind: 'audio' } }, sender: { track: null }, direction: 'recvonly' };
-        t.sender.replaceTrack = async (x) => {
-            await new Promise((r) => { clock.setTimeout(r, 100); });
-            t.sender.track = x;
-        };
-        pc.lines.push(t);
-        return take(d);
-    };
-};
-"""
 
-
-def test_two_offers_in_a_row_are_taken_one_after_the_other_with_the_microphone_on_the_lines_of_both():
-    got = _node(SDP + LINES + """
+def test_two_offers_in_a_row_are_taken_one_after_the_other():
+    """The second one comes while the browser still takes the first."""
+    got = _node("""
 const { call, get } = pair('callee');
-call.local.getAudioTracks = () => [mic];
-bring(call.pc);
+const steps = [];
+const take = call.pc.setRemoteDescription, own = call.pc.setLocalDescription;
+call.pc.lines = ['audio', 'video'].map((kind) => ({ receiver: { track: { kind } }, sender: {}, direction: 'recvonly' }));
+call.pc.setRemoteDescription = async (d) => {
+    steps.push('their ' + d.sdp);
+    await new Promise((r) => { clock.setTimeout(r, 200); });
+    return take(d);
+};
+call.pc.setLocalDescription = async (d) => { steps.push('ours'); return own(d); };
 await pass(1000);
 const from = sent.length;
-get({ type: 'offer', sdp: sdp('AA'), try: 1 });
-get({ type: 'offer', sdp: sdp('AA'), try: 2 });
+get({ type: 'offer', gen: 1, key: 'K', half: 'H', sdp: 'one', try: 1 });
+get({ type: 'offer', gen: 1, key: 'K', half: 'H', sdp: 'two', try: 2 });
 await pass(2000);
-out({ answers: sent.slice(from).map((d) => [d.type, d.try]), lines: lines(call.pc),
-      ways: call.pc.lines.map((t) => t.direction), made });
+out({ answers: sent.slice(from).map((d) => [d.type, d.try]), steps, ways: call.pc.lines.map((t) => t.direction), made });
 """)
-    assert got == {"answers": [["answer", 1], ["answer", 2]], "lines": ["mic", "mic"],
+    assert got == {"answers": [["answer", 1], ["answer", 2]], "steps": ["their one", "ours", "their two", "ours"],
                    "ways": ["sendrecv", "sendrecv"], "made": 1}
-
-
-def test_an_offer_of_another_connection_does_not_wait_for_good_for_the_one_it_replaces():
-    """A connection closed while something waits for it may never answer: what comes after it is taken all the same."""
-    got = _node(SDP + LINES + """
-onMade = bring;
-const { call, get } = pair('callee');
-call.local.getAudioTracks = () => [mic];
-await pass(1000);
-get({ type: 'offer', sdp: sdp('AA'), try: 1 });
-await pass(100);
-N.shut(call.pc);
-const hung = new Promise(() => {});
-call.pc = makePc();
-call.pc.setRemoteDescription = () => hung;
-get({ type: 'offer', sdp: sdp('AA'), try: 2 });
-await pass(500);
-get({ type: 'offer', sdp: sdp('BB'), try: 3 });
-await pass(12000);
-out({ last: sent[sent.length - 1], lines: lines(call.pc) });
-""")
-    assert got["last"]["type"] == "answer" and got["last"]["try"] == 3 and got["lines"] == ["mic"]
-
-
-@pytest.mark.parametrize("number", [1, 2])
-def test_an_offer_of_a_call_not_connected_yet_is_said_again_until_it_is_answered(number):
-    """It went out once: with it, or its answer, lost on either side's way, the call ended without a word."""
-    got = _node(f"""
-const {{ call, C, sayAgain }} = pair('caller');
-C.call = null; call.timers.splice(0).forEach(clock.clearTimeout); C.call = call;
-call.state = 'connecting';
-call.tries = {number};
-call.pc.signalingState = 'have-local-offer';
-sayAgain(call, call.pc, call.tries);
-await pass(10000);
-const waiting = sent.slice();
-call.pc.signalingState = 'stable';
-await pass(10000);
-out({{ waiting, all: sent.length }});
-""")
-    one = {"type": "offer", "sdp": "x", "try": number}
-    assert got == {"waiting": [one] * 3, "all": 3}
 
 
 OFFERED = """
@@ -1374,21 +1373,19 @@ out({{ early, late, pressed, end: made, tile, whole }});
     assert got["pressed"] > got["late"] and got["end"] == got["late"] + 10, got      # the button begins anew
 
 
-def test_a_call_between_two_whose_connections_end_at_once_makes_them_ever_later_until_it_is_given_up():
+def test_a_call_between_two_whose_connections_end_at_once_makes_five_and_ends():
     got = _node("""
 const { C, call } = pair('caller');
 onMade = (pc) => { pc.dtls = 'failed'; pc.mute = true; };
 await pass(3000);
 Object.assign(call.pc, { dtls: 'failed', mute: true });
-await pass(20000);
-const early = made;
+await pass(10000);
+const early = [made, !!C.call];
 await pass(16000);
-const [late, going] = [made, !!C.call];
-await pass(30000);
-out({ early, late, going, end: !!C.call });
+out({ early, all: made, end: !!C.call, log: log.map((l) => l[1]).filter((w) => w.startsWith('hangUp')) });
 """)
-    assert 5 <= got["early"] <= 7 and 7 <= got["late"] <= 9 and got["going"] and not got["end"], got
-    assert "renewals: window.CallConnection.renewals(Infinity)" in (ROOT / "static/js/calls.js").read_text("utf-8")
+    assert got["early"] in ([3, True], [4, True]) and got["all"] == 6 and not got["end"], got      # with the first one
+    assert got["log"] == ["hangUp changed"], got
 
 
 @pytest.mark.parametrize("kind", ["pair", "group"])
@@ -1396,7 +1393,7 @@ def test_a_call_whose_network_changes_often_is_made_anew_at_once_each_time(kind)
     """Each connection was heard for some seconds, so none of the waits of one that ends at once is due."""
     begin = "pair('caller')" if kind == "pair" else "group([{ offerer: true }])"
     now = "x.call.pc" if kind == "pair" else "x.call.people.get('u0').pc"
-    up = "" if kind == "pair" else "x.up(0, 7 + k);"
+    up = "await x.answers(); x.up();" if kind == "pair" else "x.up(0, 7 + k);"
     got = _node(f"""
 const x = {begin};
 await pass(3000);
@@ -1441,10 +1438,10 @@ def test_a_connection_asked_for_too_soon_is_made_when_its_time_has_come_without_
     got = _node("""
 const { call, get } = pair('caller');
 await pass(5000);
-await get({ type: 'restart', ended: call.madeWith });
+await get({ type: 'restart', ended: call.wire.mine });
 await pass(300);
 const one = made;
-await get({ type: 'restart', ended: call.madeWith });
+await get({ type: 'restart', ended: call.wire.mine });
 await pass(300);
 const two = made;
 await get({ type: 'restart' });
@@ -1453,28 +1450,22 @@ const three = made;
 await pass(9000);
 out({ one, two, three, end: made });
 """)
-    assert got == {"one": 2, "two": 2, "three": 3, "end": 3}, got
+    assert got == {"one": 2, "two": 2, "three": 2, "end": 3}, got
 
 
 def test_the_person_called_tells_of_an_ended_connection_at_once_whatever_was_made_before():
     """The caller waits, not they."""
-    got = _node(SDP + """
-const { call, get } = pair('callee');
-await get({ type: 'offer', sdp: sdp('AA'), try: 1 });
+    got = _node(KINDS + """
+const { call, offers } = pair('callee');
 await pass(3000);
-let n = 1;
-for (const wait of [1200, 2200, 2500]) {
-    n += 1;
-    await get({ type: 'offer', sdp: sdp('B' + n), try: n });
-    await pass(wait);
-}
-await get({ type: 'offer', sdp: sdp('CC'), try: 9 });
+for (const wait of [1200, 2200, 2500]) { await offers(); await pass(wait); }
+await offers();
 const from = sent.length;
 Object.assign(call.pc, { dtls: 'failed', mute: true });
 await pass(3200);
 out({ made, said: kinds(from) });
 """)
-    assert got["made"] == 5 and got["said"][:1] == ["restart ended9"], got
+    assert got["made"] == 6 and got["said"][:1] == ["restart ended5"], got
 
 
 @pytest.mark.parametrize("kind", ["pair", "group"])
@@ -1637,17 +1628,6 @@ out({ made });
     assert 5 <= got["made"] <= 10, got
 
 
-def test_the_other_sides_new_connections_are_not_taken_faster_than_they_may_be_made():
-    got = _node(SDP + """
-const { call, get } = pair('callee');
-call.theirs = 'sha-256 AA';
-await pass(3000);
-for (let k = 0; k < 200; k += 1) { get({ type: 'offer', sdp: sdp('B' + k), try: k + 1 }); await pass(100); }
-out({ made });
-""")
-    assert 5 <= got["made"] <= 14, got         # one heard for a few seconds is no longer counted
-
-
 # ---- Firefox: new addresses do not bring back a connection that has ended
 
 @pytest.mark.parametrize("says", ["offers", "is offered"])
@@ -1743,26 +1723,6 @@ out({ got: await asked, stopped });
     assert got == {"got": None, "stopped": 1}
 
 
-def test_a_picture_put_on_while_the_connection_is_replaced_goes_onto_the_one_in_its_place():
-    """A closed connection may never answer, and the button stayed dead for the rest of the call."""
-    got = _node("""
-const putOn = run({ window: win }, part(text('calls.js'), '    async function putOn(call, line, track) {',
-    '    // The picture this side shows, on its line') + '\\nreturn putOn;');
-const call = { pc: makePc() };
-const first = { track: null, replaceTrack: () => new Promise(() => {}) };
-const second = { track: null, replaceTrack: async (t) => { second.track = t; } };
-const old = call.pc;
-let done = false;
-putOn(call, (c) => (c.pc === old ? first : second), 'camera').then(() => { done = true; });
-await settle();
-call.pc = makePc();
-N.shut(old);
-await settle();
-out({ done, on: second.track });
-""")
-    assert got == {"done": True, "on": "camera"}
-
-
 @pytest.mark.parametrize("kind", ["pair", "group"])
 def test_the_end_of_one_call_is_repeated_once_not_twice_and_forgotten_when_it_is_answered(kind):
     file, call, ends, start, stop = {
@@ -1792,9 +1752,10 @@ const did = [];
 let done = null;
 const call = { id: 'a', pc: {}, turns: Promise.resolve() };
 const C = { call };
-const hear = (c, data) => { did.push(data.n); return new Promise((go) => { done = go; }); };
-const onSignal = run({ C, DEVICE: 'd', hear },
-    part(text('calls.js'), '    function onSignal(ev) {', '\\n    }\\n') + '\\n    }\\nreturn onSignal;');
+const hearSealed = (c, data) => { did.push(data.n); return new Promise((go) => { done = go; }); };
+const onSignal = run({ C, DEVICE: 'd', hearSealed, hangUp() {} },
+    part(text('calls.js'), '    function onSignal(ev) {', '\\n    }\\n') + '\\n    }\\n'
+    + part(text('calls.js'), '    function inTurn(call, step) {', '\\n    }\\n') + '\\n    }\\nreturn onSignal;');
 const comes = (n) => onSignal({ call_id: 'a', to_device: 'd', signal: { n } });
 (async () => {
     comes(1); comes(2); await settle();
@@ -1809,19 +1770,22 @@ const comes = (n) => onSignal({ call_id: 'a', to_device: 'd', signal: { n } });
 
 
 @pytest.mark.parametrize("shares", [True, False])
-def test_a_person_who_was_called_and_shares_the_screen_goes_on_showing_it_on_a_new_connection(shares):
+def test_a_person_who_shares_the_screen_goes_on_showing_it_on_a_new_connection(shares):
     got = _node(f"""
-const line = (kind) => ({{ receiver: {{ track: {{ kind }} }}, direction: 'recvonly',
-    sender: {{ track: null, async replaceTrack(t) {{ this.track = t; }} }} }});
-const lines = [line('audio'), line('video')];
-const attach = run({{ window: {{ CallConnection: {{ of: (pc, p) => p }} }}, pictureAllowed: () => true }},
+const did = [];
+const page = run(Object.assign({{ dropWire: () => did.push('closed'), showSign() {{}}, adaptPicture() {{}},
+    put: async (c, kind, track, source) => did.push([c.wire.n, kind, track, source]) }}, clock),
     part(text('calls.js'), '    function shownTrack(call) {{', '\\n    }}\\n') + '\\n    }}\\n'
-    + part(text('calls.js'), '    async function attach(call, pc) {{', '\\n    }}\\n') + '\\n    }}\\nreturn attach;');
+    + part(text('calls.js'), '    async function putPicture(call) {{', '\\n    }}\\n') + '\\n    }}\\n'
+    + part(text('calls.js'), '    function useWire(call, wire) {{', '\\n    }}\\n') + '\\n    }}\\nreturn {{ useWire }};');
 const call = {{ sharing: {str(shares).lower()}, screen: {{ getVideoTracks: () => ['screen'] }}, cam: 'camera',
-    local: {{ getAudioTracks: () => ['voice'] }} }};
-attach(call, {{ getTransceivers: () => lines }}).then(() => out(lines.map((t) => [t.sender.track, t.direction])));
+    local: {{ getAudioTracks: () => ['voice'] }}, remote: {{ getTracks: () => [] }}, replaced: 0, wire: {{ n: 1, asks: 0 }} }};
+page.useWire(call, {{ n: 2 }});
+await settle();
+out(did);
 """)
-    assert got == [["voice", "sendrecv"], ["screen" if shares else "camera", "sendrecv"]], got
+    shown = ["screen", "screen"] if shares else ["camera", "camera"]
+    assert got == ["closed", [2, "audio", "voice", "microphone"], [2, "video", *shown]], got
 
 
 def test_the_vaults_own_word_that_the_call_is_over_leaves_the_end_on_its_way_alone():
@@ -2312,88 +2276,10 @@ const page = run(Object.assign({{ C, window: win, hangUp: say, ownText: () => 'v
     assert asks == 1, "one offer, whose answer is waited for once"
 
 
-# An encrypted call between two, connected (number 1 on both sides): the page's own code with the keys, the worker and
-# the browser's lines left out. A half 'bad' opens nowhere, and 'other' is another answer to an offer answered before.
-ENCRYPTED = r"""
-let wires = 0;
-let broken = 0;                         // how many connections cannot be made
-let page;
-const keys = { n: 1, now: { number: 1, half: 'mine 1' }, seen: 1, open: true };
-const opens = ({ number, half }, answer) => {
-    if (half === 'bad') return { result: 'refused', why: 'not opened' };
-    if (half === 'other') return { result: 'refused', why: 'answered', startOver: true };
-    if (number < keys.seen) return { result: 'old' };
-    if (number === keys.seen) return { result: 'same', answer };
-    keys.seen = number;
-    return { result: 'new', secret: 's', answer };
-};
-const half = () => { keys.n += 1; keys.now = { number: keys.n, half: 'mine ' + keys.n }; return keys.now; };
-const newWire = async () => {
-    if (broken) { broken -= 1; throw new Error('no certificate'); }
-    wires += 1;
-    say('connection');
-    const wire = { pc: makePc(), dc: { close() {} }, fingerprint: 'F', mine: 0, theirs: 0, tried: 0, asks: 0,
-        said: false, held: [], flows: false, close() {}, quiet() {}, carry: async () => true, agreed: () => true,
-        unlock: async () => true, flow: async () => { wire.flows = true; } };
-    wire.pc.connectionState = 'new';
-    return wire;
-};
-win.CallCrypto = { fits: () => true, taken: (sdp) => sdp };
-const encrypted = async (role) => {
-    const first = await newWire();
-    Object.assign(first, { mine: 1, theirs: 1, flows: true, said: true });
-    first.pc.connectionState = 'connected';
-    log.length = 0;
-    const it = pair(role, {
-        names: { newWire, knows: async () => true, ownText: () => 'v=0', put() {}, putPicture() {},
-            watchSpeech() {}, adaptPicture() {}, firstLines: async (c, w) => w.pc.setLocalDescription() },
-        code: (src) => part(src, '    function onConnection(call) {', '    // From the first time the call connects')
-            + part(src, '    // One step after another: a message about the keys', '    async function prepareSealed(')
-            + part(src, '    // The call goes over this connection from', '    // The answer came, with the other')
-            + part(src, "    // The caller's half of the secret", "    // A line's first frame opened")
-            + part(src, '    // Sound comes, and none of it opens', '    const WHY_ENDED = {'),
-        call: (call) => Object.assign(call, { wire: first, pc: first.pc, dc: first.dc, offerSent: true, replaced: 0,
-            pendingRemote: [], remote: { getTracks: () => [] }, sign: { stands() {}, has() {} },
-            seal: { links: [], tab: { publicKey: 'K' } },
-            pair: { name: 'them', again: () => ({ ...keys.now }), close: async () => {}, offer: async () => half(),
-                offered: async (m) => opens(m, m.number === keys.seen ? keys.now : half()),
-                answered: async (m) => opens(m) } }),
-    });
-    page = it.page;
-    const { call } = it;
-    let theirs = 1;
-    return Object.assign(it, {
-        // The other side: a new connection of theirs offered, the last offer of this side answered; and it is up.
-        offers: (more) => { theirs += 1; return it.get({ type: 'offer', gen: theirs, key: 'K', half: 'H', sdp: 'v=0',
-            ...more }); },
-        answers: (more) => { theirs += 1; return it.get({ type: 'answer', gen: theirs, half: 'H', sdp: 'v=0',
-            ...(call.wire.tried ? { try: call.wire.tried } : null), ...more }); },
-        up: () => { call.pc.connectionState = 'connected'; page.onConnection(call); },
-        // The connection's own encryption ends, and the browser says so or does not.
-        ends: (told) => {
-            call.pc.dtls = 'failed';
-            if (told) { call.pc.connectionState = 'failed'; page.onConnection(call); }
-        },
-        // One made in the place of the one that ended, whichever side begins it.
-        whole: async () => {
-            const n = wires;
-            for (let k = 0; k < 200 && wires === n && it.C.call; k += 1) await pass(50);
-            if (!it.C.call) return false;
-            await (role === 'caller' ? it.answers() : it.offers());
-            await settle();
-            it.up();
-            return true;
-        },
-    });
-};
-const types = () => sent.map((d) => [d.type, d.gen || 0, d.ended || 0, d.try || 0]);
-"""
-
-
 @pytest.mark.parametrize("role,says", [("caller", ["offer", 2, 0, 0]), ("callee", ["restart", 0, 1, 0])])
 def test_an_encrypted_connection_that_says_it_ended_is_replaced_at_once(role, says):
-    got = _node(ENCRYPTED + f"""
-const it = await encrypted('{role}');
+    got = _node(f"""
+const it = pair('{role}');
 await pass(1000);
 const n = wires;
 it.ends(true);
@@ -2405,8 +2291,8 @@ out([wires - n, types()[0]]);""")
 @pytest.mark.parametrize("role", ["caller", "callee"])
 def test_an_encrypted_connection_that_ends_just_after_new_addresses_is_replaced_without_another_look(role):
     """Only the way to the other side is lost at first."""
-    got = _node(ENCRYPTED + f"""
-const it = await encrypted('{role}');
+    got = _node(f"""
+const it = pair('{role}');
 await pass(1000);
 const n = wires;
 it.call.pc.connectionState = 'disconnected';
@@ -2421,8 +2307,8 @@ out([lost, wires - n]);""")
 
 @pytest.mark.parametrize("role", ["caller", "callee"])
 def test_an_encrypted_connection_that_ended_is_made_once_however_often_it_is_said(role):
-    got = _node(ENCRYPTED + f"""
-const it = await encrypted('{role}');
+    got = _node(f"""
+const it = pair('{role}');
 await pass(1000);
 const n = wires;
 const {{ pc }} = it.call;
@@ -2438,8 +2324,8 @@ out([wires - n, !!it.C.call]);""")
 
 def test_an_encrypted_connection_that_could_not_be_made_is_tried_again():
     """The browser gave no certificate, once. The connection that ended says nothing more."""
-    got = _node(ENCRYPTED + """
-const it = await encrypted('caller');
+    got = _node("""
+const it = pair('caller');
 await pass(1000);
 const n = wires;
 broken = 1;
@@ -2454,8 +2340,8 @@ out([at_first, wires - n]);""")
 @pytest.mark.parametrize("role", ["caller", "callee"])
 def test_another_network_makes_an_encrypted_connection_at_once_and_offers_no_addresses_for_the_one_that_ended(role):
     """Also when the last one was made a moment ago (else four seconds are waited). Said again as the socket opens."""
-    got = _node(ENCRYPTED + f"""
-const it = await encrypted('{role}');
+    got = _node(f"""
+const it = pair('{role}');
 await pass(1000);
 it.ends(true);
 await it.whole();
@@ -2475,8 +2361,8 @@ out([wires - n, types().filter(([type]) => type !== 'candidate')]);""")
 
 @pytest.mark.parametrize("deaf", [False, True])
 def test_a_long_encrypted_call_outlives_any_number_of_changes_but_not_connections_of_which_nothing_opens(deaf):
-    got = _node(ENCRYPTED + f"""
-const it = await encrypted('caller');
+    got = _node(f"""
+const it = pair('caller');
 await pass(1000);
 let times = 0;
 for (; times < 12 && it.C.call; times += 1) {{
@@ -2493,8 +2379,8 @@ out([times, log.map((l) => l[1]).filter((w) => w.startsWith('hangUp'))]);""")
 
 
 def test_the_person_called_goes_on_saying_which_connection_ended_until_an_offer_comes():
-    got = _node(ENCRYPTED + """
-const it = await encrypted('callee');
+    got = _node("""
+const it = pair('callee');
 await pass(1000);
 it.ends(true);
 await pass(10000);
@@ -2508,8 +2394,8 @@ out([asked.length > 2, asked, types().slice(asked.length).map(([type]) => type),
 
 @pytest.mark.parametrize("how", ["said again", "new connection"])
 def test_an_encrypted_offer_does_not_wait_behind_what_hangs_on_a_network_that_went(how):
-    got = _node(ENCRYPTED + f"""
-const it = await encrypted('caller');
+    got = _node(f"""
+const it = pair('caller');
 const again = '{how}' === 'said again';
 if (again) {{
     // Not connected yet, and its first offer hangs.
@@ -2530,8 +2416,8 @@ out([types().map(([type]) => type), log.filter((l) => l[1] === 'signal offer' &&
 
 
 def test_new_addresses_for_an_encrypted_connection_that_ended_here_are_told_so_not_answered():
-    got = _node(ENCRYPTED + """
-const it = await encrypted('callee');
+    got = _node("""
+const it = pair('callee');
 await pass(5000);
 it.call.pc.dtls = 'failed';
 await it.get({ type: 'offer', gen: 1, key: 'K', half: 'H', sdp: 'v=0', try: 1 });
@@ -2543,8 +2429,8 @@ out(types());""")
 @pytest.mark.parametrize("role", ["caller", "callee"])
 def test_a_new_encrypted_connection_late_in_a_call_waits_for_a_credential_that_holds(role):
     """On the side that offers it, and on the one that answers."""
-    got = _node(ENCRYPTED + f"""
-const it = await encrypted('{role}');
+    got = _node(f"""
+const it = pair('{role}');
 net.answer = () => ({{ call: {{ state: 'active' }}, ice_servers: [{{ urls: 'turn:x' }}], ice_seconds: 600 }});
 it.call.relay = {{ half: Infinity, ends: now + 5000 }};
 if ('{role}' === 'caller') it.ends(true); else it.offers();
@@ -2557,8 +2443,8 @@ out(log.map((l) => l[1]).filter((w) => w === 'ice' || w === 'connection'));""")
 @pytest.mark.parametrize("right", [False, True])
 def test_a_half_that_does_not_open_ends_a_call_that_does_not_go_yet(role, right):
     """Nobody takes a call down with a half they made up while the right one comes too."""
-    got = _node(ENCRYPTED + f"""
-const it = await encrypted('{role}');
+    got = _node(f"""
+const it = pair('{role}');
 const says = '{role}' === 'caller' ? it.answers : it.offers;
 Object.assign(it.call.wire, {{ flows: false, theirs: 0 }});
 it.call.state = 'connecting';
@@ -2584,3 +2470,15 @@ def test_no_function_of_the_calls_scripts_is_declared_twice():
     assert len(scripts) > 4
     for path in scripts:
         assert _declared_twice(path.read_text(encoding="utf-8")) == [], path.name
+
+
+def test_no_connection_of_a_call_is_made_without_the_certificate_its_keys_are_bound_to():
+    """A browser makes none with ``certificates: [undefined]`` (tests/test_ui_calls_encrypted.py), and with the second
+    word Chromium sends nothing on a line that does not go through the worker."""
+    made = {path.name: path.read_text(encoding="utf-8").split("new RTCPeerConnection(")[1:]
+            for path in sorted((ROOT / "static/js").glob("*.js"))}
+    made = {name: parts for name, parts in made.items() if parts}
+    assert {name: len(parts) for name, parts in made.items()} == {"calls.js": 1, "group_calls.js": 1}
+    for name, (config,) in made.items():
+        assert "\n            certificates: [certificate],\n            encodedInsertableStreams: true,\n" in \
+            config[:config.index("});")], name
