@@ -226,7 +226,7 @@ def decider_refusal(db, case, person, now: Optional[datetime] = None) -> Optiona
     the independent second person, or None. The one rule (app/core/independence.py) with whoever started the case
     (its auditor, or the administrator who placed a hold-only case) as the one who asked and the account it is
     about; for a case of an auditor's grant, the grant's exclusions too (case_eligibility)."""
-    from app.core import admin_grants, credential_changes as cc, password_origin
+    from app.core import admin_grants, credential_changes as cc
     from app.core.models import User
     now = now or utcnow()
     if case.grant_id is not None:
@@ -244,7 +244,7 @@ def decider_refusal(db, case, person, now: Optional[datetime] = None) -> Optiona
         approver_grant=records.get(person.id), requester_grant=records.get(case.auditor_id),
         subject_grant=records.get(case.auditor_id),
         changed=cc.changers(db, case.auditor_id, min(requested_at, now) - cc.WINDOW), requested_at=requested_at,
-        approver_password_set_by_other=password_origin.is_set_by_other(person),
+        approver_sign_in=ind.sign_in_refusals(db, [person], now)[person.id],
         subject_created_by=creator, creator_grant=creator_grant,
         credential_changers=[], concerned=concerned(db, case), proposer_id=None)
 

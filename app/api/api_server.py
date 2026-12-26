@@ -8862,6 +8862,7 @@ def _approval_refusal_text(reason, requester, *, short=False) -> str:
     applied (credential_changes.refusal_reason). ``short`` is the line the Users page shows beside it;
     the long one is the refusal of the approval (403)."""
     from app.core import credential_changes as cc
+    from app.core.independence import SIGN_IN_CHANGED_TEXT
     if reason == cc.OWN_ACCOUNT:
         if short:
             return "You cannot approve this: it is a change to your own account."
@@ -8904,8 +8905,12 @@ def _approval_refusal_text(reason, requester, *, short=False) -> str:
         if short:
             return "You cannot approve this: your password was set by someone else."
         return ("Your current password was set by someone else, who may still know it, so you cannot approve "
-                "changes to other people's sign-in details. Set a password of your own first: in Your "
-                f"account, or with a reset link from the sign-in page. {_OTHERS_CAN}")
+                "changes to other people's sign-in details. Set a password of your own, in Your account or with a "
+                f"reset link from the sign-in page; you can approve such changes 14 days after that. {_OTHERS_CAN}")
+    if reason == cc.SIGN_IN_CHANGED:
+        said = f"You cannot approve this: {SIGN_IN_CHANGED_TEXT}."
+        return said if short else (f"{said} Whoever did could have signed in as you. It ends once 14 days have "
+                                   f"passed. {_OTHERS_CAN}")
     return "A change you asked for needs another administrator's approval. You can withdraw it."
 
 
@@ -8947,6 +8952,10 @@ def _no_approver_text(refusals, target_name) -> str:
     if not_own:
         clauses.append(f"{_names_text(not_own)} {'holds a password' if len(not_own) == 1 else 'hold passwords'} "
                        "someone else set")
+    lately = by_reason.get(cc.SIGN_IN_CHANGED)
+    if lately:
+        clauses.append(f"in the last 14 days {_names_text(lately)} had, or may have had, a password they had not "
+                       "chosen, or someone else changed how they sign in")
     return "; ".join(clauses)
 
 

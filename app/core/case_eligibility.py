@@ -4,11 +4,13 @@ The one rule every two-person approval uses (app/core/independence.py, complianc
 auditor as both the one who asked and the account the case is about. Besides the rule's own refusals (the
 auditor, an administrator in the auditor's lineage either way, anyone who changed the auditor's sign-in details
 in the 14 days before the request or since, an administrator of less than 14 days, one whose password someone
-else set), it refuses whoever created the auditor's account and an administrator in that creator's lineage either
-way (one the creator made, one who made the creator: read now and as the grant's proposal kept it), whoever
-changed the auditor's sign-in details while the auditor's grant stood (the grant's own list), a person the case
-concerns, whoever proposed the auditor's grant and an administrator in the proposer's lineage either way (read now
-and as the grant kept it when it was proposed). A case whose grant is no longer recorded refuses everyone: the grant's list could not be read.
+else set, or who had such a password, or a change to their sign-in by someone else, in the last 14 days), it
+refuses whoever created the auditor's account and an administrator in that creator's lineage either way (one the
+creator made, one who made the creator: read now and as the grant's proposal kept it), whoever changed the
+auditor's sign-in details while the auditor's grant stood (the grant's own list), a person the case concerns, whoever
+proposed the auditor's grant and an administrator in the proposer's lineage either way (read now and as the grant
+kept it when it was proposed). A case whose grant is no longer recorded refuses everyone: the grant's list could
+not be read.
 
 independent_approvers() is who could approve now: administrators who can act, with an authenticator set up (the
 approval asks for its code), refused by nothing. When there is none, the server's operator approves on the host
@@ -99,7 +101,7 @@ def concerning(db, person_id) -> set:
 
 def approver_refusal(db, case, approver, now: Optional[datetime] = None) -> Optional[str]:
     """Why ``approver`` (an account) may not approve ``case`` or confirm its hold, or None when they may."""
-    from app.core import admin_grants, password_origin
+    from app.core import admin_grants
     from app.core.models import AuditorGrant, User
     now = now or utcnow()
     if not cc.can_approve(approver):
@@ -118,7 +120,7 @@ def approver_refusal(db, case, approver, now: Optional[datetime] = None) -> Opti
         approver_grant=records.get(approver.id), requester_grant=records.get(case.auditor_id),
         subject_grant=records.get(case.auditor_id),
         changed=cc.changers(db, case.auditor_id, min(requested_at, now) - cc.WINDOW), requested_at=requested_at,
-        approver_password_set_by_other=password_origin.is_set_by_other(approver),
+        approver_sign_in=ind.sign_in_refusals(db, [approver], now)[approver.id],
         subject_created_by=creator, creator_grant=creator_grant, kept_creator=kept.get("creator"),
         kept_creator_lineage=kept.get("creator_lineage") or [],
         credential_changers=grant.credential_changers or [], concerned=concerned(db, case),

@@ -35,7 +35,9 @@ the rule compliance access shares, with the records in app/core/admin_grants.py)
      password could otherwise sign in as them and approve their own change: set an ordinary user's
      password, wait for another administrator to promote that user, and approve as them. (A promotion
      takes such a password back as well; an administrator created with one keeps it until they set their
-     own.)
+     own.) It has been theirs for 14 days, and nobody else, the host operator included, changed their
+     sign-in details in that time: whoever set the password could sign in as them and replace it with
+     one that counts as theirs. With nobody left who may approve, the host tool can.
 
 Only an administrator's second change is held. A user given the permission to manage users can make
 a first change to an ordinary user's account, but a second one within the window is refused when asked
@@ -80,11 +82,10 @@ from typing import Dict, Iterable, List, Optional, Set
 from app.core import account_targets
 from app.core.admin_power import holds_admin_role
 from app.core.models import CredentialChange, RoleEnum, User
-from app.core.password_origin import is_set_by_other
 # The rule on who may approve, and its reasons, are shared with compliance access (app/core/independence.py).
 from app.core.independence import (  # noqa: F401 -- these names are this module's as well
     ASKED, BECAME_ADMIN_AFTER, CHANGED_ACCOUNT, MADE_BY_REQUESTER, MADE_REQUESTER, NEW_ADMIN, OWN_ACCOUNT,
-    PASSWORD_NOT_OWN, REQUESTER_GONE, TENURE, refusal_reason)
+    PASSWORD_NOT_OWN, REQUESTER_GONE, SIGN_IN_CHANGED, TENURE, refusal_reason, sign_in_refusals)
 
 WINDOW = timedelta(days=14)
 HOLD = timedelta(days=7)
@@ -310,7 +311,7 @@ def can_approve(admin) -> bool:
 
 
 # Why an administrator may not approve a held request (refusal_reason, in app/core/independence.py, with the
-# reasons ASKED .. PASSWORD_NOT_OWN in the order they are checked). Each is said in plain words on the Users
+# reasons ASKED .. SIGN_IN_CHANGED in the order they are checked). Each is said in plain words on the Users
 # page, in the refusal of an approval (403), and in the refusal of a second change nobody may approve (409):
 # see app/api/api_server.py.
 
@@ -345,10 +346,11 @@ def refusals(db, requester_id, *, target_id=None, requested_at: Optional[datetim
               if a.id != requester_id and can_approve(a)]
     grants = admin_grants.of(db, [a.id for a in admins] + [requester_id])
     changed = changers(db, target_id, min(requested_at, now) - WINDOW) if target_id is not None else set()
+    sign_in = sign_in_refusals(db, admins, now)
     return {a: refusal_reason(a.id, requester_id=requester_id, approver_grant=grants.get(a.id),
                               requester_grant=grants.get(requester_id), changed=changed,
                               requested_at=requested_at, target_id=target_id,
-                              approver_password_set_by_other=is_set_by_other(a))
+                              approver_sign_in=sign_in[a.id])
             for a in admins}
 
 
@@ -368,10 +370,10 @@ def snapshot(db, *, requester_id, target_id, requested_at: datetime) -> dict:
 
 
 def _held_refusal(change: CredentialChange, approver_id, *, approver_grant, requester_grant, requester,
-                  changed: Set, approver_password_set_by_other: bool = False) -> Optional[str]:
+                  changed: Set, approver_sign_in: Optional[str]) -> Optional[str]:
     """Why ``approver_id`` may not approve the held ``change``: the rules against the records as they
     stand (refusal_reason, with ``requester`` the account that asked, None when it is gone, ``changed``
-    changers() now, and whether the approver's password was set by someone else), then against the
+    changers() now, and what sign_in_refusals() says of the approver), then against the
     snapshot kept when it was held. None when neither refuses."""
     # The one who asked must still be an administrator who can act. Deleted, their id on the request
     # is gone (NULL) and there is no account to read.
@@ -380,7 +382,7 @@ def _held_refusal(change: CredentialChange, approver_id, *, approver_grant, requ
     reason = refusal_reason(approver_id, requester_id=change.requested_by_id, approver_grant=approver_grant,
                             requester_grant=requester_grant, changed=changed,
                             requested_at=change.requested_at, target_id=change.target_user_id,
-                            approver_password_set_by_other=approver_password_set_by_other)
+                            approver_sign_in=approver_sign_in)
     if reason is not None:
         return reason
     # What was kept when it was held. (The asker is the one the request names, checked above; while
@@ -410,9 +412,10 @@ def held_refusals(db, change: CredentialChange, now: Optional[datetime] = None) 
     admins = [a for a in db.query(User).filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True)).all()
               if a.id != change.requested_by_id and can_approve(a)]
     grants, requester, changed = _held_context(db, change, [a.id for a in admins], now)
+    sign_in = sign_in_refusals(db, admins, now)
     return {a: _held_refusal(change, a.id, approver_grant=grants.get(a.id),
                              requester_grant=grants.get(change.requested_by_id), requester=requester,
-                             changed=changed, approver_password_set_by_other=is_set_by_other(a))
+                             changed=changed, approver_sign_in=sign_in[a.id])
             for a in admins}
 
 
@@ -510,17 +513,19 @@ def approval_refusal(db, change: CredentialChange, approver_id, now: Optional[da
     """Why ``approver_id`` may not approve ``change`` (one of the reasons above), or None when they
     may: not the one who asked, not the person the change is for, the one who asked still an active
     administrator, the rules on who made whom and who changed the account both against the records as
-    they stand and against what was kept when it was held (snapshot), the approver's tenure, and a
-    password of the approver's own. None is the host operator, who may approve any request."""
+    they stand and against what was kept when it was held (snapshot), the approver's tenure, and an
+    approver nobody else could have signed in as lately (sign_in_refusals). None is the host operator,
+    who may approve any request."""
     if approver_id is None:
         return None
     if approver_id == change.requested_by_id:
         return ASKED
     now = now or utcnow()
     grants, requester, changed = _held_context(db, change, [approver_id], now)
+    sign_in = sign_in_refusals(db, [db.get(User, approver_id)], now)
     return _held_refusal(change, approver_id, approver_grant=grants.get(approver_id),
                          requester_grant=grants.get(change.requested_by_id), requester=requester,
-                         changed=changed, approver_password_set_by_other=is_set_by_other(db.get(User, approver_id)))
+                         changed=changed, approver_sign_in=sign_in.get(approver_id))
 
 
 def _decide(change, status, decider_id, decider_name, now):

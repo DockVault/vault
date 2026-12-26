@@ -93,6 +93,7 @@ TEXTS = {
     ind.BECAME_ADMIN_AFTER: "you became an administrator after it was proposed",
     ind.NEW_ADMIN: "you had been an administrator for less than 14 days when it was proposed",
     ind.PASSWORD_NOT_OWN: "your own password was set by someone else",
+    ind.SIGN_IN_CHANGED: ind.SIGN_IN_CHANGED_TEXT,
     ind.MADE_BY_SUBJECT: "the account made you an administrator",
     ind.MADE_SUBJECT: "you made the account an administrator",
     ind.CREATED_SUBJECT: "you created the account, so you knew its first password",
@@ -280,7 +281,7 @@ def creator_of(db, user):
 def approver_refusal(db, grant, approver, now: Optional[datetime] = None) -> Optional[str]:
     """Why ``approver`` (an account) may not approve ``grant`` as the independent second administrator, or None
     when they may."""
-    from app.core import admin_grants, password_origin
+    from app.core import admin_grants
     from app.core.models import User
     now = now or utcnow()
     if not cc.can_approve(approver):
@@ -298,7 +299,7 @@ def approver_refusal(db, grant, approver, now: Optional[datetime] = None) -> Opt
         approver.id, requester_id=grant.proposed_by, subject_id=grant.user_id,
         approver_grant=records.get(approver.id), requester_grant=records.get(grant.proposed_by),
         subject_grant=records.get(grant.user_id), changed=changed, requested_at=requested_at,
-        approver_password_set_by_other=password_origin.is_set_by_other(approver),
+        approver_sign_in=ind.sign_in_refusals(db, [approver], now)[approver.id],
         subject_created_by=creator, creator_grant=creator_grant, kept_creator=kept.get("creator"),
         kept_creator_lineage=kept.get("creator_lineage") or [],
         credential_changers=grant.credential_changers or [], proposer_id=grant.proposed_by)

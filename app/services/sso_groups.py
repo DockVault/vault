@@ -25,6 +25,7 @@ from typing import List, Optional
 
 from app.core.admin_power import holds_admin_role, is_admin_role
 from app.core import account_targets, sso_policy
+from app.core.independence import SIGN_IN_CHANGED_TEXT
 
 log = logging.getLogger("dockvault.sso")
 
@@ -49,7 +50,9 @@ REFUSAL_TEXTS = {
     "changed": "You made or approved a change to this account's sign-in details in the last 14 days.",
     "after": "You became an administrator after this request was made.",
     "new": "You have been an administrator for less than 14 days.",
-    "password": "Your current password was set by someone else; set one of your own first.",
+    "password": ("Your current password was set by someone else. Set one of your own; you can decide such requests 14 "
+                 "days after that."),
+    "sign_in": f"You cannot decide this: {SIGN_IN_CHANGED_TEXT}.",
 }
 
 
@@ -571,14 +574,14 @@ def approver_refusal(db, approver, request) -> Optional[str]:
     changes with no requester (a sign-in asked), and the account must be able to act."""
     from app.core import admin_grants, independence
     from app.core import credential_changes as cc
-    from app.core.password_origin import is_set_by_other
     if not cc.can_approve(approver):
         return "cannot_act"
     grants = admin_grants.of(db, [approver.id])
     changed = cc.changers(db, request.user_id, request.requested_at - cc.WINDOW)
     return independence.refusal_reason(approver.id, requester_id=None, approver_grant=grants.get(approver.id),
                                        requester_grant=None, changed=changed, requested_at=request.requested_at,
-                                       target_id=request.user_id, approver_password_set_by_other=is_set_by_other(approver))
+                                       target_id=request.user_id,
+                                       approver_sign_in=independence.sign_in_refusals(db, [approver])[approver.id])
 
 
 def decision_refusal(db, request, approver, *, now: Optional[datetime] = None) -> Optional[Conflict]:

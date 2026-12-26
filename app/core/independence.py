@@ -11,8 +11,11 @@ refuses, in this order:
     (CHANGED_ACCOUNT);
   * an administrator for less than 14 days when the request was made, or since it was made (NEW_ADMIN,
     BECAME_ADMIN_AFTER);
-  * an administrator whose password someone else set (PASSWORD_NOT_OWN).
-refusal_reason() is that rule, pure: the caller reads the records it needs.
+  * an administrator whose password someone else set (PASSWORD_NOT_OWN), or was one someone else set until less than
+    14 days ago, or whose sign-in details someone else changed in the last 14 days (SIGN_IN_CHANGED): whoever did it
+    could sign in as them, make the password "theirs", and approve their own request.
+refusal_reason() is that rule, pure: the caller reads the records it needs. What it reads about the approver's own
+sign-in comes from sign_in_refusals(), for every kind of approval.
 
 Compliance access applies the same rule to approving an auditor grant, approving or extending a case, and
 confirming or releasing a legal hold, with the auditor as the account the request is about (the subject), and
@@ -61,6 +64,10 @@ CHANGED_ACCOUNT = "changed"      # they made or approved a change to that accoun
 BECAME_ADMIN_AFTER = "after"     # they became an administrator after the request was made
 NEW_ADMIN = "new"                # they had been one for less than TENURE when it was made
 PASSWORD_NOT_OWN = "password"    # their current password was set by someone else
+SIGN_IN_CHANGED = "sign_in"      # it was until less than TENURE ago, or someone else changed their sign-in since then
+# That reason in words, for every place that shows one. "May have been": an update from before 0.40.0 cannot always tell.
+SIGN_IN_CHANGED_TEXT = ("in the last 14 days your password was, or may have been, one you had not chosen yourself, or "
+                        "someone else changed how you sign in")
 
 # The refusals compliance access adds.
 MADE_BY_SUBJECT = "made_by_subject"      # the auditor made them an administrator
@@ -75,14 +82,32 @@ MADE_BY_PROPOSER = "made_by_proposer"    # whoever proposed the auditor's grant 
 MADE_PROPOSER = "made_proposer"          # they made whoever proposed the auditor's grant an administrator
 
 
+def sign_in_refusals(db, approvers: Iterable, now: Optional[datetime] = None) -> dict:
+    """{account id: PASSWORD_NOT_OWN, SIGN_IN_CHANGED or None} for ``approvers`` (accounts), in one query for all of
+    them: whether someone else could have signed in as them lately. The 14 days are counted back from ``now``, not from
+    the request, so they end for every approver, also about a case that stands for years. A change by the host operator
+    counts as someone else's. A person's own (their password replaced by another of their own, their own reset link)
+    leaves no record and does not count."""
+    from app.core import credential_changes, password_origin
+    now = now or credential_changes.utcnow()
+    approvers = [a for a in approvers if a is not None]
+    changed = credential_changes.recent_by_account(db, [a.id for a in approvers], now)
+
+    def reason(account):
+        if password_origin.is_set_by_other(account):
+            return PASSWORD_NOT_OWN
+        lately = account.id in changed or password_origin.set_by_other_ended_since(account, now - TENURE)
+        return SIGN_IN_CHANGED if lately else None
+    return {a.id: reason(a) for a in approvers}
+
+
 def refusal_reason(approver_id, *, requester_id, approver_grant, requester_grant, changed: Set,
-                   requested_at: datetime, target_id=None,
-                   approver_password_set_by_other: bool = False) -> Optional[str]:
+                   requested_at: datetime, approver_sign_in: Optional[str], target_id=None) -> Optional[str]:
     """Why ``approver_id`` may not approve a change to ``target_id`` that ``requester_id`` asked for at
     ``requested_at``, or None when they may (the module docstring has the rules). ``approver_grant``
     and ``requester_grant`` are their admin_grants records (None: none); ``changed`` is
-    credential_changes.changers() for the account since 14 days before the request; ``approver_password_set_by_other`` whether the
-    approver's current password was set by someone else (password_origin.is_set_by_other)."""
+    credential_changes.changers() for the account since 14 days before the request; ``approver_sign_in`` what
+    sign_in_refusals() says of the approver."""
     from app.core import admin_grants
     if approver_id == requester_id:
         return ASKED
@@ -98,9 +123,7 @@ def refusal_reason(approver_id, *, requester_id, approver_grant, requester_grant
         return BECAME_ADMIN_AFTER
     if admin_grants.granted_after(approver_grant, requested_at - TENURE):
         return NEW_ADMIN
-    if approver_password_set_by_other:
-        return PASSWORD_NOT_OWN
-    return None
+    return approver_sign_in
 
 
 def _as_text(value) -> Optional[str]:
@@ -128,7 +151,7 @@ def changer_ids(entries: Iterable) -> Set[str]:
 
 def compliance_refusal_reason(approver_id, *, requester_id, subject_id, approver_grant, requester_grant,
                               subject_grant, changed: Set, requested_at: datetime,
-                              approver_password_set_by_other: bool = False, subject_created_by=None,
+                              approver_sign_in: Optional[str], subject_created_by=None,
                               creator_grant=None, kept_creator=None, kept_creator_lineage: Iterable = (),
                               credential_changers: Iterable = (), concerned: Iterable = (),
                               proposer_id=None, proposer_grant=None, kept_proposer=None,
@@ -151,7 +174,7 @@ def compliance_refusal_reason(approver_id, *, requester_id, subject_id, approver
     changed = {_as_text(person) for person in changed or () if person is not None}
     reason = refusal_reason(approver_id, requester_id=requester_id, approver_grant=approver_grant,
                             requester_grant=requester_grant, changed=changed, requested_at=requested_at,
-                            target_id=subject_id, approver_password_set_by_other=approver_password_set_by_other)
+                            target_id=subject_id, approver_sign_in=approver_sign_in)
     if reason is not None:
         return reason
     # The auditor's lineage, either way (when the auditor asked, the rule above has read it already).
