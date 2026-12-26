@@ -20436,7 +20436,8 @@ function safeMessageForCode(code, flow) {
         case 'CONTENT_INVALID':
             // Structurally wrong rather than failing authentication: not a tampered file, and
             // not a format from the future either.
-            return 'This item is not in a format DockVault recognises.';
+            return 'This item cannot be opened here, because it is damaged or was not saved by DockVault. '
+                 + 'Ask whoever saved it to save it again.';
         case 'WRAP_UNSUPPORTED':
             // Never the advice of the invalid case: a new share is not needed, and asking an
             // owner for one would make them doubt a grant that is intact.
@@ -20466,17 +20467,18 @@ function safeMessageForCode(code, flow) {
                  + 'desktop app, then try again. If that does not help, ask your administrator to '
                  + 'update DockVault. Keep the file: it is fine.';
         case 'RECOVERY_KIT_INVALID':
-            return 'That file is not a valid DockVault recovery file.';
+            return 'That file is not a DockVault recovery file, or it is damaged. Choose another copy of it.';
         case 'ENVELOPE_INVALID':
             return 'Your stored encryption key is damaged and cannot be read. Restore it from a '
                  + 'recovery file.';
         case 'WORK_FACTOR_REJECTED':
-            return 'Your stored encryption key declares an unreasonable amount of work to open '
-                 + 'and was refused.';
+            return 'Your stored encryption key was changed in a way that is not safe to open. Restore it '
+                 + 'from a recovery file, or ask an administrator.';
         case 'KEY_MISMATCH':
             return ZK_MISMATCH_SENTENCE[flow] || ZK_MISMATCH_SENTENCE.unlock;
         case 'KEY_UNUSABLE':
-            return 'That key could not be read — it appears damaged or is not a supported key.';
+            return 'That could not be opened, because the key for it cannot be read. Reload the page and '
+                 + 'try again. If that does not help, ask an administrator.';
         case 'WRAP_FAILED':
             return 'This vault could not be opened for your account. Ask an owner to share the vault '
                  + 'with you again.';

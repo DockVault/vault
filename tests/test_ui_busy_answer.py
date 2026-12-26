@@ -144,7 +144,7 @@ const feed = document.createElement('div'); feed.id = 'events-feed'; document.bo
 function _dashboardSessionGone(who) { return !who || authToken !== who; }
 READ = () => feed.textContent;
 """, "await loadRecentEvents();"),
-    "showGrantRecipientKey": ("Their encryption key could not be looked up.", r"""
+    "showGrantRecipientKey": ("Their security code could not be looked up.", r"""
 const keyBox = document.createElement('div'); document.body.appendChild(keyBox);
 READ = () => keyBox.textContent;
 """, "await showGrantRecipientKey('u-1', keyBox);"),

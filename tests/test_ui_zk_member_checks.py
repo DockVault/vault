@@ -8,7 +8,7 @@
   for a member who never held the previous key, or an epoch with no stored material.
 * When the vault's key check is damaged, its owner resets the key from the warning, and is offered to remove
   whoever set up the damaged material in the same step.
-* The share dialog shows a ticked recipient's key fingerprint and when it was set up, and flags a key set up
+* The share dialog shows a ticked recipient's security code and when it was set up, and flags a key set up
   soon after an administrator changed the account's sign-in details.
 * A key registration whose challenge the server cannot open asks once more with a fresh one.
 * A key locked while the vault's key is checked ends the check: nothing is asked until something needs the key.
