@@ -134,7 +134,8 @@ function tab(name, vault, { slow = null, file = 'calls.js' } = {}) {
         Push: { closeCall: (id) => { t.closed.push(id); } },
         // What seals a call (static/js/call_crypto.js, with tests of its own) is pretended: it can, and makes a key.
         CallCrypto: { VERSION: 1, OLD_PAGE: 'This page is from before the update. Reload it, then call.',
-            lacks: () => t.lacks, whyNot: async () => t.breaks, CannotCall: class extends Error {},
+            lacks: () => t.lacks, whyNot: async () => { await t.reads; return t.breaks; },
+            CannotCall: class extends Error {},
             Seal: { make: async () => {
                 if (t.breaks) throw new ctx.CallCrypto.CannotCall(t.breaks);
                 return { tab: { publicKey: 'key' }, join: async () => null, end() {}, stop() {} };
@@ -437,6 +438,24 @@ const card = a.Calls._state.incoming.get('c1').node;
 out({ accept: card.querySelectorAll('.is-accept').length, said: words(card).includes('Not here.'), told: a.told });
 """ % (RINGING, known))
     assert out == {"accept": 0, "said": True, "told": [False]}
+
+
+def test_a_call_that_ends_while_the_cryptography_is_read_is_not_answered_for():
+    """The vault would refuse the word that this page can take it: the call is not ringing any more."""
+    out = _node("""
+const a = tab('a', { live: [%s] });
+let read;
+a.reads = new Promise((done) => { read = done; });
+a.on('dockvault:signed-in');
+await settle();
+const shown = a.cards();
+a.live({ call_event: 'ended', reason: 'missed' }, 'c1');
+await settle();
+read();
+await settle();
+out({ shown, told: a.told, left: a.cards() });
+""" % RINGING)
+    assert out == {"shown": ["c1"], "told": [], "left": []}
 
 
 @pytest.mark.parametrize("known", ["lacks", "breaks"])

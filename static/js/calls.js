@@ -844,10 +844,10 @@
         acts.appendChild(keyed(roundButton('is-accept', 'phone', info.kind === 'video' ? 'Accept with audio only'
             : 'Accept', () => accept(info.id, false)), 'accept'));
         card.appendChild(acts);
-        sayWhetherItCan(info.id, card, peer);
         stack().appendChild(card);
         requestAnimationFrame(() => card.classList.add('is-in'));
         C.incoming.set(info.id, { info: Object.assign({}, info, { peer }), node: card });
+        sayWhetherItCan(info.id, card, peer);
         overTheMessages();
         C.rang.add(String(info.id));
         if (C.rang.size > 50) C.rang.delete(C.rang.values().next().value);
@@ -1475,6 +1475,8 @@
                     : `${peer.username} is calling. This browser can't take encrypted calls. Open DockVault in Chrome or `
                     + 'Edge 141, Firefox 142 or Safari 15.4, or newer.'));
         }
+        // Over, or taken, while the cryptography was read: nobody waits for the answer any more.
+        if (!C.incoming.has(id)) return;
         post(`/chat/calls/${encodeURIComponent(id)}/can-take`, { device: DEVICE, can: !why }).catch(() => {});
     }
 
