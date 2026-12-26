@@ -6589,7 +6589,20 @@ async function updateSystemStatus() {
             if (el) { el.textContent = 'Unknown'; el.className = 'badge badge-secondary'; }
         });
     }
+    await updateMemoryStatus();
     await updateDetectionStatus();
+}
+
+// How much of its memory the vault's container uses.
+async function updateMemoryStatus() {
+    const badge = document.getElementById('status-memory');
+    if (!badge) return;
+    let memory = null;
+    try {
+        memory = await apiRequest('/detection/memory', { silent: true });
+    } catch (e) { /* shown as unknown */ }
+    badge.textContent = memory && memory.known
+        ? `${formatBytes(memory.used)} of ${formatBytes(memory.limit)}` : 'Unknown';
 }
 
 // Whether leak detection still runs, and why not. /health says only "degraded" (it is unauthenticated); the

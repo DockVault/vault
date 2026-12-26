@@ -182,6 +182,19 @@ def detection_status(current_user: User = Depends(require_interactive_admin)):
             "heartbeats": tripwire_heartbeat.status(check_sftp_status())}
 
 
+@router.get("/detection/memory")
+def memory_status(current_user: User = Depends(require_interactive_admin)):
+    """What the container this process runs in uses of its memory, as the dashboard's System Status card shows it:
+    ``used`` of ``limit`` in bytes, the container's own limit, or the host's memory where that is less or there is no
+    limit (app/core/memory_limit.py). ``known`` is false where either cannot be read."""
+    from app.core import memory_limit
+    used = memory_limit.vault_in_use()
+    limits = [value for value in (memory_limit.container_limit(), memory_limit.host_total()) if value]
+    if not used or not limits:
+        return {"known": False}
+    return {"known": True, "used": used, "limit": min(limits)}
+
+
 # --------------------------------------------------------------------------- the decoys
 
 # The audit action of a rotation (app/core/audit_catalog.py, "security"): the decoy's id and its new epoch.

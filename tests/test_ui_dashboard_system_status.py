@@ -13,6 +13,8 @@ Every to_be_hidden() below is preceded by to_be_attached(), because Playwright r
 element as hidden — without that guard these would all pass against a build that never had the
 card at all.
 """
+import re
+
 import pytest
 from playwright.sync_api import Page, expect
 
@@ -93,6 +95,7 @@ def test_admin_sees_system_status_populated(page: Page, admin_creds):
     # this, the test would still pass if the fetch were gated off for everyone.
     expect(page.locator("#status-db")).to_have_text("Connected", timeout=10000)
     expect(page.locator("#status-sessions")).to_have_text("Healthy", timeout=10000)
+    expect(page.locator("#status-memory")).to_have_text(re.compile(r"^[\d.]+ [MG]B of [\d.]+ [MG]B$"), timeout=10000)
     assert reqs, "admin dashboard should have requested /health"
     assert _grid_track_count(page) == 2, "admin keeps the two-column events + status layout"
     # The lanes are shown to everyone, and the admin ops tile is present for an admin.

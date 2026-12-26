@@ -1233,7 +1233,8 @@ Detection:
   last found it and since when it is missing are shown only to a signed-in administrator, on the dashboard's System
   Status card (`GET /detection/status`), read from the web server's memory and not stored. The administration served
   on demand, on a port of its own, runs in a process that reads no heartbeat: its card says "Not read here", and the
-  web server's own card shows them.
+  web server's own card shows them. The same card shows an administrator how much of its memory the container uses
+  (`GET /detection/memory`): two numbers, about nobody, read when they are asked for and not stored.
 - `tripwire_expected` (see [Audit and security records](#audit-and-security-records)): detections an administrator
   marked expected. Adding and removing one asks the second factor that guards a change of a detector's mode, and is
   recorded as `tripwire_expected_added` or `tripwire_expected_removed` (security): the administrator, the detector,
