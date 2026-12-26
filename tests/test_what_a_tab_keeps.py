@@ -257,6 +257,7 @@ assert.equal(adopt(null), false); assert.equal(did.length, 2);
 _BY_ARGUMENT = {("activity.js", "key"): r"storeSet\('([^']+)'", ("live.js", "key"): r"const \w+_KEY = '([^']+)'",
                 ("call_dock.js", "key"): r"const \w+_KEY = '([^']+)'",
                 ("tab-store.js", "name"): r"'(dv_vault_receipts|dv_remembered)'",
+                ("quiet-sign-in.js", "key"): r"const \w+_KEY = '([^']+)'",
                 ("app.js", "key"): None}                                    # storage.setItem, found as any other
 
 

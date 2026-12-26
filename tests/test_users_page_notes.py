@@ -218,6 +218,7 @@ def _edit_forms_save():
 _CHANGES = r"""
 usersView.users.push({ id: 'u-bob', username: 'bob', role: 'admin', groups: [], is_active: true, email: 'bob@example.test',
                        approvals_note: '""" + TWO + r"""' });
+global._passkeysShownFor = () => false;          // the choice about their passkeys is asked in a file of its own
 const window = {}, addQuotaChange = () => {}, closeModal = () => {}, loadUsers = async () => {};
 for (const u of usersView.users) for (const cls of ['copy-reset-link-btn', 'send-reset-link-btn']) {
     const b = document.createElement('button');
@@ -268,7 +269,8 @@ def test_whatever_changes_how_the_other_administrator_signs_in_says_it_first():
     taking a key away is no change to how somebody signs in that the vault counts, and says nothing of it."""
     seen = _node(_CHANGES, ("_changedBy", "pendingApproval", "askFirst", "confirmCredentialChange", "fillSsoStandingBadges",
                             "attachUserListeners", "_passkeysCounted", "_passkeysHeld", "_resetEnds",
-                            "resetUserSecondFactor", "addSshKey", "deleteSshKey"))
+                            "resetUserSecondFactor", "askForResetLink", "_resetLinkRequest", "_passkeysStay", "_allInOneChange", "failedTo",
+                            "addSshKey", "deleteSshKey"))
     for what in ("copied", "sent", "factor", "key", "address"):
         bob, carol = seen[f"bob {what}"], seen[f"carol {what}"]
         (said,) = bob["said"]

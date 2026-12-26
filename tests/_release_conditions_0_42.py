@@ -150,8 +150,9 @@ def with_the_release(matrix: dict) -> dict:
     """``matrix`` as the release commit makes it from this file: the releases below INTO, then INTO declared, no
     earlier than any release below it, secure and not end-of-life, with the line before it ending the day it ships
     (until 1.0 only the newest release is supported; the older lines keep their ends) and its own line the newest,
-    and one edge into it, from the newest release below it (SOURCE_FLOOR or later), with every condition. The note is
-    a stand-in: the release commit writes the release's own."""
+    and one edge into it, from the newest release below it (SOURCE_FLOOR or later), with every condition. The note and
+    the least memory are stand-ins: the release commit writes the release's own (tests/test_upgrade_matrix_least_memory.py
+    ties the numbers to the code)."""
     data = before_the_release(matrix)
     newest = newest_below(matrix)
     released = max(entry["released"] for entry in data["versions"].values())
@@ -160,7 +161,8 @@ def with_the_release(matrix: dict) -> dict:
     data["versions"][INTO] = {
         "released": released,
         "notes": f"The release. {before}.x is supported until {ends}, the day this release ships.",
-        "support": {"eol": False, "secure": True}}
+        "support": {"eol": False, "secure": True},
+        "least_memory_mib": {"without_sftp": 288, "with_sftp": 400}}
     data["lines"] = {**{line: {"security_fixes_until": ends if line == before
                                else entry.get("security_fixes_until") or ends}
                         for line, entry in data["lines"].items()},

@@ -201,7 +201,7 @@ def harness(monkeypatch):
             take = TransferAdmission.acquire.__get__(admission)
 
             async def wait(*who, **how):
-                assert who == (link.id,) and how == {"link": True}, "each link counts by itself"
+                assert who == (S._link_place_key(ADDRESS),) and how == {"link": True}, "each address counts by itself"
                 db.events.append("waits")
                 during_wait(link, db)
                 return await take(*who, **how)

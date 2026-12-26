@@ -15,9 +15,9 @@ import pytest
 pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parent.parent
 _SHIPPED = ("_passkeyUsedHere", "_passkeyLeads", "_setPasskeyLeads", "_passkeysHere", "_myPasskeyHere", "_setMyPasskeyHere",
-            "_forgetPasskeyHere", "_passkeyRefusedHere", "_markPasskeyUsedHere", "_passkeySignIn", "_passkeySignInAnswer",
-            "_signInRefusal", "finishSecondFactorLogin", "_passkeyButtonLeads", "_initPasskeySignIn", "_beginPasswordStage", "_endPasswordStage",
-            "_cancelPasswordStage", "_loginNote", "_el")
+            "_forgetPasskeyHere", "_passkeyRefusedHere", "_markPasskeyUsedHere", "_passkeyPressed", "_passkeySignIn",
+            "_passkeySignInAnswer", "_signInRefusal", "finishSecondFactorLogin", "_passkeyButtonLeads", "_initPasskeySignIn",
+            "_beginPasswordStage", "_endPasswordStage", "_cancelPasswordStage", "_loginNote", "_el")
 
 PRELUDE = r"""
 const dom = require('./tests/js/mini_dom.js');

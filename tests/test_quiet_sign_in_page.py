@@ -570,7 +570,7 @@ def test_whoever_makes_an_account_or_sets_a_password_here_is_not_signed_in_as_th
     invitation accepted, a password set by a link, and an account made for a secure room."""
     app = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
     for begins, leaves in (("function _inviteAccepted(username) {", "_reloadToSignIn"),
-                           ("function _resetDone(username) {", "_reloadToSignIn")):
+                           ("function _resetDone(username, keys, factorsRemoved, says) {", "_reloadToSignIn")):
         body = app[app.index(begins):]
         body = body[:body.index("\n}\n")]
         assert body.index("QuietSignIn.forget()") < body.index(leaves), begins

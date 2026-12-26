@@ -12,7 +12,7 @@ pytestmark = pytest.mark.unit
 STUBS = r"""
 let closed = false, supported = true, here = true;
 globalThis._myPasskeyHere = () => (here ? '' : null);
-window.Passkeys = { supported: () => supported, get: async () => { if (closed) throw new Error('closed'); return { rawId: 'k' }; },
+window.Passkeys = { supported: () => supported, kept: () => null, get: async () => { if (closed) throw new Error('closed'); return { rawId: 'k' }; },
                     cancelled: (e) => e.message === 'closed', failureText: () => 'It did not work.' };
 globalThis.Passkeys = window.Passkeys;
 globalThis._markPasskeyUsedHere = () => asked.push('used-here');

@@ -609,18 +609,20 @@ def test_a_slot_that_comes_free_goes_to_the_one_that_holds_the_fewest():
 
 
 def test_public_links_stay_out_of_the_last_quarter_and_each_counts_by_itself():
-    """Mutations: a link treated as an account; all links counted as one."""
+    """Twelve of the sixteen are for links, and the last three of those only for one that holds none yet. Mutations: a
+    link treated as an account; all links counted as one."""
     async def _go():
         gate = _gate()
         one, two = await _asked(gate, "one", 11, link=True), await _asked(gate, "two", 3, link=True)
-        assert (_have(one), _have(two)) == (11, 1) and gate._free == 4
-        three = await _asked(gate, "three", 1, link=True)
+        assert (_have(one), _have(two)) == (9, 1) and gate._free == 6
+        three, four, five = [await _asked(gate, name, 1, link=True) for name in ("three", "four", "five")]
+        assert (_have(three), _have(four), _have(five)) == (1, 1, 0) and gate._free == 4
         gate.release(one.pop(0).result())
         await asyncio.sleep(0.02)
-        assert (_have(two), _have(three)) == (1, 1), "the one that holds none comes first"
+        assert (_have(one), _have(two), _have(five)) == (8, 1, 1), "the one that holds none comes first"
         ann = await _asked(gate, "ann", 4)
         assert _have(ann) == 4
-        await _end(gate, *one, *two, *three, *ann)
+        await _end(gate, *one, *two, *three, *four, *five, *ann)
         small = _gate(limit=1)
         only = await _asked(small, "one", 1, link=True)
         assert _have(only) == 1, "on the smallest server a link has the one slot there is"

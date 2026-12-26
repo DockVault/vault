@@ -172,7 +172,7 @@ def test_an_account_with_passkeys_is_told_they_sign_in_without_the_password(db, 
     assert "Your account has 1 SSH key." in body and "Your account also has 1 registered device." in body
 
 
-def test_the_reminder_goes_by_email_too(db, world, told):  # noqa: F811
+def test_the_reminder_of_a_passkey_goes_by_email_too(db, world, told):  # noqa: F811
     """Somebody who signs in with the passkey they made dismisses the notice in the app before its owner reads it. The
     same words go to the owner's address: after a reset and after a change of their own. Once a password somebody else
     set is committed, the notice in the app has no email of its own: the one that says so names what stays as well
