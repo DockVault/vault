@@ -52,7 +52,9 @@ const _signInFetch = async () => answer(...verdict);
 const press = async (account, status, body) => { given = { response: { userHandle: account } }; verdict = [status, body];
     await _passkeySignIn(); };
 form.reset = () => {};
-const _noteSignInOrigin = () => {}, _signInOriginElsewhere = () => false, _signInHoldEnd = () => {},
+let _saysWhereItWorks = () => {};
+let elsewhere = '', _passkeysElsewhere = '', _passwordWaits = false, _passwordTries = 0;
+const _signInOriginElsewhere = () => elsewhere, _signInHoldEnd = () => {},
     _showLocalSignIn = () => {}, _offerOnUsername = () => {}, _passkeyLetsGo = () => {};
 const POLICY = { methods: { passkeys: true } };
 const look = () => actions.children.filter((b) => b.style.display !== 'none')
@@ -162,3 +164,32 @@ _cancelPasswordStage();
 out([during, late, look()]);
 """)
     assert got == [SIGN_IN_FIRST[:1], SIGN_IN_FIRST[:1], PASSKEY_FIRST]
+
+
+def test_the_button_at_another_address_names_the_vaults_and_asks_nothing():
+    """The button is there and nothing is said beforehand; the username field offers no passkey, for the browser has
+    none here. Over plain http a browser does not say whether it has passkeys: the button is there too. In one that
+    has none it is not. Mutations: the button left out, the press asks the server, the field's offer made: caught."""
+    got = _page(r"""
+let asked = 0; global.fetch = async () => { asked += 1; return answer(400, {}); };
+const said = []; _saysWhereItWorks = (works, where) => said.push([works, where]);
+const button = document.getElementById('passkey-sign-in-btn'), field = document.getElementById('username');
+const seen = {};
+const look_at = async (name, supported, secure) => { Passkeys.supported = () => supported; window.isSecureContext = secure;
+    await _initPasskeySignIn(POLICY); seen[name] = button.style.display !== 'none'; };
+elsewhere = 'https://vault.example.test';
+await look_at('over https', true, true);
+const quiet = said.length;
+button.click(); await new Promise((done) => setTimeout(done, 5));
+const offer = [field.getAttribute('autocomplete'), field.dataset.passkeyOffer || null];
+await look_at('over plain http', false, false);
+await look_at('a browser without', false, true);
+const pressed = asked;
+elsewhere = ''; await look_at('at the address', true, true);
+button.click(); await new Promise((done) => setTimeout(done, 5));
+out({ seen, quiet, said, pressed, asked, offer });
+""")
+    assert got == {"seen": {"over https": True, "over plain http": True, "a browser without": False,
+                            "at the address": True},
+                   "quiet": 0, "said": [["Passkeys work", "https://vault.example.test"]], "pressed": 0, "asked": 1,
+                   "offer": [None, None]}

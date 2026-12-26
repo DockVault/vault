@@ -3313,34 +3313,13 @@ function _signInOriginElsewhere(policy) {
     return origin && /^https?:\/\//.test(origin) && origin !== location.origin ? origin : '';
 }
 
-// Whether the address this page was opened at could serve as the vault's own for passkeys: a host name (not an IP
-// address, for which a browser makes no passkey) over https, or localhost. The vault's address is the first
-// ALLOWED_HOSTS entry, and may be the wrong one (a vault set up on another port with a bare host name): where this
-// page's address could serve in its place, the notes that send people to the vault's address say who can change it.
-// An address that could carry single sign-on alone (an IP address over https) is not suggested.
-function _addressFixable() {
-    const host = String(location.hostname || '');
-    if (!host || /^\d+(\.\d+){3}$/.test(host) || host.startsWith('[')) return false;
-    return location.protocol === 'https:' || host === 'localhost';
-}
-
-// Says where the ways to sign in named in ``kinds`` work, with a link there, when that is not this page's address.
-function _noteSignInOrigin(policy, kinds) {
-    const note = document.getElementById('login-origin-note');
-    if (!note) return;
-    const elsewhere = kinds.length ? _signInOriginElsewhere(policy) : '';
-    note.replaceChildren();
-    note.hidden = !elsewhere;
-    if (!elsewhere) return;
+// A way to sign in was pressed that works at the vault's own address alone (``elsewhere``, _signInOriginElsewhere): the
+// place that says what went wrong names that address, with a link there. Nothing is started, and the server is asked
+// nothing. ``works``: "Passkeys work", or a provider's name and "works".
+function _saysWhereItWorks(works, elsewhere) {
     const link = _el('a', null, elsewhere);
     link.href = elsewhere + '/';
-    note.appendChild(document.createTextNode(`Signing in with ${kinds.join(' or ')} works at `));
-    note.appendChild(link);
-    note.appendChild(document.createTextNode('. Open the vault there to use it.'));
-    if (_addressFixable()) {
-        note.appendChild(document.createTextNode(' If nothing answers there, tell your administrator: the vault\'s '
-            + 'address is set to ' + elsewhere + ', and you opened it at ' + location.origin + '.'));
-    }
+    _showLoginError(works + ' at ', link, '. Open the vault there.');
 }
 
 // The view a sign-in through a provider brings the page back to: the hash this page was loaded with (a link to Your
@@ -3410,19 +3389,16 @@ const SSO_BUTTONS_IN_VIEW = 2;
 function _initSsoSignIn(policy) {
     if (!window.Sso) return;
     const providers = (policy && policy.methods && Array.isArray(policy.methods.providers)) ? policy.methods.providers : [];
-    // A page opened at another address than the configured one offers no button: the provider sends the browser
-    // back to the configured address, to a page that did not start the sign-in. The note says where to go.
+    // On a page opened at another address than the configured one, a press says where to go and starts nothing: the
+    // provider sends the browser back to the configured address, to a page that did not start the sign-in.
     const elsewhere = _signInOriginElsewhere(policy);
     // A press says where the page is going until it goes; a start that fails shows the screen again, with why.
-    Sso.renderButtons(elsewhere ? [] : providers, (message, button) => {
+    Sso.renderButtons(providers, (message, button) => {
         _signInHoldEnd(button);
         _showLoginError(message);
     }, { returnTo: _ssoReturnTo, onLeave: (provider) => _signInHold('out', provider && provider.label),
+        onPress: elsewhere ? (name) => _saysWhereItWorks(name + ' works', elsewhere) : null,
         firstShown: policy && policy.methods && policy.methods.password === 'link' ? 0 : SSO_BUTTONS_IN_VIEW });
-    const kinds = [];
-    if (policy && policy.methods && policy.methods.passkeys) kinds.push('a passkey');
-    if (providers.length) kinds.push("your organisation's sign-in");
-    _noteSignInOrigin(policy, kinds);
     // The policy can land after a password step began (a page that came back from a provider, a tab told to ask
     // again). That step offers no other first step: what was just drawn stays out of sight until the step ends.
     const box = document.getElementById('sso-sign-in');
@@ -3664,19 +3640,26 @@ function _passkeyButtonLeads(on) {
     });
 }
 
+let _passkeysElsewhere = '';        // the address passkeys work at, when this page was opened at another one
+
 async function _initPasskeySignIn(policy) {
     const button = document.getElementById('passkey-sign-in-btn');
     const offered = !!(policy && policy.methods && policy.methods.passkeys);
-    if (!window.Sso) _noteSignInOrigin(policy, offered ? ['a passkey'] : []);     // else written with the providers
-    const on = offered && !_signInOriginElsewhere(policy) && !!window.Passkeys && Passkeys.supported();
-    if (button) button.style.display = on ? '' : 'none';
+    // On a page opened at another address than the vault's own, the button is there and says where passkeys work. Over
+    // plain http a browser does not tell whether it has them.
+    _passkeysElsewhere = offered ? _signInOriginElsewhere(policy) : '';
+    const has = !!window.Passkeys && Passkeys.supported();
+    const on = offered && !_passkeysElsewhere && has;
+    const shown = on || (!!_passkeysElsewhere && (has || window.isSecureContext === false));
+    if (button) button.style.display = shown ? '' : 'none';
     _passkeyButtonLeads(on && !_passwordStage && _passkeyLeads());
-    if (!on) return;
+    if (!shown) return;
     if (button && _passwordStage) { button.dataset.wasShown = '1'; button.style.display = 'none'; }    // as above
     if (button && !button.dataset.wired) {
         button.dataset.wired = '1';
         button.addEventListener('click', _passkeyPressed);
     }
+    if (!on) return;
     const input = document.getElementById('username');
     if (input && !/\bwebauthn\b/.test(input.getAttribute('autocomplete') || '')) {
         input.setAttribute('autocomplete', ((input.getAttribute('autocomplete') || 'username') + ' webauthn').trim());
@@ -3795,12 +3778,13 @@ function _loginNote(text) {
     if (note) { note.textContent = text || ''; note.style.display = text ? '' : 'none'; }
 }
 
-function _showLoginError(message) {
+function _showLoginError(message, ...more) {
     const errorDiv = document.getElementById('login-error');
     if (!errorDiv) return;
     errorDiv.className = 'alert alert-error mt-md';
     errorDiv.setAttribute('role', 'alert');      // said aloud by a screen reader when it appears
     errorDiv.textContent = message;
+    if (more.length) errorDiv.append(...more);   // a link, and the words after it
     errorDiv.style.display = 'block';
 }
 
@@ -3829,6 +3813,7 @@ function _signInRefusal(resp, data, given, otherwise) {
 
 // The button. A password sign-in that only waits to be sent again gives way to it: nothing of it is on its way.
 function _passkeyPressed() {
+    if (_passkeysElsewhere) { _saysWhereItWorks('Passkeys work', _passkeysElsewhere); return; }
     if (_passwordWaits) {
         _passwordTries++;
         _passwordWaits = _passwordSending = false;
@@ -11638,18 +11623,10 @@ async function renderAccountPasskeys() {
                 + 'that syncs it: delete it there as well.' : '')));
     }
     if (typeof data.origin === 'string' && data.origin && data.origin !== location.origin) {
-        // A passkey is made for one address: here the browser would refuse, with words that say nothing of why. The
-        // vault's address may be the wrong one: where this page's could serve in its place, who can change it is said.
-        const note = _el('p', 'text-secondary text-sm', 'Passkeys are added and used at ' + data.origin
-            + '. Open the vault there to add one.');
-        if (_addressFixable()) {
-            note.appendChild(document.createTextNode(currentUser && currentUser.role === 'admin'
-                ? ' If people open the vault at ' + location.origin + ', put that address first in ALLOWED_HOSTS in '
-                  + '.env and run python dockvault.py restart.'
-                : ' If nothing answers there, tell your administrator: the vault\'s address is set to ' + data.origin
-                  + ', and you opened it at ' + location.origin + '.'));
-        }
-        body.appendChild(note);
+        // A passkey is made for one address: here the browser would refuse, with words that say nothing of why. What an
+        // administrator may do about a wrong address stands in Settings, under Sign-in methods.
+        body.appendChild(_el('p', 'text-secondary text-sm', 'Passkeys are added and used at ' + data.origin
+            + '. Open the vault there to add one.'));
         return;
     }
     if (!(window.Passkeys && Passkeys.supported())) {

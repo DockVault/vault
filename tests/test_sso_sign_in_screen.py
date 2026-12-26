@@ -67,7 +67,7 @@ APP_JS = ROOT / "static" / "js" / "app.js"
 SSO_JS = ROOT / "static" / "js" / "sso.js"
 # The sign-in screen's single sign-on, as shipped; a name that is not in app.js is left out (and its test fails on
 # what the page does, not on a missing name).
-_SHIPPED = ("_el", "_showReasonNote", "_showLoginError", "_signInOriginElsewhere", "_addressFixable", "_noteSignInOrigin",
+_SHIPPED = ("_el", "_showReasonNote", "_showLoginError", "_signInOriginElsewhere", "_saysWhereItWorks",
             "_ssoReturnTo", "_signInHold", "_signInHoldEnd", "_ssoSignInCameBack", "_ssoProviderLabel",
             "_initSsoSignIn", "_ssoStartHandOut", "_takeSsoFinishing", "_ssoReloadedNote", "_ssoOnSignInScreen",
             "_ssoSignInBackToASignedInPage", "_ssoResume", "_signInFetch", "_untilThePageGoes")
@@ -101,7 +101,6 @@ const { document } = dom.install();
 window.addEventListener = () => {}; window.removeEventListener = () => {};
 const form = document.createElement('form'); form.id = 'login-form'; document.body.appendChild(form);
 const ssoBox = document.createElement('div'); ssoBox.id = 'sso-sign-in'; ssoBox.style.display = 'none'; form.appendChild(ssoBox);
-const originNote = document.createElement('p'); originNote.id = 'login-origin-note'; form.appendChild(originNote);
 const loginError = document.createElement('div'); loginError.id = 'login-error'; loginError.style.display = 'none';
 document.body.appendChild(loginError);
 const store = {};
@@ -523,33 +522,33 @@ def test_the_boot_hands_what_came_back_to_the_session_check_and_then_to_the_resu
 THERE = "https://vault.example.test"
 
 
-@pytest.mark.parametrize("here, told", [
-    ({"origin": "http://localhost:8200", "hostname": "localhost", "protocol": "http:"}, True),
-    ({"origin": "https://vault.example.test:8443", "hostname": "vault.example.test", "protocol": "https:"}, True),
-    # No passkey and no provider's sign-in can work at an IP address or a name over plain http: that address is no
-    # fix for the vault's, and nothing points there.
-    ({"origin": "http://192.168.1.20:8200", "hostname": "192.168.1.20", "protocol": "http:"}, False),
-    ({"origin": "https://[fd00::1]:8443", "hostname": "[fd00::1]", "protocol": "https:"}, False),
-    ({"origin": "http://vault.lan", "hostname": "vault.lan", "protocol": "http:"}, False),
-], ids=["localhost", "a name over https", "an IP address", "an IPv6 address", "a name over http"])
-def test_a_page_opened_at_another_address_says_who_can_fix_the_vaults_address(here, told):
-    """The vault's address (the first ALLOWED_HOSTS entry) may be the wrong one, as on a vault set up on another port
-    with a bare host name: the page then sends people to an address where nothing answers. The note says what to
-    tell the administrator, where the address the page was opened at could be the vault's."""
+def test_a_provider_pressed_at_another_address_names_the_vaults_and_starts_nothing():
+    """The buttons stand there as ever and nothing is said beforehand. A press says, where the screen says what went
+    wrong, at which address the provider works, with a link: no request, no note in the tab, no hold over the screen,
+    and the button can be pressed again. At the vault's own address a press starts the sign-in. Mutations: the buttons
+    left out, the press starts one all the same, the sentence without the link: caught."""
     got = _node(r"""
-Object.assign(location, PAGE_AT);
-_noteSignInOrigin({ methods: { passkeys: true, origin: VAULT_AT } }, ['a passkey']);
-const elsewhere = { text: originNote.textContent, hidden: originNote.hidden,
-                    link: originNote.querySelector('a') && originNote.querySelector('a').href };
-_noteSignInOrigin({ methods: { passkeys: true, origin: location.origin } }, ['a passkey']);
-out({ elsewhere, same: { text: originNote.textContent, hidden: originNote.hidden } });
-""".replace("PAGE_AT", json.dumps(here)).replace("VAULT_AT", json.dumps(THERE)))
-    said = f"Signing in with a passkey works at {THERE}. Open the vault there to use it."
-    if told:
-        said += (f" If nothing answers there, tell your administrator: the vault's address is set to {THERE}, and you "
-                 f"opened it at {here['origin']}.")
-    assert got["elsewhere"] == {"text": said, "hidden": False, "link": THERE + "/"}
-    assert got["same"] == {"text": "", "hidden": True}
+const METHODS = { passkeys: true, providers: PROVIDERS, origin: VAULT_AT };
+_initSsoSignIn({ methods: METHODS });
+const before = { buttons: ssoBox.querySelectorAll('button').map((b) => b.textContent), said: note(),
+                 page: document.body.textContent.includes('vault.example.test') };
+const button = ssoBox.querySelectorAll('button')[1];
+button.click(); await settle();
+const link = loginError.querySelector('a');
+const pressed = { said: note(), link: link && [link.textContent, link.href], sent: sent.length, left,
+                  kept: Object.keys(store).length, disabled: button.disabled,
+                  held: document.documentElement.hasAttribute('data-sign-in-hold') };
+_initSsoSignIn({ methods: { ...METHODS, origin: location.origin } });
+ssoBox.querySelectorAll('button')[1].click(); await settle();
+out({ before, pressed, here: sent.map((r) => r.url) });
+""".replace("PROVIDERS", json.dumps(TWO)).replace("VAULT_AT", json.dumps(THERE)))
+    assert got["before"] == {"buttons": ["Company sign-in", "Contractors"], "said": {"text": "", "shown": False},
+                             "page": False}
+    assert got["pressed"] == {
+        "said": {"text": f"Contractors works at {THERE}. Open the vault there.", "shown": True},
+        "link": [THERE, THERE + "/"], "sent": 0, "left": [], "kept": 0,
+        "disabled": False, "held": False}
+    assert got["here"] == [f"/api/auth/sso/{TWO[1]['id']}/start"]
 
 
 # --------------------------------------------------------------------------- the screen while a sign-in goes on

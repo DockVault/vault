@@ -205,6 +205,7 @@
     // provider's answer brings the page back to; `options.onLeave(provider)`, told at the click, says the page is
     // leaving for the provider. `options.firstShown`: how many buttons are in view at once, in the order given; the
     // others wait behind "More ways to sign in", which shows and hides them (all are in view when it is absent).
+    // `options.onPress(name)`: in place of starting anything, where a sign-in cannot start on this page.
     // Where a session through one of them ended in this tab, its button says that it goes on with it
     // (static/js/quiet-sign-in.js, goesOn).
     function renderButtons(providers, onError, options) {
@@ -229,6 +230,7 @@
             button.dataset.provider = provider.id;
             if (typeof provider.icon === 'string' && /^[a-z]{1,20}$/.test(provider.icon)) button.dataset.icon = provider.icon;
             button.addEventListener('click', async () => {
+                if (options && typeof options.onPress === 'function') { options.onPress(name); return; }
                 // Told first, while the keyboard's place is still on the button pressed (a disabled button loses it).
                 try { if (options && typeof options.onLeave === 'function') options.onLeave(provider); } catch (_) {}
                 box.querySelectorAll('button').forEach((b) => { b.disabled = true; });

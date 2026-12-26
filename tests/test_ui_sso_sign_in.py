@@ -726,11 +726,11 @@ def test_the_password_form_waits_behind_a_link_when_every_provider_holds_its_peo
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
 
 
-def test_a_page_opened_at_another_address_offers_no_provider_and_follows_a_hand_out_link_there(page: Page, base_url):
-    """The vault answers to more than one name, and a provider sends people back to one: the configured address. A
-    page opened at another shows no provider button (a sign-in started there would come back to a page that did
-    not start it) and says where to go; a link an organisation handed out is followed at the configured address
-    before anything is started."""
+def test_a_page_opened_at_another_address_says_where_a_provider_works_and_follows_a_hand_out_link_there(page: Page):
+    """The vault answers to more than one name, and a provider sends people back to one: the configured address. On a
+    page opened at another, a press on its button says so and starts nothing (that sign-in would come back to a page
+    that did not start it), and nothing is said before the press; a link an organisation handed out is followed at the
+    configured address before anything is started."""
     elsewhere = "https://vault.example.test"
 
     def policy(route):
@@ -754,17 +754,18 @@ def test_a_page_opened_at_another_address_offers_no_provider_and_follows_a_hand_
     page.route("https://vault.example.test/**", there)
     page.route(re.compile(r".*/auth/sso/[0-9a-f-]{36}/start$"), start)
     page.goto("/")
-    # The vault's address may be the wrong one: where this page's address could serve in its place (a host name over
-    # https, or localhost), the note says what to tell the administrator.
-    here, host = page.evaluate("location.origin"), page.evaluate("location.hostname")
-    told = ((here.startswith("https://") or host == "localhost")
-            and not (host.startswith("[") or host.replace(".", "").isdigit()))
-    tell = (f" If nothing answers there, tell your administrator: the vault's address is set to {elsewhere}, and you "
-            f"opened it at {here}.") if told else ""
-    expect(page.locator("#login-origin-note")).to_have_text(
-        f"Signing in with your organisation's sign-in works at {elsewhere}. Open the vault there to use it." + tell,
-        timeout=15000)
-    expect(page.locator("#sso-sign-in .sso-sign-in-btn")).to_have_count(0)
+    button = page.locator("#sso-sign-in .sso-sign-in-btn")
+    expect(button).to_have_text("Company sign-in", timeout=15000)
+    said = page.locator("#login-error")
+    expect(said).to_be_hidden()
+    assert elsewhere not in page.locator("#login-screen").inner_text()
+    button.click()
+    expect(said).to_have_text(f"Company sign-in works at {elsewhere}. Open the vault there.")
+    assert said.locator("a").get_attribute("href") == elsewhere + "/"
+    expect(page.locator("#login-form")).to_be_visible()
+    expect(button).to_be_enabled()
+    page.wait_for_timeout(500)
+    assert starts == [] and went == []
     page.goto(f"/?sso={PROVIDER}")
     for _ in range(100):
         if went:

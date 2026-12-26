@@ -672,11 +672,16 @@ def test_a_required_passkey_in_a_browser_that_cannot_make_one_says_so(page: Page
 ELSEWHERE = "https://vault.example.test"
 
 
-def test_a_page_opened_at_another_address_says_where_passkeys_work_and_offers_none(page: Page, no_offer, fresh_user):
+@pytest.mark.parametrize("skin", ["v2", "v1"])
+def test_a_page_opened_at_another_address_says_where_passkeys_work_once_one_is_asked_for(page: Page, no_offer, fresh_user,
+                                                                                         skin):
     """The vault answers to more than one name, and a passkey works at one: the configured address. A page opened at
-    another offers no passkey button (the browser would refuse, in words that say nothing) and says where to go;
-    the password form stays. Your account says the same in place of the Add button. The address the server names
-    is stood in for: this stack is opened at its configured address, where every other test here finds the button."""
+    another says nothing of that beforehand. A press on the passkey button says it, where the page says what went wrong,
+    and asks the server nothing; the password signs in as ever, and takes the sentence away. Your account says it in
+    place of the Add button. The address the server names is stood in for: this stack is opened at its configured
+    address, where every other test here finds the button."""
+    page.add_init_script(f"localStorage.setItem('ui', '{skin}')")
+
     def policy(route):
         response = route.fetch()
         body = response.json()
@@ -694,27 +699,28 @@ def test_a_page_opened_at_another_address_says_where_passkeys_work_and_offers_no
     page.route("**/auth/policy", policy)
     page.route("**/users/me/passkeys", passkeys)
     page.goto("/")
-    note = page.locator("#login-origin-note")
-    expect(note).to_be_visible(timeout=8000)
-    # The vault's address may be the wrong one: where this page's address could serve passkeys in its place (a host
-    # name over https, or localhost), the note says what to tell the administrator.
-    here, host = page.evaluate("location.origin"), page.evaluate("location.hostname")
-    told = ((here.startswith("https://") or host == "localhost")
-            and not (host.startswith("[") or host.replace(".", "").isdigit()))
-    tell = (f" If nothing answers there, tell your administrator: the vault's address is set to {ELSEWHERE}, and you "
-            f"opened it at {here}.") if told else ""
-    expect(note).to_have_text(f"Signing in with a passkey works at {ELSEWHERE}. Open the vault there to use it." + tell)
-    expect(note).to_have_css("text-transform", "none")          # a sentence; only the line under the name is in capitals
-    assert note.locator("a").get_attribute("href") == ELSEWHERE + "/"
-    expect(page.locator("#passkey-sign-in-btn")).to_be_hidden()
-    expect(page.locator("#login-form")).to_be_visible()
+    button = page.locator("#passkey-sign-in-btn")
+    said = page.locator("#login-error")
+    expect(button).to_be_visible(timeout=8000)
+    expect(said).to_be_hidden()
+    assert ELSEWHERE not in page.locator("#login-screen").inner_text()
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if "/auth/" in r.url else None)
+    button.click()
+    expect(said).to_have_text(f"Passkeys work at {ELSEWHERE}. Open the vault there.")
+    expect(said).to_be_visible()
+    expect(said).to_have_css("text-transform", "none")
+    assert said.locator("a").get_attribute("href") == ELSEWHERE + "/"
+    page.wait_for_timeout(500)
+    assert asked == []
     page.fill("#username", fresh_user["_username"])
     page.fill("#password", fresh_user["_password"])
     page.click("#login-form button[type=submit]")
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     _open_account(page)
     expect(page.locator("#us-passkeys-body")).to_contain_text(
-        f"Passkeys are added and used at {ELSEWHERE}. Open the vault there to add one." + tell, timeout=8000)
+        f"Passkeys are added and used at {ELSEWHERE}. Open the vault there to add one.", timeout=8000)
+    expect(page.locator("#us-passkeys-body")).not_to_contain_text("administrator")
     expect(page.locator("#us-passkey-add")).to_have_count(0)
 
 
@@ -723,8 +729,7 @@ def test_at_the_configured_address_nothing_is_said_of_another(page: Page, no_off
         pytest.skip("this WebKit has no passkeys (navigator.credentials is missing), so the page offers none")
     page.goto("/")
     expect(page.locator("#passkey-sign-in-btn")).to_be_visible(timeout=8000)
-    expect(page.locator("#login-origin-note")).to_be_hidden()
-    assert page.locator("#login-origin-note").text_content() == ""
+    expect(page.locator("#login-error")).to_be_hidden()
     _login(page, fresh_user["_username"], fresh_user["_password"])
     _open_account(page)
     expect(page.locator("#us-passkey-add")).to_be_visible(timeout=8000)
