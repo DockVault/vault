@@ -20,7 +20,7 @@ def test_it_is_on_by_default_and_an_administrators_change_asks_for_the_password(
 
 def test_its_text_says_who_can_open_a_file_and_that_it_closes_this_way_only():
     said = registry.spec_for(leaving.KEY).help
-    assert "so can an administrator" in said
+    assert said.startswith("Administrators can open files in an ordinary vault.")
     assert "That closes this way only" in said and "by hand" in said
 
 

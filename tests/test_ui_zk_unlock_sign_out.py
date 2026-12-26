@@ -89,14 +89,16 @@ def test_an_unlock_that_ends_after_a_sign_out_keeps_no_key_for_the_next_person(b
         page.evaluate("() => { window.__bens = 'running'; zkEnsureUnlocked().then("
                       "() => { window.__bens = 'unlocked'; }, (e) => { window.__bens = 'failed: ' + e.message; }); }")
         page.wait_for_function("() => window.__bens !== 'running'", timeout=10000)
-        assert page.evaluate("() => window.__bens") == "failed: No encryption key is set up for your account."
+        assert page.evaluate("() => window.__bens") == (
+            'failed: Open your account menu, choose "Encryption key" and follow the steps, then try again.')
         page.wait_for_timeout(1500)                           # the moment in which a key would come
         assert page.evaluate("() => zkState.privateKey === null"), "the first person's key was kept for the next"
         # ben's next step still has no key: it asks the server again, and is told he has none.
         page.evaluate("() => { window.__bens = 'running'; zkEnsureUnlocked().then("
                       "() => { window.__bens = 'unlocked'; }, (e) => { window.__bens = 'failed: ' + e.message; }); }")
         page.wait_for_function("() => window.__bens !== 'running'", timeout=10000)
-        assert page.evaluate("() => window.__bens") == "failed: No encryption key is set up for your account."
+        assert page.evaluate("() => window.__bens") == (
+            'failed: Open your account menu, choose "Encryption key" and follow the steps, then try again.')
         assert errors == []
     finally:
         page.context.close()

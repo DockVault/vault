@@ -424,7 +424,7 @@ def test_the_share_dialog_shows_a_ticked_recipients_key_for_a_zero_knowledge_vau
     assert "await zkKeyFingerprint(pk.public_key)" in show
     assert "zkKeyFingerprint(pub.public_key)" in _function("refreshEncryptionKeyStatus")
     assert "pk.registered_after_admin_change === true" in show
-    assert "Set up within 14 days after an administrator changed this account" in show
+    assert "This code was made within 14 days after an administrator changed this account" in show
     assert "or while its password was one an administrator chose" in show
     # Built as text, never markup: the answer comes from the server.
     assert "innerHTML" not in show and "textContent" in show

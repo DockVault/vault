@@ -29433,7 +29433,7 @@ def _vault_people(db: Session, current_user: User, vault: Vault):
     granter_names = dict(db.query(User.id, User.username).filter(User.id.in_(granter_ids)).all()) if granter_ids else {}
 
     # For a zero-knowledge vault, surface each member's encryption-key status so the UI can show
-    # "Pending encryption key setup" for a member granted access before they created their key
+    # "Has to sign in once" for a member granted access before they created their key
     # (allowed: the authz membership row exists, but no wrapped DEK can be issued until they have a
     # keypair). Standard vaults have no per-member keys, so the flag is not applicable there.
     is_zk = _is_zk_vault(vault)

@@ -419,7 +419,7 @@ const uploadManagerRows = { wants: () => true, say() {}, end() {} };
 const zkNewObjId = () => 'obj', zkUploadDecision = () => 'seal', MAX_BUFFERED_DOWNLOAD_BYTES = 1, formatBytes = null;
 const isCodedCryptoError = () => false, safeMessageForCode = () => '';
 const zkWriteFailureMessage = (e) => (e && e.zkKeyMismatch) ? e.message
-    : (isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock') : 'Zero-knowledge encryption failed.');
+    : (isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock') : 'This could not be saved. Try again.');
 const uploadManager = { items: new Map(), enqueueNamed(entries, place) { enqueued.push(...entries); placed.push(place); },
     preparing: new Map(), holdPlaces: () => uploadManagerRows,
     noteSkipped() {},

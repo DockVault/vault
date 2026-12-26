@@ -400,7 +400,7 @@ def test_keyless_first_create_refuses_and_guides_without_registering(
         # identity key is never touched.
         at(page, "passphrase")
         expect(page.locator(SAYS)).to_have_text(
-            "A zero-knowledge vault needs your encryption key first. What you entered for the vault is kept.")
+            "First choose the passphrase that opens vaults like this one. What you entered for the vault is kept.")
         expect(page.locator("#create-vault-modal")).to_be_visible()
         expect(page.locator("#vault-label")).to_have_value(vault_name)
         # Only public-key READS happened (the create helper's lookup, and the window's own), and NO key

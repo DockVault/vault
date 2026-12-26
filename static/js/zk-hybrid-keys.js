@@ -50,7 +50,7 @@ const ZkHybridKeys = (() => {
     const NONE_NOW = new Set(['pq-key-waiting', 'pq-key-writes-off']);
 
     const SAYS = {
-        noKey: 'No encryption key is set up for your account.',
+        noKey: 'Open your account menu, choose "Encryption key" and follow the steps, then try again.',
         unreadable: 'This page sent a request the server could not read. Reload the page and try again.',
         reload: 'Reload the page and try again.',
         library: 'This page could not load a part it needs for encryption. Check your connection, reload the page and '

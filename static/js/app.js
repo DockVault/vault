@@ -8384,8 +8384,8 @@ document.getElementById('create-vault-form').addEventListener('submit', async (e
                     // its own over this one, so its passphrase is not taken for a vault password. This form stays
                     // under it with what was entered, and the person presses Create once more.
                     openKeySetUp({ back: 'Continue with your new vault', says: { kind: 'info',
-                        text: 'A zero-knowledge vault needs your encryption key first. What you entered for the vault '
-                            + 'is kept.' } });
+                        text: 'First choose the passphrase that opens vaults like this one. What you entered for '
+                            + 'the vault is kept.' } });
                     return;
                 }
                 showError(isCodedCryptoError(err)
@@ -20388,6 +20388,9 @@ const ZK_MISMATCH_SENTENCE = {
     restore: 'That recovery file belongs to a different account; nothing was changed.',
 };
 
+// What to do where the account has never set up its key: the button is called so in the account menu.
+const ZK_SET_UP_FIRST = 'Open your account menu, choose "Encryption key" and follow the steps, then try again.';
+
 const ZK_AUTH_SENTENCE = {
     unlock: 'Incorrect passphrase (or the stored key is corrupt).',
     change: 'Incorrect current passphrase (or the stored key is corrupt).',
@@ -20405,11 +20408,11 @@ const ZK_AUTH_SENTENCE = {
 function safeMessageForCode(code, flow) {
     switch (code) {
         case 'CRYPTO_UNAVAILABLE':
-            return 'This browser cannot perform encryption here. Use a current browser over a '
-                 + 'secure (https) connection.';
+            return 'This does not work in this browser. Use a current browser, and an address that '
+                 + 'begins with https://.';
         case 'CRYPTO_NOT_LOADED':
-            return 'A part of DockVault that encryption needs could not be loaded. Check your connection '
-                 + 'and try again. If that does not help, reload the page.';
+            return 'A part of this page could not be loaded. Check your connection and try again. If '
+                 + 'that does not help, reload the page.';
         case 'AUTH_FAILED':
             return ZK_AUTH_SENTENCE[flow] || ZK_AUTH_SENTENCE.unlock;
         case 'CONTENT_UNSUPPORTED':
@@ -20438,8 +20441,8 @@ function safeMessageForCode(code, flow) {
         case 'CONTENT_AUTH_FAILED':
             // Reached only after the passphrase already succeeded, so this must never suggest
             // the passphrase is at fault.
-            return 'This item could not be decrypted — it appears damaged. Your passphrase is '
-                 + 'not the problem.';
+            return 'This item could not be opened, because it seems to be damaged. Your passphrase is '
+                 + 'right. Ask an administrator whether a backup still has it.';
         case 'ENVELOPE_UNSUPPORTED':
             // The envelope is FINE and the passphrase is FINE; this build is behind. Emphatically
             // not an invitation to re-register: the server refuses that while a key exists, and
@@ -20466,13 +20469,13 @@ function safeMessageForCode(code, flow) {
         case 'KEY_UNUSABLE':
             return 'That key could not be read — it appears damaged or is not a supported key.';
         case 'WRAP_FAILED':
-            return 'This vault\u2019s key could not be opened for your account. Ask an owner to '
-                 + 'share the vault with you again.';
+            return 'This vault could not be opened for your account. Ask an owner to share the vault '
+                 + 'with you again.';
         default:
             // Includes INVALID_INPUT, CRYPTO_OPERATION_FAILED, an unrecognised code, and no code
             // at all. Never guess a more specific cause, and never fall through to a passphrase
             // prompt: guessing is how an unreadable envelope became "wrong passphrase".
-            return 'The encryption operation could not be completed.';
+            return 'That did not work. Try again. If it does not help, reload the page.';
     }
 }
 
@@ -20659,7 +20662,7 @@ async function _zkUnlockOnce() {
     const beside = zkBeside();
     const priv = await step(() => zkFetchPrivateEnvelope());
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) {
-        throw new Error('No encryption key is set up for your account.');
+        throw new Error(ZK_SET_UP_FIRST);
     }
     // Validate shape and bounds BEFORE asking for a passphrase, so a corrupt or hostile blob
     // fails immediately rather than after the user has typed one. Accepts legacy, v1 and v2 alike.
@@ -20819,7 +20822,7 @@ async function zkChangePassphrase() {
     if (await step(() => beside.takes())) return step(() => zkHybridChange());
     const priv = await step(() => zkFetchPrivateEnvelope());
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) {
-        throw new Error('No encryption key is set up for your account.');
+        throw new Error(ZK_SET_UP_FIRST);
     }
     let format;
     try {
@@ -20883,7 +20886,7 @@ async function zkExportRecoveryKey(current, rec) {
     const beside = zkBeside();
     if (await step(() => beside.takes())) return step(() => zkHybridKit(current, rec));
     const priv = await step(() => zkFetchPrivateEnvelope());
-    if (!priv || !priv.has_keypair || !priv.encrypted_private_key) throw new Error('No encryption key is set up for your account.');
+    if (!priv || !priv.has_keypair || !priv.encrypted_private_key) throw new Error(ZK_SET_UP_FIRST);
     const { format } = eccLib().parsePrivateEnvelope(priv.encrypted_private_key);
     // A kit written here holds the key in an older format, without the other records of a version-2
     // envelope (zkHybridKit() writes those).
@@ -21133,7 +21136,7 @@ async function refreshEncryptionKeyStatus() {
             fpRow.className = 'text-tertiary text-sm';
             fpRow.style.marginTop = '8px';
             const label = document.createElement('span');
-            label.textContent = 'Key fingerprint: ';
+            label.textContent = 'Security code: ';
             const code = document.createElement('code');
             code.textContent = fp;
             fpRow.append(label, code);
@@ -21447,7 +21450,7 @@ async function zkWriteKeyVerdict(vaultId, epoch, dek) {
 // as such; anything else as before.
 function zkWriteFailureMessage(e) {
     if (e && e.zkKeyMismatch) return e.message;
-    return isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock') : 'Zero-knowledge encryption failed.';
+    return isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock') : 'This could not be saved. Try again.';
 }
 
 // What a person is told when the key they hold does not match the vault's.
@@ -28220,7 +28223,7 @@ async function prepareUploads(arr, _place, epoch, held) {
         } catch (e) {
             showError(e && e.noAnswer ? e.message : isCodedCryptoError(e)
                 ? safeMessageForCode(e.code, 'unlock')
-                : 'Zero-knowledge encryption failed.');
+                : 'This could not be saved. Try again.');
             return 0;
         }
     }
@@ -28774,7 +28777,8 @@ async function loadVaultPermissions() {
             // authz row but can't open the vault until they create their key. Flag it so the manager
             // knows the access is real but not yet usable by that member.
             const pendingBadge = perm.pending_key_setup
-                ? ` <span class="badge badge-warning" title="Access granted, but this member hasn't set up their encryption key yet — they can't open this zero-knowledge vault until they do.">Pending encryption key setup</span>`
+                ? ' <span class="badge badge-warning" title="Has access, but has never opened a vault like this. '
+                    + 'Ask them to sign in once and follow the steps.">Has to sign in once</span>'
                 : '';
             return `
             <tr>
@@ -29299,32 +29303,36 @@ async function showGrantRecipientKey(userId, box) {
     box.dataset.seq = seq;
     const shown = document.createElement('div');
     shown.className = 'text-xs text-tertiary';
-    shown.textContent = 'Looking up their encryption key…';
+    shown.textContent = 'Looking up their security code…';
     box.replaceChildren(shown);
     let pk = null;
     try {
         pk = await apiRequest(`/ecc/users/${encodeURIComponent(userId)}/public-key`, { silent: true });
     } catch (e) {
-        if (box.dataset.seq === seq) shown.textContent = serverSaid(e, "Their encryption key could not be looked up.");
+        if (box.dataset.seq === seq) shown.textContent = serverSaid(e, "Their security code could not be looked up.");
         return;
     }
     if (box.dataset.seq !== seq) return;   // unticked (or ticked again) while this was on its way
     if (!pk || !pk.has_keypair || !pk.public_key) {
-        shown.textContent = 'No encryption key yet: they get the vault once they set one up.';
+        shown.textContent = 'Has never opened a vault like this. Ask them to sign in once and follow the steps.';
         return;
     }
     const fingerprint = await zkKeyFingerprint(pk.public_key);
     if (box.dataset.seq !== seq) return;
     const setUp = parseServerTime(pk.registered_at);
-    shown.textContent = `Key ${fingerprint}` + (setUp ? `, set up ${setUp.toLocaleDateString()}` : '');
+    shown.textContent = `Security code: ${fingerprint}` + (setUp ? `, since ${setUp.toLocaleDateString()}` : '');
     shown.setAttribute('data-key-fingerprint', fingerprint);
+    const compare = document.createElement('div');
+    compare.className = 'text-xs text-tertiary';
+    compare.textContent = 'To be sure it is really them, compare this code with them by phone.';
+    box.appendChild(compare);
     if (pk.registered_after_admin_change === true) {
         const flag = document.createElement('div');
         flag.className = 'text-xs text-warning grant-key-flag';
         flag.setAttribute('role', 'note');
-        flag.textContent = "Set up within 14 days after an administrator changed this account's sign-in "
-            + 'details, or while its password was one an administrator chose. Whoever sets up a key first owns '
-            + 'it: check this fingerprint with the person before sharing.';
+        flag.textContent = "This code was made within 14 days after an administrator changed this account's sign-in "
+            + 'details, or while its password was one an administrator chose. Somebody else may be '
+            + 'behind it. Compare the code with the person before sharing.';
         box.appendChild(flag);
     }
 }

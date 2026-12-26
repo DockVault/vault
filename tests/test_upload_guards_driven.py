@@ -58,7 +58,7 @@ const zkNewObjId = () => 'obj-' + (zkNewObjId.n = (zkNewObjId.n || 0) + 1);
 const zkUploadNameCandidates = async () => ['bi'];
 const isCodedCryptoError = () => false, safeMessageForCode = () => '';
 const zkWriteFailureMessage = (e) => (e && e.zkKeyMismatch) ? e.message
-    : (isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock') : 'Zero-knowledge encryption failed.');
+    : (isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock') : 'This could not be saved. Try again.');
 const sealed = [];                                 // every name the library was asked to seal
 const lib = {
     nameBlindIndex: async (name) => 'bi:' + name,

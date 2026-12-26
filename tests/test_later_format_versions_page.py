@@ -366,7 +366,8 @@ def test_a_key_check_this_browser_could_not_open_is_not_said_to_have_failed(key_
     """Said to have failed, it would be reported to the owner, who would be offered a reset of a good key."""
     assert key_checks["check_broken"] == {"seal": None, "trouble": None, "findings": []}
     assert key_checks["open_broken"] == {"reason": "zk-key-proof-not-checked",
-                                         "message": "The encryption operation could not be completed."}
+                                         "message": "That did not work. Try again. "
+                                                    "If it does not help, reload the page."}
 
 
 def test_opening_a_newer_key_check_says_update_and_offers_no_reset(key_checks) -> None:

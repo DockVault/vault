@@ -298,11 +298,12 @@ def test_the_share_dialog_shows_the_recipients_key_and_flags_one_set_up_after_an
             expect(row).to_be_visible(timeout=10000)
             row.locator("input[type=checkbox]").check()
             info = row.locator(".grant-key-info")
-            expect(info).to_contain_text(f"Key {own}", timeout=10000)
-            expect(info).to_contain_text("set up")
+            expect(info).to_contain_text(f"Security code: {own}", timeout=10000)
+            expect(info).to_contain_text(", since ")
+            expect(info).to_contain_text("To be sure it is really them, compare this code with them by phone.")
             flag = row.locator(".grant-key-flag")
             if flagged:
-                expect(flag).to_contain_text("Set up within 14 days after an administrator changed")
+                expect(flag).to_contain_text("This code was made within 14 days after an administrator changed")
                 expect(flag).to_contain_text("or while its password was one an administrator chose")
             else:
                 expect(flag).to_have_count(0)

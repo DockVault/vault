@@ -77,9 +77,10 @@ const coded = code => () => { throw Object.assign(new Error('raw text'), { isCry
     new_link = "Re-copy unavailable after your key change \u2014 create a new link"
     assert {out.pop("WRAP_FAILED"), out.pop("WRAP_INVALID")} == {new_link}
     assert out["WRAP_UNSUPPORTED"].startswith("This link was saved by a newer version of DockVault than this page.")
-    assert out["CRYPTO_UNAVAILABLE"].startswith("This browser cannot perform encryption here.")
+    assert out["CRYPTO_UNAVAILABLE"].startswith("This does not work in this browser.")
     assert out["CRYPTO_NOT_LOADED"].endswith("If that does not help, reload the page.")
-    assert out["CRYPTO_OPERATION_FAILED"] == out["uncoded"] == "The encryption operation could not be completed."
+    assert out["CRYPTO_OPERATION_FAILED"] == out["uncoded"] == (
+        "That did not work. Try again. If it does not help, reload the page.")
 
 
 def test_the_no_keypair_and_not_saved_notes_use_the_confirmed_strings():

@@ -576,7 +576,7 @@ def test_the_first_zero_knowledge_vault_is_kept_under_it(page: Page, person):  #
     page.click("#create-vault-form button[type=submit]")
     at(page, "passphrase")
     expect(page.locator(SAYS)).to_have_text(
-        "A zero-knowledge vault needs your encryption key first. What you entered for the vault is kept.")
+        "First choose the passphrase that opens vaults like this one. What you entered for the vault is kept.")
     enter(page, new=PASSPHRASE, again=PASSPHRASE)
     _choose(page, "later")
     at(page, "file", "new")

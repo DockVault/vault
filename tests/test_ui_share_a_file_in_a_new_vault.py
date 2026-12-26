@@ -143,6 +143,26 @@ def test_where_no_such_vault_can_be_made_it_says_so_before_anything_is_asked(w, 
         admin.put("/settings", json={"zero_knowledge_enabled": True})
 
 
+def test_a_person_who_never_set_up_is_named_in_plain_words(w, admin):  # noqa: F811
+    """Ticked in the window that gives access, and then in the list of people. Mutation: the words of before."""
+    page = w.page
+    vid = w.sealed()
+    other = admin.create_user(username=unique("newone"), role="user")
+    try:
+        _open_vault(page, vid)
+        page.click('[data-vault-tab="permissions"]')
+        page.click("#add-permission-btn")
+        page.fill("#vault-grant-search", other["_username"])
+        row = page.locator("#vault-grant-list .pick-row", has_text=other["_username"])
+        row.locator("input[type=checkbox]").check()
+        expect(row.locator(".grant-key-info")).to_have_text(
+            "Has never opened a vault like this. Ask them to sign in once and follow the steps.")
+        page.click("#vault-grant-confirm")
+        expect(page.locator("tr", has_text=other["_username"]).get_by_text("Has to sign in once")).to_be_visible()
+    finally:
+        admin.delete_user(other["id"])
+
+
 def test_the_window_is_the_ordinary_one_again_afterwards(w):  # noqa: F811
     """Mutation: what the window was opened for kept when it is closed: the next new vault takes a copy of the file."""
     page = w.page

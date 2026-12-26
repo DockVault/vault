@@ -257,7 +257,7 @@ def test_permission_change_rolls_back_when_audit_insert_fails(admin, temp_user):
 
 def test_zk_permissions_report_member_encryption_key_status(admin):
     """A4: GET /vaults/{id}/permissions surfaces each ZK member's encryption-key status so the UI can
-    flag 'Pending encryption key setup'. Also pins A2's server premise — a KEYLESS member CAN be
+    flag 'Has to sign in once'. Also pins A2's server premise — a KEYLESS member CAN be
     granted a zero-knowledge vault via POST /vaults/{id}/permissions (the authz row is created without
     a wrapped key; the key follows once they set one up)."""
     from conftest import ensure_ecc_keypair
