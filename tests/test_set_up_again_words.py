@@ -138,9 +138,11 @@ out({ lines: box.children.filter((c) => c.tagName === 'P' || c.id === 'sf-passke
 def test_whoever_cannot_give_the_passkey_that_is_asked_for_reads_whom_to_ask():
     """Lost, or added by somebody else: the sign-in goes no further, and the screen names who can help, for the only
     administrator too. Beside a code there is another way, and the line is not there.
-    Mutations: the line left out; shown beside a code; only an administrator named."""
+    Whoever never added one has a stranger in the account who knows the password: a reset alone would let that person
+    set the next factor up. Mutations: the line left out; shown beside a code; only an administrator named; nothing said
+    of the password."""
     whom = ("Lost it, or never added one? Ask an administrator, or whoever runs this vault, to reset your second "
-            "factor.")
+            "factor. Never added one? Then somebody else may know your password: ask for a new password too.")
     got = _verify_card(["passkey"])
     assert got["lines"] == ["Confirm it is you with your passkey.", whom] and got["buttons"] == ["Use a passkey"]
     assert got["order"].index("button") < got["order"].index("sf-passkey-lost") < got["order"].index("a")

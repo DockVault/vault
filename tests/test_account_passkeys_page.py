@@ -521,7 +521,12 @@ for (const name of ['Phone', 'Laptop']) {
     body.querySelectorAll('button').find((b) => b.getAttribute('aria-label') === 'Remove ' + name).click();
     for (let i = 0; i < 20; i++) await tick();
 }
+currentUser.sso_only = true;
+body.querySelectorAll('button').find((b) => b.getAttribute('aria-label') === 'Remove Phone').click();
+for (let i = 0; i < 20; i++) await tick();
+delete currentUser.sso_only;
 const removed = toasts.splice(0).map((t) => t[1]);
+confirms.pop();
 await renderAccountPasskeys();
 const box = body.querySelector('input');
 box.checked = false; box.dispatch('change');
@@ -534,7 +539,10 @@ out({ confirms, removed, unticked: toasts.map((t) => t[1]) });
         asked % "Phone" + " Your password will then sign you in alone, without a passkey.",
         asked % "Laptop" + " Your other sign-ins from before the vault's last update end too."]
     done = "Passkey removed. Whoever was signed in with it is signed out."
-    assert got["removed"] == [done, done + " So are your other sign-ins from before the vault's last update."]
+    # Whoever added it knew the password, and may be signed in with it still: said there and then.
+    too = " If somebody else added it, change your password too."
+    assert got["removed"] == [done + too, done + " So are your other sign-ins from before the vault's last update." + too,
+                              done]                 # an account with no password of its own has none to change
     assert got["unticked"] == ["Your password signs you in alone now, without a passkey."]
 
 

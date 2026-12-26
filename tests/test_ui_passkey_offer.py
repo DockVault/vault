@@ -629,7 +629,8 @@ def test_a_removed_passkey_ends_the_sign_ins_it_made(page: Page, browser, no_off
         expect(step).to_be_visible(timeout=10000)
         step.fill(user["_password"])
         theirs.locator("#stepup-modal-body .btn-primary").first.click()
-        expect(theirs.locator(".toast-success", has_text="Whoever was signed in with it is signed out.")
+        expect(theirs.locator(".toast-success", has_text="Whoever was signed in with it is signed out. If somebody "
+                                                         "else added it, change your password too.")
                ).to_be_visible(timeout=10000)
         _shot(theirs, "a-removed-passkey-ended-its-sign-ins")
         expect(page.locator("#login-screen")).to_be_visible(timeout=20000)
@@ -681,7 +682,8 @@ def test_whoever_is_asked_for_a_strangers_passkey_reads_whom_to_tell(page: Page,
         theirs.fill("#password", "Another-Pass-9x!")
         theirs.click("#login-form button[type=submit]")
         expect(theirs.locator("#sf-passkey-lost")).to_contain_text(
-            "Ask an administrator, or whoever runs this vault, to reset your second factor.", timeout=15000)
+            "Ask an administrator, or whoever runs this vault, to reset your second factor. Never added one? Then "
+            "somebody else may know your password: ask for a new password too.", timeout=15000)
         _shot(theirs, "the-sign-in-that-stops-at-a-passkey")
     finally:
         rule(before)

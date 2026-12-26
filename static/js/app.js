@@ -4351,10 +4351,12 @@ function renderVerifyCard(box, opts) {
     if (passkey) box.appendChild(passkey);
     if (!hasCode) {
         // Nothing but the passkey goes on from here: whoever lost it, or never added the one that is asked for, reads
-        // whom to ask. The page does not know yet whether this is the only administrator, so it names both. No <p>:
-        // the sign-in screen sets those in capitals.
+        // whom to ask. The page does not know yet whether this is the only administrator, so it names both. A passkey
+        // that is not theirs was added by somebody with their password, who would set up the next factor before them.
+        // No <p>: the sign-in screen sets those in capitals.
         const lost = _el('div', 'text-secondary text-sm mt-md', 'Lost it, or never added one? Ask an administrator, or '
-            + 'whoever runs this vault, to reset your second factor.');
+            + 'whoever runs this vault, to reset your second factor. Never added one? Then somebody else may know your '
+            + 'password: ask for a new password too.');
         lost.id = 'sf-passkey-lost';
         box.appendChild(lost);
     }
@@ -11454,7 +11456,8 @@ async function renderAccountPasskeys() {
                 const r = await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id), { method: 'DELETE' });
                 const older = r && r.older_sign_ins_ended;
                 showSuccess('Passkey removed. Whoever was signed in with it is signed out.'
-                    + (older ? ' So are your other sign-ins from before the vault\'s last update.' : ''));
+                    + (older ? ' So are your other sign-ins from before the vault\'s last update.' : '')
+                    + (currentUser && currentUser.sso_only ? '' : ' If somebody else added it, change your password too.'));
                 if (keys.length === 1 || key.id === here) _setMyPasskeyHere(null);
             } catch (e) {
                 showError((e.unanswered ? AccountSaves.lost('The passkey may have been removed.', e) : e.message)
