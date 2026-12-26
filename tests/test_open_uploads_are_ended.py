@@ -479,6 +479,9 @@ class _SignsIn:
     def login(self, username, password):
         self.user = {"id": "administrator", "role": "admin"}
 
+    def put(self, path, **kw):
+        assert path == "/notes/encryption-choice", "all that is said for it before the tests"
+
 
 def test_the_session_administrator_is_the_one_sessions_out_of_reach_fall_back_to(pytester, monkeypatch):
     # Mutation: the admin fixture not handing its client over: the inner test fails, caught here.
