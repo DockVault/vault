@@ -97,7 +97,7 @@ LEAST = 1
 MOST = 8
 # What has to be free beside a hash's own memory as it begins: what the others take while it runs. More of it keeps more
 # people waiting on a busy vault.
-SPARE_BYTES = 12 * 1024 * 1024
+SPARE_BYTES = 8 * 1024 * 1024
 FULL_FOR_SECONDS = 0.1                  # how long the answer that there is no room is kept
 FULL_NOTICED_SECONDS = 1.0              # the log says it once somebody has waited so long for room,
 FULL_SAID_EVERY_SECONDS = 600.0         # and not again for so long

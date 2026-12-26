@@ -382,7 +382,7 @@ The memory counted is the container's own limit, or what was free and the vault'
 
 **A password hash also waits until its memory is free.** The turns are counted for a vault that has 128 MiB of other
 work, and one may have more just then. So before a hash runs, the vault reads what its container uses, and the hash
-waits while less than 76 MiB are left for it: its own 64, and 12 for what others take while it runs. The file cache
+waits while less than 72 MiB are left for it: its own 64, and 8 for what others take while it runs. The file cache
 does not count as used, as the system drops it when memory is needed, except for parts of files that have yet to be
 written to the disk or are being written: at the container's limit the system does not wait for those. A hash waits at
 most 10 seconds, for its turn and its memory together, and is then refused as busy: the sign-in page says so, and asks

@@ -483,7 +483,7 @@ def test_a_thread_gets_the_turn_given_back_while_it_waits(one_turn):
 
 # ---- and only where its memory is free -------------------------------------------------------------------------------
 
-NEEDED = 76 * MiB           # a hash's 64 and 12 to spare, as docs/resource-budgets.md says
+NEEDED = 72 * MiB           # a hash's 64 and 8 to spare, as docs/resource-budgets.md says
 
 
 class _Memory:
