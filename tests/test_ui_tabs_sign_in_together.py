@@ -446,7 +446,8 @@ def test_a_tab_carries_on_though_it_is_shown_late_what_another_has_stored(page: 
     else:
         other = _another(page)
         _in(other, ana)
-        other.evaluate("() => SessionWatch.armAt(Date.now() + 60500)")
+        page.evaluate("() => Live.nobody()")         # whoever works in either tab is not asked
+        other.evaluate("() => { Live.nobody(); SessionWatch.armAt(Date.now() + 60500); }")
         expect(other.locator("#session-stay")).to_be_visible(timeout=5000)
         page.evaluate("() => window.__fromNowOn()")
         other.click("#session-stay")
