@@ -360,6 +360,7 @@
             const next = button('btn-icon', '', () => turn(1), 'Next month');
             back.append(icon('chevron-left'));
             next.append(icon('chevron-right'));
+            [back.dataset.key, next.dataset.key] = ['month before', 'next month'];
             head.append(el('span', '', dayText(at, { month: 'long', year: 'numeric' })), back, next);
             const table = dayTable(T.month(at, O.weekStart), 'cal-mini-days', 'narrow', 'Go to a day of ', (day) => {
                 const c = daySquare('button', day, month, at);
@@ -811,9 +812,10 @@
             fit();
             fitAllTimes();
             drawHeld();
-            if (key) {
+            // Whoever had something of it in hand has it again, or the heading: never nothing.
+            if (at && !root.contains(document.activeElement)) {
                 const again = [...root.querySelectorAll('[data-key]')]
-                    .find((n) => n.dataset.key === key && n.checkVisibility());
+                    .find((n) => n.dataset.key === key && !n.disabled && n.checkVisibility());
                 (again || bar.querySelector('h2')).focus({ preventScroll: true });
             }
             askFor();
@@ -1000,9 +1002,9 @@
             try {
                 await call('move', h.t.item, when);
             } finally {
-                // Not away from where somebody has gone meanwhile, to "Undo" say.
+                // Not away from where somebody has gone meanwhile, to "Undo" say. A draw puts it on the heading.
                 const { activeElement: at, body } = document;
-                const stays = !at || at === body || main.contains(at);
+                const stays = !at || at === body || at === bar.querySelector('h2') || main.contains(at);
                 draw();
                 if (h.keys && stays) focusEvent(h.t.item.id);
             }

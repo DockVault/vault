@@ -464,6 +464,37 @@ def test_the_agenda_leaves_empty_days_out_but_not_today(opened):
         "Wednesday 10 February", "Nothing more planned."]
 
 
+RING = """() => { const n = document.activeElement; const look = getComputedStyle(n.matches('.cal-scroll')
+    ? n.parentElement : n);
+    return [n.matches('h2') ? 'heading' : n.getAttribute('aria-label') || n.textContent,
+        look.outlineStyle === 'solid' && parseFloat(look.outlineWidth) >= 2]; }"""
+
+
+def test_the_focus_is_always_somewhere_and_seen(opened):
+    """After a press on a day's name and on the arrows of the small month it was nowhere, or on a heading without a
+    ring; of the ring around the hours one side was seen. Mutations: each taken back: caught."""
+    page = opened()
+    show(page, [event("2027-01-20", "10:00", "11:00", "Market")])
+    again = "() => window.views.set(window.items)"          # as when what was asked for has come
+    page.locator(".cal-head").first.focus()
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
+    page.evaluate(again)
+    assert page.evaluate(RING) == ["heading", True]
+    for name in ("Next month", "Month before"):
+        page.get_by_role("button", name=name).focus()
+        for _ in range(2):
+            page.keyboard.press("Enter")
+            page.evaluate(again)
+            assert page.evaluate(RING) == [name, True]
+    page.locator(".cal-scroll").focus()
+    assert page.evaluate(RING)[1]
+    # Whoever uses the mouse is not shown a ring around the heading.
+    page.get_by_role("button", name="Week", exact=True).click()
+    page.locator(".cal-head").first.click()
+    assert page.evaluate(RING) == ["heading", False]
+
+
 def test_a_day_without_anything_says_so_under_the_month(opened):
     page = opened(390, 844)
     show(page, [event("2027-01-21", "10:00", "11:00", "Market")], view="month")

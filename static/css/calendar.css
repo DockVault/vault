@@ -22,14 +22,19 @@
 .cal-k-grey { --k: var(--cal-grey); }
 .cal-shut { --k: var(--surface-4); }
 .cal button { font-family: inherit; }
-.cal button:focus-visible, .cal [role="gridcell"]:focus-visible, .cal .cal-scroll:focus-visible {
+.cal button:focus-visible, .cal [role="gridcell"]:focus-visible {
     outline: 2px solid var(--brand-secondary); outline-offset: -2px; z-index: 6;
 }
+/* the block of hours: around the whole card, where nothing in it lies over the ring */
+.cal .cal-scroll:focus-visible { outline: none; }
+.cal-times:has(> .cal-scroll:focus-visible) { outline: 2px solid var(--brand-secondary); }
 
 /* ---- the bar ---- */
 .cal-bar { display: flex; align-items: center; gap: var(--space-sm); flex-wrap: wrap; margin-bottom: var(--space-md); }
 .cal-bar h2 { margin: 0 auto 0 0; font-size: var(--text-2xl); font-weight: 650; letter-spacing: -.01em; }
+.cal-bar h2 { border-radius: var(--radius-sm); }
 .cal-bar h2:focus { outline: none; }
+.cal-bar h2:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 4px; }
 .cal-bar h2 small { margin-left: .5rem; font-size: var(--text-sm); font-weight: 500; letter-spacing: 0; color: var(--text-tertiary); }
 .cal-step { display: inline-flex; }
 .cal-step .btn { padding: .42rem .5rem; }
@@ -529,6 +534,8 @@
 .cal-inside .cal-f-how.cal-f-row select { flex: 1 1 10rem; max-width: 15rem; margin-left: auto; contain: paint; }
 .cal-inside .cal-find-controls :is(input:not([type="checkbox"]), select) { width: auto; }
 .cal-inside :is(input, select, textarea):focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: -1px; }
+/* around a choice, not over it: whether it is chosen stays to be seen */
+.cal-inside :is([type="checkbox"], [type="radio"]):focus-visible { outline-offset: 2px; }
 .cal-inside .is-big input { font-size: var(--text-xl); font-weight: 600; }
 .cal-f-titled { display: flex; gap: .4rem; align-items: stretch; }
 .cal-f-titled input { flex: 1 1 0; min-width: 0; }

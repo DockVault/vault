@@ -650,6 +650,11 @@ def test_which_times_are_changed_is_a_named_choice(win, people):
     win.title("Edit this event")
     expect(win.box.get_by_role("radiogroup", name="Which times")).to_be_visible()
     one = win.box.get_by_label("Only this one")
+    # The ring stands around the choice, so that it is seen whether it is chosen.
+    win.page.keyboard.press("Tab")
+    one.focus()
+    assert one.evaluate("(one) => [getComputedStyle(one).outlineStyle, getComputedStyle(one).outlineOffset]") == [
+        "solid", "2px"]
     expect(one).to_be_focused()
     expect(one).to_have_accessible_description("Edit this event")
 
