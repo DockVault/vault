@@ -625,6 +625,7 @@ def test_on_a_phone_the_message_after_a_removal_is_whole_while_its_notice_comes(
         theirs.locator("#stepup-modal-body .btn-primary").first.click()
         said = theirs.locator(".toast-success .toast-message", has_text="Passkey removed.")
         expect(said).to_contain_text("If somebody else added it, change your password too.", timeout=10000)
+        theirs.evaluate("() => loadNotifications()")         # as when the live connection says that one came
         expect(theirs.locator("#notif-badge")).to_have_text(str(before + 1), timeout=10000)
         theirs.wait_for_timeout(500)
         whole = said.evaluate("(m) => { const r = m.getBoundingClientRect(); return m.clientHeight > 20 "
