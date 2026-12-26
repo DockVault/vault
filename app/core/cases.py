@@ -682,7 +682,7 @@ def approve(db, case, *, approver=None, now: Optional[datetime] = None):
         legal_holds._sync_marker(db)
     for row in rows:
         row.notice_written_at = now
-    owner_notices.tell_owners(db, case, owner_notices.ACTIVATION, case_chats.with_chats(
+    owner_notices.tell_owners(db, case, owner_notices.ACTIVATION, _with_beside(
         db, case, _owner_counts(db, case, rows, hold=case.hold_requested), hold=case.hold_requested), now=now)
     case.notice_written_at = now
     _tell(db, [case.auditor_id] + _admins(db, case), "Case approved",
@@ -771,9 +771,8 @@ def extend(db, case, *, by, days, now: Optional[datetime] = None):
     case.updated_at = now
     _audit(db, "case_extended", case, actor=by, details={"days": days, "ends_at": _iso(new_end)})
     rows = vault_rows(db, case, covering_only=True)
-    from app.core import case_chats
     owner_notices.tell_owners(db, case, owner_notices.EXTENSION,
-                              case_chats.with_chats(db, case, _owner_counts(db, case, rows, hold=False)),
+                              _with_beside(db, case, _owner_counts(db, case, rows, hold=False)),
                               now=now, details={"by": by.username, "ends_at": new_end})
     _tell(db, [case.auditor_id], "Case extended",
           f"{by.username} extended case {case.number} until {new_end:%Y-%m-%d %H:%M} UTC.")
@@ -863,8 +862,9 @@ def narrow(db, case, *, by, scope=None, chats=None, calendars=None, files_from=N
                     **{word: len(stay[kinds]) for (kinds, was), word in zip(had.items(), ("chats", "calendars"))
                        if was}})
     if (removed or gone) and case.status != rules.PENDING:
-        owner_notices.tell_owners(db, case, owner_notices.SCOPE_REMOVED, case_chats.with_chats(
-            db, case, _owner_counts(db, case, removed, hold=False), whose=left), now=now)
+        owner_notices.tell_owners(db, case, owner_notices.SCOPE_REMOVED, _with_beside(
+            db, case, _owner_counts(db, case, removed, hold=False), chats=left,
+            calendars=[i.target_id for i in gone if i.kind == rules.PERSON_EVENTS]), now=now)
     if not is_auditor_of(case, by):
         _tell(db, [case.auditor_id], "Case narrowed",
               f"{_who(by.username)} narrowed case {reference(case)}. What it covers now is on the Compliance page.")
@@ -875,10 +875,11 @@ def narrow(db, case, *, by, scope=None, chats=None, calendars=None, files_from=N
 
 def owns_a_vault_in(db, case, person) -> bool:
     """Whether ``person`` owns a vault of ``case`` (or is an admin of the secure room it is of), or it covers their
-    chats (or the channels of a room they are an admin of), and they were told of it: a case nobody approved yet, or
-    that told others only, does not exist for them."""
-    from app.core import case_chats
-    if case.notice_written_at is not None and case_chats.tells(db, case, person.id):
+    chats (or the channels of a room they are an admin of) or their calendar, and they were told of it: a case nobody
+    approved yet, or that told others only, does not exist for them."""
+    from app.core import case_chats, case_events
+    if case.notice_written_at is not None and (case_chats.tells(db, case, person.id)
+                                               or case_events.tells(db, case, person.id)):
         return True
     from sqlalchemy import or_
     from app.core.case_eligibility import in_rooms_of
@@ -1007,7 +1008,7 @@ def keep_counts(db, now: Optional[datetime] = None) -> int:
 
 
 def _summary_counts(db, case, *, held: set) -> dict:
-    from app.core import case_chats
+    from app.core import case_chats, case_events
     from app.core.case_eligibility import owners_of
     opened, exports = _counts_since_approval(db, case)
     rows = vault_rows(db, case)
@@ -1022,8 +1023,16 @@ def _summary_counts(db, case, *, held: set) -> dict:
             if row.owner_id_at_approval is None:
                 c["rooms"] = c.get("rooms", 0) + 1
             c["hold"] = c["hold"] or row.vault_id in held
-    return case_chats.with_chats(db, case, counts, whose=case_chats.ever(db, case), hold=bool(held),
-                                 files_opened=opened, exports=exports, summary=True)
+    return _with_beside(db, case, counts, chats=case_chats.ever(db, case), calendars=case_events.ever(db, case),
+                        hold=bool(held), files_opened=opened, exports=exports, summary=True)
+
+
+def _with_beside(db, case, counts: dict, *, chats=None, calendars=None, summary: bool = False, **alone) -> dict:
+    """``counts`` of the vaults' owners, with those told of their chats and their calendar beside the vaults: those the
+    case covers, or ``chats`` and ``calendars`` when given."""
+    from app.core import case_chats, case_events
+    counts = case_chats.with_chats(db, case, counts, whose=chats, summary=summary, **alone)
+    return case_events.with_calendars(db, case, counts, whose=calendars, **alone)
 
 
 def close(db, case, *, by, reason: str, now: Optional[datetime] = None):
@@ -1163,7 +1172,7 @@ def case_view(db, case, viewer, *, now: Optional[datetime] = None, detail: bool 
     list of cases): only what the list shows, without the texts, what each step would allow and the vaults'
     figures, which the case's own page reads."""
     from app.core import auditor_rights as rights
-    from app.core import case_chats, legal_holds
+    from app.core import case_chats, case_events, legal_holds
     from app.core.models import ComplianceCasePerson, User
     now = now or utcnow()
     admin = acts_as_admin(viewer)
@@ -1210,6 +1219,7 @@ def case_view(db, case, viewer, *, now: Optional[datetime] = None, detail: bool 
         "owners_told": {"at": _iso(case.notice_written_at), "email": case.notice_email_status},
         "closed_at": _iso(case.closed_at), "closed_by": case.closed_by_username, "vaults": vaults,
         "holds_standing": len(legal_holds.standing(db, case.id)), "chats": case_chats.asked(db, case),
+        "calendars": case_events.asked(db, case),
     }
     if light:
         return out
@@ -1232,6 +1242,7 @@ def case_view(db, case, viewer, *, now: Optional[datetime] = None, detail: bool 
         out["people"] = [{"user_id": str(p.user_id), "username": names.get(p.user_id), "why": p.why}
                          for p in sorted(people, key=lambda p: (p.why, str(p.user_id)))]
         out["chats_of"] = case_chats.whose_names(db, case, viewer)
+        out["calendars_of"] = case_events.whose_names(db, case)
     if admin and detail:
         auditor = db.get(User, case.auditor_id)
         out["auditor_provenance"] = rights.provenance(db, auditor)

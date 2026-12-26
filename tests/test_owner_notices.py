@@ -891,6 +891,47 @@ def test_the_activation_notice_says_who_until_when_and_what_cannot_be_opened():
     assert "may open them without the password" in text and "your administrator" in text
 
 
+def _says(kind, **facts):
+    title, lines = on.notice_text(on.Facts(**{**dict(kind=kind, number="C-2026-0007", auditor="jane", approver="sam",
+                                                     by="sam"), **facts}))
+    return title, " ".join(lines)
+
+
+def test_a_notice_of_a_calendar_says_so_beside_the_vaults_and_the_chats():
+    for facts, whose, can, listed in (
+            (dict(), "your calendar", "read your calendar", "Every time your calendar is read"),
+            (dict(vaults=2), "2 of your vaults and your calendar", "view files and read your calendar",
+             "Every file opened and every time your calendar is read"),
+            (dict(chats="own"), "your chats and your calendar", "read your chats and your calendar",
+             "Every time a conversation or your calendar is read"),
+            (dict(vaults=1, chats="both"),
+             "1 of your vaults, your chats, the channels of your secure rooms and your calendar",
+             "view files and read your chats, the channels of your secure rooms and your calendar",
+             "Every file opened and every time a conversation or your calendar is read")):
+        title, text = _says(on.ACTIVATION, calendar=True, **facts)
+        assert title == f"An investigation can open {whose}"
+        assert f"jane (auditor) can {can} until" in text and f" {listed} is listed on Access to my vaults" in text
+        assert "vault" not in text.replace("Access to my vaults", "") or "vaults" in facts, "none, and none is said"
+        assert _says(on.EXTENSION, calendar=True, **facts)[1].startswith(
+            f"Case C-2026-0007: jane (auditor) can {can} until")
+    assert "can read your calendar, and export copies, until" in _says(on.ACTIVATION, calendar=True, can_export=True)[1]
+    assert _says(on.SCOPE_REMOVED, calendar=True) == (
+        "An investigation no longer covers your calendar",
+        "Case C-2026-0007 no longer covers your calendar. Nothing more is opened there under it.")
+    title, text = _says(on.CLOSED, calendar=True)
+    assert title == "An investigation of your calendar was closed"
+    assert "No legal hold of it remains on your calendar" in text
+    assert _says(on.ACCESS_ENDED, calendar=True)[0] == "An investigation's access to your calendar ended"
+
+
+def test_no_notice_says_that_a_hold_keeps_a_calendar():
+    for kind in (on.ACTIVATION, on.CLOSED, on.ACCESS_ENDED):
+        assert "legal hold" not in _says(kind, calendar=True, hold=True)[1], kind
+        text = _says(kind, calendar=True, hold=True, vaults=1, chats="own")[1]
+        kept = next(s for s in text.split(". ") if "legal hold" in s)
+        assert "your chats" in kept and "calendar" not in kept, kind
+
+
 def test_the_note_is_in_the_email_of_an_activation_never_in_the_notification(made, db, people):
     case = _place(db, people.ada, [people.v1])
     row = _outbox(db)[0]

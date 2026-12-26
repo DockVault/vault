@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import uuid
 from datetime import timedelta
-from typing import List
+from typing import List, Optional
 
 from app.core import case_cover
 from app.core import case_rules as rules
@@ -62,6 +62,39 @@ def ever(db, case) -> List[uuid.UUID]:
     now = subjects(db, case)
     had = db.query(C.through_id).filter(C.case_id == case.id).distinct().order_by(C.through_id)
     return now + [who for (who,) in had if who not in now]
+
+
+# --------------------------------------------------------------------------- who is told, and who may know whose
+
+def with_calendars(db, case, counts: dict, *, whose: Optional[List[uuid.UUID]] = None, **alone) -> dict:
+    """``counts`` ({person: what their notice counts}) with ``calendar`` for each person whose calendar the case covers;
+    one told of nothing else counts no vault, and the rest of their notice is ``alone``. As case_chats.with_chats."""
+    for person in subjects(db, case) if whose is None else whose:
+        counts.setdefault(str(person), {"vaults": 0, **alone})["calendar"] = True
+    return counts
+
+
+def cases_telling(db, user_id) -> list:
+    """The cases that told ``user_id`` of their calendar: never a hold placed on its own, which reads nothing."""
+    from sqlalchemy import or_, select
+    from app.core.models import ComplianceCase, ComplianceCaseEvent as C, ComplianceCaseScope as S
+    return [case_id for (case_id,) in db.query(ComplianceCase.id).filter(
+        ComplianceCase.notice_written_at.isnot(None), ComplianceCase.access_days > 0, or_(
+            ComplianceCase.id.in_(select(S.case_id).where(S.kind == rules.PERSON_EVENTS, S.target_id == user_id)),
+            ComplianceCase.id.in_(select(C.case_id).where(C.through_id == user_id))))]
+
+
+def tells(db, case, user_id) -> bool:
+    """Whether ``case`` covers, or covered, the calendar of ``user_id``, who is told so (cases_telling)."""
+    return (case.access_days or 0) > 0 and str(user_id) in {str(who) for who in ever(db, case)}
+
+
+def whose_names(db, case) -> list:
+    """The people whose calendars ``case`` covers, for who may read whom the case is about."""
+    from app.core import chat
+    whose = subjects(db, case)
+    names = chat._usernames(db, whose)
+    return [{"user_id": str(who), "username": names.get(str(who))} for who in whose]
 
 
 # --------------------------------------------------------------------------- the approval

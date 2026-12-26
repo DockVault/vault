@@ -246,6 +246,15 @@
         return box;
     }
 
+    // That a case covers their calendar.
+    function ownCalendar(c) {
+        const box = el('div', 'my-access-calendar');
+        box.appendChild(el('div', 'text-tertiary text-sm', 'Your calendar in it'));
+        box.appendChild(el('div', 'my-access-calendar-covers', (c.calendar_now ? 'It covers ' : 'It covered ')
+            + 'the events you are in, your own and those you are invited to.'));
+        return box;
+    }
+
     function caseCard(c) {
         const card = el('div', 'card my-access-case');
         card.dataset.caseId = c.id;
@@ -274,7 +283,8 @@
             card.appendChild(note);
         }
         if (c.chats) card.appendChild(ownChats(c));
-        if (c.chats && !(c.vaults || []).length) return card;
+        if (c.calendar) card.appendChild(ownCalendar(c));
+        if ((c.chats || c.calendar) && !(c.vaults || []).length) return card;
         const vaults = el('div', 'my-access-vaults');
         vaults.appendChild(el('div', 'text-tertiary text-sm', 'Your vaults in it'));
         (c.vaults || []).forEach((v) => {
@@ -364,8 +374,9 @@
             return;
         }
         const out = [el('p', 'text-secondary text-sm',
-            'Investigations and legal holds that concern vaults you own, or of secure rooms you are an admin of. They can cover your chats too. Every file opened and each time messages are read under a case is listed here '
-            + 'as it happens.')];
+            'Investigations and legal holds that concern vaults you own, or of secure rooms you are an admin of. '
+            + 'They can cover your chats and your calendar too. Every file opened and each time messages or your calendar are read '
+            + 'under a case is listed here as it happens.')];
         const list = (page && page.cases) || [];
         if (!list.length) out.push(el('p', 'my-access-empty', 'No investigation or legal hold concerns your vaults.'));
         list.forEach((c) => out.push(caseCard(c)));

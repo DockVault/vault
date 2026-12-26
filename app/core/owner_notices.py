@@ -179,6 +179,7 @@ class Facts:
     chats_read: int = 0     # conversations
     conversations: int = 0  # exported
     rooms: int = 0          # how many of ``vaults`` are a secure room's, whose admins are told as an owner is
+    calendar: bool = False  # the case covers their calendar (app/core/case_events.py)
 
 
 def _plural(n: int, one: str, many: Optional[str] = None) -> str:
@@ -201,34 +202,44 @@ def _day(value: Optional[datetime]) -> str:
 
 CHAT_WORDS = {"own": "your chats", "rooms": "the channels of your secure rooms",
               "both": "your chats and the channels of your secure rooms"}
+CALENDAR = "your calendar"
+
+
+def _beside(f: Facts) -> str:
+    """What the case covers of theirs beside vaults: "your chats and your calendar", or nothing."""
+    chats = CHAT_WORDS.get(f.chats) or ""
+    if not f.calendar:
+        return chats
+    return f"{chats.replace(' and ', ', ')} and {CALENDAR}" if chats else CALENDAR
 
 
 def _subject(f: Facts) -> str:
-    """"your vaults", "your chats", or both."""
-    chats = CHAT_WORDS.get(f.chats)
-    return _and("your vaults", chats) if chats and f.vaults else chats or "your vaults"
+    """"your vaults", "your chats", "your calendar", or a list of them."""
+    beside = _beside(f)
+    return _and("your vaults", beside) if beside and f.vaults else beside or "your vaults"
 
 
-def _and(first: str, chats: str) -> str:
-    """``first`` and the chats, as one list: "your vaults, your chats and the channels of your secure rooms"."""
-    return f"{first}{', ' if ' and ' in chats else ' and '}{chats}"
+def _and(first: str, beside: str) -> str:
+    """``first`` and what comes beside it, as one list: "your vaults, your chats and your calendar"."""
+    return f"{first}{', ' if ' and ' in beside else ' and '}{beside}"
 
 
 def notice_text(f: Facts) -> tuple:
-    """(title, sentences) of a notice to a vault's owner, or to someone whose chats a case covers. Never a vault, file or folder name, the justification or
-    a person named: it is built from ``f`` alone."""
+    """(title, sentences) of a notice to a vault's owner, or to someone whose chats or calendar a case covers. Never a
+    vault, file or folder name, what an event says, the justification or a person named: it is built from ``f`` alone."""
     case = f"Case {f.number}" if f.number else "A case"
     your = f"{f.vaults} of your vaults"
     owned = _plural(f.vaults, "vault") + " you own"
     if f.rooms:
         your = owned = _plural(f.vaults, "vault") + (" of your secure rooms" if f.rooms >= f.vaults
                                                      else " you own or of your secure rooms")
-    chats, subject = CHAT_WORDS.get(f.chats), _subject(f)
+    chats, beside, subject = CHAT_WORDS.get(f.chats), _beside(f), _subject(f)
     kept = f"deleted from {owned}"
-    if chats:
-        your, owned = (_and(your, chats), _and(owned, chats)) if f.vaults else (chats, chats)
+    if chats:       # a hold keeps nothing of a calendar, and no notice says that it does
         kept = (f"{kept}, and what is deleted or changed in {chats}," if f.vaults
                 else f"deleted or changed in {chats}")
+    if beside:
+        your, owned = (_and(your, beside), _and(owned, beside)) if f.vaults else (beside, beside)
     contact = f"Questions or objections: {f.contact}." if f.contact else "Questions or objections: your administrator."
     if f.kind == ACTIVATION:
         lines = [f"{case} · Purpose: {PURPOSE_WORDS.get(f.purpose, '-')} · Legal basis: "
@@ -239,7 +250,7 @@ def notice_text(f: Facts) -> tuple:
             lines.append(f"A legal hold keeps what is deleted or changed in {chats} until the case ends"
                          + (", and the files deleted from "
                             f"{'that vault' if f.vaults == 1 else 'those vaults'}." if f.vaults else "."))
-        elif f.hold:
+        elif f.hold and f.vaults:
             lines.append("A legal hold keeps files deleted from "
                          f"{'that vault' if f.vaults == 1 else 'those vaults'} until the case ends.")
         if f.zero_knowledge:
@@ -250,9 +261,7 @@ def notice_text(f: Facts) -> tuple:
                          + ("an approved investigation may open "
                             f"{'it' if f.with_password == 1 else 'them'} without the password."
                             if f.password_override else "the auditor must type it."))
-        lines += [("Every file opened and every time a conversation is read" if f.vaults and chats else
-                   "Every time a conversation is read" if chats else "Every file opened")
-                  + " is listed on Access to my vaults, as it happens.", contact]
+        lines += [f"{_listed(f)} is listed on Access to my vaults, as it happens.", contact]
         return f"An investigation can open {your}", lines
     if f.kind == EXTENSION:
         return (f"An investigation of {subject} was extended",
@@ -266,8 +275,10 @@ def notice_text(f: Facts) -> tuple:
                  if f.kind == ACCESS_ENDED else f"{case} was closed by {_who(f.by)}.",
                  f"Files opened: {f.files_opened}. "
                  + (f"Conversations read: {f.chats_read}. " if chats else "") + f"Exports: {f.exports}."]
-        lines.append(f"A legal hold still keeps {'what is ' if chats else 'files '}{kept} until it is released."
-                     if f.hold else f"No legal hold of it remains on {subject}.")
+        if f.hold and (f.vaults or chats):
+            lines.append(f"A legal hold still keeps {'what is ' if chats else 'files '}{kept} until it is released.")
+        elif not f.hold:
+            lines.append(f"No legal hold of it remains on {subject}.")
         lines.append(contact)
         return (f"An investigation's access to {subject} ended" if f.kind == ACCESS_ENDED
                 else f"An investigation of {subject} was closed"), lines
@@ -309,12 +320,20 @@ def notice_text(f: Facts) -> tuple:
 
 
 def _can(f: Facts) -> str:
-    chats = CHAT_WORDS.get(f.chats)
-    return " and ".join((["view files"] if f.vaults or not chats else []) + ([f"read {chats}"] if chats else []))
+    beside = _beside(f)
+    return " and ".join((["view files"] if f.vaults or not beside else []) + ([f"read {beside}"] if beside else []))
 
 
 def _copies(f: Facts) -> str:
-    return (", and export copies," if f.chats else " and export copies") if f.can_export else ""
+    return (", and export copies," if _beside(f) else " and export copies") if f.can_export else ""
+
+
+def _listed(f: Facts) -> str:
+    """What the person told finds on Access to my vaults, the subject of a sentence."""
+    read = [what for what, there in (("a conversation", f.chats), (CALENDAR, f.calendar)) if there]
+    if not read:
+        return "Every file opened"
+    return ("Every file opened and every" if f.vaults else "Every") + f" time {' or '.join(read)} is read"
 
 
 def contact(db) -> Optional[str]:
@@ -352,6 +371,7 @@ def facts(db, case, kind: str, details: Optional[Mapping] = None) -> Facts:
                  password_override=bool(case.password_override), vaults=int(d.get("vaults") or 0),
                  zero_knowledge=int(d.get("zero_knowledge") or 0), with_password=int(d.get("with_password") or 0),
                  hold=bool(d.get("hold")), rooms=int(d.get("rooms") or 0), chats=d.get("chats"),
+                 calendar=bool(d.get("calendar")),
                  chats_read=int(d.get("chats_read") or 0), conversations=int(d.get("conversations") or 0),
                  purge_after=when("purge_after"), files_opened=int(d.get("files_opened") or 0),
                  exports=int(d.get("exports") or 0), files=int(d.get("files") or 0), contact=contact(db))

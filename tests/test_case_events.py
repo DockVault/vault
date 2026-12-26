@@ -20,6 +20,7 @@ from app.core import cases
 from app.core import hold_refusals
 from app.core import legal_holds as holds
 from app.core import models as m
+from app.core import owner_access as oa
 
 pytestmark = pytest.mark.unit
 
@@ -295,6 +296,76 @@ def test_a_case_approved_where_calendars_were_unknown_has_them_covered_once(db, 
     assert _parts(db, waits) == _parts(db, closed) == {} and len(_parts(db, fine)) == 1
     assert ce.cover_unrecorded(db) == [], "once"
     assert cch.unrecorded(db) == [], "the chats' cover has its own count"
+
+
+# --------------------------------------------------------------------------- who is told
+
+def _notices(db, kind):  # noqa: F811
+    return {str(r.user_id): r.details for r in db.query(m.ComplianceNoticeOutbox).filter_by(kind=kind)}
+
+
+def test_whose_calendar_a_case_covers_is_told_at_every_step_and_nobody_else_in_the_events(db, people):  # noqa: F811
+    _event(db, people.otto, people.olga)
+    _event(db, people.bob)
+    case = _ask(db, people.uma, _vaults(people.v1) + _calendars(people.olga, people.bob))
+    assert db.query(m.Notification).filter_by(user_id=people.bob.id).count() == 0, "nothing before the approval"
+    _approve(db, case, people.carl)
+    told_ = _notices(db, "activation")
+    assert set(told_) == {str(people.olga.id), str(people.bob.id)}, "not the one who invited her"
+    assert told_[str(people.olga.id)]["calendar"] is True and told_[str(people.olga.id)]["vaults"] == 1
+    assert told_[str(people.bob.id)]["vaults"] == 0
+    (note,) = db.query(m.Notification).filter_by(user_id=people.bob.id).all()
+    assert note.title == "An investigation can open your calendar"
+    cases.extend(db, case, by=people.carl, days=2)
+    db.commit()
+    assert set(_notices(db, "extension")) == set(told_)
+    cases.narrow(db, case, by=people.uma, calendars=_calendars(people.olga))
+    db.commit()
+    assert _notices(db, "scope_removed") == {str(people.bob.id): {"vaults": 0, "calendar": True}}, "who is left out"
+    cases.close(db, case, by=people.uma, reason="Done with it.")
+    db.commit()
+    assert set(_notices(db, "closed")) == set(told_), "also who was left out before"
+
+
+def test_a_case_is_on_the_page_of_whose_calendar_it_covers(db, people):  # noqa: F811
+    case = _ask(db, people.uma, _calendars(people.otto, people.bob))
+    assert oa.page(db, people.otto)["cases"] == [] and not cases.owns_a_vault_in(db, case, people.otto)
+    _approve(db, case, people.carl)
+    (shown,) = oa.page(db, people.otto)["cases"]
+    assert shown["calendar"] and shown["calendar_now"] and shown["vaults"] == [] and shown["chats"] is None
+    assert shown["number"] == case.number
+    assert oa.page(db, people.olga)["cases"] == [] and not cases.owns_a_vault_in(db, case, people.olga)
+    assert cases.objection_refusal(db, case, people.otto) is None
+    cases.narrow(db, case, by=people.uma, calendars=_calendars(people.bob))
+    db.commit()
+    assert oa.page(db, people.otto)["cases"] == [], "nothing of theirs was ever recorded"
+
+
+def test_who_was_left_out_later_goes_on_seeing_the_case(db, people):  # noqa: F811
+    _event(db, people.otto)
+    case = _approve(db, _ask(db, people.uma, _calendars(people.otto, people.bob)), people.carl)
+    cases.narrow(db, case, by=people.uma, calendars=_calendars(people.bob))
+    db.commit()
+    (shown,) = oa.page(db, people.otto)["cases"]
+    assert shown["calendar"] and not shown["calendar_now"]
+
+
+def test_a_hold_placed_on_its_own_tells_nobody_of_a_calendar(db, people):  # noqa: F811
+    """It keeps nothing of a calendar, and nobody reads one through it."""
+    _event(db, people.otto)
+    case = holds.place_hold_only(db, people.carl, [people.v1.id], calendars=_calendars(people.otto), **WHY)
+    db.commit()
+    assert str(people.otto.id) not in _notices(db, "hold_placed") and oa.page(db, people.otto)["cases"] == []
+    assert not cases.owns_a_vault_in(db, case, people.otto)
+
+
+def test_whose_calendars_a_case_covers_is_said_to_who_may_know(db, people):  # noqa: F811
+    case = _approve(db, _ask(db, people.uma, _calendars(people.otto)), people.carl)
+    view = cases.case_view(db, case, people.uma)
+    assert view["calendars"] is True and view["chats"] is False
+    assert view["calendars_of"] == [{"user_id": str(people.otto.id), "username": "otto"}]
+    his = _approve(db, _ask(db, people.uma, _calendars(people.bob)), people.carl)
+    assert "calendars_of" not in cases.case_view(db, his, people.bob), "it is about them"
 
 
 # --------------------------------------------------------------------------- the routes

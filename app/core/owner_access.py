@@ -59,9 +59,10 @@ def _who(name: Optional[str]) -> Optional[str]:
 
 def owner_rows(db, user) -> list:
     """The owner's vaults in cases that told them: (case, [its rows of this owner's vaults]), newest case first. The
-    vaults of a secure room are its admins', while they are. A case that covers their chats is there with no vault."""
+    vaults of a secure room are its admins', while they are. A case that covers their chats or their calendar is there
+    with no vault."""
     from sqlalchemy import or_
-    from app.core import case_chats
+    from app.core import case_chats, case_events
     from app.core.case_eligibility import in_rooms_of
     from app.core.models import ComplianceCase, ComplianceCaseVault
     rows = (db.query(ComplianceCaseVault).filter(
@@ -71,7 +72,7 @@ def owner_rows(db, user) -> list:
     by_case = {}
     for row in rows:
         by_case.setdefault(row.case_id, []).append(row)
-    for case_id in case_chats.cases_telling(db, user.id):
+    for case_id in case_chats.cases_telling(db, user.id) + case_events.cases_telling(db, user.id):
         by_case.setdefault(case_id, [])
     cases = (db.query(ComplianceCase).filter(ComplianceCase.id.in_(list(by_case)))
              .order_by(ComplianceCase.requested_at.desc()).all()) if by_case else []
@@ -163,7 +164,7 @@ def _exports(db, case) -> int:
 
 def case_for_owner(db, case, rows, *, unlocked: set, now: datetime, owner_id) -> dict:
     from app.core import cases as case_steps
-    from app.core import case_chats, compliance_retention, hold_refusals
+    from app.core import case_chats, case_events, compliance_retention, hold_refusals
     from app.core import legal_holds
     from app.core.models import User
     from app.core.security import is_case_sealed, open_case_field
@@ -196,7 +197,10 @@ def case_for_owner(db, case, rows, *, unlocked: set, now: datetime, owner_id) ->
         "can_export": bool(case.can_export), "password_override": bool(case.password_override),
         "note": note, "chats": case_chats.told(db, case_chats.ever(db, case)).get(str(owner_id)),
         "chats_now": str(owner_id) in case_chats.told(db, case_chats.subjects(db, case)),
-        "chats_held": bool(standing), "chats_read": case_chats.read_of(db, case, owner_id), "vaults": vaults, "exports": _exports(db, case),
+        "chats_held": bool(standing), "chats_read": case_chats.read_of(db, case, owner_id),
+        "calendar": case_events.tells(db, case, owner_id),
+        "calendar_now": str(owner_id) in {str(who) for who in case_events.subjects(db, case)},
+        "vaults": vaults, "exports": _exports(db, case),
         "opened": opened(db, case, [r.vault_id for r in rows], unlocked=unlocked, owner_id=owner_id),
         # Once the case's records are no longer kept, its audit rows follow the audit log's retention: the files
         # opened are listed from those rows, so the list may no longer be whole (compliance.js says so).
