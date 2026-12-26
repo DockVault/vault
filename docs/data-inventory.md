@@ -325,6 +325,7 @@ list, `app/core/cache_names.py`.
 | `publiclink:grant:<grant hash>` | A public file or folder link's download grant, stored under a hash of the grant (the grant itself goes only to the browser that redeemed the link): the link's id, the address that redeemed it, and when it was minted. | 60 seconds, or until the download it was minted for uses it. |
 | `publiclink:wrong:<link hash>`, `notelink:wrong:<link hash>`, `receiver:wrong:<link hash>` | Wrong PINs or passwords given for a file, note or upload link, under a hash of the link's token: a count for each address they came from. Five from all addresses together lock the link, for every address, until the key expires. The address is its throttle subject, as above. **Changed in 0.41.0:** counted by address, under a new name; it was one count for the link, under `publiclink:fail:`, `notelink:fail:` and `receiver:fail:`. | 15 minutes from the first wrong one; the right one, given before the link is locked, deletes the count of its own address. |
 | `publiclink_redeem:<address>:<link hash>`, `notelink_redeem:<address>:<link hash>`, `receiver_open:<address>:<link hash>`, `publiclink_redeem_ip:<address>`, `notelink_redeem_ip:<address>`, `receiver_open_ip:<address>`, `receiver_page:<address>`, `publiclink_download_ip:<address>` | The times of the last minute's requests to open a link (per address and link, and per address), and to download through a file link (per address). The address is its throttle subject, as above. **New in 0.35.0:** `receiver_page:<address>`, the requests to load an upload link's page. | A minute. |
+| `files_deleted:<account>` **New in 0.42.0** | How many files the account deleted with requests that name many (a person who selects them on the page), to end a deletion without end: a count. | 60 seconds after the first. |
 | `operation:*` | A transfer in progress: account id and username, the file name, size, progress. | An hour. |
 | Upload markers | A same-name upload in progress: the member's id and the name, encrypted. | 5 minutes by default. |
 | `device_reuse_alert:<device>` | That an alert was raised for a device. | An hour. |
@@ -1674,6 +1675,12 @@ In every vault, two kinds of counts name less than before (see [Cache (Redis)](#
   as typed.
 - The counts of second-factor answers (`sf_login_verify:`, `sf_step_up:`) hold a keyed stand-in made for the place and
   the account together; it was the address.
+
+Many files deleted with one request, by whoever selects them on the page:
+
+- `files_deleted:` in the [cache](#cache-redis) counts them for a minute, for each account. Each file has its record in
+  the audit log as before. A temporary credential for some files that names others leaves one record of the attempt, with
+  the first one's id and their number.
 
 A session kept going for whoever works in the vault:
 

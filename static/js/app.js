@@ -20163,35 +20163,98 @@ async function bulkDownloadFiles() {
     }
 }
 
+// How many files one request may name (DELETE_FILES_AT_ONCE in app/api/api_server.py).
+const DELETE_AT_ONCE = 500;
+
+// Deletes what is selected: the files in parts, of which the vault deletes what it has time for and hands the others
+// back, then the folders, one by one. It goes on while another vault is open, waits as long as the vault says where too
+// much was asked of it at once, and ends where the person stops it. What is left is selected again.
 async function bulkDeleteFiles() {
     const items = _selectedItems();
     const vault = state.currentVault;
     if (!items.length || !vault) return;
-    const folders = items.filter(i => i.type === 'folder').length;
-    const what = folders ? `item${items.length > 1 ? 's' : ''}` : `file${items.length > 1 ? 's' : ''}`;
-    const ok = await showConfirm(
-        `Delete ${items.length} selected ${what}?${folders ? ' A folder goes with everything in it.' : ''} This cannot be undone.`,
-        'Confirm Delete');
+    const folders = items.filter(i => i.type === 'folder').map(i => i.id);
+    const number = (n) => n.toLocaleString();
+    const what = `${folders.length ? 'item' : 'file'}${items.length > 1 ? 's' : ''}`;
+    const all = `${number(items.length)} ${what}`;
+    const ok = await showConfirm(`Delete ${number(items.length)} selected ${what}?${
+        folders.length ? ' A folder goes with everything in it.' : ''} This cannot be undone.`, 'Confirm Delete');
     if (!ok || !mayChangeVault(vault, 'delete from it')) return;
-    const headers = vaultPasswordHeader(vault);
-    showInfo(`Deleting ${items.length} ${what}…`);
-    let failed = 0;
-    for (const item of items) {
-        const kind = item.type === 'folder' ? 'folders' : 'files';
-        try {
-            const out = await apiRequest(`/vaults/${vault.id}/${kind}/${item.id}/delete`,
-                { method: 'POST', headers });
-            // The last of an ended upload link's files: the server deleted its vault, and the link with it.
-            if (out && out.vault_deleted) {
-                showSuccess('Deleted. ' + LINK_VAULT_DELETED);
-                if (isOpenVault(vault)) { state.selectedFileIds.clear(); closeVault(); }
-                return;
+    const key = state.vaultKeyOf(vault.id);
+    let files = items.filter(i => i.type !== 'folder').map(i => i.id);
+    const left = [];
+    let deleted = 0, gone = 0, stopped = false, refused = '', why = '', vaultWent = false, stop;
+    const stopping = new Promise((resolve) => { stop = resolve; });
+    // Not selected while they go, so that nothing else is done with them and Delete is not pressed for them twice.
+    items.forEach(i => state.selectedFileIds.delete(i.id));
+    renderVaultFiles();
+    showInfo(`Deleting ${all}…`);
+    const say = (more = '') => downloadProgress.say(row,
+        `Deleted ${number(deleted)} of ${number(items.length)}${more}`, deleted / items.length);
+    const row = downloadProgress.start(`Deleting ${all}`, () => { stopped = true; say('. Stopping…'); stop(); },
+        { says: '', word: 'Stop', label: 'Stop deleting' });
+    say();
+    const ask = async (path, body) => {
+        while (!stopped) {
+            try {
+                const out = await apiRequest(`/vaults/${vault.id}/${path}/delete`,
+                    { method: 'POST', headers: key ? key.headers() : {}, body, silent: true });
+                // The last of an ended upload link's files: the server deleted its vault, and the link with it.
+                if (out && out.vault_deleted) vaultWent = true;
+                return out;
+            } catch (e) {
+                const wait = e && e.status === 429 ? e.retryAfterMs : null;
+                if (!wait) throw e;
+                say(`. Going on in ${Math.ceil(wait / 1000)} s…`);
+                await Promise.race([stopping, new Promise(r => setTimeout(r, wait))]);
             }
         }
-        catch (_) { failed++; }
+        return null;
+    };
+    try {
+        while (files.length && !stopped) {
+            const out = await ask('files', JSON.stringify({ ids: files.slice(0, DELETE_AT_ONCE) }));
+            if (!out) break;
+            deleted += out.deleted;
+            out.left.forEach((one) => { if (one.reason === 'gone') gone++; else left.push(one.id); });
+            files = out.later.concat(files.slice(DELETE_AT_ONCE));
+            if (!stopped) say();
+        }
+        while (folders.length && !stopped) {
+            const out = await ask(`folders/${folders[0]}`).catch((e) => {
+                if (_pageEnded || e.unanswered) throw e;
+                left.push(folders[0]);
+                why = why || e.message;
+                return e;
+            });
+            if (!out) break;
+            folders.shift();
+            if (!(out instanceof Error)) deleted++;
+            if (!stopped) say();
+        }
+    } catch (e) {
+        refused = e.unanswered ? 'The vault did not answer: a few more may be gone.' : e.message;
     }
-    if (isOpenVault(vault)) state.selectedFileIds.clear();
-    if (failed) showError(`${failed} ${what.replace(/s$/, '')}(s) could not be deleted`); else showSuccess(`Deleted selected ${what}`);
+    downloadProgress.done(row);
+    if (_pageEnded) return;
+    if (vaultWent) {
+        showSuccess('Deleted. ' + LINK_VAULT_DELETED);
+        if (isOpenVault(vault)) { state.selectedFileIds.clear(); closeVault(); }
+        return;
+    }
+    const others = files.length + folders.length;
+    if (deleted === items.length) {
+        showSuccess(`Deleted ${all}`);
+    } else {
+        const said = [`Deleted ${number(deleted)} of ${all}.`];
+        if (gone) said.push(`${number(gone)} ${gone > 1 ? 'were' : 'was'} already gone.`);
+        if (left.length) said.push(`${number(left.length)} could not be deleted${why ? `: ${why}` : '. Try again.'}`);
+        if (refused) said.push(refused);
+        if (others) said.push(`The ${gone || left.length ? 'rest is' : 'others are'} still there.`);
+        (left.length || refused ? showError : showInfo)(said.join(' '));
+    }
+    if (!isOpenVault(vault)) return;
+    [...left, ...files, ...folders].forEach(id => state.selectedFileIds.add(id));
     await loadVaultFiles();
 }
 
@@ -23356,7 +23419,8 @@ const downloadProgress = {
         if (!t) { t = document.createElement('div'); t.id = 'download-tray'; document.body.appendChild(t); }
         return t;
     },
-    start(fileName, onCancel) {
+    // Something else that takes its time stands here too: what it says at first, and the word on its button.
+    start(fileName, onCancel, { says = 'Downloading…', word = '✕', label = 'Cancel download' } = {}) {
         const id = `dl_${++_dlSeq}`;
         const tray = this._tray();
         const row = document.createElement('div'); row.className = 'dl-row'; row.setAttribute('data-dl-row', id);
@@ -23365,13 +23429,13 @@ const downloadProgress = {
         head.appendChild(name);
         if (typeof onCancel === 'function') {
             const cancel = document.createElement('button');
-            cancel.type = 'button'; cancel.className = 'dl-cancel';
-            cancel.title = 'Cancel download'; cancel.setAttribute('aria-label', 'Cancel download');
-            cancel.textContent = '✕';   // ✕
+            cancel.type = 'button'; cancel.className = word === '✕' ? 'dl-cancel' : 'btn btn-secondary btn-sm';
+            cancel.title = label; cancel.setAttribute('aria-label', label);
+            cancel.textContent = word;
             cancel.addEventListener('click', () => { try { onCancel(); } catch (_) {} });
             head.appendChild(cancel);
         }
-        const sub = document.createElement('div'); sub.className = 'dl-sub'; sub.textContent = 'Downloading…';
+        const sub = document.createElement('div'); sub.className = 'dl-sub'; sub.textContent = says;
         const bar = document.createElement('div'); bar.className = 'dl-bar';
         const fill = document.createElement('div'); fill.className = 'dl-bar-fill';
         bar.appendChild(fill);
@@ -23391,6 +23455,11 @@ const downloadProgress = {
             // No Content-Length (e.g. a chunked response): show the running byte count, no percentage.
             r.sub.textContent = rec;
         }
+    },
+    say(id, text, share) {
+        const r = this.rows.get(id); if (!r) return;
+        r.sub.textContent = text;
+        r.fill.style.width = `${Math.round(share * 100)}%`;
     },
     done(id) {
         const r = this.rows.get(id); if (!r) return;

@@ -870,6 +870,31 @@ return {over, tostring(reset_at)}
             logger.warning(f"Rate limit release skipped: {type(e).__name__}")
             return False
     
+    def wait_after(self, identifier: str, amount: int, limit: int, window: int, prefix: str) -> int:
+        """Counts ``amount`` more for ``identifier``, where one request does the work of many, and answers how many
+        seconds it waits until it may go on: 0 while it is under ``limit`` in ``window`` seconds, counted from its
+        first. With 0 it only asks. Redis cannot be asked: nobody waits, as for any request of a signed-in person."""
+        key = f"{prefix}:{identifier}"
+        if _cb_is_open(time.time()):
+            return 0
+
+        def count():
+            so_far = int(self.redis.incrby(key, amount))
+            left = int(self.redis.ttl(key))
+            if left < 0:                    # the first of a window
+                self.redis.expire(key, window)
+                left = window
+            return max(1, left) if so_far >= limit else 0
+        try:
+            from app.core import redis_guard
+            waits = redis_guard.timed_redis("RateLimiter.wait_after", count)
+            _cb_record_success()
+            return waits
+        except Exception as e:  # noqa: BLE001
+            _cb_record_failure(time.time())
+            logger.error(f"Rate limit check failed: {type(e).__name__}")
+            return 0
+
     def get_rate_limit_headers(
         self,
         limit: int,

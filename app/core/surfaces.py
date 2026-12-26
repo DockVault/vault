@@ -379,6 +379,7 @@ ROUTES = {
     "POST /vault-groups/delete": USER,
     "GET /vaults/{vault_id}/files": USER,
     "POST /vaults/{vault_id}/files": USER,
+    "POST /vaults/{vault_id}/files/delete": USER,
     "POST /vaults/{vault_id}/files/{file_id}/carried": USER,
     "POST /vaults/{vault_id}/files/{file_id}/carry": USER,
     "POST /vaults/{vault_id}/files/{file_id}/copy": USER,

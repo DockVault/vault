@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 _FUNCTIONS = ("isOpenVault", "mayChangeVault", "vaultPasswordHeader", "deleteVaultItem", "bulkDeleteFiles",
               "runMoveToVault", "_pasteOne", "_linkFormStands", "closeAnswered")
-_CONSTANTS = ("LINK_VAULT_DELETED", "PASTE_RETRIES")
+_CONSTANTS = ("LINK_VAULT_DELETED", "PASTE_RETRIES", "DELETE_AT_ONCE")
 GONE = ("The upload link had ended and nothing was left in its vault, so the vault was deleted, and the link with "
         "it.")
 
@@ -46,6 +46,9 @@ function closeVault() { did.push('close vault'); }
 const dialog = mk('div', 'move-to-vault-modal');
 function clearCredentialInputsOnClose() { did.push('close dialog'); }
 async function loadVaultFiles() { did.push('reload files'); }
+function renderVaultFiles() {}
+const _pageEnded = false;
+const downloadProgress = { start: () => 1, say() {}, done() {} };
 async function vaultKeyFor() { return null; }
 let selected = [];
 function _selectedItems() { return selected; }
@@ -102,15 +105,13 @@ def test_a_bulk_delete_whose_last_file_took_the_vault_says_why_and_leaves_it():
     got = page_node(r"""
 selected = FILES;
 const seen = {};
-seen.gone = await run(bulkDeleteFiles, { 'POST /vaults/drop-1/files/a/delete': { message: 'Deleted' },
-                                         'POST /vaults/drop-1/files/b/delete': { message: 'Deleted',
-                                                                                 vault_deleted: true } });
-seen.kept = await run(bulkDeleteFiles, { 'POST /vaults/drop-1/files/a/delete': { message: 'Deleted' },
-                                         'POST /vaults/drop-1/files/b/delete': { message: 'Deleted' } });
+const done = { deleted: 2, left: [], later: [] };
+seen.gone = await run(bulkDeleteFiles, { 'POST /vaults/drop-1/files/delete': { ...done, vault_deleted: true } });
+seen.kept = await run(bulkDeleteFiles, { 'POST /vaults/drop-1/files/delete': done });
 out(seen);
 """)
     assert got["gone"]["did"] == ["success: Deleted. " + GONE, "close vault"] and got["gone"]["selected"] == 0
-    assert got["kept"]["did"] == ["success: Deleted selected files", "reload files"]
+    assert got["kept"]["did"] == ["success: Deleted 2 files", "reload files"]
 
 
 def test_what_a_dialog_asked_about_one_vault_is_not_done_with_another_open():

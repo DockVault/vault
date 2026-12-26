@@ -163,7 +163,7 @@ from app.core.endpoint_permissions import (
     require_endpoint_permission,
     validate_endpoint_permission_contract,
 )
-from app.core.temp_scope import require_vault_cap, scope_denials_as_filter
+from app.core.temp_scope import record_out_of_scope, require_vault_cap, scope_denials_as_filter
 from app.api.answers import HeldChange, HeldChanges, SecondFactorAccepted, SignInStep
 from app.api.user_management_api import router as user_management_router
 from app.core.paths import PROJECT_ROOT
@@ -34796,6 +34796,112 @@ async def delete_file(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to delete file"
         ) from e
+
+
+# Files that one request may delete, and the seconds after which it begins no further one: overwriting a large file
+# takes seconds, and what stands in front of the vault ends a request that takes long. The page asks again for the rest,
+# and between two requests it says how far it is and can be stopped.
+DELETE_FILES_AT_ONCE = 500
+DELETE_FILES_SECONDS = 3
+# Files that one account may delete this way in a minute, a hundred a second: about twice what a vault got through when
+# this was measured (45 a second, one request after another; several at once are no faster), so whoever deletes a folder
+# of thousands in the page is not held up, and whatever deletes without end on a faster vault is.
+DELETE_FILES_A_MINUTE = 6_000
+
+
+class FilesToDelete(BaseModel):
+    ids: List[uuid.UUID] = Field(..., min_length=1, max_length=DELETE_FILES_AT_ONCE)
+
+
+@app.post("/vaults/{vault_id}/files/delete")
+@require_endpoint_permission("FILE_DELETE")
+@require_vault_cap("file.delete")
+async def delete_files(
+    vault_id: uuid.UUID,
+    body: FilesToDelete,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None)
+):
+    """
+    Delete up to 500 files of a vault, each as deleting it alone does. Requires the vault's password if it has one (via
+    X-Vault-Password header), once for all of them.
+
+    Answers how many were ``deleted``; the files that were not, with the ``reason``, as ``left``: ``gone`` (no such file
+    here) or ``failed`` (try again); and as ``later`` the ids it had no time for: ask again with those.
+    """
+    permission_service = PermissionService(db)
+    vault_service = VaultService(db, permission_service)
+    audit_logger = AuditLogger(db)
+    person_id, token, client_ip = current_user.id, _bearer_credentials(request).credentials, get_client_ip(request)
+
+    def waits(files: int) -> int:
+        """``files`` more were deleted: the seconds until there may be others."""
+        from app.core.rate_limiter import rate_limiter
+        return rate_limiter.wait_after(str(person_id), files, DELETE_FILES_A_MINUTE, 60, "files_deleted")
+
+    deleted = 0
+    try:
+        password_before = _vault_credential_fingerprint(db, vault_id)       # before the check, as a move reads it
+        await _off_the_loop(vault_service).get_vault(vault_id, current_user, x_vault_password,
+                                                     require_password=True, receipt=x_vault_receipt)
+        seconds = waits(0)
+        if seconds:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, headers={"Retry-After": str(seconds)},
+                                detail="Too many files deleted in a minute. Try again shortly.")
+
+        def record(file_id, name):
+            nonlocal deleted
+            deleted += 1
+            audit_logger.log_action(
+                action='file_delete', status='success', user=current_user, resource_type='file',
+                resource_id=str(file_id), details={'vault_id': str(vault_id), 'file_name': name}, ip_address=client_ip)
+
+        began = _busy_time.monotonic()
+        try:
+            # Asked again before each file, on the account object the deletion has: what is read again of it (a
+            # credential's scope too) is what the deletion goes by.
+            _, left, later = await _deleted_off_the_loop(db, vault_service.deletion_of_files(
+                vault_id, list(dict.fromkeys(body.ids)), current_user, gone_now=record,
+                still_allowed=lambda: _admitted_again(db, token, vault_id, password_before, "FILE_DELETE",
+                                                      "file.delete"),
+                goes_on=lambda: _busy_time.monotonic() - began < DELETE_FILES_SECONDS))
+        finally:
+            # Also when it broke off: what is gone counts, all of it as one record (as for a folder), and monitoring
+            # never fails the deletion.
+            if deleted:
+                waits(deleted)
+                try:
+                    from app.services.security_monitor import get_security_monitor
+                    get_security_monitor(db).record_file_deletion(str(person_id), str(vault_id), file_count=deleted)
+                except Exception:  # noqa: BLE001
+                    pass
+        record_out_of_scope(current_user, vault_id, [one for one, why in left.items() if why == "gone"])
+        answer = {"deleted": deleted, "left": [{"id": str(one), "reason": why} for one, why in left.items()],
+                  "later": [str(one) for one in later]}
+        return await _with_emptied_link_vault(db, answer, vault_id, current_user, request)
+    except RateLimitExceededError as e:
+        # Too many wrong vault passwords: 429, as delete_file answers it.
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(e))
+    except (PasswordRequiredError, InvalidPasswordError):
+        raise                                       # answered with the vault's id: _file_service_error_handler
+    except HTTPException:
+        raise
+    except PermissionDeniedError as e:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e))
+    except VaultNotFoundError as e:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except removal_notes.ReadOnlyStorageError as e:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e))
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail="Failed to delete the files") from e
 
 
 @app.get("/vaults/{vault_id}/files/{file_id}/info")

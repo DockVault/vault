@@ -533,6 +533,14 @@ API_CATALOG = {
                 role_requirement=RoleRequirement.USER,
                 ui_widgets=["delete-file-btn", "file-context-menu"]
             ),
+            APIEndpoint(
+                method="POST",
+                path="/vaults/{vault_id}/files/delete",
+                function_name="delete_files",
+                description="Delete up to 500 files of a vault",
+                role_requirement=RoleRequirement.USER,
+                ui_widgets=["files-bulk-delete"]
+            ),
         ]
     ),
     

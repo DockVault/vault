@@ -3128,6 +3128,68 @@ class VaultService:
         yield functools.partial(self._destroy, gone, fallback=True) if gone else None
         self._removed([locked.storage_path])
 
+    def deletion_of_files(self, vault_id: uuid.UUID, file_ids: List[uuid.UUID], user: User, *,
+                          gone_now=lambda file_id, name: None, still_allowed=lambda: None, goes_on=lambda: True):
+        """Delete files of one vault, one after another: a generator as deletion_of_file, which yields one note for all
+        of them and then the removal of each file's bytes. Each goes as it would alone, in a transaction of its own, so
+        nobody waits for the vault longer than for one file: the same locks in the same order, and the same asked under
+        them. A file that does not go stays as it is, and the others go all the same.
+
+        Args:
+            gone_now: called with a file's id and its name as soon as its row is gone, for whoever records it. What it
+                raises ends the deletion: no further file goes without its record.
+            still_allowed: asked before every file; raises once the one who asked for this is no longer let in. That
+                refuses the whole of it while nothing is gone. Afterwards it ends there, and the others are ``later``:
+                whoever asks again with them is refused then, and what is gone has been told.
+            goes_on: asked before every file but the first: whether there is time for one more.
+
+        Returns ``(gone, left, later)``: the ids of the files it deleted; for each that stayed or was not there, its id
+        and why (``gone``: not in this vault, or not where the caller reaches; ``failed``: anything else); and the ids
+        it did not get to.
+        """
+        gone, left = [], {}
+
+        def went(file_id, name):
+            gone.append(file_id)
+            gone_now(file_id, name)
+        files = [tuple(file) for file in self.db.query(File.id, File.storage_path).filter(
+            File.id.in_(file_ids), File.vault_id == vault_id).all()]
+        # One note for all of them. A file that is not deleted after all still has its row, and stays.
+        if files:
+            yield removal_notes.Noting(self._about_to_remove, files)
+        later = []
+        for position, file_id in enumerate(file_ids):
+            if position and not goes_on():
+                later = file_ids[position:]
+                break
+            try:
+                refused = True
+                still_allowed()
+                refused = False
+                file = self.db.query(File).filter(File.id == file_id, File.vault_id == vault_id,
+                                                  file_expiry.live_clause()).first()
+                if file is None:
+                    raise FileNotFoundError("File not found")
+                yield from self.deletion_of_file(
+                    file_id, user, noted=True, gone_now=functools.partial(went, file_id, file.original_name))
+            except FileNotFoundError:
+                self.db.rollback()          # lets go of the vault's row
+                left[file_id] = "gone"
+            except Exception as e:  # noqa: BLE001 -- a lock that was not let go in time, a lost connection, anything
+                self.db.rollback()
+                if refused or isinstance(e, PermissionDeniedError):
+                    if not gone:
+                        raise
+                    later = file_ids[position:]
+                    break
+                if file_id in gone:
+                    raise
+                safe_event('files-delete.file-failed', e, file=file_id, vault=vault_id)
+                left[file_id] = "failed"
+        if files:
+            yield removal_notes.Noting(self._removed, {path for _file_id, path in files})
+        return gone, left, later
+
     def delete_folder_tree(self, vault_id: uuid.UUID, folder_id: uuid.UUID,
                            user: User, *, still_allowed=None) -> "FolderDeletion":
         """Delete a folder with what is in it, all of it here (deletion_of_folder_tree). Not for the event loop. When

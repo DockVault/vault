@@ -390,6 +390,16 @@ def require_scope(user, vault_id, target_id, ancestor_folder_ids, kind: str = "r
         raise PermissionDeniedError(OUT_OF_SCOPE)
 
 
+def record_out_of_scope(user, vault_id, target_ids) -> None:
+    """For a request that names many files and leaves those outside the scope as they are, where require_scope refuses
+    the request for one: writes one record for all of ``target_ids``, with the first of them and their number, not one
+    for each. Files that are not there are among them, as for require_scope. Nothing for a principal without limits."""
+    if target_ids and scope_ids(user, vault_id) is not None:
+        _audit_scope_denial(user, vault_id, "id_scope_denied", {
+            "reason": "target_out_of_scope", "kind": "write", "target_id": str(target_ids[0]),
+            "file_count": len(target_ids)})
+
+
 def require_create_vault_type(user, vault_type: str) -> None:
     """Gate vault creation by TYPE for a scoped temp session. It may create `vault_type` if it
     holds the legacy type-agnostic `vault.create` OR the per-type `vault.create.<type>` cap.
