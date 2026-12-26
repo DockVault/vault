@@ -702,6 +702,7 @@ class GcmChunkStreamReader:
         # Built by the random-access path only; a sequential read never touches either.
         self._plain_cum = None
         self._cache = []
+        self.records_kept = 2           # see _cached_record
         self._walk()
 
     # -- positional reads -------------------------------------------------------
@@ -914,7 +915,8 @@ class GcmChunkStreamReader:
         The cache is not an optimisation. Clients read sequentially in small requests -- 32 KiB is
         typical -- so a 1 MiB record covers about thirty of them, and without a cache each of those
         reads decrypts the same record from scratch. Two entries rather than one, so that a read
-        spanning a boundary does not evict the record the next read will want.
+        spanning a boundary does not evict the record the next read will want. A reader that only
+        goes forward (``records_kept`` 1) wants none but the last.
         """
         for cached_index, plain in self._cache:
             if cached_index == index:
@@ -922,7 +924,7 @@ class GcmChunkStreamReader:
         cum = self._plaintext_offsets()
         plain = self._decrypt_at(index, self._data_start + 32 * index + cum[index])
         self._cache.append((index, plain))
-        del self._cache[:-2]
+        del self._cache[:-self.records_kept]
         return plain
 
     def read_range(self, offset: int, length: int) -> bytes:
@@ -953,9 +955,8 @@ class GcmChunkStreamReader:
         """Yield each record's plaintext in order, holding one record at a time."""
         offset = self._data_start
         for index in range(len(self._lengths)):
-            plain = self._decrypt_at(index, offset)
-            offset += 4 + self._lengths[index]
-            yield plain
+            at, offset = offset, offset + 4 + self._lengths[index]
+            yield self._decrypt_at(index, at)
 
 
 # --- Filename / MIME encryption at rest (Standard vaults) -------------------

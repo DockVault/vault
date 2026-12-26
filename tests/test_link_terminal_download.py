@@ -109,7 +109,7 @@ def terminal(links, monkeypatch):  # noqa: F811
     class Stored:
         name, mime_type, total_length = ".curlrc", "text/html", len(BYTES)
 
-        def chunks(self):
+        def going_out(self):
             yield BYTES
 
         def close(self):

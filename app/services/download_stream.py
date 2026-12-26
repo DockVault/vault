@@ -15,16 +15,33 @@ blob are all settled before the response body exists. Two are left:
 The first is handled by the response length: it comes from the authenticated terminal, so a stream
 that stops early delivers fewer bytes than promised and the client sees a truncated response. The
 second is what `verified_stream` is for.
+
+A response that is not being read holds what it has in hand for as long as its client stands still, and what an ended
+one leaves behind stays until Python looks for objects that hold each other, which may be long: the errors that end a
+send, and an open file with what reads it, do so. So a response takes :meth:`BoundedDownload.going_out`, which has one
+record in hand, sends it :func:`in_parts`, and closes the file at its end, which lets go of what was read of it.
 """
 
+import contextlib
 import hashlib
+import traceback
+
+#: A short part of a file. Each part costs a passage through all that stands between the body and the connection.
+PART_BYTES = 64 * 1024
+
+#: A piece of a file up to so long is not worth cutting: whoever holds it holds no more than this.
+WHOLE_BYTES = 1024 * 1024
+
+#: How many parts may be between a body and its client's connection when the body is asked for the next one: with the
+#: web framework's own middlewares, and in the connection's buffer.
+ON_THE_WAY = 3
 
 
 class ChecksumMismatch(Exception):
     """The bytes that were about to be served do not hash to what was stored for them."""
 
 
-def verified_stream(chunks, expected_checksum):
+def verified_stream(chunks, expected_checksum, promised=None):
     """Yield `chunks`, holding the last one back until the running checksum has been checked.
 
     Without the hold-back the checksum is worthless on this path: it can only be computed once
@@ -34,8 +51,11 @@ def verified_stream(chunks, expected_checksum):
     puts it in the same client-visible category as any other truncated response.
 
     The cost is one piece held, which is bounded by the record size and does not grow with the
-    file. The two degenerate cases are the ones worth stating, because both are legal and a naive
-    implementation gets them wrong:
+    file. A response that has said how many bytes it will carry (``promised``) does not even pay that: while fewer have
+    been given out the client is owed the rest, whatever becomes of the file, so a piece is held back only when it
+    would keep the promise. One that comes after it is more than the file can have, and is refused at once: the
+    client would have had all it was promised. The degenerate cases are the ones worth stating, because they are legal
+    and a naive implementation gets them wrong:
 
     - **exactly one chunk.** The hold-back degenerates to buffering the whole file, which is
       correct: such a file is at most one record.
@@ -49,6 +69,7 @@ def verified_stream(chunks, expected_checksum):
     """
     hasher = hashlib.sha256()
     held = None
+    owed = promised
 
     for piece in chunks:
         hasher.update(piece)
@@ -60,7 +81,15 @@ def verified_stream(chunks, expected_checksum):
             # and a frozen release fixture contains one -- so this is a reachable shape, not a
             # theoretical one.
             continue
-        if held is not None:
+        if promised is not None:
+            if held is not None:
+                raise ChecksumMismatch("The stored file is longer than the length recorded for it")
+            owed -= len(piece)
+            if owed > 0:
+                yield piece
+                del piece       # not held on to while the next one is read
+                continue
+        elif held is not None:
             yield held
         held = piece
 
@@ -77,6 +106,69 @@ def verified_stream(chunks, expected_checksum):
 
     if held is not None:
         yield held
+
+
+def in_parts(piece, size=None):
+    """``piece`` for the server, so that whoever still holds what it was given last does not hold the piece.
+
+    What stands between a body and its client may have the last ON_THE_WAY parts in hand when the body reads on. So
+    these are short copies; all before them is one view, which copies nothing and is out of everybody's hands by then.
+    Where the sending ends half way, the view is taken back: the error that ended it holds on to what was being sent.
+    A piece of at most WHOLE_BYTES goes as it is. With a ``size``, every part is a copy of at most so much, for a
+    sender that looks how long each one takes."""
+    if len(piece) <= (size or WHOLE_BYTES):
+        yield piece
+        return
+    whole, most, at = memoryview(piece), None, 0
+    try:
+        if size is None:
+            size, at = PART_BYTES, len(whole) - ON_THE_WAY * PART_BYTES
+            most = whole[:at]
+            yield most
+        for start in range(at, len(whole), size):
+            yield bytes(whole[start:start + size])
+    except BaseException:
+        if most is not None:
+            with contextlib.suppress(BufferError):
+                most.release()
+        raise
+
+
+def begun(pieces):
+    """``pieces`` with the first of them read already, so that a file whose first piece cannot be read fails here,
+    before a response exists. Once it was taken, the first is not held on to."""
+    pieces = iter(pieces)
+    try:
+        first = [next(pieces)]
+    except StopIteration:
+        return iter(())
+
+    def from_the_first():
+        yield first.pop()
+        yield from pieces
+    return from_the_first()
+
+
+@contextlib.contextmanager
+def letting_go():
+    """What ends the block with an error is passed on without what it was working with: an error keeps every frame it
+    came through, and here those had the records of a file in hand. Where it came from is kept."""
+    try:
+        yield
+    except BaseException as ended:
+        known, look = set(), [ended]
+        while look:
+            error = look.pop()
+            if error is not None and id(error) not in known:
+                known.add(id(error))
+                traceback.clear_frames(error.__traceback__)
+                look += [error.__cause__, error.__context__, *getattr(error, "exceptions", ())]
+        raise
+
+
+def _closed(_offset: int, _length: int) -> bytes:
+    from app.core.security import EncryptionError
+    raise EncryptionError("The stored file has been closed")
 
 
 class BoundedDownload:
@@ -113,6 +205,7 @@ class BoundedDownload:
         self.length_is_authenticated = length_is_authenticated
         self.read_range = read_range
         self._row_went = None
+        self._out = None                # what a response was given to send, with a piece in hand
 
     def tell_a_deletion_from_damage(self, row_went):
         """From here on, what does not authenticate or match its checksum is said as ObjectChangedDuringRead when
@@ -143,8 +236,15 @@ class BoundedDownload:
             raise
 
     def chunks(self):
-        """The plaintext, one piece at a time, with the checksum enforced before the last one."""
+        """The plaintext, one piece at a time, with the checksum enforced before the last one. For a caller that
+        reads on by itself, as a copy does: a piece is held back while the next one is read."""
         return self._told_apart(verified_stream(self._chunks, self.checksum))
+
+    def going_out(self):
+        """The plaintext for a response of `total_length` bytes, with the checksum enforced before the last piece:
+        one piece in hand at a time, however long its client takes. Sent :func:`in_parts`."""
+        self._out = self._told_apart(verified_stream(self._chunks, self.checksum, self.total_length))
+        return self._out
 
     def pieces(self):
         """The plaintext, one piece at a time, WITHOUT the checksum check.
@@ -170,10 +270,16 @@ class BoundedDownload:
             pass
 
     def close(self):
-        try:
-            self._handle.close()
-        except Exception:      # noqa: BLE001 - closing is best effort; the caller is finishing
-            pass
+        """Close the file, and let go of what was read of it: the record in hand, and those the reader keeps for the
+        next range. Whatever still holds this object holds none of them."""
+        pieces, self._chunks = self._chunks, ()
+        out, self._out = self._out, None
+        if self.read_range is not None:
+            self.read_range = _closed
+        for ends in (getattr(out, "close", None), getattr(pieces, "close", None), self._handle.close):
+            if ends is not None:
+                with contextlib.suppress(Exception):    # best effort; the caller is finishing
+                    ends()
 
     def __enter__(self):
         return self

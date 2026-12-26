@@ -475,6 +475,29 @@ def _read_apart(pieces):
     return calls
 
 
+@pytest.mark.parametrize("length", [0, 1, 63, 64, 65, 200])
+def test_a_view_is_searched_whole_and_in_order(monkeypatch, length):
+    monkeypatch.setattr(rt, "VIEW_READ", 64)
+    data = bytes(range(length))
+    assert b"".join(bytes(part) for part in rt._searched(memoryview(data))) == data
+    assert [part is data for part in rt._searched(data)] == [True]
+
+
+def test_a_value_anywhere_in_a_view_is_found_once(monkeypatch):
+    """A long piece of a file goes out as a view of it, read a part at a time: wherever a value lies in it, over one
+    cut or several, and cut between it and the piece before, it is found, and found once."""
+    for read in (16, 64, 1024):
+        monkeypatch.setattr(rt, "VIEW_READ", read)
+        for body in _bodies(ENV):
+            for before in range(0, 70, 3):
+                piece = b"." * before + body + b"." * 50
+                assert _read_apart([memoryview(piece)]) == {"env-variable": 1}, (read, before)
+            for cut in range(1, len(body)):
+                whole = memoryview(body + b"." * 50)
+                assert _read_apart([whole[:cut], whole[cut:]]) == {"env-variable": 1}, (read, cut)
+                assert _read_apart([whole[:cut], bytes(whole[cut:])]) == {"env-variable": 1}, (read, cut)
+
+
 def test_a_value_cut_anywhere_between_pieces_read_apart_is_found_once():
     for decoy_id, value in (("env-variable", ENV), ("database-row", ROW), ("storage-file", FILE_VALUE)):
         for body in _bodies(value):

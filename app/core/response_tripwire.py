@@ -123,6 +123,8 @@ SEVERITY = {RESPONSE_HIT_ID: tripwire.CRITICAL, PRESENTED_ID: tripwire.WARNING}
 REQUEST_BODY_READ = 64 * KiB
 # A body longer than this is read in a worker thread rather than on the event loop.
 ON_LOOP_BYTES = 256 * KiB
+# How much of a view (a file's long record on its way out) is copied at a time to be read.
+VIEW_READ = 256 * KiB
 # The cap's bounds and default, in MiB (RESPONSE_TRIPWIRE_MAX_BODY_MB).
 MAX_BODY_MB_DEFAULT, MAX_BODY_MB_LOW, MAX_BODY_MB_HIGH = 4, 1, 64
 # The switch's values (RESPONSE_TRIPWIRE).
@@ -222,6 +224,24 @@ class Found(dict):
         self.epochs: Dict[str, int] = {}
 
 
+def _searched(piece):
+    """``piece`` as a matcher searches it: bytes as they are; a view, which each look would copy whole, VIEW_READ bytes
+    at a time in the same bytearray, to be read before the next is asked for. A value cut between two of them is found
+    as one cut between two pieces is."""
+    if not isinstance(piece, memoryview):
+        yield piece
+        return
+    whole = len(piece) // VIEW_READ * VIEW_READ
+    if whole:
+        buffer = bytearray(VIEW_READ)
+        into = memoryview(buffer)
+        for at in range(0, whole, VIEW_READ):
+            into[:] = piece[at:at + VIEW_READ]
+            yield buffer
+    if whole < len(piece):
+        yield bytes(piece[whole:])
+
+
 class Stream:
     """One body (or one socket's frames) read a piece at a time, in order. Each decoy's matcher keeps the end of what
     it read before (its tail), so a value cut between two pieces is found in the piece where it ends; a decoy found is
@@ -241,7 +261,7 @@ class Stream:
         the next parts of the body in order."""
         new = Found()
         with self._lock:
-            for piece in pieces:
+            for piece in (part for whole in pieces for part in _searched(whole)):
                 for decoy_id, matcher in self._matchers:
                     if decoy_id in self.found:
                         continue

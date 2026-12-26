@@ -8,7 +8,6 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, NamedTuple, Tuple, BinaryIO
 import functools
-import itertools
 import uuid
 import mimetypes
 
@@ -2884,7 +2883,7 @@ class VaultService:
             is_gcm_chunk_stream, decrypt_chunk_stream, GcmChunkStreamReader,
             content_mac as _content_mac,
         )
-        from app.services.download_stream import BoundedDownload
+        from app.services.download_stream import BoundedDownload, begun
 
         # The keyed ETag for this file. Stored on rows written since the column was added; derived
         # (same value) for a legacy row whose column is still NULL, so no row exposes its plaintext
@@ -2922,7 +2921,7 @@ class VaultService:
                 return handle.read(min(length, size - offset))
 
             return BoundedDownload(
-                handle, _primed(_fixed_windows(handle)), size,
+                handle, begun(_fixed_windows(handle)), size,
                 file.original_name, mime, file.checksum_sha256,
                 read_range=_raw_range, content_mac=_etag_mac)
 
@@ -2944,6 +2943,7 @@ class VaultService:
                 # and a substituted blob -- so this is where those now surface, before a response
                 # body exists rather than after most of it has been sent.
                 raise FileServiceError(f"Failed to decrypt file: {e}")
+            reader.records_kept = 1             # a range goes out from its start to its end
             return BoundedDownload(
                 handle, reader.records(), reader.total_length,
                 file.original_name, mime, file.checksum_sha256,
@@ -2951,15 +2951,19 @@ class VaultService:
                 content_mac=_etag_mac,
                 # The same open handle and the same index the walk above already built, so a
                 # ranged response costs no second authorization, no second open and no second
-                # walk. The other two branches leave this None and are therefore not rangeable.
-                read_range=reader.read_range)
+                # walk. The other two branches leave this None and are therefore not rangeable. Nor is a
+                # file of the retained format whose length is not the one recorded: nothing signs its
+                # length, and a range to the end of a file cut short would look like all there is. Sent
+                # whole, its checksum says so.
+                read_range=(reader.read_range if reader.length_is_authenticated
+                            or reader.total_length == (file.size_bytes or 0) else None))
 
         # Legacy Fernet chunk stream. Already a generator; the only reason this path was ever
         # unbounded is that its caller joined the output. Its plaintext length is not derivable
         # without decrypting -- padding hides up to 16 bytes per token -- so the recorded size is
         # used, and it is not authenticated.
         try:
-            pieces = _primed(_fernet_pieces(handle, decrypt_chunk_stream))
+            pieces = begun(_fernet_pieces(handle, decrypt_chunk_stream))
         except Exception as e:
             raise FileServiceError(f"Failed to decrypt chunked file: {e}")
         return BoundedDownload(
@@ -4085,26 +4089,6 @@ class VaultService:
             return self._get_folder_path(vault_id, folder_id) / str(file_id)
         else:
             return self._get_vault_path(vault_id) / "files" / str(file_id)
-
-
-def _primed(pieces):
-    """Pull the first piece now, so a reader that fails on contact fails before it is streamed.
-
-    The chunk-stream reader does its structural work when it is constructed, so a malformed blob
-    of that format is already rejected before a caller has a response object. The other two readers
-    are plain generators: nothing in them runs until the first `next`, which under a streaming
-    response is after the headers have gone out. A blob that is simply not readable would then
-    produce a `200`, a full Content-Length, and an empty body -- where the reader this replaces
-    produced an error status.
-
-    Priming costs one piece held briefly and restores that behaviour.
-    """
-    iterator = iter(pieces)
-    try:
-        first = next(iterator)
-    except StopIteration:
-        return iter(())
-    return itertools.chain((first,), iterator)
 
 
 def _fixed_windows(handle, window: int = 1024 * 1024):

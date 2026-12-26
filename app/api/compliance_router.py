@@ -67,6 +67,7 @@ from app.core import run_admins
 from app.core.admin_power import acts_as_admin
 from app.core.database import get_db
 from app.core.models import User
+from app.services.download_stream import letting_go
 
 router = api_router(tags=["Compliance"])
 
@@ -1422,11 +1423,10 @@ def case_file_content(case_id: uuid.UUID, file_id: uuid.UUID, request: Request,
                       current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """A file's bytes, to be shown (never a download of its own: copies leave only through an export). A byte
     range adds no record; the first view of the file in ten minutes is recorded before the first byte."""
-    from fastapi.responses import StreamingResponse
-    from starlette.background import BackgroundTask
-    from app.api.api_server import _RANGE_WINDOW, _bearer_credentials
+    from starlette.concurrency import iterate_in_threadpool
+    from app.api.api_server import _RANGE_WINDOW, _ClosingStreamingResponse, _bearer_credentials
     from app.core import live_session
-    from app.services.download_stream import UNSATISFIABLE, ChecksumMismatch, parse_byte_range
+    from app.services.download_stream import UNSATISFIABLE, ChecksumMismatch, in_parts, parse_byte_range
     limit_statements(db)
     _case, found, download = _open(db, case_id, file_id, current_user, request, x_case_unlock)
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
@@ -1459,38 +1459,45 @@ def case_file_content(case_id: uuid.UUID, file_id: uuid.UUID, request: Request,
 
     # Shown for as long as the auditor is signed in: asked again while the bytes go out (app/core/live_session.py).
     viewing = live_session.DownloadSession(_bearer_credentials(request).credentials)
-    # A client that goes half way leaves the pieces below where they are, and their ``finally`` would close the file
-    # only once they are collected: it is closed as soon as the answer has ended, however it did.
-    ended = BackgroundTask(download.close)
+
+    def shown(pieces, **answer):
+        """The answer. The file is closed as soon as it has ended, however it did, and what was read of it let go of:
+        a client that goes half way leaves ``pieces`` where they are."""
+        async def body():
+            try:
+                async for piece in iterate_in_threadpool(pieces):
+                    for part in in_parts(piece):
+                        yield part
+            finally:
+                piece = part = None     # an error that came through here keeps this frame, and what it names
+
+        def let_go():
+            try:
+                pieces.close()
+            finally:
+                download.close()
+        return _ClosingStreamingResponse(body(), media_type=media, on_close=let_go, **answer)
 
     if wanted is not None:
         span = wanted
 
         def ranged():
-            try:
-                at = span.start
-                while at <= span.last and not viewing.ended():
-                    piece = download.read_range(at, min(_RANGE_WINDOW, span.last - at + 1))
-                    if not piece:
-                        break
-                    yield piece
-                    at += len(piece)
-            finally:
-                download.close()
-        return StreamingResponse(ranged(), status_code=206, media_type=media, background=ended,
-                                 headers={**headers, "Content-Length": str(span.length),
-                                          "Content-Range": span.content_range()})
-
-    def whole():
-        try:
-            for piece in download.chunks():
-                if viewing.ended():
+            at = span.start
+            while at <= span.last and not viewing.ended():
+                piece = download.read_range(at, min(_RANGE_WINDOW, span.last - at + 1))
+                if not piece:
                     break
                 yield piece
-        finally:
-            download.close()
-    return StreamingResponse(whole(), media_type=media, background=ended,
-                             headers={**headers, "Content-Length": str(download.total_length)})
+                at += len(piece)
+        return shown(ranged(), status_code=206, headers={**headers, "Content-Length": str(span.length),
+                                                         "Content-Range": span.content_range()})
+
+    def whole():
+        for piece in download.going_out():
+            if viewing.ended():
+                break
+            yield piece
+    return shown(whole(), headers={**headers, "Content-Length": str(download.total_length)})
 
 
 # A rendered preview is for readable text: the same ceiling as the vault's own preview.
@@ -1686,6 +1693,7 @@ def fetch_case_export(case_id: uuid.UUID, export_id: uuid.UUID, request: Request
     recorded. It stops, as any download does, when the session it was asked in ends."""
     from starlette.concurrency import iterate_in_threadpool
     from app.api.api_server import _bearer_credentials, _current_session_hash
+    from app.services.download_stream import PART_BYTES, in_parts
     from app.core import case_access
     from app.core import case_export
     from app.core import live_session
@@ -1704,12 +1712,16 @@ def fetch_case_export(case_id: uuid.UUID, export_id: uuid.UUID, request: Request
     async def body():
         try:
             async for piece in iterate_in_threadpool(parts):
-                if piece:
-                    yield piece
+                # Copies: an answer without a length has each part joined to its frame, one more copy of it.
+                for part in in_parts(piece, PART_BYTES) if piece else ():
+                    yield part
         finally:
-            # A stream stopped by the client, or never started, ends here too: recorded, off the event loop (the
-            # response closes this body under a shield: see _ClosingStreamingResponse).
-            await anyio.to_thread.run_sync(parts.close)
+            piece = part = None     # an error that came through here keeps this frame, and what it names
+            # A stream stopped by the client, or never started, ends here too: recorded, off the event loop. Under a
+            # shield: a client that leaves while a piece is being read cancels this body itself, and an await that
+            # stands in a cancelled one does not begin.
+            with anyio.CancelScope(shield=True):
+                await anyio.to_thread.run_sync(parts.close)
 
     return _ClosingStreamingResponse(body(), media_type="application/zip",
                                      headers={"Content-Disposition": f'attachment; filename="{name}"',
@@ -1724,7 +1736,8 @@ class _ClosingStreamingResponse(StreamingResponse):
 
     async def __call__(self, scope, receive, send):
         try:
-            await super().__call__(scope, receive, send)
+            with letting_go():
+                await super().__call__(scope, receive, send)
         finally:
             closer = getattr(self.body_iterator, "aclose", None)
             if closer is not None:

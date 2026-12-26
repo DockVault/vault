@@ -215,7 +215,8 @@ def test_a_failure_is_an_error_though_its_client_has_left(capsys):
 
 @pytest.mark.parametrize("wanted", [None, "bytes=1000-90000"])
 def test_a_case_file_is_closed_when_its_reader_goes(monkeypatch, wanted):
-    """Not whenever the pieces are collected: the file stayed open until then. Mutation: no background task."""
+    """Not whenever the pieces are collected: the file stayed open until then. Mutation: nothing called at the
+    answer's end."""
     closed, begun, at_the_end = [], [], []
 
     def pieces():
@@ -229,8 +230,9 @@ def test_a_case_file_is_closed_when_its_reader_goes(monkeypatch, wanted):
     found = SimpleNamespace(item=SimpleNamespace(original_name="minutes.txt", name="minutes.txt"))
 
     def answer(request):
-        download = SimpleNamespace(close=lambda: closed.append(1), chunks=pieces, total_length=100_000, content_mac="m",
-                                   mime_type="text/plain", read_range=lambda at, much: begun.append(1) or b"x" * much)
+        download = SimpleNamespace(close=lambda: closed.append(1), going_out=pieces, total_length=100_000,
+                                   content_mac="m", mime_type="text/plain",
+                                   read_range=lambda at, much: begun.append(1) or b"x" * much)
         monkeypatch.setattr(compliance_router, "_open", lambda *_, **__: (None, found, download))
         return compliance_router.case_file_content(None, None, request, None, None, None)
     if wanted:

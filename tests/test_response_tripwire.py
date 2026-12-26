@@ -227,7 +227,7 @@ SERVED_BY = {
     "/vaults/{vault_id}/files/{file_id}/preview": ("preview_file", "await _serve_file("),
     "/public-links/{token}/download/{file_id}": ("download_public_link", "await _serve_public_link_download("),
     "/p/{token}": ("download_from_a_terminal", "return await _serve_public_link_download("),
-    "/compliance/cases/{case_id}/files/{file_id}/content": ("case_file_content", "return StreamingResponse(whole()"),
+    "/compliance/cases/{case_id}/files/{file_id}/content": ("case_file_content", "return shown(whole()"),
     "/vaults/{vault_id}/files/{file_id}/preview-render": ("preview_render_file",
                                                           "render_preview_document_within_limit"),
     "/compliance/cases/{case_id}/files/{file_id}/preview-render": ("case_file_preview",

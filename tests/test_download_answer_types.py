@@ -260,7 +260,7 @@ class _Stored:
         self.name, self.mime_type = name, mime_type
         self.total_length = sum(len(p) for p in PIECES)
 
-    def chunks(self):
+    def going_out(self):
         yield from PIECES
 
     def close(self):
@@ -472,7 +472,7 @@ TYPED_ANSWERS = {
         "_preview_media_type(mime_type) if is_preview else _safe_media_type(mime_type)",
         "_preview_media_type(mime_type) if is_preview else _safe_media_type(mime_type)",
     ]),
-    "compliance_router.py": sorted(["media", "media", "'application/zip'"]),
+    "compliance_router.py": sorted(["media", "'application/zip'"]),
     "email_studio_router.py": ["content_type"],                           # a picture typed by the server on upload
     "user_management_api.py": ["'application/json'"] * 4,
     "key_loss_routes.py": ["'application/json'"],                         # a person's kept rows, written in pieces

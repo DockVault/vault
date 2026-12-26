@@ -90,6 +90,7 @@ MADE_WHILE_SENT = {
     "api_server._serve_public_link_download",
     "api_server.activity_export",
     "compliance_router.case_file_content",
+    "compliance_router.shown",                  # within case_file_content
     "compliance_router.fetch_case_export",
     "key_loss_routes.own_kept_rows",
 }

@@ -111,7 +111,7 @@ class _Stored:
         self.total_length = sum(len(p) for p in pieces)
         self.closed = False
 
-    def chunks(self):
+    def going_out(self):
         for i, piece in enumerate(self._pieces):
             if i == self._fail_at:
                 raise self._exc

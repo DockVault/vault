@@ -213,7 +213,8 @@ class Matcher:
     def scan(self, chunk, tail=b"") -> Optional[Hit]:
         """The hit of a needle that ends in ``chunk``, read after ``tail`` (what ``carry`` kept of the pieces before
         it), or None. A needle wholly in ``tail`` was found when its own piece was read, and is not found again."""
-        chunk = _as_bytes(chunk)
+        if not isinstance(chunk, bytearray):        # which is searched as it is
+            chunk = _as_bytes(chunk)
         tail = _as_bytes(tail)[-self.tail_length:] if self.tail_length else b""
         if tail:
             joined = tail + chunk[:self.tail_length]
@@ -231,10 +232,9 @@ class Matcher:
         """What to read the next piece after, once ``chunk`` was read after ``tail``: their last tail_length bytes."""
         if not self.tail_length:
             return b""
-        chunk = _as_bytes(chunk)
         if len(chunk) >= self.tail_length:
-            return chunk[-self.tail_length:]
-        return (_as_bytes(tail) + chunk)[-self.tail_length:]
+            return bytes(chunk[-self.tail_length:])
+        return (_as_bytes(tail) + _as_bytes(chunk))[-self.tail_length:]
 
 
 def matcher(decoy_ids: Iterable[str], current_epoch: int, retired: Optional[Mapping[int, float]] = None, *,

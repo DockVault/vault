@@ -44,6 +44,7 @@ from fastapi.exceptions import RequestValidationError
 from app.core.true_end import TrueEndMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request as StarletteRequest
+import anyio
 from pydantic import BaseModel, EmailStr, Field, RootModel, ValidationError, field_validator, model_validator
 import sqlalchemy
 from sqlalchemy.orm import Session, defer
@@ -133,7 +134,7 @@ from app.core import upload_pieces
 from app.core import vault_access
 from app.core import after_commit as _after_commit_work
 from app.services.download_stream import (
-    ChecksumMismatch, UNSATISFIABLE, parse_byte_range,
+    ChecksumMismatch, UNSATISFIABLE, begun, in_parts, letting_go, parse_byte_range,
 )
 
 #: How much of a range to decrypt per yield. Bounded for the same reason the whole-file
@@ -20327,7 +20328,6 @@ async def _publiclink_client_left(request) -> bool:
     the answer is no too, so a server failure keeps its refund. A client whose leaving the server cannot
     see (a proxy that keeps its connection open after its own client went) reads as still there and is
     refunded: nothing was delivered to it, so the cap holds either way."""
-    import anyio
     try:
         with anyio.move_on_after(_PUBLINK_CLIENT_GONE_WAIT):
             for _ in range(2):
@@ -20370,7 +20370,8 @@ class _ClosingStreamingResponse(StreamingResponse):
     """A streaming response that calls ``on_close`` once it has been sent or abandoned, including when
     it ends before its body was ever started (a client gone before the headers went out), which a
     ``finally`` inside the body's generator never sees: an async generator that was never started has
-    no frame to run it in."""
+    no frame to run it in. The body is closed at the end as well: one whose send was ended stands where it was, with
+    the open file and the record it had in hand, until it is collected."""
 
     def __init__(self, *args, on_close=None, reclaim=None, on_reclaim=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -20378,14 +20379,23 @@ class _ClosingStreamingResponse(StreamingResponse):
         self._reclaim = reclaim          # an asyncio.Event: set to ask a stalled transfer to give its place up
         self._on_reclaim = on_reclaim    # called (once) when that happens, before the send is ended
 
+    async def _let_go(self):
+        """Close the body, not to be stopped by a cancellation in progress, then call on_close."""
+        try:
+            with anyio.CancelScope(shield=True):
+                await self.body_iterator.aclose()
+        finally:
+            if self._on_close is not None:
+                self._on_close()
+
     async def __call__(self, scope, receive, send):
         if self._reclaim is None:
             # No reclaim watch, but the promise of the class still holds: on_close runs once, however this ends.
             try:
-                await super().__call__(scope, receive, send)
+                with letting_go():
+                    await super().__call__(scope, receive, send)
             finally:
-                if self._on_close is not None:
-                    self._on_close()
+                await self._let_go()
             return
         # A download parked in a send the client will not read cannot look at anything itself, so run it as a task
         # and watch the reclaim event beside it. When the place is asked back, end the task; the body's own finally
@@ -20415,14 +20425,14 @@ class _ClosingStreamingResponse(StreamingResponse):
                     pass
                 if ended_by_us and self._on_reclaim is not None:
                     self._on_reclaim()    # mark the state and count the place given up, before the audit reads it
-            if self._on_close is not None:
-                self._on_close()
+            await self._let_go()
         if ended_by_us:
             _download_put_out.one()
             raise long_lists.TooSlow("a public link download was taken too slowly")
         # The body ended on its own: raise whatever it raised (a checksum that did not match, a gone file, a client
         # that left), which the web server records as before -- the task-of-its-own must not swallow it.
-        sending.result()
+        with letting_go():
+            sending.result()
 
 
 class _DownloadPutOut:
@@ -21710,8 +21720,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
             _deny()
         link, vault, file_record = gated
         download = vault_service._open_stored_file(file_record, vault, file_id, whole=False)
-        pieces = download.chunks()
-        first = next(pieces, None)
+        pieces = begun(download.going_out())
         file_name = download.name or "download"
         mime_type = download.mime_type
         headers = {
@@ -21795,7 +21804,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
                     db.rollback()
                 except Exception:
                     pass
-        failure = state["failure"]
+        failure, state["failure"] = state["failure"], None      # not kept with what it came through
         try:
             audit_logger.log_action(
                 action="public_link_download_completed",
@@ -21812,41 +21821,24 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
         except Exception:
             pass
 
-    def _parts(blob):
-        """``blob`` as views PART_BYTES long -- no copy of the piece, which may be up to a few MiB; the view keeps
-        each part small enough that one part's wait on the client is short."""
-        mv = memoryview(blob)
-        for off in range(0, len(mv), PART_BYTES):
-            yield mv[off:off + PART_BYTES]
-
     async def file_streamer():
         try:
             try:
-                if first is not None:
+                for piece in pieces:
                     if await request.is_disconnected():
                         state["disconnected"] = True
-                    else:
-                        for part in _parts(first):
-                            download_mark.handing_off()
-                            yield part
-                            download_mark.taken()
-                            state["served"] += len(part)
-                        await asyncio.sleep(0)
-                if not state["disconnected"]:
-                    for piece in pieces:
-                        if await request.is_disconnected():
-                            state["disconnected"] = True
-                            break
-                        for part in _parts(piece):
-                            download_mark.handing_off()
-                            yield part
-                            download_mark.taken()
-                            state["served"] += len(part)
-                        await asyncio.sleep(0)
+                        break
+                    for part in in_parts(piece, PART_BYTES):
+                        download_mark.handing_off()
+                        yield part
+                        download_mark.taken()
+                        state["served"] += len(part)
+                    await asyncio.sleep(0)
                 state["terminal_success"] = (not state["disconnected"] and state["served"] == total_size)
             except (ChecksumMismatch, ObjectChangedDuringRead, EncryptionError) as exc:
                 state["failure"] = exc
         finally:
+            piece = part = None     # an error that came through here keeps this frame, and what it names
             finish()
 
     return _ClosingStreamingResponse(file_streamer(), media_type=media_type, headers=headers,
@@ -32724,7 +32716,11 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
         })
 
         import asyncio
-        from fastapi.responses import StreamingResponse
+
+        def let_go():
+            """The open file and the slot, whatever became of the response and its body; again is nothing."""
+            download.close()
+            transfer_admission.release(transfer_slot)
 
         async def file_streamer():
             """Stream the file, holding the last piece back until the checksum has been checked.
@@ -32744,7 +32740,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
             failure = None
             try:
                 try:
-                    for piece in download.chunks():
+                    for piece in download.going_out():
                         if tracker_started and tracker.is_cancelled(operation_id):
                             cancellation_observed = True
                             break
@@ -32762,8 +32758,9 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                         if await download_session.ended_off_loop():
                             session_ended = True
                             break
-                        yield piece
-                        served += len(piece)
+                        for part in in_parts(piece):
+                            yield part
+                            served += len(part)
                         await asyncio.sleep(0)
                     terminal_success = (not cancellation_observed and not disconnected and not session_ended
                                         and served == total_size)
@@ -32904,6 +32901,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                         }
                     })
                 end_operation(operation_id)
+                failure = piece = part = None   # an error that came through here keeps this frame, and what it names
 
         # The teardown below asks whether this exists rather than reading a flag someone has to
         # remember to set in the right place. Building a response can fail -- it encodes the
@@ -33112,8 +33110,9 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                 # position than an ETag buys but not a worse one than it had before ranges.
                 range_headers['ETag'] = etag
 
-            streaming_response = StreamingResponse(
+            streaming_response = _ClosingStreamingResponse(
                 range_streamer(wanted),
+                on_close=let_go,
                 status_code=status.HTTP_206_PARTIAL_CONTENT,
                 media_type=_preview_media_type(mime_type) if is_preview else _safe_media_type(mime_type),
                 headers=range_headers,
@@ -33142,8 +33141,9 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                 # the tag it will quote back in If-Range when it comes to resume.
                 headers['ETag'] = etag
 
-        streaming_response = StreamingResponse(
+        streaming_response = _ClosingStreamingResponse(
             file_streamer(),
+            on_close=let_go,
             media_type=_preview_media_type(mime_type) if is_preview else _safe_media_type(mime_type),
             headers=headers,
         )
