@@ -572,6 +572,22 @@ def test_somebody_who_may_not_look_there_is_told_nothing_of_the_other_vault(w):
         _carried(w, uuid.uuid4(), w.file, w.sealed, copy, 64, who=w.uma, mark="any")
 
 
+@pytest.mark.parametrize("over", [False, True])
+def test_where_the_first_vault_is_gone_the_seconds_password_counts_as_anywhere(w, monkeypatch, over):
+    """A wrong one says nothing of the copy; past the limit of tries that is the answer. Mutation: the limit taken for
+    any other refusal, so that nobody learns to wait: caught."""
+    from app.core import vault_attempt_throttle
+    from app.core.security import hash_password
+    copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE vaults SET password_hash = :h WHERE id = :v"),
+                  {"h": hash_password("right"), "v": w.sealed})
+    if over:
+        monkeypatch.setattr(vault_attempt_throttle, "over_limit", lambda *args, **kwargs: True)
+    with pytest.raises(vs.RateLimitExceededError if over else vs.VaultNotFoundError):
+        _carried(w, uuid.uuid4(), w.file, w.sealed, copy, 64, mark="any", passwords=(None, "wrong"))
+
+
 def test_an_original_put_out_of_a_credentials_reach_meanwhile_is_not_called_gone(w, monkeypatch):
     """The deletion says of such a file that it is not there. Mutation: that taken for gone."""
     copy, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))

@@ -35614,8 +35614,8 @@ async def file_was_carried(
             dest = vault_service.get_vault(body.dest_vault_id, user, x_dest_vault_password, require_password=True)
         except VaultNotFoundError:
             return True
-        except Exception:  # noqa: BLE001 -- they may not look there: nothing is said of it
-            return False
+        except (HTTPException, PermissionDeniedError, PasswordRequiredError, InvalidPasswordError):
+            return False                       # they may not look there: nothing is said of it
         return _copy_in(user, dest) is None
 
     def _admitted(user):
