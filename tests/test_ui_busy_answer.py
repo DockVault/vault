@@ -5,7 +5,8 @@ right now. Try again in a moment.") and Retry-After: 5. The wait is for the pers
 it would have shown its own words, and sends nothing again by itself. An upload's requests and the reads of a vault
 with a password are the exception: those wait and are sent again a few times first (test_busy_answers_are_waited_for.py).
 So do the steps of an account's own keys (static/js/zk-hybrid-keys.js), three times at most: each is one of several, a
-server that says it is busy has done nothing, and the person has answered every question by then.
+server that says it is busy has done nothing, and the person has answered every question by then. And so does the
+sign-in form, where the vault had no room to look at the password (test_an_office_signs_in.py).
 Stay signed in says it too and keeps the
 token it has (a renewal mints a new token: it is never sent twice behind the person's back), and a page whose sign-in
 check at the load is answered so shows the sign-in screen with the sentence. Where no answer came at all (offline),
@@ -328,7 +329,8 @@ def test_no_script_waits_and_sends_again_on_a_busy_answer():
     """Every comparison of a status with 429 or 503 in the page's scripts, and the function it is in. The ones that
     wait and send again by themselves are five: a paste, which waits for the person's own earlier copy or move on a
     429 only; the sign-out, which must reach the server and is owed until it does (it waits on a 429 or any server
-    error); the sign-in form, on the one 429 that says many sign-ins come from the network (_whenSignInsAreTaken); and
+    error); the sign-in form, on the one 429 that says many sign-ins come from the network and on the busy answer that
+    came before the password was looked at (_whenSignInsAreTaken, saysBusy), four times at most; and
     _fetchWhenFree, for an upload's requests and the reads of a vault with a password alone. The steps of an account's
     keys wait too, all in one place (afterTheWait), and so does what the page asks as it opens, on a 429 or a busy
     answer, and what it asks once after a sign-in, on a busy answer alone, but for the person's own choices, which are

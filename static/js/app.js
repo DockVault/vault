@@ -2900,7 +2900,9 @@ window.addEventListener('hashchange', _dropAHashThisPageDidNotWrite);
 // The answer to a sign-in, sent again by itself while the server takes no more of them from this address. All people
 // behind one address share that limit, so an office signing in in the morning meets it. Only the answer that says so is
 // waited out (429 with ``retry_after`` in it: the password was not looked at), never an account's own pause after wrong
-// passwords. ``wanted``: whether this is still the sign-in asked for; null when it is not. ``said`` gets the seconds.
+// passwords. So is the vault's word that it had no room for the check (503 with the reason "busy"): the password was not
+// looked at there either, and most often it is over within seconds. ``wanted``: whether this is still the sign-in asked
+// for; null when it is not. ``said`` gets the seconds, and whether it was the vault that was busy.
 const SIGN_IN_TRIES = 4;
 const SIGN_IN_PAUSE_MOST_MS = 90000;
 let _passwordTries = 0;
@@ -2908,13 +2910,15 @@ async function _whenSignInsAreTaken(send, wanted, said) {
     for (let attempt = 1; ; attempt++) {
         const resp = await send();
         if (!wanted()) return null;
-        const asked = resp.status === 429 ? _retryAfterMs(resp.headers.get('Retry-After')) : null;
+        const busy = saysBusy(resp);
+        const asked = busy || resp.status === 429 ? _retryAfterMs(resp.headers.get('Retry-After')) : null;
         if (asked === null || asked > SIGN_IN_PAUSE_MOST_MS || attempt >= SIGN_IN_TRIES) return resp;
         const body = await resp.clone().json().catch(() => null);
-        if (!body || typeof body.retry_after !== 'number') return resp;
-        // Up to twenty seconds more, so that those who wait do not all come back in the same second.
-        const wait = asked + Math.random() * 20000;
-        said(Math.ceil(wait / 1000));
+        if (!body || (busy ? body.reason !== 'busy' : typeof body.retry_after !== 'number')) return resp;
+        // Up to twenty seconds more, so that those who wait do not all come back in the same second. A busy vault is
+        // asked again sooner: up to as long again as it said.
+        const wait = asked + Math.random() * (busy ? asked : 20000);
+        said(Math.ceil(wait / 1000), busy);
         await new Promise((resolve) => setTimeout(resolve, wait));
         if (!wanted()) return null;
     }
@@ -2955,8 +2959,9 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
                 username: username,
                 password: password
             })
-        }), () => mine === _passwordTries, (seconds) => {
-            errorDiv.textContent = 'Many people are signing in from your network at the moment. '
+        }), () => mine === _passwordTries, (seconds, busy) => {
+            errorDiv.textContent = (busy ? 'The vault is busy at the moment. '
+                : 'Many people are signing in from your network at the moment. ')
                 + `This page tries again by itself in about ${seconds} seconds.`;
             errorDiv.className = 'alert alert-info mt-md';
             errorDiv.style.display = 'block';

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from starlette.requests import Request
@@ -232,8 +233,9 @@ def _run(script: str) -> dict:
     js = APP_JS.read_text(encoding="utf-8")
     most = re.search(r"^const SIGN_OUT_RETRY_MOST_MS = \d+;$", js, re.M).group(0)
     after = re.search(r"^function _retryAfterMs\(value\) \{\n.*?^\}\n", js, re.M | re.S).group(0)
+    busy = re.search(r"^function saysBusy\(got\) \{\n.*?^\}\n", js, re.M | re.S).group(0)
     start = js.index("const SIGN_IN_TRIES = ")
-    shipped = "\n".join((most, after, js[start:js.index("\n}\n", start) + 3]))
+    shipped = "\n".join((most, after, busy, js[start:js.index("\n}\n", start) + 3]))
     node = shutil.which("node")
     assert node, "Node is required: the shipped code must not be skipped"
     done = subprocess.run([node, "-"], input=HARNESS % (shipped, script), capture_output=True, text=True,
@@ -266,6 +268,41 @@ def test_it_never_sends_again_what_may_have_counted_as_a_wrong_password():
     """)
     assert out == {"pause": [429, 1], "wrong": [401, 1], "busy": [503, 1], "long": [429, 1], "bare": [429, 1],
                    "enough": [429, 4]}
+
+
+def test_a_vault_with_no_room_for_the_check_is_asked_again_soon():
+    """The answer the vault gives before it looks at the password (hash_slots.Busy). A 503 without that reason, a
+    proxy's or one that came after the password was judged, stands."""
+    out = _run("""
+    answers = [[503, '5', { reason: 'busy' }], [503, '5', { reason: 'busy' }], [200]];
+    out.status = (await _whenSignInsAreTaken(send, wanted, (s, busy) => said.push([s, busy]))).status;
+    out.sent = sent; out.waits = waits.slice(); out.said = said;
+    const cases = { proxy: [503, '5', {}], no_wait: [503, null, { reason: 'busy' }], fault: [500, '5', { reason: 'busy' }] };
+    for (const [name, a] of Object.entries(cases)) {
+        sent = 0; answers = [a, [200]];
+        out[name] = [(await _whenSignInsAreTaken(send, wanted, () => {})).status, sent];
+    }
+    sent = 0; answers = Array.from({ length: 9 }, () => [503, '5', { reason: 'busy' }]);
+    out.enough = [(await _whenSignInsAreTaken(send, wanted, () => {})).status, sent];
+    """)
+    assert out["status"] == 200 and out["sent"] == 3 and len(out["waits"]) == 2
+    assert all(5000 <= wait <= 10000 for wait in out["waits"]), out["waits"]
+    assert [busy for _, busy in out["said"]] == [True, True] and all(5 <= s <= 10 for s, _ in out["said"])
+    assert out["proxy"] == [503, 1] and out["no_wait"] == [503, 1] and out["fault"] == [500, 1]
+    assert out["enough"] == [503, 4]
+
+
+def test_the_vault_gives_that_answer_before_it_looks_at_the_password():
+    """The turn of the check is a dependency of the route, so it is waited for before the route begins; and the answer
+    carries what the page goes by."""
+    from app.api import api_server as api
+    from app.core import hash_slots
+    route = next(r for r in api.app.routes if getattr(r, "path", "") == "/auth/login")
+    assert hash_slots.take_for_request in [d.call for d in route.dependant.dependencies]
+    request = SimpleNamespace(method="POST", url=SimpleNamespace(path="/auth/login"), scope={"route": route}, headers={})
+    answer = run_coroutine(api._no_turn_handler(request, hash_slots.Busy()))
+    assert answer.status_code == 503 and answer.headers["Retry-After"] == "5"
+    assert json.loads(answer.body)["reason"] == "busy"
 
 
 def test_a_form_sent_again_ends_the_wait_of_the_one_before():
