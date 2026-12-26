@@ -91,7 +91,9 @@
 
     // What the two do not agree on, in words. The event's own text counts, and the server's word is named as its word.
     function doubtText({ what, people = [] }, nameOf) {
-        const who = listed(people.map(nameOf));
+        const named = people.filter((id) => nameOf(id, null));
+        const nameless = people.length - named.length;
+        const who = listed(people.map((id) => nameOf(id)));
         return {
             readers:
                 'The vault names other people who can open this than the event does. Do not write anything in it.',
@@ -103,7 +105,10 @@
             older: 'You have seen a newer state of this event on this device. This one is older.',
             list: 'Your own list of who can open this does not fit this event.',
             later: `Added after the event was last saved, says the vault: ${who}.`,
-            gone: `In the event, but not any more for the vault: ${who}.`,
+            gone: [named.length ? `In the event, but not any more for the vault: ${listed(named.map((id) => nameOf(id)))}.`
+                : '',
+                nameless ? `${some(nameless, 'person', 'people')} in the event ${nameless === 1 ? 'has' : 'have'} no account `
+                    + 'any more, says the vault.' : ''].filter(Boolean).join(' '),
             unlisted: `Not on your own list, says the vault: ${who}. You have not let them read it.`,
         }[what];
     }
@@ -341,7 +346,7 @@
                     go(step);
                 });
             }
-            const nameOf = (id) => names.get(id) || 'a deleted account';
+            const nameOf = (id, other = 'a deleted account') => names.get(id) || other;
             // Everywhere in the same order: the organiser, this person, and the others by their names.
             const learn = (sheet) => {
                 current = sheet;
@@ -633,7 +638,7 @@
                     : `${event.invited} invited`;
                 // The organiser stands apart: they are not one of those invited.
                 const theirs = el('ul', 'cal-people cal-organiser', event.organiser_deleted
-                    ? el('li', 'cal-person', 'The organiser\'s account was deleted.')
+                    ? el('li', null, 'The organiser\'s account was deleted.')
                     : el('li', 'cal-person', F.face(W.nameOf(event.organiser)), el('div', null, event.own
                         ? `${W.nameOf(me.id)} (you)` : `${W.nameOf(event.organiser)} invited you.`),
                     el('small', 'cal-state', 'Organiser')));

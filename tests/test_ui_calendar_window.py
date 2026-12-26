@@ -13,7 +13,7 @@ from _calendar_people import ROOT, Failed, People, at_desks, plain, r, w, world 
 from playwright.sync_api import expect
 
 from app.core import calendar as cal
-from app.core import calendar_read, calendar_settings, readers
+from app.core import calendar_gone, calendar_read, calendar_settings, readers
 
 MORE = ("static/js/dialogs.js", "static/js/calendar_icons.js", "static/js/calendar_views.js",
         "static/js/calendar_find.js",
@@ -512,6 +512,29 @@ def test_an_open_window_says_that_the_event_is_gone(win, people, how):
     win.hears()                                                     # nothing is followed any more
     win.box.locator(".modal-footer").get_by_role("button", name="Close").click()
     expect(win.box).to_have_count(0)
+
+
+def test_people_whose_accounts_are_gone_are_counted_and_the_line_about_it_has_room(win, people):
+    """Mutations: each is named as a deleted account, and the organiser's line stands in a person's narrow column: each
+    caught."""
+    from app.core import models as m
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    with people.w.factory() as db:
+        calendar_gone.person_leaves(db, people.w.cyd)
+        db.delete(db.get(m.User, people.w.cyd))
+        db.commit()
+    win.open("bob", id_)
+    win.says("1 person in the event has no account any more, says the vault.")
+    win.page.keyboard.press("Escape")
+    expect(win.box).to_have_count(0)
+    with people.w.factory() as db:
+        calendar_gone.person_leaves(db, people.w.ada)
+        db.delete(db.get(m.User, people.w.ada))
+        db.commit()
+    win.open("bob", id_)
+    win.says("2 people in the event have no account any more, says the vault.")
+    line = win.box.get_by_text("The organiser's account was deleted.")
+    assert line.evaluate("(one) => one.getBoundingClientRect().height") < 40, "one line of it, not one word a line"
 
 
 def test_what_is_being_typed_stays_when_the_event_changes(win, people):
