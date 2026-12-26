@@ -548,6 +548,68 @@ def test_a_password_changed_here_leaves_nothing_of_the_old_one_and_its_uploads_g
           also=("handleChangeVaultPassword",))
 
 
+OPENING = r"""
+for (const name of ['putVaultBack', 'renderVaultHead', 'saveNavState', 'applyVaultViewPermissions', 'filesPlaceSays',
+    'startVaultAccessWatch', 'refreshZkRekeyNotice', 'refreshZkKeyChecks', 'goneLineOver', 'showVaultFilesTab',
+    'setupFileDragDrop', 'offerVaultAgain', 'startVaultFileWatch', 'updateBreadcrumb', 'updateFilesBulkBar'])
+    globalThis[name] = () => {};
+const questions = [], told = [], answers = [], waits = {};
+Object.assign(globalThis, { vaultOpenings: 0, vaultOnScreen: () => null, isZkVault: () => false, saysBusy: () => false,
+    loadVaultFiles: async () => true, refreshPublicFileLinkAvailability: async () => {}, tempVaultCaps: () => null,
+    vaultOriginSection: () => 'vaults', currentUser: { id: 'me' }, errorKind: () => '',
+    showWarning: (text) => told.push(text), showError: (text) => told.push(text),
+    showPrompt: async (text, title, how) => {
+        questions.push(how.problem); return answers.shift(); } });
+window.scrollTo = () => {};
+const real = apiRequest;
+apiRequest = async (path, how) => { const [, , id, what] = path.split('/');
+    if (!what) return { a: A, b: B }[id];
+    if (waits[id]) await new Promise((go) => { waits[id] = go; });
+    return real(path, how); };
+"""
+
+
+def test_a_vault_that_opens_wakes_its_uploads_and_a_mistyped_password_is_asked_for_again():
+    """The question stays and says so. Mutations: nothing is woken; the opening ends at the first typing error:
+    caught."""
+    _page(OPENING + """
+    answers.push('typo', 'of A'); await openVault('a');
+    assert.deepEqual(questions, [null, 'That is not the password of this vault.']); assert.deepEqual(told, []);
+    assert.equal(state.currentVault, A); assert.equal(held('a'), 'of A'); assert.deepEqual(woken, ['a']);
+    leave(); state.unlockedVaultId = null; VaultReceipts.forget('a'); globalThis.gc();
+    answers.push('typo', null); await openVault('a');
+    assert.equal(state.currentVault, null); assert.deepEqual(told, ['Vault unlock cancelled']);""", also=("openVault",))
+
+
+def test_a_late_answer_to_a_password_opens_nothing_over_another_vault():
+    """Good or not. Mutation: not looked at after the password was given: caught."""
+    for typed in ("of A", "typo"):
+        _page(OPENING + """
+    waits.a = true; answers.push('%s'); const first = openVault('a'); await settle();
+    B.has_password = false; await openVault('b'); assert.equal(state.currentVault, B);
+    waits.a(); waits.a = null; await first; await settle();
+    assert.equal(state.currentVault, B); assert.equal(state.unlockedVaultId, 'b');
+    assert.equal(questions.length, 1); assert.deepEqual(told, []);""" % typed, also=("openVault",))
+
+
+def test_a_vault_that_is_not_remembered_any_more_leaves_nothing_in_the_tab():
+    """The open vault stays open. As the vault answers it: the organisation may have set it to nothing. Mutations: what
+    the tab keeps stays; what was typed counts and not the answer: caught."""
+    _page("""
+    Object.assign(globalThis, { vaultFormSent: () => ({ vault: A }), copiesOfVault: (v) => [v], showSuccess() {},
+        showError: (text) => { throw new Error(text); }, vaultFormSaved: async () => {}, errorKind: () => '' });
+    for (const id of ['expire-files-value', 'expire-files-unit', 'unlock-remember-minutes']) put('input', id, main);
+    const real = apiRequest; let answer = 30;
+    apiRequest = async (path, how) => (path.endsWith('/settings') ? { unlock_remember_minutes: answer }
+        : real(path, how));
+    const save = () => handleSetExpiry({ preventDefault() {} });
+    document.getElementById('unlock-remember-minutes').value = '30';
+    await open(A); await save(); await settle(); assert.equal(stored('a'), 'of A');
+    answer = 0; await save(); await settle();
+    assert.deepEqual(tab, {}); assert.equal(held('a'), 'of A'); assert.equal(says(), null);""",
+          also=("handleSetExpiry",))
+
+
 def test_an_upload_of_a_vault_that_was_left():
     """It holds its vault's key itself, and is opened by what the tab keeps: that goes on counting from when the vault
     was left. Mutations: the row holds none; it is not opened by it; the tab's one is renewed: caught."""

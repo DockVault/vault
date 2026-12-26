@@ -17462,7 +17462,6 @@ async function openVault(vaultId, options) {
                 try {
                     key = await vaultKeyFrom(vaultId, { password }, { busy: LIST_STILL_COMING });
                 } catch (e) {
-                    if (opening !== vaultOpenings) return;
                     if (!VAULT_PASSWORD_REFUSED.test(e.message || '')) throw e;
                     problem = VAULT_PASSWORD_WRONG;
                 }
