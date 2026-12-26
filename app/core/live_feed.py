@@ -14,6 +14,10 @@ hub; Redis publishes to every subscriber, so no process needs to know another's 
   socket, as each socket did for itself: one person never receives another's frame, and a temporary credential's
   socket, which receives none, is given none. The frame goes onto the socket's own queue and the socket's own task
   sends it, so a client that reads slowly delays nobody else.
+- Messages that have arrived are taken together, for TAKE_SECONDS or TAKE_MESSAGES of them, before the loop's other
+  work has its turn: one a turn, a busy loop fell behind although each costs next to nothing. How late they are is
+  asked every ASK_SECONDS while messages come: a ping's answer stands behind everything not yet read. The log says it
+  when it is BEHIND_SECONDS or more, once in SAY_AGAIN_SECONDS at most, and once when the feed has caught up.
 - A socket's queue holds QUEUE_FRAMES frames. A socket whose client falls that far behind is closed (CLOSE_BEHIND)
   rather than thinned: each frame is a nudge after which the page fetches what changed, so a page that silently
   missed some would go on showing a stale bell or list with nothing to say so; a closed socket marks the page
@@ -82,6 +86,13 @@ READ_SECONDS = 1.0
 # when none comes within PONG_WITHIN_SECONDS.
 PING_AFTER_SECONDS = 15.0
 PONG_WITHIN_SECONDS = 10.0
+# How long, and how many, messages that have arrived are handed out before the loop's other work has a turn.
+TAKE_SECONDS = 0.002
+TAKE_MESSAGES = 100
+# While messages come, how often the subscription asks how late they are, from when on the log says so, and how often.
+ASK_SECONDS = 5.0
+BEHIND_SECONDS = 2.0
+SAY_AGAIN_SECONDS = 60.0
 
 # What the subscription is doing.
 IDLE = "idle"                 # no socket that receives frames is open
@@ -110,6 +121,23 @@ def line_of(value):
 
 class _Silent(Exception):
     """The subscription's connection answered no ping."""
+
+
+class _Late:
+    """What the log says of how late the messages are."""
+
+    def __init__(self):
+        self.said_at = None     # when it last said that they are, None: not since they were on time
+
+    def by(self, seconds, now, answered) -> None:
+        """They are ``seconds`` late, or that late at least while the ping is not ``answered``."""
+        if seconds >= BEHIND_SECONDS:
+            if self.said_at is None or now - self.said_at >= SAY_AGAIN_SECONDS:
+                self.said_at = now
+                print(f"[WS] Live updates are {seconds:.0f} seconds behind")
+        elif answered and self.said_at is not None:
+            self.said_at = None
+            print("[WS] Live updates have caught up")
 
 
 class Member:
@@ -362,25 +390,33 @@ class Hub:
 
     async def _listen(self, pubsub) -> None:
         """Read until the connection fails (raises)."""
-        heard = self.loop.time()
-        pinged = None
+        heard = answered = turn = self.loop.time()
+        pinged = None           # when the ping was sent that has no answer yet
+        taken = 0
+        late = _Late()
         while True:
             message = await pubsub.get_message(timeout=READ_SECONDS)
             now = self.loop.time()
-            if not message:
-                if pinged is not None:
-                    if now - pinged > PONG_WITHIN_SECONDS:
-                        raise _Silent("no answer to a ping")
-                elif now - heard > PING_AFTER_SECONDS:
-                    await pubsub.ping()
-                    pinged = now
-                continue
-            heard, pinged = now, None
-            if message.get("type") == "message":
+            if message:
+                heard = now
+                if message.get("type") == "pong" and pinged is not None:
+                    late.by(now - pinged, now, True)
+                    answered, pinged = now, None
+            elif pinged is not None and now - max(heard, pinged) > PONG_WITHIN_SECONDS:
+                raise _Silent("no answer to a ping")
+            if pinged is not None:
+                late.by(now - pinged, now, False)
+            elif now - answered > ASK_SECONDS if message else now - heard > PING_AFTER_SECONDS:
+                await pubsub.ping()
+                pinged = now
+            if message and message.get("type") == "message":
                 self._fan_out(_text(message.get("channel")), message.get("data"))
+                taken += 1
                 # A read of messages already received does not wait, so a burst of them would be forwarded in one
-                # stretch: the loop's other work, the sockets' own sending among it, runs between any two.
-                await asyncio.sleep(0)
+                # stretch: the loop's other work, the sockets' own sending among it, has its turn in between.
+                if taken >= TAKE_MESSAGES or self.loop.time() - turn >= TAKE_SECONDS:
+                    await asyncio.sleep(0)
+                    taken, turn = 0, self.loop.time()
 
     async def _pause(self, seconds, tried_at) -> None:
         """Wait ``seconds``, or until a socket waits for the subscription, but RETRY_FLOOR_SECONDS since the last try

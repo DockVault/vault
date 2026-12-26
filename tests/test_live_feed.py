@@ -896,6 +896,23 @@ def test_a_socket_too_far_behind_is_closed_and_delays_no_other(world, monkeypatc
     world.run(scenario)
 
 
+def test_a_burst_for_one_account_reaches_it_whole_and_in_order(world):
+    """Many messages handed out in one turn go into the socket's queue faster than one a turn did: a client that reads
+    is not taken for one that fell behind."""
+    person = world.sessions.person()
+
+    async def scenario():
+        [s] = await world.open([person])
+        for k in range(1000):
+            world.broker.publish(EVENTS, nudge(person, notification_type=f"n{k}"))
+        assert await until(lambda: len(s.frames("event")) == 1000 or s.closed is not None, 20)
+        assert s.closed is None
+        assert [f["event"]["notification_type"] for f in s.frames("event")] == [f"n{k}" for k in range(1000)]
+        await s.leave()
+
+    world.run(scenario)
+
+
 class _CountingPool(ThreadPoolExecutor):
     def __init__(self):
         super().__init__(max_workers=8)
