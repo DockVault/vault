@@ -3,11 +3,10 @@
 The one form of a list that a person can make long and that is answered whole, read in one go: a short one is answered
 where it is asked for, as it always was. A longer one is read, put together and written in a thread
 (``InOneGo``), on a database session of its own that first asks again who asks and what they may see and then reads
-all of it as of one moment, while the event loop answers everybody else. A few such lists at once
-are made in a process, one at a time for an account, their rows read a handful at a time under a place in memory that
-does not grow with the list, their text counted until the client has taken it, and who gets no turn or no room in time
-is told "busy" (``Lists``, app/core/long_lists.py). One that is more than this vault could ever hold is not made
-(``TooLong``, the same file).
+all of it as of one moment, while the event loop answers everybody else. One such list at a time is made in a process,
+its rows read a handful at a time under a place in memory that does not grow with the list, its text counted until the
+client has taken it, and who gets no turn or no room in time is told "busy" (``Lists``, app/core/long_lists.py). One
+that is more than this vault could ever hold is not made (``TooLong``, the same file).
 
 The files of a folder and the shares are made part by part instead (``WholeList``, the same file), each part in a turn
 of its own, so that other long lists come between two parts. A list here keeps its turn until it is made, and in return
@@ -59,15 +58,15 @@ def handfuls(query, page: Optional[paging.Page] = None):
     return itertools.batched(query.yield_per(HANDFUL), HANDFUL)
 
 
-def text_of(query, *texts, page: Optional[paging.Page] = None, row: int = long_lists.ROW_TEXT) -> int:
-    """The bytes the answer for the rows of ``query`` takes until it is sent, about: ``row`` bytes a row, and ``texts``,
-    the columns of it that may be long, as they are stored."""
+def text_of(query, *texts, page: Optional[paging.Page] = None) -> int:
+    """The bytes the answer for the rows of ``query`` takes until it is sent, about: ROW_TEXT a row, and ``texts``, the
+    columns of it that may be long, as they are stored."""
     from sqlalchemy import func
     if page is not None:
-        return page.limit * row
+        return page.limit * long_lists.ROW_TEXT
     query = query.order_by(None)
     long = query.with_entities(func.sum(long_lists.bytes_of(*texts))).scalar() if texts else None
-    return query.count() * row + int(long or 0)
+    return query.count() * long_lists.ROW_TEXT + int(long or 0)
 
 
 class InOneGo(long_lists.WholeList):

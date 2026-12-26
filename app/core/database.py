@@ -58,8 +58,8 @@ POOL_SIZE = 10
 # - the password checks handed to a thread (app/core/hash_slots.py, HAND_OFFS_AT_MOST: 8 at once), each holding its
 #   request's connection while it waits for its turn, and at most 2 more that hold one while they wait in line for a
 #   place among those (HOLDING_IN_LINE_AT_MOST): together the ten, never more;
-# - the parts of long lists (app/core/long_lists.py, MAKERS), at most four at once, and two such lists that are counted,
-#   each on a connection of its own; the request holds none meanwhile, and those that wait for their turn hold none;
+# - the parts of long lists (app/core/long_lists.py), one at a time, and at most two such lists that are counted, each
+#   on a connection of its own; the request holds none meanwhile, and those that wait for their turn hold none;
 # - the deletion of an upload link's emptied vault after a file or a folder is deleted in it, which runs in
 #   app/core/off_loop.py's pool without a transfer slot, at most once a link.
 # So the ten are kept only while those need no more than ten at once. When they need more, the next query waits

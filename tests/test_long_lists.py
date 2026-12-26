@@ -41,9 +41,9 @@ class _Places:
         self.held -= 1
 
 
-def _lists(makers=1, **kw):
+def _lists(**kw):
     places = _Places(**kw)
-    return ll.Lists(lambda: places, makers), places
+    return ll.Lists(lambda: places), places
 
 
 async def _never():

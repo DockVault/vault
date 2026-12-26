@@ -50,7 +50,7 @@ ON_THE_LOOP, IN_A_THREAD = 10 ** 9, -1       # ll.AT_ONCE_ROWS
 def places(monkeypatch):
     """The long lists of each test's own, and their places in memory."""
     places = _Places()
-    monkeypatch.setattr(ll, "_lists", ll.Lists(lambda: places, makers=1))
+    monkeypatch.setattr(ll, "_lists", ll.Lists(lambda: places))
     return places
 
 

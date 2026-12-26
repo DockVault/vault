@@ -17,11 +17,13 @@ it can never be taken for the whole list.
 
 What it takes, and what keeps anybody from taking it all:
 
-- a part is made under a place in the memory that everything held whole shares (app/core/forms_in_memory.py), a few
-  parts at once in a process, by the memory of the vault (``makers_for``), and one at a time for one account. The place
-  is given back once the part is written: a moment, however slowly the client reads. So nobody who reads slowly keeps
-  the places from others, nor from a note or a file that comes in. How long a list is is asked in a line of its own
-  (COUNTED_TOGETHER), as that is short and makes no text;
+- a part is made under a place in the memory that everything held whole shares (app/core/forms_in_memory.py), one part
+  at a time in a process, and the place is given back once the part is written: a moment, however slowly the client
+  reads. So nobody who reads slowly keeps the places from others, nor from a note or a file that comes in. A part is
+  mostly work, and the threads of a process share one interpreter: several at once would bring no more lists and keep
+  the event loop from everybody else, and the next one is begun only when the loop has come round to it;
+- how long a list is is asked in a line of its own (``counted_together``), as that is short and makes no text: nobody
+  waits for all the lists that are made to have theirs counted;
 - what was made and waits for its client is counted apart (``Lists.going_out``): all together TOGETHER bytes, one
   account ONE_ACCOUNT of them and at most OPEN_OF_ONE answers. One answer that is larger than ONE_ACCOUNT goes beside
   the others, counted as that much, one such at a time: so nobody's keeps everybody else's out. Of those that fit, the
@@ -77,13 +79,10 @@ NOT_SIGNED_IN = TOGETHER // 2                            # of TOGETHER, for all 
 MOST_WAITING_OF_ONE = 16
 MOST_VISITORS_WAITING = 32                               # in the line for room: of all links, from however many places
 WAIT_SECONDS = 20.0
-# How many parts are made at once in a vault that may use so much memory; in a smaller one it is one. A part mostly
-# waits, for the database and for its share of the processor, so where many people ask at once and one part is made
-# after the other the line grows faster than it is served. Each has a database connection while it is made: no more than
-# four, and two for the lists that are counted, so that some of those kept for everything else (LOOP_RESERVE,
-# app/core/database.py) are left.
-MAKERS = ((1024 * 1024 * KiB, 4), (512 * 1024 * KiB, 2))
-COUNTED_TOGETHER = 2                                     # lists, and never more than are made
+# How many lists are asked at once how long they are, in a vault that may use COUNTED_TOGETHER_FROM bytes; in a smaller
+# one it is one. Such a question is one short statement, on a connection of its own.
+COUNTED_TOGETHER = 2
+COUNTED_TOGETHER_FROM = 512 * 1024 * KiB
 STILL_SECONDS = 60.0
 SLOW_BYTES_A_SECOND = 64 * KiB
 SLOW_AFTER_SECONDS = 30.0
@@ -124,11 +123,9 @@ def _json(value) -> bytes:
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
 
 
-def makers_for(limit: Optional[int]) -> int:
-    """How many parts are made at once with ``limit`` bytes for the vault (None: unknown, the most)."""
-    if limit is None:
-        return MAKERS[0][1]
-    return next((many for least, many in MAKERS if limit >= least), 1)
+def counted_together(limit: Optional[int]) -> int:
+    """How many lists are counted at once with ``limit`` bytes for the vault (None: unknown, the most)."""
+    return COUNTED_TOGETHER if limit is None or limit >= COUNTED_TOGETHER_FROM else 1
 
 
 class Visitor(str):
@@ -270,12 +267,10 @@ class GoingOut:
 class Lists:
     """The long answers of one server process that are on their way. Used on its event loop alone."""
 
-    def __init__(self, places: Optional[Callable[[], forms_in_memory.FormsInMemory]] = None,
-                 makers: Optional[int] = None):
+    def __init__(self, places: Optional[Callable[[], forms_in_memory.FormsInMemory]] = None):
         self._places = places or forms_in_memory.forms
-        makers = makers or makers_for(hash_slots.turns().limit)
-        self._making = asyncio.Semaphore(makers)
-        self._counting = asyncio.Semaphore(min(makers, COUNTED_TOGETHER))
+        self._making = asyncio.Lock()
+        self._counting = asyncio.Semaphore(counted_together(hash_slots.turns().limit))
         self._visitors = asyncio.Lock()                  # one of them alone stands in the line for it
         self._makers = {}                                # account -> [its own turn, how many wait for it or have it]
         self._out: List[GoingOut] = []
@@ -403,9 +398,9 @@ class Lists:
 
     @contextlib.asynccontextmanager
     async def _turn(self, account: str, counts: bool = False):
-        """Around the making of one part, of which a few are made at once (``makers_for``). Of one account one alone
-        stands in the line for it, so many lists of one person come between two of another as one would. So do those of
-        all visitors. ``counts``: it only asks how long a list is, in the line for that."""
+        """Around the making of one part, one at a time in the process. Of one account one alone stands in the line for
+        it, so many lists of one person come between two of another as one would. So do those of all visitors.
+        ``counts``: it only asks how long a list is, in the line for that."""
         its = self._makers.setdefault(account, [asyncio.Lock(), 0])
         if its[1] > MOST_WAITING_OF_ONE:
             raise hash_slots.Busy("too many long lists of one account waited to be made")

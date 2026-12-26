@@ -299,22 +299,29 @@ def _names_answered(usernames):
 # A route here runs in a thread, so with so few people in its answer only the writing of it holds the others up, a few
 # milliseconds, and it is made as it stands. With more it is made aside (app/core/made_aside.py).
 AT_ONCE_PEOPLE = 1000
-# What a person takes in the text of such an answer, at most about: their id, their name, how far they have read. The
-# last lines of the chats, of which there are 500 at most, are counted once they are written. The rows people are read
-# as take long_lists.ROW_TEXT each.
+# What a person takes in the text of such an answer, about: their id, their name, how far they have read. A chat takes
+# long_lists.ROW_TEXT beside its people, for its ids and its last line. The rows they are read as take four times that.
 PERSON_TEXT = 256
 
 
+def _text_of(session, people) -> int:
+    """The bytes the answer that names ``people``, a query of (chat, person), takes until it is sent, about."""
+    from sqlalchemy import distinct, func
+    named = people.subquery()
+    chats, many = session.query(func.count(distinct(named.c.conversation_id)), func.count()).select_from(named).one()
+    return chats * long_lists.ROW_TEXT + many * PERSON_TEXT
+
+
 def _made_aside(request, db, user, people, make):
-    """The answer of ``make(session, who)`` where ``people(session, who)``, the query of the people in it, gives more
-    than AT_ONCE_PEOPLE; None where it is short."""
+    """The answer of ``make(session, who)`` where ``people(session, who)``, the query of the people in it (_text_of),
+    gives more than AT_ONCE_PEOPLE; None where it is short."""
     from app.api.api_server import _let_in_again
     if made_aside.at_most(people(db, user), AT_ONCE_PEOPLE):
         return None
     who, let_in = user.id, _let_in_again(request)
     db.close()
-    return made_aside.InOneGo(who, let_in, lambda session, user: made_aside.text_of(
-        people(session, user), row=PERSON_TEXT), make, kept=long_lists.ROW_TEXT // PERSON_TEXT)
+    return made_aside.InOneGo(who, let_in, lambda session, user: _text_of(session, people(session, user)), make,
+                              kept=long_lists.ROW_TEXT // PERSON_TEXT)
 
 
 @router.get("/chat/conversations")

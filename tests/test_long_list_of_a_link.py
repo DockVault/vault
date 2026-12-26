@@ -399,19 +399,22 @@ def test_however_many_visitors_stand_in_the_line_somebody_signed_in_waits_for_on
     assert order.index("ada") == 1 and sorted(order[2:]) == [f"link {i}" for i in range(1, 6)]
 
 
-def test_the_making_of_parts_takes_visitors_as_one_account():
+@pytest.mark.parametrize("counts", (False, True))
+def test_the_making_of_parts_takes_visitors_as_one_account(monkeypatch, counts):
+    """And the counting. (visitors in the line of the counting each on their own: many links keep it from everybody)"""
     order = []
+    monkeypatch.setattr(ll, "COUNTED_TOGETHER", 1)
 
     async def go():
-        lists, begun = ll.Lists(_Places, makers=1), asyncio.Event()
+        lists, begun = ll.Lists(_Places), asyncio.Event()
 
         async def first():
-            async with lists._turn("somebody"):
+            async with lists._turn("somebody", counts):
                 begun.set()
                 await _turns()
 
         async def one(account):
-            async with lists._turn(account):
+            async with lists._turn(account, counts):
                 order.append(str(account))
                 await asyncio.sleep(0)
         tasks = [asyncio.ensure_future(first())]
@@ -420,7 +423,8 @@ def test_the_making_of_parts_takes_visitors_as_one_account():
             tasks.append(asyncio.ensure_future(one(account)))
             await asyncio.sleep(0)
         await asyncio.gather(*tasks)
-        assert not lists._makers and not lists._making.locked() and not lists._visitors.locked()
+        assert not lists._makers and not lists._visitors.locked()
+        assert not lists._making.locked() and not lists._counting.locked()
     run_coroutine(go())
     assert order[:3] == ["link 0", "ada", "ben"] and order[3:] == [f"link {i}" for i in range(1, 5)]
 

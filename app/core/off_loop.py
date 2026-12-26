@@ -51,9 +51,9 @@ the loop.
 
 It is sized from the transfer ceiling (``workers``): a thread for each transfer the ceilings admit, each of which
 holds its thread for as long as its work runs (a folder copy for minutes), and HEADROOM more for what runs here
-without a slot (a chunk's sync, a direct upload's chunk write, the brand image), which is short. At a fixed 32,
-a raised ceiling let admitted copies and completions take every thread, and every chunk sync then waited behind
-them.
+without a slot (a chunk's sync, a direct upload's chunk write, the brand image, and of the long lists the one part that
+is made and the two at most that are counted, app/core/long_lists.py), which is short. At a fixed 32, a raised ceiling
+let admitted copies and completions take every thread, and every chunk sync then waited behind them.
 
 ``run_removal_to_end`` is ``run_to_end`` in a lane of its own, for the removal of a whole directory: a deleted
 vault's, which the route that deletes the vault waits for. Such a removal goes through every file of the vault and

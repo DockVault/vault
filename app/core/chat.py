@@ -1029,20 +1029,21 @@ def one_by_one(db, me, *, room_id=None, rows=None):
 
 
 def people_listed(db, me):
-    """The query of the memberships whose people ``list_for`` names in ``me``'s chats."""
+    """The query of the memberships whose people ``list_for`` names in ``me``'s chats: (chat, person)."""
     from sqlalchemy.orm import aliased
     from app.core.models import ChatConversation, ChatMember
     everyone = aliased(ChatMember)
-    return (db.query(everyone.user_id).select_from(ChatMember)
+    return (db.query(everyone.conversation_id, everyone.user_id).select_from(ChatMember)
             .join(ChatConversation, ChatConversation.id == ChatMember.conversation_id)
             .join(everyone, everyone.conversation_id == ChatMember.conversation_id)
             .filter(ChatConversation.room_id.is_(None), *_in_a_list(me)))
 
 
 def people_of(db, conversation_id):
-    """The query of the memberships of the conversation."""
+    """The query of the memberships of the conversation: (chat, person)."""
     from app.core.models import ChatMember
-    return db.query(ChatMember.user_id).filter(ChatMember.conversation_id == conversation_id)
+    return db.query(ChatMember.conversation_id, ChatMember.user_id).filter(
+        ChatMember.conversation_id == conversation_id)
 
 
 def _greater(a, b):

@@ -581,11 +581,10 @@ part was made, by the version PostgreSQL keeps of each row. So a file that a bac
 list, and no database connection is held in a wait. What stands beside a row, as the name of who changed a file, is of
 the moment its part was read.
 
-Several parts are made at once, one at a time for one account: two in a vault that may use 512 MiB, four from 1 GiB on,
-one in a smaller vault. A part waits for the database and for its share of the processor more than it works, so with one
-at a time a hundred people who open the vault together would wait for one another, though each part is short. How long
-a list is is asked first, in a line of its own for two such questions at once (one in the smaller vault), so that nobody
-waits for lists that are made only to have theirs counted.
+One part is made at a time, and of one account one alone stands in the line for it. A part is mostly work, and the
+server's threads share one processor, so several at once would bring no more lists and keep everybody's short questions
+waiting. How long a list is is asked first, in a line of its own for two such questions at once (one in a vault that may
+use less than 512 MiB), so that nobody waits for lists that are made only to have theirs counted.
 
 What is made and not yet taken is counted as for the lists of notes: of the answers above 4 MB one at a time is made
 and sent, beside smaller ones up to 16 MB together. Who waits 20 seconds for that room, for the turn to have a part
@@ -629,7 +628,7 @@ text and of a few rows; the people of a vault and of a chat are read at once, as
 of that size. These lists take the same turns as the parts of the lists above, their text is counted with theirs (a
 person named in a list of chats as 256 bytes, any other row as 1 KB and its long texts), and one that waits too long for
 its turn or for room is told "busy" in the same words, and the page asks again. A list made in one go keeps its turn,
-and one database connection, until it is made.
+and one database connection, until it is made, so another long list waits that long.
 
 **When the system ends a server for lack of memory,** the one-container vault's log says so:
 `app.api.api_server was stopped by the system (signal 9), most likely for lack of memory: this container may use 336

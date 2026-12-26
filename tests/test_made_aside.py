@@ -453,7 +453,8 @@ TAKES = {
     "receivers": 3 * ROW + len("Send them here") + 3 * len("é 0".encode()),
     "credentials": 3 * ROW + 3 * len("for ada 0"),
     "people": (2 * ROW, 2 * ROW), "keys": 3 * ROW, "claims": 2 * ROW, "contacts": 2 * ROW,
-    "chats": (5 * PERSON, 5 * ROW), "chat": (3 * PERSON, 3 * ROW),        # the people named in them
+    "chats": (2 * ROW + 5 * PERSON, 4 * (2 * ROW + 5 * PERSON)),          # the chats, and the people named in them
+    "chat": (ROW + 3 * PERSON, 4 * (ROW + 3 * PERSON)),
 }
 
 
