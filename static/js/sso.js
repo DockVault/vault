@@ -359,7 +359,7 @@
     }
 
     // An answer that never came does not say that it was not done; the list is drawn anew after this, as it is now.
-    const notUnlinked = (e) => (e && e.unanswered ? AccountSaves.lost('It may be unlinked by now.')
+    const notUnlinked = (e) => (e && e.unanswered ? AccountSaves.lost('It may be unlinked by now.', e)
         : (e && e.message) || 'It was not unlinked.');
 
     // ---------------------------------------------------------------- Your account

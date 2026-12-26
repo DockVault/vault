@@ -753,3 +753,96 @@ out(seen);
     assert got["warned"] == {"escape": {"prevented": False, "stopped": False},
                              "tab": {"prevented": False, "stopped": False}, "open": True}, got
     assert got["after"] == {"escape": {"prevented": True, "stopped": True}, "open": False}, got
+
+
+# The vault lost its database while it saved, and cannot tell whether it did (503, reason database-unsure). The page
+# takes that as an answer that never came, in the vault's own words, and never as "not set up".
+UNSURE = ("The vault lost its database while it was saving this, and cannot tell whether it was saved. "
+          "Look before you try again.")
+UNSURE_BODY = {"detail": UNSURE, "reason": "database-unsure"}
+
+
+def test_a_code_the_vault_cannot_say_it_took_is_sent_again_and_the_next_one_gives_codes_to_keep():
+    """The code may have been taken, and the recovery codes made with it were in the answer: the same code goes once
+    more, the vault says it was used, and the next one gives codes the person sees before the app is on. (mutation:
+    take the answer for a refusal -> the vault's sentence is shown as one, and the code is not sent again.)"""
+    used = "That code was used already. Enter the next one your app shows."
+    got = page_node(r"""
+replies = [[200, ENROLL], [503, UNSURE_BODY], [400, { detail: USED }], [200, { recovery_codes: ['aaaa-bbbb'] }]];
+const box = document.createElement('div'); body.replaceChildren(box);
+renderEnrollmentWizard(box, { token: authToken, password: 'pw', onComplete: () => {} });
+await settle();
+const enter = async (code) => {
+    const input = box.querySelector('#sf-enroll-code');
+    input.value = code;
+    box.querySelectorAll('button').find((b) => b.textContent === 'Continue').click();
+    await settle();
+    return { codes: box.textContent.includes('aaaa-bbbb'),
+             said: box.querySelectorAll('.alert').filter((a) => a.style.display !== 'none').map((a) => a.textContent) };
+};
+out([await enter('123456'), await enter('654321'), sent.map((s) => (s.body || {}).code || '')]);
+""".replace("UNSURE_BODY", json.dumps(UNSURE_BODY)).replace("USED", json.dumps(used)))
+    assert got == [{"codes": False, "said": [used]}, {"codes": True, "said": []},
+                   ["", "123456", "123456", "654321"]], got
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_turning_it_on_when_the_vault_cannot_say_looks_whether_it_is_on(on):
+    """The recovery codes were seen and kept before Finish. On: it is done. Off: it was not turned on, for good, and
+    Finish is there again. (mutations: take the answer for a refusal, or say "so far: the answer did not arrive" of an
+    answer that came -> red.)"""
+    got = page_node(r"""
+const real = global.setTimeout;
+global.setTimeout = (run, ms) => real(run, ms > 100 ? 0 : ms);       // the page's own waits
+replies = [[200, ENROLL], [200, { recovery_codes: ['aaaa-bbbb'] }], [503, UNSURE_BODY]];
+answers['GET /users/me/second-factor'] = STATE(ON ? { enrolled: true, method: 'totp', status: 'active' }
+                                                  : { awaiting_acknowledge: true });
+let completed = 0;
+const box = document.createElement('div'); body.replaceChildren(box);
+renderEnrollmentWizard(box, { token: authToken, password: 'pw', onComplete: () => { completed++; } });
+await settle();
+box.querySelector('#sf-enroll-code').value = '123456';
+box.querySelectorAll('button').find((b) => b.textContent === 'Continue').click();
+await settle();
+box.querySelector('#sf-ack-cb').checked = true;
+const finish = box.querySelectorAll('button').find((b) => b.textContent === 'Finish');
+finish.click();
+await settle(); await settle();
+out({ completed, looked: asked.filter((a) => a.path === '/users/me/second-factor').length > 0, off: !!finish.disabled,
+      said: box.querySelectorAll('.alert').filter((a) => a.style.display !== 'none').map((a) => a.textContent) });
+""".replace("UNSURE_BODY", json.dumps(UNSURE_BODY)).replace("ON", json.dumps(on)))
+    if on:
+        assert got == {"completed": 1, "looked": True, "off": False, "said": []}, got
+    else:
+        assert got == {"completed": 0, "looked": True, "off": False,
+                       "said": ["Two-factor authentication was not turned on. Try again."]}, got
+
+
+def test_new_recovery_codes_the_vault_cannot_say_it_made_are_said_to_be_lost_and_others_are_offered():
+    """The codes were in the answer: the old ones may be gone and nobody saw the new ones. The vault's sentence, that,
+    and the block drawn again with its button for new codes. The error is the one the request helper makes of that
+    answer (tests/test_users_page_disable_instead.py). (mutation: say that no answer came -> red.)"""
+    got = page_node(r"""
+answers['GET /users/me/second-factor'] = STATE({ enrolled: true, method: 'totp', status: 'active',
+                                                 recovery_codes_remaining: 10 });
+answers['POST /users/me/second-factor/recovery/regenerate'] = Object.assign(new Error(UNSURE),
+    { status: 503, reason: 'database-unsure', unanswered: true, unsure: true });
+await renderAccount2FA();
+button('Regenerate recovery codes').click(); await settle(); await settle();
+out({ said: body.querySelectorAll('.alert').map((a) => a.textContent), buttons: buttons(),
+      read: asked.filter((a) => a.path === '/users/me/second-factor').length });
+""".replace("UNSURE", json.dumps(UNSURE)))
+    assert got["said"] == [UNSURE + " Your old codes may no longer work. Make new ones."], got
+    assert "Regenerate recovery codes" in got["buttons"] and got["read"] == 2, got
+
+
+def test_what_may_have_been_done_is_said_after_the_vaults_own_sentence_where_it_gave_one():
+    """AccountSaves.lost, for the passkeys, the email address and the sign-in providers: the vault's sentence where it
+    said it cannot tell, else that no answer came. (mutation: always "did not arrive" -> red.)"""
+    got = page_node(r"""
+const unsure = Object.assign(new Error(UNSURE), { status: 503, unanswered: true, unsure: true });
+out([AccountSaves.lost('It may be done.', unsure), AccountSaves.lost('It may be done.', new TypeError('x')),
+     AccountSaves.lost('It may be done.')]);
+""".replace("UNSURE", json.dumps(UNSURE)))
+    lost = "The vault's answer did not arrive. It may be done."
+    assert got == [UNSURE + " It may be done.", lost, lost], got

@@ -849,6 +849,10 @@ def test_an_upload_that_waited_too_long_says_so_and_can_be_sent_again():
     assert out["other"] == {"error": "Vault not found", "session": "new-sess"}
 
 
+UNSURE = ("The vault lost its database while it was saving this, and cannot tell whether it was saved. "
+          "Look before you try again.")
+
+
 def test_a_finish_whose_answer_never_came_is_not_said_to_have_stored_nothing():
     """A proxy answered for a server it lost, or the line broke: the file may be stored. The row says that nobody knows
     and the list is read again. A day later, when the server has let go of the upload, it still says so."""
@@ -872,10 +876,13 @@ def test_a_finish_whose_answer_never_came_is_not_said_to_have_stored_nothing():
         says(400, { detail: 'no' })]) out.known.push(await later(a));
     // Still open when asked again: that finish had stored nothing after all.
     out.open = await later(says(502), says(409, { detail: 'name rule' }));
+    // The vault lost its database while it stored, and cannot tell whether it did: no answer of what was done, in its
+    // own words.
+    out.unsure = await later(says(503, { detail: UNSURE, reason: 'database-unsure' }));
     // Asked again, and it was stored: the row is done, and it is not sent a second time.
     fresh(ours({ replaces: null })); server.completes = [says(502)]; await um._run('o'); log.length = 0;
     um.resume('o'); await um.lastRun; out.again = { log: log.slice(), row: row('o').status };
-    """)
+    """.replace("UNSURE", json.dumps(UNSURE)))
     unknown, stored = "it is not known whether the file was stored", "It may have stored the file"
     nothing = "Nothing was stored"
     assert len(out["lost"]) == 6
@@ -887,6 +894,10 @@ def test_a_finish_whose_answer_never_came_is_not_said_to_have_stored_nothing():
     assert all(nothing in last for _, last in out["known"]) and nothing in out["open"][2], (out["known"], out["open"])
     assert out["looks"][7:10] == [0] * 3, out["looks"]
     assert out["again"] == {"log": [COMPLETE], "row": "done"}, out["again"]
+    # (mutation: take the vault's answer that it cannot tell for one that nothing was done -> red.)
+    assert out["unsure"][0] == UNSURE + " Resume asks again, and nothing is stored twice.", out["unsure"]
+    assert stored in out["unsure"][1] and nothing not in out["unsure"][1], out["unsure"]
+    assert out["looks"][11] == 1, out["looks"]
 
 
 def test_an_earlier_upload_whose_own_cancel_is_in_flight_is_not_taken_for_gone():

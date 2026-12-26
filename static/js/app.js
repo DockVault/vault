@@ -1653,9 +1653,11 @@ function listStillComing(box, q) {
 }
 
 // The server's own sentence for a request that failed, where it answered with one; else ''. Never the words of the
-// browser or of a parser (no answer, an answer cut off or not readable): they mean nothing to a person.
+// browser or of a parser (no answer, an answer cut off or not readable): they mean nothing to a person. A server that
+// cannot tell whether it was done (unsure) answered with a sentence.
 function serverWords(e) {
-    const own = e && !e.unanswered && typeof e.status === 'number' && e.status >= 400 && typeof e.message === 'string';
+    const own = e && (!e.unanswered || e.unsure) && typeof e.status === 'number' && e.status >= 400
+        && typeof e.message === 'string';
     return own ? e.message : '';
 }
 
@@ -1930,6 +1932,10 @@ async function _apiRequestNow(endpoint, options = {}) {
             if (err.reason === undefined && detail && typeof detail === 'object' && typeof detail.reason === 'string') {
                 err.reason = detail.reason;
             }
+            // The vault lost its database while it saved this, and cannot tell whether it did (its 503 of that
+            // reason): an answer that says nothing of what was done (static/js/account-saves.js looks), whose sentence
+            // is said all the same. It is no busy answer, and nothing sends it again by itself.
+            if (err.reason === 'database-unsure') err.unanswered = err.unsure = true;
             // A form's refusal of one value names it: the caller draws the sentence under that field.
             if (detail && typeof detail === 'object' && typeof detail.field === 'string') err.field = detail.field;
             // A deletion a compliance case refuses: what the administrator may do instead (offerDisableInstead).
@@ -1962,6 +1968,13 @@ async function _apiRequestNow(endpoint, options = {}) {
 function serverSaid(e, fallback) {
     return (e && !e.shown && typeof e.status === 'number' && e.status >= 400 && typeof e.message === 'string'
         && e.message) ? e.message : fallback;
+}
+
+// "Failed to `what`: " and the server's sentence. Where the server said that it cannot tell whether it was done (it
+// lost its database while it saved), its sentence alone: it may have been done.
+function failedTo(what, error) {
+    const said = error && error.message;
+    return error && error.unsure && said ? said : `Failed to ${what}: ${said}`;
 }
 
 // Show permission denied message with special styling
@@ -4208,6 +4221,10 @@ function renderEnrollmentWizard(box, opts) {
             try { resp = await job.ask(); } catch (_) { throw noAnswer(); }
             const answer = await resp.json().catch(() => null);
             if (!answer && (resp.ok || resp.status >= 500)) throw noAnswer();
+            // The vault cannot tell whether it was done: no answer of what became of it, in the vault's own words.
+            if (resp.status === 503 && answer && answer.reason === 'database-unsure') {
+                throw Object.assign(new Error(said(answer, job.or)), { unanswered: true, unsure: true });
+            }
             if (!resp.ok) throw new Error(said(answer, job.or));
             return answer;
         };
@@ -7562,7 +7579,7 @@ async function toggleVaultFavorite(vaultId) {
     } catch (error) {
         if (v) v.is_favorite = !makeFav;
         renderVaults();
-        showError('Failed to update favorite: ' + error.message);
+        showError(failedTo('update favorite', error));
     }
 }
 
@@ -7982,7 +7999,7 @@ document.getElementById('create-vault-form').addEventListener('submit', async (e
     } catch (error) {
         showError(isCodedCryptoError(error)
             ? safeMessageForCode(error.code, 'unlock')
-            : 'Failed to create vault: ' + error.message);
+            : failedTo('create vault', error));
     }
 });
 
@@ -8609,7 +8626,7 @@ async function generateTempCreds(options = {}) {
         // Reload active credentials after a short delay
         setTimeout(() => loadTempCreds(), 1000);
     } catch (error) {
-        if (opened === _tcModalLoadSeq) _tcShowError('Failed to generate credentials: ' + error.message);
+        if (opened === _tcModalLoadSeq) _tcShowError(failedTo('generate credentials', error));
         else showError('The temporary credential you asked for before was not made: ' + error.message);
     } finally {
         _tcGenerating = false;
@@ -9154,7 +9171,7 @@ async function deactivateTempCred(username) {
         showSuccess('Credential deactivated successfully');
         await loadTempCreds();
     } catch (error) {
-        showError('Failed to deactivate: ' + error.message);
+        showError(failedTo('deactivate', error));
     }
 }
 
@@ -9171,7 +9188,7 @@ async function deleteTempCred(username) {
         showSuccess('Credential deleted successfully');
         await loadTempCreds();
     } catch (error) {
-        showError('Failed to delete: ' + error.message);
+        showError(failedTo('delete', error));
     }
 }
 
@@ -9188,7 +9205,7 @@ async function terminateTempCredSessions(username) {
         showSuccess('Sessions terminated successfully');
         await loadTempCreds();
     } catch (error) {
-        showError('Failed to terminate sessions: ' + error.message);
+        showError(failedTo('terminate sessions', error));
     }
 }
 
@@ -10415,7 +10432,7 @@ async function addUserToGroup(userId, groupId) {
         await apiRequest(`/groups/${groupId}/members`, { method: 'POST', body: JSON.stringify({ user_ids: [userId] }) });
         showSuccess('Added to department');
         await loadUsers();
-    } catch (e) { showError('Failed to add to department: ' + e.message); }
+    } catch (e) { showError(failedTo('add to department', e)); }
 }
 
 async function removeUserFromGroup(userId, groupId) {
@@ -10423,7 +10440,7 @@ async function removeUserFromGroup(userId, groupId) {
         await apiRequest(`/groups/${groupId}/members/${userId}`, { method: 'DELETE' });
         showSuccess('Removed from department');
         await loadUsers();
-    } catch (e) { showError('Failed to remove from department: ' + e.message); }
+    } catch (e) { showError(failedTo('remove from department', e)); }
 }
 
 // ---- Per-user SFTP access + SSH keys (inside the expandable user detail) ----
@@ -10820,7 +10837,7 @@ async function renderAccountPasskeys() {
                     await apiRequest('/users/me/passkeys/' + encodeURIComponent(key.id) + '/confirm', { method: 'POST' });
                     showSuccess('Passkey confirmed.');
                 } catch (e) {
-                    showError((e.unanswered ? AccountSaves.lost('The passkey may have been confirmed.') : e.message)
+                    showError((e.unanswered ? AccountSaves.lost('The passkey may have been confirmed.', e) : e.message)
                         || 'The passkey was not confirmed.');
                 }
                 await renderAccountPasskeys();
@@ -10839,7 +10856,7 @@ async function renderAccountPasskeys() {
                     method: 'PATCH', body: JSON.stringify({ label })
                 });
             } catch (e) {
-                showError((e.unanswered ? AccountSaves.lost('The passkey may have its new name.') : e.message)
+                showError((e.unanswered ? AccountSaves.lost('The passkey may have its new name.', e) : e.message)
                     || 'The passkey was not renamed.');
             }
             await renderAccountPasskeys();
@@ -10856,7 +10873,7 @@ async function renderAccountPasskeys() {
                 showSuccess('Passkey removed.');
                 if (keys.length === 1) { try { storage.removeItem(PASSKEY_USED_HERE); } catch (_) {} }
             } catch (e) {
-                showError((e.unanswered ? AccountSaves.lost('The passkey may have been removed.') : e.message)
+                showError((e.unanswered ? AccountSaves.lost('The passkey may have been removed.', e) : e.message)
                     || 'The passkey was not removed.');
             }
             _accountFactorsChanged();    // the two-factor section counts the passkeys too
@@ -10972,7 +10989,7 @@ async function _addPasskey({ confirmed = false } = {}) {
                 : added.confirmable ? 'Passkey added. Confirm it with your authenticator app, a recovery code or an older passkey.'
                 : 'Passkey added. It is provisional ' + (until ? 'until ' + until : 'for now') + ', then becomes ordinary on its own.');
         } catch (e) {
-            showError((e.unanswered ? AccountSaves.lost('The passkey may have been added: look for it in the list.')
+            showError((e.unanswered ? AccountSaves.lost('The passkey may have been added: look for it in the list.', e)
                 : e.message) || 'The passkey was not added.');
         }
         return;
@@ -11412,7 +11429,7 @@ async function togglePermission(userId, group, grant, cb) {
             if (changedGroups.has(toggle.dataset.group)) toggle.checked = grant;
         });
     } catch (e) {
-        showError('Failed to update permission: ' + e.message);
+        showError(failedTo('update permission', e));
         if (cb) cb.checked = !grant; // revert the toggle on failure
     }
 }
@@ -11584,7 +11601,7 @@ async function lockUser(userId) {
         showSuccess('User locked successfully');
         await loadUsers();
     } catch (error) {
-        showError('Failed to lock user: ' + error.message);
+        showError(failedTo('lock user', error));
     }
 }
 
@@ -11595,7 +11612,7 @@ async function unlockUser(userId) {
         showSuccess('User unlocked successfully');
         await loadUsers();
     } catch (error) {
-        showError('Failed to unlock user: ' + error.message);
+        showError(failedTo('unlock user', error));
     }
 }
 
@@ -11612,7 +11629,7 @@ async function terminateUserSessions(userId) {
         showSuccess('Sessions terminated successfully');
         await loadUsers();
     } catch (error) {
-        showError('Failed to terminate sessions: ' + error.message);
+        showError(failedTo('terminate sessions', error));
     }
 }
 
@@ -11666,7 +11683,7 @@ async function deleteUser(userId, username) {
             await offerDisableInstead(userId, username, error);
             return;
         }
-        showError('Failed to delete user: ' + error.message);
+        showError(failedTo('delete user', error));
     }
 }
 
@@ -11693,7 +11710,7 @@ async function offerDisableInstead(userId, username, refusal) {
     try {
         await apiRequest(`/users/${userId}`, { method: 'PATCH', body: JSON.stringify({ is_active: false }) });
     } catch (error) {
-        showError('Failed to disable user: ' + error.message);
+        showError(failedTo('disable user', error));
         return false;
     }
     showSuccess(`${username} is disabled`);
@@ -11735,7 +11752,7 @@ document.getElementById('create-user-form').addEventListener('submit', async (e)
         document.getElementById('create-user-form').reset();
         loadUsers();
     } catch (error) {
-        showError(error.sentence || 'Failed to create user: ' + error.message);
+        showError(error.sentence || failedTo('create user', error));
     }
 });
 
@@ -11750,7 +11767,7 @@ async function toggleUserStatus(userId, activate) {
         });
         loadUsers();
     } catch (error) {
-        showError('Failed to update user: ' + error.message);
+        showError(failedTo('update user', error));
     }
 }
 
@@ -11917,7 +11934,7 @@ async function addGroupMember(groupId, userId) {
         await apiRequest(`/groups/${groupId}/members`, { method: 'POST', body: JSON.stringify({ user_ids: [userId] }) });
         showSuccess('Member added');
         await loadGroups();
-    } catch (e) { showError('Failed to add member: ' + e.message); }
+    } catch (e) { showError(failedTo('add member', e)); }
 }
 
 async function removeGroupMember(groupId, userId) {
@@ -11925,7 +11942,7 @@ async function removeGroupMember(groupId, userId) {
         await apiRequest(`/groups/${groupId}/members/${userId}`, { method: 'DELETE' });
         showSuccess('Member removed');
         await loadGroups();
-    } catch (e) { showError('Failed to remove member: ' + e.message); }
+    } catch (e) { showError(failedTo('remove member', e)); }
 }
 
 // --- Searchable "Add members" modal (scales past a dropdown) ----------------
@@ -12031,7 +12048,7 @@ async function confirmAddMembers() {
         addMembersState.chosen = new Set();
         closeModal();
         await loadGroups();
-    } catch (e) { showError('Failed to add members: ' + e.message); }
+    } catch (e) { showError(failedTo('add members', e)); }
 }
 
 // The single sign-on group mappings that name a department go with it (GET /groups/{id} counts them, and DELETE
@@ -12058,7 +12075,7 @@ async function deleteGroup(g) {
             ? `, with ${removed} single sign-on group mapping${removed === 1 ? '' : 's'}` : ''));
         if (groupsView.selectedId === g.id) groupsView.selectedId = null;
         await loadGroups();
-    } catch (e) { showError('Failed to delete department: ' + e.message); }
+    } catch (e) { showError(failedTo('delete department', e)); }
 }
 
 // Populate the parent <select> in the group modal (cannot parent a group to itself).
@@ -12120,7 +12137,7 @@ async function submitGroupForm(e) {
         if (saved && saved.id) groupsView.selectedId = saved.id;
         await loadGroups();
     } catch (err) {
-        showError('Failed to save department: ' + err.message);
+        showError(failedTo('save department', err));
     }
 }
 
@@ -15163,7 +15180,7 @@ async function saveAllSettings() {
         if (settingsAsLoaded === loaded) settingsAsLoaded = { ...loaded, ...changes };
     } catch (error) {
         console.error('Failed to save settings:', errorKind(error));
-        showError('Failed to save settings: ' + error.message);
+        showError(failedTo('save settings', error));
     }
 }
 
@@ -24972,6 +24989,7 @@ const uploadManager = {
     async _run(id) {
         let taken = null;                                  // its name has another file after all: asked once it is over
         let unanswered = false;                            // the finish went out, and what became of it is not known
+        let unsure = '';                                   // the vault's sentence, where it said that it cannot tell
         const it = this.items.get(id);
         if (!it || !(it.file || it.zkPlain)) return;
         // Never drive two uploaders against the same server session at once (a duplicate
@@ -25209,9 +25227,11 @@ const uploadManager = {
             }, undefined, wanted);
             const e = c.ok ? {} : ((await c.json().catch(() => null)) || {});
             // A proxy in front answers 502 or 504 when it lost the server, of a file that may be stored, and a 500 can
-            // come after the storing too. Any other answer of the vault itself (busy, no room) brings a sentence and
-            // says that nothing was done. A 409 is said of an upload that is still open.
-            unanswered = c.status === 500 || (c.status > 500 && !e.detail);
+            // come after the storing too, and so may the vault's own answer that it lost its database while it
+            // stored (unsure). Any other answer of the vault itself (busy, no room) brings a sentence and says that
+            // nothing was done. A 409 is said of an upload that is still open.
+            unsure = c.status > 500 && e.reason === 'database-unsure' && typeof e.detail === 'string' ? e.detail : '';
+            unanswered = c.status === 500 || (c.status > 500 && !e.detail) || !!unsure;
             it.finishUnanswered = unanswered || (before && !c.ok && c.status !== 409);
             if (takenBack) {                               // not committed, by the rule above
                 if (it.cancelled || it.status === 'error') return;
@@ -25295,6 +25315,7 @@ const uploadManager = {
             it.status = 'error';
             it.error = unread ? FILE_NOT_READ : coded && !unanswered ? zkWriteFailureMessage(err)
                 : !unanswered ? err.message || String(err)
+                : unsure ? unsure + ' Resume asks again, and nothing is stored twice.'
                 : "The server's answer did not arrive, so it is not known whether the file was stored. Look for it "
                     + 'in the folder. Resume asks again, and nothing is stored twice.';
             if (err.reason === 'folder_gone' || err.reason === 'vault_gone') await this._placeIsGone(it, err.reason);
@@ -27145,7 +27166,7 @@ async function createFolder() {
         console.error('createFolder failed', (error && error.code) || 'UNCODED');
         showError(isCodedCryptoError(error)
             ? safeMessageForCode(error.code, 'unlock')
-            : 'Failed to create folder: ' + error.message);
+            : failedTo('create folder', error));
     }
 }
 
@@ -27416,7 +27437,7 @@ async function changeVaultPermissionLevel(userId, level, vault) {
         showSuccess(`Access updated to ${VAULT_LEVELS[level]}`);
     } catch (error) {
         console.error('Failed to update permission level:', errorKind(error));
-        showError('Failed to update access: ' + error.message);
+        showError(failedTo('update access', error));
         await loadVaultPermissions();  // re-sync the dropdown to the server truth
     }
 }
@@ -27506,7 +27527,7 @@ async function revokeVaultPermission(userId, vault) {
         if (zk) { refreshZkRekeyNotice(); refreshZkKeyChecks(); }
     } catch (error) {
         console.error('Failed to revoke permission:', errorKind(error));
-        showError('Failed to revoke permission: ' + error.message);
+        showError(failedTo('revoke permission', error));
     }
 }
 
@@ -27638,7 +27659,7 @@ async function addVaultGroupAccess(groupId, permission, vault) {
         await apiRequest(`/vaults/${vault.id}/group-access`, { method: 'POST', body: JSON.stringify({ group_id: groupId, permission }) });
         showSuccess('Department access granted');
         await loadVaultGroupAccess();
-    } catch (e) { showError('Failed to grant access: ' + e.message); }
+    } catch (e) { showError(failedTo('grant access', e)); }
 }
 
 async function removeVaultGroupAccess(groupId, vault) {
@@ -27647,7 +27668,7 @@ async function removeVaultGroupAccess(groupId, vault) {
         await apiRequest(`/vaults/${vault.id}/group-access/${groupId}`, { method: 'DELETE' });
         showSuccess('Department access revoked');
         await loadVaultGroupAccess();
-    } catch (e) { showError('Failed to revoke access: ' + e.message); }
+    } catch (e) { showError(failedTo('revoke access', e)); }
 }
 
 // Show the members of a department (group) in a modal — opened from the Members count in the vault
@@ -28301,7 +28322,7 @@ async function deleteVault(vaultId) {
         showSuccess('Vault deleted successfully');
         loadVaults();
     } catch (error) {
-        showError('Failed to delete vault: ' + error.message);
+        showError(failedTo('delete vault', error));
     }
 }
 
@@ -32468,7 +32489,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 else if (taken) showError('Their password was reset, and no reset link could be made: set a new password for them');
                 loadUsers();
             } catch (error) {
-                showError(error.sentence || 'Failed to update user: ' + error.message);
+                showError(error.sentence || failedTo('update user', error));
             }
         });
     }
@@ -32509,7 +32530,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 closeModal();
                 changePasswordForm.reset();
             } catch (error) {
-                showError('Failed to change password: ' + error.message);
+                showError(failedTo('change password', error));
             }
         });
     }

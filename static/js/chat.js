@@ -1362,7 +1362,8 @@
             const why = err.message || 'The message was not changed';
             // Where they are by now, with which message it was; the new text waits in its conversation (draftOf).
             const which = `${messageName(message)} in ${chatOf(c)}`;
-            showToast(inFront(id) ? why : `Your change to ${which} was not saved: ${why}`, 'error');
+            // A vault that cannot tell whether it was saved says so in its sentence: that one alone.
+            showToast(inFront(id) || err.unsure ? why : `Your change to ${which} was not saved: ${why}`, 'error');
             return false;
         }
     }

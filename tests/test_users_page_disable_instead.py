@@ -69,7 +69,7 @@ const out = (value) => console.log(JSON.stringify(value));
 """.replace("%(refusal)s", json.dumps(REFUSAL))
 
 
-def _node(scenario, functions=("deleteUser", "offerDisableInstead"), prelude=PRELUDE):
+def _node(scenario, functions=("failedTo", "deleteUser", "offerDisableInstead"), prelude=PRELUDE):
     node = shutil.which("node")
     assert node, "Node is required: the page's own code must not be skipped"
     js = APP_JS.read_text(encoding="utf-8")
@@ -278,7 +278,7 @@ def _served(body) -> str:
             "await deleteUser('u-bea', 'bea');\n" + SEEN)
 
 
-CHAINED = ("authHeaders", "apiRequest", "_apiRequestNow", "deleteUser", "offerDisableInstead")
+CHAINED = ("authHeaders", "apiRequest", "_apiRequestNow", "failedTo", "deleteUser", "offerDisableInstead")
 
 
 @pytest.mark.parametrize("cases", [True, False], ids=["reader", "concerned"])
@@ -304,3 +304,36 @@ def test_the_answer_for_an_account_a_case_keeps_without_may_disable_shows_the_re
     got = _node(_served(body), functions=CHAINED, prelude=CHAIN)
     assert [a["method"] for a in got["asked"]] == ["POST"] and len(got["confirms"]) == 2
     assert got["toasts"] == [["error", "Failed to delete user: " + KEPT[kind]]] and got["listed"] == 0
+
+
+# --------------------------------------------------------------------------- an answer that cannot say what was done
+
+UNSURE = ("The vault lost its database while it was saving this, and cannot tell whether it was saved. "
+          "Look before you try again.")
+
+
+def test_the_request_helper_takes_an_answer_that_cannot_say_for_no_answer_and_keeps_its_sentence():
+    """The vault lost its database while it saved (503, reason database-unsure): what was asked may be done, so the
+    error says that no answer of what became of it came (unanswered), and the vault's sentence is still the one to say.
+    A busy answer says that nothing was done, as before. (mutations: leave the error as a refusal, or let serverWords
+    drop the sentence of an error without an answer -> red.)"""
+    got = _node(r"""
+const seen = [];
+for (const body of [{ detail: UNSURE, reason: 'database-unsure' }, { detail: 'busy', reason: 'busy' }]) {
+    served = { status: 503, body };
+    try { await _apiRequestNow('/users/u-cy/delete', { method: 'POST' }); seen.push('answered'); }
+    catch (e) { seen.push([e.message, e.status, !!e.unanswered, !!e.unsure, serverWords(e)]); }
+}
+out(seen);
+""".replace("UNSURE", json.dumps(UNSURE)), functions=("authHeaders", "_apiRequestNow", "serverWords"), prelude=REQUEST)
+    assert got == [[UNSURE, 503, True, True, UNSURE], ["busy", 503, False, False, "busy"]], got
+
+
+def test_a_deletion_the_vault_cannot_say_it_did_is_told_in_its_sentence_alone():
+    """Not "Failed to delete user": it may be deleted. The list is not read again, nor is anything sent again.
+    (mutation: put "Failed to ..." before every sentence -> red.)"""
+    body = {"detail": UNSURE, "reason": "database-unsure"}
+    got = _node(f"served['POST /api/users/u-bea/delete'] = {{ status: 503, body: {json.dumps(body)} }};\n"
+                "await deleteUser('u-bea', 'bea');\n" + SEEN, functions=CHAINED, prelude=CHAIN)
+    assert [a["method"] for a in got["asked"]] == ["POST"], got
+    assert got["toasts"] == [["error", UNSURE]] and got["listed"] == 0, got

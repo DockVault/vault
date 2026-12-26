@@ -24,7 +24,8 @@
  *       done      (answer, open) => draws it; open: whether the window is
  *       said      what to say when it is done: a text, or a function of (answer, open)
  *       refused   (error, focus) => says it in the form; focus: whether a field may take it. Without it: a message.
- *                 error.unanswered: no answer came, and error.sentence is what to say of it
+ *                 error.unanswered: no answer came, and error.sentence is what to say of it. An answer that says the
+ *                 vault cannot tell whether it was done (error.unsure) counts as none, and its sentence is said
  *       look      when no answer came: () => promise of the answer if it was done all the same, of null if not
  *       again     in place of look, true: the request may go once more, for that changes nothing it has done
  *       perhaps   what to say when that cannot be told either. Without it, from failed: 'Your details may have been
@@ -48,7 +49,8 @@
  *   AccountSaves.place(...ids)      -> the focus, when it has none, goes to the first of them that can take it.
  *   AccountSaves.free()             -> whether the focus has no place, and the window is in front.
  *   AccountSaves.reason(error, or)  -> the sentence of a refusal.
- *   AccountSaves.lost(perhaps)      -> the sentence of an answer that never came, with what may have been done.
+ *   AccountSaves.lost(perhaps, error) -> the sentence of an answer that never came, with what may have been done:
+ *                                      the vault's own, where it said that it cannot tell (error.unsure).
  *   AccountSaves.forget()           -> at a sign-out.
  */
 (function () {
@@ -65,6 +67,10 @@
     const LOOKS = [0, 2000];
     const LOOK_TAKES = 8000;
     const NO_ANSWER = 'The vault\'s answer did not arrive.';
+    // What is said first of an answer that says nothing of what was done: the vault's sentence, where it answered that
+    // it cannot tell (its database went away while it saved), else that no answer came.
+    const noAnswer = (error) => (error && error.unsure && typeof error.message === 'string' && error.message)
+        || NO_ANSWER;
 
     const el = (id) => document.getElementById(id);
     const inWindow = (name, fallback, ...rest) => {
@@ -185,8 +191,10 @@
         job.looking = false;
         const open = inWindow('isOpen', true) && !job.left;
         const perhaps = job.perhaps || job.failed.replace(/ (was|were) not /, ' may have been ') + '.';
-        const sentence = read ? job.failed + ' so far: the vault\'s answer did not arrive. Try again.'
-            : [NO_ANSWER, perhaps, open && job.next].filter(Boolean).join(' ');
+        // Read, and not done. A vault that said it cannot tell had ended the request: not done is then for good.
+        const sentence = read ? job.failed + (job.lost && job.lost.unsure ? '. Try again.'
+            : ' so far: the vault\'s answer did not arrive. Try again.')
+            : [noAnswer(job.lost), perhaps, open && job.next].filter(Boolean).join(' ');
         return { error: Object.assign(new Error(sentence), { sentence, unanswered: true, read }) };
     }
 
@@ -197,7 +205,10 @@
         begin(job);
         if (job.waiting && !await mayGo(job, pressed)) return;
         let got = await ask(job.send);
-        if (got.error && got.error.unanswered) got = await lookFor(job);
+        if (got.error && got.error.unanswered) {
+            job.lost = got.error;
+            got = await lookFor(job);
+        }
         told(job, got, pressed);
     }
 
@@ -299,7 +310,7 @@
     window.AccountSaves = {
         pending: (but) => others(but).length > 0,
         run, cancel, giveBack, left, place, free, reason, forget, doing, waits, all,
-        lost: (perhaps) => NO_ANSWER + ' ' + perhaps,
+        lost: (perhaps, error) => noAnswer(error) + ' ' + perhaps,
         has: (form) => running.has(form),
         unseen: () => unseen.size > 0,
         tabs: () => [...running.values()].map((job) => job.tab),

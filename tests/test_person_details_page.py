@@ -245,5 +245,8 @@ def test_the_forms_that_set_them_are_these():
 
 def test_the_forms_say_the_servers_sentence_alone_where_it_gave_one():
     app = (JS / "app.js").read_text(encoding="utf-8")
-    for before in ("Could not create the invitation: ", "Failed to create user: ", "Failed to update user: "):
-        assert len(re.findall(rf"showError\((err|error)\.sentence \|\| '{before}' \+ \1\.message\);", app)) == 1, before
+    before = "Could not create the invitation: "
+    assert len(re.findall(rf"showError\((err|error)\.sentence \|\| '{before}' \+ \1\.message\);", app)) == 1, before
+    # "Failed to ...: " and the server's sentence, or that sentence alone where the server cannot tell (failedTo).
+    for what in ("create user", "update user"):
+        assert len(re.findall(rf"showError\((err|error)\.sentence \|\| failedTo\('{what}', \1\)\);", app)) == 1, what

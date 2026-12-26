@@ -470,8 +470,8 @@
                         body: JSON.stringify({ new_email: email, current_password: current }) }) || {} };
                 } catch (err) {
                     if (!err.unanswered) throw err;
-                    return { perhaps: `The vault's answer did not arrive. A code may have been sent to ${email}. `
-                        + 'If none comes, send a new one.' };
+                    return { perhaps: AccountSaves.lost(`A code may have been sent to ${email}.`, err)
+                        + ' If none comes, send a new one.' };
                 }
             },
             look: async () => {

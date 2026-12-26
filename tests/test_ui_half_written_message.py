@@ -619,6 +619,26 @@ def test_a_change_refused_after_going_on_says_which_and_keeps_the_text(page: Pag
     _wait_for(page, lambda: _said(ada, first)[-1:] == [("the price is 14", [])])
 
 
+def test_a_change_the_vault_cannot_say_it_saved_is_told_in_its_own_words(page: Page, people, errors):  # noqa: F811
+    """The vault lost its database while it saved the change, and cannot tell whether it did: its sentence alone, not
+    "was not saved". Mutation: the words of a refusal before it (editMessage): caught."""
+    unsure = ("The vault lost its database while it was saving this, and cannot tell whether it was saved. "
+              "Look before you try again.")
+    ada, _ada_u = people("ada")
+    ada, _cy, _bob, first, second = _two_chats(page, people, ada)
+    box = page.locator(CHATS_BOX)
+    _own_message(page, box, "the price is 12", lambda: _said(ada, first))
+    held = _held(page, r"/chat/messages/[0-9a-f-]+$", "PATCH")
+    _edit(page, ".chat-main", "the price is 12", "the price is 14")
+    box.press("Enter")
+    _wait_for(page, lambda: held)
+    _chat(page, second, "do we take it?")
+    held.pop().fulfill(status=503, json={"detail": unsure, "reason": "database-unsure"})
+    expect(page.locator(TOAST)).to_contain_text(unsure)
+    expect(page.locator(TOAST)).not_to_contain_text("was not saved")
+    page.unroute_all(behavior="ignoreErrors")
+
+
 def test_a_file_that_took_a_while_is_not_part_of_a_change(page: Page, people, errors):  # noqa: F811
     """Its upload ends while an older message is being changed: the change is saved, and the file waits in the message
     it was chosen for. Mutation: the file sent for with the change (sendNow, renderChips): caught."""
