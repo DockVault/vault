@@ -72,6 +72,26 @@ def test_somebody_without_a_key_reads_through_the_vault_where_the_vault_can_open
     assert "/calendar/keys" not in paths, "the vault is not asked for what one's own key opens"
 
 
+def test_the_vault_opens_the_same_text_once_for_a_page(people):  # noqa: F811
+    """It writes down each time that somebody asked. Mutations: nothing is kept, and a copy is
+    taken for whatever text the event has: each caught."""
+    people.w.rule("server")
+    one, two = (people.save("ada", people.new("ada", "eve", title=title, readers="server")) for title in ("One", "Two"))
+    _requests(people)
+
+    def asks():
+        return [path for _m, path in _requests(people, "eve")].count("/calendar/keys")
+    for _ in range(2):
+        assert people.read("eve", one)["words"]["title"] == "One"
+    assert asks() == 1
+    assert [sheet["words"]["title"] for sheet in people.run("eve", "desk.read([a, b])", one, two)] == ["One", "Two"]
+    assert asks() == 1, "for the second alone"
+    people.save("ada", people.draft("ada", one, title="Three"))
+    assert (people.read("eve", one)["words"]["title"], asks()) == ("Three", 1)
+    people.save("ada", people.draft("ada", one, people=[people.id["ada"], people.id["bob"]]))
+    assert _failed(people.read, "eve", one).why == "gone"
+
+
 def test_a_locked_key_says_so_and_does_not_ask_the_vault_for_its_copy(people):  # noqa: F811
     people.w.rule("server")
     id_ = people.save("ada", people.new("ada", "bob", readers="server"))

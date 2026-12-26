@@ -107,6 +107,7 @@
 
     function make({ api, keys, me, remember, now = () => Date.now(), changed = () => {} }) {
         const unsure = new Map();               // event -> what a save without an answer was: { sha384, wish }
+        const opened = new Map();               // event -> the copy the vault handed out, and `of` which text it was
 
         async function ownKey() {
             const own = await keys.own();
@@ -139,16 +140,30 @@
             ...event.people.map((one) => one.id)].every((id) => ID.test(id));
 
         // The vault is asked for its copies once for all of them, and only of those this person has no key for: each
-        // time it writes down that they asked.
+        // time it writes down that they asked. So this page keeps a copy as long as the event's text is the same; the
+        // last bytes of a sealed text are no other text's.
+        const textOf = ({ revision, text }) => `${revision} ${text.length} ${text.slice(-64)}`;
         async function open(events) {
             if (!events.every(orderly)) throw problem('answer');
             const own = await keys.own();
             const hasKey = (event) => event.key && (!own || event.key_sha384 === own.sha384);
-            const ids = events.filter((event) => event.readers === 'server' && !hasKey(event)).map((event) => event.id);
             const copies = new Map();
+            const asked = new Map();
+            for (const event of events.filter((one) => one.readers === 'server' && !hasKey(one))) {
+                const had = opened.get(event.id);
+                if (had && had.of === textOf(event)) copies.set(event.id, had.copy);
+                else asked.set(event.id, event);
+            }
+            const ids = [...asked.keys()];
             for (let i = 0; i < ids.length; i += AT_ONCE) {
                 const got = await api('POST', '/calendar/keys', { ids: ids.slice(i, i + AT_ONCE) });
-                for (const copy of got.keys) copies.set(copy.id, copy);
+                for (const copy of got.keys) {
+                    copies.set(copy.id, copy);
+                    const event = asked.get(copy.id);
+                    if (event && copy.key && copy.revision === event.revision) {
+                        opened.set(copy.id, { of: textOf(event), copy });
+                    }
+                }
             }
             return Promise.all(events.map((event) => openOne(event, own, copies.get(event.id))));
         }
