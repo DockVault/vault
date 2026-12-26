@@ -38,7 +38,7 @@ from app.core.authorization import PermissionService  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.core.security import name_blind_index  # noqa: E402
 from app.services import sso_providers  # noqa: E402
-from app.services.vault_service import FileServiceError, VaultService  # noqa: E402
+from app.services.vault_service import FileServiceError, InvalidPasswordError, VaultService  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
 
@@ -122,6 +122,8 @@ def _at_once(sessions, engine, held, *asked, then=None):
         with sessions() as db:
             try:
                 return await lock_wait.alone(ask(db))
+            except InvalidPasswordError:
+                return 401          # as the application answers it
             except (HTTPException, FileServiceError) as refused:
                 return getattr(refused, "status_code", "refused")
 
@@ -566,7 +568,7 @@ def test_a_vaults_deletion_that_waited_looks_at_the_vault_again(sessions, engine
         db.commit()
 
     async def delete(db):
-        await _bare(api.delete_vault)(vault, _request(), None, None, db.get(m.User, person), db)
+        await _bare(api.delete_vault)(vault, _request(), None, None, None, db.get(m.User, person), db)
         return "deleted"
     held = f"SELECT 1 FROM vaults WHERE id = '{vault}'"
     if meanwhile == "deleted":

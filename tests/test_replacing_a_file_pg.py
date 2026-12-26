@@ -72,7 +72,8 @@ def _finish(w, sid, vault=None, who=None, **said):
     db = _session(w)
     try:
         return run_coroutine(api._complete_chunked_upload(
-            vault or w.vault, sid, request, db.get(m.User, who or w.owner), db, None, _admit, []))
+            vault or w.vault, sid, request, db.get(m.User, who or w.owner), db, None, None, _admit,
+            []))
     except api.HTTPException as refused:
         return refused
     finally:

@@ -237,7 +237,7 @@ def test_a_refused_upload_gives_its_name_back_and_one_still_on_its_way_keeps_it(
             with pytest.raises(api.HTTPException) as answer:
                 run_coroutine(inspect.unwrap(api.complete_chunked_upload)(
                     w.vault, sid, SimpleNamespace(**{**vars(REQUEST), "json": body}), db.get(m.User, w.owner), db,
-                    None))
+                    None, None))
             return answer.value.status_code
         finally:
             db.close()

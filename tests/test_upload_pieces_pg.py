@@ -53,7 +53,8 @@ async def _send(w, index, data):
     try:
         return await inspect.unwrap(api.upload_chunk)(
             w.vault, w.sid, index, SimpleNamespace(headers={"authorization": "Bearer t"}, stream=body),
-            current_user=db.get(m.User, w.owner), db=db, x_vault_password=None)
+            current_user=db.get(m.User, w.owner), db=db, x_vault_password=None,
+            x_vault_receipt=None)
     finally:
         db.close()
 
@@ -208,7 +209,8 @@ def test_a_piece_that_meets_a_full_disk_is_said_as_that(upload, monkeypatch, way
 
 async def _ended_by_a_cancel(w, db):
     route = inspect.unwrap(api.cancel_chunked_upload)
-    said = await route(w.vault, w.sid, REQUEST, current_user=db.get(m.User, w.owner), db=db, x_vault_password=None)
+    said = await route(w.vault, w.sid, REQUEST, current_user=db.get(m.User, w.owner), db=db, x_vault_password=None,
+            x_vault_receipt=None)
     assert said["message"] == "Upload cancelled"
 
 

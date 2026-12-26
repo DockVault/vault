@@ -104,7 +104,7 @@ async def _admit():
 
 
 def _finishing(w, sid, db, finish=api._complete_chunked_upload, user=None):
-    return finish(w.vault, sid, REQUEST, user or db.get(m.User, w.owner), db, None,
+    return finish(w.vault, sid, REQUEST, user or db.get(m.User, w.owner), db, None, None,
                   *([_admit, []] if finish is api._complete_chunked_upload else []))
 
 
