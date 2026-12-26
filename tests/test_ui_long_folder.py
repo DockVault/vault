@@ -204,6 +204,52 @@ def test_select_all_takes_the_whole_folder_and_a_search_what_it_finds(page: Page
     expect(count).to_have_text(str(MANY // 5))
 
 
+@pytest.mark.parametrize("view", ["table", "grid"])
+def test_shift_takes_every_file_between_two_boxes(page: Page, folder, view):
+    """By mouse and with the space bar; those in between that are not on the page as well."""
+    folder.open(view=view)
+    order = page.evaluate("() => state.visibleFiles.map((i) => i.id)")
+    count = page.locator("#files-bulk-count")
+
+    def box(n):
+        return page.locator(f"{folder.place} .file-check[data-id='{order[n]}']")
+
+    def chosen():
+        return page.evaluate("() => state.visibleFiles.flatMap((i, n) => state.selectedFileIds.has(i.id) ? [n] : [])")
+
+    box(3).click()
+    far = folder.to(0.5)[12][0]
+    assert far > 1000
+    box(far).click(modifiers=["Shift"])
+    expect(count).to_have_text(str(far - 2))
+    expect(page.get_by_role("status").filter(has=count)).to_be_visible()                # a screen reader is told too
+    assert chosen() == list(range(3, far + 1))
+    assert page.evaluate("() => String(getSelection())") == ""           # and the text between is not marked
+    expect(box(far)).to_be_focused()
+    expect(box(far - 1)).to_be_checked()
+    expect(box(far + 1)).not_to_be_checked()
+    # The same way back: a box that is cleared clears everything up to it.
+    box(far - 6).focus()
+    page.keyboard.press("Shift+Space")
+    assert chosen() == list(range(3, far - 6))
+    expect(box(far - 6)).not_to_be_checked()
+    # Without Shift it is the one box, wherever the last one was.
+    box(far + 2).focus()
+    page.keyboard.press("Space")
+    assert chosen() == [*range(3, far - 6), far + 2]
+
+
+def test_shift_takes_only_what_a_search_shows(page: Page, folder):
+    folder.open()
+    page.fill("#files-filter", "zip")
+    expect(page.locator("#files-filter-status")).to_have_text(f"{MANY // 5} items here match “zip”.")
+    boxes = page.locator(f"{TABLE} .file-check[data-id]")
+    boxes.nth(1).click()
+    boxes.nth(4).click(modifiers=["Shift"])
+    names = page.evaluate("() => state.currentFiles.filter((i) => state.selectedFileIds.has(i.id)).map((i) => i.name)")
+    assert len(names) == 4 and all(name.endswith(".zip") for name in names)
+
+
 def test_the_keyboard_goes_through_the_list_as_through_a_whole_one(page: Page, folder):
     folder.open()
     names = _names(folder.items)

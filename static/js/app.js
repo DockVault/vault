@@ -19364,21 +19364,31 @@ function wireFileItemHandlers(place) {
             if (item) { const r = button.getBoundingClientRect(); openContextMenu(item, r.left, r.bottom + 2, button); }
             return;
         }
-        if (e.target.closest('.file-check')) { e.stopPropagation(); return; }
+        if (e.target.closest('.file-check')) { upTo = e.shiftKey || shift; shift = false; e.stopPropagation(); return; }
         const name = e.target.closest('.file-name');
         if (name) { open(name); return; }
         // A press anywhere on a tile that is not on one of its controls opens the item.
         const tile = e.target.closest('.file-tile');
         if (tile && !e.target.closest('input, a, .tile-actions')) open(tile.querySelector('.file-name'));
     });
+    // Shift and a box, by mouse or with Space: every box between it and the one ticked before. The mouse would mark the
+    // text between them too. Not every browser says that Shift was held for a click that Space made.
+    let shift = false;
+    let upTo = false;
+    place.addEventListener('mousedown', (e) => {
+        if (!e.shiftKey || !e.target.matches('.file-check')) return;
+        e.preventDefault();
+        e.target.focus({ preventScroll: true });
+    });
     // Enter and Space on a name open it. Space would scroll the page, and holding the key must not open it again.
     place.addEventListener('keydown', (e) => {
+        shift = e.shiftKey && e.target.matches('.file-check');
         if (e.repeat || !e.target.matches('.file-name') || !['Enter', ' ', 'Spacebar'].includes(e.key)) return;
         e.preventDefault();
         open(e.target);
     });
     place.addEventListener('change', (e) => {
-        if (e.target.matches('.file-check')) toggleFileSelected(e.target.dataset.id, e.target.checked);
+        if (e.target.matches('.file-check')) toggleFileSelected(e.target.dataset.id, e.target.checked, upTo);
     });
     // Right-click a row/tile -> the context menu with every permitted action.
     place.addEventListener('contextmenu', (e) => {
@@ -19389,11 +19399,17 @@ function wireFileItemHandlers(place) {
     });
 }
 
-function toggleFileSelected(id, on) {
+// `upTo`: with everything between it and the box ticked before, as the list stands now, on the page or not.
+function toggleFileSelected(id, on, upTo) {
     if (!(state.selectedFileIds instanceof Set)) state.selectedFileIds = new Set();
-    if (on) state.selectedFileIds.add(id); else state.selectedFileIds.delete(id);
-    document.querySelectorAll(`.file-check[data-id="${id}"]`).forEach((box) => {
-        markFileSelected(box.closest('tr, .file-tile'), on);
+    const items = upTo ? state.visibleFiles || [] : [];
+    const [from, to] = [state.filesTicked, id].map((it) => items.findIndex((i) => i.id === it)).sort((a, b) => a - b);
+    const ids = new Set([id]);
+    if (from >= 0) items.slice(from, to + 1).forEach((i) => { if (!i.in_progress && !i.system_role) ids.add(i.id); });
+    ids.forEach((it) => { if (on) state.selectedFileIds.add(it); else state.selectedFileIds.delete(it); });
+    state.filesTicked = id;
+    document.querySelectorAll('.file-check[data-id]').forEach((box) => {
+        if (ids.has(box.dataset.id)) markFileSelected(box.closest('tr, .file-tile'), on);
     });
     updateFilesBulkBar();
 }
