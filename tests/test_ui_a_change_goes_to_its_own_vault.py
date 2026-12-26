@@ -454,6 +454,9 @@ def test_a_vault_that_does_not_open_gives_the_one_before_back_with_its_password(
         page.evaluate("(id) => { window.__opened = openVault(id).then(() => 'done'); }", second["id"])
         page.fill(".modal.active input[type=password]", "neither of them")
         page.keyboard.press("Enter")
+        # A wrong password keeps the question, and whoever leaves it is back in the vault before.
+        expect(page.locator("#confirm-modal-problem")).to_be_visible()
+        page.click("#confirm-modal-cancel-btn")
     assert page.evaluate("() => window.__opened") == "done"
     _still_its_own(page, first)
     # And it goes on working: its files are asked for with what it gave, and come.

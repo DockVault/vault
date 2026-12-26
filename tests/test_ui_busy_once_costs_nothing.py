@@ -537,6 +537,9 @@ def test_a_vault_whose_password_is_not_given_leaves_the_open_one_whole(page: Pag
         else:
             field.fill("not the password")
             field.press("Enter")
+            expect(page.locator("#confirm-modal-problem")).to_be_visible(timeout=15000)      # it is asked again
+            assert page.evaluate(HERE) == before
+            page.keyboard.press("Escape")
         expect(page.locator(".modal.active")).to_have_count(0, timeout=15000)
         page.wait_for_timeout(1000)
         _whole(page, before, first)

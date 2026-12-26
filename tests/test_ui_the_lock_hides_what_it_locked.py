@@ -143,8 +143,9 @@ def test_a_dialog_over_the_vault_keeps_what_is_typed_and_shows_it_after_the_unlo
 
 @pytest.mark.parametrize("before", [None, "Earlier-Passw0rd!"], ids=["it had none", "it had another"])
 def test_a_password_set_while_the_key_was_locked_is_asked_for_after_the_unlock(opened, person, before):  # noqa: F811
-    """The key alone does not open the vault then: there is a field for the password, and the dialog that was open is
-    over it. Mutation: the unlock says that a password is required, with nowhere to type it: caught."""
+    """The key alone does not open the vault then: there is a field for the password, with nothing over it, and the
+    dialog that was open is back with its words once the password is typed. Mutation: the unlock says that a password is
+    required, with nowhere to type it: caught."""
     page, (_, client) = opened, person
     vault = page.evaluate("() => state.currentVault.id")
 
@@ -174,9 +175,11 @@ def test_a_password_set_while_the_key_was_locked_is_asked_for_after_the_unlock(o
         expect(page.locator("#vault-covered-title")).to_have_text(
             "This vault's password was changed" if before else "This vault now has a password", timeout=15000)
         expect(page.locator("#vault-covered-password")).to_be_visible()
+        expect(page.locator("#rename-name-input")).to_be_hidden()
+        give("Another-Passw0rd!")
+        expect(page.locator("#rename-name-input")).to_be_visible()
         expect(page.locator("#rename-name-input")).to_have_value("half a new na")
         page.click("#rename-close-btn")
-        give("Another-Passw0rd!")
     finally:
         for now in ("Another-Passw0rd!", before):
             client.put(f"/vaults/{vault}/password", json={"current_password": now, "new_password": None})

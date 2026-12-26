@@ -23433,9 +23433,13 @@ function showRenameDialog(currentName, type) {
         };
         const onWarnProceed = () => finish(recombined());
         const onExtDbl = () => { extInput.readOnly = false; extHint.hidden = true; extInput.focus(); extInput.select(); };
+        // Its keys only while it is the dialog on top: over it, or while it is out of sight under the vault's question
+        // for its password, they are somebody else's. A button in it, and the line that asks for the vault's password,
+        // answer Enter themselves.
         const onKey = (e) => {
+            if (window.Dialogs && window.Dialogs.top() !== modal) return;
             if (e.key === 'Escape') { e.preventDefault(); finish(null); }
-            else if (e.key === 'Enter') {
+            else if (e.key === 'Enter' && !e.target.closest('button, .stay-line')) {
                 e.preventDefault();
                 if (!warnEl.hidden) onWarnProceed(); else doSave();
             }

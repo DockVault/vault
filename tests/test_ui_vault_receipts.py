@@ -207,6 +207,42 @@ def test_at_the_latest_end_the_vault_asks_and_says_why(page: Page, admin_creds, 
     _is_open(page)
 
 
+def test_the_dialog_that_renames_takes_no_key_that_is_not_its_own(page: Page, admin_creds, vault):
+    """It listens to the whole page. Neither the password typed into the line in it, nor the one typed while it is out
+    of sight, gives the file the half name; and its own Cancel does not. Mutations: each of the two conditions taken
+    back: caught."""
+    sent = []
+    page.on("request", lambda r: sent.append(r.url) if r.method in ("PUT", "PATCH", "POST") and "/files/" in r.url
+            else None)
+    _enter(page, admin_creds, vault, seconds=62)
+    item = page.evaluate("() => state.currentFiles[0].id")
+    page.evaluate("(id) => { renameVaultItem(id, 'plan.txt', 'file'); }", item)
+    name, dialog = page.locator("#rename-name-input"), page.locator("#rename-modal")
+    expect(name).to_be_focused()
+    page.wait_for_timeout(150)                  # the dialog places its caret a moment after it opened
+    name.fill("half a na")
+    expect(dialog.locator(LINE)).to_be_visible(timeout=15000)
+    page.fill("#stay-line-password", "a typing error")
+    page.press("#stay-line-password", "Enter")
+    expect(page.locator("#stay-line-says")).to_have_text("That is not the password of this vault.")
+    expect(name).to_have_value("half a na")
+    expect(dialog).to_be_visible()
+    field = page.locator("#vault-covered-password")
+    expect(field).to_be_visible(timeout=80_000)
+    expect(dialog).to_be_hidden()
+    page.evaluate("() => { window.__seconds = 43200; }")
+    field.press("Escape")
+    field.fill(PASSWORD)
+    field.press("Enter")
+    expect(dialog).to_be_visible(timeout=15000)
+    expect(name).to_have_value("half a na")
+    page.press("#rename-cancel", "Enter")
+    expect(dialog).to_be_hidden()
+    _is_open(page)
+    expect(page.locator("#vault-files-table-body")).to_contain_text("plan.txt")
+    assert sent == []
+
+
 @pytest.mark.parametrize("width", [1280, 360])
 def test_a_dialog_over_the_vault_makes_way_for_the_question_and_comes_back(page: Page, admin_creds, vault, width):
     """With what is typed in it. Mutation: it stays over the question: caught, the password could be typed nowhere."""
