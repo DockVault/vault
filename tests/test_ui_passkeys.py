@@ -1,7 +1,8 @@
 """Passkeys in the browser (static/js/passkeys.js and its callers in app.js) against a running vault, with Chromium's
-virtual authenticator (the DevTools WebAuthn domain): a person adds a first passkey from Your account (proving the
-password), signs in with it from the button without a username, renames and removes it under the step-up proved with
-the passkey itself; an administrator's passkey leads to the password step and then serves as the second factor.
+virtual authenticator, and a software one in the other browsers (tests/_webauthn_page_reader.py): a person adds a first
+passkey from Your account (proving the password), signs in with it from the button without a username, renames and
+removes it under the step-up proved with the passkey itself; an administrator's passkey leads to the password step and
+then serves as the second factor.
 
 Needs the vault at a localhost address (a secure context) that is its configured address (the first ALLOWED_HOSTS
 entry): its host is the relying-party id."""
@@ -12,6 +13,7 @@ from playwright.sync_api import Page, expect
 from _account_window import open_account
 from _sf_helpers import confirm_with_the_password
 from _users_ui import search_users
+from _webauthn_page_reader import knows_passkeys, session
 from conftest import ADMIN_SURFACE_URL, as_one_that_never_set_one_up, personal
 from _ui_hand_over import expect_reason, mark_old, replaced, still_old, wait_new_page
 
@@ -25,10 +27,11 @@ def _skipped_where_no_passkey_can_be_made(base_url):
 
 
 @pytest.fixture(autouse=True)
-def _a_stack_where_a_passkey_can_be_made(base_url):
+def _a_stack_where_a_passkey_can_be_made(base_url, context):
     """Every test here makes or uses a passkey. A vault with no configured address refuses them all (and has its own
     tests for that), so on such a stack these are skipped, with the reason, instead of failing one by one."""
     _skipped_where_no_passkey_can_be_made(base_url)
+    knows_passkeys(context)
 
 
 @pytest.fixture
@@ -38,7 +41,7 @@ def authenticator(page: Page, base_url, browser_name):
     _skipped_where_no_passkey_can_be_made(base_url)
     if browser_name != "chromium":
         pytest.skip("only Chromium has an authenticator for tests")
-    cdp = page.context.new_cdp_session(page)
+    cdp = session(page)
     cdp.send("WebAuthn.enable")
     made = cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
         "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,

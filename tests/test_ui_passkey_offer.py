@@ -1,8 +1,9 @@
 """The offer of a passkey after a sign-in (static/js/passkey-offer.js) in a browser, against a running vault, with
-Chromium's virtual authenticator as the device's own fingerprint reader: the card is taken with one press, and the
-password alone goes on signing in on a browser that has no passkey; who and what gets no card; what the card waits
-for, and that it does not come under a hand that is on its way; "Not now" and "Don't ask again" on a second device; and
-under Your account the same with one press, the choice when a passkey is added by hand, and the switch beside each.
+Chromium's virtual authenticator as the device's own fingerprint reader, and a software one in the other browsers
+(tests/_webauthn_page_reader.py): the card is taken with one press, and the password alone goes on signing in on a
+browser that has no passkey; who and what gets no card; what the card waits for, and that it does not come under a hand
+that is on its way; "Not now" and "Don't ask again" on a second device; and under Your account the same with one press,
+the choice when a passkey is added by hand, and the switch beside each.
 
 Needs the vault at a localhost address that is its configured address, as tests/test_ui_passkeys.py does.
 PASSKEY_OFFER_SHOTS names a folder for pictures of the card, when set."""
@@ -16,6 +17,7 @@ from playwright.sync_api import Page, expect
 from _account_window import show_tab
 from _sf_helpers import enrolled_admin, step_up_receipt
 from _ui_hand_over import mark_old, wait_new_page
+from _webauthn_page_reader import knows_passkeys, session
 from conftest import ApiClient, BASE_URL, as_one_that_never_set_one_up
 from test_ui_accessibility import _findings, _said
 from test_ui_e2e import _gen_ssh_pubkey
@@ -99,6 +101,7 @@ def _take(page: Page):
 def _another_browser(browser, **more):
     """A second device: a browser that shares nothing with the first, and has no fingerprint reader."""
     context = browser.new_context(base_url=BASE_URL, ignore_https_errors=True, **more)
+    knows_passkeys(context)
     context.add_init_script(NO_OFFER)
     return context
 
@@ -212,7 +215,7 @@ def test_no_card_on_a_device_that_does_not_check_its_owner_itself(page: Page, no
     asked = []
     page.on("request", lambda r: asked.append(r.method) if r.url.endswith("/passkeys/offer") else None)
     if reader == "a key on a cable":
-        cdp = page.context.new_cdp_session(page)
+        cdp = session(page)
         cdp.send("WebAuthn.enable")
         cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
             "protocol": "ctap2", "transport": "usb", "hasResidentKey": True, "hasUserVerification": True,
@@ -235,7 +238,7 @@ def test_dont_ask_again_holds_on_another_device(page: Page, browser, no_offer, a
     other = _another_browser(browser)
     try:
         second = other.new_page()
-        cdp = other.new_cdp_session(second)
+        cdp = session(second)
         cdp.send("WebAuthn.enable")
         cdp.send("WebAuthn.addVirtualAuthenticator", {"options": {
             "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
