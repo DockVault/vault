@@ -26,6 +26,7 @@
         method, silent: true, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const BETWEEN_LOOKS = 5000;
+    const SPREAD = 3000;                            // an event of 200 people changes: not all their pages ask at once
     const page = () => document.getElementById('calendar-root');
     const section = () => document.getElementById('calendar-section');
     const inFront = () => Boolean(section() && section().classList.contains('active') && !document.hidden);
@@ -118,6 +119,7 @@
             if (nav) nav.style.display = offered() ? 'flex' : 'none';
             if (typeof reconcileNavGroupLabels === 'function') reconcileNavGroupLabels();
             if (typeof navDecided === 'function') navDecided('calendar');
+            if (offered()) askWhatWaits();
         })().finally(() => { if (generation === C.generation) C.loading = null; });
         return C.loading;
     }
@@ -191,11 +193,15 @@
         C.open = Boolean(zkState.privateKey);
         sitDown();
         C.side = el('div', 'cal-beside');
+        const above = el('div', 'cal-waits');
+        C.line = window.CalendarWaits.mount(above, {
+            zone: () => C.habits.zone, now: () => Date.now(), open: (id, start) => goTo(id, start),
+        });
         const place = el('div');
         root.replaceChildren(place);
         place.addEventListener('keydown', undoKey);
         C.views = window.CalendarViews.mount(place, {
-            ...viewHabits(), side: C.side, range: (range) => { C.range = range; load(); },
+            ...viewHabits(), above, side: C.side, range: (range) => { C.range = range; load(); },
             open: (item) => show(() => C.events.look(item.event, item.start), item.id),
             answer: (item) => show(() => C.events.look(item.event, item.start), item.id),
             create: (when) => write((events) => events.create(begins(when))),
@@ -208,7 +214,12 @@
         C.events = windows();
         readKinds();
         load();                                     // the views named their days while they were being made
-        C.timer = setInterval(() => { if (inFront()) load(true); }, LOOK_AGAIN);
+        askWhatWaits();
+        C.timer = setInterval(() => {
+            if (!inFront()) return;
+            load(true);
+            if (waiting()) askWhatWaits();          // what is over waits no more
+        }, LOOK_AGAIN);
     }
     // What reads and writes the events: from the first time it is needed until the sign-out.
     function sitDown() {
@@ -233,7 +244,11 @@
             working: C.habits.workdays.length > 0, told: C.habits.told, keptDays: C.config.limits.kept_days },
         search: async (text) => (await api('GET', `/chat/people?q=${encodeURIComponent(text)}`)).people
             .map((one) => ({ id: one.id, name: one.username })),
-        unlock, saved: () => { C.loaded = load(); }, moved,
+        unlock, moved,
+        saved: () => {
+            C.loaded = load();
+            askWhatWaits();
+        },
         says: (text) => showToast(text, 'success', 10000),
         kinds: { now: () => C.kinds, kept(sheet) { C.kinds = sheet; draw(); } },
         kept(book) {
@@ -333,10 +348,48 @@
         for (const id of [...C.sheets.keys()].slice(0, -KEEP)) if (!shown.has(id)) C.sheets.delete(id);
     }
     function look() {
+        if (document.hidden || !offered()) return;
+        askWhatWaits();
         if (C.views && inFront()) {
             load();
             readKinds();
-        } else if (!document.hidden) follow([], false);         // a window over another page looks for itself
+        } else follow([], false);                               // a window over another page looks for itself
+    }
+
+    // ---- what waits for the person ----
+
+    const waiting = () => (C.waits ? C.waits.answers.count + C.waits.suggestions.count : 0);
+    // On every page, for the number in the menu. What they are is read only where it is shown. Where no answer comes,
+    // what was known stays.
+    async function askWhatWaits() {
+        const { generation } = C;
+        const turn = C.asked = (C.asked || 0) + 1;
+        const over = () => generation !== C.generation || turn !== C.asked;
+        try {
+            const waits = await api('GET', '/calendar/waiting');
+            if (over()) return;
+            C.waits = waits;
+            const n = waiting();
+            if (window.Live) window.Live.setCount('calendar', n, `${n} ${n === 1 ? 'waits' : 'wait'} for you`);
+            if (!C.views) return;
+            drawWhatWaits();
+            const old = [...waits.answers.events, ...waits.suggestions.events]
+                .filter(({ id, tag }) => (C.sheets.get(id) || {}).tag !== tag).map(({ id }) => id);
+            const read = old.length ? await C.desk.read(old) : [];
+            if (over()) return;
+            read.forEach(keep);
+            drawWhatWaits();
+        } catch (_) { /* the line says how many there are, where that is known */ }
+    }
+    function drawWhatWaits() {
+        C.line.set(C.waits, (id) => (C.sheets.has(id) ? C.sheets.get(id).sheet : null));
+    }
+    // An event of the line: the calendar goes to its day, and it opens over that.
+    function goTo(id, start) {
+        const { event } = C.sheets.get(id).sheet;
+        if (start) C.views.show(null, T.local(start * 1000, event.all_day ? 'UTC' : C.habits.zone).day);
+        const times = itemsOf(C.sheets.get(id).sheet).length;
+        show(() => C.events.look(id, start), times > 1 ? `${id} ${start}` : id);
     }
     // The person's own kinds. Without them every event has the same colour, and that is all.
     async function readKinds() {
@@ -359,7 +412,7 @@
             C.soon = null;
             C.looked = Date.now();
             look();
-        }, Math.max(300, (C.looked || 0) + BETWEEN_LOOKS - Date.now()));
+        }, Math.max(300, (C.looked || 0) + BETWEEN_LOOKS - Date.now()) + (inFront() ? 0 : Math.random() * SPREAD));
     }
 
     // ---- a word in the corner ----
@@ -433,7 +486,9 @@
         C.shown = C.shown.filter((id) => C.sheets.has(id));
         if (!open) C.kinds = null;
         draw();
+        drawWhatWaits();
         load();
+        askWhatWaits();
         readKinds();
     }
 

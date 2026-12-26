@@ -28,6 +28,7 @@ READ_AT_ONCE = 50
 NOTES_AT_ONCE = 100
 KEYS_AT_ONCE = cal.MOST_PEOPLE
 LEFT_SHOWN = 100
+WAITING_SHOWN = 20
 READ_BYTES = 1024 * 1024            # of one answer; one event always fits
 # What an event takes of an answer, about: itself with its key, and each person, time, answer and note beside its text.
 AN_EVENT, A_PERSON, A_TIME, AN_ANSWER, A_NOTE = 4096, 192, 32, 80, 7168
@@ -62,8 +63,12 @@ class Tagged(NamedTuple):
 
 def _tag(event, mine, own: bool) -> str:
     """Another value after any change that ``mine``'s person can see, but for another username."""
+    return _words_of_tag(event, mine.mark, own)
+
+
+def _words_of_tag(event, mark: str, own: bool) -> str:
     return ".".join((str(event.revision), event.text_sha384[:12], event.mark, *([event.organiser_mark] if own else []),
-                     mine.mark))
+                     mark))
 
 
 def _window(db, user, first: datetime, last: datetime):
@@ -90,6 +95,44 @@ def window(db, user, first: datetime, last: datetime) -> List[Tagged]:
         load_only(CalendarEvent.revision, CalendarEvent.text_sha384, CalendarEvent.mark, CalendarEvent.organiser_mark,
                   CalendarEvent.organiser_id), load_only(CalendarPerson.mark)).order_by(CalendarEvent.id)
     return [Tagged(str(event.id), _tag(event, mine, event.organiser_id == user.id)) for event, mine in rows]
+
+
+# --------------------------------------------------------------------------- what waits for somebody
+
+class Waiting(NamedTuple):
+    count: int
+    events: List[Tagged]                # the soonest, WAITING_SHOWN at most
+
+
+def waiting(db, user) -> Dict[str, Waiting]:
+    """What still to come waits for ``user``: ``answers``, the events they are invited to and have said nothing to
+    since it was asked last; ``suggestions``, their own in which somebody suggests another time. An answer to one time
+    of a series counts as one, since they have seen what they are invited to. Nothing waits in what is cancelled, or in
+    an event whose organiser has no account any more: nobody would hear the answer."""
+    from sqlalchemy import exists, or_, select
+    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime
+    require(user)
+    now = datetime.utcnow()
+    its = select(CalendarTime.starts_at).where(CalendarTime.event_id == CalendarEvent.id)
+    ahead = its.where(CalendarTime.ends_at > now, CalendarTime.what == 0)
+    valid = exists().where(CalendarAnswer.event_id == CalendarEvent.id,
+                           CalendarAnswer.revision >= CalendarEvent.asked_revision)
+    soonest = ahead.order_by(CalendarTime.starts_at).limit(1).scalar_subquery()
+    open_ = db.query(CalendarEvent.id, CalendarEvent.revision, CalendarEvent.text_sha384, CalendarEvent.mark,
+                     CalendarEvent.organiser_mark, CalendarPerson.mark.label("mine")).join(
+        CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
+        CalendarPerson.user_id == user.id, CalendarEvent.state != cal.CANCELLED,
+        CalendarEvent.month_to >= month_of(now), or_(ahead.exists(), ~its.exists()))
+    found = {}
+    for name, query in (
+            ("answers", open_.filter(CalendarEvent.organiser_id != user.id,         # and there is one
+                                     ~valid.where(CalendarAnswer.user_id == user.id))),
+            ("suggestions", open_.filter(CalendarEvent.organiser_id == user.id,
+                                         valid.where(CalendarAnswer.suggestion == cal.MADE)))):
+        rows = query.order_by(soonest.is_(None), soonest, CalendarEvent.id).limit(WAITING_SHOWN + 1).all()
+        found[name] = Waiting(len(rows) if len(rows) <= WAITING_SHOWN else query.count(), [
+            Tagged(str(row.id), _words_of_tag(row, row.mine, name == "suggestions")) for row in rows[:WAITING_SHOWN]])
+    return found
 
 
 # --------------------------------------------------------------------------- the events

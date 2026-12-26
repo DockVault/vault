@@ -123,7 +123,8 @@ class People:
             return
         raw = route.request.post_data
         write = route.request.method != "GET" and rest.startswith("calendar/events")
-        if self.lose == "next" or (self.lose == "before" and write):
+        # What a page asks beside its work is not what a test loses.
+        if self.lose == "next" and rest != "calendar/waiting" or (self.lose == "before" and write):
             self.lose = None
             route.abort()
             return

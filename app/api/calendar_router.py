@@ -363,6 +363,16 @@ async def calendar_window(first: datetime = Query(alias="from"), last: datetime 
                            db, current_user, *bounds())]})
 
 
+@router.get("/calendar/waiting")
+def what_waits(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """What waits for the caller, of what is still to come: ``answers``, invitations they have not answered, and
+    ``suggestions``, events of theirs for which somebody suggests another time. Each with how many there are
+    (``count``) and the soonest of them as ``id`` and ``tag``."""
+    found = _run(db, current_user, READ_LIMIT, lambda: calendar_read.waiting(db, current_user))
+    return {name: {"count": its.count, "events": [one._asdict() for one in its.events]}
+            for name, its in found.items()}
+
+
 @router.post("/calendar/read")
 async def calendar_events(body: Ids, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The events ``ids`` the caller is in, whole, as they stand at one moment; ``more``: ids to ask for again, where

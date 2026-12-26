@@ -320,6 +320,7 @@ def test_without_a_calendar_every_route_refuses(r):
              ("PUT", f"/calendar/events/{id_}/answer", {**_saw(r, id_, 1), "answer": "yes"}),
              ("GET", f"/calendar/events/{id_}/notes", None), ("POST", f"/calendar/events/{id_}/leave", None),
              ("POST", f"/calendar/events/{id_}/come-back", None), ("GET", "/calendar/left", None),
+             ("GET", "/calendar/waiting", None),
              ("PUT", f"/calendar/events/{id_}/way-back", {"person": str(r.bob), "open": False}),
              ("POST", "/calendar/leave-all", {"organiser": str(r.bob)}),
              ("POST", "/calendar/public-keys", {"people": [str(r.bob)]}),

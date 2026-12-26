@@ -203,7 +203,7 @@
         body.append(side, main);
         root.classList.add('cal');
         root.classList.toggle('has-side', Boolean(O.side));
-        root.replaceChildren(bar, body, status, help);
+        root.replaceChildren(bar, ...[O.above].filter(Boolean), body, status, help);
 
         const view = () => (NARROW.matches && (S.view === 'work' || S.view === 'week') ? 'day' : S.view);
         const say = (text) => { status.textContent = text; };

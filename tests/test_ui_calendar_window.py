@@ -19,6 +19,7 @@ MORE = ("static/js/dialogs.js", "static/js/calendar_icons.js", "static/js/calend
         "static/js/calendar_find.js",
         "static/js/calendar_vote.js", "static/js/calendar_form.js", "static/js/calendar_kinds.js",
         "static/js/calendar_habits.js", "static/js/calendar_files.js", "static/js/calendar_bring.js",
+        "static/js/calendar_waits.js",
         "static/js/calendar_window.js")
 OPEN = """async ([name, id, who, what, readers, now, habits]) => {
     window.saved = [];

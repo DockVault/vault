@@ -4,6 +4,7 @@ here; everything else is the page's own.
 """
 import json
 import re
+from datetime import datetime
 
 import pytest
 from _calendar_page import _answer as page_files
@@ -13,6 +14,7 @@ from playwright.sync_api import expect
 from test_ui_calendar_window import ANSWER, MORE, _names, _series
 
 from app.core import calendar_format as cf
+from app.core import calendar_read
 
 APP = """([name, id]) => {
     window.said = [];
@@ -39,6 +41,11 @@ APP = """([name, id]) => {
         document.body.append(box);
         return box;
     };
+    window.Live = { chime() {}, setCount(section, n) {
+        const at = document.getElementById(`nav-${section}-count`);
+        at.hidden = !n;
+        at.textContent = n || '';
+    } };
     window.navigateToSection = (where) => window.said.push(`to ${where}`);
     window.lock = () => { window.zkState.privateKey = null; window.Calendar.keyChanged(); };
 }"""
@@ -94,8 +101,10 @@ class Page:
 
 
 @pytest.fixture
-def people(r, page):  # noqa: F811
+def people(r, page, monkeypatch):  # noqa: F811
     _names(r)
+    monkeypatch.setattr(calendar_read, "datetime", type("Clock", (datetime,), {
+        "utcnow": classmethod(lambda cls: datetime(2027, 3, 1, 6))}))           # the server's clock is the page's
     page.set_viewport_size({"width": 1280, "height": 900})
     page.clock.set_fixed_time(at("2027-03-01", "08:00") / 1000)
     page.set_default_timeout(6000)
@@ -725,6 +734,107 @@ def test_the_window_over_another_page_follows_too(people):  # noqa: F811
     people.save("ada", people.draft("ada", id_, title="Dinner"))
     people.page.evaluate("() => Calendar.onEvent()")
     page.titled("Dinner")
+
+
+# ---- what waits for an answer ----
+
+def _suggests(people, name, id_, day):
+    people.do(name, ANSWER, id_, {"answer": "no", "text": "", "proposes": [
+        at(day, "09:00") // 1000, at(day, "10:00") // 1000]})
+
+
+def _in_the_menu(page):
+    return page.page.locator("#nav-calendar-count")
+
+
+def _line(page):
+    return page.root.locator(".cal-waits")
+
+
+def test_an_invitation_is_said_above_the_days_and_in_the_menu_until_it_is_answered(people):  # noqa: F811
+    """It was seen only by whoever happened to look at its week. Pressed, the calendar goes there and it opens.
+    Mutations: nothing is asked for on other pages, the days stay where they are, the answer leaves the line: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[{"day": "2027-03-24", "clock": "09:00", "minutes": 60,
+                                                            "zone": "Europe/Athens"}]))
+    page = Page(people, "bob")
+    expect(_in_the_menu(page)).to_have_text("1")
+    assert page.asked("/calendar/read") == [], "no text is read for a number"
+    page.open()
+    expect(page.event("Lunch")).to_have_count(0)
+    line = _line(page).get_by_role("button", name="1 invitation waits for your answer")
+    line.click()
+    page.titled("Lunch")
+    expect(page.event("Lunch")).to_be_visible()
+    page.window.get_by_role("button", name="Yes", exact=True).click()
+    expect(_line(page)).to_be_hidden()
+    expect(_in_the_menu(page)).to_be_hidden()
+    page.shut()
+    expect(page.event("Lunch")).to_be_focused()
+    assert people.read("bob", id_)["event"]["people"]
+
+
+def test_another_time_that_somebody_suggests_is_said_to_the_organiser(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob", "dan", title="Budget meeting"))
+    page = Page(people, "ada").open()
+    expect(_line(page)).to_be_hidden()
+    _suggests(people, "dan", id_, "2027-03-02")
+    people.page.evaluate("() => Calendar.onEvent()")
+    expect(_line(page).get_by_role("button")).to_have_text("dan suggests another time for Budget meeting")
+    _suggests(people, "bob", id_, "2027-03-03")
+    page.again()
+    expect(_line(page).get_by_role("button")).to_have_text("bob and dan suggest another time for Budget meeting")
+    _line(page).get_by_role("button").click()
+    page.window.locator(".cal-person", has_text="dan").get_by_role("button", name="Take this time").click()
+    page.window.get_by_role("button", name="Take this time", exact=True).last.click()
+    expect(_line(page)).to_be_hidden()
+
+
+def test_several_open_a_short_list_the_soonest_first(people):  # noqa: F811
+    for day, title in (("2027-03-09", "Second"), ("2027-04-07", "Third"), ("2027-03-02", "First")):
+        people.save("ada", people.new("ada", "bob", title=title, when=[
+            {"day": day, "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}]))
+    page = Page(people, "bob").open()
+    button = _line(page).get_by_role("button", name="3 invitations wait for your answer")
+    rows = _line(page).get_by_role("list").get_by_role("button")
+    expect(rows).to_have_count(0)
+    button.press("Enter")
+    expect(button).to_have_attribute("aria-expanded", "true")
+    expect(rows).to_have_text([re.compile(f"^{title}.*from ada$") for title in ("First", "Second", "Third")])
+    expect(rows.nth(1)).to_contain_text("Tue 9 Mar, 09:00")
+    page.page.keyboard.press("Tab")
+    expect(rows.first).to_be_focused()
+    rows.nth(2).click()
+    page.titled("Third")
+    page.window.get_by_role("button", name="Maybe", exact=True).click()
+    expect(_line(page).get_by_role("button", name="2 invitations wait for your answer")).to_be_visible()
+    page.shut()
+    expect(_line(page).get_by_role("button", name="2 invitations wait for your answer")).to_be_visible()
+    expect(rows).to_have_count(2)                               # it stays open for the next one
+
+
+def test_while_the_key_is_locked_the_line_names_who_and_not_what(people):  # noqa: F811
+    for title in ("Lunch", "Dinner"):
+        people.save("ada", people.new("ada", "bob", title=title))
+    page = Page(people, "bob").open()
+    _line(page).get_by_role("button").click()
+    expect(_line(page).get_by_role("list")).to_contain_text("Dinner")
+    people.page.evaluate("() => window.lock()")
+    rows = _line(page).get_by_role("list").get_by_role("button")
+    expect(rows).to_have_text([re.compile("^An invitation from ada")] * 2)
+    expect(page.root).not_to_contain_text("Dinner")
+
+
+def test_what_waits_is_not_said_to_be_nothing_while_it_is_not_known(people):  # noqa: F811
+    """No answer comes: what was known stays, and where nothing was, nothing is said."""
+    people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob").open()
+    expect(_in_the_menu(page)).to_have_text("1")
+    people.page.evaluate("() => { const real = window.apiRequest; window.apiRequest = async (path, ...more) => {"
+                         " if (path === '/calendar/waiting') throw new Error('No.'); return real(path, ...more); }; }")
+    page.again()
+    expect(_in_the_menu(page)).to_have_text("1")
+    expect(_line(page).get_by_role("button")).to_have_count(1)
+    assert people.page.evaluate("() => window.said") == []
 
 
 def test_an_event_changed_many_times_over_makes_no_page_look_as_often(people):  # noqa: F811
