@@ -1468,6 +1468,7 @@ def case_file_content(case_id: uuid.UUID, file_id: uuid.UUID, request: Request,
                 async for piece in iterate_in_threadpool(pieces):
                     for part in in_parts(piece):
                         yield part
+                    piece = part = None     # not held on to while the next one is read
             finally:
                 piece = part = None     # an error that came through here keeps this frame, and what it names
 
@@ -1497,6 +1498,7 @@ def case_file_content(case_id: uuid.UUID, file_id: uuid.UUID, request: Request,
             if viewing.ended():
                 break
             yield piece
+            del piece       # not held on to while the next one is read
     return shown(whole(), headers={**headers, "Content-Length": str(download.total_length)})
 
 
@@ -1715,6 +1717,7 @@ def fetch_case_export(case_id: uuid.UUID, export_id: uuid.UUID, request: Request
                 # No long part: an answer without a length has each joined to its frame, one more copy of it.
                 for part in in_parts(piece, WHOLE_BYTES) if piece else ():
                     yield part
+                piece = part = None         # not held on to while the next one is read
         finally:
             piece = part = None     # an error that came through here keeps this frame, and what it names
             # A stream stopped by the client, or never started, ends here too: recorded, off the event loop. Under a

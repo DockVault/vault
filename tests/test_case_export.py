@@ -16,6 +16,7 @@ import hashlib
 import inspect
 import io
 import json
+import os
 import shutil
 import subprocess
 import tracemalloc
@@ -646,6 +647,29 @@ def test_memory_stays_bounded_with_a_multi_gigabyte_file(db, people, storage, co
     assert b"PK\x06\x06" in tail and b"PK\x06\x07" in tail, "the archive ends with ZIP64 records"
     (row,) = _rows(db, "case_export_completed")
     assert row.details["bytes"] == size
+
+
+def test_a_record_is_let_go_of_as_it_goes_into_the_archive(db, people, storage, codes, monkeypatch):
+    """So that the next one is not read beside it. Mutation: the archive's loop keeps its name."""
+    before = []
+
+    class Records(_Huge):
+        def pieces(self):
+            for _ in range(4):
+                before.append(tracemalloc.get_traced_memory()[0])
+                yield os.urandom(self.size)
+    f = _file(db, storage, people.v1, name="disk.img", content=b"x")
+    case = _case(db, people, _vaults(people.v1), can_export=True)
+    parts, _export_id = _stream(db, people, case, [f])
+    monkeypatch.setattr(ce, "_open_stored", lambda factory, entry, now: Records(5 * 1024 ** 2))
+    tracemalloc.start()
+    try:
+        for piece in parts:
+            del piece
+    finally:
+        tracemalloc.stop()
+        parts.close()
+    assert len(before) == 4 and max(before) < 2 * 1024 ** 2, before
 
 
 # --------------------------------------------------------------------------- how it is made

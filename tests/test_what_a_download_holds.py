@@ -144,6 +144,7 @@ class World:
                     with world.open() as download, archive.open("plan.bin", "w", force_zip64=True) as out:
                         for piece in download.pieces():
                             out.write(piece)
+                            del piece
                             yield sink.take()
                 yield sink.take()
 
@@ -315,6 +316,41 @@ def _held(world, road, ends, first=0, record=RECORD):
     return standing, left
 
 
+@pytest.mark.parametrize("record", [RECORD, SHORTER], ids=["long records", "short records"])
+@pytest.mark.parametrize("road", ROADS)
+def test_the_record_that_went_out_is_let_go_of_before_the_next_is_read(world, road, record):
+    """What is held at most while a client reads on: a record as it is stored and as it goes out, and not the one before
+    as well. Mutations: what is stored cut by a copy; the record named by the reader, by the check of the whole file, by
+    the body, by the archive; the one before kept for a range until the next is there."""
+    path, headers, kind = ROADS[road]
+    world.store(RECORD * RECORDS // record, record, kind)
+    with _served(world) as server, _counting() as held:
+        with contextlib.closing(_ask(server, path, headers)) as c:
+            taken, into = 0, bytearray(65536)
+            while taken < 2 * RECORD:
+                taken += c.recv_into(into)
+            tracemalloc.reset_peak()
+            while c.recv_into(into):
+                pass
+            most = tracemalloc.get_traced_memory()[1] - tracemalloc.get_traced_memory()[0] + held()
+    beside = MIB if headers else 0                          # a range goes in windows, a few of them on their way
+    assert most < 2 * record + beside + MIB, f"{most:,} bytes at most"
+
+
+def test_a_window_of_a_zero_knowledge_file_is_let_go_of_before_the_next_is_read():
+    """Mutation: the reader's loop keeps its name."""
+    before = []
+
+    def read(size):
+        before.append(held())
+        return os.urandom(size) if len(before) < 4 else b""
+    with _counting() as held:
+        for window in vault_service._fixed_windows(SimpleNamespace(read=read)):
+            assert len(window) == MIB
+            del window
+    assert len(before) == 4 and max(before) < MIB // 2, before
+
+
 def _leaves(world, server, c):
     c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\1\0\0\0\0\0\0\0" if os.name != "nt" else b"\1\0\0\0")
     c.close()
@@ -356,10 +392,8 @@ def test_one_record_while_its_client_stands_and_none_once_it_left(world, road, f
     first piece kept for the length of the answer; a body not closed; a file whose pieces are not closed; every part a
     view of its record; a record of 1 MiB sent uncut."""
     standing, left = _held(world, road, _leaves, first, record)
-    records = 2 if road == "a case's export" else 1         # the record, and the archive's copy of it
     beside = MIB if ROADS[road][1] else 0                   # a range goes in windows, a few of them on their way
-    print(f"HELD {road:27} {record // MIB} {first // MIB} standing {standing / MIB:.2f} left {left / MIB:.2f}")
-    assert standing < records * record + beside + MIB, f"{standing:,} bytes while it stands"
+    assert standing < record + beside + MIB, f"{standing:,} bytes while it stands"
     assert left < LEFT, f"{left:,} bytes are still held"
 
 
@@ -778,6 +812,14 @@ def test_an_error_that_is_passed_on_holds_nothing_of_what_it_came_through(how):
         raise EncryptionError(len(record))
 
     def fails():
+        if how == "a group":
+            both = []
+            for one in (reads, lambda: int("no number")):
+                try:
+                    one()
+                except Exception as e:  # noqa: BLE001 - raised below, with the other
+                    both.append(e)
+            raise ExceptionGroup("both", both)      # out of the handling: neither is its context
         try:
             reads()
         except EncryptionError as first:
@@ -787,8 +829,6 @@ def test_an_error_that_is_passed_on_holds_nothing_of_what_it_came_through(how):
                 raise OSError("while it was handled")
             if how == "its cause":
                 raise OSError("from it") from first
-            if how == "a group":
-                raise ExceptionGroup("both", [OSError("another"), first]) from None
             try:
                 raise OSError("while it was handled")
             except OSError as second:

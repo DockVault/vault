@@ -4102,6 +4102,7 @@ def _fixed_windows(handle, window: int = 1024 * 1024):
         if not piece:
             return
         yield piece
+        del piece       # not held on to while the next one is read
 
 
 def _fernet_pieces(handle, decrypt_chunk_stream):

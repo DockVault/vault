@@ -87,6 +87,7 @@ def verified_stream(chunks, expected_checksum, promised=None):
                 raise ChecksumMismatch("The stored file is longer than the length recorded for it")
             if owed > 0:
                 yield piece
+                del piece       # not held on to while the next one is read
                 continue
         elif held is not None:
             yield held

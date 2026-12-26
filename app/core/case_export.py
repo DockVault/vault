@@ -909,6 +909,7 @@ class ExportStream:
                         hasher.update(piece)
                         size += len(piece)
                         self._partial = (entry.file_id, size)
+                        del piece       # the archive has it: not held on to while it goes out and the next one is read
                         yield sink.take()
                 self._partial = None
                 entry.size, entry.sha256 = size, hasher.hexdigest()

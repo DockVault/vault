@@ -21837,6 +21837,7 @@ async def _serve_public_link_download(token, file_id, request, db, presented_gra
                         yield part
                         download_mark.taken()
                         state["served"] += len(part)
+                    piece = part = None         # not held on to while the next one is read
                     await asyncio.sleep(0)
                 state["terminal_success"] = (not state["disconnected"] and state["served"] == total_size)
             except (ChecksumMismatch, ObjectChangedDuringRead, EncryptionError) as exc:
@@ -32765,6 +32766,7 @@ async def _serve_file(vault_id, file_id, request, file_password, current_user, d
                         for part in in_parts(piece):
                             yield part
                             served += len(part)
+                        piece = part = None         # not held on to while the next one is read
                         await asyncio.sleep(0)
                     terminal_success = (not cancellation_observed and not disconnected and not session_ended
                                         and served == total_size)

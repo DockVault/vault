@@ -871,7 +871,8 @@ class GcmChunkStreamReader:
                if self._version == GCM_STREAM_VERSION_V2
                else _chunk_stream_aad(self._vault_id, self._file_id, index))
         try:
-            return self._aesgcm.decrypt(record[:_GCM_NONCE_SIZE], record[_GCM_NONCE_SIZE:], aad)
+            # A view: a slice would be a second copy of the record while the third is made.
+            return self._aesgcm.decrypt(record[:_GCM_NONCE_SIZE], memoryview(record)[_GCM_NONCE_SIZE:], aad)
         except Exception:
             # The one failure the walk cannot pre-empt. Attribute it before calling it corruption:
             # an ordinary delete racing an ordinary read arrives here looking identical.
@@ -922,9 +923,10 @@ class GcmChunkStreamReader:
             if cached_index == index:
                 return plain
         cum = self._plaintext_offsets()
+        plain = None                    # the one looked at last; and room is made before the next is read
+        del self._cache[:max(0, len(self._cache) + 1 - self.records_kept)]
         plain = self._decrypt_at(index, self._data_start + 32 * index + cum[index])
         self._cache.append((index, plain))
-        del self._cache[:-self.records_kept]
         return plain
 
     def read_range(self, offset: int, length: int) -> bytes:
@@ -944,20 +946,19 @@ class GcmChunkStreamReader:
         out = bytearray()
         index = self._record_at(offset)
         while len(out) < end - offset and index < len(self._lengths):
-            plain = self._cached_record(index)
             start_in_record = max(0, offset - cum[index])
             wanted = (end - offset) - len(out)
-            out += plain[start_in_record:start_in_record + wanted]
+            out += memoryview(self._cached_record(index))[start_in_record:start_in_record + wanted]
             index += 1
         return bytes(out)
 
     def records(self):
-        """Yield each record's plaintext in order, holding one record at a time."""
+        """Yield each record's plaintext in order, holding none of them: a name for it would keep it while the next is
+        read."""
         offset = self._data_start
         for index in range(len(self._lengths)):
-            plain = self._decrypt_at(index, offset)
-            offset += 4 + self._lengths[index]
-            yield plain
+            at, offset = offset, offset + 4 + self._lengths[index]
+            yield self._decrypt_at(index, at)
 
 
 # --- Filename / MIME encryption at rest (Standard vaults) -------------------
