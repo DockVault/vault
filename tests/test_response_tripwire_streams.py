@@ -479,14 +479,18 @@ def _read_apart(pieces):
 def test_a_view_is_searched_whole_and_in_order(monkeypatch, length):
     monkeypatch.setattr(rt, "VIEW_READ", 64)
     data = bytes(range(length))
-    assert b"".join(bytes(part) for part in rt._searched(memoryview(data))) == data
+    parts = [bytes(part) for part in rt._searched(memoryview(data))]
+    assert b"".join(parts) == data and max(map(len, parts), default=0) <= 64
     assert [part is data for part in rt._searched(data)] == [True]
 
 
 def test_a_value_anywhere_in_a_view_is_found_once(monkeypatch):
     """A long piece of a file goes out as a view of it, read a part at a time: wherever a value lies in it, over one
-    cut or several, and cut between it and the piece before, it is found, and found once."""
-    for read in (16, 64, 1024):
+    cut or several, and cut between it and the piece before, it is found, and found once. Also where a part is a little
+    longer than what is kept of the one before, and the next is read into the same buffer. Mutations: what is kept is
+    not taken from a buffer; it is a view of it."""
+    longest = max(matcher.tail_length for _decoy, matcher in _scanner()._matchers)
+    for read in (16, 64, longest + 1, 128, 1024):
         monkeypatch.setattr(rt, "VIEW_READ", read)
         for body in _bodies(ENV):
             for before in range(0, 70, 3):
@@ -496,6 +500,18 @@ def test_a_value_anywhere_in_a_view_is_found_once(monkeypatch):
                 whole = memoryview(body + b"." * 50)
                 assert _read_apart([whole[:cut], whole[cut:]]) == {"env-variable": 1}, (read, cut)
                 assert _read_apart([whole[:cut], bytes(whole[cut:])]) == {"env-variable": 1}, (read, cut)
+
+
+def test_a_value_over_a_border_of_a_long_view_is_found_once():
+    """With the length that is used: a file's long record, as it goes out. At, before and after each border."""
+    whole = bytearray(b"." * (2 * rt.VIEW_READ + 5000))
+    for body in _bodies(ENV):
+        for border in (rt.VIEW_READ, 2 * rt.VIEW_READ):
+            for at in (border - len(body), border - len(body) + 1, border - len(body) // 2, border - 1, border):
+                whole[at:at + len(body)] = body
+                assert _read_apart([memoryview(bytes(whole))]) == {"env-variable": 1}, (border, at - border)
+                whole[at:at + len(body)] = b"." * len(body)
+    assert _read_apart([memoryview(bytes(whole))]) == {}
 
 
 def test_a_value_cut_anywhere_between_pieces_read_apart_is_found_once():

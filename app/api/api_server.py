@@ -20398,8 +20398,7 @@ class _ClosingStreamingResponse(StreamingResponse):
         if self._reclaim is None:
             # No reclaim watch, but the promise of the class still holds: on_close runs once, however this ends.
             try:
-                with letting_go():
-                    await super().__call__(scope, receive, send)
+                await super().__call__(scope, receive, send)
             finally:
                 await self._let_go()
             return
@@ -20437,8 +20436,7 @@ class _ClosingStreamingResponse(StreamingResponse):
             raise long_lists.TooSlow("a public link download was taken too slowly")
         # The body ended on its own: raise whatever it raised (a checksum that did not match, a gone file, a client
         # that left), which the web server records as before -- the task-of-its-own must not swallow it.
-        with letting_go():
-            sending.result()
+        sending.result()
 
 
 class _DownloadPutOut:

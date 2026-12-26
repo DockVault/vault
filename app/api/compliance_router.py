@@ -1742,8 +1742,7 @@ class _ClosingStreamingResponse(StreamingResponse):
 
     async def __call__(self, scope, receive, send):
         try:
-            with letting_go():
-                await super().__call__(scope, receive, send)
+            await super().__call__(scope, receive, send)
         finally:
             closer = getattr(self.body_iterator, "aclose", None)
             if closer is not None:

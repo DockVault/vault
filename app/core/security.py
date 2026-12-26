@@ -955,8 +955,9 @@ class GcmChunkStreamReader:
         """Yield each record's plaintext in order, holding one record at a time."""
         offset = self._data_start
         for index in range(len(self._lengths)):
-            at, offset = offset, offset + 4 + self._lengths[index]
-            yield self._decrypt_at(index, at)
+            plain = self._decrypt_at(index, offset)
+            offset += 4 + self._lengths[index]
+            yield plain
 
 
 # --- Filename / MIME encryption at rest (Standard vaults) -------------------

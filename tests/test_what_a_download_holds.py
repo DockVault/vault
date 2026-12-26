@@ -21,6 +21,7 @@ import uuid
 import zipfile
 from types import SimpleNamespace
 
+import anyio
 import pytest
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -43,8 +44,8 @@ from app.core.security import (  # noqa: E402
     EncryptionError, GcmChunkStreamCodec, GcmChunkStreamCodecV2, encrypt_chunk)
 from app.core.transfer_admission import TransferAdmission  # noqa: E402
 from app.core.true_end import TrueEndMiddleware  # noqa: E402
-from app.services import download_stream as ds  # noqa: E402
-from app.services.vault_service import VaultService  # noqa: E402
+from app.services import download_stream as ds, vault_service  # noqa: E402
+from app.services.vault_service import FileServiceError, VaultService  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -767,6 +768,105 @@ def test_a_view_stays_readable_where_the_sending_ended_half_way():
     view = next(parts)
     parts.close()
     assert view == piece[:RECORD - ds.ON_THE_WAY * ds.PART_BYTES]
+
+
+@pytest.mark.parametrize("how", ["itself", "its context", "its cause", "a group", "a cause's context"])
+def test_an_error_that_is_passed_on_holds_nothing_of_what_it_came_through(how):
+    """Neither do those it came from. Mutations: its frames kept; those of its context, cause or parts."""
+    def reads():
+        record = os.urandom(RECORD)
+        raise EncryptionError(len(record))
+
+    def fails():
+        try:
+            reads()
+        except EncryptionError as first:
+            if how == "itself":
+                raise
+            if how == "its context":
+                raise OSError("while it was handled")
+            if how == "its cause":
+                raise OSError("from it") from first
+            if how == "a group":
+                raise ExceptionGroup("both", [OSError("another"), first]) from None
+            try:
+                raise OSError("while it was handled")
+            except OSError as second:
+                raise ValueError("from that") from second
+    with _counting() as held:
+        try:
+            with ds.letting_go():
+                fails()
+        except Exception as e:  # noqa: BLE001 - kept, as a log or a task keeps it
+            kept = e
+        assert held() < MIB, "what it was reading is still held"
+        assert kept.__traceback__ is not None
+
+
+@pytest.mark.parametrize("kind", ["oldest", "zero_knowledge"])
+def test_a_file_that_cannot_be_read_at_all_fails_before_there_is_an_answer(world, monkeypatch, kind):
+    """A file in the format of today is looked through before; of these two the first piece is read. Mutation: it is
+    read only once the answer has begun."""
+    world.store(2, SMALL, kind)
+    if kind == "oldest":
+        _flip(world, 5000)
+    else:
+        def unreadable(handle):
+            raise OSError("the disk")
+            yield
+        monkeypatch.setattr(vault_service, "_fixed_windows", unreadable)
+    with pytest.raises((OSError, FileServiceError)):
+        world.open()
+
+
+@pytest.mark.parametrize("path", ["/download", "/case"])
+def test_a_range_that_is_the_whole_file_is_answered_as_the_whole_file(world, path):
+    """So its checksum is compared, which that of a range is not. Mutation: answered as a range."""
+    with _served(world) as server:
+        for harm in (None, "another file's checksum"):
+            whole = world.store(MANY, SMALL)
+            if harm:
+                HARM[harm](world)
+            for wanted in ("0-", f"0-{len(whole) - 1}"):
+                with contextlib.closing(_ask(server, path, f"Range: bytes={wanted}\r\n")) as c:
+                    raw = _all(c)
+                assert raw.startswith(b"HTTP/1.1 200") and _finished(raw)[0] is (harm is None), (wanted, harm)
+
+
+def test_a_body_is_closed_to_its_end_when_its_client_left():
+    """What it does as it ends may have to be waited for, and the task it stands in has been ended. Mutation: its
+    closing not shielded."""
+    ended = []
+
+    async def body():
+        try:
+            while True:
+                yield b"a part"
+        finally:
+            await asyncio.sleep(0.01)
+            ended.append("closed")
+
+    async def go():
+        there = asyncio.Event()
+
+        async def receive():
+            await there.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            if message.get("body"):
+                there.set()
+                await asyncio.sleep(0)
+        answer = S._ClosingStreamingResponse(body(), on_close=lambda: ended.append("on_close"))
+        with anyio.CancelScope() as scope:
+            async def asked():
+                await there.wait()
+                scope.cancel()
+            ends = asyncio.ensure_future(asked())
+            await answer({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send)
+        await ends
+    run_coroutine(go())
+    assert ended == ["closed", "on_close"]
 
 
 def test_the_first_piece_is_read_at_once_and_not_kept():
