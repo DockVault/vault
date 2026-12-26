@@ -320,6 +320,8 @@ def test_a_throwaway_stack_makes_every_tls_folder_the_compose_files_mount(tmp_pa
 # A stack this test boots lets Docker make the folders as root on purpose (an install that started its stack by hand),
 # and dockvault.py's own code then gives them back to their owner.
 _DOCKER_MAKES_THEM = {"test_dockvault_internal_tls_live.py"}
+# These read the files, or have `docker compose config` read them. No stack of theirs starts, so nothing makes the folders.
+_ONLY_READ = {("test_dockvault_cpus.py", "test_compose_gives_each_container_its_line"), ("test_dockvault_memory.py", "_files")}
 
 
 def test_every_test_that_copies_the_compose_files_makes_the_tls_folders_before_its_stack_starts():
@@ -346,7 +348,8 @@ def test_every_test_that_copies_the_compose_files_makes_the_tls_folders_before_i
             made = [c for c in calls if name(c) in ("make_tls_folders", "prepare_tls_folders")]
             copying[(path.name, node.name)] = bool(made) and min(c.lineno for c in made) > copies[0].lineno
     assert copying, "no test copies the compose files: the scan found nothing to check"
-    missing = sorted(k for k, ok in copying.items() if not ok and k[0] not in _DOCKER_MAKES_THEM)
+    assert _ONLY_READ <= set(copying), "named here, and it copies nothing"
+    missing = sorted(k for k, ok in copying.items() if not ok and k[0] not in _DOCKER_MAKES_THEM and k not in _ONLY_READ)
     assert not missing, missing
 
 
