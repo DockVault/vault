@@ -100,11 +100,13 @@ def w(world):  # noqa: F811
     return world
 
 
-def _ask(w, route, vault, fid, body, who=None, session=None, limited=None, passwords=(None, None)):
+def _ask(w, route, vault, fid, body, who=None, session=None, limited=None, passwords=(None, None),
+         receipts=(None, None)):
     """What the route answers, or (status, reason or sentence) of its refusal. ``limited``: asked with a temporary
     credential of these capabilities, and of these files and folders, on each vault: {vault: (caps, scope or None)}."""
     def run(db):
         user = _me(db, who or w.otto)
+        user._sign_in_id = "this sign-in"
         if limited is not None:
             user._is_temp_session, user._temp_vault_mode, user._temp_scope = True, "selected", {"caps": []}
             user._temp_vault_caps = {str(v): caps for v, (caps, _scope) in limited.items()}
@@ -112,7 +114,8 @@ def _ask(w, route, vault, fid, body, who=None, session=None, limited=None, passw
         try:
             return run_coroutine(_bare(route)(vault_id=vault, file_id=fid, body=body, request=_request(),
                                               current_user=user, db=db, x_vault_password=passwords[0],
-                                              x_dest_vault_password=passwords[1]))
+                                              x_dest_vault_password=passwords[1], x_vault_receipt=receipts[0],
+                                              x_dest_vault_receipt=receipts[1]))
         except HTTPException as refused:
             more = getattr(refused, "more", {})
             return refused.status_code, more.get("reason") or refused.detail
@@ -331,6 +334,32 @@ def test_each_vault_asks_for_its_own_password(w, step):
     assert said("second word", "second word") == ("InvalidPasswordError", w.plain)
     assert said("first word", "first word") == ("InvalidPasswordError", w.sealed)
     assert isinstance(said("first word", "second word"), dict)
+
+
+@pytest.mark.parametrize("step", ["before", "after"])
+def test_a_receipt_opens_the_vault_it_was_given_for_and_no_other(w, step):
+    """What a page sends in the password's place. Mutations: either vault's receipt not handed on, at either step; one
+    taken for the other vault: caught."""
+    from app.core import vault_receipts
+    from app.core.security import hash_password
+    stored, _blob = _put(w, w.sealed, w.otto, _sealed_bytes(64))
+    given = {}
+    for vault, word in ((w.plain, "first word"), (w.sealed, "second word")):
+        kept = hash_password(word)
+        with w.engine.begin() as c:
+            c.execute(text("UPDATE vaults SET password_hash = :h WHERE id = :v"), {"h": kept, "v": vault})
+        given[vault] = vault_receipts.give(sign_in="this sign-in", vault_id=vault, user_id=w.otto, password_hash=kept,
+                                           remember_minutes=15).open
+
+    def said(*receipts):
+        return (_carry(w, w.plain, w.file, w.sealed, receipts=receipts) if step == "before"
+                else _carried(w, w.plain, w.file, w.sealed, stored, 64, "copy", receipts=receipts))
+    first, second = given[w.plain], given[w.sealed]
+    assert said(None, second) == ("PasswordRequiredError", w.plain)
+    assert said(first, None) == ("PasswordRequiredError", w.sealed)
+    assert said(second, second) == ("PasswordRequiredError", w.plain)
+    assert said(first, first) == ("PasswordRequiredError", w.sealed)
+    assert isinstance(said(first, second), dict)
 
 
 @pytest.mark.parametrize("step", ["before", "after"])

@@ -86,12 +86,13 @@
      * with arrayBuffer(), or whole() for its bytes as one body to send. Nothing is read before the first slice is, and
      * nothing is kept but the stretch being read.
      *
-     * ``of`` is what downloadHeaders() and zkResolveKey() take: {vault, password, keyVersion}; ``stored`` is how long
-     * it is as the server keeps it, ``size`` as a person knows it, both as the server said. ``askPassword`` asks the
-     * person for the vault's password and answers it, or rejects with what to say: used when it was changed meanwhile.
+     * ``of`` is what downloadHeaders() and zkResolveKey() take: {vault, key, keyVersion}; ``stored`` is how long it is
+     * as the server keeps it, ``size`` as a person knows it, both as the server said. ``askAgain`` asks the person for
+     * the vault's password and answers the vault's key (vault-receipts.js), or rejects with what to say: used when the
+     * vault asked for it again meanwhile.
      */
     class RemoteFile {
-        constructor({ of, id, name, type, size, stored, askPassword = null }) {
+        constructor({ of, id, name, type, size, stored, askAgain = null }) {
             this.remote = true;
             this.of = of;
             this.id = id;
@@ -102,8 +103,8 @@
             this.lastModified = Date.now();
             this.problem = null;          // the sentence of the last read that failed, for the uploader's row
             this.said = (sentence) => sentence;      // what the row says of a refusal of the uploader's (begin)
-            this._askPassword = askPassword;
-            this._lacks = null;           // {password}: its vault refused this one, so the next read asks for another
+            this._askAgain = askAgain;
+            this._refusedByVault = false; // its vault asks for the password again: so does the next read
             this._stretch = STRETCHES.find(([most]) => stored <= most)[1];
             this._turn = Promise.resolve();
             this._stop = new AbortController();
@@ -297,13 +298,12 @@
         async _askOnce(start, end) {
             const signal = this._stop.signal;
             // Refused before, and Resume was pressed: whoever pressed it is there to be asked.
-            if (this._lacks && this._askPassword) {
-                if (!_vaultPasswordFor(this.of.vault.id)) {
-                    this.of.password = await this._askPassword(this._lacks.password);
-                }
+            if (this._refusedByVault) {
+                if (!this.of.key.value && this._askAgain) this.of.key = await this._askAgain();
                 if (signal.aborted) throw stopped();
-                this._lacks = null;
+                this._refusedByVault = false;
             }
+            const had = !!this.of.key.value;
             const mine = new AbortController();
             const stop = () => mine.abort();
             signal.addEventListener('abort', stop);
@@ -320,7 +320,7 @@
                 // Refused for a session that another tab renewed since: once more with that one, as uploads do.
                 if (resp.status === 401 && sentToken && window.SessionWatch && SessionWatch.carriesOn
                         && await SessionWatch.carriesOn(sentToken) && !mine.signal.aborted) resp = await send();
-                if (resp.status !== 206 && resp.status !== 200) throw await this._refused(resp);
+                if (resp.status !== 206 && resp.status !== 200) throw await this._refused(resp, had);
                 if (resp.status === 206) {
                     const said = (resp.headers.get('Content-Range') || '').match(/^bytes (\d+)-(\d+)\/(\d+)$/);
                     if (!said || Number(said[1]) !== start || Number(said[2]) !== end - 1
@@ -358,7 +358,8 @@
             return bytes;
         }
 
-        async _refused(resp) {
+        // ``had``: something for the vault's password went with the request.
+        async _refused(resp, had) {
             const said = await resp.json().catch(() => null);
             const detail = said && typeof said.detail === 'string' ? said.detail : '';
             const wait = busyFor(resp);
@@ -369,13 +370,13 @@
             }
             if (resp.status === 416) return this._changed();
             if (resp.status === 401 && VAULT_PASSWORD_REFUSED.test(detail)) {
-                // Not sent again; the one given when the vault is opened next is (downloadHeaders), also where it had
-                // none before.
-                this._lacks = { password: this.of.password };
-                this.of.password = null;
+                // What was refused is sent no more; what the vault gives when it is opened next is (downloadHeaders),
+                // also where it had no password before.
+                this._refusedByVault = true;
                 this.of.vault = { ...this.of.vault, has_password: true };
-                return final(`The password of the vault ${quoted(this.name)} is in was changed. Press Resume, and you `
-                    + 'are asked for it.');
+                const again = had && said.reason !== 'password_changed';
+                return final(`The password of the vault ${quoted(this.name)} is in ${again ? 'is needed again'
+                    : 'was changed'}. Press Resume, and you are asked for it.`);
             }
             return final(detail ? `${quoted(this.name)} could not be read: ${detail}`
                 : `${quoted(this.name)} could not be read. It is still where it was.`);
@@ -458,74 +459,110 @@
 
     // ---- Bringing them -----------------------------------------------------------------------------------------
 
-    // What opens the vault a file comes from and the one it goes to, where they have a password: ``headers`` for a
-    // request about both, ``from`` for reading the file. The one place here that asks the page for them; asked for each
-    // request, since a password can change while a copy runs. ``typed`` is what the person typed for this paste, by
-    // vault (askFor): kept with the paste and nowhere else.
-    async function passwords(entry, into, typed) {
-        const of = (id) => _vaultPasswordFor(id) || (typed.get(id) || {}).password || null;
-        const from = of(entry.sourceVaultId);
-        const to = of(into.vault.id);
-        return { from, headers: { ...(from ? { 'X-Vault-Password': from } : {}),
-                                  ...(to ? { 'X-Dest-Vault-Password': to } : {}) } };
+    // What a paste knows of the vaults it is about, by vault: ``key``, what opens it (vault-receipts.js), which is
+    // empty where nobody has one; how often a wrong password was typed (``wrong``); ``over``, the sentence once nobody
+    // is asked any more; ``free``, that it has no password any more. No password is in it: what is typed is given to
+    // the vault at once, for a receipt, and forgotten.
+    function known(held, vaultId) {
+        const id = String(vaultId);
+        if (!held.has(id)) held.set(id, { key: null, wrong: 0, over: null, free: false, asking: null });
+        return held.get(id);
     }
 
-    // How often a password is asked for in one paste. The server refuses everybody who was wrong five times.
-    const ASKED_MOST = 3;
+    // The key somebody on the page has for the vault, else one by what the tab keeps for it, else an empty one.
+    async function keyFor(vaultId, held) {
+        const its = known(held, vaultId);
+        its.key = VaultReceipts.keyOf(vaultId);
+        if (!its.key.value) its.key = await vaultKeyFor(vaultId) || its.key;
+        return its.key;
+    }
 
-    // Does ``run`` with the passwords of both vaults. Where one is missing or was changed, the person is asked for it
-    // and it goes on by itself.
-    async function withPasswords(entry, into, typed, run) {
+    // What opens the vault a file comes from and the one it goes to, where they have a password: ``headers`` for a
+    // request about both, ``from`` for reading the file. Asked for each request, since a password can change, and a
+    // receipt run out, while a copy runs.
+    async function keysOf(entry, into, held) {
+        const from = await keyFor(entry.sourceVaultId, held);
+        const to = await keyFor(into.vault.id, held);
+        return { from, headers: { ...from.headers(), ...to.headers(true) } };
+    }
+
+    // How often a wrong password is taken in one paste. The server refuses everybody who was wrong five times.
+    const WRONG_MOST = 3;
+    // How often the vaults may ask for one again after they took one, before that is the answer.
+    const AGAIN_MOST = 3;
+
+    // Does ``run`` with the keys of both vaults. Where one is missing or is good no longer, the person is asked for the
+    // password and it goes on by itself.
+    async function withKeys(entry, into, held, run) {
         const source = { ...entry.sourceVault, id: entry.sourceVaultId, name: entry.sourceVaultName };
-        for (;;) {
-            const held = await passwords(entry, into, typed);
-            if (source.has_password && !held.from) {
-                await askFor(source, into, typed);
+        for (let again = 0; ;) {
+            const keys = await keysOf(entry, into, held);
+            if (source.has_password && !keys.from.value && !known(held, source.id).free) {
+                await askFor(source, into, held);
                 continue;
             }
             try {
-                return await run(held);
+                return await run(keys);
             } catch (e) {
-                if (!e || e.unanswered || !VAULT_PASSWORD_REFUSED.test(e.message)) throw e;
-                await askFor(e.vaultId === into.vault.id ? into.vault : source, into, typed);
+                if (!e || e.unanswered || !VAULT_PASSWORD_REFUSED.test(e.message) || ++again > AGAIN_MOST) throw e;
+                await askFor(e.vaultId === into.vault.id ? into.vault : source, into, held);
             }
         }
     }
 
-    // Asks for the password of ``vault`` and keeps the answer in ``typed``; rejects with what to say where none is
-    // given. Asked for once in a paste, however many files wait for it, and again where it was not the right one.
-    async function askFor(vault, into, typed) {
+    // Asks for the password of ``vault`` and has its key in ``held``; rejects with what to say where none is given.
+    // Asked for once in a paste, however many files wait for it, and again where it was not the right one, or where the
+    // vault asks for it again.
+    function askFor(vault, into, held) {
+        const its = known(held, vault.id);
+        its.free = false;
+        its.asking = its.asking || askOnce(vault, into, its).finally(() => { its.asking = null; });
+        return its.asking;
+    }
+
+    async function askOnce(vault, into, its) {
         const name = quoted(vault.name || 'the vault');
-        if (!typed.has(vault.id)) typed.set(vault.id, { password: null, asked: 0, over: null });
-        const its = typed.get(vault.id);
+        const ended = _sessionsEnded;
+        const still = () => ended === _sessionsEnded;
+        let wrong = false;
         for (;;) {
+            // Given meanwhile, somewhere else on the page. What the vault refused is in no key any more.
+            const living = VaultReceipts.keyOf(vault.id);
+            if (living.value) { its.key = living; return; }
             if (its.over) throw final(its.over);
-            const wrong = its.password !== null;                  // the one typed before was refused
-            its.password = null;
-            if (its.asked >= ASKED_MOST) {
+            if (its.wrong >= WRONG_MOST) {
                 its.over = `That was not the password of ${name}, so the file was left where it is.`;
                 continue;
             }
             if (document.querySelector('.modal.active')) {        // never in place of another question
                 throw final(`Another window was open when the password of ${name} was needed. Try again.`);
             }
-            its.asked += 1;
-            const ended = _sessionsEnded;
             const given = await showPrompt(vault.id === into.vault.id
                 ? `The files go to ${name}. Enter its password to go on.`
                 : `The files are in ${name}. Enter its password to go on.`,
             `Password of ${name}`, { password: true, placeholder: 'Vault password', confirmLabel: 'Go on',
-                problem: wrong ? 'That is not the password of this vault.' : null });
-            if (ended !== _sessionsEnded) throw stopped();
+                problem: wrong ? VAULT_PASSWORD_WRONG : null });
+            if (!still()) throw stopped();
             if (!given) {
                 its.over = `The password of ${name} was not given, so the file was left where it is.`;
                 continue;
             }
-            its.password = given;
-            // The vault that is open is covered since it refused the old one: it opens with this one, or says no.
-            if (!state.vaultCovered || !isOpenVault(vault)) return;
-            await openCoveredVault(given);
-            if (!state.vaultCovered) return;
+            const open = isOpenVault(vault);
+            try {
+                its.key = await vaultKeyFrom(vault.id, { password: given }, { store: open, still });
+            } catch (e) {
+                if (!still()) throw stopped();
+                wrong = VAULT_PASSWORD_REFUSED.test((e && e.message) || '');
+                if (wrong) its.wrong += 1;
+                else its.over = (e && !e.unanswered && e.message) || 'The vault did not answer. Try again.';
+                continue;
+            }
+            if (!still()) throw stopped();
+            its.wrong = 0;
+            its.free = !its.key.value;                            // it was taken off meanwhile
+            // The vault that is open is covered since it asked for the password again: it opens with this one.
+            if (state.vaultCovered && isOpenVault(vault)) await openCoveredVault();
+            return;
         }
     }
 
@@ -563,11 +600,11 @@
     async function bring(going, into, settled, underWay = () => {}) {
         const failures = [];
         const files = [];
-        const typed = new Map();
+        const held = new Map();                       // what is known of the vaults' passwords (known)
         for (const entry of going) {
             if (!stillOpen(into)) break;
             try {
-                files.push(await begin(entry, into, settled, typed));
+                files.push(await begin(entry, into, settled, held));
             } catch (e) {
                 if (e && e.status === 403) await learnAgain();
                 failures.push({ name: entry.name, why: (e && e.message) || 'failed' });
@@ -621,14 +658,14 @@
 
     function locked() { if (naming) settleConfirmModal(); }
 
-    async function begin(entry, into, settled, typed) {
+    async function begin(entry, into, settled, held) {
         const move = entry.action === 'move';
         let from = null;
-        const asking = (agreed) => withPasswords(entry, into, typed, (held) => {
-            from = held.from;
+        const asking = (agreed) => withKeys(entry, into, held, (keys) => {
+            from = keys.from;
             return _pasteOne(entry.name, `/vaults/${entry.sourceVaultId}/files/${entry.id}/carry`,
                 { dest_vault_id: into.vault.id, dest_folder_id: into.folderId || null, action: entry.action, agreed },
-                held.headers);
+                keys.headers);
         });
         const answer = await asking(false);
         if (!answer.size && !isZk(into.vault)) {        // an upload of nothing is refused there, in program words
@@ -636,16 +673,14 @@
         }
         const name = await nameNow(entry, answer);
         const file = new RemoteFile({
-            of: { vault: from ? { ...entry.sourceVault, has_password: true } : entry.sourceVault, password: from,
+            of: { vault: from.value ? { ...entry.sourceVault, has_password: true } : entry.sourceVault, key: from,
                   item: null, keyVersion: answer.key_version },
             id: entry.id, name, type: answer.mime_type || entry.mime || '',
             size: answer.size, stored: answer.stored_size,
-            askPassword: async (refused) => {
-                const its = typed.get(entry.sourceVaultId);          // typed for another file of the paste meanwhile
-                if (its && its.password && its.password !== refused) return its.password;
-                askAnew(typed);
-                await askFor({ id: entry.sourceVaultId, name: entry.sourceVaultName }, into, typed);
-                return typed.get(entry.sourceVaultId).password;
+            askAgain: async () => {
+                askAnew(held);
+                await askFor({ id: entry.sourceVaultId, name: entry.sourceVaultName }, into, held);
+                return known(held, entry.sourceVaultId).key;
             },
         });
         // The staged one may be pasted again, or changed, before this is through.
@@ -668,7 +703,7 @@
         // it back while the copy was being stored, so that a move leaves the original where it is.
         file.whenStored = async (committed, cancelled) => {
             file.stop();
-            const left = await settle(cancelled ? { ...staged, action: 'copy' } : staged, into, file, committed, typed);
+            const left = await settle(cancelled ? { ...staged, action: 'copy' } : staged, into, file, committed, held);
             if (cancelled && !left) {
                 return move ? { left: `Copied before you cancelled, so it was not removed from ${
                     quoted(staged.sourceVaultName || 'its vault')}.`, again: !!(committed && committed.id) }
@@ -698,14 +733,14 @@
     }
 
     // Somebody pressed a button for it: they are asked, also where they gave no password before.
-    function askAnew(typed) {
-        for (const its of typed.values()) Object.assign(its, { asked: 0, over: null });
+    function askAnew(held) {
+        for (const its of held.values()) Object.assign(its, { wrong: 0, over: null });
     }
 
     // The reasons with which the server says what became of the copy and the original (app/core/carried_files.py).
     const LOOKED = new Set(['sizes_differ', 'original_changed', 'renamed', 'copy_gone', 'both_gone']);
 
-    async function settle(entry, into, file, committed, typed) {
+    async function settle(entry, into, file, committed, held) {
         const move = entry.action === 'move';
         const where = quoted(entry.sourceVaultName || 'its vault');
         const newId = committed && committed.id;
@@ -720,18 +755,21 @@
         // The first time nobody pressed anything, and no question comes up out of nowhere: the row says what is
         // missing.
         const pressed = file.asked > 0;
-        if (pressed) askAnew(typed);
-        const tell = (held) => {
+        if (pressed) askAnew(held);
+        let sent = false;                              // the server was asked, not only for a key
+        const tell = (keys) => {
             file.asked += 1;
+            sent = true;
             return _pasteOne(entry.name, `/vaults/${entry.sourceVaultId}/files/${entry.id}/carried`,
                 { dest_vault_id: into.vault.id, new_file_id: newId, size: file.size, action: entry.action,
                   name_mark: entry.nameMark },
-                held.headers);
+                keys.headers);
         };
         for (let tries = 0; ; tries++) {
+            sent = false;
             try {
-                const done = pressed ? await withPasswords(entry, into, typed, tell)
-                    : await tell(await passwords(entry, into, typed));
+                const done = pressed ? await withKeys(entry, into, held, tell)
+                    : await tell(await keysOf(entry, into, held));
                 // The last of an ended upload link's files: the server deleted its vault, and the link with it.
                 if (done && done.source_vault_deleted) showInfo(LINK_VAULT_DELETED);
                 if (move && done && done.already_gone && file.asked === 1) {
@@ -741,7 +779,7 @@
                 return null;
             } catch (e) {
                 const status = e && e.status;
-                file.unsure = file.unsure || !!(e && e.unanswered);
+                file.unsure = file.unsure || (sent && !!(e && e.unanswered));
                 if (e && (e.unanswered || status === 503) && tries < 3) {
                     await pause(WAITS_MS[tries + 1]);
                     continue;
@@ -754,6 +792,8 @@
                 }
                 const refused = !!e && !e.unanswered && status >= 400 && status < 500 && status !== 429;
                 if (e && !e.unanswered && VAULT_PASSWORD_REFUSED.test(e.message)) {
+                    // What the page had for the password ran out: nothing that speaks against the copy.
+                    if (!move && e.reason && e.reason !== 'password_changed') return null;
                     return kept(move ? 'The password of a vault is needed again. Press Remove the original, and you '
                         + 'are asked for it.' : 'The password of a vault was changed meanwhile.', true, refused);
                 }

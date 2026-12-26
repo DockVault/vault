@@ -457,6 +457,7 @@ ENOUGH = {
     "GET /vaults/{vault_id}/files/{file_id}/preview-render", "GET /vaults/{vault_id}/files/{file_id}/info",
     "POST /vaults/{vault_id}/files/{file_id}/delete", "PUT /vaults/{vault_id}/files/{file_id}/rename",
     "POST /vaults/{vault_id}/files/{file_id}/copy", "POST /vaults/{vault_id}/files/{file_id}/move",
+    "POST /vaults/{vault_id}/files/{file_id}/carry", "POST /vaults/{vault_id}/files/{file_id}/carried",
     "POST /vaults/{vault_id}/folders", "POST /vaults/{vault_id}/folders/{folder_id}/delete",
     "POST /vaults/{vault_id}/folders/{folder_id}/move", "POST /vaults/{vault_id}/folders/{folder_id}/copy",
     "POST /vaults/{vault_id}/zk/seal-names",
@@ -475,7 +476,8 @@ OTHERS = {
     "POST /invites/{token}/accept", "POST /reset/use", "POST /reset/{token}", "POST /auth/signup",
     "POST /auth/second-factor/step-up", "POST /auth/login", "POST /users", "PATCH /users/me",
     "POST /users/me/request-email-change", "POST /users/me/second-factor/totp/enroll",
-    "POST /users/me/passkeys/register/options", "PUT /second-factor/actions/{key}", "PUT /users/me/preferences",
+    "POST /users/me/passkeys/register/options", "POST /users/me/passkeys/{passkey_id}/asked-after-password",
+    "PUT /second-factor/actions/{key}", "PUT /users/me/preferences",
     "PATCH /users/{user_id}", "POST /note-link-tags", "PATCH /note-link-tags/{tag_id}", "POST /receiver-tags",
     "PATCH /receiver-tags/{tag_id}", "POST /note-links", "POST /public-links", "POST /receivers", "POST /vaults",
     "POST /email/profiles", "POST /email/profiles/test", "PUT /email/profiles/{profile_id}",
@@ -540,7 +542,8 @@ def test_every_route_that_takes_a_password_says_whether_a_receipt_is_enough():
     assert {r for r, names_ in asked.items() if "selected_vaults" in names_} == IN_A_LIST
     both = {r for r, names_ in asked.items() if "x_dest_vault_password" in names_}
     assert both == {r for r, names_ in asked.items() if "x_dest_vault_receipt" in names_} == {
-        "POST /vaults/{vault_id}/files/{file_id}/copy", "POST /vaults/{vault_id}/files/{file_id}/move"}
+        "POST /vaults/{vault_id}/files/{file_id}/copy", "POST /vaults/{vault_id}/files/{file_id}/move",
+        "POST /vaults/{vault_id}/files/{file_id}/carry", "POST /vaults/{vault_id}/files/{file_id}/carried"}
 
 
 def test_a_receipt_reaches_the_door_only_from_where_it_is_enough():

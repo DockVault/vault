@@ -479,16 +479,16 @@ def test_a_copy_that_was_stored_in_an_ordinary_vault_after_a_cancel_is_named(w, 
 
 
 def test_a_file_whose_name_is_hidden_is_not_taken_anywhere(w):
-    """Its vault is locked, and the list shows a line in place of the name. Mutation: carried all the same: the copy is
+    """The list shows a line in place of a name that the person's key does not open. Mutation: carried all the same: the copy is
     called what the list said, and with the original its name is gone for good."""
     src = w.sealed()
     dst, _name = w.ordinary()
     _open_vault(w.page, src)
     page, name = w.page, unique("named") + ".txt"
     fid = w.put(src, name, b"with a name")
-    page.evaluate("() => { zkLockAllVaults(); loadVaultFiles(); }")
-    expect(page.locator("#confirm-modal-input")).to_be_visible()
-    page.click("#confirm-modal-cancel-btn")
+    _psql(f"UPDATE files SET enc_name = (SELECT enc_name FROM vaults WHERE id = '{src}') "
+          f"WHERE id = '{uuid.UUID(fid)}'")
+    page.evaluate("() => loadVaultFiles()")
     shown = page.locator(f'{FILES}[data-file-id="{fid}"]')
     expect(shown).to_contain_text("Encrypted name")
     page.click(f'tr:has(.file-name[data-file-id="{fid}"]) button[data-action="share-in-vault"]')
@@ -541,26 +541,25 @@ def test_a_password_changed_meanwhile_is_named_and_not_tried_over_and_over(w):
     _open_vault(w.page, src)
     name = unique("word") + ".txt"
     fid = w.put(src, name, b"kept")
-    asked = []
-
-    def refuses(route):
-        asked.append(route.request.headers.get("x-vault-password"))
-        if asked[-1] == "the-new-word":
-            route.continue_()
-        else:
-            route.fulfill(status=401, json={"detail": "Invalid vault password", "vault_id": src})
-    w.page.route(re.compile(rf"/files/{fid}/carried"), refuses)
+    held, asked = [], []
+    step = re.compile(rf"/files/{fid}/carried")
+    w.page.on("request", lambda r: asked.append(_opens(r)) if step.search(r.url) else None)
+    w.page.route(step, lambda route: held.append(route) if not held else route.continue_())
     w.staged(src, fid, "move", dst)
-    expect(_row(w.page, name)).to_contain_text(
-        f'Copied, but not removed from "{src_name}". The password of a vault is needed again. Press Remove '
-        'the original, and you are asked for it.', timeout=20000)
-    w.page.wait_for_timeout(1500)
-    expect(w.page.locator(ASKS)).to_be_hidden()                # nobody pressed anything: no question out of nowhere
-    assert len(asked) == 1 and [r["id"] for r in w.rows(src)] == [fid]
-    _row(w.page, name).get_by_role("button", name="Remove the original").click()
-    _answer(w.page, src_name, "the-new-word")
-    w.until(lambda: w.rows(src) == [], "the original gone")
-    assert asked == [None, None, "the-new-word"]
+    w.until(lambda: held, "the last step")
+    with _passwords(w, {src: "the-first-word-1"}):
+        held[0].continue_()
+        expect(_row(w.page, name)).to_contain_text(
+            f'Copied, but not removed from "{src_name}". The password of a vault is needed again. Press Remove '
+            'the original, and you are asked for it.', timeout=20000)
+        w.page.wait_for_timeout(1500)
+        expect(w.page.locator(ASKS)).to_be_hidden()            # nobody pressed anything: no question out of nowhere
+        there = f"SELECT count(*) FROM files WHERE id = '{uuid.UUID(fid)}'"
+        assert asked == [(None, None)] and _psql(there) == "1"
+        _row(w.page, name).get_by_role("button", name="Remove the original").click()
+        _answer(w.page, src_name, "the-first-word-1")
+        w.until(lambda: _psql(there) == "0", "the original gone")
+    assert asked == [(None, None), (None, None), ("receipt", None)]
 
 
 def test_reading_goes_on_with_a_session_that_another_tab_renewed(w):
@@ -622,6 +621,32 @@ def test_a_copy_paused_and_one_whose_vault_changed_its_key_are_whole(w):
 
 
 ASKS = "#confirm-modal"
+
+
+def _opens(request):
+    """What the request carries for the vault it comes from, and for the one it goes to."""
+    def kind(other):
+        assert not request.headers.get(f"x-{other}vault-password"), "a password went with a request"
+        given = request.headers.get(f"x-{other}vault-receipt")
+        assert given is None or given.startswith("dvv1"), given
+        return given and "receipt"
+    return kind(""), kind("dest-")
+
+
+# Every string the page can be led to from its list of uploads and from what it knows of the open vault.
+HELD = """(word) => {
+    const seen = new Set(), found = [], at = [[uploadManager, 'uploads'], [state, 'state']];
+    while (at.length) {
+        const [it, path] = at.pop();
+        if (typeof it === 'string') { if (it.includes(word)) found.push(path); continue; }
+        if (!it || typeof it !== 'object' || it instanceof Node || seen.has(it)) continue;
+        seen.add(it);
+        const parts = it instanceof Map ? [...it] : it instanceof Set ? [...it].map((v, n) => [n, v])
+            : ArrayBuffer.isView(it) ? [] : Object.keys(it).map((k) => [k, it[k]]);
+        for (const [k, v] of parts) at.push([v, `${path}.${String(k)}`]);
+    }
+    return found;
+}"""
 
 
 def _answer(page, vault_name, word):
@@ -756,33 +781,87 @@ def test_three_wrong_passwords_are_enough(w):
         assert w.rows(dst) == []
 
 
-def test_a_password_changed_while_a_file_is_read_is_asked_for_when_resume_is_pressed(w):
-    """Mutation: Resume reading again without it: refused again, and nowhere to type it."""
+@pytest.mark.parametrize("before", [None, "the-word-before-1"], ids=["it had none", "it had another"])
+def test_a_password_changed_while_a_file_is_read_is_asked_for_when_resume_is_pressed(w, before):
+    """Mutations: Resume reading again without it: refused again, and nowhere to type it; the password kept beside the
+    file, or sent with a request."""
     page = w.page
     src, src_name = w.ordinary()
     dst = w.sealed()
     _open_vault(page, src)
     body, name = os.urandom(MIB), unique("reread") + ".bin"
     fid = w.put(src, name, body)
-    sent = []
-
-    def refuses(route):
-        sent.append(route.request.headers.get("x-vault-password"))
-        if sent[-1] == "the-new-word":
-            route.continue_()
-        else:
-            route.fulfill(status=401, json={"detail": "Vault password is required"})
-    page.route(re.compile(rf"/files/{fid}/download"), refuses)
-    w.staged(src, fid, "copy", dst)
-    row = _row(page, name)
-    expect(row).to_contain_text("was changed. Press Resume, and you are asked for it.", timeout=20000)
-    expect(page.locator(ASKS)).to_be_hidden()
-    row.get_by_role("button", name="Resume").click()
-    _answer(page, src_name, "the-new-word")
-    new = w.arrived(dst)
-    assert sent == [None, "the-new-word"]
-    page.unroute(re.compile(rf"/files/{fid}/download"))
+    _stage(w, src, [fid], "copy")
+    _open_vault(page, dst)
+    w.choose()
+    held, sent = [], []
+    reads = re.compile(rf"/files/{fid}/download")
+    page.on("request", lambda r: sent.append(_opens(r)[0]) if reads.search(r.url) else None)
+    page.route(reads, lambda route: held.append(route) if not held else route.continue_())
+    with _passwords(w, {src: before} if before else {}):
+        w.go("copy")
+        if before:
+            _answer(page, src_name, before)
+        w.until(lambda: held, "the file asked for")
+        assert page.evaluate(HELD, before or "no such word") == []
+        with _passwords(w, {src: "the-new-word-2"}):
+            held[0].continue_()
+            row = _row(page, name)
+            expect(row).to_contain_text("was changed. Press Resume, and you are asked for it.", timeout=20000)
+            expect(page.locator(ASKS)).to_be_hidden()
+            row.get_by_role("button", name="Resume").click()
+            _answer(page, src_name, "the-new-word-2")
+            new = w.arrived(dst)
+            assert page.evaluate(HELD, "the-new-word-2") == []
+    assert sent == [before and "receipt", "receipt"]
+    page.unroute(reads)
     assert w.read(dst, new) == _sum(body)
+
+
+# What the vault says once the time of a receipt is over.
+OVER = {"detail": "Vault password is required", "reason": "latest_end", "hours": 12}
+
+
+@pytest.mark.parametrize("step", ["carry", "download", "carried"])
+def test_a_password_that_was_given_too_long_ago_is_asked_for_again_and_is_not_called_wrong(w, step):
+    """At the first step of a move, while the file is read, and at the last. Mutations: said to be wrong, or changed;
+    the move given up; what was refused sent again."""
+    page = w.page
+    src, src_name = w.ordinary()
+    dst = w.sealed()
+    _open_vault(page, src)
+    body, name = os.urandom(MIB), unique("late") + ".bin"
+    fid = w.put(src, name, body)
+    _stage(w, src, [fid], "move")
+    _open_vault(page, dst)
+    refused = []
+
+    def over(route):
+        given = route.request.headers.get("x-vault-receipt")
+        if given and (not refused or given in refused):
+            refused.append(given)
+            route.fulfill(status=401, json={**OVER, "vault_id": src})
+        else:
+            route.continue_()
+    with _passwords(w, {src: "the-first-word-1"}):
+        w.press("move")
+        page.route(re.compile(rf"/files/{fid}/{step}$"), over)
+        _answer(page, src_name, "the-first-word-1")
+        w.until(lambda: refused, "the refusal")
+        if step != "carry":
+            row = _row(page, name)
+            expect(row).to_contain_text("is needed again. Press " + ("Resume" if step == "download" else "Remove the"),
+                                        timeout=20000)
+            expect(page.locator(ASKS)).to_be_hidden()
+            row.get_by_role("button", name="Resume" if step == "download" else "Remove the original").click()
+        expect(page.locator(ASKS)).to_contain_text(f'Password of "{src_name}"', timeout=20000)
+        expect(page.locator("#confirm-modal-problem")).to_be_hidden()
+        page.wait_for_timeout(1100)             # a receipt given in the same second as another is the same one
+        _answer(page, src_name, "the-first-word-1")
+        w.until(lambda: w.said(fid) == ["file_move:success"], "the original gone", tries=120)
+        assert len(refused) == 1
+    (new,) = w.rows(dst)
+    assert w.read(dst, new["id"]) == _sum(body)
 
 
 def test_two_vaults_that_each_have_a_password_both_get_their_own(w):
@@ -800,18 +879,19 @@ def test_two_vaults_that_each_have_a_password_both_get_their_own(w):
             _psql(f"UPDATE vaults SET password_hash = (SELECT password_hash FROM vaults WHERE id = '{like}') "
                   f"WHERE id = '{vid}'")
         words = {src: "the-first-word-1", dst: "the-second-word-2"}
-        for vid, word in words.items():
-            page.evaluate("([id, word]) => state.rememberVaultPassword(id, word, 15)", [vid, word])
+        for vid, word in words.items():                     # as after opening each: the tab has a receipt for it
+            page.evaluate("async ([id, word]) => { await vaultKeyFrom(id, { password: word }); }", [vid, word])
         page.click('.sidebar-item[data-section="vaults"]')
         page.evaluate("() => loadVaults()")                 # the page hears that they have one
         sent = []
-        page.on("request", lambda r: sent.append((r.url.rsplit("/", 1)[1], r.headers.get("x-vault-password"),
-                                                  r.headers.get("x-dest-vault-password"))))
+        steps = re.compile(rf"/files/{fid}/(carry|carried|download)$")
+        page.on("request", lambda r: sent.append((steps.search(r.url).group(1), *_opens(r)))
+                if steps.search(r.url) else None)
         w.staged(src, fid, "move", dst)
         w.until(lambda: w.said(fid) == ["file_move:success"], "the original gone", tries=120)
-        both = (words[src], words[dst])
-        assert [said[1:] for said in sent if said[0] in ("carry", "carried")] == [both, both], sent
-        assert {said[1] for said in sent if said[0] == "download"} == {words[src]}
+        both = ("receipt", "receipt")
+        assert [said for said in sent if said[0] != "download"] == [("carry", *both), ("carried", *both)], sent
+        assert {said[1:] for said in sent if said[0] == "download"} == {("receipt", None)}
         assert _psql(f"SELECT count(*) FROM files WHERE vault_id = '{dst}'") == "1"
     finally:
         _psql(f"UPDATE vaults SET password_hash = NULL WHERE id IN ('{src}', '{dst}')")

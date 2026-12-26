@@ -35550,16 +35550,17 @@ class CarriedOver(BaseModel):
         return self
 
 
-def _may_carry(db, vault_service, user, vault_id, file_id, body, source_password, dest_password, *, folder=None):
+def _may_carry(db, vault_service, user, vault_id, file_id, body, source_password, dest_password, *, source_receipt,
+               dest_receipt, folder=None):
     """What both steps of a file the browser carries to another vault ask, in the order a copy's door asks it
-    (copy_file_endpoint): both vaults with their passwords, and for a move the right to delete, which removing the
-    original is; the file's scope before whether it is there. ``folder``: the destination's, asked before the copy
-    alone (after it the copy is stored, wherever it was put meanwhile). Returns (source, dest, file), file None where
-    it is gone. After the copy a destination that is gone took the copy with it, and that is what is said: "not found"
-    would not tell which of the two vaults it is."""
+    (copy_file_endpoint): both vaults, each with its password or a receipt for it, and for a move the right to delete,
+    which removing the original is; the file's scope before whether it is there. ``folder``: the destination's, asked
+    before the copy alone (after it the copy is stored, wherever it was put meanwhile). Returns (source, dest, file),
+    file None where it is gone. After the copy a destination that is gone took the copy with it, and that is what is
+    said: "not found" would not tell which of the two vaults it is."""
     from app.core.endpoint_permissions import check_endpoint_permission
     from app.core.temp_scope import require_cap_recorded
-    source = vault_service.get_vault(vault_id, user, source_password, require_password=True)
+    source = vault_service.get_vault(vault_id, user, source_password, require_password=True, receipt=source_receipt)
     if body.action == "move":
         check_endpoint_permission(db, user, "FILE_DELETE", {"vault_id": vault_id, "db": db})
         require_cap_recorded(db, user, vault_id, "file.delete")
@@ -35567,7 +35568,8 @@ def _may_carry(db, vault_service, user, vault_id, file_id, body, source_password
     require_item_scope(db, user, vault_id, file_id)
     here = db.query(File).filter(File.id == file_id, File.vault_id == vault_id, file_expiry.live_clause())
     try:
-        dest = vault_service.get_vault(body.dest_vault_id, user, dest_password, require_password=True)
+        dest = vault_service.get_vault(body.dest_vault_id, user, dest_password, require_password=True,
+                                       receipt=dest_receipt)
     except VaultNotFoundError:
         if folder is not None:
             raise
@@ -35602,7 +35604,9 @@ async def carry_file(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
     x_dest_vault_password: Optional[str] = Header(None),
+    x_dest_vault_receipt: Optional[str] = Header(None),
 ):
     """Whether the browser may copy or move this file to another vault itself, as it does where one of the two is
     zero-knowledge (app/core/carried_files.py), and what it has to know to read it and to name the copy: how long the file
@@ -35615,7 +35619,8 @@ async def carry_file(
 
     def _admitted(user):
         source, dest, file = _may_carry(db, vault_service, user, vault_id, file_id, body, x_vault_password,
-                                        x_dest_vault_password, folder=body)
+                                        x_dest_vault_password, source_receipt=x_vault_receipt,
+                                        dest_receipt=x_dest_vault_receipt, folder=body)
         if file is None:
             raise HTTPException(status_code=404, detail="File not found in this vault")
         if file.password_hash is not None:
@@ -35662,7 +35667,9 @@ async def file_was_carried(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     x_vault_password: Optional[str] = Header(None),
+    x_vault_receipt: Optional[str] = Header(None),
     x_dest_vault_password: Optional[str] = Header(None),
+    x_dest_vault_receipt: Optional[str] = Header(None),
 ):
     """The browser stored its copy of this file in another vault (carry_file): it is recorded, and for a move the
     original is removed, as any deletion removes a file (a legal hold keeps it, as moved).
@@ -35693,7 +35700,8 @@ async def file_was_carried(
 
     def _copy_went_too(user):
         try:
-            dest = vault_service.get_vault(body.dest_vault_id, user, x_dest_vault_password, require_password=True)
+            dest = vault_service.get_vault(body.dest_vault_id, user, x_dest_vault_password, require_password=True,
+                                           receipt=x_dest_vault_receipt)
         except VaultNotFoundError:
             return True
         except (HTTPException, PermissionDeniedError, PasswordRequiredError, InvalidPasswordError):
@@ -35703,7 +35711,8 @@ async def file_was_carried(
     def _admitted(user):
         try:
             source, dest, file = _may_carry(db, vault_service, user, vault_id, file_id, body, x_vault_password,
-                                            x_dest_vault_password)
+                                            x_dest_vault_password, source_receipt=x_vault_receipt,
+                                            dest_receipt=x_dest_vault_receipt)
         except VaultNotFoundError:              # the vault the original was in
             if _copy_went_too(user):
                 raise _no_copy_any_more(False) from None
