@@ -24,8 +24,8 @@ names every column that looks like a store and is not one, with the kind of what
 
 ``tests/test_crypto_stores.py`` holds the list whole: every column a written rule over the models marks as
 wrapped material is a store, a store's label column, or in ``NOT_STORES``; every kind named is a registry kind;
-every wrap kind and the envelope kind has a store, but for the kinds no page writes yet; every label the code writes into a store is a registry label
-of one of its kinds; and every purpose byte is the one the registry gives the store's kind.
+every wrap kind and the envelope kind has a store, but for a kind no column takes yet; every label the code writes into
+a store is a registry label of one of its kinds; and every purpose byte is the one the registry gives the store's kind.
 
 Only the standard library is imported here, as in the registry reader, so anything can read the list.
 """
@@ -140,6 +140,19 @@ STORES: Tuple[Store, ...] = (
         about="The key of a note its owner's browser encrypted, wrapped to the owner's own key, for one revision of "
               "the note. The server checks the header and never opens it.",
     ),
+    # What the calendar seals (docs/design/vault-calendar-encryption-v1.md, section 4). No page writes one yet.
+    *(Store(table, column, (kind,), HEADER, CLIENT, purpose=purpose,
+            about=f"{what}, wrapped in a browser to that person's own key, for one revision. The server checks the "
+                  "header and never opens it.")
+      for table, column, kind, purpose, what in (
+          ("calendar_people", "sealed_key", "wrap-event", 0x0a, "The key of an event for one of its people"),
+          ("calendar_past_people", "sealed_key", "wrap-event", 0x0a,
+           "The key of an event as it was, for one of its people"),
+          ("calendar_answers", "sealed_organiser_key", "wrap-answer", 0x0b,
+           "The key of an answer to an invitation for the event's organiser"),
+          ("calendar_answers", "sealed_own_key", "wrap-answer", 0x0b,
+           "The key of an answer to an invitation for whoever answered"),
+          ("calendar_books", "sealed_key", "wrap-book", 0x0c, "The key of a person's own calendar for themselves"))),
     Store(
         "vault_key_proofs", "sealed_private_key", ("wrap-proofkey",), HEADER, CLIENT,
         purpose=0x07,
@@ -222,13 +235,6 @@ NOT_STORES: Tuple[NotAStore, ...] = (
     NotAStore("held_chat_attachments", "enc_meta", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("item_key_copies", "sealed_key", "field-seal",
               "The server's copy of the key of an item a browser sealed, under a key the server derives."),
-    # The calendar's wraps: each names its suite in its own header, and nothing writes one before the registry has their
-    # kinds. They are stores (HEADER) from then on.
-    *(NotAStore(table, column, None, "The key of what a person's browser sealed, wrapped there for one person; no "
-                                     "page writes one yet.")
-      for table, column in (("calendar_people", "sealed_key"), ("calendar_answers", "sealed_organiser_key"),
-                            ("calendar_answers", "sealed_own_key"), ("calendar_books", "sealed_key"),
-                            ("calendar_past_people", "sealed_key"))),
     *(NotAStore(table, column, "content-zk", "A text sealed in a browser, which the server keeps as it came.")
       for table, column in (("calendar_events", "sealed_text"), ("calendar_answers", "sealed_note"),
                             ("calendar_books", "sealed_text"))),

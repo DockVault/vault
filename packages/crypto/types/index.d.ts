@@ -46,6 +46,9 @@ export interface NoteOwnKey { privateKey: CryptoKey; publicKey?: CryptoKey }
 export interface NoteHybridReader {
     privateKey: HybridPrivateKey; suiteId: string; recipientGeneration: number; storedPublicKey?: Uint8Array;
 }
+/** Whose key a wrap for one person holds: a copy of a note, an event or an answer to one, for anybody; one's own
+ *  calendar or the list of an event's people, for oneself alone. */
+export type WrapForKind = 'notecopy' | 'event' | 'answer' | 'book' | 'roster';
 /** What a wrap for one person is bound to. `recipientId` and the point stated for them belong to one person: take both
  *  from one look at that person. */
 export interface WrapForContext { subjectId: string; recipientId: string; revision: number }
@@ -325,12 +328,12 @@ export class ECCCryptoLibrary {
     noteWrapSuite(wrapped: Base64): string | null;
     /** The 32-byte key of `sealedText` for one person, somebody else or oneself, from the one who wraps it.
      *  `recipientPoint` is that person's P-384 key as 97 bytes, and is always stated. */
-    wrapKeyFor(kind: 'notecopy', raw: Uint8Array, sealedText: Uint8Array | ArrayBuffer, context: WrapForContext,
+    wrapKeyFor(kind: WrapForKind, raw: Uint8Array, sealedText: Uint8Array | ArrayBuffer, context: WrapForContext,
         ownKey: NoteOwnKey, recipientPoint: Uint8Array): Promise<Base64>;
     /** Refuses a wrap whose sender is not the one stated, and one made for another text. The wrap names no sender's id:
      *  take `senderPoint` from your own look at the person you show, never from beside the wrap. Overwrite the key when
      *  you are done. */
-    unwrapKeyFrom(kind: 'notecopy', wrapped: Base64, sealedText: Uint8Array | ArrayBuffer, context: WrapForContext,
+    unwrapKeyFrom(kind: WrapForKind, wrapped: Base64, sealedText: Uint8Array | ArrayBuffer, context: WrapForContext,
         ownKey: NoteOwnKey & { suiteId?: string }, senderPoint: Uint8Array): Promise<Uint8Array>;
 
     // Proofs a request carries.

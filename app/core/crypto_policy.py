@@ -93,8 +93,10 @@ NOTE_HYBRID_WRITER = False
 # Nor does any page send a copy of an encrypted note to somebody else.
 NOTE_COPY_KIND = "wrap-notecopy"
 NOTE_COPY_WRITER = False
-# The wraps of what the calendar seals: a level of their own too, and no setting of a vault names it.
+# The wraps of what the calendar seals: a level of their own too, and no setting of a vault names it. A page writes them
+# from the release in which the calendar's texts are saved (app/core/calendar_format.py, READY): the two go together.
 CALENDAR_KINDS = ("wrap-event", "wrap-answer", "wrap-book", "wrap-roster")
+CALENDAR_WRITER = False
 
 # Whether anything reads these settings to choose what to write. Not in this release.
 IN_EFFECT = False
@@ -165,7 +167,8 @@ def _not_written(suite) -> Optional[str]:
         return "is a key type this release does not make"
     if suite.name in NO_WRITER or (suite.kind == ENVELOPE_KIND and suite.status != "preferred" and not made):
         return "is a format this release does not write"
-    if suite.kind == NOTE_COPY_KIND and not NOTE_COPY_WRITER:
+    if (suite.kind == NOTE_COPY_KIND and not NOTE_COPY_WRITER) or (
+            suite.kind in CALENDAR_KINDS and not CALENDAR_WRITER):
         return "is a wrap this release reads and does not write"
     written = NOTE_HYBRID_WRITER if suite.kind in NOTE_KINDS else WRAP_V3_WRITER
     if not written and any(suite.name in level.suites for level in _registry().wrap_order if level.post_quantum):

@@ -1,13 +1,12 @@
-// static/js/calendar_keys.js in Node, with the vault's own library and the stand-in for the two calls it does not have
-// yet (tests/_calendar_wraps.js). tests/test_calendar_keys_js.py gives the cases and judges the answers.
+// static/js/calendar_keys.js in Node, with the vault's own library. tests/test_calendar_keys_js.py gives the cases and
+// judges the answers.
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 globalThis.window = globalThis;
-for (const file of ['static/js/crypto_suites.js', 'static/js/calendar_text.js', 'static/js/calendar_keys.js',
-    'tests/_calendar_wraps.js']) {
+for (const file of ['static/js/crypto_suites.js', 'static/js/calendar_text.js', 'static/js/calendar_keys.js']) {
     vm.runInThisContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), { filename: file });
 }
 const Library = require(path.join(ROOT, 'static/js/ecc_crypto.js'));
@@ -25,7 +24,7 @@ async function person({ id, scalar, point }) {
     const secret = { ...jwk, d: url(bytes(scalar)) };
     // As the page has it: from the text of a private key, and it cannot be taken out again.
     const whole = await crypto.subtle.importKey('jwk', secret, curve, true, ['deriveBits']);
-    const lib = calendarWraps(new Library());
+    const lib = new Library();
     const privateKey = await lib.importPrivateKeyPEM(await lib.exportPrivateKeyPEM(whole), false);
     const has = { open: true };
     const keys = CalendarKeys.make({
@@ -65,11 +64,21 @@ async function person({ id, scalar, point }) {
     out.own = await who.ada.keys.own().then(({ point, sha384 }) => ({ point: b64(point), sha384 }));
 
     // A save that does not open again is none.
-    const seal = who.ada.lib.sealCalendarKey;
-    who.ada.lib.sealCalendarKey = async (kind, raw, ...rest) => seal(kind, raw.map((b) => b ^ 1), ...rest);
+    const seal = who.ada.lib.wrapKeyFor.bind(who.ada.lib);
+    who.ada.lib.wrapKeyFor = async (kind, raw, ...rest) => seal(kind, raw.map((b) => b ^ 1), ...rest);
     out.not_read_back = await answerOf(who.ada.keys.seal('event', event.words,
         { ...event.place, people: [{ id: who.ada.id }] }));
-    who.ada.lib.sealCalendarKey = seal;
+    delete who.ada.lib.wrapKeyFor;
+
+    const refused = (work) => work.then(() => 'taken', (error) => error.code || String(error.stack));
+    const ada = { id: who.ada.id };
+    out.for_others = {};
+    for (const kind of ['own', 'list']) {
+        out.for_others[kind] = await refused(who.ada.keys.seal(kind, given.seal[kind].words,
+            { ...given.seal[kind].place, people: [ada, { id: who.bob.id, point: who.bob.raw }] }));
+    }
+    out.no_point = await refused(who.ada.keys.seal('event', event.words,
+        { ...event.place, people: [ada, { id: who.bob.id }] }));
 
     who.ada.has.open = false;
     const first = given.wraps[0];

@@ -123,12 +123,12 @@ level before it in the list; the order is the list's, never the names'.
 | `summary` | What the level is, in a sentence. |
 | `suites` | A non-empty list of suite names, each a wrap (a suite of a `wrap-` kind) that names a `key_suite`, each ranked in one level only. |
 
-Every wrap that names a `key_suite`, in use or reserved, is ranked in one level. The shipped levels
-are `p384-v1` (version-1 wraps, read and never written), `p384-v2` (the wraps this build writes for a vault),
-`note-p384-v4` (those it writes for a note), `note-copy-p384-v4` (a copy of a note for somebody else, read and not yet
-written), `mlkem1024-p384-v3` (a vault's hybrid wraps, read and not yet written)
-and `note-mlkem1024-p384-v4` (a note's). A new level is added where it ranks. The settings of the crypto policy name
-the levels of a vault's keys alone (section 8).
+Every wrap that names a `key_suite`, in use or reserved, is ranked in one level. The shipped levels are
+`p384-v1` (version-1 wraps, read and never written), `p384-v2` (the wraps this build writes for a vault),
+`note-p384-v4` (those it writes for a note), `note-copy-p384-v4` (a copy of a note for somebody else, read and
+not yet written), `calendar-p384-v4` (what the calendar seals, read and not yet written), `mlkem1024-p384-v3`
+(a vault's hybrid wraps, read and not yet written) and `note-mlkem1024-p384-v4` (a note's). A new level is
+added where it ranks. The settings of the crypto policy name the levels of a vault's keys alone (section 8).
 
 ## 4. Ids and names
 
@@ -341,17 +341,17 @@ it, no suite has it and there are no vectors for it, so a reader that meets one 
 | `0x07` | `wrap-proofkey` | 2 |
 | `0x08` | `wrap-note` | 4 |
 | `0x09` | `wrap-notelink` | 4 |
+| `0x0a` | `wrap-event` | 4 |
+| `0x0b` | `wrap-answer` | 4 |
+| `0x0c` | `wrap-book` | 4 |
 | `0x0f` | `wrap-notecopy` | 4 |
+| `0x11` | `wrap-roster` | 4 |
 
 | Held | For | Subject, recipient and number | Text it opens |
 |---|---|---|---|
-| `0x0a` | An event of a calendar. | the event; a person invited to it, or its organiser; the event's revision | `DVC1` |
-| `0x0b` | An answer to an invitation. | the event; the organiser, and in a second wrap the person who answered; the count of that person's answers | `DVA1` |
-| `0x0c` | A person's own calendar: the names of their kinds of event, and which event has which. | the person; the person; the revision | `DVB1` |
 | `0x0d` | A copy of a key for the vault itself. | | |
 | `0x0e` | A copy of a key for a key the organisation holds outside the vault. | | |
 | `0x10` | A share of a key that is released in a compliance case. | | |
-| `0x11` | Who is in an event, and for which key each of them was wrapped, for its organiser alone. | the event; its organiser; the list's own number | `DVR1` |
 | `0x12` | The key of a public link to a file of a zero-knowledge vault, for whoever made the link. | the copy the link opens; its maker; 1 | `DVF1` |
 | `0x13` | The key of a copy of a file sent to a person. | the copy; that person; the copy's revision | `DVF1` |
 

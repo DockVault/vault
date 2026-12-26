@@ -1,9 +1,6 @@
 """The page seals and opens the calendar's texts as the document says: static/js/calendar_keys.js run in Node with the
-vault's own library (tests/js/calendar_keys.js).
-
-The library does not wrap a key for somebody else yet. tests/_calendar_wraps.js stands in for its two calls; it is held
-to the frozen vectors here, and what it writes is opened by the reference (tests/calendar_reference.py), so that the
-library's own can take its place with nothing else changed.
+vault's own library (tests/js/calendar_keys.js), which wraps each text's key for each of its people. What the vectors
+hold is opened here, and what is written here the reference opens (tests/calendar_reference.py).
 """
 import base64
 import hashlib
@@ -154,6 +151,16 @@ def test_a_public_key_is_looked_at_as_it_will_be_used(seen):
                             "fingerprint": "-----BEGIN PUBLIC KEY-----"}
     mine = _hex(KEYS["ada"]["public_point"])
     assert seen["own"] == {"point": _b64(mine), "sha384": hashlib.sha384(mine).hexdigest()}
+
+
+def test_ones_own_calendar_and_the_list_of_people_are_wrapped_for_nobody_else(seen):
+    """Not even where a page asks for it. Mutation: 'anybody' for either kind in the library."""
+    assert seen["for_others"] == {"own": "INVALID_INPUT", "list": "INVALID_INPUT"}
+
+
+def test_a_person_whose_key_was_not_found_gets_no_wrap(seen):
+    """Never one for the writer in their place. Mutation: the writer's own point where a person has none."""
+    assert seen["no_point"] == "INVALID_INPUT"
 
 
 def test_nothing_is_handed_over_that_does_not_open_again_or_while_the_key_is_closed(seen):

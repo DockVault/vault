@@ -1,6 +1,6 @@
 """Several people's calendar pages against the calendar's real routes: one browser page holds a desk
 (static/js/calendar_desk.js) for each of them, every request is answered by the app itself in this process, and the
-texts are the ones the pages write. The library's two calls for other people's keys are tests/_calendar_wraps.js.
+texts are the ones the pages write, under keys the vault's own library wraps for each of them.
 
 ``people`` is the fixture. ``people.run("ada", "desk.read([a])", id_)`` runs an expression as somebody's page, with
 the other arguments as a, b, c and d. ``people.lose`` cuts the next write off: "before" it arrives, or its answer
@@ -30,7 +30,7 @@ from app.core.config import settings  # noqa: E402
 NAMES = ("ada", "bob", "cyd", "dan")            # each has an encryption key; eve has none
 SCRIPTS = ("static/js/crypto_suites.js", "static/js/crypto_providers.js", "static/js/ecc_crypto.js",
            "static/js/calendar_time.js", "static/js/calendar_text.js", "static/js/calendar_keys.js",
-           "static/js/calendar_desk.js", "tests/_calendar_wraps.js")
+           "static/js/calendar_desk.js")
 PAGE = """async ([people]) => {
     window.asked = [];
     window.desks = {};
@@ -48,7 +48,7 @@ PAGE = """async ([people]) => {
             ['deriveBits']);
         window.has[name] = await window.lib.importPrivateKeyPEM(await window.lib.exportPrivateKeyPEM(whole), false);
     };
-    window.lib = calendarWraps(new ECCCryptoLibrary());
+    window.lib = new ECCCryptoLibrary();
     const print = async (pem) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
         new TextEncoder().encode(pem.trim())))).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32)
         .replace(/(.{4})/g, '$1 ').trim().toUpperCase();

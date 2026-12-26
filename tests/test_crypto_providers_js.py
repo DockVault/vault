@@ -67,6 +67,11 @@ UNLISTED = {
     "wrap.note": {"hash": "SHA-384"},
     "wrap.notelink": {"hash": "SHA-384"},
     "wrap.notecopy": {"hash": "SHA-384"},
+    # So is every wrap of the calendar's.
+    "wrap.event": {"hash": "SHA-384"},
+    "wrap.answer": {"hash": "SHA-384"},
+    "wrap.book": {"hash": "SHA-384"},
+    "wrap.roster": {"hash": "SHA-384"},
 }
 
 # A use whose suite the registry still reserves: the code is here, and nothing reaches it until the registry says so.
@@ -683,10 +688,10 @@ def test_the_client_names_a_use_at_every_call_and_every_use_is_named(seen):
     table_uses = re.findall(r"'([^']*)'", table)
     assert table_uses and all(name in uses for name in table_uses), table
     named.update(table_uses)
-    # So do the wraps of notes, one use for each key type.
+    # So do the wraps of notes, one use for each key type, and those of the calendar.
     (table,) = re.findall(r"V4_WRAPS = Object\.freeze\(\{(.*?)\n        \}\)", source, flags=re.S)
     wraps = re.findall(r"\[(0x[0-9a-f]{4}), '([^']*)', (?:'([^']*)'|this\.(\w+))\]", table)
-    assert len(wraps) == 5 == table.count("0x"), table
+    assert len(wraps) == 9 == table.count("0x"), table
     for number, name, label, constant in wraps:
         suite = crypto_suites.REGISTRY.by_name(seen["selection"]["table"][name]["suite"])
         label = label or re.search(rf"this\.{constant} = '([^']*)';", source).group(1)

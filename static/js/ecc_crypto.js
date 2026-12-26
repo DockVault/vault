@@ -249,12 +249,21 @@ class ECCCryptoLibrary {
         this.V4_INFO_NOTE = 'dockvault-zk-note-key-v4';
         this.V4_INFO_NOTE_LINK = 'dockvault-zk-note-link-key-v4';
         this.V4_INFO_NOTE_COPY = 'dockvault-zk-note-copy-key-v4';
+        // What the calendar seals: docs/design/vault-calendar-encryption-v1.md, section 4.
+        this.V4_INFO_EVENT = 'dockvault-zk-event-key-v4';
+        this.V4_INFO_ANSWER = 'dockvault-zk-answer-key-v4';
+        this.V4_INFO_BOOK = 'dockvault-zk-book-key-v4';
+        this.V4_INFO_ROSTER = 'dockvault-zk-roster-key-v4';
         this.V4_WRAPS = Object.freeze({
             note: Object.freeze({ subject: 'note', p384: [0x0261, 'wrap.note', this.V4_INFO_NOTE],
                 hybrid: [0x0262, 'wrap.note.hybrid', 'dv-w4-note'] }),
             notelink: Object.freeze({ subject: 'note-link', p384: [0x0271, 'wrap.notelink', this.V4_INFO_NOTE_LINK],
                 hybrid: [0x0272, 'wrap.notelink.hybrid', 'dv-w4-link'] }),
             notecopy: Object.freeze({ keyOnly: 'anybody', p384: [0x02c1, 'wrap.notecopy', this.V4_INFO_NOTE_COPY] }),
+            event: Object.freeze({ keyOnly: 'anybody', p384: [0x0281, 'wrap.event', this.V4_INFO_EVENT] }),
+            answer: Object.freeze({ keyOnly: 'anybody', p384: [0x0291, 'wrap.answer', this.V4_INFO_ANSWER] }),
+            book: Object.freeze({ keyOnly: 'oneself', p384: [0x02a1, 'wrap.book', this.V4_INFO_BOOK] }),
+            roster: Object.freeze({ keyOnly: 'oneself', p384: [0x02b1, 'wrap.roster', this.V4_INFO_ROSTER] }),
         });
         this.V4_SUBJECT_TYPES = Object.freeze({ note: 6, 'note-link': 2 });
         this.V4_PSK_INFO = 'dockvault-zk-self-psk-v4';

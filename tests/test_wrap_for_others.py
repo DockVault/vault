@@ -193,7 +193,10 @@ def test_the_callers_bytes_stay_the_callers(seen):
 
 
 def test_no_page_wraps_a_note_for_somebody_else_and_the_server_takes_none():
-    pages = [p for p in (ROOT / "static" / "js").glob("*.js") if p.name != "ecc_crypto.js"]
-    assert not [p.name for p in pages if re.search(r"\b(?:un)?wrapKey(?:For|From)\(", p.read_text(encoding="utf-8"))]
+    """The calendar's file is the one page that wraps for other people, and it has no word for a note's copy."""
+    pages = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "static" / "js").glob("*.js")
+             if p.name != "ecc_crypto.js"}
+    calls = {name for name, text in pages.items() if re.search(r"\b(?:un)?wrapKey(?:For|From)\(", text)}
+    assert calls == {"calendar_keys.js"} and "notecopy" not in pages["calendar_keys.js"]
     from app.core import crypto_stores
     assert not [s for s in crypto_stores.STORES if ref.COPY.kind in s.kinds]

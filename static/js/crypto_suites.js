@@ -736,28 +736,36 @@ const CryptoSuites = (() => {
       "source": ["static/js/ecc_crypto.js"]
     },
     {
-      "id": "0x0281", "name": "dv-wrap-event-p384-gcm-v4", "kind": "wrap-event", "status": "reserved",
-      "summary": "Reserved for the key of an event of the calendar, wrapped by who writes the event to one of its people, in the version-4 form for a P-384 key. Nothing reads or writes it.",
-      "key_suite": "dv-key-p384",
-      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+      "id": "0x0281", "name": "dv-wrap-event-p384-gcm-v4", "kind": "wrap-event", "status": "allowed",
+      "summary": "The key of an event of the calendar, wrapped by who writes the event to one of its people: built as a copy of a note's. The web app's library makes and reads it; no page writes one yet.",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 4, "purpose": 10, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-event-key-v4", "length": 165},
+      "source": ["static/js/ecc_crypto.js"]
     },
     {
-      "id": "0x0291", "name": "dv-wrap-answer-p384-gcm-v4", "kind": "wrap-answer", "status": "reserved",
-      "summary": "Reserved for the key of an answer to an invitation, wrapped by who answers to the organiser and to themselves, in the version-4 form for a P-384 key. Nothing reads or writes it.",
-      "key_suite": "dv-key-p384",
-      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+      "id": "0x0291", "name": "dv-wrap-answer-p384-gcm-v4", "kind": "wrap-answer", "status": "allowed",
+      "summary": "The key of an answer to an invitation, wrapped by who answers to the organiser and to themselves: built as a copy of a note's. The web app's library makes and reads it; no page writes one yet.",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 4, "purpose": 11, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-answer-key-v4", "length": 165},
+      "source": ["static/js/ecc_crypto.js"]
     },
     {
-      "id": "0x02a1", "name": "dv-wrap-book-p384-gcm-v4", "kind": "wrap-book", "status": "reserved",
-      "summary": "Reserved for the key of a person's own calendar, wrapped to themselves, in the version-4 form for a P-384 key. Nothing reads or writes it.",
-      "key_suite": "dv-key-p384",
-      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+      "id": "0x02a1", "name": "dv-wrap-book-p384-gcm-v4", "kind": "wrap-book", "status": "allowed",
+      "summary": "The key of a person's own calendar, wrapped to themselves and never to anybody else: built as a copy of a note's. The web app's library makes and reads it; no page writes one yet.",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 4, "purpose": 12, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-book-key-v4", "length": 165},
+      "source": ["static/js/ecc_crypto.js"]
     },
     {
-      "id": "0x02b1", "name": "dv-wrap-roster-p384-gcm-v4", "kind": "wrap-roster", "status": "reserved",
-      "summary": "Reserved for the key of the list of who is in an event, wrapped by its organiser to themselves, in the version-4 form for a P-384 key. Nothing reads or writes it.",
-      "key_suite": "dv-key-p384",
-      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}]
+      "id": "0x02b1", "name": "dv-wrap-roster-p384-gcm-v4", "kind": "wrap-roster", "status": "allowed",
+      "summary": "The key of the list of who is in an event, wrapped by its organiser to themselves and never to anybody else: built as a copy of a note's. The web app's library makes and reads it; no page writes one yet.",
+      "key_suite": "dv-key-p384", "body": "kem-dem",
+      "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
+      "params": {"version": 4, "purpose": 17, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-roster-key-v4", "length": 165},
+      "source": ["static/js/ecc_crypto.js"]
     },
     {
       "id": "0x02c1", "name": "dv-wrap-notecopy-p384-gcm-v4", "kind": "wrap-notecopy", "status": "allowed",
@@ -1375,7 +1383,7 @@ const CryptoSuites = (() => {
     },
     {
       "name": "calendar-p384-v4", "post_quantum": false,
-      "summary": "Version-4 wraps of what the calendar seals, each to a person's P-384 key. No setting of a vault names it, and nothing writes them yet.",
+      "summary": "Version-4 wraps of what the calendar seals, each to a person's P-384 key. Read, not yet written. No setting of a vault names it.",
       "suites": [
         "dv-wrap-event-p384-gcm-v4",
         "dv-wrap-answer-p384-gcm-v4",

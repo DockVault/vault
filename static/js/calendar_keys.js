@@ -22,7 +22,7 @@
 (function () {
     'use strict';
 
-    const WRAP = { event: 'wrap-event', note: 'wrap-answer', own: 'wrap-book', list: 'wrap-roster' };
+    const WRAP = { event: 'event', note: 'answer', own: 'book', list: 'roster' };      // the library's kinds
     const KEY_BYTES = 32;
     // How a sealed text begins: content format version 2, in chunks of 1 MiB, so that each text is one.
     const CONTENT = [0x44, 0x56, 0x5a, 0x32, 2, 4, 0, 0, 0, 0x10, 0, 0];
@@ -70,14 +70,15 @@
         const slots = ({ owner, subject, number }) => ({ vaultId: owner, objectId: subject, dekEpoch: number });
         const contentKey = (raw) => lib._crypto().aead('name').importRaw(raw, true, ['encrypt', 'decrypt']);
 
-        // The two calls of the library that wrap a key for somebody else and open what somebody else wrapped. A point
-        // is left out where it is the reader's own.
-        const wrap = (kind, raw, sealed, { subject, number }, person) => lib.sealCalendarKey(WRAP[kind], raw, sealed,
-            { subjectId: subject, recipientId: person.id, revision: number }, { privateKey: privateKey() },
-            person.id === me ? undefined : person.point);
-        const unwrap = (kind, item, sealed, { subject, number }) => lib.openCalendarKey(WRAP[kind], item.key, sealed,
-            { subjectId: subject, recipientId: me, revision: number }, { privateKey: privateKey() },
-            item.sender ? fromBase64(item.sender) : undefined);
+        // Both state whose key stands at the other end, the reader's own where they are that person: the library takes
+        // no point left out for one's own.
+        const wrap = (kind, raw, sealed, { subject, number }, id, point) => lib.wrapKeyFor(WRAP[kind], raw, sealed,
+            { subjectId: subject, recipientId: id, revision: number }, { privateKey: privateKey() }, point);
+        const unwrap = async (kind, item, sealed, { subject, number }) => {
+            const point = item.sender ? fromBase64(item.sender) : (await opened()).point;
+            return lib.unwrapKeyFrom(WRAP[kind], item.key, sealed,
+                { subjectId: subject, recipientId: me, revision: number }, { privateKey: privateKey() }, point);
+        };
 
         async function read(kind, raw, sealed, place) {
             const other = CONTENT.findIndex((byte, i) => sealed[i] !== byte);
@@ -96,7 +97,7 @@
             await Promise.all(people.map(async (person) => {
                 const point = person.id === me ? has.point : person.point;
                 out[person.id] = {
-                    key: await wrap(kind, raw, sealed, place, person),
+                    key: await wrap(kind, raw, sealed, place, person.id, point),
                     key_sha384: person.id === me ? has.sha384 : await sha384(point),
                 };
             }));
