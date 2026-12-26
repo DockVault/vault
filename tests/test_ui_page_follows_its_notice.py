@@ -216,6 +216,8 @@ def test_another_contact_request_leaves_the_keyboard_on_accept(open_page, admin,
     page.wait_for_function("() => window.dockvaultSocketState === 'open'", timeout=15000)
     mine = ApiClient(BASE_URL)
     mine.login(me["_username"], me["_password"])
+    # Asked by people who are no contacts: on a personal vault that is somebody's own choice (off until they make it).
+    mine.put("/account/privacy", json={"findable_by": "anyone"}).raise_for_status()
     people = [admin.create_user(username=unique(name)) for name in ("early", "later")]
     try:
         clients = [ApiClient(BASE_URL) for _ in people]

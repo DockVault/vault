@@ -240,9 +240,10 @@ def test_the_drop_vault_row_counts_the_files_still_waiting(page: Page, admin, ad
         admin.post(f"/vaults/{rec['vault_id']}/files/{files[1]['id']}/move", json={"dest_vault_id": dest["id"]})
         page.reload()
         expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
-        # The lane has drawn again (it lists at most six rows, so which others it shows depends on the data),
-        # and the files row is gone.
-        expect(lane.locator(".attention-item").first).to_be_visible(timeout=15000)
+        # The lane has drawn again (it lists at most six rows, so which others it shows depends on the data; with none
+        # left it says that nothing needs attention), and the files row is gone.
+        drawn = lane.locator(".attention-item").or_(lane.get_by_text("Nothing needs your attention."))
+        expect(drawn.first).to_be_visible(timeout=15000)
         expect(row).to_have_count(0)
     finally:
         admin.delete_vault(dest["id"])

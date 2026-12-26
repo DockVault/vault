@@ -109,6 +109,9 @@ def test_notices_and_the_kept_scripts_outlast_a_session_that_ran_out(browser_tha
     try:
         for how in ("open", "closed"):
             context = browser.new_context(base_url=BASE_URL, permissions=["notifications"])
+            # A browser with a route keeps no scripts. The suite's own finishes the sign-in of accounts that hold an
+            # authenticator, on a personal deployment; these hold none.
+            context.unroute_all(behavior="wait")
             context.add_init_script(FAKE_PUSH)
             page = tabs[how] = context.new_page()
             sign_in_on_the_tab(page, people[how])

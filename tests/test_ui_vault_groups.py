@@ -514,6 +514,7 @@ def test_a_folded_group_is_folded_for_the_one_who_folded_it(page: Page, person, 
     other = admin.create_user(role="user")
     client = ApiClient()
     client.login(other["_username"], other["_password"])
+    assert client.get("/vaults/default").json()["available"]    # their main vault, which is in no group
     vault = client.create_vault(name=unique("other"))
     try:
         assert client.put(f"/vaults/{vault['id']}/group", json={"group": "Finance"}).status_code == 200

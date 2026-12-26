@@ -13,7 +13,7 @@ import re
 import pytest
 from playwright.sync_api import Browser, Page, expect
 
-from conftest import BASE_URL, ApiClient, unique
+from conftest import BASE_URL, ApiClient, personal, unique
 
 pytestmark = pytest.mark.ui
 
@@ -26,12 +26,20 @@ AT = """() => { const a = document.activeElement; if (!a || a === document.body)
 
 @pytest.fixture
 def people(admin):
-    """people(role) -> an account, taken away after the test."""
+    """people(role) -> an account, taken away after the test. Each may be asked by the others to be a contact: on a
+    personal vault the suite makes them contacts as it makes them, and nobody is found there by a stranger until they
+    choose it."""
     made = []
 
     def one(role="user"):
-        made.append(admin.create_user(username=unique("kb"), role=role))
-        return made[-1]
+        person = admin.create_user(username=unique("kb"), role=role)
+        if personal() and role == "user":
+            api = _client(person)
+            assert api.put("/account/privacy", json={"findable_by": "anyone"}).ok
+            for other in made:
+                assert api.delete(f"/contacts/{other['id']}").status_code in (200, 204)
+        made.append(person)
+        return person
 
     yield one
     for person in made:

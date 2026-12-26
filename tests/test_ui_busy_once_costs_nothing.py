@@ -20,7 +20,7 @@ from playwright.sync_api import Page, expect
 from _account_menu import open_account_menu
 from _chat_settings_live import put_chat_setting
 from _ui_hand_over import SIGN_OUT_STANDS, replaced, sign_out_as
-from conftest import unique
+from conftest import personal, unique
 from test_ui_rooms import _domain, _ok, only_rooms, people                         # noqa: F401 -- fixtures
 from test_ui_sso_sign_in import kept_in
 
@@ -100,7 +100,7 @@ def _whole_menu(page: Page, user):
 
 
 QUESTIONS = {
-    RIGHTS: {"vaults", "temp-creds"},
+    RIGHTS: {"vaults"} if personal() else {"vaults", "temp-creds"},      # no temporary credentials there
     "/chat/config": {"chats", "the search box"},
     "/rooms/config": {"rooms"},
     "/auth/session": {"contacts-btn"},

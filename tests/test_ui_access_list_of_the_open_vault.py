@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from conftest import unique
+from conftest import personal, unique
 from test_ui_e2e import _create_zk_vault_via_ui, _login
 from test_ui_zk_member_checks import MEMBER_PASS, OWNER_PASS, SHARE, zk  # noqa: F401  (a fixture)
 from _ui_encryption_key import set_up_a_key
@@ -18,18 +18,21 @@ PEOPLE, DEPARTMENTS = "#permissions-table-body", "#vault-group-access-list"
 
 @pytest.fixture
 def two_vaults(admin):
-    """Two vaults of the administrator, each with one member and one department of its own."""
+    """Two vaults of the administrator, each with one member and one department of its own (``group``; None on a
+    personal vault, where a department is given no access)."""
     made = []
     try:
         for i in range(2):
-            v = {"vault": admin.create_vault(name=unique("list")), "person": admin.create_user()}
+            v = {"vault": admin.create_vault(name=unique("list")), "person": admin.create_user(), "group": None}
             made.append(v)
-            r = admin.post("/groups", json={"name": unique("dept")})
-            r.raise_for_status()
-            v["group"] = r.json()
             vid = v["vault"]["id"]
             admin.post(f"/vaults/{vid}/permissions",
                        json={"user_id": v["person"]["id"], "level": "read"}).raise_for_status()
+            if personal():
+                continue
+            r = admin.post("/groups", json={"name": unique("dept")})
+            r.raise_for_status()
+            v["group"] = r.json()
             admin.post(f"/vaults/{vid}/group-access",
                        json={"group_id": v["group"]["id"], "permission": "read"}).raise_for_status()
         yield made
@@ -37,8 +40,13 @@ def two_vaults(admin):
         for v in made:
             admin.delete_vault(v["vault"]["id"])
             admin.delete_user(v["person"]["id"])
-            if "group" in v:
+            if v["group"]:
                 admin.delete(f"/groups/{v['group']['id']}")
+
+
+def _departments_of(v):
+    """What the vault's list of departments says once it is read: its one department, or why it has none."""
+    return v["group"]["name"] if v["group"] else "a department cannot be given access"
 
 
 def _open(page, v):
@@ -83,14 +91,14 @@ def test_a_late_answer_about_another_vault_changes_nothing(page, admin_creds, tw
     _wait_for(page, held, 2)
     _open(page, second)
     expect(page.locator(PEOPLE)).to_contain_text(second["person"]["_username"])
-    expect(page.locator(DEPARTMENTS)).to_contain_text(second["group"]["name"])
+    expect(page.locator(DEPARTMENTS)).to_contain_text(_departments_of(second))
     _let_go(page, held, status)
     expect(page.locator(PEOPLE)).to_contain_text(second["person"]["_username"])
     expect(page.locator(PEOPLE)).not_to_contain_text(first["person"]["_username"])
     people = page.locator(f"{PEOPLE} select.perm-level-select")
     assert [s.get_attribute("data-user-id") for s in people.all()] == [second["person"]["id"]]
     departments = page.locator(f"{DEPARTMENTS} select.vga-level-select")
-    assert [s.get_attribute("data-group-id") for s in departments.all()] == [second["group"]["id"]]
+    assert [s.get_attribute("data-group-id") for s in departments.all()] == [g["id"] for g in [second["group"]] if g]
 
 
 def test_the_people_of_the_vault_before_go_before_the_answer_comes(page, admin_creds, two_vaults):
@@ -99,7 +107,7 @@ def test_the_people_of_the_vault_before_go_before_the_answer_comes(page, admin_c
     _login(page, admin_creds["username"], admin_creds["password"])
     _open(page, first)
     expect(page.locator(PEOPLE)).to_contain_text(first["person"]["_username"])
-    expect(page.locator(DEPARTMENTS)).to_contain_text(first["group"]["name"])
+    expect(page.locator(DEPARTMENTS)).to_contain_text(_departments_of(first))
     _hold(page, second, held)
     _open(page, second)
     _wait_for(page, held, 2)
@@ -107,7 +115,7 @@ def test_the_people_of_the_vault_before_go_before_the_answer_comes(page, admin_c
     expect(page.locator(DEPARTMENTS)).to_have_text("Loading which departments have access…")
     _let_go(page, held)
     expect(page.locator(PEOPLE)).to_contain_text(second["person"]["_username"])
-    expect(page.locator(DEPARTMENTS)).to_contain_text(second["group"]["name"])
+    expect(page.locator(DEPARTMENTS)).to_contain_text(_departments_of(second))
 
 
 @pytest.mark.parametrize("status", [None, 500], ids=["answered", "failed"])
@@ -180,19 +188,19 @@ def test_what_is_chosen_beside_a_name_goes_to_its_own_vault_or_nowhere(page, adm
     _login(page, admin_creds["username"], admin_creds["password"])
     _open(page, first)
     expect(page.locator(PEOPLE)).to_contain_text(first["person"]["_username"])
-    expect(page.locator(DEPARTMENTS)).to_contain_text(first["group"]["name"])
+    expect(page.locator(DEPARTMENTS)).to_contain_text(_departments_of(first))
     assert page.evaluate(KEEP, where) is True
     if switched:
         _open(page, second)
         expect(page.locator(PEOPLE)).to_contain_text(second["person"]["_username"])
-        expect(page.locator(DEPARTMENTS)).to_contain_text(second["group"]["name"])
+        expect(page.locator(DEPARTMENTS)).to_contain_text(_departments_of(second))
     sent = _changes(page)
     page.evaluate(PRESS_KEPT, [value, another_group["id"]])
     if not switched:
         if act == "remove":
             page.click("#confirm-modal-confirm-btn")
         expect(page.locator(".toast-success").first).to_be_visible(timeout=10000)
-        path = path.format(person=first["person"]["id"], group=first["group"]["id"])
+        path = path.format(person=first["person"]["id"], group=(first["group"] or {}).get("id"))
         assert sent == [(method, f"{first['vault']['id']}/{path}")]
         return
     expect(page.get_by_text(NOT_SENT).first).to_be_visible()
@@ -323,7 +331,7 @@ def test_a_list_the_vault_was_too_busy_for_is_waited_for(page, admin_creds, two_
         _answers(page, f"**/vaults/{first['vault']['id']}/{what}", BUSY)
     _open(page, first)
     expect(page.locator(PEOPLE)).to_contain_text(first["person"]["_username"], timeout=10000)
-    expect(page.locator(DEPARTMENTS)).to_contain_text(first["group"]["name"], timeout=10000)
+    expect(page.locator(DEPARTMENTS)).to_contain_text(_departments_of(first), timeout=10000)
 
 
 def test_a_list_that_could_not_be_read_never_says_that_nobody_has_access(page, admin_creds, two_vaults):
@@ -332,7 +340,7 @@ def test_a_list_that_could_not_be_read_never_says_that_nobody_has_access(page, a
     for what in ("permissions", "group-access"):
         _answers(page, f"**/vaults/{first['vault']['id']}/{what}", BROKE)
     _open(page, first)
-    lost = ((DEPARTMENTS, "Which departments have access could not be loaded.", first["group"]["name"]),
+    lost = ((DEPARTMENTS, "Which departments have access could not be loaded.", _departments_of(first)),
             (PEOPLE, "Who has access could not be loaded.", first["person"]["_username"]))
     for box, says, _ in lost:
         expect(page.locator(box)).to_have_text(re.compile(rf"^\s*{re.escape(says)}\s*Try again\s*$"))

@@ -782,6 +782,15 @@ def _copy_of(c, cid, name):
             for f in (m.get("files") or []) if f["name"] == name][0]
 
 
+def _no_more_room(person, main):
+    """The person's main vault takes nothing more. On a personal vault it is as large as their storage limit, and is
+    made so again before a copy arrives, so there the limit is what is set."""
+    from _account_change_helpers import psql
+    psql(f"UPDATE vaults SET size_limit = 20 WHERE id = '{main}'")
+    if personal():
+        psql(f"UPDATE users SET storage_quota_bytes = 20 WHERE id = '{person['id']}'")
+
+
 def _names_in(c, vault_id, folder_id):
     return {i["name"]: i["id"] for i in c.get(f"/vaults/{vault_id}/files", params={"folder_id": folder_id}).json()["items"]}
 
@@ -807,7 +816,7 @@ def test_the_sender_is_told_who_did_not_get_the_file(page: Page, pair, errors, b
     _send(ada_c, cid, "the plan", vault["id"], _upload_one(ada_c, vault["id"], "plan.txt", b"the plan"))
     _copy_of(bob_c, cid, "plan.txt")                                    # his main vault is there, and this one arrives
     main = bob_c.get("/vaults/default").json()["vault_id"]
-    psql(f"UPDATE vaults SET size_limit = 20 WHERE id = '{main}'")
+    _no_more_room(bob, main)
     _login(page, ada["_username"], ada["_password"])
     _open_conversation(page, cid)
     sent = page.locator(".chat-main .chat-file")
@@ -838,7 +847,6 @@ def test_the_sender_is_told_also_while_the_page_still_reads_the_message(page: Pa
     """The word that the copy failed comes while the page still reads the message it belongs to, in an answer asked for
     before: on a busy server that answer was taken for the new one, and the file looked on its way for ever.
     Mutation: the load on its way taken for the one after the change (static/js/chat.js loadThread): caught."""
-    from _account_change_helpers import psql
     ada, bob = pair
     ada_c, bob_c = _client(ada), _client(bob)
     vault = ada_c.create_vault(name=unique("Projects"))
@@ -866,7 +874,7 @@ def test_the_sender_is_told_also_while_the_page_still_reads_the_message(page: Pa
                 f["undelivered"] = []
         return kept.append((route, answer, body))
     page.route(re.compile(rf"/chat/conversations/{cid}/messages\?.*after="), as_it_was)
-    psql(f"UPDATE vaults SET size_limit = 20 WHERE id = '{main}'")
+    _no_more_room(bob, main)
     page.evaluate("() => { window.__told.length = 0; }")
     _send(ada_c, cid, "the letter", vault["id"], _upload_one(ada_c, vault["id"], "letter.txt", b"a letter" * 9))
     page.wait_for_function("() => window.__told.includes('message') && window.__told.includes('update')", timeout=15000)

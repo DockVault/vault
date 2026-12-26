@@ -8,14 +8,16 @@ from playwright.sync_api import Page, expect
 pytestmark = pytest.mark.ui
 
 
-def test_the_form_waits_and_signs_in_by_itself(page: Page, admin_creds):
+def test_the_form_waits_and_signs_in_by_itself(page: Page, admin, admin_creds):
     page.add_init_script("Math.random = () => 0.1;")            # the page's own spread: two seconds of its twenty
     sent = []
 
     def busy_once(route):
         sent.append(route.request.post_data_json["username"])
         if len(sent) > 1:
-            return route.continue_()
+            # To the suite's own route on a personal vault: it answers with a code of the authenticator that ``admin``,
+            # signed in before, has set up there.
+            return route.fallback()
         return route.fulfill(status=429, headers={"Retry-After": "1"}, content_type="application/json", body=json.dumps(
             {"detail": "Many sign-ins are coming from your network at the moment.", "retry_after": 1}))
 

@@ -54,6 +54,8 @@ def _counted(base_url):
 def test_a_reload_and_a_second_visit_load_no_script_or_style_again(page, base_url):
     if not base_url.startswith("http://"):
         pytest.skip("the page of a vault with an https address loads nothing over http, which is what is counted here")
+    # A browser with a route keeps nothing. The suite's own finishes sign-ins on a personal deployment; nobody signs in.
+    page.context.unroute_all(behavior="wait")
 
     def files(sent):
         return {path: (status, size) for path, status, size in sent

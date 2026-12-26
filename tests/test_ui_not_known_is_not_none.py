@@ -144,8 +144,10 @@ def in_a_vault(page: Page, people, wrong):
     client.delete_vault(vault["id"])
 
 
+# A tag that lets people be named: where a share names them one by one (a personal vault), no other tag is offered.
 TAG = {"id": "11111111-1111-4111-8111-111111111111", "name": "Everyday", "is_active": True,
-       "targets": ["file", "folder"], "audiences": ["users", "groups"], "colour": "#336699", "color": "#336699"}
+       "targets": ["file", "folder"], "allowed_audiences": ["users", "departments"], "colour": "#336699",
+       "color": "#336699"}
 
 DIALOGS = {
     "a new share": {
