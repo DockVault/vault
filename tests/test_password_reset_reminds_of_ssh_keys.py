@@ -1,9 +1,9 @@
 """After a password reset by link, after a change of one's own password, and after a password somebody else set,
-the account is told of the passkeys, the SSH keys and the registered devices it keeps.
+the account is told of the passkeys, the SSH keys and the registered devices it keeps, in the app and by email.
 
 A new password ends the account's sessions and leaves them, and each signs in without the password. Someone who set a
 new one because another person may have had the account is told they are there, and what to do about them; an account
-with none is told nothing. Offline, on the SQLite copy of the model.
+with none is told that its password is new. Offline, on the SQLite copy of the model.
 
 A password an administrator set (or a user who manages users, an approved request, the server's operator) is one
 the person did not choose: they are told once the change is committed, and the administrator's dialog says that
@@ -53,9 +53,9 @@ def sftp_runs(monkeypatch):
 
 @pytest.fixture
 def told(monkeypatch):
-    """The notices in the app, and with them (``.emails``) what was sent to whose address."""
+    """The notices in the app; what was emailed, and to which address, in ``.emails``."""
     class Told(list):
-        emails: list
+        emails = None
     notices = Told()
     notices.emails = []
     monkeypatch.setattr(api, "_notify_users", lambda ids, ntype, title, body=None, target=None, **_k:
@@ -69,6 +69,12 @@ def told(monkeypatch):
 def nothing_is_mailed(monkeypatch):
     """No test here starts the thread that sends an email."""
     monkeypatch.setattr(api, "_fire_action_email", lambda *a, **k: None)
+
+
+def _alone(user, done):
+    """The notice of an account that keeps nothing: the password alone."""
+    return ([str(user.id)], "account_changed", f"Your password was {done}",
+            f"Your password was {done}. If you did not do this, contact your administrators at once.", "#profile")
 
 
 def _user(db, name):
@@ -253,10 +259,10 @@ def test_an_account_with_devices_is_told_they_are_kept(db, told):
     _device(db, alice, suspended=True)
     _device(db, alice, expires_at=datetime.utcnow() - timedelta(minutes=1))
     api._remind_of_ssh_keys(db, alice)
-    assert told == [], "none of these syncs"
+    assert told == [_alone(alice, "reset")], "none of these syncs"
     _device(db, alice, expires_at=datetime.utcnow() + timedelta(days=1))
     api._remind_of_ssh_keys(db, alice)
-    ((ids, ntype, title, body, target),) = told
+    ids, ntype, title, body, target = told[-1]
     assert (ids, ntype, title, target) == ([str(alice.id)], "account_changed", "Your account keeps its devices",
                                            "#profile")
     assert body == (RESET + "Your account has 1 registered device. It still syncs the vaults you gave "
@@ -276,9 +282,44 @@ def test_one_notice_tells_of_keys_and_devices(db, told):
     assert "Your account also has 2 registered devices. They still sync the vaults you gave them" in body
 
 
-def test_an_account_with_no_key_is_told_nothing(db, told):
-    api._remind_of_ssh_keys(db, _user(db, "carol"))
-    assert told == []
+def test_an_account_with_no_key_is_told_of_the_password_alone(db, told, monkeypatch):
+    """In the app, and by email where the account has an address; also when what it keeps cannot be read."""
+    carol = _user(db, "carol")
+    api._remind_of_ssh_keys(db, carol)
+    assert told == [_alone(carol, "reset")]
+    assert told.emails == [("sign_in_method_changed", "carol@example.com", "carol", told[0][3])]
+    carol.email = None
+    db.commit()
+    api._remind_of_ssh_keys(db, carol, changed=True)
+    assert told[1:] == [_alone(carol, "changed")] and len(told.emails) == 1
+
+    def unread(*_a, **_k):
+        raise RuntimeError("the keys cannot be read")
+    monkeypatch.setattr(api, "_ssh_key_reminder", unread)
+    api._remind_of_ssh_keys(db, carol)
+    assert told[2:] == [_alone(carol, "reset")]
+
+
+def test_the_reminder_goes_by_email_too(db, world, told):  # noqa: F811
+    """Whoever else can sign in to the account can dismiss the notice in the app before its owner reads it."""
+    ada, alice = _user(db, "ada"), _with_the_old_password(db, "alice")
+    _key(db, alice, "laptop")
+    api._remind_of_ssh_keys(db, alice)
+    _change(db, alice, new_password="Mine-Now-8x!")
+    _set_by(db, ada, alice)
+    assert len(told.emails) == 2                        # not before it is committed
+    db.commit()
+    assert [e[:3] for e in told.emails] == [("sign_in_method_changed", "alice@example.com", "alice")] * 3
+    assert [e[3] for e in told.emails] == [n[3] for n in told]
+
+
+def test_a_new_password_and_a_new_address_in_one_save_are_told_at_the_address_there_was(db, world, told):
+    """Who has somebody's password and changes both at once does not send the email to themselves."""
+    alice = _with_the_old_password(db, "alice")
+    _change(db, alice, new_password="Mine-Now-8x!", email="elsewhere@example.net")
+    db.expire_all()
+    assert db.get(User, alice.id).email == "elsewhere@example.net"
+    assert [e[1] for e in told.emails] == ["alice@example.com"] and told == [_alone(alice, "changed")]
 
 
 def test_a_reminder_that_fails_does_not_fail_the_reset(db, monkeypatch):
@@ -368,9 +409,11 @@ def test_a_change_that_leaves_the_password_alone_reminds_of_nothing(db, world, t
     assert told == []
 
 
-def test_a_change_of_password_of_an_account_with_no_key_reminds_of_nothing(db, world, told):
-    _change(db, _with_the_old_password(db, "carol"), new_password="Mine-Now-8x!")
-    assert told == []
+def test_a_change_of_password_of_an_account_with_no_key_is_told_too(db, world, told):
+    carol = _with_the_old_password(db, "carol")
+    _change(db, carol, new_password="Mine-Now-8x!")
+    assert told == [_alone(carol, "changed")]
+    assert told.emails == [("sign_in_method_changed", "carol@example.com", "carol", told[0][3])]
 
 
 def test_a_refused_change_reminds_of_nothing(db, world, told):
@@ -449,6 +492,7 @@ def test_a_password_the_servers_operator_sets_is_followed_by_the_reminder(db, wo
 
 
 def test_a_password_set_for_an_account_with_no_key_reminds_of_nothing(db, world, told):
+    """That it was changed, and by whom, is its own notice (test_account_change_notices.py)."""
     ada, carol = _user(db, "ada"), _user(db, "carol")
     _key(db, ada, "adas")
     _set_by(db, ada, carol)

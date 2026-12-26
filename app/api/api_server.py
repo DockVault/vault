@@ -10443,19 +10443,33 @@ def _email_about_the_sign_in(db, email, username, said: str) -> None:
         print(f"⚠ sign-in email skipped: {type(e).__name__}")
 
 
-def _remind_of_ssh_keys(db, user, *, changed: bool = False) -> None:
+def _password_is_new(user, *, changed: bool) -> dict:
+    """The notice of a new password alone, as _ssh_key_reminder makes the one that also names what the account keeps.
+    (A password somebody else set has its notice from _notify_credential_change.)"""
+    done = "changed" if changed else "reset"
+    return {"user_id": str(user.id), "title": f"Your password was {done}", "target": account_targets.PROFILE,
+            "body": f"Your password was {done}. If you did not do this, contact your administrators at once.",
+            "email": user.email, "username": user.username}
+
+
+def _remind_of_ssh_keys(db, user, *, changed: bool = False, email: Optional[str] = None) -> None:
     """After a password reset by link, or the person's own change of their password (``changed``): tell the
-    account, in the app and by email, of the passkeys, SSH keys, registered devices and temporary credentials it
-    keeps. A new password ends the account's sessions and leaves these, and each signs in without the password; someone
-    who set a new one because another person may have had the account should look at them. Nothing is said to an account
-    with none.
-    Best-effort, after the commit: it never undoes the reset or the change."""
+    account, in the app and by email, that it has a new password, and of the passkeys, SSH keys, registered devices and
+    temporary credentials it keeps. A new password ends the account's sessions and leaves these, and each signs in
+    without the password; someone who set a new one because another person may have had the account should look at them.
+    An account that keeps none is told of the password: whoever did not change it hears of it here first. ``email``:
+    where to write instead of the account's address, when the same save changed that too. Best-effort, after the
+    commit: it never undoes the reset or the change."""
+    notice = None
     try:
         notice = _ssh_key_reminder(db, user, changed=changed)
-        if notice:
-            _send_ssh_key_reminder(notice)
     except Exception as e:  # noqa: BLE001
         print(f"⚠ SSH key reminder skipped: {type(e).__name__}")
+    try:
+        notice = notice or _password_is_new(user, changed=changed)
+        _send_ssh_key_reminder({**notice, "email": email or notice["email"]})
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ new password notice skipped: {type(e).__name__}")
 
 
 def _remind_of_ssh_keys_once_committed(db, user) -> None:
@@ -14525,6 +14539,7 @@ async def update_own_account(
                 "This account signs in only through its organisation's provider and has no password of its own to change."))
         sensitive = body.new_password is not None or changing_email
         proved = user.password_hash
+        email_before = user.email
         if sensitive:
             if not body.current_password or not proved or not verify_password(body.current_password, proved):
                 raise HTTPException(status_code=400, detail=CURRENT_PASSWORD_REFUSED)
@@ -14643,7 +14658,7 @@ async def update_own_account(
         answer = person_details.onto(db, UserResponse.model_validate(user), user.id)
         if "password" in changes:
             # As after a reset by link: the new password left the account's passkeys and SSH keys where they were.
-            _remind_of_ssh_keys(db, user, changed=True)
+            _remind_of_ssh_keys(db, user, changed=True, email=email_before)
             stay = _passkeys_that_stay(db, user)
             answer.passkeys_that_stay, answer.passkeys_say = stay.get("passkeys_that_stay"), stay.get("passkeys_say")
         return answer

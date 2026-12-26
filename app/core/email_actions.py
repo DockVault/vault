@@ -481,9 +481,9 @@ _ACTION_META: tuple[tuple[str, str, str, str], ...] = (
     ("login_alert", "New sign-in alert",
      "Optional — notify a user when their account signs in.", OPTIONAL),
     ("sign_in_method_changed", "Sign-in method changed",
-     "Sent to a user when a passkey is added to or removed from their account, becomes a second factor or may be a "
-     "copy, it adds an SSH key, an authenticator app is set up or turned off, new recovery codes are made or used, a "
-     "new password leaves keys or devices, a single sign-on provider is linked to it or unlinked, an administrator "
+     "Sent to a user when they change or reset their password, a passkey is added to or removed from their account, "
+     "becomes a second factor or may be a copy, it adds an SSH key, an authenticator app is set up or turned off, new "
+     "recovery codes are made or used, a single sign-on provider is linked to it or unlinked, an administrator "
      "changes how a linked provider signs it in, holds its keys or removes it, or its password sign-in stops as an "
      "administrator or auditor right ends, or is back at start-up.",
      SYSTEM),

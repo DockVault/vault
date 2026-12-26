@@ -61,8 +61,8 @@ Three ways remain in which one administrator can be both people of an approval b
 
 The last two need the other administrator to have no second factor. Every administrator is told when
 an administrator is created or promoted, and when the mail settings are changed. The account's user is
-told of every change to their sign-in details, a changed address at the old address too. Require a
-second factor of every administrator.
+told whenever somebody else changes their sign-in details, a changed address at the old address too, and
+of every new password. Require a second factor of every administrator.
 
 From 0.42.0, nobody who could lately have signed in as another administrator is a second person to them.
 An administrator whose sign-in details someone else changed cannot approve anything until 14 days after
