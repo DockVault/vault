@@ -805,6 +805,7 @@ def test_an_answer_is_for_one_time_of_a_series_or_for_all(win, people):
 
 def test_the_organisers_other_key_is_asked_about_before_anything_is_written_to_it(win, people):
     id_ = people.save("ada", people.new("ada", "bob"))
+    people.read("bob", id_)
     people.new_key("ada")
     win.open("bob", id_)
     win.press("Yes")
@@ -816,6 +817,7 @@ def test_the_organisers_other_key_is_asked_about_before_anything_is_written_to_i
 
 def test_the_organisers_key_set_up_after_somebody_else_changed_the_account_says_so(win, people):
     id_ = people.save("ada", people.new("ada", "bob"))
+    people.read("bob", id_)
     people.new_key("ada")
     people.change = _flagged
     win.open("bob", id_)
@@ -836,6 +838,67 @@ def test_an_event_under_another_key_than_the_ones_before_is_said_and_asked_about
     win.press("It is them, send it")
     expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
     expect(win.box.locator(".modal-body")).not_to_contain_text("another number for ada")
+
+
+def test_a_first_event_with_another_number_than_its_organisers_is_closed_until_somebody_opens_it(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.new_key("ada")
+    win.open("bob", id_)
+    win.title("Event")
+    win.says("This event came with another number than the one its organiser has now. Somebody else may have")
+    win.press("Show it all the same")
+    win.title(people.new("ada", "bob")["title"])
+    expect(win.box.get_by_role("button", name="Show it all the same")).to_have_count(0)
+
+
+def _with(name, how):
+    """The answers with the wraps named ``name`` as a newer page makes them."""
+    import base64
+
+    def change(answer):
+        for event in answer.get(name, []) if isinstance(answer, dict) else []:
+            its = event if how == "itself" else event.get(how)
+            if its and its.get("key"):
+                raw = base64.b64decode(its["key"])
+                its["key"] = base64.b64encode(raw[:7] + b"\x82" + raw[8:]).decode()
+                its["key_sha384"] = "ab" * 48
+        return answer
+    return change
+
+
+def test_what_a_newer_page_wrote_says_to_reload(win, people):
+    people.w.rule("choose_nobody")
+    id_ = people.save("ada", people.new("ada", "bob", readers="nobody"))
+    people.do("bob", "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes', text: 'Late' }, b))", id_)
+    people.change = _with("events", "itself")
+    for who in ("ada", "bob"):
+        win.open(who, id_)
+        win.says("This was written by a newer version of this page. Reload the page.")
+        expect(win.box).not_to_contain_text("set up your passphrase anew")
+    people.change = _with("notes", "itself")
+    win.open("ada", id_)
+    win.says("A newer version of this page wrote more with it. Reload the page to read it.")
+    people.change = _with("events", "list")
+    win.open("ada", id_)
+    win.says("Your own list of who can open this was written by a newer version of this page. Reload the page before")
+    win.press("Edit")
+    win.box.get_by_label("Title").fill("Dinner")
+    win.press("Save")
+    win.title("Write over what is there?")
+    win.says("Go back and reload the page. If you write over it, what the newer page kept there is lost.")
+
+
+def test_an_event_that_is_damaged_opens_its_window_and_says_so(win, people):
+    """Its answers' part read the words there are none of, and the window said that it could not be read."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+
+    def change(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            event["text"] = event["text"][:-8] + "AAAAAAA="
+        return answer
+    people.change = change
+    win.open("bob", id_)
+    win.says("This cannot be opened: it is not what was saved, or not for this event.")
 
 
 def test_an_event_that_administrators_can_read_from_now_on_says_so_before_an_answer(win, people):

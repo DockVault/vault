@@ -281,6 +281,8 @@
             clearTimeout(C.soon);                                   // the server's word of it is there already: one look
             C.soon = null;
             if (when) reach(id, when);
+            // Whose number this person has said yes to: what else came with it opens now too.
+            for (const [one, { sheet }] of C.sheets) if (sheet.why === 'sender') C.sheets.delete(one);
             C.loaded = load();
             askWhatWaits();
         },

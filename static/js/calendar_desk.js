@@ -8,6 +8,7 @@
  *     await desk.read(ids)                    sheets of the events among `ids`; open(events) of an answer's
  *     await desk.save(draft, said)            { id } or { asks }
  *     await desk.answer(sheet, answer, said)  the same
+ *     await desk.believe(sheet)               one that was closed for its 'sender', opened all the same
  *     await desk.notes(sheet)                 what was written to the answers
  *     await desk.there(events)                which of a file's events are there already; bringIn(events, about) saves
  *                                             them; await desk.mineAll(about) gives the sheets of all one's own events
@@ -15,14 +16,17 @@
  *
  * A **sheet** is an event as this page knows it: { event, words, copies, by, why, doubts, list }. `event` is what the
  * server says, `words` what is written in it, or null with the reason in `why`: 'locked' (the reader's key is not
- * open), 'no_key' (nobody wrapped it for a key they have), 'later', 'damaged' or 'vault' (the vault's copy cannot be
- * opened). `by` is 'key', or 'vault' for a text the server's copy opened, which says nothing of who wrote it. `doubts`
- * is a list of { what, people } where the two do not agree. `list` is whom the organiser's page wrapped it for.
+ * open), 'no_key' (nobody wrapped it for a key they have), 'later', 'damaged', 'vault' (the vault's copy cannot be
+ * opened) or 'sender' (the key beside it is not the organiser's as this page knows it; `sender` has its hash). `by`
+ * is 'key', or 'vault' for a text the server's copy opened, which says nothing of who wrote it. `doubts` is a list of
+ * { what, people } where the two do not agree. `list` is whom the organiser's page wrapped it for, and `list_why` is
+ * why that did not open.
  *
  * **Asking first.** save() and answer() do nothing while there is something to ask: they answer { asks }, each with
  * `what`. Whoever draws them puts what was said yes to into `said` and calls again:
  *
- *     over      the text could not be opened, or is older than one seen before: what is there is lost   said.over
+ *     over      the text, or the organiser's list, could not be opened, or the text is older than one seen before: what
+ *               is there is lost                                                                   said.over
  *     fewer     the server could read it until now                                                      said.fewer
  *     shown, hidden   everybody will see who is invited, or no longer                                   said.seen
  *     times     this browser works out other times than the ones saved                                  said.times
@@ -173,10 +177,12 @@
                     }
                 }
             }
-            return Promise.all(events.map((event) => openOne(event, own, copies.get(event.id))));
+            const now = await publicKeys([...new Set(events.filter((one) => own && one.key && !one.own
+                && one.key_sha384 === own.sha384 && !knownOf(one.organiser).length).map((one) => one.organiser))]);
+            return Promise.all(events.map((event) => openOne(event, own, copies.get(event.id), now)));
         }
 
-        async function openOne(event, own, copy) {
+        async function openOne(event, own, copy, now_) {
             const sheet = {
                 event, words: null, copies: null, sha384: null, by: null, why: null, doubts: [], list: null,
             };
@@ -186,10 +192,13 @@
                 let got = null;
                 if (key && own && event.key_sha384 === own.sha384) {
                     sheet.by = 'key';
+                    await lookAtSender(sheet, own, now_[event.organiser]);
                     got = await keys.open('event', { text, key, sender }, place);
                 } else if (copy && copy.key && copy.revision === event.revision) {
                     sheet.by = 'vault';
                     got = await keys.open('event', { text, copy: copy.key }, place);
+                } else if (key && own && await keys.fromLater('event', { text, key }, place)) {
+                    sheet.why = 'later';
                 } else {
                     sheet.why = copy ? 'vault' : key && !own ? 'locked' : 'no_key';
                 }
@@ -208,8 +217,25 @@
         // The keys somebody's events came with before in this browser, and the one this person said yes to.
         const fromName = (id) => `from ${me} ${id}`;
         const seenOf = (id) => (remember.get(fromName(id)) || {}).seen || [];
+        const knownOf = (id) => [...seenOf(id), ...yesOf(id)];
         const yesOf = (id) => [(remember.get(keyName(id)) || {}).yes].filter(Boolean);
         const cameWith = (id, sha384) => remember.set(fromName(id), { seen: [...seenOf(id), sha384].slice(-8) });
+        // Nothing is opened with a key only because it stands beside the event: the server could call an event Carol's
+        // that Mallory sealed, and it would open. Where nothing is known of the organiser's key yet, it has to be the
+        // one this page is given when it asks for the person itself. Where it is not (they have another by now, or
+        // none), the event stays closed until this person wants to see it (believe).
+        async function lookAtSender(sheet, own, organiser) {
+            const { event } = sheet;
+            if (event.own || knownOf(event.organiser).length) return;           // whose() looks at these
+            const came = event.sender_key ? await keys.look(event.sender_key) : own;
+            if (organiser && organiser.sha384 === came.sha384) return;
+            sheet.sender = { sha384: came.sha384, has: Boolean(organiser) };
+            throw problem('sender');
+        }
+        function believe({ event, sender }) {
+            cameWith(event.organiser, sender.sha384);
+            return readOne(event.id);
+        }
         // Whose key the event's own was wrapped with. One's own event is wrapped with one's own key, always. Of anybody
         // else the first key counts as theirs, and another one later is said.
         async function whose(sheet, own) {
@@ -217,25 +243,28 @@
             const { sha384 } = event.sender_key ? await keys.look(event.sender_key) : own;
             const id = event.organiser;
             const seen = seenOf(id);
-            const known = event.own ? [own.sha384] : [...seen, ...yesOf(id)];
+            const known = event.own ? [own.sha384] : knownOf(id);
             if (known.length && !known.includes(sha384)) sheet.doubts.push({ what: 'sender', people: [id] });
             else if (!event.own && !seen.includes(sha384)) cameWith(id, sha384);
         }
 
         // The organiser's own list of whom the event's key was wrapped for: { id: the hash of their key, or null }. It
         // is sealed with every text, for the same key: where that opened the text, a list there is none of, or one for
-        // another key, is a doubt like one that does not open.
+        // another key, is a doubt like one that does not open. `list_why` is why one that is there does not open; one
+        // of a newer page is no doubt of the vault, and is not to be written over by mistake.
         async function openList(sheet, own) {
             const { event } = sheet;
             const { list } = event;
             if (!own) return;
+            const its = list && { text: list.text, key: list.key };
+            const place = list && { ...placeOf(event), number: list.number };
             if (!list || list.key_sha384 !== own.sha384) {
-                if (sheet.by === 'key') sheet.doubts.push({ what: 'list' });
+                if (list && await keys.fromLater('list', its, place)) sheet.list_why = 'later';
+                if (sheet.by === 'key') sheet.doubts.push({ what: sheet.list_why ? 'list_later' : 'list' });
                 return;
             }
             try {
-                const { words, sha384 } = await keys.open('list', { text: list.text, key: list.key },
-                    { ...placeOf(event), number: list.number });
+                const { words, sha384 } = await keys.open('list', its, place);
                 sheet.list = Object.fromEntries(words.people);
                 if (words.revision !== event.revision || (sheet.sha384 && words.text !== sheet.sha384)) {
                     sheet.doubts.push({ what: 'list' });
@@ -243,7 +272,8 @@
                 look(sheet, `list ${event.organiser} ${event.id}`, list.number, sha384);
             } catch (error) {
                 if (!error.why) throw error;
-                sheet.doubts.push({ what: 'list' });
+                sheet.list_why = error.why;
+                sheet.doubts.push({ what: error.why === 'later' ? 'list_later' : 'list' });
             }
         }
 
@@ -279,7 +309,7 @@
             const { event: e, words: w } = sheet;
             const doubt = (what, people) => sheet.doubts.push(people ? { what, people } : { what });
             const there = e.people.map((person) => person.id);
-            const added = sheet.list || doubted(sheet, 'list')
+            const added = sheet.list || doubted(sheet, 'list') || doubted(sheet, 'list_later')
                 ? there.filter((id) => id !== me && !Object.hasOwn(sheet.list || {}, id)) : [];
             for (const id of added) strangers.add(id);
             if (added.length && sheet.list) doubt('unlisted', added);
@@ -424,7 +454,9 @@
             if (base.why === 'locked') throw problem('locked');
             const { event } = base;
             const lost = !base.words || doubted(base, 'older');
-            if (lost && !said.over) asks.push({ what: 'over', why: base.why || 'older' });
+            if ((lost || base.list_why) && !said.over) {
+                asks.push({ what: 'over', why: base.why || (lost ? 'older' : `list ${base.list_why}`) });
+            }
             if (event.readers === 'server' && readers === 'nobody' && !said.fewer) asks.push({ what: 'fewer' });
             if (doubted(base, 'wider') && readers === 'server' && !said.wider) asks.push({ what: 'wider' });
             if (event.people.length > 1 && event.people_visible !== words.people_visible && !said.seen) {
@@ -706,7 +738,9 @@
                 const got = await cancel(await readOne(id), said);
                 if (got.asks) return got;
             }
-            if (!words || doubted(sheet, 'readers') || !await keys.own()) return { id: event.id, by: 'vault' };
+            if (!words || sheet.list_why === 'later' || doubted(sheet, 'readers') || !await keys.own()) {
+                return { id: event.id, by: 'vault' };
+            }
             if (words.state === 'cancelled') return { id: event.id };
             return save(draftOf(sheet, { state: 'cancelled', vote_ends: null, quiet: true }),
                 { ...said, over: true, wider: true });
@@ -739,8 +773,7 @@
                 if (doubted(sheet, 'readers')) throw problem('readers');
                 const sender = event.sender_key ? await keys.look(event.sender_key) : null;
                 const came = sender && sender.sha384;
-                const known_ = [...seenOf(event.organiser), ...yesOf(event.organiser)];
-                if (doubted(sheet, 'sender') && !known_.includes(came)) {
+                if (doubted(sheet, 'sender') && !knownOf(event.organiser).includes(came)) {
                     if (said.organiser !== came) {
                         return { asks: [{ what: 'organiser', came: true,
                             key: came === organiser.sha384 ? organiser : sender }] };
@@ -833,11 +866,15 @@
             const { person, time, answer: word } = note;
             const out = { person, time, number: note.number, answer: word, text: null, proposes: null, why: null,
                 differs: false, unproved: false, older: false };
-            if (!own || note.key_sha384 !== own.sha384) return { ...out, why: own ? 'no_key' : 'locked' };
+            const { text, key, sender_key: sender } = note;
+            const at = (subject) => ({ owner: person, subject, number: note.number });
+            if (!own) return { ...out, why: 'locked' };
+            if (note.key_sha384 !== own.sha384) {
+                const later = key && await keys.fromLater('note', { text, key }, at(event.id));
+                return { ...out, why: later ? 'later' : 'no_key' };
+            }
             try {
-                const { text, key, sender_key: sender } = note;
-                const as = (subject) => keys.open('note', { text, key, sender },
-                    { owner: person, subject, number: note.number });
+                const as = (subject) => keys.open('note', { text, key, sender }, at(subject));
                 // Of an event that stands for a time of a series, an answer that was given in the series went along. It
                 // is about that time, so it is none to the event once it is at another one.
                 let along = false;
@@ -1006,7 +1043,11 @@
                 return sheet;
             }
             const own = await keys.own();
-            if (!own || book.key_sha384 !== own.sha384) return { ...sheet, why: own ? 'no_key' : 'locked' };
+            if (!own) return { ...sheet, why: 'locked' };
+            if (book.key_sha384 !== own.sha384) {
+                const later = await keys.fromLater('own', { text: book.text, key: book.key }, ownPlace(book.revision));
+                return { ...sheet, why: later ? 'later' : 'no_key' };
+            }
             try {
                 const got = await keys.open('own', { text: book.text, key: book.key }, ownPlace(book.revision));
                 Object.assign(sheet, { words: got.words, sha384: got.sha384 });
@@ -1096,6 +1137,7 @@
                     more = got.more;
                 }
             },
+            believe,
             book: () => api('GET', '/calendar/book'),
             keepHabits: (habits) => api('PUT', '/calendar/habits', habits),
             // `without`: { event, from, until }, an event of one's own, or those of its times, that is being moved.

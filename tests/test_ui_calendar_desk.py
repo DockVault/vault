@@ -484,6 +484,7 @@ def test_a_key_set_up_after_somebody_else_changed_the_account_is_asked_about_eac
 
 def test_an_organisers_key_that_was_set_up_after_such_a_change_is_asked_about_also_after_a_yes(people):  # noqa: F811
     ids = [people.save("ada", people.new("ada", "bob")) for _ in range(2)]
+    people.read("bob", ids[0])                          # bob saw one before ada had another key
     people.new_key("ada")
     asked = []
     work = "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes', text: 'I come' }, b))"
@@ -727,6 +728,7 @@ def test_an_answer_the_vault_changed_is_said(people):  # noqa: F811
 
 def test_an_organiser_with_another_key_is_asked_about_before_a_note_goes_to_it(people):  # noqa: F811
     id_ = people.save("ada", people.new("ada", "bob"))
+    people.read("bob", id_)                             # bob saw it before ada had another key
     people.new_key("ada")
     asked = []
     people.do("bob", "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes' }, b))", id_, asked=asked)
@@ -838,6 +840,7 @@ def test_an_organisers_other_key_is_no_question_where_the_vault_can_open_it_or_a
     people.w.rule("choose_nobody")
     work = "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes', text: 'Late' }, b))"
     ids = [people.save("ada", people.new("ada", "bob", readers=readers)) for readers in ("server", "nobody", "nobody")]
+    people.read("bob", ids[0])
     people.new_key("ada")
     asked = []
     people.do("bob", work, ids[0], asked=asked)
@@ -1148,6 +1151,121 @@ def test_ones_own_event_the_vault_alone_opens_to_administrators_is_said_and_aske
     assert "wider" in _doubts(people.read("ada", id_))
     got = people.run("ada", "desk.readOne(a).then((s) => desk.save(desk.draftOf(s), {}))", id_)
     assert "wider" in _whats(got["asks"])
+
+
+def test_a_first_event_opens_only_with_the_key_the_page_was_given_for_its_organiser(people):  # noqa: F811
+    """The server calls an event ada's that somebody else sealed, and names their key beside it. It would open."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    words = {**people.read("ada", id_)["words"], "title": "Come to the side door"}
+    people.change = _instead(id_, **_forged(people, "bob", id_, owner="ada", number=1, words=words))
+    sheet = people.read("bob", id_)
+    assert (sheet["words"], sheet["why"], sheet["sender"]["has"]) == (None, "sender", True)
+    assert people.read("bob", id_)["why"] == "sender", "to have been shown it closed makes the key nobody's"
+    # Somebody who wants to see it all the same does, and whoever answers it is asked whose key this is.
+    seen = people.run("bob", "desk.readOne(a).then((s) => desk.believe(s))", id_)
+    assert seen["words"]["title"] == "Come to the side door"
+    people.w.rule("choose_nobody")
+    people.change = None
+    id_ = people.save("ada", people.new("ada", "bob", readers="nobody"))
+    assert _doubts(people.read("bob", id_)) == ["sender"], "believed once is not believed of every key"
+
+
+def test_the_organiser_is_looked_up_once_and_only_while_nothing_is_known_of_them(people):  # noqa: F811
+    ids = [people.save("ada", people.new("ada", "bob")) for _ in range(3)]
+    asked = []
+    people.page.on("request", lambda request: asked.append(request.url.rsplit("/", 1)[-1]))
+    people.run("bob", "desk.read(a).then(() => null)", ids)
+    assert asked.count("public-keys") == 1
+    people.run("bob", "desk.read(a).then(() => null)", ids)
+    people.run("ada", "desk.read(a).then(() => null)", ids)
+    assert asked.count("public-keys") == 1 and asked.count("read") == 3
+
+
+def test_an_organiser_who_has_no_key_any_more_cannot_be_checked(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.change = lambda got: ({"keys": [{**one, "public_key": None} for one in got["keys"]]}
+                                 if isinstance(got, dict) and "keys" in got else got)
+    sheet = people.read("bob", id_)
+    assert (sheet["why"], sheet["sender"]["has"]) == ("sender", False)
+
+
+def _later(wrap):
+    """The wrap as a newer page makes one, for another kind of key of the same person: another suite, another length."""
+    raw = base64.b64decode(wrap)
+    return base64.b64encode(raw[:7] + b"\x82" + raw[8:] + bytes(1556)).decode()
+
+
+OTHER = "ab" * 48
+
+
+def test_a_key_a_newer_page_wrapped_says_reload_and_never_that_all_is_lost(people):  # noqa: F811
+    """The hash beside such a wrap is of another key, so it was called one from before the passphrase was set up anew,
+    and its organiser was led to write the event anew."""
+    people.w.rule("choose_nobody")
+    id_ = people.save("ada", people.new("ada", "bob", readers="nobody"))
+    people.do("bob", "desk.readOne(a).then((s) => desk.answer(s, { answer: 'yes', text: 'Late' }, b))", id_)
+
+    def newer(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            event.update(key=_later(event["key"]), key_sha384=OTHER)
+            if event.get("list"):
+                event["list"].update(key=_later(event["list"]["key"]), key_sha384=OTHER)
+        for note in answer.get("notes", []) if isinstance(answer, dict) else []:
+            note.update(key=_later(note["key"]), key_sha384=OTHER)
+        return answer
+    people.change = newer
+    assert [people.read(who, id_)["why"] for who in ("ada", "bob")] == ["later", "later"]
+    [note] = people.run("ada", "desk.readOne(a).then((s) => desk.notes(s))", id_)
+    assert note["why"] == "later"
+    got = people.run("ada", "desk.readOne(a).then((s) => desk.save({ ...b, id: s.event.id, base: s }, {}))", id_,
+                     people.new("ada", "bob", readers="nobody"))
+    assert [(one["what"], one["why"]) for one in got["asks"] if one["what"] == "over"] == [("over", "later")]
+    # One that is really of another key says so as before.
+    people.change = lambda answer: (_instead(id_, key_sha384=OTHER)(answer))
+    assert people.read("bob", id_)["why"] == "no_key"
+
+
+@pytest.mark.parametrize("how", ["another suite", "another layout"])
+def test_a_newer_pages_list_is_not_written_over_without_a_word(people, how):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+
+    def newer(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            its = event.get("list")
+            if its and how == "another suite":
+                its.update(key=_later(its["key"]), key_sha384=OTHER)
+            elif its:
+                its["key"] = _later(its["key"])
+        return answer
+    people.change = newer
+    sheet = people.read("ada", id_)
+    assert sheet["words"] and sheet["list_why"] == "later" and "list_later" in _doubts(sheet)
+    got = people.run("ada", "desk.readOne(a).then((s) => desk.save(desk.draftOf(s, { title: 'New' }), {}))", id_)
+    assert ("over", "list later") in [(one["what"], one.get("why")) for one in got["asks"]]
+    # Cancelling says it to everybody by the vault, and leaves what the newer page wrote.
+    done = people.run("ada", "desk.readOne(a).then((s) => desk.cancel(s, {}))", id_)
+    assert done["by"] == "vault"
+
+
+def test_a_newer_pages_own_calendar_is_called_so(people):  # noqa: F811
+    people.run("ada", "desk.keepKinds((now) => now)")
+
+    def newer(answer):
+        if isinstance(answer, dict) and answer.get("text") and "working_days" in answer:
+            answer.update(key=_later(answer["key"]), key_sha384=OTHER)
+        return answer
+    people.change = newer
+    assert people.run("ada", "desk.kinds()")["why"] == "later"
+
+
+def test_a_series_ends_with_the_last_day_there_is_here(people):  # noqa: F811
+    """Its days went on after the year 2199, whose days have no number here: they became the first of January 1970."""
+    found = people.page.evaluate("""() => {
+        const T = CalendarTime, its = (rule) => { try { return T.ruleDays({ every: 'week', step: 1, days: [1],
+            weekStart: 1, ...rule }, '2199-12-16'); } catch (e) { return e.message; } };
+        return [its({ count: 4 }), its({ count: 3 }), its({ until: '2199-12-31' }), its({ until: '2200-01-10' })]; }""")
+    days = ["2199-12-16", "2199-12-23", "2199-12-30"]
+    assert found == ["far", days, days, "end"]
 
 
 def test_an_organisers_events_under_another_key_are_said_until_somebody_says_yes(people):  # noqa: F811

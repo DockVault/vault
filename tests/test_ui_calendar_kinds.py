@@ -1,6 +1,7 @@
 """A person's own kinds of events (static/js/calendar_kinds.js, kinds() and keepKinds() of calendar_desk.js): a name and
 a colour that only they see, in the event's window, in the settings and on the page.
 """
+import base64
 import re
 
 import pytest
@@ -311,6 +312,20 @@ def test_kinds_that_cannot_be_opened_are_begun_anew_only_by_saying_so(people):  
     box.get_by_role("button", name="Save", exact=True).click()
     expect(page.window).to_have_count(0)
     assert [one["name"] for one in _kinds(people, "ada")["words"]["kinds"]] == ["Home"]
+
+
+def test_kinds_a_newer_page_wrote_are_not_offered_to_be_begun_anew(people):  # noqa: F811
+    people.run("ada", ADD, [WORK])
+
+    def newer(answer):
+        if isinstance(answer, dict) and "working_days" in answer and answer.get("key"):
+            raw = base64.b64decode(answer["key"])
+            answer.update(key=base64.b64encode(raw[:7] + b"\x82" + raw[8:]).decode(), key_sha384="ab" * 48)
+        return answer
+    people.change = newer
+    box = _settings(Page(people, "ada").open())
+    expect(box).to_contain_text("They were written by a newer version of this page. Reload the page.")
+    expect(box.get_by_role("button", name="Begin anew")).to_have_count(0)
 
 
 def test_an_older_state_is_shown_as_one_in_the_settings_and_chosen_nowhere(people):  # noqa: F811

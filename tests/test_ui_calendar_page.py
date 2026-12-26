@@ -166,6 +166,22 @@ def test_a_calendar_whose_first_question_got_no_answer_is_asked_for_again(people
     assert people.page.evaluate(nav) == "flex"
 
 
+def test_whoever_opens_one_event_under_another_number_sees_the_others_of_that_organiser_too(people):  # noqa: F811
+    people.save("ada", people.new("ada", "bob", title="Lunch"))
+    people.save("ada", people.new("ada", "bob", title="Dinner", when=[
+        {"day": "2027-03-01", "clock": "19:00", "minutes": 60, "zone": "Europe/Athens"}]))
+    people.new_key("ada")
+    page = Page(people, "bob").open()
+    closed = page.event("Cannot be opened")
+    expect(closed).to_have_count(2)
+    closed.first.click()
+    page.window.get_by_role("button", name="Show it all the same").click()
+    page.titled("Lunch")
+    page.shut()
+    expect(page.event("Dinner")).to_have_count(1)
+    expect(closed).to_have_count(0)
+
+
 def test_a_vault_that_never_answers_is_asked_ten_times_and_then_when_somebody_presses(people):  # noqa: F811
     page = Page(people, "ada", started=False)
     people.page.evaluate("""() => { window.was = window.apiRequest; window.asks = 0;

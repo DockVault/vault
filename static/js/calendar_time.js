@@ -125,10 +125,13 @@
 
     // ---- repeat rules ----
 
-    // The last day a series that begins on `day` may reach.
+    // The last day a series that begins on `day` may reach. There is no day here after the year 2199: number() knows
+    // none, and what has no number would be the first of all days.
+    const LAST_DAY = Date.UTC(2199, 11, 31) / DAY_MS;
     function horizon(day) {
         const [y, m, d] = partsOf(day);
-        return Date.UTC(y + MOST_YEARS, m - 1, Math.min(d, lastOf(y + MOST_YEARS, m))) / DAY_MS;
+        return Math.min(LAST_DAY,
+            Date.UTC(y + MOST_YEARS, m - 1, Math.min(d, lastOf(y + MOST_YEARS, m))) / DAY_MS);
     }
     // What is wrong with a rule, as a word for the page to put into a sentence, or null.
     function ruleProblem(rule, day) {

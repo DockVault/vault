@@ -82,6 +82,9 @@
         later: 'This was written by a newer version of this page. Reload the page.',
         damaged: 'This cannot be opened: it is not what was saved, or not for this event.',
         vault: 'The vault cannot open this for you.',
+        sender: 'This event came with another number than the one its organiser has now. Somebody else may have '
+            + 'written it, or they set up their passphrase anew since. If it matters, ask them.',
+        nobody: 'Its organiser has no number any more, so this page cannot tell who wrote this event.',
     };
     const OWN_KEY = ['This cannot be opened here: it was saved before you set up your passphrase anew.',
         'Look on your other devices first. Where it still opens, copy what it says. If it opens nowhere, write it '
@@ -109,6 +112,8 @@
                 : `This event came with another number for ${who} than before. Somebody else may have written it.`,
             wider: 'Administrators could not read this event until now. Now they can.',
             list: 'Your own list of who can open this does not fit this event.',
+            list_later: 'Your own list of who can open this was written by a newer version of this page. Reload the '
+                + 'page before you change anything here.',
             later: `Added after the event was last saved, says the vault: ${who}.`,
             gone: [named.length ? `In the event, but not any more for the vault: ${listed(named.map((id) => nameOf(id)))}.`
                 : '',
@@ -616,12 +621,19 @@
             }
 
             if (sheet.why) {
-                const inside = (event.own && sheet.why === 'no_key' ? OWN_KEY : [CLOSED[sheet.why]])
+                const why = sheet.why === 'sender' && !sheet.sender.has ? 'nobody' : sheet.why;
+                const inside = (event.own && why === 'no_key' ? OWN_KEY : [CLOSED[why]])
                     .map((text) => line(text));
                 if (sheet.why === 'locked') {
                     inside.push(button('btn btn-primary btn-sm', () => W.run(async () => {
                         if (await O.unlock()) await again();
                     }), 'Unlock'));
+                }
+                if (sheet.why === 'sender') {
+                    inside.push(button('btn btn-secondary btn-sm', () => W.run(async () => {
+                        follow(await desk.believe(sheet));
+                        saved(event.id);
+                    }), 'Show it all the same'));
                 }
                 box.append(part('lock', ...inside));
             }
@@ -807,7 +819,11 @@
                     about.push(el('small', null,
                         `Not invited to ${some(person.missing, 'time', 'times')} that you changed.`));
                 }
-                if (notes && its && canSee && (!note || note.why)) about.push(el('small', null, 'Says the vault.'));
+                if (notes && its && canSee && (!note || note.why)) {
+                    about.push(el('small', null, 'Says the vault.'));
+                    if (note && note.why === 'later') about.push(el('small', null, 'A newer version of this page wrote '
+                        + 'more with it. Reload the page to read it.'));
+                }
                 if (note && note.differs) about.push(el('small', 'is-warning',
                     'The note with it says something else.'));
                 if (note && note.older) {
@@ -910,7 +926,7 @@
                 which.addEventListener('change', say);
                 say();
             }
-            const canWrite = sheet.by === 'key';
+            const canWrite = sheet.by === 'key' && Boolean(sheet.words);
             if (canWrite && sheet.words.may_propose && !event.all_day) {
                 row.append(button('btn btn-secondary', () => W.go(anotherStep(W, sheet, at, give)),
                     'Another time'));
@@ -1399,6 +1415,9 @@
                         if (!W.isClosed()) W.show(settingsStep(W, book, left));
                     }), 'Unlock'));
             }
+            if (sheet.why === 'later') {
+                return only(line('They were written by a newer version of this page. Reload the page.'));
+            }
             const edited = () => W.edited();
             if (readable(sheet)) return K.list({ words: sheet.words, edited });
             const place = el('div');
@@ -1469,6 +1488,9 @@
         older: 'You have seen a newer state of this event on this device. What was changed since is lost.',
         no_key: 'You cannot open what is there now. It is lost.',
         later: 'What is there now was written by a newer version of this page. It is lost.',
+        'list later': 'Your own list of who can open this was written by a newer version of this page. Go back and '
+            + 'reload the page. If you write over it, what the newer page kept there is lost.',
+        'list damaged': 'Your own list of who can open this cannot be opened. A new one takes its place.',
     };
     function out(title, texts) {
         return (one, nameOf) => ({

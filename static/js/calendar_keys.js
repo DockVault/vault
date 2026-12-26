@@ -7,6 +7,7 @@
  *                                           (or where the browser cannot work out its public half)
  *     await keys.seal(kind, words, place)   { text, sha384, keys, key }
  *     await keys.open(kind, item, place)    { words, copies, savedAt, sha384 }
+ *     await keys.fromLater(kind, item, place)   whether a wrap that is not for the reader's key is a newer page's
  *
  * `lib` is the vault's own library (ecc_crypto.js), `privateKey()` gives the reader's private key while it is open,
  * `fingerprint(pem)` is what "Your account" shows of a key. `place` says what a text is bound to: { owner, subject,
@@ -143,6 +144,18 @@
             }
         }
 
+        // A wrap for another key than the reader's P-384 one says so by the hash beside it. A newer page may have made
+        // it for a newer kind of key the same person has, which its first bytes tell: then nothing is lost, and the
+        // person is to load the page again. The library looks at them before anything else.
+        async function fromLater(kind, item, place) {
+            try {
+                (await unwrap(kind, item, fromBase64(item.text), place)).fill(0);
+            } catch (error) {
+                return judged(error).why === 'later';
+            }
+            return false;
+        }
+
         // The key of a text the reader has a wrap of, wrapped for more people: over the very text it opens here.
         async function again(kind, item, place, people) {
             const sealed = fromBase64(item.text);
@@ -167,7 +180,7 @@
             return { point, sha384: await sha384(point), fingerprint: await fingerprint(pem) };
         }
 
-        return { own, seal, open, again, look };
+        return { own, seal, open, fromLater, again, look };
     }
 
     window.CalendarKeys = Object.freeze({ make });
