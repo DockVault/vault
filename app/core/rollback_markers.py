@@ -121,7 +121,7 @@ from typing import Callable, Optional
 
 from sqlalchemy import text
 
-from app.core import note_encryption_marker, pq_key_wraps_marker, pq_retire_marker, pq_wrap_marker
+from app.core import kept_calendar, note_encryption_marker, pq_key_wraps_marker, pq_retire_marker, pq_wrap_marker
 
 TABLE = "data_requirements"
 # The first release that keeps these rows: the oldest that can be gone back to while their state holds.
@@ -328,8 +328,7 @@ def _case_events(db, now) -> bool:
 
 
 # What a legal hold keeps of the calendar (app/core/kept_calendar.py, KEPT).
-KEPT_EVENT_TABLES = ("held_calendar_events", "held_calendar_times", "held_calendar_people", "held_calendar_past_people",
-                     "held_calendar_answers", "held_item_key_copies")
+KEPT_EVENT_TABLES = tuple(kept for _live, kept in kept_calendar.KEPT)
 
 
 def _kept_events(db, now) -> bool:

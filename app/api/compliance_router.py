@@ -1447,18 +1447,14 @@ async def case_calendar_notes(case_id: uuid.UUID, person_id: uuid.UUID, event_id
 
 
 @router.get("/compliance/cases/{case_id}/calendars/{person_id}/events/{event_id}/earlier")
-def case_calendar_earlier(case_id: uuid.UUID, person_id: uuid.UUID, event_id: uuid.UUID, response: Response,
-                          offset: int = Query(0, ge=0, le=10_000_000), current_user: User = Depends(get_current_user),
-                          db: Session = Depends(get_db)):
+async def case_calendar_earlier(case_id: uuid.UUID, person_id: uuid.UUID, event_id: uuid.UUID,
+                                offset: int = Query(0, ge=0, le=10_000_000),
+                                current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """What a legal hold kept of one event beside the version shown: its earlier versions and the notes it kept, as the
     covered person could read them. Recorded and counted as a month of the calendar is."""
-    from app.core import case_access, case_calendar_access
-    limit_statements(db)
-    response.headers["Cache-Control"] = "no-store"
-    try:
-        return case_calendar_access.earlier(db, case_id, current_user, person_id, event_id, offset=offset)
-    except case_access.Refused as refused:
-        _read_refused(db, case_id, current_user, refused, resource_type="calendar", resource_id=person_id)
+    from app.core import case_calendar_access as calendars
+    return await _calendar_answer(db, case_id, current_user, calendars.PAGE_BYTES, lambda: calendars.earlier(
+        db, case_id, current_user, person_id, event_id, offset=offset), person_id=person_id)
 
 
 @router.get("/compliance/cases/{case_id}/files/{file_id}")

@@ -316,11 +316,10 @@ def test_the_case_finds_what_the_triggers_kept_and_its_keys_open_by_the_copies_t
         cal.delete(db, core._me(db, w.ada), id_)
     with w.factory() as db:
         row = db.get(m.ComplianceCase, case)
-        its = cca.calendar_of(db, row, w.bob)
-        (theirs,) = its.events
+        (theirs,) = cca.standing(db, row, w.bob, [id_]).values()
         assert (theirs.version.revision, theirs.removed[1], [v.revision for v in theirs.earlier]) == (2, "deleted", [1])
-        assert theirs.times == (LATER,) and theirs.earlier[0].times == (core.NINE,) and (its.changed, its.deleted) == (
-            0, 0)
+        assert theirs.times == (LATER,) and theirs.earlier[0].times == (core.NINE,)
+        assert cca.not_shown(db, row, w.bob) == (0, 0, 0) and cca.how_many(db, row, w.bob) == 1
         kept = {(k.revision): k for k in db.query(m.HeldCalendarEvent).filter_by(id=id_)}
         items = [readers.Item("event", id_, n, kept[n].sealed_text) for n in (1, 2)]
         with case_context.acting_for(case):
@@ -329,6 +328,29 @@ def test_the_case_finds_what_the_triggers_kept_and_its_keys_open_by_the_copies_t
         opened = db.query(m.AuditLog).filter_by(action="item_copies_opened").order_by(
             m.AuditLog.timestamp.desc()).first()
         assert (opened.details["count"], opened.details["kept"]) == (2, 2) and opened.case_id == case
+
+
+def test_an_event_moved_out_under_a_hold_is_listed_once_by_the_version_the_hold_kept(w):  # noqa: F811
+    """Saved again outside the case's dates, an event under a hold has both its kept version and the times the database
+    writes of what was moved out: the case lists it once, by the kept version, and counts it once, as moved. Mutation:
+    the times of what was moved out not left aside for it (listed and counted twice): caught."""
+    from app.core import case_calendar_access as cca
+    case = _case(w, w.bob)
+    with w.factory() as db:
+        db.query(m.ComplianceCase).filter_by(id=case).update(
+            {"files_from": core.DAY, "files_to": core.DAY + timedelta(days=1, microseconds=-1)},
+            synchronize_session=False)
+        db.commit()
+    id_ = core._create(w, w.ada, w.bob, readers_="server", key=core.KEY).id
+    core._change(w, w.ada, id_, 1, w.bob, readers_="server", before="server", key=core.KEY, times=(LATER,),
+                 inside={"revision": "2", "readers": "server"})
+    assert [r["starts_at"] for r in _rows(w, "compliance_case_event_times", id_, "starts_at")] == [core.NINE[0]]
+    with w.factory() as db:
+        row = db.get(m.ComplianceCase, case)
+        assert [id_ for _when, id_ in cca.in_view(db, row, w.bob)] == [id_]
+        assert cca.how_many(db, row, w.bob) == 1 and cca.months_shown(db, row, w.bob)[1:] == (1, 1)
+        theirs = cca.standing(db, row, w.bob, [id_])[id_]
+        assert (theirs.version.revision, theirs.moved, theirs.moved_since[1]) == (1, None, (LATER,))
 
 
 def test_a_deleted_account_is_kept_and_names_who_deleted_it(w):  # noqa: F811

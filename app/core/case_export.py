@@ -1006,7 +1006,7 @@ class ExportStream:
                         size += len(text)
                 count += 1
                 calendar.events += 1
-                calendar.moved += event["why"] == calendars_of.MOVED
+                calendar.moved += event["why"] == calendars_of.MOVED or bool(event.get("moved_since"))
                 calendar.not_opened += event["why"] in (calendars_of.PEOPLE_ONLY, calendars_of.CANNOT_OPEN)
                 calendar.changed += event["changed_since"] is not None
                 calendar.closed += event["closed_since"] is not None

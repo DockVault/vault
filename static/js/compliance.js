@@ -2733,13 +2733,10 @@
         }
         if (marks.length) head.appendChild(el('span', 'cmp-chat-mark text-sm', marks.join(' · ')));
         row.appendChild(head);
-        if (e.moved) {
-            // Only an earlier version took place within the case's dates: of the event now, where it went alone.
-            const now = (e.moved.times || []).filter((t) => t[2] === TAKES_PLACE);
-            const to = (now.length ? now : e.moved.times || [])[0];
-            row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-moved', 'Shown as it was when it took place '
-                + 'within the case\'s dates. It was moved since' + (to ? ', to ' + timeText(to, e.all_day) : '')
-                + (e.moved.changed ? ', and changed.' : '.')));
+        if (e.moved_since) {
+            // A legal hold kept the version within the case's dates: it is shown, and of the event now only where it is.
+            row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-moved', 'Shown as it was within the case\'s '
+                + 'dates, as a legal hold kept it. It was moved out of them since.'));
         }
         const taking = (e.times || []).filter((t) => t[2] === TAKES_PLACE);
         const times = taking.length ? taking : (e.times || []);
@@ -2750,11 +2747,12 @@
         if (rest) row.appendChild(el('div', 'text-tertiary text-sm', 'And ' + plural(rest, 'other time') + '.'));
         if (!times.length) row.appendChild(el('div', 'text-sm', 'Between ' + monthName(e.months[0]) + ' and ' + monthName(e.months[1]) + '. The vault was not told when.'));
         const facts = [];
-        if (e.moved) {
-            const now = e.moved.times.filter((t) => t[2] === TAKES_PLACE), its = now.length ? now : e.moved.times;
-            facts.push(['Moved', 'on ' + when(e.moved.at)], ['Now', its.length
-                ? timeText(its[0], e.moved.all_day) + (its.length > 1 ? ', and ' + plural(its.length - 1, 'other time') : '')
-                : 'between ' + monthName(e.moved.months[0]) + ' and ' + monthName(e.moved.months[1]) + ', the vault was not told when']);
+        const moved = e.moved || e.moved_since;
+        if (moved) {
+            const now = moved.times.filter((t) => t[2] === TAKES_PLACE), its = now.length ? now : moved.times;
+            facts.push(['Moved', 'on ' + when(moved.at)], ['Now', its.length
+                ? timeText(its[0], moved.all_day) + (its.length > 1 ? ', and ' + plural(its.length - 1, 'other time') : '')
+                : 'between ' + monthName(moved.months[0]) + ' and ' + monthName(moved.months[1]) + ', the vault was not told when']);
         }
         if (e.place) facts.push(['Where', e.place]);
         facts.push(['Organised by', e.organiser.username || 'a deleted account']);
@@ -2768,9 +2766,10 @@
         if (e.text) row.appendChild(el('div', 'cmp-chat-text', e.text));
         if (e.why) row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-why', NO_WORDS[e.why] || NO_WORDS.cannot_open));
         const own = e.organiser.id === p.id;
-        // Notes are today's answers: none for an event deleted, nor for one shown as it was before it was moved.
+        // Notes are today's answers: none for an event moved out, nor for one shown as a legal hold kept it (what the
+        // hold kept of its notes comes with its earlier versions).
         const mine = ((e.people || []).find((x) => x.id === p.id) || {}).answers;
-        if (!e.removed_why && !e.moved && (own ? (e.people || []).some((x) => (x.answers || []).length)
+        if (!e.moved && !e.kept_version && (own ? (e.people || []).some((x) => (x.answers || []).length)
             : (e.answers || mine || []).length)) row.appendChild(eventNotes(p, e, base, own));
         if (e.earlier_count || e.kept_notes) row.appendChild(eventEarlier(p, e, base));
         return row;

@@ -542,6 +542,7 @@ ROUTES = {
     "GET /compliance/cases/{case_id}/calendars": ADMIN,
     "GET /compliance/cases/{case_id}/calendars/{person_id}": ADMIN,
     "GET /compliance/cases/{case_id}/calendars/{person_id}/events/{event_id}/notes": ADMIN,
+    "GET /compliance/cases/{case_id}/calendars/{person_id}/events/{event_id}/earlier": ADMIN,
     "GET /compliance/cases/{case_id}/chats": ADMIN,
     "GET /compliance/cases/{case_id}/chats/{chat_id}": ADMIN,
     "POST /compliance/cases/{case_id}/close": ADMIN,

@@ -255,9 +255,9 @@ def test_where_the_record_knows_their_first_revision_it_goes_by_that_and_not_by_
 # --------------------------------------------------------------------------- the case's dates
 
 def test_an_event_moved_out_of_the_dates_is_in_the_case_by_the_version_within_them(db, people):  # noqa: F811
-    """Shown as it was in May; of the event now only where it went and that it was changed, its text never opened, its
-    answers never read; the record says it counts by a kept version, and so does the person's page. Mutations: the
-    present event opened, or the event dropped from the case, or the record without it: caught."""
+    """Shown as it was in May; of the event now only where it went and since when, its text never opened, its answers
+    never read; the list counts it as moved; the record says it counts by a kept version, and so does the person's page.
+    Mutations: the present event opened, or the event dropped from the case, or the record without it: caught."""
     event = _event(db, people.otto, people.olga, title="Budget")
     _answer(db, event, people.olga, "yes", text="Count me in")
     case = _case(db, people, people.olga, files_from=datetime(2027, 5, 1), files_to=datetime(2027, 5, 31))
@@ -265,11 +265,13 @@ def test_an_event_moved_out_of_the_dates_is_in_the_case_by_the_version_within_th
     july = datetime(2027, 7, 6, 9)
     _now(db, event, 2, at=(july,), title="Budget, in July", place="The roof")
     (calendar,) = cca.listing(db, case.id, people.uma)["calendars"]
-    assert calendar["months"] == [[MAY, 1]] and calendar["events"] == 1
+    assert calendar["months"] == [[MAY, 1]] and calendar["events"] == 1 and calendar["moved"] == 1
     opened_before = len(_rows(db, "item_copies_opened"))
     (shown,) = _month(db, case, people, people.olga)["events"]
     assert (shown["title"], shown["place"]) == ("Budget", "Room 4")
-    assert shown["moved"] == {"times": [[cf.seconds(july), cf.seconds(july + HOUR), 0]], "changed": True}
+    assert shown["moved"] is None and shown["kept_version"] is True
+    assert shown["moved_since"] == {"at": KEPT.isoformat() + "Z", "months": [202707, 202707], "all_day": False,
+                                    "times": [[cf.seconds(july), cf.seconds(july + HOUR), 0]]}
     assert "July" not in json.dumps(shown) and "roof" not in json.dumps(shown)
     assert [p["answers"] for p in shown["people"]] == [None, None], "what stood beside it then is not known"
     (opened,) = _rows(db, "item_copies_opened")[opened_before:]
@@ -281,14 +283,22 @@ def test_an_event_moved_out_of_the_dates_is_in_the_case_by_the_version_within_th
     assert (read["events"], read["kept"]) == (1, 1)
 
 
-def test_an_event_whose_present_times_fall_inside_is_shown_as_it_is_with_the_earlier_beside(db, people):  # noqa: F811
-    event = _event(db, people.otto, people.olga, at=(datetime(2027, 4, 2, 9),), title="In April")
+def test_an_event_whose_present_times_fall_inside_is_shown_as_it_is_with_the_earlier_within_the_dates_beside(
+        db, people):  # noqa: F811
+    """Beside it only the earlier versions that take place within the case's dates: the approver allowed those dates
+    and nothing else. Mutation: the version of April beside it as well: caught."""
+    april = datetime(2027, 4, 2, 9)
+    event = _event(db, people.otto, people.olga, at=(april,), title="In April")
     case = _case(db, people, people.olga, files_from=datetime(2027, 5, 1), files_to=datetime(2027, 5, 31))
-    _version(db, event, 1, at=(datetime(2027, 4, 2, 9),), title="In April")
-    _now(db, event, 2, title="Moved into May")
+    _version(db, event, 1, at=(april,), title="In April", kept_at=KEPT)
+    _version(db, event, 2, title="First in May", kept_at=KEPT + HOUR)
+    _now(db, event, 3, title="Moved into May")
     (shown,) = _month(db, case, people, people.olga)["events"]
-    assert (shown["title"], shown["moved"], shown["earlier_count"]) == ("Moved into May", None, 1)
+    assert (shown["title"], shown["moved"], shown["moved_since"], shown["earlier_count"]) == (
+        "Moved into May", None, None, 1)
     assert "kept_version_ids" not in _viewed(db)
+    out = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
+    assert [v["title"] for v in out["earlier"]] == ["First in May"]
 
 
 # --------------------------------------------------------------------------- pages, and the route
@@ -302,15 +312,18 @@ def test_what_a_hold_kept_counts_towards_a_page(db, people, monkeypatch):  # noq
 
 
 def test_the_route_answers_and_refuses(db, people):  # noqa: F811
-    from types import SimpleNamespace
+    """It answers as the calendar's other long answers do (in their line, never kept by a cache), and refuses an event
+    the case does not show."""
     from fastapi import HTTPException
+    from _async_run import run_coroutine
     event = _event(db, people.otto, people.olga)
     case = _case(db, people, people.olga)
     _version(db, event, 1, title="Earlier")
     _now(db, event, 2)
-    with_ = dict(response=SimpleNamespace(headers={}), current_user=people.uma, db=db)
-    out = cr.case_calendar_earlier(case.id, people.olga.id, event.id, offset=0, **with_)
-    assert [v["title"] for v in out["earlier"]] == ["Earlier"]
+    with_ = dict(current_user=people.uma, db=db)
+    answer = run_coroutine(cr.case_calendar_earlier(case.id, people.olga.id, event.id, offset=0, **with_))
+    assert answer.headers["Cache-Control"] == "no-store"
+    assert [v["title"] for v in json.loads(answer.body)["earlier"]] == ["Earlier"]
     with pytest.raises(HTTPException) as refused:
-        cr.case_calendar_earlier(case.id, people.olga.id, uuid.uuid4(), offset=0, **with_)
+        run_coroutine(cr.case_calendar_earlier(case.id, people.olga.id, uuid.uuid4(), offset=0, **with_))
     assert refused.value.status_code == 404
