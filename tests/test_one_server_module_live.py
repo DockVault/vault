@@ -14,7 +14,8 @@ import time
 
 import pytest
 
-from conftest import unique
+from app.core.transfer_census import PUBLISH_SECONDS
+from conftest import personal, unique
 from test_copies_on_the_transfer_ceiling_live import BASE, HELD_SIZE, MB, _payload, _session, _SmallWindow, _upload
 
 pytestmark = pytest.mark.integration
@@ -38,7 +39,8 @@ def test_a_running_transfer_is_counted_whichever_way_the_activity_page_asks(admi
         with s.get(f"{BASE}/vaults/{vault['id']}/files/{file_id}/download", stream=True, timeout=600) as held:
             assert held.status_code == 200
             next(held.iter_content(MB))
-            time.sleep(1)
+            # The administration on demand is a process of its own, told of the others' transfers every five seconds.
+            time.sleep(2 * PUBLISH_SECONDS if personal() else 1)
             counts = {
                 "the panel": _asked(admin, "get", "/activity/now"),
                 "the summary": _asked(admin, "get", "/activity/summary"),
