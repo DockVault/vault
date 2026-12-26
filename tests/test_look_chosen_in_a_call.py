@@ -135,17 +135,20 @@ def _in_the_app(steps):
 def test_what_would_go_with_the_page():
     """An upload in any state but the ones a reload changes nothing for. Mutations: a state taken from the list, the
     files still being prepared or the downloads not asked about: caught."""
-    message, states, preparing, download, nothing = _in_the_app("""
+    message, states, preparing, download, nothing, moving, moved = _in_the_app("""
     out.push(goesWithThePage());                 // the chat's script did not come: nothing is known of it
     window.Chat = chat; chat.waits = true; out[0] = [out[0], goesWithThePage()]; chat.waits = false;
     out.push(['queued', 'uploading', 'pausing', 'paused', 'completing', 'waiting', 'asks', 'done', 'error',
         'needs-file', 'skipped'].filter((s) => { upload(s); return goesWithThePage() === 'An upload is not finished yet.'; }));
     upload(); uploadManager.preparing.set('v/', 1); out.push(goesWithThePage()); uploadManager.preparing.clear();
     _downloadsOfThisSession.add(1); out.push(goesWithThePage()); _downloadsOfThisSession.clear();
-    out.push(goesWithThePage());""")
+    out.push(goesWithThePage());
+    uploadManager.items.set('a', { status: 'removing', doing: 'Moving' }); out.push(goesWithThePage());
+    uploadManager.items.set('a', { status: 'done', doing: 'Moving' }); out.push(goesWithThePage());""")
     assert message == ["", "You have a message that is not sent yet."]
     assert states == ["queued", "uploading", "pausing", "paused", "completing", "waiting", "asks"]
     assert (preparing, download, nothing) == (SAID, "A download is not finished yet.", "")
+    assert (moving, moved) == ("Files are still being copied or moved.", "")
 
 
 def test_the_accounts_look_at_the_sign_in_waits_for_it_too():

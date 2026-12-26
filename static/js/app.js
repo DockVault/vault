@@ -5706,9 +5706,9 @@ function goesWithThePage() {
     if (window.Chat && typeof window.Chat.unsent === 'function' && window.Chat.unsent()) {
         return 'You have a message that is not sent yet.';
     }
-    if (uploadManager.preparing.size || [...uploadManager.items.values()].some((it) => !ended.includes(it.status))) {
-        return 'An upload is not finished yet.';
-    }
+    const going = [...uploadManager.items.values()].filter((it) => !ended.includes(it.status));
+    if (going.some((it) => it.doing)) return 'Files are still being copied or moved.';      // between two vaults
+    if (uploadManager.preparing.size || going.length) return 'An upload is not finished yet.';
     return _downloadsOfThisSession.size ? 'A download is not finished yet.' : '';
 }
 window.goesWithThePage = goesWithThePage;
