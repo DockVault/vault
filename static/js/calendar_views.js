@@ -169,6 +169,7 @@
 
     // ---- the views ----
 
+    const FAR = 48;                             // how far a finger goes, in pixels, for another day
     function mount(root, given) {
         const O = { ...DEFAULTS, ...given };
         const today = () => T.local(O.now(), O.zone).day;
@@ -522,6 +523,7 @@
             scroller.addEventListener('scroll', () => { S.scroll = scroller.scrollTop; }, { passive: true });
             card.addEventListener('keydown', gridKeys);
             card.addEventListener('pointerdown', gridPointer);
+            if (list.length === 1) scroller.addEventListener('pointerdown', (e) => swipe(e, 1));
             grid.addEventListener('click', (e) => {
                 if (!O.create || !e.target.matches('.cal-day, .cal-off')) return;
                 const at = pointAt(e.clientX, e.clientY);
@@ -537,6 +539,11 @@
             row.setAttribute('role', 'group');
             row.setAttribute('aria-label', 'All day');
             row.append(el('span', '', 'All day'));
+            // A press where nothing stands begins an event of that whole day; on the row's name, of the day in hand.
+            row.addEventListener('click', (e) => {
+                if (!O.create || (e.target !== row && e.target !== row.firstChild)) return;
+                call('create', { day: e.target === row ? pointAt(e.clientX, e.clientY).day : S.day, allDay: true });
+            });
             const shown = S.things.filter((t) => t.band).map((t) => ({ t, ...over(list, t.first, t.last) }))
                 .filter((p) => p.a >= 0);
             for (const p of columns(shown)) {
@@ -781,6 +788,7 @@
             const row = el('div', 'cal-strip');
             row.setAttribute('role', 'group');
             row.setAttribute('aria-label', 'Days of this week');
+            row.addEventListener('pointerdown', (e) => swipe(e, 7));
             for (const day of T.week(S.day, O.weekStart)) {
                 const b = button('', dayText(day, { weekday: 'short' }), () => go(day), longDay(day));
                 b.append(el('b', '', Number(day.slice(8))));
@@ -998,10 +1006,13 @@
                 return;
             }
             S.focus = h.t.item.id;
-            main.querySelectorAll('.cal-held').forEach((n) => n.classList.add('is-waiting'));
+            // While it is asked about and saved, it stands where it would go, whatever is drawn meanwhile.
+            S.waits = h;
+            drawHeld();
             try {
                 await call('move', h.t.item, when);
             } finally {
+                S.waits = null;
                 // Not away from where somebody has gone meanwhile, to "Undo" say. A draw puts it on the heading.
                 const { activeElement: at, body } = document;
                 const stays = !at || at === body || at === bar.querySelector('h2') || main.contains(at);
@@ -1019,8 +1030,8 @@
         function drawHeld() {
             main.querySelectorAll('.cal-held').forEach((n) => n.remove());
             main.querySelectorAll('.is-target').forEach((n) => n.classList.remove('is-target'));
-            const h = S.held;
-            root.classList.toggle('is-holding', Boolean(h));
+            const h = S.held || S.waits;
+            root.classList.toggle('is-holding', Boolean(S.held));
             if (!h) return;
             let first = null;
             const square = main.querySelector(`.cal-month [data-day="${h.day}"]`);
@@ -1028,6 +1039,7 @@
             const list = days();
             const box = (parent, cls) => {
                 const b = button(`cal-held ${cls} ${h.t ? kindOf(h.t) : 'cal-k-teal'}`, '', null, heldText(h));
+                b.classList.toggle('is-waiting', !S.held);
                 b.append(el('b', '', h.t ? nameOf(h.t) : 'New event'));
                 if (!(h.t && h.t.band)) b.append(timeLine(timeForms(h.a, h.a + h.length)));
                 parent.append(b);
@@ -1054,7 +1066,7 @@
                 }
             }
             fitTimes(main.querySelectorAll('.cal-held .cal-when'));
-            if (h.keys && first) {
+            if (S.held && h.keys && first) {
                 first.focus({ preventScroll: true });
                 if (!h.t.band) first.scrollIntoView({ block: 'nearest' });
             }
@@ -1153,6 +1165,22 @@
                     drawHeld();
                 });
             }
+        }
+        // On a phone a finger goes across the days: over the hours of one to the next, over the row of days to the next
+        // week. Up and down it scrolls, which is the browser's (calendar.css, touch-action).
+        function swipe(e, by) {
+            if (e.pointerType !== 'touch' || !e.isPrimary || !NARROW.matches) return;
+            const end = (m) => {
+                window.removeEventListener('pointerup', end);
+                window.removeEventListener('pointercancel', end);
+                const [x, y] = [m.clientX - e.clientX, m.clientY - e.clientY];
+                if (m.type !== 'pointerup' || Math.abs(x) < FAR || Math.abs(x) < 2 * Math.abs(y)) return;
+                S.swallow = true;                   // the finger is lifted over something: that is no press on it
+                setTimeout(() => { S.swallow = false; }, 0);
+                go(T.addDays(S.day, x < 0 ? by : -by));
+            };
+            window.addEventListener('pointerup', end);
+            window.addEventListener('pointercancel', end);
         }
         // In the month an event goes to another day and keeps its time.
         function monthPointer(e) {

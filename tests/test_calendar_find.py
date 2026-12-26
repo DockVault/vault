@@ -42,10 +42,10 @@ def _person(id_, busy=(), maybe=(), busy_days=(), maybe_days=(), days=31, hours=
             "zone": zone}
 
 
-def _want(first=21, last=23, minutes=55, working=True, now=None, month=1, zone=ATHENS):
+def _want(first=21, last=23, minutes=55, working=True, now=None, month=1, zone=ATHENS, more=False):
     begin = _at(first, "00:00", zone, month) * 1000
     return {"from": begin, "to": _at(last, "00:00", zone, month) * 1000, "minutes": minutes, "zone": zone,
-            "working": working, "now": begin if now is None else now * 1000, "me": "me"}
+            "working": working, "now": begin if now is None else now * 1000, "me": "me", "more": more}
 
 
 def _said(found: list, zone=ATHENS) -> list:
@@ -64,6 +64,19 @@ def test_the_soonest_times_two_hours_apart_and_two_on_one_day():
     assert _ask([_person("me")], last=24) == [("21 09:00", [], []), ("21 11:00", [], []), ("22 09:00", [], [])]
     # A long one is never offered so that it lies over another.
     assert _ask([_person("me")], last=22, minutes=180) == [("21 09:00", [], []), ("21 12:00", [], [])]
+
+
+def test_more_times_are_as_good_and_an_hour_apart_at_most_ten():
+    """Mutations: two hours apart; two on one day; one at which somebody is busy is among them: each caught."""
+    every = _ask([_person("me")], last=22, more=True)
+    assert [one[0] for one in every] == [f"21 {hour:02}:00" for hour in range(9, 17)]
+    assert len(_ask([_person("me")], last=28, more=True)) == 10
+    busy = [_person("me"), _person("ben", busy=[[_at(21, "10:00"), _at(21, "15:00")]]), _person("cyd")]
+    assert _ask(busy, last=22, more=True) == [("21 09:00", [], []), ("21 15:00", [], []), ("21 16:00", [], [])]
+    # Those nobody is even perhaps busy at come first of all; what is shown stands in its order.
+    maybe = [_person("me"), _person("ben", maybe=[[_at(21, "09:00"), _at(21, "12:00")]])]
+    assert _ask(maybe, last=22, more=True)[:4] == [("21 09:00", [], ["ben"]), ("21 10:00", [], ["ben"]),
+                                                   ("21 11:00", [], ["ben"]), ("21 12:00", [], [])]
 
 
 def test_a_time_at_which_nobody_is_even_perhaps_busy_goes_before_the_others():

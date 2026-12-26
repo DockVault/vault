@@ -352,7 +352,8 @@ def _drag(page, start, end, drop=True):
     page.mouse.move(*end, steps=4)
     if drop:
         page.mouse.up()
-        expect(page.locator(".is-holding")).to_have_count(0)            # the move is answered
+        expect(page.locator(".is-holding, .cal-held")).to_have_count(0)  # the move is answered, and drawn
+        page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
 
 
 def _middle(box):
@@ -816,6 +817,72 @@ def test_a_moved_event_stays_at_its_new_place_until_the_answer(opened):
     assert told(page, "move")
     expect(page.locator(".cal-held")).to_have_count(0)
     expect(_ev(page, "Lunch with Elif")).to_contain_text("14:00–15:00")
+
+
+def test_what_is_asked_about_stands_pale_at_its_new_place_whatever_arrives(opened):
+    """Mutation: it is no more drawn once it is let go: caught."""
+    page = opened()
+    show(page)
+    page.evaluate("() => { window.answerIn = 2500; }")
+    x, y = _middle(_ev(page, "Lunch with Elif").bounding_box())
+    _drag(page, (x, y), (x, y + HOUR), drop=False)
+    page.mouse.up()
+    page.evaluate("() => views.set(window.items)")
+    waits = page.locator(".cal-held")
+    expect(waits).to_have_class(re.compile("is-waiting"))
+    expect(waits).to_contain_text("14:00–15:00")
+    assert waits.evaluate("(one) => getComputedStyle(one).borderTopStyle") == "dashed"
+    expect(waits).to_have_count(0)
+
+
+def test_a_press_on_the_row_of_whole_days_begins_one(opened):
+    """Mutations: nothing listens there; a press on a whole day that stands there begins another: each caught."""
+    page = opened()
+    show(page, [whole("2027-01-18", "2027-01-20", "Conference")], view="week")
+    row = page.get_by_role("group", name="All day").bounding_box()
+    square = page.locator(".cal-day[data-day='2027-01-22']").bounding_box()
+    page.mouse.click(square["x"] + square["width"] / 2, row["y"] + row["height"] / 2)
+    page.get_by_text("All day", exact=True).click()
+    assert told(page, "create") == [[{"day": "2027-01-22", "allDay": True}], [{"day": "2027-01-20", "allDay": True}]]
+    page.get_by_role("button", name=re.compile("Conference")).click()
+    assert len(told(page, "open")) == 1 and len(told(page, "create")) == 2
+
+
+SWIPE = """([where, x, y, dx, dy, pointerType]) => {
+    const n = document.querySelector(where).getBoundingClientRect();
+    const over = document.elementFromPoint(n.left + x, n.top + y);
+    const at = (type, i) => over.dispatchEvent(new PointerEvent(type, { bubbles: true, isPrimary: true, pointerType,
+        pointerId: 7, clientX: n.left + x + dx * i, clientY: n.top + y + dy * i }));
+    at('pointerdown', 0);
+    at('pointermove', 1);
+    at('pointerup', 1);
+    const under = document.elementFromPoint(n.left + x + dx, n.top + y + dy);
+    if (under) under.click();                               // a browser may send one
+    return document.querySelector('.cal-day').dataset.day;
+}"""
+
+
+def test_a_finger_across_changes_the_day_and_on_the_strip_the_week(opened):
+    """Mutations: the strip goes a day; up and down counts too; a mouse does it; a little is enough; the press at its
+    end opens what is under it: each caught."""
+    page = opened(390, 844, has_touch=True, is_mobile=True)
+    show(page, view="day")
+    day, strip = ".cal-times .cal-scroll", ".cal-strip"
+
+    def goes(where, dx, dy=0, by="touch"):
+        page.evaluate(SWIPE, [where, 200, 20, dx, dy, by])
+        page.wait_for_timeout(50)
+        return page.locator(".cal-day").get_attribute("data-day")
+    assert goes(day, -120) == "2027-01-21"
+    assert goes(day, 120, 20) == "2027-01-20"
+    assert goes(strip, -120) == "2027-01-27"
+    assert goes(strip, 120) == "2027-01-20"
+    assert told(page, "open") == []
+    assert goes(day, -120, 100) == goes(day, -30) == goes(day, 0, -200) == goes(day, -120, by="mouse") == "2027-01-20"
+    assert told(page, "move") == []
+    # The browser leaves what goes across to the page.
+    for where in (day, strip):
+        assert page.locator(where).evaluate("(one) => getComputedStyle(one).touchAction") == "pan-y pinch-zoom"
 
 
 def test_what_is_being_moved_waits_for_nothing_that_arrives(opened):

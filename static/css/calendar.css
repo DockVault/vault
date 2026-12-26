@@ -208,7 +208,8 @@
 .is-holding .cal-slot { opacity: .55; }
 .cal .cal-held { box-shadow: 0 0 0 2px var(--k), var(--shadow-lg); z-index: 6; }
 .cal .cal-held.cal-ev { position: absolute; left: 2px; right: 3px; width: auto; }
-.cal .cal-held.is-waiting { opacity: .7; }
+/* put down, and not saved: it stands there pale while it is asked about */
+.cal .cal-held.is-waiting { border: 2px dashed var(--k); box-shadow: none; opacity: .75; }
 .cal-month .is-target { box-shadow: inset 0 0 0 2px var(--brand-secondary); }
 @media (hover: none) { .cal-grip { display: none; } }
 
@@ -426,6 +427,10 @@
 /* ---- the event window (static/js/calendar_window.js, static/js/calendar_form.js) ---- */
 /* What the browser draws itself in a field (the little calendar and clock, an empty tick) is drawn for dark ground. */
 [data-theme="dark"] .cal-window :is(input, select, textarea) { color-scheme: dark; }
+/* It only gets clear: whatever slides in is not yet where somebody presses, the shade around it neither. */
+.modal.cal-window { animation-name: cal-in; }
+.modal.cal-window .modal-content { animation: none; }
+@keyframes cal-in { from { opacity: 0; } to { opacity: 1; } }
 .cal-window .modal-content { max-width: 480px; }
 .cal-window .modal-content.is-form { max-width: 600px; }
 .cal-window .modal-content.is-wide { max-width: 900px; }
@@ -510,6 +515,7 @@
 .cal-choice label:first-child { border-top: 0; }
 .cal-choice input { position: relative; top: .15em; flex: none; margin: 0; }
 .cal-key { display: grid; gap: .3rem; padding: .65rem 0; border-top: 1px solid var(--surface-3); }
+.cal-inside .cal-print { font-weight: 400; }
 .cal-print span { font-family: var(--font-mono); font-size: var(--text-xs); }
 /* writing one */
 .cal-two { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
@@ -529,6 +535,7 @@
 .cal-f-row .cal-zone { font-size: var(--text-xs); color: var(--text-tertiary); }
 .cal-inside :is(input:not([type="checkbox"], [type="radio"]), select, textarea) { width: 100%; min-height: 38px; padding: .4rem .6rem; border: 1px solid var(--surface-4); border-radius: var(--radius-md); background: var(--surface-0); color: var(--text-primary); font: inherit; }
 .cal-inside .cal-f-row :is(input:not([type="checkbox"]), select) { flex: 1 1 0; width: auto; min-width: 84px; }
+.cal-inside .cal-f-row.cal-ends-row select { flex: 1 1 auto; max-width: 100%; }
 .cal-inside .cal-f-how { justify-content: space-between; margin-top: .4rem; }
 /* contain: a long choice, cut off in the field, still counts as width in WebKit, and the window could be pushed aside. */
 .cal-inside .cal-f-how.cal-f-row select { flex: 1 1 10rem; max-width: 15rem; margin-left: auto; contain: paint; }
@@ -554,10 +561,11 @@
 .cal-opens-more { margin-top: .4rem; }
 .cal-opens-more small { margin-top: .3rem; }
 .cal-votes li { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
-.cal-found { display: grid; }
+/* four of those found and half of the next: that there are more is seen */
+.cal-found { display: grid; max-height: 11.25rem; overflow-y: auto; }
 .cal-found-one { display: flex; gap: .6rem; align-items: center; width: 100%; min-height: 40px; padding: .3rem .5rem; border: 0; border-radius: var(--radius-md); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .cal-found-one:hover, .cal-found-one:focus-visible { background: var(--surface-2); }
-.cal-form .cal-people { margin-bottom: .6rem; }
+.cal-form .cal-people:not(:empty) { margin-bottom: .4rem; }
 
 /* Calendar files: what is in one, before it is brought in. */
 .cal-file-count { font-weight: 600; }
@@ -570,6 +578,9 @@
 .cal-file-more summary { min-height: 32px; cursor: pointer; font-weight: 600; }
 .cal-ask progress { width: 100%; accent-color: var(--brand-secondary); }
 .cal-others, .cal-find-open { display: block; margin: 0 0 .85rem; }
+.cal-f .cal-others { margin-bottom: .4rem; }
+.cal-no-reminder { display: grid; gap: .4rem; justify-items: start; }
+.cal-ends { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: .1rem .4rem; align-items: center; margin: 0; }
 .cal-rest > .btn + small { margin-top: .35rem; text-align: center; }
 .cal-options { margin-top: 1rem; }
 @media (max-width: 640px) {
@@ -585,7 +596,10 @@
     .cal-window :is(.checkbox-label, .cal-choice label, .cal-found-one) { min-height: 44px; }
     .cal-two { grid-template-columns: minmax(0, 1fr); }
     .cal-two > div + div { border-top: 1px solid var(--surface-3); border-left: 0; }
-    .cal-inside .cal-f-row input[type="date"] { flex: 1 1 100%; }
+    .cal-inside .cal-f-row input[type="date"] { flex: 1 1 60%; }
+    .cal-found { max-height: 12.4rem; }
+    /* a finger that goes across is ours, up and down it scrolls */
+    .cal-strip, .cal-times .cal-scroll { touch-action: pan-y pinch-zoom; }
 }
 
 @media (prefers-reduced-motion: reduce) { .cal-main[aria-busy="true"] .cal-card { animation: none; opacity: .8; } }

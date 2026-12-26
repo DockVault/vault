@@ -57,6 +57,30 @@ def test_it_asks_for_two_weeks_and_offers_the_soonest(opened):  # noqa: F811
     assert told(page, "vote")[0][0][0] == at("2027-01-21", "14:30") and len(told(page, "vote")[0][0]) == 4
 
 
+def test_more_times_are_an_hour_apart_and_can_all_be_voted_on(opened):  # noqa: F811
+    """Mutations: the focus is lost with the button; the vote is asked for the first ones alone: each caught."""
+    page = opened()
+    show_find(page, PEOPLE, ANSWERS)
+    expect(_offers(page)).to_have_count(4)
+    more = page.get_by_role("button", name="More times")
+    more.click()
+    expect(more).to_have_count(0)
+    said = _offers(page).all_inner_texts()
+    assert len(said) == 10
+    assert {"Thu 14:30", "Fri 11:00", "Fri 12:00", "Fri 13:00", "Thu 12:00, all but one"} < set(said)
+    focused = page.evaluate("() => document.activeElement.textContent")
+    assert focused in said and focused not in ("Thu 14:30", "Fri 11:00", "Fri 13:00", "Thu 12:00, all but one")
+    expect(page.get_by_role("button", name="Take Thu 14:30")).to_be_enabled()       # what was chosen stays
+    page.get_by_role("button", name="Ask for votes instead").click()
+    [[times, *_]] = told(page, "vote")
+    assert len(times) == 10 and times == sorted(times)
+    # Where there are no more, there is no button.
+    show_find(page, PEOPLE[:1], {"ana": {**HABITS, "busy": [
+        _span("09:00", "16:00"), [at("2027-01-22", "00:00") // 1000, at("2027-02-04", "00:00") // 1000]]}})
+    expect(_offers(page)).to_have_text(["Thu 16:00"])
+    expect(more).to_have_count(0)
+
+
 def test_the_picture_stands_where_the_times_are_and_says_them_in_words(opened):  # noqa: F811
     page = opened()
     show_find(page, PEOPLE, ANSWERS)

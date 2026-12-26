@@ -224,14 +224,99 @@ def test_the_rest_is_open_where_something_in_it_is_set(form, start, mine):
     assert form(start, mine=mine).get_by_role("button", name="Fewer options").is_visible()
 
 
-def test_the_rest_opens_where_a_whole_day_has_no_reminder(form):
-    zone = "To be reminded of whole days, tell the vault your time zone in the calendar settings."
+def test_a_whole_day_without_a_reminder_says_so_and_opens_nothing(form):
+    """Mutations: the line by the button does not say it; the rest opens: each caught."""
+    quiet = "You are not reminded of this yet. Description, reminder and more"
     for told in (True, False):
         page = form(habits={"pause": 0, "minutes": 60, "told": told})
-        assert not page.get_by_text(zone).is_visible()
+        assert not page.get_by_text(quiet, exact=True).is_visible()
         page.get_by_label("Whole days").check()
-        assert page.get_by_text(zone).is_visible() is not told
-        assert page.get_by_label("Description", exact=True).is_visible() is not told    # else nothing opens by itself
+        assert page.get_by_text(quiet, exact=True).is_visible() is not told
+        assert not page.get_by_label("Description", exact=True).is_visible()
+        page.get_by_label("Whole days").uncheck()
+        assert not page.get_by_text(quiet, exact=True).is_visible()
+
+
+def test_a_whole_day_is_reminded_of_at_an_hour(form):
+    """A reminder counts back from when the person begins to work. Mutations: the minutes of an event with a clock are
+    offered; what was chosen for it is lost: each caught."""
+    page = form(habits={"pause": 0, "minutes": 60, "told": True, "from": 540})
+    page.get_by_role("button", name="More options").click()
+    remind = page.get_by_label("Remind me")
+    clock = remind.locator("option").all_inner_texts()
+    remind.select_option("60")
+    page.get_by_label("Whole days").check()
+    texts = remind.locator("option").all_inner_texts()
+    assert texts == ["As in my settings", "Not at all", "On the day at 9:00 AM", "The day before at 9:00 AM",
+                     "A week before at 9:00 AM", "On the day at 8:00 AM"]
+    assert remind.input_value() == "60"
+    page.get_by_label("Whole days").uncheck()
+    assert remind.locator("option").all_inner_texts() == clock and remind.input_value() == "60"
+    # Counted over midnight it is the day before.
+    page = form({"when": [{"day": "2027-03-01", "days": 1, "allDay": True}]},
+                mine={"shows_as": "busy", "reminder_minutes": 600},
+                habits={"pause": 0, "minutes": 60, "told": True, "from": 540})
+    assert remind.evaluate("(one) => one.selectedOptions[0].text") == "The day before at 11:00 PM"
+
+
+def test_beside_a_date_stands_its_day(form):
+    page = form()
+    says = page.locator(".cal-weekday")
+    assert says.first.inner_text() == "Monday"
+    page.get_by_label("Day", exact=True).fill("2027-03-02")
+    page.get_by_label("Day", exact=True).blur()
+    assert says.first.inner_text() == "Tuesday"
+    assert page.get_by_label("Day", exact=True).evaluate(
+        "(one) => document.getElementById(one.getAttribute('aria-describedby')).textContent") == "Tuesday"
+    page.get_by_label("Whole days").check()
+    page.get_by_label("Last day", exact=True).fill("2027-03-05")
+    page.get_by_label("Last day", exact=True).blur()
+    assert says.last.inner_text() == "Friday"
+
+
+@pytest.mark.parametrize("day, every, until, said", [
+    ("2027-03-01", "week", "2028-02-29", "Every Monday until February 29, 2028"),
+    ("2027-03-03", "week", "2028-03-02", "Every Wednesday until March 2, 2028"),
+    ("2028-02-29", "month", "2029-02-28", None), ("2027-03-01", "year", "2037-02-28", None)])
+def test_a_series_gets_an_end_that_is_said_and_can_be_changed(form, day, every, until, said):
+    """Mutations: it is not said; it stays where the day is another one; one the person chose moves: each caught."""
+    page = form({"when": [{**START["when"][0], "day": "2027-04-01"}]})
+    page.get_by_label("Repeat", exact=True).select_option(every)
+    page.get_by_label("Day", exact=True).fill(day)
+    page.get_by_label("Day", exact=True).blur()
+    assert form.draft()["when"][0]["rule"]["until"] == until
+    ends = page.get_by_label("It ends")
+    assert not ends.is_visible() and not page.get_by_label("Last day of the series").is_visible()
+    if said:
+        assert page.locator(".cal-ends span").inner_text() == said
+    page.get_by_role("button", name="Change when the series ends").click()
+    assert ends.evaluate("(one) => one === document.activeElement")
+    last = page.get_by_label("Last day of the series")
+    assert last.input_value() == until
+    last.fill("2028-12-24")
+    page.get_by_label("Day", exact=True).fill("2028-03-06")
+    page.get_by_label("Day", exact=True).blur()
+    assert form.draft()["when"][0]["rule"]["until"] == "2028-12-24"
+
+
+def test_who_is_in_it_stands_above_the_names_that_are_found(form):
+    """Mutations: nothing is said of one letter; that there are more is not said: each caught."""
+    page = form({"people": [BOB]}, busy=None)
+    search = page.get_by_placeholder("A name")
+    search.fill("a")
+    page.get_by_text("One more letter.", exact=True).wait_for()
+    assert page.evaluate("() => window.waiting.length") == 0
+    search.fill("al")
+    _asked(page, 1)
+    page.evaluate("""() => window.waiting[0][1](Array.from({ length: 12 },
+        (_, n) => ({ id: `n${n}`, name: `al${n}` })))""")
+    page.get_by_text("There are more. Write more of the name.", exact=True).wait_for()
+    assert page.locator(".cal-found-one").count() == 8
+    y = [page.locator(one).first.bounding_box()["y"]
+         for one in (".cal-people li", "[placeholder='A name']", ".cal-found")]
+    assert y == sorted(y)
+    page.get_by_role("button", name="Invite al3").click()
+    assert page.locator(".cal-people li", has_text="al3").count() == 1 and page.locator(".cal-found-one").count() == 0
 
 
 def test_a_long_list_of_people_is_opened_by_a_press(form):
@@ -298,7 +383,7 @@ def test_names_that_come_late_do_not_take_the_place_of_newer_ones(form):
     page.wait_for_selector(".cal-found-one")
     page.evaluate("() => window.waiting[0][1]([{ id: 'x', name: 'boris' }])")
     page.evaluate("() => new Promise((done) => setTimeout(done))")
-    assert _found(page) == ["cyd"]
+    assert _found(page) == ["Invite cyd"]
     assert page.evaluate("() => window.edited") == before, "a name that is looked for is no change"
     # Whoever is in it already, and the person themself, are not offered.
     search.fill("everybody")
@@ -306,7 +391,7 @@ def test_names_that_come_late_do_not_take_the_place_of_newer_ones(form):
     page.evaluate("""() => window.waiting[2][1]([{ id: 'a-me', name: 'ada' }, { id: 'b-bob', name: 'bob' },
         { id: 'd', name: 'dan' }])""")
     page.wait_for_function("() => document.querySelector('.cal-found-one').textContent.includes('dan')")
-    assert _found(page) == ["dan"]
+    assert _found(page) == ["Invite dan"]
 
 
 def test_an_answer_about_an_earlier_time_is_not_shown_for_this_one(form):
@@ -328,3 +413,16 @@ def test_the_people_stand_by_name_whatever_order_they_came_in(form):
         page = form({"people": people})
         assert [one.split()[0] for one in page.locator(".cal-person > span:nth-child(2)").all_inner_texts()
                 if one.split()[0] in ("bob", "cyd")] == ["bob", "cyd"]
+
+
+def test_the_browser_is_told_to_keep_nothing_that_is_typed(form):
+    """A field's text goes to the browser's disk with the tab otherwise, and stays there after a sign-out.
+    Mutations: the fields do not say so; the text's area is not handed over: each caught."""
+    page = form()
+    page.evaluate("() => { window.told = []; window.DockVaultTab = { notKept: (area) => window.told.push(area) }; }")
+    page.evaluate(MOUNT, [START, {}])
+    kept = page.evaluate("""() => [...document.querySelectorAll('input:not([type="checkbox"], [type="radio"])')]
+        .filter((one) => one.autocomplete !== 'off').map((one) => one.ariaLabel || one.placeholder)""")
+    assert kept == []
+    assert page.evaluate("""() => { const all = [...document.querySelectorAll('textarea')];
+        return all.length === 1 && told.length === 1 && told[0] === all[0]; }""")

@@ -82,10 +82,11 @@
         later: 'This was written by a newer version of this page. Reload the page.',
         damaged: 'This cannot be opened: it is not what was saved, or not for this event.',
         vault: 'The vault cannot open this for you.',
-        sender: 'This event came with another number than the one its organiser has now. Somebody else may have '
-            + 'written it, or they set up their passphrase anew since. If it matters, ask them.',
-        nobody: 'Its organiser has no number any more, so this page cannot tell who wrote this event.',
     };
+    // What it means for whoever reads it. The number is below, for those who want to compare.
+    const notSure = (who, has = true) => `It is not certain that this event comes from ${who}. `
+        + (has ? 'This happens when somebody has set up their passphrase anew. ' : '')
+        + 'Ask them whether it is theirs before you rely on it.';
     const OWN_KEY = ['This cannot be opened here: it was saved before you set up your passphrase anew.',
         'Look on your other devices first. Where it still opens, copy what it says. If it opens nowhere, write it '
         + 'anew: what was in it is lost then.'];
@@ -109,7 +110,7 @@
             more: 'There is more in this event than this page can show. Reload the page.',
             older: 'You have seen a newer state of this event on this device. This one is older.',
             sender: own ? 'The vault says this event is yours, but it was not saved by you.'
-                : `This event came with another number for ${who} than before. Somebody else may have written it.`,
+                : notSure(who),
             wider: 'Administrators could not read this event until now. Now they can.',
             list: 'Your own list of who can open this does not fit this event.',
             list_later: 'Your own list of who can open this was written by a newer version of this page. Reload the '
@@ -631,8 +632,8 @@
             }
 
             if (sheet.why) {
-                const why = sheet.why === 'sender' && !sheet.sender.has ? 'nobody' : sheet.why;
-                const inside = (event.own && why === 'no_key' ? OWN_KEY : [CLOSED[why]])
+                const inside = (event.own && sheet.why === 'no_key' ? OWN_KEY : [sheet.why === 'sender'
+                    ? notSure(W.nameOf(event.organiser), sheet.sender.has) : CLOSED[sheet.why]])
                     .map((text) => line(text));
                 if (sheet.why === 'locked') {
                     inside.push(button('btn btn-primary btn-sm', () => W.run(async () => {
@@ -640,7 +641,7 @@
                     }), 'Unlock'));
                 }
                 if (sheet.why === 'sender') {
-                    inside.push(button('btn btn-secondary btn-sm', () => W.run(async () => {
+                    inside.push(cameWith(sheet), button('btn btn-secondary btn-sm', () => W.run(async () => {
                         follow(await desk.believe(sheet));
                         saved(event.id);
                     }), 'Show it all the same'));
@@ -649,7 +650,8 @@
             }
             const doubts = sheet.doubts.filter((one) => one.what !== 'cancelled');
             if (doubts.length) {
-                const list = says('alert-triangle', ...doubts.map((one) => line(doubtText(one, W.nameOf, event.own))));
+                const list = says('alert-triangle', ...doubts.map((one) => line(doubtText(one, W.nameOf, event.own))),
+                    ...(!event.own && doubts.some((one) => one.what === 'sender') ? [cameWith(sheet)] : []));
                 list.classList.add('is-warning');
                 box.append(list);
             }
@@ -702,7 +704,7 @@
             // For this person alone.
             const me_ = event.people.find((one) => one.id === me.id);
             const mine = F.mineFields(event.mine, O.habits.told, { months: !event.times.length, usual: O.habits.remind,
-                });
+                from: O.habits.from, zone: O.zone, useZone });
             mine.wholeDay(event.all_day);
             const kept = el('small');
             kept.setAttribute('aria-live', 'polite');
@@ -895,6 +897,7 @@
             const time = () => (which && which.value === 'one' ? at : ALL);
             const words_ = el('input');
             words_.type = 'text';
+            words_.autocomplete = 'off';         // a note to the organiser is not the browser's to keep
             words_.maxLength = 1000;
             words_.placeholder = NOTE;
             words_.value = had.text || '';
@@ -956,6 +959,7 @@
             const field = (type, value, name) => {
                 const node = el('input');
                 [node.type, node.value] = [type, value];
+                node.autocomplete = 'off';
                 node.setAttribute('aria-label', name);
                 return node;
             };
@@ -1164,6 +1168,7 @@
                     W.say('');
                 },
                 find: () => findStep(W, form, busy, !one && !(base && base.months)),
+                useZone,
             });
             async function save() {
                 const got = form.draft();
@@ -1239,6 +1244,13 @@
             label();
             step.focus = box.querySelector('.is-big input');
             return step;
+        }
+        // Tells the vault this person's time zone, without which it cannot remind them of whole days, from where they
+        // are. One they gave on another page meanwhile stays.
+        async function useZone() {
+            const habits = window.CalendarHabits.habitsOf(await desk.book());
+            if (!habits.zone) await desk.keepHabits({ ...habits, zone: O.zone });
+            O.habits.told = true;
         }
         function singleTime([from, to], zone) {
             const l = T.local(from * 1000, zone);
@@ -1516,6 +1528,8 @@
         const since = setUp ? `, set up ${words().dayText(setUp.slice(0, 10), DATE)}` : '';
         return el('p', 'cal-print', el('span', null, `Number ${fingerprint}`), since);
     }
+    const cameWith = ({ sender }) => (!sender.fingerprint ? '' : el('p', 'cal-print cal-soft',
+        'To compare, the number it came with: ', el('span', null, sender.fingerprint)));
     const QUESTIONS = {
         votes: ({ people }, nameOf) => ({
             title: 'Ask them first?',
@@ -1557,11 +1571,14 @@
         wider: plain('wider', 'Administrators can read this now', () => [
             'Until now only the people invited could. From now on administrators can read this event, and what is '
             + 'written with the answers.'], 'Go on'),
-        organiser: ({ key, came }, nameOf) => ({
-            title: 'Is this still the organiser?',
-            box: [line((came ? 'This event came with another number for the organiser than their events before. '
-                : 'The vault shows another number for the organiser now than the one this event came with. ')
-                + `That it is theirs is only the vault's word. If it matters, ask them for it first. ${WHERE}`), keyText(key),
+        organiser: ({ person, key, came }, nameOf) => ({
+            title: `Is this still ${nameOf(person)}?`,
+            box: [line((came ? `It is not certain that this event comes from ${nameOf(person)}. `
+                : `${nameOf(person)} seems to have set up their passphrase anew since they made this event. That it `
+                    + 'was them is only the vault\'s word. ')
+                + 'If it was not them, somebody else can read what you send. If it matters, ask them first.'),
+            line('To compare with theirs, which they find under "Your account", as "Key fingerprint":', 'cal-soft'),
+            keyText(key),
             key.flagged ? el('p', 'is-warning', FLAGGED) : null].filter(Boolean),
             yes: 'It is them, send it', take: (said) => { said.organiser = key.sha384; },
         }),
@@ -1583,7 +1600,9 @@
                 tick.checked = one.is === 'new' && !one.flagged && !one.unlisted;
                 ticks.set(one.id, tick);
                 return el('li', 'cal-key', el('b', null, name), keyText(one), unlisted,
-                    one.is === 'changed' ? el('p', 'is-warning', 'This is another number than the one you said yes to.')
+                    one.is === 'changed' ? el('p', 'is-warning', 'Another number than when you said yes to '
+                        + `${name}. This happens when somebody has set up their passphrase anew. Ask them whether it `
+                        + 'was them.')
                         : null,
                     one.flagged ? el('p', 'is-warning', FLAGGED) : null,
                     el('label', 'checkbox-label', tick, el('span', null, `${name} can read it`)));

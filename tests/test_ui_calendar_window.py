@@ -308,9 +308,12 @@ def test_a_form_that_is_not_filled_in_says_what_is_missing(win):
     win.box.get_by_label("Title").fill("Lunch")
     expect(win.box.locator(".cal-said")).to_have_text("")
     win.box.get_by_label("Repeat", exact=True).select_option("week")
-    win.box.get_by_label("Last day of the series").fill("2027-02-01")
+    win.press("Change when the series ends")
+    end = win.box.get_by_label("Last day of the series")
+    end.fill("2027-02-01")
     win.press("Save")
     win.says("The series ends before it begins.")
+    expect(end).to_be_focused()
 
 
 def test_closing_asks_where_something_was_written(win):
@@ -809,7 +812,7 @@ def test_the_organisers_other_key_is_asked_about_before_anything_is_written_to_i
     people.new_key("ada")
     win.open("bob", id_)
     win.press("Yes")
-    win.title("Is this still the organiser?")
+    win.title("Is this still ada?")
     win.says("Number ")
     win.press("It is them, send it")
     expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
@@ -822,8 +825,30 @@ def test_the_organisers_key_set_up_after_somebody_else_changed_the_account_says_
     people.change = _flagged
     win.open("bob", id_)
     win.press("Yes")
-    win.title("Is this still the organiser?")
+    win.title("Is this still ada?")
     win.says("Made within 14 days after an administrator changed")
+
+
+NOT_SURE = "It is not certain that this event comes from ada."
+
+
+def _number(people, name):
+    return people.run(name, """window.parts[a].keys.own().then((own) => window.parts[a].keys.look(
+        btoa(String.fromCharCode(...own.point)))).then((its) => its.fingerprint)""", name)
+
+
+def test_how_a_series_ends_is_read_whole_on_a_phone(win):
+    """It read "Until a" there. Mutation: it is as wide as the day beside it leaves: caught."""
+    win.page.set_viewport_size({"width": 360, "height": 760})
+    win.open("ada")
+    win.box.get_by_label("Repeat", exact=True).select_option("week")
+    win.press("Change when the series ends")
+    shown, needed = win.box.get_by_label("It ends").evaluate("""(one) => {
+        const shown = one.offsetWidth;
+        Object.assign(one.style, { flex: 'none', width: 'max-content', maxWidth: 'none' });
+        return [shown, one.offsetWidth];
+    }""")
+    assert shown >= needed > 100
 
 
 def test_an_event_under_another_key_than_the_ones_before_is_said_and_asked_about(win, people):
@@ -831,21 +856,27 @@ def test_an_event_under_another_key_than_the_ones_before_is_said_and_asked_about
     people.new_key("ada")
     id_ = people.save("ada", people.new("ada", "bob"))
     win.open("bob", id_)
-    win.says("This event came with another number for ada than before. Somebody else may have written it.")
+    win.says(f"{NOT_SURE} This happens when somebody has set up their passphrase anew. Ask them whether it is theirs")
+    win.says(f"To compare, the number it came with: {_number(people, 'ada')}")
     win.press("Yes")
-    win.title("Is this still the organiser?")
-    win.says("This event came with another number for the organiser than their events before.")
+    win.title("Is this still ada?")
+    win.says(f"{NOT_SURE} If it was not them, somebody else can read what")
+    win.says(f"Number {_number(people, 'ada')}")
     win.press("It is them, send it")
     expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
-    expect(win.box.locator(".modal-body")).not_to_contain_text("another number for ada")
+    expect(win.box.locator(".modal-body")).not_to_contain_text(NOT_SURE)
 
 
 def test_a_first_event_with_another_number_than_its_organisers_is_closed_until_somebody_opens_it(win, people):
+    """What it means is said first, and the number below it. Mutation: it is the number the vault has now: caught."""
     id_ = people.save("ada", people.new("ada", "bob"))
+    before = _number(people, "ada")
     people.new_key("ada")
     win.open("bob", id_)
     win.title("Event")
-    win.says("This event came with another number than the one its organiser has now. Somebody else may have")
+    win.says(f"{NOT_SURE} This happens when somebody has set up their passphrase anew.")
+    win.says(f"To compare, the number it came with: {before}")
+    assert before != _number(people, "ada")
     win.press("Show it all the same")
     win.title(people.new("ada", "bob")["title"])
     expect(win.box.get_by_role("button", name="Show it all the same")).to_have_count(0)
@@ -1569,6 +1600,8 @@ def test_a_series_that_goes_on_is_shown_so_and_stays_one_until_an_end_is_chosen(
         win.press("Go on")
     edit(id_)
     end = win.box.get_by_label("It ends")
+    win.says("Every Monday, goes on")
+    win.press("Change when the series ends")
     expect(end).to_have_value("on")
     expect(win.box.get_by_label("Last day of the series")).to_be_hidden()
     win.box.get_by_label("Title", exact=True).fill("Other")
@@ -1577,12 +1610,14 @@ def test_a_series_that_goes_on_is_shown_so_and_stays_one_until_an_end_is_chosen(
     rule = people.read("bob", id_)["words"]["when"][0]["rule"]
     assert list(rule.items())[-2:] == [("until", "2027-03-29"), ("goesOn", True)]
     edit(id_)
+    win.press("Change when the series ends")
     end.select_option("until")
     win.press("Save")
     win.closed()
     assert people.read("bob", id_)["words"]["when"][0]["rule"] == {**weekly, "until": "2027-03-29"}
     # No other series has the choice.
     edit(_series(people))
+    win.press("Change when the series ends")
     expect(end).to_have_value("count")
     assert end.locator("option").count() == 2
 
@@ -1594,6 +1629,7 @@ def test_an_event_that_tells_the_server_only_its_months_is_moved_in_the_window(w
     win.box.get_by_label("Day", exact=True).fill("2027-04-30")
     win.box.get_by_label("From", exact=True).fill("10:00")
     win.box.get_by_label("Repeat", exact=True).select_option("month")
+    win.press("Change when the series ends")
     win.box.get_by_label("It ends").select_option("count")
     win.box.get_by_label("How many times").fill("2")
     win.press("Find a time when everybody can")
@@ -1771,7 +1807,7 @@ def test_an_answer_of_a_series_counts_for_no_time_it_was_not_given_to(win, peopl
         for one in answer.get("notes", []) if isinstance(answer, dict) else []:
             one.update({name: of_the_first[name] for name in ("text", "key", "number", "sender_key")})
         for event in answer.get("events", []) if isinstance(answer, dict) else []:
-            for one in event["people"][-1]["answers"]:
+            for one in (its for person in event["people"] for its in person["answers"]):    # bob's: ada has none
                 one["number"] = of_the_first["number"]
         return answer
 
@@ -1988,6 +2024,34 @@ def test_title_and_x_stay_in_sight_when_a_window_is_scrolled(win, people):
                 return top === n || n.contains(top); }"""), f"{what} is not in sight"
 
 
+@pytest.mark.parametrize("skin", ["v2", "v1"], ids=["the look of today", "the classic look"])
+def test_a_window_stands_where_it_stays_from_its_first_moment(win, people, skin):
+    """A press in its first tenths of a second missed the button, or met the page behind it at the edge.
+    Mutations: the window slides in, the shade around it does: each caught."""
+    win.page.set_viewport_size({"width": 390, "height": 844})
+    win.page.evaluate("""(skin) => { for (const one of ['v1', 'v2'])
+        document.getElementById(`skin-${one}`).disabled = one !== skin; }""", skin)
+    win.page.wait_for_function("""(skin) => { const { sheet } = document.getElementById(`skin-${skin}`);
+        return sheet && sheet.cssRules.length; }""", arg=skin)
+    win.open("ada", people.save("ada", people.new("ada", "bob")))
+    first, later = win.box.evaluate("""(box) => {
+        const where = () => [box, ...box.querySelectorAll('.modal-content, button')].map((one) => {
+            const { x, y, width, height } = one.getBoundingClientRect();
+            return [x, y, width, height].join();
+        });
+        box.style.display = 'none';                         // it opens once more
+        box.getBoundingClientRect();
+        box.style.display = '';
+        const moves = box.getAnimations({ subtree: true });
+        if (!moves.length) throw new Error('It has no first moment.');
+        for (const move of moves) { move.pause(); move.currentTime = 0; }
+        const first = where();
+        for (const move of moves) move.finish();
+        return [first, where()];
+    }""")
+    assert first == later and len(first) > 3
+
+
 def test_a_press_beside_the_window_closes_it_and_asks_where_something_was_written(win, people):
     """It did nothing once a setting in it had been changed, which was saved already.
     Mutations: any field that is another one holds it, what was written goes unasked, a note does not count: caught."""
@@ -1999,7 +2063,9 @@ def test_a_press_beside_the_window_closes_it_and_asks_where_something_was_writte
     _beside(win)
     expect(win.box).to_have_count(0)
     win.open("bob", id_)
-    win.box.get_by_label("A note for the organiser (optional)").fill("I will be late")
+    note = win.box.get_by_label("A note for the organiser (optional)")
+    expect(note).to_have_attribute("autocomplete", "off")           # nor does the browser keep what is written there
+    note.fill("I will be late")
     _beside(win)
     win.title("Leave without saving?")
     win.press("Go back")
@@ -2163,7 +2229,7 @@ def test_a_key_that_changed_or_is_flagged_is_not_ticked(win, people):
     win.closed()
     people.new_key("bob")
     [bob] = asked("bob")
-    win.says("This is another number than the one you said yes to.")
+    win.says("Another number than when you said yes to bob. This happens when somebody has set up their passphrase")
     expect(bob).not_to_be_checked()
     people.change = _flagged
     [cyd] = asked("cyd")
@@ -2330,12 +2396,46 @@ def test_an_event_of_whole_days_says_when_nobody_reminds_of_it(win, people, told
     win.box.get_by_label("Title").fill("Fair")
     expect(win.box.get_by_text(NO_ZONE)).to_be_hidden()
     win.box.get_by_label("Whole days").check()
+    expect(win.box.get_by_text("You are not reminded of this yet.")).to_be_visible(visible=not told)
+    expect(win.box.get_by_text(NO_ZONE)).to_be_hidden()             # nothing opens by itself
+    win.press("More options")
     expect(win.box.get_by_text(NO_ZONE)).to_be_visible(visible=not told)
     win.press("Save")
     win.closed()
     win.open("ada", win.page.evaluate("() => window.saved")[-1], at(DAY, "00:00", "UTC") // 1000)
     win.title("Fair")
     expect(win.box.get_by_text(NO_ZONE)).to_be_visible(visible=not told)
+
+
+def test_a_whole_day_gets_its_reminder_without_leaving_the_form(win, people):
+    """Mutations: the zone is not saved; one that is there is written over; what was chosen is lost: each caught."""
+    win.habits = {"told": False, "from": 510}
+    win.open("ada")
+    win.box.get_by_label("Title").fill("Fair")
+    win.box.get_by_label("Whole days").check()
+    win.press("More options")
+    remind = win.box.get_by_label("Remind me")
+    expect(remind).to_be_hidden()
+    win.press("Use Europe/Athens")
+    expect(remind).to_be_focused()
+    expect(win.box.get_by_text(NO_ZONE)).to_be_hidden()
+    assert people.run("ada", "desk.book()")["zone"] == "Europe/Athens"
+    expect(win.box.get_by_label("Title")).to_have_value("Fair")
+    said = remind.locator("option").all_inner_texts()
+    assert said[1:] == ["Not at all", "On the day at 8:30 AM", "The day before at 8:30 AM", "A week before at 8:30 AM"]
+    remind.select_option("1440")
+    win.press("Save")
+    id_ = win.closed()
+    assert people.read("ada", id_)["event"]["mine"]["reminder_minutes"] == 1440
+    # Somebody who has told another one on another page meanwhile keeps it.
+    people.run("bob", "desk.book().then((its) => desk.keepHabits({ ...CalendarHabits.habitsOf(its), zone: a }))",
+               "Asia/Tokyo")
+    win.open("bob")
+    win.box.get_by_label("Whole days").check()
+    win.press("More options")
+    win.press("Use Europe/Athens")
+    expect(remind).to_be_focused()
+    assert people.run("bob", "desk.book()")["zone"] == "Asia/Tokyo"
 
 
 def test_an_event_somebody_left_is_found_in_the_settings(win, people):

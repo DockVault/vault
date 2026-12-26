@@ -2,7 +2,8 @@
  * Finding a time for several people, from when each is busy (POST /calendar/busy: times, never what). It asks no server
  * itself: the page hands it a function that does.
  *
- *     CalendarFind.times(people, want)       the times that suit: [{ at, busy, unsure }], `busy` and `unsure` as ids
+ *     CalendarFind.times(people, want)       the times that suit: [{ at, busy, unsure }], `busy` and `unsure` as ids;
+ *                                            with want.more also those near them that are as good, in their order
  *     CalendarFind.mount(root, options)      the search with its picture of a day; { people(list), close() }
  *
  * `people` are the server's answers; `want` is { from, to, minutes, zone, working, now, me }: two moments, how long,
@@ -23,6 +24,8 @@
     const DAYS = 14;                            // of one question
     const MOST = 50;                            // people in one question
     const APART = 8;                            // two times offered on one day are two hours apart
+    const NEAR = 4;                             // and one hour where somebody asks for more
+    const MANY = 10;                            // what is offered then, as many as a vote has room for
     const [FREE, UNSURE, BUSY] = [0, 1, 2];
     const NIGHT = [1320, 420];                  // from ten in the evening to seven in the morning
 
@@ -102,11 +105,11 @@
         }
         const found = [];
         const dayAt = (one) => T.local(one.at, want.zone).day;
-        const add = (fits, most) => {
+        const add = (fits, most, apart = Math.max(APART, length), aDay = 2) => {
             for (const one of all) {
                 if (found.length >= most) return;
-                if (!fits(one) || found.some((f) => Math.abs(f.i - one.i) < Math.max(APART, length))) continue;
-                if (found.filter((f) => dayAt(f) === dayAt(one)).length < 2) found.push(one);
+                if (!fits(one) || found.some((f) => Math.abs(f.i - one.i) < apart)) continue;
+                if (found.filter((f) => dayAt(f) === dayAt(one)).length < aDay) found.push(one);
             }
         };
         add((one) => !one.busy.length && !one.unsure.length, 3);
@@ -114,6 +117,11 @@
         const soonest = Math.min(...found.map((one) => one.i));
         if (lanes.length > 2) {
             add((one) => one.busy.length && one.busy[0] !== want.me && one.i < soonest, found.length + 1);
+        }
+        if (want.more) {
+            add((one) => !one.busy.length && !one.unsure.length, MANY, NEAR, MANY);
+            add((one) => !one.busy.length, MANY, NEAR, MANY);
+            found.sort((a, b) => a.i - b.i);
         }
         return found.map(({ at, busy, unsure }) => ({ at, busy, unsure }));
     }
@@ -159,7 +167,8 @@
         };
         const today = () => T.local(o.now(), o.zone).day;
         const s = { people: o.people, day: o.day > today() ? o.day : today(), minutes: o.minutes, working: o.working,
-            at: null, chosen: false, window: null, answers: null, lanes: [], found: [], failed: null };
+            at: null, chosen: false, window: null, answers: null, lanes: [], found: [], more: [], all: false,
+            failed: null };
         let asked = 0;
 
         const day = el('input', 'form-control');
@@ -210,6 +219,7 @@
             s.window = window_;
             s.answers = null;
             s.failed = null;
+            s.all = false;
             if (!s.chosen) s.at = null;
             draw();
             const from = T.moment(window_.first, '00:00', o.zone);
@@ -236,6 +246,8 @@
                 s.lanes = lanesOf(s.answers, want);
                 s.found = times(s.answers, want, s.lanes);
                 if (!s.chosen && s.found.length) choose(s.found[0].at, false);
+                s.more = times(s.answers, { ...want, more: true }, s.lanes);
+                if (s.all) s.found = s.more;
             }
             draw();
         }
@@ -285,6 +297,16 @@
                 });
                 b.setAttribute('aria-pressed', String(one.at === s.at));
                 offered.append(b);
+            }
+            if (s.more.length > s.found.length) {
+                offered.append(button('btn btn-secondary btn-sm', 'More times', () => {
+                    const had_ = s.found;
+                    s.all = true;
+                    s.found = s.more;
+                    drawOffers();
+                    const first = s.found.findIndex((one) => had_.every((its) => its.at !== one.at));
+                    offered.querySelectorAll('.cal-find-offer')[first].focus();
+                }));
             }
             if (!s.found.length) {
                 const on = (which) => words().dayText(which, { day: 'numeric', month: 'long' });

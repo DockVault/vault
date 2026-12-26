@@ -231,7 +231,7 @@
             if (event.own || knownOf(event.organiser).length) return;           // whose() looks at these
             const came = event.sender_key ? await keys.look(event.sender_key) : own;
             if (organiser && organiser.sha384 === came.sha384) return;
-            sheet.sender = { sha384: came.sha384, has: Boolean(organiser) };
+            sheet.sender = { sha384: came.sha384, fingerprint: came.fingerprint, has: Boolean(organiser) };
             throw problem('sender');
         }
         function believe({ event, sender }) {
@@ -242,12 +242,14 @@
         // else the first key counts as theirs, and another one later is said.
         async function whose(sheet, own) {
             const { event } = sheet;
-            const { sha384 } = event.sender_key ? await keys.look(event.sender_key) : own;
+            const { sha384, fingerprint } = event.sender_key ? await keys.look(event.sender_key) : own;
             const id = event.organiser;
             const seen = seenOf(id);
             const known = event.own ? [own.sha384] : knownOf(id);
-            if (known.length && !known.includes(sha384)) sheet.doubts.push({ what: 'sender', people: [id] });
-            else if (!event.own && !seen.includes(sha384)) cameWith(id, sha384);
+            if (known.length && !known.includes(sha384)) {
+                sheet.doubts.push({ what: 'sender', people: [id] });
+                sheet.sender = { sha384, fingerprint, has: true };
+            } else if (!event.own && !seen.includes(sha384)) cameWith(id, sha384);
         }
 
         // The organiser's own list of whom the event's key was wrapped for: { id: the hash of their key, or null }. It
@@ -780,7 +782,7 @@
                 const came = sender && sender.sha384;
                 if (doubted(sheet, 'sender') && !knownOf(event.organiser).includes(came)) {
                     if (said.organiser !== came) {
-                        return { asks: [{ what: 'organiser', came: true,
+                        return { asks: [{ what: 'organiser', person: event.organiser, came: true,
                             key: came === organiser.sha384 ? organiser : sender }] };
                     }
                     cameWith(event.organiser, came);
@@ -793,7 +795,7 @@
                     || ((remember.get(keyName(event.organiser)) || {}).yes === organiser.sha384
                         && !organiser.flagged);
                 if (!known && said.organiser !== organiser.sha384) {
-                    return { asks: [{ what: 'organiser', key: organiser }] };
+                    return { asks: [{ what: 'organiser', person: event.organiser, key: organiser }] };
                 }
                 if (!known) remember.set(keyName(event.organiser), { yes: organiser.sha384 });
                 const number = event.mine.answers + 1;

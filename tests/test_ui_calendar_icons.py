@@ -41,7 +41,8 @@ def test_an_icon_is_chosen_with_the_keyboard_alone(form):  # noqa: F811
     page = form()
     page.set_viewport_size({"width": 600, "height": 800})       # as wide as the window the form is in
     page.add_style_tag(path=str(ROOT / "static/css/calendar.css"))
-    opener = page.get_by_role("button", name="Icon: none")
+    opener = page.get_by_role("button", name="Icon", exact=True)
+    assert opener.get_attribute("title") == "Icon"
     grid = page.get_by_role("listbox", name="Icon")
     expect(grid).to_be_hidden()
     title = page.get_by_label("Title", exact=True)
@@ -174,7 +175,7 @@ def test_where_a_tile_is_narrow_the_title_has_all_of_it(opened):  # noqa: F811
 def test_the_invited_see_the_organisers_icon_and_it_goes_with_a_change(win, people):  # noqa: F811
     win.open("ada")
     win.box.get_by_label("Title").fill("Release plan")
-    win.box.get_by_role("button", name="Icon: none").click()
+    win.box.get_by_role("button", name="Icon", exact=True).click()
     win.box.get_by_role("option", name="Launch", exact=True).click()
     win.invite("bob")
     win.press("Send invitations")

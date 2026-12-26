@@ -49,6 +49,7 @@
         const node = el('input');
         node.type = type;
         node.value = value;
+        node.autocomplete = 'off';           // what an event says is not the browser's to keep
         if (label) node.setAttribute('aria-label', label);
         return node;
     }
@@ -157,15 +158,50 @@
         return [usual === undefined ? REMIND[0] : ['', `${reminds(usual)} (my setting)`], ...REMIND.slice(1),
             ...(has ? [] : [[String(value), reminds(value)]])];
     }
-    // The two things that are for this person alone. `told`: the server knows this person's time zone, without which it
-    // cannot say when a whole day begins for them. `months`: whether it knows only the months of
-    // this event; `tell` is told when the organiser lets it know the times.
-    function mineFields(mine, told = true, { months = false, tell = null, usual } = {}) {
+    // The same of whole days. A whole day has no minute it begins with: it is counted from when this person begins to
+    // work (`from`, app/core/calendar_reminders.py), and only what makes sense of a day is offered.
+    function dayReminds(value, from) {
+        const minutes = Number(value);
+        if (minutes < 0) return reminds(value);
+        const at = from - minutes % DAY;
+        const days = Math.floor(minutes / DAY) + (at < 0 ? 1 : 0);
+        const which = { 0: 'On the day', 1: 'The day before', 7: 'A week before' }[days] || `${days} days before`;
+        return `${which} at ${words().clockText(clockOf((at + DAY) % DAY))}`;
+    }
+    function dayOptions(value, usual, from) {
+        const list = ['-1', '0', '1440', '10080'].map((key) => [key, dayReminds(key, from)]);
+        const has = value === '' || list.some(([key]) => key === value);
+        return [['', usual === undefined ? REMIND[0][1] : `${dayReminds(usual, from)} (my setting)`], ...list,
+            ...(has ? [] : [[value, dayReminds(value, from)]])];
+    }
+    /*
+     * The two things that are for this person alone. `told`: the server knows this person's time zone, without which it
+     * cannot say when a whole day begins for them: then `useZone()` tells it `zone`, in place, and no reminder is
+     * offered before. `from`: when they begin to work. `months`: whether it knows only the months of this event;
+     * `tell` is told when the organiser lets it know the times.
+     */
+    function mineFields(mine, told = true, { months = false, tell = null, usual, from = 540, zone, useZone } = {}) {
         const now = mine || { shows_as: 'busy', reminder_minutes: null };
+        let knows = told;
+        let isWhole = false;
         const remind = select(remindOptions(now.reminder_minutes, usual), now.reminder_minutes ?? '');
         const shows = select([['busy', 'Busy'], ['free', 'Free']], now.shows_as);
-        const noDay = el('small', null, 'To be reminded of whole days, tell the vault your time zone in the calendar '
-            + 'settings.');
+        const why_ = el('small', null, 'To be reminded of whole days, tell the vault your time zone. Whoever looks '
+            + 'for a time with you sees it too.');
+        why_.setAttribute('aria-live', 'polite');
+        const use = useZone ? button('btn btn-secondary btn-sm', async () => {
+            use.disabled = true;
+            try {
+                await useZone();
+                knows = true;
+                wholeDay(isWhole);
+                remind.focus();
+            } catch (error) {
+                why_.textContent = error.message;
+            }
+            use.disabled = false;
+        }, `Use ${String(zone).replace(/_/g, ' ')}`) : null;
+        const noDay = el('div', 'cal-no-reminder', why_, use);
         noDay.hidden = true;
         const nodes = [field('Remind me', remind, noDay), field('Others see me as', shows)];
         let silent = months;
@@ -185,10 +221,23 @@
             }
             nodes.splice(1, 0, why);
         }
+        // What is chosen stays chosen, and says what it is for this kind of event.
+        function wholeDay(whole) {
+            if (whole !== isWhole) {                    // else a press on it that is going on would be lost
+                const { value } = remind;
+                isWhole = whole;
+                remind.replaceChildren(...(whole ? dayOptions(value, usual, from)
+                    : remindOptions(value === '' ? null : value, usual)).map(([key, text]) => new Option(text, key)));
+                remind.value = value;
+            }
+            noDay.hidden = knows || silent || !whole;
+            remind.hidden = !noDay.hidden;
+        }
         return {
-            nodes, remind, shows,
+            nodes, remind, shows, wholeDay,
             isSet: () => remind.value !== '' || shows.value !== 'busy',
-            wholeDay: (whole) => { noDay.hidden = told || silent || !whole; },
+            // Whether nobody reminds this person of it until they have told their time zone.
+            isQuiet: () => !noDay.hidden,
             value: () => ({ shows_as: shows.value,
                 reminder_minutes: remind.value === '' ? null : Number(remind.value) }),
         };
@@ -263,7 +312,8 @@
             turn.setAttribute('aria-expanded', String(on));
         }
         show(open);
-        return { node: el('div', 'cal-rest', turn, says, rest), open: () => { if (rest.hidden) show(true); } };
+        return { node: el('div', 'cal-rest', turn, says, rest),
+            say: (text) => { if (says.textContent !== text) says.textContent = text; } };
     }
 
     // Those whose answers a new time takes away.
@@ -281,6 +331,7 @@
             : `${says}. ${some(again, 'of them has answered and is', 'of them have answered and are')} asked again.`;
     }
 
+    const MOST_FOUND = 8;                                   // names offered for what was typed
     const AT_FIRST = 5;                                     // how many of the people are shown before "and 12 more"
 
     const initials = (name) => (name || '?').split(/[\s._-]+/).filter(Boolean).slice(0, 2)
@@ -318,11 +369,11 @@
         });
         grid.append(...all);
         function draw() {
-            const name = I.nameOf(value) || (value ? 'one this page does not know' : 'none');
+            const name = I.nameOf(value) || 'one this page does not know';
             opener.replaceChildren(I.draw(value) || words().icon('plus'));
             opener.classList.toggle('is-none', !I.nameOf(value));
-            opener.title = value ? `Icon: ${name}` : 'Choose an icon';
-            opener.setAttribute('aria-label', `Icon: ${name}`);
+            opener.title = value ? `Icon: ${name}` : 'Icon';
+            opener.setAttribute('aria-label', opener.title);
             opener.setAttribute('aria-expanded', String(!grid.hidden));
             for (const b of all) b.setAttribute('aria-selected', String(b.dataset.icon === value));
             stand(all.find((b) => b.dataset.icon === value) || all[0]);
@@ -413,13 +464,21 @@
         const placeOf = `${zone.split('/').pop().replace(/_/g, ' ')} time`;
         const clocks = el('div', 'cal-f-row', from, el('em', null, 'to'), to, el('em', 'cal-zone', placeOf));
         const until = el('div', 'cal-f-row', el('em', null, 'until'), last);
+        // Beside a date the day it is.
+        const weekdays = [day, last].map((one_) => {
+            const says = el('em', 'cal-weekday');
+            says.id = `cal-field-${count += 1}`;
+            one_.setAttribute('aria-describedby', says.id);
+            return [one_, says];
+        });
+        until.append(weekdays[1][1]);
         const wholeLabel = el('label', 'checkbox-label', whole, el('span', null, 'Whole days'));
         const early = input('checkbox', '');
         const earlySays = el('span');
         const earlyLabel = el('label', 'checkbox-label', early, earlySays);
         const rep = select([['', 'Does not repeat']], '', 'Repeat');
-        const endRow = el('div', 'cal-f-row');
-        const one = el('div', null, el('div', 'cal-f-row', day), clocks, until, earlyLabel,
+        const endRow = el('div', 'cal-f-row cal-ends-row');
+        const one = el('div', null, el('div', 'cal-f-row', day, weekdays[0][1]), clocks, until, earlyLabel,
             el('div', 'cal-f-row cal-f-how', wholeLabel, rep), endRow);
         const several = el('ul', 'cal-votes');
         const ends = input('datetime-local', '', 'The vote ends');
@@ -460,11 +519,29 @@
         const endKind = select([...goesOn ? [['on', `Goes on, planned until ${longDay(had.until)}`]] : [],
             ['until', 'Until a day'], ['count', 'A number of times']],
         goesOn ? 'on' : had && had.count ? 'count' : 'until', 'It ends');
-        const endDay = input('date', (had && had.until) || T.addDays(first.day || today, 91), 'Last day of the series');
+        const endDay = input('date', (had && had.until) || '', 'Last day of the series');
         const endCount = input('number', String((had && had.count) || 10), 'How many times');
         endCount.min = '1';
         endCount.max = String(T.MOST_TIMES);
-        endRow.append(endKind, endDay, endCount);
+        // A series always has an end. One is proposed and said, and is the person's to change: a year from its day on,
+        // of what comes once a year ten of them.
+        let proposed = !(had && had.until);
+        endDay.addEventListener('change', () => { proposed = false; });
+        function yearsFrom(from_, years) {
+            const its = `${Number(from_.slice(0, 4)) + years}${from_.slice(4)}`;
+            return T.addDays(T.isDay(its) ? its : `${its.slice(0, 4)}-03-01`, -1);
+        }
+        const endText_ = el('span');
+        const endOpen = button('cal-quiet', () => { chooseEnd(); endKind.focus(); }, 'Change');
+        endOpen.setAttribute('aria-label', 'Change when the series ends');
+        const endSays = el('p', 'cal-ends', endText_, endOpen);
+        endSays.setAttribute('aria-live', 'polite');
+        let choosing = false;
+        function chooseEnd() {
+            choosing = true;
+            drawRepeat();
+        }
+        endRow.append(endSays, endKind, endDay, endCount);
         let wanted = had ? 'had' : '';
         function drawRepeat() {
             if (!T.isDay(day.value)) return;
@@ -475,9 +552,16 @@
             if (had && !as) list.push(['had', ruleText(had)]);
             redraw(rep, [list, wanted], () => [['', 'Does not repeat'], ...list]
                 .map(([key, text]) => new Option(text, key, false, key === wanted)));
+            if (proposed && rep.value && rep.value !== 'had') {
+                endDay.value = yearsFrom(day.value, rep.value === 'year' ? 10 : 1);
+            }
             endRow.hidden = O.single || !rep.value;
-            endDay.hidden = endKind.value !== 'until';
-            endCount.hidden = endKind.value !== 'count';
+            endSays.hidden = choosing;
+            endKind.hidden = !choosing;
+            endDay.hidden = !choosing || endKind.value !== 'until';
+            endCount.hidden = !choosing || endKind.value !== 'count';
+            const says = rep.value && !votes ? repeatText(ruleNow()) : '';
+            if (endText_.textContent !== says) endText_.textContent = says;
         }
         function ruleNow() {
             if (!rep.value || votes) return null;
@@ -504,13 +588,19 @@
         // ---- the rest ----
         const place = input('text', S.place || '');
         place.maxLength = 500;
+        place.autocomplete = 'off';
         place.placeholder = 'A room or an address';
         const text = el('textarea');
         text.rows = 3;
         text.value = S.text || '';
+        if (window.DockVaultTab) DockVaultTab.notKept(text);
         let { months = null } = S;
         const mine = mineFields(O.mine, O.habits.told, {
             months: Boolean(months), tell() { months = null; changed(); }, usual: O.habits.remind,
+            from: O.habits.from, zone: O.zone, useZone: O.useZone && (async () => {
+                await O.useZone();
+                sayRest(false);
+            }),
         });
         const visible = input('checkbox', '');
         visible.checked = S.people_visible !== false;
@@ -528,7 +618,9 @@
             theirs.hidden = find.hidden = !invited.length;
         };
         const kinds = O.kind && O.kind.node;
-        const options = moreOptions(`Description, reminder${kinds ? ', category' : ''} and more`,
+        const rest = `Description, reminder${kinds ? ', category' : ''} and more`;
+        const sayRest = (quiet) => options.say(quiet ? `You are not reminded of this yet. ${rest}` : rest);
+        const options = moreOptions(rest,
             [field('Description', text), theirs, onlyMine(...mine.nodes, kinds)],
             Boolean(text.value || !visible.checked || !propose.checked || months || mine.isSet()
                 || (kinds && O.kind.value())));
@@ -543,12 +635,14 @@
         const said = el('small');
         said.setAttribute('aria-live', 'polite');
         const invite = field('People', search, found, said);
+        search.before(rows);                                // who is in it stands above, where it is seen
         let all = false;                                    // everybody in a long list is shown
         const others = button('cal-quiet cal-others', () => {
             all = true;
             drawPeople();
             rows.children[AT_FIRST].querySelector('button').focus();
         });
+        search.before(others);
         let asked = 0;
         let waits = null;
         function drawPeople() {
@@ -589,7 +683,11 @@
         async function look() {
             const text_ = search.value.trim();
             const turn = asked += 1;
-            if (text_.length < 2) { found.replaceChildren(); return; }
+            if (text_.length < 2) {
+                found.replaceChildren();
+                said.textContent = text_ ? 'One more letter.' : '';
+                return;
+            }
             let people;
             try {
                 people = await O.search(text_);
@@ -598,8 +696,10 @@
                 return;
             }
             if (turn !== asked) return;
-            const more_ = people.filter((p) => p.id !== O.me.id && !invited.some((i) => i.id === p.id)).slice(0, 8);
-            said.textContent = more_.length ? '' : 'Nobody else is found by this name.';
+            const others_ = people.filter((p) => p.id !== O.me.id && !invited.some((i) => i.id === p.id));
+            const more_ = others_.slice(0, MOST_FOUND);
+            said.textContent = !more_.length ? 'Nobody else is found by this name.'
+                : others_.length > MOST_FOUND ? 'There are more. Write more of the name.' : '';
             found.replaceChildren(...more_.map((person) => button('cal-found-one', () => {
                 invited.push({ id: person.id, name: person.name });
                 names.set(person.id, person.name);
@@ -609,7 +709,9 @@
                 said.textContent = `${person.name} is added and not told yet.`;
                 changed();
                 search.focus();
-            }, face(person.name), el('span', null, person.name))));
+            }, face(person.name), el('span', null, `Invite ${person.name}`))));
+            found.scrollTop = 0;
+            found.scrollIntoView({ block: 'nearest' });
         }
         search.addEventListener('input', (event) => {
             event.stopPropagation();                        // a name looked for is no change of the event
@@ -659,9 +761,12 @@
             rep.hidden = Boolean(O.single);
             clocks.hidden = whole.checked;
             until.hidden = !whole.checked && !longer;
-            mine.wholeDay(whole.checked);
-            // Below them it says why nobody is reminded of a whole day: that is not to be missed.
-            if (whole.checked && !votes && O.habits.told === false) options.open();
+            for (const [date, says] of weekdays) {
+                const its = T.isDay(date.value) ? words().dayText(date.value, { weekday: 'long' }) : '';
+                if (says.textContent !== its) says.textContent = its;
+            }
+            mine.wholeDay(whole.checked && !votes);
+            sayRest(mine.isQuiet());
             if (votes) {
                 redraw(several, votes, () => votes.map((at) => {
                     const l = T.local(at, O.zone);
@@ -713,8 +818,8 @@
             lasted = span() || lasted;
         });
         rep.addEventListener('change', () => { wanted = rep.value; });
-        const box = el('div', 'cal-form cal-one', titleField, when, voteEnds, field('Place', place), invite, rows,
-            others, find, opens.node, options.node);
+        const box = el('div', 'cal-form cal-one', titleField, when, voteEnds, field('Place', place), invite, find,
+            opens.node, options.node);
         box.addEventListener('input', (event) => { if (event.target.type !== 'date' && O.edited) O.edited(); });
         box.addEventListener('change', (event) => { if (event.target !== search) changed(); });
         box.addEventListener('click', icon.pressed);
@@ -730,7 +835,11 @@
 
         // ---- what was entered ----
 
-        const wrong = (node, says) => { node.focus(); return { says }; };
+        const wrong = (node, says) => {
+            if (node === endDay || node === endCount) chooseEnd();
+            node.focus();
+            return { says };
+        };
         const TOO_LONG = 'An event lasts 31 days at most.';
         const PROBLEMS = {
             day: 'Choose a day.', clock: 'Choose when it begins and ends.', length: TOO_LONG,
@@ -754,7 +863,7 @@
             const why = T.problem(its);
             const inRule = its.rule && T.problem({ ...its, rule: null }) === null;
             if (!why) return { list: [its] };
-            return { node: !inRule ? day : endDay.hidden ? endCount : endDay,
+            return { node: !inRule ? day : endKind.value === 'count' ? endCount : endDay,
                 says: PROBLEMS[why] || 'This page cannot work with these times.' };
         }
         function draft() {
