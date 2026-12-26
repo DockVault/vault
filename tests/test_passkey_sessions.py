@@ -144,8 +144,8 @@ def test_the_notice_of_a_removal_says_what_else_of_a_strangers_stays(db, monkeyp
     _session(db, anna, "her own", passkey_sessions.NO_PASSKEY)
     _remove(db, anna, key, own="her own", monkeypatch=monkeypatch)
     assert said == [("A passkey was removed from your account",
-                     'You removed the passkey "Linux computer" from your account. Whoever was signed in with it is signed '
-                     "out. If somebody else added it, change your password too. Your account also has 1 SSH key: that "
+                     'You removed the passkey "Linux computer" from your account. Whoever was signed in with it is '
+                     "signed out. If somebody else added it, change your password too. Your account also has 1 SSH key: that "
                      "stays. Look at your SSH keys under Your account, and remove any you do not recognise.")]
 
 

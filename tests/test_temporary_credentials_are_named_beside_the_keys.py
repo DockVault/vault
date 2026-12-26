@@ -162,7 +162,8 @@ def test_a_password_somebody_else_set_is_followed_by_all_that_is_left(db, told):
     ((title, body, target),) = told
     assert title == "Your account keeps its SSH keys, devices and temporary credentials" and target == "#profile/sftp"
     assert body.startswith("A new password was set for your account. Your account has 1 SSH key. ")
-    assert "Your account also has 1 registered device." in body and "Your account also has 1 temporary credential." in body
+    for one in ("registered device", "temporary credential"):
+        assert f"Your account also has 1 {one}." in body
 
 
 # ---- what is said of a removed passkey ----
@@ -205,8 +206,9 @@ def test_a_passkey_an_administrator_removed_says_the_same(db, told, kind, result
     assert email.startswith(opens) and email.endswith(LEFT)
 
 
-@pytest.mark.parametrize("kind, result", [(cc.PASSKEY, {"passkey_gone": True}), (cc.SECOND_FACTOR, {}),
-                                          (cc.PASSWORD, {}), (cc.EMAIL, {"old_email": "a@x.org", "new_email": "b@x.org"})])
+@pytest.mark.parametrize("kind, result", [
+    (cc.PASSKEY, {"passkey_gone": True}), (cc.SECOND_FACTOR, {}), (cc.PASSWORD, {}),
+    (cc.EMAIL, {"old_email": "a@x.org", "new_email": "b@x.org"})])
 def test_where_no_passkey_went_nothing_is_added(db, told, kind, result):
     _account(db, "ada", RoleEnum.ADMIN)
     anna = _account(db)
@@ -258,8 +260,8 @@ def test_whose_password_somebody_else_changed_reads_what_works_without_it(db, to
     assert ">Forgot your password?</a>" in (ROOT / "static" / "index.html").read_text(encoding="utf-8")
     # Whoever used a link that was not theirs reads where links go: the owner is not sent for another one.
     api._remind_of_ssh_keys(db, anna)
-    assert told[1][1].startswith("Your password was reset. If you did not reset it, tell an administrator at once. They "
-                                 "can lock your account and set a new password for you. Your account has 1 SSH key.")
+    assert told[1][1].startswith("Your password was reset. If you did not reset it, tell an administrator at once. "
+                                 "They can lock your account and set a new password for you. Your account has 1 SSH key.")
 
 
 # ---- the documents ----
@@ -275,5 +277,6 @@ def _between(name, start, end):
     ("docs/guides/hardening.md", "**When a password was stolen, look for a passkey.**", "- **")])
 def test_the_documents_name_each_and_where_it_is_ended(name, start, end):
     said = _between(name, start, end)
-    for each in ("SSH keys", "temporary credentials", "devices", "**Temp Credentials**", "`DELETE /devices/{device_id}`"):
+    for each in ("SSH keys", "temporary credentials", "devices", "**Temp Credentials**",
+                 "`DELETE /devices/{device_id}`"):
         assert each in said, each
