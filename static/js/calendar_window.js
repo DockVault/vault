@@ -1562,7 +1562,8 @@
             LOST[why] || 'What is there now cannot be opened here. It is lost.',
             'Nobody can bring it back.'], 'Write over it', true),
         fewer: plain('fewer', 'Leave administrators out?', () => [
-            'Administrators could read this until now. Older backups may still open it.',
+            'Administrators could read this until now. What was written before may be kept where your '
+                + 'organisation has to keep it, and older backups may still open it.',
             'From now on only the people invited can read what you write.'], 'Leave them out'),
         shown: plain('seen', 'Show who is invited?', () => ['Everybody invited will see who else is invited.'],
             'Show it'),

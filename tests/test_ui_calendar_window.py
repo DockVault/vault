@@ -278,6 +278,7 @@ def test_who_can_open_it_is_one_line_below_the_people_and_is_kept(win, people):
     win.box.get_by_label("Who can open this?", exact=True).select_option("nobody")
     win.press("Save")
     win.title("Leave administrators out?")
+    win.says(readers.FEWER)
     win.press("Leave them out")
     win.closed()
     assert people.read("ada", id_)["event"]["readers"] == "nobody"

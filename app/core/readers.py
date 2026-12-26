@@ -130,7 +130,9 @@ _MORE = {
 }
 # A person's own labels, on the items of either kind: they have no copy, whatever the setting says.
 OWN_LABELS = "Your own labels: only you."
-FEWER = "Administrators could read this until now. Older backups may still open it."
+# Said to everybody who changes it, and true for all of them: whether a legal hold keeps anything is not told here.
+FEWER = ("Administrators could read this until now. What was written before may be kept where your organisation has to "
+         "keep it, and older backups may still open it.")
 
 
 def who_can_open(readers: str) -> dict:

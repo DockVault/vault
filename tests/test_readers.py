@@ -120,7 +120,8 @@ def test_the_page_says_plainly_who_can_open_it():
     assert server["line"] == "Administrators can read it" and nobody["line"] == "Only the people invited can read it"
     assert "auditor" in server["more"] and "administrators" in server["more"]
     assert "Administrators cannot read it" in nobody["more"] and "it is lost" in nobody["more"]
-    assert readers.FEWER == "Administrators could read this until now. Older backups may still open it."
+    assert readers.FEWER == ("Administrators could read this until now. What was written before may be kept where your "
+                             "organisation has to keep it, and older backups may still open it.")
     # The words of a program's insides are for nobody who writes down a lunch.
     said = [*server.values(), *nobody.values(), readers.FEWER, readers.CANNOT_OPEN_SAYS, readers.COPY_NEEDED,
             readers.COPY_NOT_WANTED, readers.COPY_DOES_NOT_FIT, *readers.NOT_ALLOWED.values()]
