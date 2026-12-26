@@ -437,6 +437,8 @@ label.checkbox-label,
         radial-gradient(720px 440px at 16% 10%, var(--brand-glow), transparent 60%),
         radial-gradient(640px 480px at 88% 92%, color-mix(in srgb, var(--brand-accent) 16%, transparent), transparent 60%);
 }
+/* Its card is the taller of the two skins' (components.css .sign-in-stand). */
+#login-screen { --sign-in-room: 660px; }
 #login-screen .card { max-width: 420px; width: 100%; background: var(--surface-0); border: 1px solid var(--surface-3); border-radius: var(--radius-xl); box-shadow: var(--shadow-xl); }
 #login-screen .card-body { padding: var(--space-2xl); }
 #login-screen h1 { font-size: 1.6rem; }

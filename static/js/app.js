@@ -3376,8 +3376,8 @@ function _ssoProviderLabel(policy, providerId) {
     return found && typeof found.label === 'string' ? found.label : '';
 }
 
-// How many provider buttons the sign-in page shows at once (two to a row): any more wait behind "More ways to sign
-// in". A page that leads with the providers (the password form behind its link) shows them all.
+// How many provider buttons the sign-in page shows at once: any more wait behind "More ways to sign in". A page
+// that leads with the providers (the password form behind its link) shows them all.
 const SSO_BUTTONS_IN_VIEW = 2;
 
 // Single sign-on at sign-in (static/js/sso.js makes the tab's proof and leaves for the provider). The buttons are

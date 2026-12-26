@@ -2488,18 +2488,21 @@ details summary:hover {
 /* The heading over the provider buttons, between two hairlines: it sets them apart from the password form. */
 .sso-sign-in-heading { display: flex; align-items: center; gap: var(--space-sm); margin-bottom: 0; text-align: center; }
 .sso-sign-in-heading::before, .sso-sign-in-heading::after { content: ''; flex: 1; border-top: 1px solid var(--surface-3); }
-/* The sign-in page kept short. The sign-in and the passkey's buttons share a row, and the provider buttons sit two to
-   a row; a button that does not fit beside another (a long name, a phone) takes a row of its own, never wider than
-   the form, its words wrapping. "More ways to sign in" opens the providers not in view at once (sso.js). */
-.login-actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
-#login-form .login-actions > .btn { flex: 1 1 0; min-width: fit-content; white-space: normal; }
-#sso-sign-in, #sso-sign-in-more { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
-#sso-sign-in > .sso-sign-in-heading, #sso-sign-in > .sso-sign-in-more-toggle, #sso-sign-in-more { flex: 0 0 100%; }
-#sso-sign-in .sso-sign-in-btn { flex: 1 1 calc(50% - var(--space-sm)); min-width: fit-content; white-space: normal; }
-/* "More ways to sign in" reads as the links under the form do. */
+/* What a vault offers beside the password (a passkey, the providers, a new password, an account) is known only once the
+   vault has said so, when somebody may already be about to press Sign in. So nothing that is there moves or changes
+   its size as it comes: every way in has a row of its own, as wide as the form, one below the other, and the card's top
+   stands where the window's height puts it, whatever the card holds. The room it is placed for (--sign-in-room, a skin
+   may name its own) is that of a card with a passkey and two providers: with less in it the card stands a little above
+   the middle, with more it grows downwards. "More ways to sign in" opens the providers not in view at once (sso.js). */
+.sign-in-stand { align-items: flex-start; min-height: 100vh;
+                 padding-top: max(0px, calc(50vh - var(--sign-in-room, 560px) / 2 - var(--space-lg))); }
+.login-actions, #sso-sign-in, #sso-sign-in-more { display: flex; flex-direction: column; gap: var(--space-sm); }
+#login-form .login-actions > .btn, #sso-sign-in .sso-sign-in-btn { white-space: normal; }
+/* "More ways to sign in" reads as the links under the form do. It stays under the pointer that pressed it, so under a
+   pointer it keeps its colour, which can be read on the card, and is underlined. */
 #sso-sign-in > .sso-sign-in-more-toggle { padding: var(--space-xs) 0; background: none; color: var(--brand-secondary);
                                           font-size: 0.9em; }
-#sso-sign-in > .sso-sign-in-more-toggle:hover { color: var(--brand-accent); }
+#sso-sign-in > .sso-sign-in-more-toggle:hover { color: var(--brand-secondary); text-decoration: underline; }
 .sso-provider-status, .sso-said { margin-left: var(--space-sm); }
 .sso-unsaved { font-weight: normal; }
 .identity-link { margin-right: var(--space-sm); }

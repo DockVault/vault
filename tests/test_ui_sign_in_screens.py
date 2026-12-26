@@ -8,9 +8,10 @@ to the provider (its button, or a link handed out) the screen says where the pag
 screen says the sign-in is being finished, from the first paint until the server has answered. The form comes back
 only when the sign-in ends here (refused, or a step that is typed in), with why.
 
-With passkeys and several providers on, the page stays short: the sign-in and the passkey's buttons share a row where
-both fit, two providers are in view side by side and any more wait behind "More ways to sign in", every way in is
-reached by the keyboard in the order it is shown, and nothing is wider than the form at any width.
+With passkeys and several providers on, every way in has a row of its own, one below the other: two providers are in
+view and any more wait behind "More ways to sign in", every way in is reached by the keyboard in the order it is shown,
+and nothing is wider than the form at any width. They are known only once the vault has said what it offers: what is
+on the page by then keeps its place and its size as they come in.
 
 Lanes:
   * unit -- what the browser lane rests on and can be read from the files: the stylesheets' rules, and the first
@@ -568,71 +569,51 @@ def _every_way_in(count: int = 5, password: str = "visible") -> dict:
                                        "kind": "oidc", "icon": "generic", "order": n + 1} for n in range(count)]}}
 
 
+# A browser without passkeys (the Safari engine these tests run in) shows no button for them. The page only asks
+# whether they are there, and the button then stands in its place as in the others; nothing here presses it.
+_PASSKEYS = """() => { if (!window.PublicKeyCredential) window.PublicKeyCredential = function () {};
+  if (!navigator.credentials) Object.defineProperty(navigator, 'credentials',
+    { value: { get: async () => null } }); }"""
+
+
 def _open_every_way_in(page: Page, skin: str, viewport: dict, count: int = 5):
+    page.add_init_script(f"({_PASSKEYS})()")
     page.route("**/auth/policy", lambda route: route.fulfill(status=200, json=_every_way_in(count)))
     _open(page, skin, viewport)
     expect(page.locator("#passkey-sign-in-btn")).to_be_visible(timeout=8000)
     expect(page.locator("#sso-sign-in .sso-sign-in-btn").first).to_be_visible(timeout=8000)
 
 
-# Where each part is, and how wide the sign-in and the passkey's buttons would be on a row of their own words.
+# Where each part is.
 _PLACES = r"""() => {
   const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; };
-  const words = (el) => { const c = el.cloneNode(true); c.removeAttribute('id');
-      c.style.cssText = 'display:inline-flex;'
-      + 'position:absolute;visibility:hidden;width:max-content;min-width:0;flex:none;white-space:nowrap';
-      el.parentNode.appendChild(c); const w = c.getBoundingClientRect().width; c.remove(); return w; };
   const submit = document.getElementById('login-submit'), passkey = document.getElementById('passkey-sign-in-btn');
-  const row = submit.parentNode;
   return { form: box(document.getElementById('login-form')), submit: box(submit), passkey: box(passkey),
-           gap: parseFloat(getComputedStyle(row).columnGap) || 0, need: words(submit) + words(passkey),
            providers: [...document.querySelectorAll('#sso-sign-in .sso-sign-in-btn')]
                .filter((b) => b.getClientRects().length).map((b) => ({ text: b.textContent, ...box(b) })) };
 }"""
 
 
-def _inside(part: dict, form: dict, what: str):
-    assert part["x"] >= form["x"] - 1 and part["x"] + part["w"] <= form["x"] + form["w"] + 1, (what, part, form)
-
-
-def _rows_fill_the_form(parts: list, form: dict):
-    """Each row of buttons, one or two, runs from the form's left edge to its right."""
-    rows = {}
+def _a_row_each(parts: list, form: dict):
+    """The buttons stand one below the other, each from the form's left edge to its right."""
     for part in parts:
-        rows.setdefault(round(part["y"]), []).append(part)
-    for row in rows.values():
-        left, right = min(p["x"] for p in row), max(p["x"] + p["w"] for p in row)
-        assert abs(left - form["x"]) <= 1 and abs(right - form["x"] - form["w"]) <= 1, (row, form)
+        assert abs(part["x"] - form["x"]) <= 1 and abs(part["w"] - form["w"]) <= 1, (part, form)
+    for above, below in zip(parts, parts[1:]):
+        assert below["y"] >= above["y"] + above["h"] + 4, (above, below)
 
 
 @pytest.mark.ui
 @pytest.mark.parametrize("skin", ["v1", "v2"])
 @pytest.mark.parametrize("width", ["desktop", "phone", "narrow"])
-def test_the_sign_in_and_the_passkey_share_a_row_and_the_providers_sit_two_to_a_row(page: Page, skin, width):
-    """With passkeys and five providers on: the sign-in and the passkey's buttons share a row wherever both fit
-    (always on a computer's screen), else each takes a row of its own as wide as the form; two providers are in view,
-    side by side on a computer's screen, and the other three wait behind "More ways to sign in", which shows them.
-    Nothing is wider than the form, at any width."""
+def test_every_way_in_has_a_row_of_its_own(page: Page, skin, width):
+    """With passkeys and five providers on: the sign-in, the passkey and two providers stand one below the other, each
+    as wide as the form, on a computer's screen and on a phone's, and the other three wait behind "More ways to sign
+    in", which shows them. Nothing is wider than the form, at any width."""
     _open_every_way_in(page, skin, WIDTHS[width])
     places = page.evaluate(_PLACES)
-    form, submit, passkey = places["form"], places["submit"], places["passkey"]
-    for name in ("submit", "passkey"):
-        _inside(places[name], form, name)
-    if places["need"] + places["gap"] <= form["w"]:
-        assert abs(submit["y"] - passkey["y"]) <= 1, places
-    else:
-        assert passkey["y"] >= submit["y"] + submit["h"] - 1, places
-        assert submit["w"] >= form["w"] - 1 and passkey["w"] >= form["w"] - 1, places
-    if width == "desktop":
-        assert abs(submit["y"] - passkey["y"]) <= 1, places
-    _rows_fill_the_form([submit, passkey], form)
-    in_view = places["providers"]
+    form, in_view = places["form"], places["providers"]
     assert [p["text"] for p in in_view] == _NAMES[:2], in_view
-    for p in in_view:
-        _inside(p, form, p["text"])
-    if width == "desktop":
-        assert abs(in_view[0]["y"] - in_view[1]["y"]) <= 1, in_view
-    _rows_fill_the_form(in_view, form)
+    _a_row_each([places["submit"], places["passkey"], *in_view], form)
     _no_wider_than_the_page(page)
     toggle = page.get_by_role("button", name="More ways to sign in")
     expect(toggle).to_have_attribute("aria-expanded", "false")
@@ -642,12 +623,82 @@ def test_the_sign_in_and_the_passkey_share_a_row_and_the_providers_sit_two_to_a_
     expect(toggle).to_have_attribute("aria-expanded", "true")
     shown = page.evaluate(_PLACES)["providers"]
     assert [p["text"] for p in shown] == _NAMES, shown
-    for p in shown:
-        _inside(p, form, p["text"])
     if width == "desktop":
-        # A long name takes a row of its own rather than squeezing beside another: every name is on one line.
+        # Every name is on one line.
         assert max(p["h"] for p in shown) - min(p["h"] for p in shown) <= 1, shown
-    _rows_fill_the_form(shown, form)
+    _a_row_each(shown, form)
+    _no_wider_than_the_page(page)
+
+
+# Everything of the sign-in card that is there before the vault has said what it offers: where it stands, its size.
+_STANDS = r"""() => Object.fromEntries([['card', '#login-screen .card'], ['logo', '#login-screen img[data-brand-logo]'],
+    ['name', '#login-screen h1'], ['words', '#login-screen [data-brand-tagline]'], ['username', '#username'],
+    ['password', '#password'], ['sign in', '#login-submit']].map(([name, at]) => {
+  const r = document.querySelector(at).getBoundingClientRect();
+  return [name, [r.x, r.y + window.scrollY, r.width, name === 'card' ? 0 : r.height]]; }))"""
+
+
+def _moved(before: dict, now: dict) -> dict:
+    """What stands elsewhere, or has another size, than before (the brand's logo comes in a hair wider)."""
+    return {name: (before[name], now[name]) for name in before
+            if any(abs(a - b) > 0.5 for a, b in zip(before[name], now[name]))}
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+@pytest.mark.parametrize("width", ["desktop", "low", "phone", "narrow"])
+def test_what_is_on_the_page_stays_where_it_is_as_the_other_ways_in_arrive(page: Page, skin, width):
+    """What the vault offers is held back until the page can sign in, then a passkey, five providers, the reset link and
+    the way to an account come in at once. Nothing that was there moves or changes its size, from the first look while
+    the page was still loading: a pointer that rests on Sign in rests on it afterwards. The card stood about the middle
+    of the window before, not at its top."""
+    viewport = {"width": 1280, "height": 700} if width == "low" else WIDTHS[width]
+    policy, app = [], []
+    page.set_viewport_size(viewport)
+    page.add_init_script(f"try {{ localStorage.setItem('ui', '{skin}'); }} catch (e) {{}}")
+    page.add_init_script(f"({_PASSKEYS})()")
+    page.route("**/auth/policy", lambda route: policy.append(route))
+    page.route("**/static/js/app.js*", lambda route: app.append(route))
+    page.goto("/", wait_until="commit")
+    expect(page.locator("#login-submit")).to_contain_text("Loading", timeout=30000)
+    expect(page.locator("#login-screen .card")).to_be_visible()
+    for _ in range(300):
+        if app:
+            break
+        page.wait_for_timeout(100)
+    # As a browser first paints it: with every style sheet, which Firefox lets a script measure without, and with the
+    # words in their own type (fonts.ready would wait for the whole page in Safari and Firefox).
+    page.wait_for_function("""() => [...document.querySelectorAll('link[rel="stylesheet"]')].every((link) => {
+        try { return link.disabled || link.sheet.cssRules.length >= 0; } catch (_) { return false; } })""",
+                           timeout=30000)
+    page.evaluate("() => Promise.all([...document.fonts].map((font) => font.load().catch(() => null))).then(() => 0)")
+    loading = page.evaluate(_STANDS)
+    app[0].continue_()
+    page.wait_for_function("() => document.documentElement.hasAttribute('data-sign-in-ready')", timeout=30000)
+    for _ in range(300):
+        if policy:
+            break
+        page.wait_for_timeout(100)
+    ready = page.evaluate(_STANDS)
+    assert _moved(loading, ready) == {}, "as the page became able to sign in"
+    card = page.locator("#login-screen .card").bounding_box()
+    middle = card["y"] + card["height"] / 2
+    assert card["y"] >= 0 and abs(middle - viewport["height"] / 2) <= viewport["height"] * 0.14, (card, viewport)
+    sign_in = page.locator("#login-submit").bounding_box()
+    x, y = sign_in["x"] + sign_in["width"] * 0.8, sign_in["y"] + sign_in["height"] * 0.75
+    page.mouse.move(x, y)
+    # A button under the mouse lifts by a hair; that is not a move of the page.
+    page.wait_for_function("""() => { const button = document.getElementById('login-submit');
+        return button.matches(':hover') && !button.getAnimations().length; }""", timeout=8000)
+    before = page.evaluate(_STANDS)
+    answer = _every_way_in()
+    answer["signup_enabled"] = True
+    policy[0].fulfill(status=200, json=answer)
+    for part in ("#passkey-sign-in-btn", "#show-forgot-link", "#show-signup-link"):
+        expect(page.locator(part)).to_be_visible(timeout=8000)
+    expect(page.locator("#sso-sign-in .sso-sign-in-btn").first).to_be_visible(timeout=8000)
+    assert _moved(before, page.evaluate(_STANDS)) == {}, "as the other ways in came"
+    assert page.evaluate("([x, y]) => document.elementFromPoint(x, y).closest('button').id", [x, y]) == "login-submit"
     _no_wider_than_the_page(page)
 
 

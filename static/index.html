@@ -14,7 +14,7 @@
     <!-- First of all files, to notice when one of the others does not come. See static/js/page-files.js. -->
     <script src="/static/js/page-files.js?v=20261225a" integrity="sha384-xya6HByUgyUKLwBxvSybIo2bVSTYnsq+g28icM8Ssfth+GwBwmmMS5bwlh4RVBEi"></script>
     <link rel="stylesheet" href="/static/css/theme.css?v=20261228a" integrity="sha384-F0tnvO75SBCcn+g/ST7mGogq2g6FZKAYY7lGFYCztLTaBM6oc6rCeHKgkyXMUEqS">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261228a" integrity="sha384-0DzhWXPhZCRZBwKNsyKRVfUK5CaT0wdp5cVuHRLuMWBoFGZQAjOLIrHXf0Nu4Ttp">
+    <link rel="stylesheet" href="/static/css/components.css?v=20261228a" integrity="sha384-TYHdhT2hhxxy7knbUBG6A4R6QAge27U1XoWBop0DCB+MD4OsT+cR5yDOkwKu3W1g">
     <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-2NkF9P/agT2PgPmYfUVMC+NdrAfRnyIgVXPRrqUgtCgX2bzqsTmPd0IXsgB4oQsD">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
@@ -26,7 +26,7 @@
          still blocks render, so there is no unstyled flash either way).
          To adopt v2 permanently: keep only ui-v2.css, delete redesign.css +
          ui-boot.js + the Interface switcher in the profile dropdown. -->
-    <link rel="stylesheet" href="/static/css/redesign.css?v=20261228a" integrity="sha384-RTuBAX6YQey2/OfD2BFEloeyd2YyERVifiJtd+O8uWdT3Y3J2AtyHEDpSC+phY9h" id="skin-v1" disabled>
+    <link rel="stylesheet" href="/static/css/redesign.css?v=20261228a" integrity="sha384-34DjBfZo7Xu2vddAmTszMWI0OidR5MygePXL/LSUo/Clwn4Rsr7SvSfJN92Om8cm" id="skin-v1" disabled>
     <link rel="stylesheet" href="/static/css/ui-v2.css?v=20261228a" integrity="sha384-n7cKZ5Yuzr0lJ/Wx9njc+purBSLNfm+z5x7zqfzTyAq4LwOEkxNCUdPXZK3+8aoA" id="skin-v2">
     <link rel="stylesheet" href="/static/css/activity.css?v=20261228a" integrity="sha384-nHsugYYVW2F9lOMoeF1faU7B6Sm0yOFjD9HeTzikSYLixnmrLQOgQ+6FwSeHt0VU">
     <link rel="stylesheet" href="/static/css/compliance.css?v=20261228a" integrity="sha384-bflN0qNOEPVPPDq3SuPk+FGH9XkANGx0bcgUk4PoxUH8QaPDb3um5vyZeowTwRzT">
@@ -157,7 +157,7 @@
 
     <!-- Login Screen -->
     <div id="login-screen" class="screen active">
-        <div class="flex items-center justify-center" style="min-height: 100vh; background: linear-gradient(135deg, var(--brand-primary) 0%, var(--brand-secondary) 100%);">
+        <div class="flex justify-center sign-in-stand" style="background: linear-gradient(135deg, var(--brand-primary) 0%, var(--brand-secondary) 100%);">
             <div class="card" style="max-width: 420px; width: 100%; margin: var(--space-lg);">
                 <div class="card-body text-center">
                     <!-- The built-in logo is in the page itself here and on the splash below: WebKit draws nothing of a
@@ -201,7 +201,8 @@
                             <input type="password" id="password" name="password" class="form-control" required autocomplete="current-password">
                         </div>
                         
-                        <!-- The sign-in and the passkey's buttons share a row where both fit (components.css). -->
+                        <!-- A row for each: Sign in keeps its place and its size when the passkey's button comes
+                             in below it (components.css). -->
                         <div class="login-actions">
                             <!-- Says the page is still loading until it can sign in: app.js names it Sign in once
                                  every script has run. A sign-in sent before then is held by auth-boot.js, the note
@@ -4988,7 +4989,7 @@
     <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
     <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/side-menu.js?v=20261226a" integrity="sha384-OH+uNCxqkQ/8/6xkaI2ywoDkG5pYM3xPhndrQvjqOVAhLx3BZxUqNdoL1nHH0MdA"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-+SeUXJCf1ywR/xYNl17Ic6BNXuQeG6WSSywiniUCbmkOKf3WDs4CsLMkyc8adJYm"></script>
+    <script src="/static/js/app.js?v=20261228a" integrity="sha384-ZWYWog+8G1InK5NJaF8jD8yY2RO1Ky2geo4JxQsFIDb4NMkX5Vh40ZUHV3SojYVb"></script>
     <script src="/static/js/follow.js?v=20261228a" integrity="sha384-mswvtxgQU/AkiGE0lGoHQH0NjmvbjvT83zT5zB/FoFUxzAqHSS/BhfofMnsA89Mx"></script>
     <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
     <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>
