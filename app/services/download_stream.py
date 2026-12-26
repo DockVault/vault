@@ -53,9 +53,9 @@ def verified_stream(chunks, expected_checksum, promised=None):
     The cost is one piece held, which is bounded by the record size and does not grow with the
     file. A response that has said how many bytes it will carry (``promised``) does not even pay that: while fewer have
     been given out the client is owed the rest, whatever becomes of the file, so a piece is held back only when it
-    would keep the promise. One that comes after it is more than the file can have, and is refused at once: the
-    client would have had all it was promised. The degenerate cases are the ones worth stating, because they are legal
-    and a naive implementation gets them wrong:
+    would keep the promise. A piece that goes beyond it, or comes after it, is more than the file can have, and is
+    refused at once: the client would have had all it was promised. The degenerate cases are the ones worth stating,
+    because they are legal and a naive implementation gets them wrong:
 
     - **exactly one chunk.** The hold-back degenerates to buffering the whole file, which is
       correct: such a file is at most one record.
@@ -82,9 +82,9 @@ def verified_stream(chunks, expected_checksum, promised=None):
             # theoretical one.
             continue
         if promised is not None:
-            if held is not None:
-                raise ChecksumMismatch("The stored file is longer than the length recorded for it")
             owed -= len(piece)
+            if owed < 0:
+                raise ChecksumMismatch("The stored file is longer than the length recorded for it")
             if owed > 0:
                 yield piece
                 del piece       # not held on to while the next one is read
@@ -259,7 +259,7 @@ class BoundedDownload:
         Only safe to call when the stream is small enough to consume eagerly, which is the point:
         the caller uses it when `total_length` is zero.
         """
-        for _piece in self.chunks():
+        for _piece in self.going_out():
             pass
 
     def close(self):

@@ -39,7 +39,8 @@ from app.api import compliance_router as cr  # noqa: E402
 from app.core import case_export, live_session, rate_limiter as R, response_tripwire  # noqa: E402
 from app.core.body_limit import BodyLimitMiddleware  # noqa: E402
 from app.core.response_tripwire import ResponseTripwireMiddleware  # noqa: E402
-from app.core.security import EncryptionError, GcmChunkStreamCodec, GcmChunkStreamCodecV2  # noqa: E402
+from app.core.security import (  # noqa: E402
+    EncryptionError, GcmChunkStreamCodec, GcmChunkStreamCodecV2, encrypt_chunk)
 from app.core.transfer_admission import TransferAdmission  # noqa: E402
 from app.core.true_end import TrueEndMiddleware  # noqa: E402
 from app.services import download_stream as ds  # noqa: E402
@@ -180,7 +181,8 @@ class World:
         return asked
 
     def store(self, records=RECORDS, record=RECORD, kind="standard", last=None):
-        """A file of so many records, as a vault stores it. The last may be another size."""
+        """A file of so many records, as a vault stores it, or stored it once ("retained", and before that "oldest").
+        The last may be another size."""
         self.kind = kind
         self.vault = SimpleNamespace(id=VAULT, type=kind, password_hash=None, room_id=None, owner_id=uuid.uuid4())
         file_id = uuid.uuid4()
@@ -190,6 +192,8 @@ class World:
         whole = b"".join(plain)
         if kind == "zero_knowledge":
             blob = whole
+        elif kind == "oldest":
+            blob = b"".join(encrypt_chunk(p) for p in plain)
         else:
             codec = (GcmChunkStreamCodecV2 if kind == "standard" else GcmChunkStreamCodec)(VAULT, file_id)
             blob = codec.header() + b"".join(codec.encrypt(p, n) for n, p in enumerate(plain))
@@ -696,6 +700,33 @@ def test_a_file_longer_than_promised_does_not_go_out_up_to_its_promise():
         for piece in ds.verified_stream(iter(pieces), _checksum(pieces), 6):
             got.append(piece)
     assert got == [b"aaa"]
+
+
+@pytest.mark.parametrize("pieces, promised, gone", [
+    ([b"aaa", b"bbb"], 5, [b"aaa"]), ([b"aaa"], 2, []), ([b"aaa"], 0, [])])
+def test_a_last_piece_longer_than_what_is_owed_does_not_go_out(pieces, promised, gone):
+    """The server stops at the promised length, where it would look like all there is. Mutation: only a further piece
+    refused."""
+    out, got = ds.verified_stream(iter(pieces), _checksum(pieces), promised), []
+    with pytest.raises(ds.ChecksumMismatch):
+        for piece in out:
+            got.append(piece)
+    assert got == gone
+
+
+@pytest.mark.parametrize("path", WHOLE.values(), ids=WHOLE)
+def test_a_file_recorded_as_shorter_than_it_is_never_looks_finished(world, path):
+    """In the oldest form the length is only the recorded one, and the checksum is right: that of all its bytes.
+    Mutations: the last piece let through beyond the promise; a file recorded as empty looked at without its length."""
+    with _served(world) as server:
+        for records, short in ((MANY, 0), (MANY, 10), (MANY, SMALL), (MANY, SMALL + 10), (1, 10), (1, SMALL)):
+            whole = world.store(records, SMALL, "oldest")
+            world.row.size_bytes -= short
+            with contextlib.closing(_ask(server, path)) as c:
+                raw = _all(c)
+            finished, body = _finished(raw)
+            good = raw.startswith(b"HTTP/1.1 200") and finished
+            assert good is (short == 0) and (body == whole or not good), (records, short, raw[:60], len(body))
 
 
 def test_a_copy_still_gets_whole_records(world):
