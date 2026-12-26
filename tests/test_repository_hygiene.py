@@ -306,15 +306,16 @@ def test_the_readme_and_the_maintenance_guide_state_the_support_rule_once():
     assert "How a fix is released on a line that is no longer the newest" not in flat_readme
 
 
-def test_the_security_policy_and_readme_publish_the_accepted_approval_residuals():
-    policy = _public(".github/SECURITY.md")
-    readme = _public("README.md")
-    assert "creates several administrator accounts and waits 14 days" in policy
-    assert ("an administrator whose current password someone else set can still approve another\n"
-            "  administrator's credential change") in policy
-    assert "0.34.0 refuses such approvals." in policy
-    assert ("until 0.34.0, an administrator whose current password someone else set\ncan still "
-            "approve another administrator's change") in readme
+def test_the_security_policy_and_readme_publish_the_accepted_approval_residual():
+    policy, readme = " ".join(_public(".github/SECURITY.md").split()), " ".join(_public("README.md").split())
+    for text in (policy, readme):
+        assert "creates several administrator accounts and waits 14 days can approve their own changes through them" in text
+        assert "current password someone else set can still approve" not in text, "refused since 0.34.0"
+    # And what is no residual: an approver whose sign-in someone else changed lately.
+    assert ("An administrator whose sign-in details someone else changed cannot be the second person of any approval "
+            "until 14 days after that") in policy
+    assert ("For 14 days after they replaced such a password, or after someone else changed any of their sign-in "
+            "details, they cannot approve either.") in readme
 
 
 def test_the_readme_names_the_line_tags_and_separates_end_of_life_from_support():

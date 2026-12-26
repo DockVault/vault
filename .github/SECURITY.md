@@ -50,7 +50,7 @@ images and tags: nothing is removed, and no new release is made from it.
 
 ### Accepted residuals
 
-One way round the rule that another administrator's credential change needs an independent
+A way round the rule that another administrator's credential change needs an independent
 approver remains, and each step of it is announced to every administrator or to the account's
 user: someone who creates several administrator accounts and waits 14 days can approve their own
 changes through them.
