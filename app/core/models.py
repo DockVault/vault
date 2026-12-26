@@ -5793,6 +5793,10 @@ class CalendarEvent(Base):
     changed_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (
+        # With it, and that of CalendarPerson, the question when twenty people are busy (calendar_busy) reads no row of
+        # this table for the months: the rows are wide, as the sealed texts stand in them.
+        Index('idx_calendar_event_months', 'month_to', 'month_from', postgresql_include=[
+            'id', 'state', 'made_by', 'asked_revision', 'organiser_id', 'all_day']),
         Index('idx_calendar_event_vote_ends', 'vote_ends', postgresql_where=text('vote_ends IS NOT NULL')),
         UniqueConstraint('series_id', 'replaces', name='uq_calendar_event_replaces'),
         CheckConstraint("readers IN ('server', 'nobody')", name='ck_calendar_event_readers'),
@@ -5850,7 +5854,7 @@ class CalendarPerson(Base):
     added_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     __table_args__ = (
-        Index('idx_calendar_person_user', 'user_id'),
+        Index('idx_calendar_person_user', 'user_id', postgresql_include=['event_id', 'shows_as']),
         CheckConstraint(' AND '.join(f'(sealed_key IS NULL) = ({column} IS NULL)' for column in (
             'key_sha384', 'key_revision', 'sender_key')), name='ck_calendar_person_key'),
         CheckConstraint("shows_as IN ('busy', 'free')", name='ck_calendar_person_shows_as'),

@@ -1292,6 +1292,10 @@ for the whole of those days if the events are the person's own, and "maybe" if s
 others invited them to is read as always. Several organisers who fill the same 50 calendars up to that number each add
 about 0.1 seconds.
 
+With 200 people who have 2,000 events each (a database of 1.4 GB), on a vault in 512 MiB, one question about two weeks
+took 0.05 seconds for one person, 0.2 for 20 people and 1.0 for 50. A month of one person's was listed in 0.05 seconds
+and 50 of its events were read in 0.05. The container held 427 MiB at most.
+
 ## Bringing in a calendar file
 
 The browser saves the events of a file in requests of 20, at most 30 a minute for one person, and rests after each for as

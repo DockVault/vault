@@ -507,6 +507,35 @@ def _copies(c, id_, table, n, **other):
                    + f" FROM {table} t, generate_series(1, {n}) n WHERE t.{its} = :e"), {"e": id_})
 
 
+def _plans(w, look):
+    """How PostgreSQL works at each query about times that ``look`` asks: the parts of its plan."""
+    asked = []
+
+    def keep(conn, cursor, statement, parameters, context, many):
+        if "calendar_times" in statement:
+            asked.append((statement, parameters))
+    event.listen(w.engine, "before_cursor_execute", keep)
+    try:
+        look()
+    finally:
+        event.remove(w.engine, "before_cursor_execute", keep)
+
+    def parts(node):
+        yield node
+        for one in node.get("Plans", ()):
+            yield from parts(one)
+    raw = w.engine.raw_connection()
+    try:
+        plans = []
+        for statement, parameters in asked:
+            cursor = raw.cursor()
+            cursor.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + statement, parameters)
+            plans.append(list(parts(cursor.fetchone()[0][0]["Plan"])))
+        return plans
+    finally:
+        raw.close()
+
+
 def test_a_look_for_reminders_reads_the_times_of_its_moment(w):
     """20,000 events, one an hour, and their people: a look at one minute reads a handful of times."""
     with w.engine.begin() as c:
@@ -520,33 +549,42 @@ def test_a_look_for_reminders_reads_the_times_of_its_moment(w):
         _copies(c, id_, "calendar_people", 20000, event_id=its)
     with w.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
         c.execute(text("ANALYZE"))
-    asked = []
-
-    def keep(conn, cursor, statement, parameters, context, many):
-        if "calendar_times" in statement:
-            asked.append((statement, parameters))
-    event.listen(w.engine, "before_cursor_execute", keep)
-    try:
+    def look():
         assert len(_to_be_told(w, core.NINE[0] + timedelta(hours=5000, minutes=-10))) == 2
-    finally:
-        event.remove(w.engine, "before_cursor_execute", keep)
-    assert len(asked) >= len(rem.AHEAD)
+    plans = _plans(w, look)
+    assert len(plans) >= len(rem.AHEAD)
+    for plan in plans:
+        times = {node["Alias"]: node.get("Index Name") for node in plan
+                 if node.get("Relation Name") == "calendar_times"}
+        assert times.pop("calendar_times") == "idx_calendar_time_start", plan
+        assert None not in times.values(), "whether one is the first is looked up in the event's own"
+        read = [node for node in plan if node.get("Relation Name", "").startswith("calendar_")]
+        assert max(node["Actual Rows"] * node["Actual Loops"] for node in read) < 100, plan
 
-    def parts(node):
-        yield node
-        for one in node.get("Plans", ()):
-            yield from parts(one)
-    raw = w.engine.raw_connection()
-    try:
-        for statement, parameters in asked:
-            cursor = raw.cursor()
-            cursor.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + statement, parameters)
-            plan = list(parts(cursor.fetchone()[0][0]["Plan"]))
-            times = {node["Alias"]: node.get("Index Name") for node in plan
-                     if node.get("Relation Name") == "calendar_times"}
-            assert times.pop("calendar_times") == "idx_calendar_time_start", plan
-            assert None not in times.values(), "whether one is the first is looked up in the event's own"
-            read = [node for node in plan if node.get("Relation Name", "").startswith("calendar_")]
-            assert max(node["Actual Rows"] * node["Actual Loops"] for node in read) < 100, plan
-    finally:
-        raw.close()
+
+def test_when_many_are_busy_is_answered_without_the_rows_of_the_events_of_other_months(w):
+    """What says which months an event is in, who is in it and whether they are busy then stands in two indexes. The
+    events' rows hold their sealed texts: to read all of them for one question took seconds. Mutations: a column is
+    left out of either index, or the index of the months is not there: each caught."""
+    with w.engine.begin() as c:
+        c.execute(text("DELETE FROM calendar_events"))
+    id_ = core._create(w, w.ada, w.bob, times=core.WEEKLY).id
+    its = "md5('busy' || n)::uuid"
+    with w.engine.begin() as c:
+        _copies(c, id_, "calendar_events", 5000, id=its, month_from="t.month_from + 100 * (n % 4)",
+                month_to="t.month_to + 100 * (n % 4)", text="repeat('x', 2000)")
+        _copies(c, id_, "calendar_people", 5000, event_id=its)
+    with w.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+        for table in ("calendar_events", "calendar_people"):
+            c.execute(text(f"VACUUM (ANALYZE, PARALLEL 0) {table}"))
+    first = int((core.NINE[0] - cal.EPOCH).total_seconds())
+
+    def look():
+        with w.factory() as db:
+            got = busy.read(db, db.get(m.User, w.ada), [w.ada, w.bob], first, first + 7 * busy.DAY, scope=core.SCOPE)
+        assert len(got[0]["busy"]) == 1
+    counting = _plans(w, look)[0]
+    theirs = {(node["Alias"], node["Node Type"], node.get("Index Name")) for node in counting
+              if node.get("Relation Name") in ("calendar_events", "calendar_people")}
+    assert ("calendar_events", "Index Only Scan", "idx_calendar_event_months") in theirs, counting
+    assert ("calendar_people", "Index Only Scan", "idx_calendar_person_user") in theirs, counting
