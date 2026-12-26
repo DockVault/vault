@@ -498,7 +498,8 @@ def test_the_host_confirms_a_hold_only_when_no_administrator_can(admin, admins, 
     psql(f"DELETE FROM second_factor_enrollments WHERE user_id = '{bob['id']}'")
     shown = _host("show", "--case", case_id)["case"]
     assert shown["host_may_confirm"] is True and shown["independent_confirmers"] == [], shown
-    answer = _host("confirm-hold", "--case", case_id, "--confirm-case", reference)
+    # The case's number does as well as its reference: it is what the page shows.
+    answer = _host("confirm-hold", "--case", case_id, "--confirm-case", listed["number"])
     assert answer["ok"] is True and answer["case"]["confirmed"] == 1, answer
     assert psql(f"SELECT confirmed_by_username || '|' || (confirmed_by IS NULL) FROM legal_hold_vaults "
                 f"WHERE case_id = '{case_id}'") == "operator@host|true"

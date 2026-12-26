@@ -120,7 +120,7 @@ def test_a_case_needs_its_reference_and_no_independent_administrator(admin, prop
     assert answer["ok"] is False and proposed["admins"]["bob"][0]["_username"] in answer["error"]
     _no_independent_administrator(proposed)
     answer = tool("approve", "--case", case_id, "--confirm-case", "00000000")
-    assert answer["ok"] is False and "does not match" in answer["error"]
+    assert answer["ok"] is False and "neither the case's number nor its reference" in answer["error"]
     answer = tool("approve", "--case", case_id, "--confirm-case", reference)
     # The reference typed again and no administrator able to approve: the host's approval itself runs, and refuses
     # this case, whose auditor's right was only proposed. Each refusal is recorded as the host's.
