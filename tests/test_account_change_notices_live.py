@@ -149,6 +149,33 @@ def test_the_user_is_told_by_email(admin, mail):
 
 
 @needs_mailpit
+def test_a_new_password_of_ones_own_is_told_by_email_too(admin, mail):
+    """An account that keeps nothing else hears of it as well, and a save that changes the address with it writes to
+    the address there was: whoever took the account over would otherwise be the only one told."""
+    from conftest import ApiClient, BASE_URL
+    old, new = f"{unique('mine')}@example.com", f"{unique('theirs')}@example.com"
+    user = admin.create_user(email=old)
+    try:
+        link = admin.post(f"/users/{user['id']}/reset-link").json()["reset_link"]
+        password = "Chosen-By-Its-Owner-7k!"
+        r = ApiClient(BASE_URL).post(f"/reset/{link.split('?reset=', 1)[1]}", json={"new_password": password})
+        assert r.status_code == 200, r.text
+        message = mail_to(old, subject_contains="how you sign in")
+        assert message and "Your password was reset. If you did not do this" in message["text"], message
+        user["_password"] = password
+        r = signed_in(user).patch("/users/me", json={"current_password": password, "new_password": password + "2",
+                                                     "email": new})
+        assert r.status_code == 200, r.text
+        message = mail_to(old, subject_contains="how you sign in", text_contains="Your password was changed")
+        assert message and "If you did not do this" in message["text"], message
+        assert mail_to(new, subject_contains="how you sign in", timeout=3) is None
+        assert [title for title, _ in _notices(user["id"])][-2:] == ["Your password was reset",
+                                                                     "Your password was changed"]
+    finally:
+        admin.delete_user(user["id"])
+
+
+@needs_mailpit
 def test_an_email_change_is_told_to_the_old_address_only(admin, mail):
     old, new = f"{unique('old')}@example.com", f"{unique('new')}@example.com"
     user = admin.create_user(email=old)

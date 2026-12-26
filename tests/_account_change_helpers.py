@@ -150,8 +150,8 @@ def mail_sink(admin):
                       json={k: v for k, v in restore.items() if v is not None})
 
 
-def mail_to(address, subject_contains=None, timeout=20.0):
-    """The newest Mailpit message to ``address`` (optionally with a subject containing the text), with
+def mail_to(address, subject_contains=None, timeout=20.0, text_contains=""):
+    """The newest Mailpit message to ``address`` (optionally with a subject, or a body, containing the text), with
     its plain-text body, or None. Reads only; never deletes anyone's messages."""
     if not MAILPIT_URL:
         return None
@@ -161,7 +161,8 @@ def mail_to(address, subject_contains=None, timeout=20.0):
         for m in r.json().get("messages", []):
             if subject_contains is None or subject_contains in (m.get("Subject") or ""):
                 body = requests.get(f"{MAILPIT_URL}/api/v1/message/{m['ID']}", timeout=10).json()
-                return {"subject": m.get("Subject") or "", "text": body.get("Text") or ""}
+                if text_contains in (body.get("Text") or ""):
+                    return {"subject": m.get("Subject") or "", "text": body.get("Text") or ""}
         time.sleep(0.5)
     return None
 

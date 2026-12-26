@@ -2,6 +2,7 @@
 ``compliance_access_notice``), offline: always on, always its built-in subject and body whatever template a row
 binds it to, never bindable in Email Studio, and, as sent through the outbox, free of every vault, file and folder
 name, the justification and the people named."""
+import contextlib
 import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -168,6 +169,24 @@ def test_the_bulk_trigger_treats_it_as_always_on(db, monkeypatch):
                         lambda target, args, daemon: SimpleNamespace(start=lambda: started.append(target(*args))))
     api_server._fire_action_email_bulk(db, KEY, [("olga@example.test", "olga")], {"change": "x"})
     assert seen == [(KEY, "olga@example.test")] and started
+
+
+def test_a_new_password_is_emailed_though_its_notice_has_no_session_to_give(db, monkeypatch):
+    """The notice goes out after the commit, with no session of the request's: the email's own thread opens one."""
+    from app.api import api_server
+    from app.core import database
+    _seeded(db)
+    seen = []
+    monkeypatch.setattr(ea, "send_action_email", lambda db_, key, **kw: seen.append(
+        (db_ is db, key, kw["recipient"]["email"], kw["action_context"]["change"])))
+    monkeypatch.setattr(database, "get_db_context", lambda: contextlib.nullcontext(db))
+    monkeypatch.setattr(api_server.threading, "Thread",
+                        lambda target, args, daemon: SimpleNamespace(start=lambda: target(*args)))
+    monkeypatch.setattr(api_server, "_notify_users", lambda ids, *a, **k: list(ids))
+    owner = SimpleNamespace(id=uuid.uuid4(), username="olga", email="olga@example.test")
+    api_server._send_ssh_key_reminder(api_server._password_is_new(owner, changed=False))
+    assert seen == [(True, "sign_in_method_changed", "olga@example.test",
+                     "Your password was reset. If you did not do this, contact your administrators at once.")]
 
 
 # --------------------------------------------------------------------------- Email Studio
