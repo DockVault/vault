@@ -52,6 +52,7 @@ in `.env`), the second the memory of everything together: the vault, its databas
 - It also writes how many processor cores the vault may use, `VAULT_CPUS`: four for the hundred, otherwise the two of
   the compose files, and never more than the server has. Docker does not start a container that may use more, so a server
   with one core needs `VAULT_CPUS=1`. The SFTP server in a container of its own has `VAULT_SFTP_CPUS`, one core.
+  A backup restored on a server with fewer cores gets the figure of that server, and the restore says so.
 - From 396 MiB on, or 510 with the SFTP server, the check of a password also waits until its own memory is free (Signing
   in, below). A smaller vault can meet a full moment without that room.
 - A vault takes ten sign-ins a minute from one address. Where 25 people or more come from one address, as from one

@@ -2,6 +2,7 @@
 not start a container that may use more cores than the machine has: setup and `dockvault.py memory` write what there is,
 and a start, a restart and an update say which line to add before anything is pulled, built or stopped. Offline: Docker
 is a stand-in, except in the test marked docker, which renders the compose files."""
+import argparse
 import importlib.util
 import json
 import os
@@ -114,6 +115,13 @@ def test_a_container_that_may_use_more_than_there_is_is_named_with_the_line():
     # The figure is not .env's: a compose file of the operator's own gives it, and a line in .env would change nothing.
     said, lines = dv.cpus_beyond_machine({"vault": {"cpus": 3}, "mine": {"cpus": 3}}, 2, {})
     assert lines == {} and said.count("  Its cpus stands in a compose file of your own: write 2 there at most.") == 2
+
+
+def test_the_limit_of_a_deploy_section_counts_as_well():
+    deploy = {"deploy": {"resources": {"limits": {"cpus": "3"}}}}
+    said, lines = dv.cpus_beyond_machine({"mine": deploy}, 2, {})
+    assert said[0].startswith("Docker would not start mine: it may use 3 processor cores") and lines == {}
+    assert dv.cpus_beyond_machine({"mine": deploy, "odd": {"deploy": "x"}}, 3, {}) == ([], {})
 
 
 @pytest.mark.parametrize("cpus, machine", [(1, 1), (0.5, 1), (2, 2), (2, None), (0, 1), ("", 1), ("x", 1)])
@@ -232,6 +240,131 @@ def test_no_question_where_none_is_wanted_or_an_answer_would_not_help(tmp_path, 
         _go(tool, monkeypatch, "update")
     assert tool.asked == [] and _cpus_of(tmp_path) == {}
     assert capsys.readouterr().out.rstrip().endswith("write 1 there at most.\n  Nothing was recreated.")
+
+
+TLS = "INTERNAL_TLS=%s\nREDIS_PASSWORD=cache-password-x16\n"
+
+
+def _tls_tool(tmp_path, monkeypatch, on, env="", machine=1, own=None, mark=False):
+    tool = _tool(tmp_path, monkeypatch, TLS % ("on" if on else "off") + env, machine, own)
+    monkeypatch.setattr(tool, "_app_running", lambda: True)
+    if mark:
+        dv.prepare_tls_folders(str(tmp_path))
+        dv.replace_file_durably(tool._switch_mark_path(), json.dumps({"previous": None}) + "\n")
+    for name in ("_database_auth_report", "_ensure_internal_tls", "_drop_switch_mark", "_switch_unproven",
+                 "_wait_secure_healthy"):
+        monkeypatch.setattr(tool, name, lambda *a, _n=name, **k: (_ for _ in ()).throw(Reached(_n)))
+    return tool
+
+
+@pytest.mark.parametrize("action, on, mark", [("on", False, False), ("on", True, True), ("off", True, True),
+                                              ("renew", True, False)])
+@pytest.mark.parametrize("wrong", ["cores", "memory", "no number"])
+def test_tls_looks_before_it_changes_anything(tmp_path, monkeypatch, capsys, action, on, mark, wrong):
+    """tls recreates every container without asking the image again: Docker's refusal would come once the old ones are
+    stopped."""
+    tool = _tls_tool(tmp_path, monkeypatch, on, "VAULT_CPUS=two\n" if wrong == "no number" else "",
+                     1 if wrong == "cores" else 4, mark=mark)
+    if wrong == "memory":
+        monkeypatch.setattr(tool, "_compose_services", lambda env=None: {
+            "vault": {"mem_limit": "200", "memswap_limit": "100"}})
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    with pytest.raises(SystemExit) as ended:
+        tool.tls(_args("tls", action))
+    assert ended.value.code == 1 and "Nothing was recreated." in capsys.readouterr().out
+    assert {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
+    assert set(tool.ran) <= {"config", "ps"}
+    # What fits goes on.
+    tool = _tls_tool(tmp_path, monkeypatch, on, machine=2, mark=mark)
+    with pytest.raises(Reached):
+        tool.tls(_args("tls", action))
+
+
+def test_a_recreate_that_does_not_ask_the_image_again_still_looks(tmp_path, monkeypatch, capsys):
+    tool = _tool(tmp_path, monkeypatch)
+    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda *a, **k: (_ for _ in ()).throw(Reached("tls")))
+    with tool._before_recreate(checked=True):
+        assert tool._recreate_stack(build=False) is False
+    assert "Docker would not start vault" in capsys.readouterr().out and set(tool.ran) <= {"config", "ps"}
+    tool = _tool(tmp_path, monkeypatch)
+    assert tool._cpus_fit(services={}) is True and tool.ran == []       # Compose lists none: not asked a second time
+    tool = _tool(tmp_path, monkeypatch, machine=2)
+    monkeypatch.setattr(tool, "_ensure_internal_tls", lambda *a, **k: (_ for _ in ()).throw(Reached("tls")))
+    with tool._before_recreate(checked=True), pytest.raises(Reached):
+        tool._recreate_stack(build=False)
+
+
+# ---- a backup from a larger machine ------------------------------------------------------------------------------------
+
+def _restore_tool(tmp_path, monkeypatch, line, machine, own=None):
+    """A restore of a backup whose .env has ``line``, on a host that runs a set of its own without one. Compose reads
+    its environment before .env, as the real one does; ``done`` holds what the restore did, in order."""
+    text = ("VAULT_VOLUME_PREFIX=dvcpus\nVAULT_DEPLOYMENT_ID=x\nVAULT_DB_PASSWORD=p\nENCRYPTION_KEY=e\nSECRET_KEY=s\n"
+            "COMPOSE_PROFILES=combined\n" + line)
+    bundle = tmp_path / "bundle"
+    bundle.mkdir(exist_ok=True)
+    (bundle / "env").write_text(text, encoding="utf-8", newline="")
+    (bundle / "manifest.json").write_text(json.dumps({"volume_prefix": "dvcpus", "volumes": []}), encoding="utf-8")
+    tool = _tool(tmp_path, monkeypatch, "VAULT_VOLUME_PREFIX=dvcpus\n", machine)
+    done = tool.done = []
+
+    def run_dc(*args, env=None, **_kw):
+        assert args[0] == "config", args
+        if not (tmp_path / ".env").exists():
+            return _Proc(1, "", "no .env")
+        read = dv.parse_env((tmp_path / ".env").read_text(encoding="utf-8"))
+        given = (env if env is not None and "VAULT_CPUS" in env else read).get("VAULT_CPUS")
+        done.append("asked")
+        return _Proc(0, json.dumps({"services": {"vault": {"cpus": own or float(given or 2)}}}))
+    monkeypatch.setattr(tool, "_run_dc", run_dc)
+    monkeypatch.setattr(dv, "verify_backup_coupling", lambda *a, **k: True)
+    monkeypatch.setattr(dv, "container_running", lambda name, **k: False)
+    monkeypatch.setattr(tool, "_recorded_archives", lambda manifest: {})
+    monkeypatch.setattr(tool, "_check_bundle_archives", lambda *a, **k: {})
+    monkeypatch.setattr(tool, "_stop_stack", lambda: done.append("stopped"))
+    monkeypatch.setattr(tool, "_wait_secure_healthy", lambda *a, **k: True)
+    monkeypatch.setattr(tool, "_start_secure_stack", lambda: done.append(
+        ("started", dv.parse_env(Path(tool._env_path()).read_text(encoding="utf-8")).get("VAULT_CPUS"))) or True)
+    return tool, argparse.Namespace(bundle_dir=str(bundle), non_interactive=True, force=True)
+
+
+@pytest.mark.parametrize("line, machine, cpus", [("VAULT_CPUS=8\n", 4, "4"), ("", 1, "1"), ("VAULT_CPUS=4\n", 4, "4"),
+                                                 ("", 2, None), ("VAULT_CPUS=8\n", None, "8")])
+def test_a_backup_from_a_larger_machine_is_restored_with_the_cores_of_this_one(tmp_path, monkeypatch, capsys, line,
+                                                                              machine, cpus):
+    tool, args = _restore_tool(tmp_path, monkeypatch, line, machine)
+    tool._do_restore(args)
+    assert tool.done[-1] == ("started", cpus)
+    said = capsys.readouterr().out
+    lowered = cpus != (dv.parse_env(line).get("VAULT_CPUS"))
+    assert ("the restored .env gets VAULT_CPUS=%s." % cpus in said) is lowered
+    assert ("Set VAULT_CPUS=%s in .env." % cpus in said) is lowered
+    # Said before anything is stopped, by the backup's figures and not by those of the .env that is here.
+    assert tool.done.index("asked") < tool.done.index("stopped")
+
+
+def test_a_backup_restored_where_there_is_no_env_yet_gets_the_cores_of_the_machine_too(tmp_path, monkeypatch, capsys):
+    tool, args = _restore_tool(tmp_path, monkeypatch, "VAULT_CPUS=8\n", 2)
+    (tmp_path / ".env").unlink()             # a new machine: Compose has nothing to say before the .env is there
+    tool._do_restore(args)
+    assert tool.done[-1] == ("started", "2") and "Set VAULT_CPUS=2 in .env." in capsys.readouterr().out
+
+
+def test_a_backup_this_hosts_own_compose_file_keeps_from_starting_stops_nothing(tmp_path, monkeypatch, capsys):
+    tool, args = _restore_tool(tmp_path, monkeypatch, "", 1, own=3)
+    before = (tmp_path / ".env").read_bytes()
+    with pytest.raises(SystemExit):
+        tool._do_restore(args)
+    assert "stopped" not in tool.done and (tmp_path / ".env").read_bytes() == before
+    out = capsys.readouterr().out
+    assert "write 1 there at most" in out and "The backup was not restored and nothing was stopped." in out
+    tool, args = _restore_tool(tmp_path, monkeypatch, "", 4)
+    monkeypatch.setattr(tool, "_compose_services", lambda env=None: {
+        "vault": {"mem_limit": "200", "memswap_limit": "100"}})
+    with pytest.raises(SystemExit):
+        tool._do_restore(args)
+    assert "stopped" not in tool.done
+    assert "The backup was not restored and nothing was stopped." in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("command", EVERY)

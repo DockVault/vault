@@ -3664,8 +3664,9 @@ def cpus_beyond_machine(services, machine, env):
     for service in sorted(services or {}):
         limits = services[service] if isinstance(services[service], dict) else {}
         try:
-            cpus = float(limits.get("cpus") or 0)
-        except (TypeError, ValueError):
+            deploy = ((limits.get("deploy") or {}).get("resources") or {}).get("limits") or {}
+            cpus = max(float(limits.get("cpus") or 0), float(deploy.get("cpus") or 0))
+        except (TypeError, ValueError, AttributeError):
             continue
         if not machine or cpus <= machine:
             continue
@@ -10665,7 +10666,7 @@ class DockVault:
         """False, having said why and what to write, when a container may use more processor cores than the machine has:
         asked before anything is pulled, built or stopped. With ``offer`` and somebody at a terminal, the line is
         written to .env where they say so. True as well where Docker or Compose cannot say."""
-        services = services or self._compose_services()
+        services = self._compose_services() if services is None else services
         said, lines = cpus_beyond_machine(services, machine_cpus(), self._memory_values()) if services else ([], {})
         if not said:
             return True
@@ -10678,6 +10679,57 @@ class DockVault:
             return self._cpus_fit()
         print(self.pal.paint("  %sNothing was recreated." % ("Write %s in .env. " % wanted if lines else ""), "yellow"))
         return False
+
+    def _limits_fit(self):
+        """False, having said why, when Docker would refuse a container for its memory or its processor cores: what each
+        start looks at (_refuse_what_the_vault_refuses), for a command that recreates the stack without asking the
+        image again. Asked before the command writes anything, and by _recreate_stack once more."""
+        if not self._memory_readable():
+            return False
+        services = self._compose_services()
+        if services is None:
+            return True
+        try:
+            self._refuse_memory_above_swap(services, tail="Nothing was recreated.")
+        except StartRefused:
+            return False
+        return self._cpus_fit(services=services)
+
+    def _refuse_a_set_beyond_the_machine(self, env_text):
+        """Before a restore stops anything: whether Docker would start the backup's set here, by the figures of the
+        backup's .env (``env_text``) and the compose files of this host. Where only lines of .env are too high for this
+        machine, it says that the restored .env gets lower ones (_hold_cpus_to_machine writes them); what a compose
+        file of the operator's own gives is refused (SystemExit). Where Compose cannot say, the restore goes on."""
+        names = [name for _k, name, _d in MEMORY_ENV_KEYS + CPU_ENV_KEYS] + ["COMPOSE_PROFILES"]
+        values = {name: value or "" for name, value in compose_env_values(env_text, names).items()}
+
+        def services():
+            # Compose prefers its environment to .env: the backup's figures, without its .env on the disk.
+            return self._compose_services(dict(os.environ, **{name: values.get(name, "") for name in names}))
+        tail = "The backup was not restored and nothing was stopped."
+        found = services()
+        if found is None:
+            return
+        self._refuse_memory_above_swap(found, tail=tail)
+        machine = machine_cpus()
+        lines = cpus_beyond_machine(found, machine, values)[1]
+        if lines:
+            values.update(lines)
+            found = services() or {}
+        said = cpus_beyond_machine(found, machine, values)[0]
+        if said:
+            for line in said:
+                print(self.pal.paint("  " + line, "red"))
+            self._fail(tail)
+        if lines:
+            print(self.pal.paint("  This machine has %s, and Docker starts no container that may use more: the "
+                                 "restored .env gets %s." % (cpus_words(machine), " and ".join(
+                                     "%s=%s" % line for line in lines.items())), "cyan"))
+
+    def _hold_cpus_to_machine(self):
+        """After a restore has installed the backup's .env: the lines for processor cores that this machine does not
+        have are written lower, so that the restored vault starts on a smaller machine."""
+        self._write_memory(cpus_beyond_machine(self._compose_services(), machine_cpus(), self._memory_values())[1])
 
     def _cpus_to_write(self, who, split, now=None):
         """The lines of .env for the processor cores (cpus_for), having said where the machine has fewer than the
@@ -10968,7 +11020,8 @@ class DockVault:
 
         Never either over what the vault would refuse to start on (_refuse_what_the_vault_refuses): with build=True the
         checkout is built first, so that the image asked is the one about to start. A command that asked already,
-        before it changed anything, or that has changed something a refusal must name, says so in _before_recreate.
+        before it changed anything, or that has changed something a refusal must name, says so in _before_recreate; the
+        limits Docker would refuse are then looked at all the same (_limits_fit).
 
         Nor over a vault that runs from another folder, the backstop for that as well: False, not an exit, since the
         command asked at its start already and may have changed something since, which it puts back or names."""
@@ -10988,6 +11041,8 @@ class DockVault:
             if build and not self._build_checkout():
                 return False
             self._refuse_what_the_vault_refuses(tail=self._refusal_words, built=build)
+        elif not self._limits_fit():
+            return False
         # tls/ and its folders, and with INTERNAL_TLS on the database's and the cache's certificates, made or renewed
         # by the image about to start, before anything is taken down (_ensure_internal_tls).
         if not self._ensure_internal_tls():
@@ -11344,6 +11399,9 @@ class DockVault:
         (proven), "back" (put back, and the deployment came up again) or "down" (put back, and it did not); False when
         nothing was changed."""
         pal = self.pal
+        if not self._limits_fit():
+            print(pal.paint("  Encrypted connections were not turned on; nothing was changed.", "yellow"))
+            return False
         env = self._load_env()
         profiles = env.get("COMPOSE_PROFILES", "combined")
         auth = self._database_auth_report()
@@ -11441,7 +11499,9 @@ class DockVault:
             if internal_tls_on(env) and running:
                 profiles = env.get("COMPOSE_PROFILES", "combined")
                 if self._read_switch_mark() is not None:
-                    # A switch that stopped before it was proven: finish it now.
+                    # A switch that stopped before it was proven: finish it now (or put it back, with a restart).
+                    if not self._limits_fit():
+                        raise SystemExit(1)
                     if self._finish_switch(True, profiles) != "on":
                         raise SystemExit(1)
                     return
@@ -11543,6 +11603,9 @@ class DockVault:
             if self._turn_internal_tls_on() != "on":
                 raise SystemExit(1)
             return
+        if action in ("off", "renew") and running and not self._limits_fit():
+            # Both restart the deployment: asked before a line or a certificate changes.
+            raise SystemExit(1)
         if action == "off":
             self._drop_switch_mark()
             self._set_env_key(self._env_path(), "INTERNAL_TLS", "off")
@@ -13023,6 +13086,7 @@ class DockVault:
         live_copy = copied_while_running_note(manifest)
         if live_copy:
             print(pal.paint("  Note: " + live_copy, "yellow"))
+        self._refuse_a_set_beyond_the_machine(bundle_text)
         # A set told to keep no addresses, by an .env the backup does not have: the setting is carried over, and that is
         # said before anything is asked or stopped, since what it takes out does not come back.
         no_addresses_by = (None if keeps_no_addresses(bundle_text, surely=True)
@@ -13254,6 +13318,7 @@ class DockVault:
                             "yellow"))
             self._say_how_to_finish(marked, carried, finish, rekey, kept_here)
             return
+        self._hold_cpus_to_machine()
         print(pal.paint("  Starting the restored deployment ...", "cyan"))
         profiles = self._load_env().get("COMPOSE_PROFILES", "combined")
         try:

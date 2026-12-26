@@ -614,6 +614,7 @@ def test_a_renewal_that_a_failed_restart_follows_leaves_the_running_deployment_t
     def restart_fails():
         raise SystemExit(1)
     monkeypatch.setattr(tool, "_restart_for_tls", restart_fails)
+    monkeypatch.setattr(tool, "_limits_fit", lambda: True)
     with pytest.raises(SystemExit):
         tool.tls(argparse.Namespace(tls_action="renew"))
     store = verification.Store(x509.load_pem_x509_certificates((tls / "ca" / "ca.pem").read_bytes()))
