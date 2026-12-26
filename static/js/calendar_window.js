@@ -299,7 +299,7 @@
                     if (steps.includes(step) && step !== top()) back(steps.indexOf(step) + 1);
                     if (failed && await failed(error)) return undefined;
                     status.textContent = failure(error);
-                    status.scrollIntoView({ block: 'nearest' });
+                    status.scrollIntoView({ block: 'center' });          // at the edge the buttons would stand over it
                     return undefined;
                 } finally {
                     working(false);
@@ -311,7 +311,7 @@
                 const said = {};
                 for (;;) {
                     const got = await work(said);
-                    if (!got.asks) return got;
+                    if (!got || !got.asks) return got;
                     for (const one of got.asks) if (!await question(one, said, about)) return null;
                 }
             }
@@ -853,12 +853,25 @@
             words_.placeholder = NOTE;
             words_.value = had.text || '';
             const typed = () => ({ text: words_.value, which: which && which.value });
+            // Whoever answers an event that is locked is asked for their passphrase, and has answered with it. Not
+            // where it became another one meanwhile: then that one is shown.
+            let it = sheet;
+            const give = (what) => does(async (said) => {
+                if (it.why === 'locked') {
+                    if (!await O.unlock()) return null;
+                    it = await desk.readOne(sheet.event.id);
+                    if (it.event.revision !== sheet.event.revision) {
+                        throw Object.assign(new Error('It was changed just now.'), { reason: 'changed' });
+                    }
+                }
+                return desk.answer(it, { time: time(), ...what }, said);
+            }, told, { ...typed(), text: what.text });
             words_.setAttribute('aria-label', NOTE);
             const row = el('div', 'cal-answers', ...ANSWERS.map(([word, text]) => {
                 const on = Boolean(its) && its.answer === word;
-                const b = button(`btn btn-secondary${on ? ' is-on' : ''}`, () => does((said) => desk.answer(sheet,
-                    { answer: word, time: time(), text: words_.value.trim() }, said), told, typed()),
-                        on ? words().icon('check') : null, text);
+                const b = button(`btn btn-secondary${on ? ' is-on' : ''}`,
+                    () => give({ answer: word, text: words_.value.trim() }),
+                    on ? words().icon('check') : null, text);
                 b.setAttribute('aria-pressed', String(on));
                 return b;
             }));
@@ -883,7 +896,7 @@
             }
             const canWrite = sheet.by === 'key';
             if (canWrite && sheet.words.may_propose && !event.all_day) {
-                row.append(button('btn btn-secondary', () => W.go(anotherStep(W, sheet, at, time, does, typed)),
+                row.append(button('btn btn-secondary', () => W.go(anotherStep(W, sheet, at, give)),
                     'Another time'));
             }
             return { typed, node: el('div', 'cal-answer', says_ && line(says_, asked ? 'cal-again' : null), which,
@@ -891,7 +904,7 @@
         }
 
         // Another time, suggested to the organiser with the answer.
-        function anotherStep(W, sheet, at, time, does, typed) {
+        function anotherStep(W, sheet, at, give) {
             const [start, end] = sheet.words.times.find((one) => one[0] === at);
             const l = T.local(start * 1000, O.zone);
             const field = (type, value, name) => {
@@ -925,8 +938,7 @@
                         day.focus();
                         return;
                     }
-                    does((said) => desk.answer(sheet, { answer: answer.value, time: time(), text: text.value.trim(),
-                        proposes: [s, s + end - start] }, said), told, { ...typed(), text: text.value });
+                    give({ answer: answer.value, text: text.value.trim(), proposes: [s, s + end - start] });
                 }, 'Suggest it')],
             };
         }

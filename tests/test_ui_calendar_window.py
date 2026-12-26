@@ -30,7 +30,8 @@ OPEN = """async ([name, id, who, what, readers, now, habits]) => {
         habits: { minutes: 60, pause: 0, from: 540, to: 1020, working: true, ...habits },
         search: async (text) => Object.entries(who).filter(([one]) => one.includes(text.toLowerCase()))
             .map(([one, its]) => ({ id: its, name: one })),
-        unlock: async () => { window.unlocked += 1; if (window.spare) window.has[name] = window.spare; return true; },
+        unlock: async () => { window.unlocked += 1; if (window.refuses) return false;
+            if (window.spare) window.has[name] = window.spare; return true; },
         says: (text) => window.corner.push(text), moved: () => window.corner.push('moved at once'),
         sheetOf: (one) => (window.sheets || {})[one] || null, saved: (one) => window.saved.push(one),
         kept: (habits) => { window.kept_habits = habits; },
@@ -829,6 +830,60 @@ def test_a_key_that_is_not_open_is_opened_from_the_window(win, people):
     win.says("This is locked. Your passphrase opens it.")
     win.press("Unlock")
     win.title("Lunch")
+
+
+def _locked(win, name):
+    win.page.evaluate("(name) => { window.spare = window.has[name]; window.has[name] = null; }", name)
+
+
+def test_whoever_answers_what_is_locked_is_asked_for_the_passphrase_and_has_answered(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    _locked(win, "bob")
+    win.open("bob", id_)
+    win.press("Yes")
+    expect(win.box.locator(".modal-footer")).to_contain_text("You said yes.")
+    win.title("Lunch")
+    assert win.page.evaluate("() => window.unlocked") == 1
+
+
+def test_an_answer_to_what_became_another_event_while_it_was_unlocked_is_not_given(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    _locked(win, "bob")
+    win.open("bob", id_)
+    people.run("ada", "desk.readOne(a).then((s) => desk.save(desk.draftOf(s, { when: b })))", id_, [
+        {"day": DAY, "clock": "14:00", "minutes": 60, "zone": "Europe/Athens"}])
+    win.press("Yes")
+    expect(win.box.locator(".cal-news")).to_contain_text("It was changed just now.")
+    win.title("Lunch")
+    expect(win.box.locator(".modal-footer")).to_contain_text("You have not answered yet.")
+
+
+def test_whoever_does_not_unlock_has_not_answered(win, people):
+    id_ = people.save("ada", people.new("ada", "bob"))
+    _locked(win, "bob")
+    win.page.evaluate("() => { window.refuses = true; }")
+    win.open("bob", id_)
+    win.press("Maybe")
+    win.page.wait_for_function("() => window.unlocked === 1")
+    expect(win.box).not_to_have_attribute("aria-busy", "true")
+    expect(win.box.locator(".modal-footer")).to_contain_text("You have not answered yet.")
+    expect(win.box.get_by_role("alert")).to_be_empty()
+
+
+def test_what_went_wrong_is_said_where_it_is_seen(win, people, monkeypatch):
+    """Not behind the buttons, which stand over the end of a window that scrolls."""
+    id_ = people.save("ada", people.new("ada", "bob", text="A long story. " * 80))
+    win.page.set_viewport_size({"width": 900, "height": 500})
+    win.open("bob", id_)
+
+    def no_luck(*_args, **_more):
+        raise cal.CalendarError(409, "No luck today.", "luck")
+    monkeypatch.setattr(cal, "answer", no_luck)
+    win.press("Yes")
+    said = win.box.get_by_role("alert")
+    expect(said).to_have_text("No luck today.")
+    at, foot = said.bounding_box(), win.box.locator(".modal-footer").bounding_box()
+    assert 0 < at["y"] and at["y"] + at["height"] <= foot["y"] + 1
 
 
 # ---- a series ----
