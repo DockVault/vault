@@ -16,6 +16,7 @@ import pytest
 
 import _call_watch as cw
 import call_keys_reference as keys
+from _browsers import needs
 from _call_page import BEFORE, WORKER
 from conftest import ApiClient
 from test_api_calls import calls_on  # noqa: F401 -- calls are off until an administrator turns them on
@@ -31,9 +32,7 @@ def sources(tmp_path_factory):
 
 @pytest.fixture(params=["chromium", "firefox"])
 def engine(request, playwright):
-    for one in request.param.split(" to "):
-        if not Path(getattr(playwright, one).executable_path).exists():
-            pytest.skip(f"{one} is not installed for Playwright on this machine")
+    needs(playwright, *request.param.split(" to "))
     return request.param
 
 

@@ -20,12 +20,12 @@ import pytest
 from playwright.sync_api import expect
 
 from _chat_settings_live import put_chat_setting
-from _group_call_browsers import crew  # noqa: F401
+from _group_call_browsers import crew, server  # noqa: F401
 from test_api_calls import calls_on  # noqa: F401
 from test_api_group_calls import group_calls_on  # noqa: F401
 from test_ui_calls_encrypted import SCREEN
 
-pytestmark = pytest.mark.ui
+pytestmark = [pytest.mark.ui, pytest.mark.usefixtures("server")]
 
 SIGN = "Encrypted between the people in this call"
 WAY = "() => { const { call } = window.GroupCalls._state; return call && call.mesh ? call.mesh.way : null; }"
@@ -38,8 +38,6 @@ MIXED = ("chromium", "firefox", "chromium")
 
 def _through_the_server(call, *who):
     for n in who:
-        if call.pages[n].evaluate(WAY) is None:
-            pytest.skip("this vault has no media server for group calls")
         call.pages[n].wait_for_function(f"() => ({WAY})() === 'on'", timeout=20000)
 
 
@@ -332,8 +330,6 @@ def test_a_restart_of_the_vault_is_not_heard(crew):  # noqa: F811
 
 @pytest.fixture
 def small_calls_direct(admin, group_calls_on):  # noqa: F811
-    if not admin.get("/admin/calls/media-server").json()["ready"]:
-        pytest.skip("this vault has no media server for group calls")
     assert put_chat_setting(admin, "chat_call_small_direct", True).status_code == 200
     yield
     put_chat_setting(admin, "chat_call_small_direct", False)

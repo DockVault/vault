@@ -15,11 +15,11 @@ The push service is not reached (tests/test_ui_push.py's stand-in answers for it
 browser's own, which is what the header Clear-Site-Data would end.
 """
 import time
-from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
 
+from _browsers import needs
 from _sf_helpers import put_settings_allowing_longer_sessions
 from _ui_hand_over import expect_reason_once, mark_old, sign_in_on_the_tab, wait_replaced
 from conftest import ApiClient, BASE_URL, unique
@@ -56,15 +56,10 @@ HELD = """async () => ({
 
 @pytest.fixture(params=["chromium", "firefox"])
 def browser_that_shows_notices(request, playwright, browser_type_launch_args):
-    kind = getattr(playwright, request.param)
-    if request.param == "chromium":
-        # Its own build: the headless shell denies notices whatever the context allows (tests/test_ui_push.py).
-        args = {"channel": "chromium", **browser_type_launch_args}
-    elif Path(kind.executable_path).exists():
-        args = {}
-    else:
-        pytest.skip(f"Playwright's {request.param} is not installed here")
-    browser = kind.launch(**args)
+    needs(playwright, request.param)
+    # Chromium's own build: the headless shell denies notices whatever the context allows (tests/test_ui_push.py).
+    args = {"channel": "chromium", **browser_type_launch_args} if request.param == "chromium" else {}
+    browser = getattr(playwright, request.param).launch(**args)
     browser.engine = request.param
     yield browser
     browser.close()

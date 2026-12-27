@@ -4,12 +4,11 @@ A message may stay until it is used, and the menu must not open under one. The r
 goes from the top bar to the messages beside it: put either of them somewhere else in the page and it finds nothing,
 without a word.
 """
-from pathlib import Path
-
 import pytest
 from playwright.sync_api import expect
 
 from _account_menu import MENU, open_account_menu
+from _browsers import needs
 from conftest import BASE_URL
 
 pytestmark = pytest.mark.ui
@@ -40,10 +39,8 @@ def person(admin):
 @pytest.mark.parametrize("engine", ["chromium", "firefox"])
 def test_the_open_account_menu_lies_over_the_messages(playwright, base_url, person, engine, size):
     """(mutations: take the rule out, or put the top bar into a <div> of its own -> red in every case.)"""
-    kind = getattr(playwright, engine)
-    if engine != "chromium" and not Path(kind.executable_path).exists():
-        pytest.skip(f"Playwright's {engine} is not installed here")
-    browser = kind.launch()
+    needs(playwright, engine)
+    browser = getattr(playwright, engine).launch()
     try:
         page = browser.new_context(base_url=base_url or BASE_URL, ignore_https_errors=True,
                                    viewport=dict(zip(("width", "height"), size))).new_page()

@@ -16,6 +16,7 @@ import pytest
 from playwright.sync_api import expect
 
 import _call_page as cp
+from _browsers import needs
 from conftest import ApiClient, BASE_URL, unique
 
 GROUP = """(() => {
@@ -198,11 +199,20 @@ LINES = """() => {
 
 
 @pytest.fixture
+def server(admin, group_calls_on):
+    """Skips a test of calls through the media server where the vault has none, before it opens a browser: no other
+    reason is given there."""
+    if not admin.get("/admin/calls/media-server").json().get("ready"):
+        pytest.skip("this vault has no media server for group calls")
+
+
+@pytest.fixture
 def crew(playwright, admin, browser_type_launch_args):
     browsers, users = [], []
 
     def make(*engines, has=None, tapped=True):
         """``has``: what one page gets besides, by its place (what open_page takes)."""
+        needs(playwright, *engines)                         # before anybody is made or signed in
         names = ("ada", "ben", "tom", "kim", "lea", "max", "eva")[:len(engines)]
         users.extend(admin.create_user(username=unique(name)) for name in names)
         c = ApiClient(BASE_URL)

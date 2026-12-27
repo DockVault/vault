@@ -17,7 +17,7 @@ import subprocess
 import pytest
 from playwright.sync_api import expect
 
-from _group_call_browsers import EVERYONE, crew  # noqa: F401
+from _group_call_browsers import EVERYONE, crew, server  # noqa: F401
 from test_api_calls import calls_on  # noqa: F401
 from test_api_group_calls import group_calls_on  # noqa: F401
 from test_ui_group_calls_server import WAY, small_calls_direct  # noqa: F401
@@ -80,23 +80,6 @@ def _has(*places, more=()):
     return {n: {"init": [SEEN, *more]} for n in places}
 
 
-NONE = "this vault has no media server for group calls"
-there = {}
-
-
-@pytest.fixture
-def media():
-    """The first test here learns whether the vault has one; the others need no browsers then."""
-    if there.get("none"):
-        pytest.skip(NONE)
-
-
-def _needs_the_server(call, n):
-    if call.pages[n].evaluate(WAY) is None:
-        there["none"] = True
-        pytest.skip(NONE)
-
-
 def _presses_join(page):
     card = page.locator(".group-call-card")
     expect(card).to_be_visible(timeout=15000)
@@ -108,10 +91,9 @@ def _line(page, text, timeout):
 
 
 @pytest.mark.parametrize("engines", PAIRS, ids="-".join)
-def test_nobody_is_shown_a_call_without_sound_nor_somebody_they_cannot_hear(media, crew, engines):  # noqa: F811
+def test_nobody_is_shown_a_call_without_sound_nor_somebody_they_cannot_hear(server, crew, engines):  # noqa: F811
     call = crew(*engines, has=_has(0, 1))
     call.starts(0)
-    _needs_the_server(call, 0)
     call.joins(1)
     call.everyone(0, 1)
     ada, ben = call.pages
@@ -127,10 +109,9 @@ def test_nobody_is_shown_a_call_without_sound_nor_somebody_they_cannot_hear(medi
 
 
 @pytest.mark.parametrize("engines", PAIRS, ids="-".join)
-def test_a_network_that_lets_nothing_through_is_said_and_they_come_in_once_it_does(media, crew, engines):  # noqa: F811
+def test_a_network_that_lets_nothing_through_is_said_and_they_come_in_once_it_does(server, crew, engines):  # noqa: F811
     call = crew(*engines, has=_has(0, 1, more=[WALL]))
     call.starts(0)
-    _needs_the_server(call, 0)
     ada, ben = call.pages
     ben.evaluate("() => { window.__blocked = true; }")
     _presses_join(ben)
@@ -150,10 +131,9 @@ def test_a_network_that_lets_nothing_through_is_said_and_they_come_in_once_it_do
     expect(ben.locator("#group-call-waiting")).to_have_count(0)
 
 
-def test_try_again_and_leave_take_the_person_out_of_the_list_of_who_comes(media, crew):  # noqa: F811
+def test_try_again_and_leave_take_the_person_out_of_the_list_of_who_comes(server, crew):  # noqa: F811
     call = crew("chromium", "chromium", has=_has(0, 1, more=[WALL]))
     call.starts(0)
-    _needs_the_server(call, 0)
     ada, ben = call.pages
     ben.evaluate("() => { window.__blocked = true; }")
     _presses_join(ben)
@@ -179,10 +159,9 @@ def test_try_again_and_leave_take_the_person_out_of_the_list_of_who_comes(media,
     assert ben.evaluate("() => window.GroupCalls._state.call") is None
 
 
-def test_the_window_before_stays_in_the_call_until_the_new_one_is_in(media, crew):  # noqa: F811
+def test_the_window_before_stays_in_the_call_until_the_new_one_is_in(server, crew):  # noqa: F811
     call = crew("chromium", "chromium", has=_has(0, 1, more=[WALL]))
     call.calls(0, 1)
-    _needs_the_server(call, 0)
     before = call.pages[1]
     call.pages[1] = after = call.another_window(1)
     call.opens(1)
@@ -199,11 +178,10 @@ def test_the_window_before_stays_in_the_call_until_the_new_one_is_in(media, crew
 
 @pytest.mark.parametrize("engine", ["chromium", "firefox"])
 @pytest.mark.parametrize("size", [(360, 640), (320, 568), (640, 360)], ids=lambda s: f"{s[0]}x{s[1]}")
-def test_on_a_phone_everything_is_in_view(media, crew, engine, size):  # noqa: F811
+def test_on_a_phone_everything_is_in_view(server, crew, engine, size):  # noqa: F811
     width, height = size
     call = crew("chromium", engine, has=_has(0, 1, more=[WALL]))
     call.starts(0)
-    _needs_the_server(call, 0)
     ben = call.pages[1]
     ben.evaluate("() => { window.__blocked = true; }")
     _presses_join(ben)

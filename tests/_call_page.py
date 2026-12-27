@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import Page, expect
 
+from _browsers import needs
 from conftest import BASE_URL
 from test_ui_calls import _conversation
 
@@ -36,6 +37,7 @@ CHROMIUM = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-strea
 
 
 def launch(playwright, engine: str, launch_args=None):
+    needs(playwright, engine)
     if engine == "firefox":
         return playwright.firefox.launch(firefox_user_prefs=FIREFOX)
     args = dict(launch_args or {})
@@ -255,14 +257,8 @@ def browser_of(playwright, engine, browser_type_launch_args):
     open_ones = {}
     try:
         for kind in PAIRS[engine]:
-            if kind in open_ones:
-                continue
-            try:
+            if kind not in open_ones:
                 open_ones[kind] = launch(playwright, kind, browser_type_launch_args)
-            except Exception as e:  # noqa: BLE001
-                if kind == "firefox" and "Executable doesn't exist" in str(e):
-                    pytest.skip("Firefox is not installed for Playwright on this machine")
-                raise
         yield [(open_ones[kind], kind) for kind in PAIRS[engine]]
     finally:
         for one in open_ones.values():
