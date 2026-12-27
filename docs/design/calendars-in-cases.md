@@ -59,6 +59,11 @@ Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows wh
 
 - An event deleted is shown as it was when it went, with who was in it and their answers then, and when it was deleted
   (`removed_at`, `removed_why`). One changed after the person had left it is shown as the version they saw.
+- **Of an event that was deleted or moved, what is shown is the last the hold kept, and the page says so**: "Deleted
+  <when>. Shown as the legal hold last kept it.", or "Moved out of the case's dates <when>, to <where it is now>. Shown
+  as the legal hold last kept it within them.", or both, and for somebody who had left it that this is the last version
+  they saw. It need not be the last there was: after a hold is released an event can be saved again and deleted before
+  what the hold kept is purged, and the version in between was kept by nobody.
 - Of each event the month says how many earlier versions the hold kept (`earlier_count`) and how many notes written over
   or deleted (`kept_notes`); they are read by a request of their own, event by event, as the notes are, a page at a time
   (the versions, then the notes on pages of their own), and recorded as a month is (`earlier`). Each version shows its
@@ -96,8 +101,8 @@ without. Under `calendars/` each has three files, made from one reading of its e
 
 A long calendar goes on in further files ("part 2"), so the export's memory stays bounded and each key is opened once.
 What a hold kept of one event may be longer than a part: it is read 50 versions or notes at a time, each put into the
-files before the next are opened, and a part may end between two of them. The next part then begins with the event's id, marked
-in the `.json` as `goes_on`, and the rest of its versions or notes; the event counts once.
+files before the next are opened, and a part may end between two of them. The next part then begins with the event's id,
+marked in the `.json` as `goes_on`, and the rest of its versions or notes; the event counts once.
 
 **An event only its people can read is never copied out**, not even as it is encrypted, and neither is a key of
 anybody. A copy outside the vault would open for whoever has a key of one of its people one day, long after the event
@@ -108,9 +113,10 @@ whether a text handed over is the one that was there. The same holds for a note 
 the vault's copy of the key does not open.
 
 Under a legal hold each event carries its earlier versions in itself (`earlier`), and the notes the hold kept among its
-notes, marked with when and why they went. The `.txt` says when an event was deleted and where one went that is shown
-by an earlier version; the `.ics` leaves both out: a deleted event would stand in a calendar as if it took place, and a
-version that no longer stands where it is now.
+notes, marked with when and why they went. Of an event that was deleted, or moved out of the case's dates, there is one
+rule: the `.json` and the `.txt` carry it as the hold last kept it, the `.txt` in the words of section 2, and **the
+`.ics` leaves it out**. A deleted event would stand in a calendar as if it took place, one that was moved where it no
+longer is, and `STATUS:CANCELLED` would say something else: that its organiser called it off.
 
 The manifest lists each calendar with whose it is, the SHA-256 of its files, and in numbers what a reader of it has to
 know: how many events it has (`events`) and could not open (`not_opened`), how many of them were moved out of the case's

@@ -399,7 +399,8 @@ def test_under_a_hold_a_deleted_event_and_earlier_versions_are_exported_and_the_
     assert (deleted["removed_why"], deleted["removed_at"]) == ("deleted", KEPT.isoformat() + "Z")
     assert [(v["revision"], v["title"]) for v in by_id[str(kept.id)]["earlier"]] == [(1, "First")]
     assert by_id[str(kept.id)]["title"] == "Second" and by_id[str(gone.id)]["earlier"] == []
-    assert f"deleted {KEPT:%Y-%m-%d %H:%M} UTC, kept by a legal hold" in text
+    assert '"Budget" (deleted)' in text
+    assert f"    Deleted {KEPT:%Y-%m-%d %H:%M} UTC. Shown as the legal hold last kept it." in text.splitlines()
     assert "earlier version, revision 1, until" in text and "First" in text
     uids = [line for line in _unfolded(ics) if line.startswith("UID:")]
     assert len(uids) == 1 and str(kept.id) in uids[0] and str(gone.id) not in ics, "the deleted one is not there"

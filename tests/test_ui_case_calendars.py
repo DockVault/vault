@@ -10,6 +10,7 @@ import base64
 import io
 import json
 import os
+import re
 import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
@@ -540,7 +541,9 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
 
         deleted = _row(page, gone)
         expect(deleted).to_contain_text("Offsite")
-        expect(deleted.locator(".cmp-chat-mark")).to_contain_text("kept by a legal hold")
+        expect(deleted.locator(".cmp-chat-mark")).to_contain_text("deleted")
+        expect(deleted.locator(".cmp-calendar-kept")).to_have_text(re.compile(
+            r"^Deleted .*20\d\d.*\. Shown as the legal hold last kept it\.$"))
         expect(deleted).to_contain_text(olga["_username"] + " (yes)")
         expect(deleted.locator(".cmp-calendar-notes-open")).to_have_count(0)
         deleted.locator(".cmp-calendar-earlier-open").click()
@@ -548,8 +551,9 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
 
         moved = _row(page, trip)
         expect(moved).to_contain_text("Bring the tickets")
-        expect(moved.locator(".cmp-calendar-moved")).to_contain_text("as a legal hold kept it. It was moved out")
-        expect(moved).to_contain_text("Now")
+        expect(moved.locator(".cmp-chat-mark")).to_contain_text("moved out of the case's dates")
+        expect(moved.locator(".cmp-calendar-kept")).to_have_text(re.compile(
+            r"^Moved out of the case's dates .*, to .*20\d\d.*\. Shown as the legal hold last kept it within them\.$"))
         expect(moved).not_to_contain_text("Somewhere else")
         expect(moved).not_to_contain_text("Trip, later")
         expect(moved.locator(".cmp-calendar-notes-open")).to_have_count(0)

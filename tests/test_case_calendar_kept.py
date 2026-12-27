@@ -18,6 +18,7 @@ from test_cases import _rows, db, people, settings, told  # noqa: F401
 from app.api import compliance_router as cr
 from app.core import calendar_format as cf
 from app.core import case_calendar_access as cca
+from app.core import case_calendar_export as text_of
 from app.core import models as m
 from app.core import owner_access as oa
 from app.core import security
@@ -101,6 +102,14 @@ def _parts(db, case, event, person, *parts):
                                       until=until, first_revision=first, last_revision=last)
                 for since, until, first, last in parts])
     db.commit()
+
+
+def _said(event, username="olga"):
+    """What the export's text says first of ``event``: its line, the one of what became of it (None: none), and its
+    entries in the calendar file."""
+    head, _id, *rest = text_of.event_text({**event, "notes": []}, username).splitlines()
+    kept = [line for line in rest if "legal hold" in line]
+    return head, *(kept or [None]), "".join(text_of.ics(event, KEPT, username))
 
 
 def _viewed(db):
@@ -263,6 +272,10 @@ def test_an_event_moved_out_and_then_deleted_under_a_hold_says_both(db, people):
         "Budget", "deleted", (KEPT + HOUR).isoformat() + "Z")
     assert shown["moved_since"]["times"] == [[cf.seconds(july), cf.seconds(july + HOUR), 0]]
     assert "July" not in json.dumps(shown)
+    head, kept, ics = _said(shown)
+    assert head.endswith('"Budget" (deleted) (moved out of the case\'s dates)') and ics == ""
+    assert kept == ("    Deleted 2027-05-20 13:00 UTC. Moved out of the case's dates 2027-05-20 12:00 UTC, to "
+                    "2027-07-06 09:00 to 10:00 UTC. Shown as the legal hold last kept it within them.")
 
 
 def test_who_was_in_an_earlier_version_is_not_told_of_an_event_they_left(db, people):  # noqa: F811
@@ -337,6 +350,10 @@ def test_an_event_moved_out_of_the_dates_is_in_the_case_by_the_version_within_th
     assert shown["moved_since"] == {"at": KEPT.isoformat() + "Z", "months": [202707, 202707], "all_day": False,
                                     "times": [[cf.seconds(july), cf.seconds(july + HOUR), 0]]}
     assert "July" not in json.dumps(shown) and "roof" not in json.dumps(shown)
+    head, kept, ics = _said(shown)
+    assert head.endswith('"Budget" (moved out of the case\'s dates)') and ics == ""
+    assert kept == ("    Moved out of the case's dates 2027-05-20 12:00 UTC, to 2027-07-06 09:00 to 10:00 UTC. "
+                    "Shown as the legal hold last kept it within them.")
     assert [p["answers"] for p in shown["people"]] == [None, None], "what stood beside it then is not known"
     (opened,) = _rows(db, "item_copies_opened")[opened_before:]
     assert opened.details["kept"] == 1 and opened.details["count"] == 1, "the kept copy alone"
@@ -369,7 +386,6 @@ def test_an_event_deleted_after_the_hold_was_released_says_that_it_is_gone(db, p
     """The hold kept its first version, was released, and the event was deleted before the purge: what is shown is that
     version, and the event is said to be deleted, when the record of who was in it ended. Mutation: nothing said, as if
     the event stood: caught."""
-    from app.core import case_calendar_export as text_of
     event = _event(db, people.otto, people.olga, title="Budget")
     case = _case(db, people, people.olga)
     _version(db, event, 1, title="Budget")
@@ -382,8 +398,8 @@ def test_an_event_deleted_after_the_hold_was_released_says_that_it_is_gone(db, p
     db.commit()
     (shown,) = _month(db, case, people, people.olga)["events"]
     assert (shown["title"], shown["removed_why"], shown["removed_at"]) == ("Budget", "deleted", gone.isoformat() + "Z")
-    assert "".join(text_of.ics(shown, KEPT, "olga")) == "", "not in the calendar file as if it took place"
-    assert "deleted 2027-05-22" in text_of.event_text({**shown, "notes": []}, "olga")
+    assert _said(shown) == ("[2027-05-03 09:00 to 10:00 UTC] \"Budget\" (deleted)",
+                            "    Deleted 2027-05-22 12:00 UTC. Shown as the legal hold last kept it.", "")
 
 
 def test_an_event_moved_out_after_the_hold_was_released_says_when_it_moved(db, people):  # noqa: F811

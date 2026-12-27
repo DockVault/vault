@@ -2714,6 +2714,24 @@
         return said.slice(0, TIMES_SHOWN).join('; ') + (said.length > TIMES_SHOWN ? '; and ' + (said.length - TIMES_SHOWN) + ' more' : '');
     }
 
+    // Where an event that was moved out of the case's dates takes place now.
+    function whereNow(moved) {
+        const now = moved.times.filter((t) => t[2] === TAKES_PLACE), its = now.length ? now : moved.times;
+        return its.length ? timeText(its[0], moved.all_day) + (its.length > 1 ? ', and ' + plural(its.length - 1, 'other time') : '')
+            : 'between ' + monthName(moved.months[0]) + ' and ' + monthName(moved.months[1]) + ', the vault was not told when';
+    }
+
+    // What became of an event shown by a version a legal hold kept, and that this is what is shown: the last the hold
+    // kept, which need not be the last there was. As the export's text says it.
+    function asKept(p, e) {
+        const within = e.moved_since ? ' within them' : '';
+        return [e.removed_why && 'Deleted ' + (e.removed_at ? when(e.removed_at) : 'at a time not known') + '.',
+            e.moved_since && 'Moved out of the case\'s dates ' + when(e.moved_since.at) + ', to '
+                + (e.moved_since.times.length ? '' : 'a time ') + whereNow(e.moved_since) + '.',
+            e.left_at ? 'Shown as the last version' + within + ' that ' + (p.username || 'they') + ' saw and the legal hold kept.'
+                : 'Shown as the legal hold last kept it' + within + '.'].filter(Boolean).join(' ');
+    }
+
     function calendarEvent(p, e, month, base) {
         const row = el('div', 'cmp-chat-msg cmp-calendar-event');
         row.dataset.eventId = e.id;
@@ -2728,16 +2746,11 @@
         if (e.changed_since) marks.push('changed on ' + when(e.changed_since) + ', after the case began');
         if (e.closed_since) marks.push('closed to administrators on ' + when(e.closed_since) + ', after the case began');
         if (e.left_at) marks.push((p.username || 'they') + ' was in it until ' + when(e.left_at));
-        if (e.removed_why) {
-            marks.push('deleted' + (e.removed_at ? ' ' + when(e.removed_at) : '') + ', kept by a legal hold');
-        }
+        if (e.removed_why) marks.push('deleted');
+        if (e.moved_since) marks.push('moved out of the case\'s dates');
         if (marks.length) head.appendChild(el('span', 'cmp-chat-mark text-sm', marks.join(' · ')));
         row.appendChild(head);
-        if (e.moved_since) {
-            // A legal hold kept the version within the case's dates: it is shown, and of the event now only where it is.
-            row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-moved', 'Shown as it was within the case\'s '
-                + 'dates, as a legal hold kept it. It was moved out of them since.'));
-        }
+        if (e.kept_version) row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-kept', asKept(p, e)));
         const taking = (e.times || []).filter((t) => t[2] === TAKES_PLACE);
         const times = taking.length ? taking : (e.times || []);
         const from = monthStart(month) / 1000, to = monthStart(month % 100 < 12 ? month + 1 : month + 89) / 1000;
@@ -2747,13 +2760,7 @@
         if (rest) row.appendChild(el('div', 'text-tertiary text-sm', 'And ' + plural(rest, 'other time') + '.'));
         if (!times.length) row.appendChild(el('div', 'text-sm', 'Between ' + monthName(e.months[0]) + ' and ' + monthName(e.months[1]) + '. The vault was not told when.'));
         const facts = [];
-        const moved = e.moved || e.moved_since;
-        if (moved) {
-            const now = moved.times.filter((t) => t[2] === TAKES_PLACE), its = now.length ? now : moved.times;
-            facts.push(['Moved', 'on ' + when(moved.at)], ['Now', its.length
-                ? timeText(its[0], moved.all_day) + (its.length > 1 ? ', and ' + plural(its.length - 1, 'other time') : '')
-                : 'between ' + monthName(moved.months[0]) + ' and ' + monthName(moved.months[1]) + ', the vault was not told when']);
-        }
+        if (e.moved) facts.push(['Moved', 'on ' + when(e.moved.at)], ['Now', whereNow(e.moved)]);
         if (e.place) facts.push(['Where', e.place]);
         facts.push(['Organised by', e.organiser.username || 'a deleted account']);
         if (e.people) {

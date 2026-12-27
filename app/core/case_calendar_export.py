@@ -4,10 +4,9 @@ Both are made of what the export's ``.json`` holds of the same events, page by p
 What somebody wrote is indented in the text, a title stands on one line in quotation marks, and a mark that turns the
 direction of writing is left out: nothing somebody wrote can pass for another event, or for what the export says of one.
 
-Under a legal hold the text says when an event was deleted, where one went that the case shows by an earlier
-version, and gives each earlier version and each note the hold kept, marked as such. The calendar file leaves
-out an event deleted and one shown by an earlier version where it no longer is: either would stand in it as if it
-took place.
+Under a legal hold the text says of an event that was deleted, or moved out of the case's dates, when that was and that
+what is shown is what the hold last kept of it (as_kept), and gives each earlier version and each note the hold kept,
+marked as such. The calendar file leaves both out: either would stand in it as if it took place.
 
 The calendar file (RFC 5545) holds the events that have words. Every time stands in it by itself, as a moment in UTC:
 the server works out no rule of a series and knows no time zone, and a calendar program shows each time right all the
@@ -114,6 +113,29 @@ def _when(iso: Optional[str]) -> str:
     return iso[:16].replace("T", " ") + " UTC" if iso else "at a time not known"
 
 
+def _is_now(moved: dict) -> str:
+    """Where an event that was moved out of the case's dates takes place now."""
+    now = [t for t in moved["times"] if t[2] == cal.TAKES_PLACE] or moved["times"]
+    return (_time(now[0], moved["all_day"]) if now else _months(moved["months"])) + (
+        f" and {len(now) - 1} more times" if len(now) > 1 else "")
+
+
+def as_kept(event: dict, username: Optional[str]) -> Optional[str]:
+    """What became of an event that is shown by a version a legal hold kept, and that this is what is shown: the last
+    the hold kept, which need not be the last there was, since the hold may have been released before."""
+    if not event.get("kept_version"):
+        return None
+    said, since = [], event["moved_since"]
+    if event["removed_why"]:
+        said.append(f"Deleted {_when(event['removed_at'])}.")
+    if since:
+        said.append(f"Moved out of the case's dates {_when(since['at'])}, to {_is_now(since)}.")
+    within = " within them" if since else ""
+    said.append(f"Shown as the last version{within} that {_name(username)} saw and the legal hold kept."
+                if event["left_at"] else f"Shown as the legal hold last kept it{within}.")
+    return " ".join(said)
+
+
 def _also(times: list, all_day: bool) -> List[str]:
     """The times of an event after its first."""
     out = [f"{INDENT}also: {_time(t, all_day)}" for t in times[1:TIMES_SHOWN]]
@@ -124,13 +146,10 @@ def _also(times: list, all_day: bool) -> List[str]:
 
 def _moved_text(event: dict, first: str, times: list) -> str:
     """An event that was moved out of the case's dates: when it was and when it is, and nothing it says."""
-    moved = event["moved"]
-    now = [t for t in moved["times"] if t[2] == cal.TAKES_PLACE] or moved["times"]
-    is_now = _time(now[0], moved["all_day"]) if now else _months(moved["months"])
-    more = f" and {len(now) - 1} more times" if len(now) > 1 else ""
     return "\n".join([
-        f"[{first}] An event (moved out of the case's dates on {_day(moved['at'])}, now on {is_now}{more}: what it "
-        "says now is not in this export)", f"{INDENT}event {event['id']}", *_also(times, event["all_day"]),
+        f"[{first}] An event (moved out of the case's dates on {_day(event['moved']['at'])}, now on "
+        f"{_is_now(event['moved'])}: what it says now is not in this export)",
+        f"{INDENT}event {event['id']}", *_also(times, event["all_day"]),
         f"{INDENT}organised by: {_name(event['organiser']['username'])}"]) + "\n"
 
 
@@ -148,21 +167,19 @@ def event_text(event: dict, username: Optional[str]) -> str:
              f"changed on {_day(event['changed_since'])}, after the case began" if event["changed_since"] else None,
              f"closed to administrators on {_day(event['closed_since'])}, after the case began"
              if event["closed_since"] else None,
-             _until(event, username),
-             f"deleted {_when(event['removed_at'])}, kept by a legal hold" if event.get("removed_why") else None]
+             _until(event, username), "deleted" if event.get("removed_why") else None,
+             "moved out of the case's dates" if event.get("moved_since") else None]
     title = _one_line(event["title"])
     title = "An event" if event["why"] else _quoted(title) if title else "No title"
     out = [f"[{first}] {title}" + "".join(f" ({mark})" for mark in marks if mark), f"{INDENT}event {event['id']}"]
+    kept = as_kept(event, username)
+    if kept:
+        out.append(f"{INDENT}{kept}")
     if event["series"]:
         out.append(f"{INDENT}one time of the series {event['series']}")
     out += _also(times, event["all_day"])
     if event["place"]:
         out.append(f"{INDENT}where: {_one_line(event['place'])}")
-    since = event.get("moved_since")
-    if since:
-        now = [t for t in since["times"] if t[2] == cal.TAKES_PLACE] or since["times"]
-        out.append(f"{INDENT}shown as it was within the case's dates, kept by a legal hold; moved out of them on "
-                   f"{_day(since['at'])}, to {_time(now[0], since['all_day']) if now else _months(since['months'])}")
     out.append(f"{INDENT}organised by: {_name(event['organiser']['username'])}")
     if event["people"] is not None:
         out += [f"{INDENT}in it: {_name(p['username'])}" + (
@@ -243,8 +260,8 @@ def _folded(line: str) -> str:
 
 def ics(event: dict, now: datetime, username: Optional[str]) -> Iterator[str]:
     """The entries of ``event`` in the calendar file of ``username``, one for each time at which it takes place; none
-    without words. Of an event they had left, each says so. Neither one deleted nor one shown by an earlier version
-    where it no longer is: either would stand there as if it took place."""
+    without words. Of an event they had left, each says so. Neither one deleted nor one moved out of the case's dates:
+    either would stand there as if it took place."""
     if event["why"] or event.get("removed_why") or event.get("moved_since"):
         return
     cancelled_from = event["cancelled_from"]
