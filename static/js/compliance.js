@@ -2746,6 +2746,7 @@
         if (e.changed_since) marks.push('changed on ' + when(e.changed_since) + ', after the case began');
         if (e.closed_since) marks.push('closed to administrators on ' + when(e.closed_since) + ', after the case began');
         if (e.left_at) marks.push((p.username || 'they') + ' was in it until ' + when(e.left_at));
+        if (e.changed_after) marks.push('changed since: ' + (when(e.changed_after.at) || 'at a time not known'));
         if (e.removed_why) marks.push('deleted');
         if (e.moved_since) marks.push('moved out of the case\'s dates');
         if (marks.length) head.appendChild(el('span', 'cmp-chat-mark text-sm', marks.join(' · ')));
@@ -2768,6 +2769,10 @@
                 + (x.id === e.organiser.id || !x.answers ? '' : ' (' + answersText(x.answers, e) + ')')).join(', ')]);
         }
         else if (e.answers) facts.push(['Their answer', answersText(e.answers, e)]);
+        if (e.had_left) {
+            facts.push(['Had left it', e.had_left.map((x) => (x.username || 'a deleted account')
+                + ' (' + (x.taken_out ? 'taken out ' : '') + when(x.at) + ')').join(', ')]);
+        }
         row.appendChild(lines(facts));
         if (e.people_why === 'hidden') row.appendChild(el('p', 'text-tertiary text-sm', 'Who else is invited is shown to the organiser only, and so not here.'));
         if (e.text) row.appendChild(el('div', 'cmp-chat-text', e.text));

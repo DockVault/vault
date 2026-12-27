@@ -332,6 +332,31 @@ def test_the_case_finds_what_the_triggers_kept_and_its_keys_open_by_the_copies_t
         assert (opened.details["count"], opened.details["kept"]) == (2, 2) and opened.case_id == case
 
 
+def test_who_left_and_what_changed_after_is_told_by_what_the_triggers_kept(w):  # noqa: F811
+    """Bob leaves, the event is changed, then deleted: his calendar has the version he saw, and that it was changed
+    since and when; its organiser's has who had left it by then, and when. Mutation: the moment the event was deleted
+    for the one it was changed: caught."""
+    from app.core import case_calendar_access as cca
+    case = _case(w, w.ada, w.bob)
+    id_ = core._create(w, w.ada, w.bob, w.cyd, readers_="server", key=core.KEY).id
+    with w.factory() as db:
+        cal.leave(db, core._me(db, w.bob), id_)
+        (left,) = db.query(m.CalendarPastPerson.since).filter_by(event_id=id_).one()
+    core._change(w, w.ada, id_, 1, w.cyd, readers_="server", before="server", key=core.KEY,
+                 inside={"revision": "2", "readers": "server"})
+    with w.factory() as db:
+        cal.delete(db, core._me(db, w.ada), id_)
+    changed, deleted = [r["kept_at"] for r in _rows(w, "held_calendar_events", id_)]
+    with w.factory() as db:
+        row = db.get(m.ComplianceCase, case)
+        his, hers = (cca.standing(db, row, who, [id_])[id_] for who in (w.bob, w.ada))
+        assert (his.version.revision, his.changed_after, his.removed[0]) == (1, (changed,), deleted)
+        assert (hers.version.revision, hers.changed_after) == (2, None)
+        ((told,), _sealed), ((shown,), _too) = (cca._shown(db, who, [e]) for who, e in ((w.ada, hers), (w.bob, his)))
+        assert [(p["id"], p["at"], p["taken_out"]) for p in told["had_left"]] == [
+            (str(w.bob), left.isoformat() + "Z", False)] and shown["had_left"] is None
+
+
 def test_an_event_moved_out_under_a_hold_is_listed_once_by_the_version_the_hold_kept(w):  # noqa: F811
     """Saved again outside the case's dates, an event under a hold has both its kept version and the times the database
     writes of what was moved out: the case lists it once, by the kept version, and counts it once, as moved. Mutation:

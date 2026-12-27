@@ -58,7 +58,10 @@ month at a time. An event is shown as that person sees it, not more:
 Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows what the hold kept, by the same rules:
 
 - An event deleted is shown as it was when it went, with who was in it and their answers then, and when it was deleted
-  (`removed_at`, `removed_why`). One changed after the person had left it is shown as the version they saw.
+  (`removed_at`, `removed_why`). Who had left it by then is not among them; the organiser's calendar, and no other,
+  says who they were and when they left or were taken out (`had_left`), as the event tells it to its organiser alone.
+- One changed after the person had left it is shown as the version they saw, with one mark that it was changed since,
+  and when (`changed_after`): on the page, in the `.txt`, and in the `.ics` beside that they had left it.
 - **Of an event that was deleted or moved, what is shown is the last the hold kept, and the page says so**: "Deleted
   <when>. Shown as the legal hold last kept it.", or "Moved out of the case's dates <when>, to <where it is now>. Shown
   as the legal hold last kept it within them.", or both, and for somebody who had left it that this is the last version

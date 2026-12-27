@@ -99,7 +99,8 @@ class Theirs(NamedTuple):
     Under a legal hold: ``version``, the kept version shown (None: the event as it is); ``earlier``, how many other
     versions within the dates the person saw (earlier_versions); ``removed``, (when, why) it was deleted, when unknown
     where the hold that kept the rest was released by then; ``moved_since``, where the last version they saw takes
-    place, when that is outside the dates: (since when, its times, its months, whole days)."""
+    place, when that is outside the dates: (since when, its times, its months, whole days); ``changed_after``, that it
+    was changed after they had left it: (when, if that is known,)."""
     id: uuid.UUID
     revision: int
     months: Tuple[int, int]
@@ -112,6 +113,7 @@ class Theirs(NamedTuple):
     earlier: int = 0
     removed: Optional[tuple] = None
     moved_since: Optional[tuple] = None
+    changed_after: Optional[tuple] = None
 
 
 class NotShown(NamedTuple):
@@ -252,6 +254,7 @@ class Held(NamedTuple):
     removed: Optional[tuple]
     moved_since: Optional[tuple]
     until: Optional[datetime]
+    changed_after: Optional[tuple] = None
 
 
 def _stood(part, version) -> list:
@@ -375,7 +378,7 @@ def held(db, case, person: uuid.UUID, ids: Iterable[uuid.UUID]) -> Dict[uuid.UUI
         return {}
     wanted, dates, out = list(ends), _dates(case), {}
     parts: Dict[uuid.UUID, list] = {}
-    for row in db.query(C.event_id, C.until, C.last_revision).filter(
+    for row in db.query(C.event_id, C.until, C.last_revision, C.times_kept_at).filter(
             C.case_id == case.id, C.through_id == person, C.event_id.in_(wanted)):
         parts.setdefault(row.event_id, []).append(row)
     live = {row.id: row for row in db.query(E.id, E.revision, E.month_from, E.month_to, E.all_day).filter(
@@ -413,10 +416,16 @@ def held(db, case, person: uuid.UUID, ids: Iterable[uuid.UUID]) -> Dict[uuid.UUI
             elsewhere = (v.times, v.months, bool(theirs.all_day))
         else:
             elsewhere = None
-        until = None if any(p.until is None or p.last_revision is None for p in parts[id_]) else max(
-            p.until for p in parts[id_])
+        until, changed = None, None
+        if all(p.until is not None and p.last_revision is not None for p in parts[id_]):
+            part = max(parts[id_], key=lambda p: p.until)
+            until = part.until
+            if (now or last).revision > part.last_revision:
+                # The database wrote down when the version they left went, taken out with that very save included.
+                at = part.times_kept_at
+                changed = (at if at is not None and at >= until - case_events.SAME_MOMENT else None,)
         out[id_] = Held(shown, its["many"] - 1, removed, elsewhere and (
-            max(shown.kept_at, left_dates.get(id_, shown.kept_at)), *elsewhere), until)
+            max(shown.kept_at, left_dates.get(id_, shown.kept_at)), *elsewhere), until, changed)
     return out
 
 
@@ -561,7 +570,8 @@ def standing(db, case, person: uuid.UUID, ids: Iterable[uuid.UUID], month: Optio
         return {}
     kept = held(db, case, person, ids)
     out = {id_: Theirs(id_, h.shown.revision, h.shown.months, h.shown.times, h.until, None, None, None,
-                       version=h.shown, earlier=h.earlier, removed=h.removed, moved_since=h.moved_since)
+                       version=h.shown, earlier=h.earlier, removed=h.removed, moved_since=h.moved_since,
+                       changed_after=h.changed_after)
            for id_, h in kept.items()
            if h.shown is not None and _takes_place(h.shown.times, h.shown.months, first, last)}
     ids = [id_ for id_ in ids if id_ not in kept or kept[id_].shown is None]
@@ -734,6 +744,7 @@ def _held_keys(theirs: Theirs, notes: int) -> dict:
             "moved_since": None if since is None else {
                 "at": ca._iso(since[0]), "months": list(since[2]), "all_day": since[3],
                 "times": [[cf.seconds(start), cf.seconds(end), what] for start, end, what in since[1]]},
+            "changed_after": theirs.changed_after and {"at": ca._iso(theirs.changed_after[0])}, "had_left": None,
             "kept_version": theirs.version is not None, "earlier_count": theirs.earlier, "kept_notes": notes}
 
 
@@ -744,7 +755,8 @@ def _shown(db, person: uuid.UUID, events: List[Theirs]) -> Tuple[List[dict], Lis
     beside an earlier version is not known."""
     from sqlalchemy import tuple_
     from app.core import chat
-    from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, HeldCalendarAnswer as KA
+    from app.core.models import (CalendarAnswer, CalendarEvent, CalendarPerson, HeldCalendarAnswer as KA,
+                                 HeldCalendarPastPerson as KL)
     # An event shown by a kept version is read of that version alone.
     ids, by_kept = [e.id for e in events if e.version is None], [_which(e.id, e.version) for e in events if e.version]
     rows = {e.id: e for e in db.query(CalendarEvent).filter(CalendarEvent.id.in_(ids))}
@@ -759,13 +771,22 @@ def _shown(db, person: uuid.UUID, events: List[Theirs]) -> Tuple[List[dict], Lis
             A.event_id.in_(ids)).order_by(A.time_at):
         said.setdefault((a.event_id, a.user_id), []).append(a)
     gone: Dict[tuple, list] = {}
+    left: Dict[uuid.UUID, list] = {}
     deleted = [(e.id, e.version.kept_at) for e in events if e.version and e.version.why != REPLACED]
     if deleted:
         for a in db.query(KA.event_id, KA.user_id, KA.time_at, KA.answer, KA.revision, KA.suggestion, KA.answered_at,
                           KA.kept_at).filter(tuple_(KA.event_id, KA.kept_at).in_(deleted)).order_by(KA.time_at):
             gone.setdefault((a.event_id, a.user_id, a.kept_at), []).append(a)
+    # Who had left it by the time it was deleted, kept by that statement too. An event tells it to its organiser alone.
+    own_gone = [(id_, at) for id_, at in deleted if any(
+        v.id == id_ and v.organiser_id == person for v in versions.values())]
+    if own_gone:
+        for p in db.query(KL.event_id, KL.user_id, KL.since, KL.left_with).filter(
+                tuple_(KL.event_id, KL.kept_at).in_(own_gone)).order_by(KL.since, KL.user_id):
+            left.setdefault(p.event_id, []).append(p)
     kept_notes = _kept_note_counts(db, person, events)
     names = chat._usernames(db, {p for some in (*people.values(), *then.values()) for p in some}
+                            | {p.user_id for some in left.values() for p in some}
                             | {e.made_by for e in (*rows.values(), *versions.values()) if e.made_by})
     out, sealed = [], []
     for theirs in events:
@@ -801,7 +822,9 @@ def _shown(db, person: uuid.UUID, events: List[Theirs]) -> Tuple[List[dict], Lis
                        for who in who_in] if all_of else None,
             "people_why": None if all_of else HIDDEN if theirs.until is None else LEFT,
             "answers": answers(person) if theirs.until is None and not all_of else None,
-            **_held_keys(theirs, kept_notes.get(theirs.id, 0))})
+            **_held_keys(theirs, kept_notes.get(theirs.id, 0)),
+            "had_left": [{"id": str(p.user_id), "username": names.get(str(p.user_id)), "at": ca._iso(p.since),
+                          "taken_out": p.left_with is None} for p in left.get(theirs.id, ())] or None})
         sealed.append(Sealed(cs.EVENT, event.id, event.revision, event.readers or readers.NOBODY, event.sealed_text,
                              event.made_by, (event.id,), kept=v is not None))
     return out, sealed

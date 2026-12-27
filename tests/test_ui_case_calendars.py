@@ -457,8 +457,9 @@ def test_a_hold_placed_on_its_own_can_keep_a_calendar(browser: Browser, world):
             _close(p)
 
 
-# Each event saved again, deleted or moved as the vault does it: the row's revision goes up before its times are
-# written anew and its key's copy replaced, so the triggers that keep what a legal hold covers see what stood.
+# Somebody leaves one, then each event is saved again, deleted or moved as the vault does it: the row's revision goes up
+# before its times are written anew and its key's copy replaced, so the triggers that keep what a legal hold covers see
+# what stood.
 AFTER = """
 import base64, json, uuid
 from datetime import datetime, timedelta
@@ -468,6 +469,12 @@ from app.core.security import seal_item_key
 given = json.loads({given!r})
 db = SessionLocal()
 moment = lambda s: datetime(1970, 1, 1) + timedelta(seconds=s)
+for id_, who in given["left"]:
+    db.add(m.CalendarPastPerson(event_id=uuid.UUID(id_), user_id=uuid.UUID(who), answer_no=0, left_with=uuid.UUID(id_),
+                                since=datetime.utcnow()))
+    db.flush()
+    db.query(m.CalendarPerson).filter_by(event_id=uuid.UUID(id_), user_id=uuid.UUID(who)).delete()
+db.commit()
 for e in given["saved"]:
     id_, text = uuid.UUID(e["id"]), base64.b64decode(e["text"])
     event = db.get(m.CalendarEvent, id_)
@@ -498,16 +505,18 @@ def _again(event, *, at=None, **words):
 def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Browser, admin, world):
     """Under the case's hold an event saved again shows its earlier version on request, one deleted is shown as it
     was with when it went, and one moved out of the case's dates is shown as it was within them with only where it
-    went and when; none of the last two offers today's notes."""
-    olga, otto = world["olga"], world["otto"]
+    went and when; none of the last two offers today's notes. One changed after she had left it is shown as she saw it
+    and says so; who had left the deleted one stands in its organiser's calendar alone."""
+    olga, otto, bob = world["olga"], world["otto"], world["admins"]["bob"][0]
     # An auditor of its own: the tests before this one use up the ten recovery codes of the file's.
     uma, uma_c, codes = new_auditor_account(admin)
     grant_right(world["admins"], uma["id"])
     soon = HERE + timedelta(days=3)
     plans = _event(otto["id"], olga["id"], at=soon, title="Plans", place="Room 1")
-    gone = _event(otto["id"], olga["id"], at=soon + timedelta(hours=2), title="Offsite")
+    gone = _event(otto["id"], olga["id"], bob["id"], at=soon + timedelta(hours=2), title="Offsite")
+    lunch = _event(otto["id"], olga["id"], at=soon + timedelta(hours=6), title="Lunch")
     trip = _event(otto["id"], olga["id"], at=soon + timedelta(hours=4), title="Trip", text="Bring the tickets")
-    mine, said = [plans, gone, trip], _answer(gone, olga["id"], "yes", "Count me in")
+    mine, said = [plans, gone, trip, lunch], _answer(gone, olga["id"], "yes", "Count me in")
     in_api_container(SEED.format(given=json.dumps({"events": mine, "answers": [said]})))
     first = HERE.replace(day=1, hour=0)
     last = (first + timedelta(days=32)).replace(day=1) - timedelta(seconds=1)
@@ -515,13 +524,16 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
                          files_from=first.replace(tzinfo=None).isoformat(),
                          files_to=last.replace(tzinfo=None).isoformat(),
                          scope=[{"kind": "person_events", "target_id": olga["id"]},
+                                {"kind": "person_events", "target_id": otto["id"]},
                                 {"kind": "vault", "target_id": world["vid"]}])
     world["cases"].append(case["id"])
     page = _page(browser, "v2", at=BASE_URL)
     try:
         in_api_container(AFTER.format(given=json.dumps({
+            "left": [[lunch["id"], olga["id"]], [gone["id"], bob["id"]]],
             "saved": [_again(plans, title="Plans, moved rooms", place="Room 2"),
-                      _again(trip, at=NEXT + timedelta(days=5, hours=9), title="Trip, later", text="Somewhere else")],
+                      _again(trip, at=NEXT + timedelta(days=5, hours=9), title="Trip, later", text="Somewhere else"),
+                      _again(lunch, title="Lunch, without her")],
             "deleted": [gone["id"]]})))
         _login(page, uma, codes)
         _compliance(page)
@@ -557,6 +569,18 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
         expect(moved).not_to_contain_text("Somewhere else")
         expect(moved).not_to_contain_text("Trip, later")
         expect(moved.locator(".cmp-calendar-notes-open")).to_have_count(0)
+
+        left = _row(page, lunch)
+        expect(left.locator(".cmp-chat-mark")).to_have_text(re.compile(
+            olga["_username"] + r" was in it until .*20\d\d.* · changed since: .*20\d\d"))
+        expect(left.locator(".cmp-calendar-kept")).to_have_text(
+            f"Shown as the last version that {olga['_username']} saw and the legal hold kept.")
+        expect(left).not_to_contain_text("without her")
+        expect(deleted).not_to_contain_text("Had left it")
+        page.locator(f'.cmp-calendar-item[data-person-id="{otto["id"]}"]').click()
+        expect(_row(page, lunch)).to_contain_text("Lunch, without her", timeout=15000)
+        expect(_row(page, gone)).to_contain_text("Had left it")
+        expect(_row(page, gone)).to_contain_text(re.compile(bob["_username"] + r" \(.*20\d\d.*\)"))
         assert _errors(page) == [], _errors(page)
     finally:
         _close(page)

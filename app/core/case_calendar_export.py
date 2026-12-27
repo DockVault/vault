@@ -105,12 +105,17 @@ def head_text(calendar: dict) -> str:
     return "\n".join(out) + "\n\n"
 
 
-def _until(event: dict, username: Optional[str]) -> Optional[str]:
-    return f"{_name(username)} was in it until {_day(event['left_at'])}" if event["left_at"] else None
-
-
 def _when(iso: Optional[str]) -> str:
-    return iso[:16].replace("T", " ") + " UTC" if iso else "at a time not known"
+    return _day(iso) if iso else "at a time not known"
+
+
+def _until(event: dict, username: Optional[str]) -> Optional[str]:
+    """That they had left it, and that what is shown of it was changed since."""
+    if not event["left_at"]:
+        return None
+    changed = event.get("changed_after")
+    return f"{_name(username)} was in it until {_day(event['left_at'])}" + (
+        f", changed since: {_when(changed['at'])}" if changed else "")
 
 
 def _is_now(moved: dict) -> str:
@@ -187,6 +192,8 @@ def event_text(event: dict, username: Optional[str]) -> str:
             else f" ({_answers(p['answers'], event)})") for p in event["people"]]
     elif event["people_why"] == access.HIDDEN:
         out.append(f"{INDENT}who else is invited is shown to the organiser only")
+    out += [f"{INDENT}{'had been taken out of it' if p['taken_out'] else 'had left it'}: {_name(p['username'])}, "
+            f"{_day(p['at'])}" for p in event.get("had_left") or ()]
     if event["answers"]:
         out.append(f"{INDENT}their answer: {_answers(event['answers'], event)}")
     if event["text"]:

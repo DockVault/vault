@@ -87,6 +87,9 @@ def _deleted(db, event, *, at=KEPT):
         for c in db.query(m.ItemKeyCopy).filter_by(kind="answer", item_id=a.id):
             db.add(m.HeldItemKeyCopy(id=uuid.uuid4(), kind="answer", item_id=a.id, number=c.number, holder="server",
                                      sealed_key=c.sealed_key, kept_at=at, kept_reason="deleted"))
+    for p in db.query(m.CalendarPastPerson).filter_by(event_id=event.id):
+        db.add(m.HeldCalendarPastPerson(**{c.name: getattr(p, c.name) for c in m.CalendarPastPerson.__table__.columns},
+                                        kept_at=at, kept_reason="deleted"))
     for table in (m.CalendarAnswer, m.CalendarTime, m.CalendarPerson, m.CalendarPastPerson):
         db.query(table).filter_by(event_id=event.id).delete()
     db.query(m.ItemKeyCopy).filter_by(item_id=event.id).delete()
@@ -158,9 +161,27 @@ def test_somebody_who_left_before_the_deletion_is_not_in_the_deleted_event(db, p
     assert sorted(p["username"] for p in shown["people"]) == ["olga", "otto"]
 
 
+def test_who_had_left_a_deleted_event_and_when_is_told_in_its_organisers_calendar(db, people):  # noqa: F811
+    """As the event's own page tells it: to its organiser alone. Mutation: told to everybody in it: caught."""
+    event = _event(db, people.otto, people.olga, people.bob, people.carl)
+    case = _case(db, people, people.olga, people.otto)
+    _gone(db, event, people.bob, since=KEPT - timedelta(days=2))
+    _gone(db, event, people.carl, since=KEPT - timedelta(days=1), left=False)
+    _deleted(db, event)
+    (his,), (hers,) = (_month(db, case, people, who)["events"] for who in (people.otto, people.olga))
+    assert his["had_left"] == [
+        {"id": str(people.bob.id), "username": "bob", "at": "2027-05-18T12:00:00Z", "taken_out": False},
+        {"id": str(people.carl.id), "username": "carl", "at": "2027-05-19T12:00:00Z", "taken_out": True}]
+    assert hers["had_left"] is None and "carl" not in json.dumps(hers)
+    said = text_of.event_text({**his, "notes": []}, "otto").splitlines()
+    assert [line for line in said if line.startswith("    had ")] == [
+        "    had left it: bob, 2027-05-18 12:00 UTC", "    had been taken out of it: carl, 2027-05-19 12:00 UTC"]
+
+
 def test_an_event_changed_after_they_left_is_shown_as_the_version_they_saw(db, people):  # noqa: F811
-    """Not the text that came later: the one that stood when they went, as the hold kept it, and nobody else in it.
-    Mutation: the version chosen by the latest kept, not theirs: caught."""
+    """Not the text that came later: the one that stood when they went, as the hold kept it, and nobody else in it; and
+    that it was changed since, and when. Mutations: the version chosen by the latest kept, not theirs, or no word of
+    the change: caught."""
     event = _event(db, people.otto, people.olga, title="Budget")
     _gone(db, event, people.olga, since=AT)
     case = _case(db, people, people.olga)
@@ -168,8 +189,16 @@ def test_an_event_changed_after_they_left_is_shown_as_the_version_they_saw(db, p
     _now(db, event, 2, title="Budget, moved to Friday")
     _version(db, event, 2, kept_at=KEPT + HOUR, title="Budget, moved to Friday")
     _now(db, event, 3, title="Budget, cancelled")
+    db.query(m.ComplianceCaseEvent).filter_by(event_id=event.id).update({"times_kept_at": KEPT})
+    db.commit()
     (shown,) = _month(db, case, people, people.olga)["events"]
     assert shown["title"] == "Budget" and shown["left_at"] == AT.isoformat() + "Z"
+    assert shown["changed_after"] == {"at": KEPT.isoformat() + "Z"}
+    head, kept, ics = _said(shown)
+    assert head.endswith('"Budget" (olga was in it until 2027-05-03 09:00 UTC, changed since: 2027-05-20 12:00 UTC)')
+    assert kept == "    Shown as the last version that olga saw and the legal hold kept."
+    assert "olga was in it until 2027-05-03 09:00 UTC\\, changed since: 2027-05-20 12:00 UTC" in "".join(
+        line.lstrip(" ") if n else line for n, line in enumerate(ics.split("\r\n")))
     assert shown["people"] is None and shown["people_why"] == "left" and shown["earlier_count"] == 0
     assert "moved to Friday" not in json.dumps(shown) and "Budget, cancelled" not in json.dumps(shown)
     (calendar,) = cca.listing(db, case.id, people.uma)["calendars"]
