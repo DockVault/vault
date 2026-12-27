@@ -1397,12 +1397,6 @@ def _content_type(mime: Optional[str]) -> str:
     return "text/plain; charset=utf-8" if _browser_runs(safe) else safe
 
 
-def _inline(name: Optional[str]) -> str:
-    from app.api.api_server import _content_disposition
-    value = _content_disposition(name or "file")
-    return "inline" + value[len("attachment"):] if value.startswith("attachment") else value
-
-
 def _open(db, case_id, file_id, current_user, request, x_case_unlock, *, preview=False):
     """Checks 1 to 4 and the stored file opened (case_access.open_file), every refusal recorded and answered."""
     from app.api.api_server import _sign_in_of
@@ -1432,14 +1426,16 @@ def case_file_content(case_id: uuid.UUID, file_id: uuid.UUID, request: Request,
     """A file's bytes, to be shown (never a download of its own: copies leave only through an export). A byte
     range adds no record; the first view of the file in ten minutes is recorded before the first byte."""
     from starlette.concurrency import iterate_in_threadpool
-    from app.api.api_server import _RANGE_WINDOW, _ClosingStreamingResponse, _bearer_credentials
+    from app.api.api_server import (
+        _RANGE_WINDOW, _ClosingStreamingResponse, _bearer_credentials, _content_disposition)
     from app.core import live_session
     from app.services.download_stream import UNSATISFIABLE, ChecksumMismatch, in_parts, parse_byte_range
     limit_statements(db)
     _case, found, download = _open(db, case_id, file_id, current_user, request, x_case_unlock)
     headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
                "Content-Security-Policy": _CONTENT_CSP,
-               "Content-Disposition": _inline(found.item.original_name or found.item.name)}
+               "Content-Disposition": _content_disposition(found.item.original_name or found.item.name or "file",
+                                                      inline=True)}
     media = _content_type(download.mime_type)
     try:
         if download.total_length == 0:

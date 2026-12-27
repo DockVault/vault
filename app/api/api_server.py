@@ -30988,30 +30988,25 @@ def _download_media_type(value: Optional[str]) -> str:
 
 
 def _content_disposition(file_name: str, inline: bool = False) -> str:
-    """Build an RFC 6266 Content-Disposition for a download (``inline`` for a preview the browser shows
-    rather than saves; the name is kept so a Save from the viewer has it). Includes an ASCII-only
-    filename= fallback AND a UTF-8 filename* so non-Latin-1 names (any unicode name —
-    now common since filenames round-trip through at-rest encryption) download correctly
-    instead of raising a header-encoding error (the raw f'filename=\"{name}\"' form 500s
-    on a non-Latin-1 character)."""
+    """The Content-Disposition of a stored file (RFC 6266), for every answer that names one: a vault's own download, a
+    link's, a case's. ``inline`` for one the browser shows rather than saves; the name is kept so a Save from the
+    viewer has it.
+
+    The name stands in it twice: in full as filename* (any letters, percent-encoded), and as filename in ASCII, for
+    programs that read no other (curl among them). Neither form may hold a path separator or a control character, also
+    once decoded: a program that takes the name literally would write outside its folder, and a line end would begin a
+    header of its own."""
     from urllib.parse import quote
-    name = file_name or 'download'
-    # Path separators must reach NEITHER header parameter, and not survive decoding of filename*
-    # either: a non-browser client that honours the suggested filename literally could otherwise be
-    # steered to write outside its target directory. RFC 6266 clients PREFER filename*, so stripping
-    # only the ASCII filename= fallback (the raw name still fed filename*, and %2F decodes back to '/')
-    # was not enough -- strip both separators from the shared name up front.
-    name = name.replace('/', '').replace('\\', '')
-    # ASCII filename= fallback: additionally drop non-ASCII and control chars (incl. CR/LF, which are
-    # ASCII and survive the ascii encode -> header injection) and quotes.
-    ascii_fallback = ''.join(
-        c for c in name.encode('ascii', 'ignore').decode('ascii')
-        if 32 <= ord(c) < 127 and c not in '"'
-    ).strip() or 'download'
-    # RFC 5987 ext-value: percent-encode everything outside attr-char (safe='' -- the default safe='/'
-    # would leave a separator raw). The name is already separator-free; quote handles control chars.
+    name = ''.join(c for c in file_name or '' if c not in '/\\' and ord(c) >= 32 and ord(c) != 127)
+    if not name.strip('. '):
+        name = 'download'                       # what is left names a folder, or nothing
+    plain = ''.join(c for c in name if ord(c) < 127 and c != '"').strip()
+    if not plain.strip('. '):
+        plain = 'download'
+    elif plain.startswith('.') and not name.startswith('.'):
+        plain = 'download' + plain              # nothing but the ending is ASCII: not a hidden file of that name
     kind = 'inline' if inline else 'attachment'
-    return f"{kind}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(name, safe='')}"
+    return f"{kind}; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='', errors='replace')}"
 
 
 
