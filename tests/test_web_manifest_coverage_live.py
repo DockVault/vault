@@ -10,7 +10,8 @@ and compares them with the list:
   rail (Activity and the compliance pages among them, where the account reaches them), and every Settings page
   with the advanced settings shown;
 - the streaming-download service worker, registered the way the app registers it;
-- the script that waits in the app's page for the first post-quantum key, which the page fetches when one is made;
+- the scripts that wait in the app's page until they are needed: for the first post-quantum key, which the page fetches
+  when one is made, and for a call through a media server;
 - the recording notice, and the public link pages /l/, /p/ and /u/, each with a real link made through the API.
 
 The list is the file WEB_MANIFEST names (the list built from the image under test), or else one built from this
@@ -47,8 +48,14 @@ _WM = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = _WM
 _SPEC.loader.exec_module(_WM)
 
-# The step that makes the page fetch the scripts it adds itself.
-LATER = "first post-quantum key"
+# The steps that make the page fetch a script it adds itself, each with what the page then does (static/js/app.js,
+# static/js/media_room.js) and the script it adds.
+LATER = {
+    "first post-quantum key": ("async () => (await eccLib()._newHybridSeed()).length === 32",
+                               "/static/js/vendor/noble/noble-pq.js"),
+    "call through a media server": ("async () => typeof (await MediaRoom.load()).Room === 'function'",
+                                    "/static/js/vendor/livekit/livekit-client.js"),
+}
 # What the browser fetches as code or as what styles a page. A fetch() or XMLHttpRequest is the API; an image is
 # checked only where it is a listed file (an administrator's logo under /brand-assets/ is data, not listed).
 _CODE_TYPES = {"document", "script", "stylesheet", "font", "manifest"}
@@ -244,16 +251,20 @@ def _scripts(page: Page) -> list[str]:
     return page.eval_on_selector_all("script", "els => els.map(e => e.src ? new URL(e.src).pathname : 'inline')")
 
 
-def _use_a_post_quantum_key(page: Page, walk: _Walk, manifest: dict) -> None:
-    """Draw a key as a set-up does: the page then adds the script that waits in it for the first such key."""
-    walk.at(LATER)
+def _need_the_later_scripts(page: Page, walk: _Walk, manifest: dict) -> None:
+    """Draw a key as a set-up does, and begin what a call through a media server begins with: the page then adds the
+    script that waits in it for that, and no other."""
     entry = manifest["pages"]["/static/index.html"]
-    assert entry["later_scripts"] and _scripts(page) == entry["scripts"]
-    assert page.evaluate("async () => (await eccLib()._newHybridSeed()).length") == 32
-    assert sorted(_scripts(page)) == sorted(entry["scripts"] + entry["later_scripts"])
-    for path in entry["later_scripts"]:
+    there = list(entry["scripts"])
+    assert entry["later_scripts"] and _scripts(page) == there
+    for step, (does, path) in LATER.items():
+        walk.at(step)
+        assert page.evaluate(does), step
+        there.append(path)
+        assert sorted(_scripts(page)) == sorted(there), step
         assert page.get_attribute(f'script[src^="{path}"]', "integrity") == (
             "sha384-" + manifest["files"][path]["sha384"]), path
+    assert sorted(there) == sorted(entry["scripts"] + entry["later_scripts"])
 
 
 @pytest.fixture
@@ -335,7 +346,7 @@ def test_the_list_names_every_file_the_pages_load_with_the_served_hash(page: Pag
         # Where the administration has an address of its own, the web address shows a person's pages alone.
         tabs = [] if personal() else _settings_pages(page, walk)
         worker = _register_the_service_worker(page, walk)
-        _use_a_post_quantum_key(page, walk, manifest)
+        _need_the_later_scripts(page, walk, manifest)
 
         walk.at("recording notice")
         page.goto("/recording")
@@ -379,4 +390,5 @@ def test_the_list_names_every_file_the_pages_load_with_the_served_hash(page: Pag
             # A script named as one the page adds later is fetched then, and by no page before.
             for script in manifest["pages"][page_path]["later_scripts"]:
                 assert script in loaded, f"{page_path} may add {script}, which the walk never saw loaded"
-                assert loaded[script]["steps"] == [LATER], (script, loaded[script]["steps"])
+                steps = [step for step, (_, path) in LATER.items() if path == script]
+                assert loaded[script]["steps"] == steps, (script, loaded[script]["steps"])
