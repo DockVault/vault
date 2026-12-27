@@ -516,6 +516,35 @@ def test_a_case_that_ends_between_two_pages_of_earlier_versions_stops_the_export
     assert sum(r.details.get("earlier") or 0 for r in rows) == 4, "the third page was never read"
 
 
+@pytest.mark.parametrize("leaves", ("between two pages", "as the last page is read"))
+def test_a_calendar_that_leaves_the_case_between_its_earlier_versions_stops_the_export(
+        db, people, codes, monkeypatch, leaves):
+    """What is missing is said: the export stops, and never ends as if it had them all. Mutations: whose calendar it is
+    not asked before each page, and a page refused left out without a word: caught."""
+    from test_case_calendar_kept import KEPT, _now, _version
+    event = _event(db, people.olga)
+    case = _covers(db, people, people.olga, people.otto)
+    for revision in range(1, 4):
+        _version(db, event, revision, kept_at=KEPT + revision * HOUR)
+    _now(db, event, 4)
+    monkeypatch.setattr(ce, "KEPT_AT_ONCE", 2)
+    read, was = [], cca.kept_beside
+
+    def narrowed(*a, **kw):
+        if leaves == "between two pages" or kw["offset"] == 2:
+            cases.narrow(db, case, by=people.uma, calendars=_calendars(people.otto))
+            db.commit()
+        read.append(kw["offset"])
+        return [] if leaves == "between two pages" else was(*a, **kw)
+    monkeypatch.setattr(cca, "kept_beside", narrowed)
+    stream = _stream(db, people, case, people.olga)
+    with pytest.raises(ce.Stopped) as stopped:
+        list(stream)
+    stream.close()
+    assert stopped.value.reason == ce.LEFT_CASE
+    assert read == ([0] if leaves == "between two pages" else [0, 2])
+
+
 def test_an_event_deleted_under_a_hold_while_the_export_runs_comes_out_as_deleted(db, people, codes, monkeypatch):
     """Under a hold an event deleted between its listing and its page is not gone: it is kept, and comes out as deleted.
     Mutation: the kept version not looked for (counted gone meanwhile): caught."""

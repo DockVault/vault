@@ -657,3 +657,21 @@ def test_the_notes_a_hold_kept_of_an_event_found_outside_the_dates_are_not_told(
         then = cca.earlier(db, case.id, people.uma, people.olga.id, event.id, offset=versions)
         assert (len(first["earlier"]), len(then["notes"])) == (versions, notes)
         assert first["more"] == (1 if notes else None) and then["more"] is None
+
+
+def test_their_own_kept_notes_of_an_event_they_had_left_are_not_told(db, people):  # noqa: F811
+    """As those that stand are not. Mutation: the kept notes told also of an event they had left: caught."""
+    left, there = _event(db, people.otto, people.olga), _event(db, people.otto, people.olga, at=(AT + HOUR,))
+    for event in (left, there):
+        note = db.get(m.CalendarAnswer, _answer(db, event, people.olga, text="Late"))
+        db.add(m.HeldCalendarAnswer(**{c.name: getattr(note, c.name) for c in m.CalendarAnswer.__table__.columns},
+                                    kept_at=KEPT, kept_reason="replaced"))
+    _gone(db, left, people.olga, since=KEPT + HOUR)
+    case = _case(db, people, people.olga)
+    shown = {e["id"]: (e["left_at"] is not None, e["kept_notes"])
+             for e in _month(db, case, people, people.olga)["events"]}
+    assert shown == {str(left.id): (True, 0), str(there.id): (False, 1)}
+    for event, texts in ((left, []), (there, ["Late"])):
+        page = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
+        read = cca.kept_beside(db, case.id, people.uma, people.olga.id, event.id, 10, notes=True)
+        assert [n["text"] for n in page["notes"]] == [n["text"] for n in read] == texts
