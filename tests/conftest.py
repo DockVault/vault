@@ -1677,6 +1677,7 @@ PERSONAL_SKIPS = {
     "tests/test_access_notices_live.py::test_the_department_paths_each_tell_the_owner_in_the_changes_transaction":
         NO_DEPARTMENT_ACCESS,
     "tests/test_account_change_notices_live.py::test_the_user_is_told_in_the_app[ssh key]": NO_SSH_KEYS,
+    "tests/test_account_change_notices_live.py::test_a_new_password_of_ones_own_is_told_by_email_too": EMAIL_CHANGE_PINNED,
     "tests/test_activity_archive_unread_live.py::test_a_web_process_that_has_just_started_reads_and_exports_an_"
     "archived_day_at_once": PROCESS_SERVES_PEOPLE,
     "tests/test_activity_signal_live.py::test_an_administrator_hears_a_new_row_by_id_and_category_only":

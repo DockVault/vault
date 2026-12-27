@@ -151,9 +151,14 @@ def test_the_user_is_told_by_email(admin, mail):
 @needs_mailpit
 def test_a_new_password_of_ones_own_is_told_by_email_too(admin, mail):
     """An account that keeps nothing else hears of it as well, and a save that changes the address with it writes to
-    the address there was: whoever took the account over would otherwise be the only one told."""
+    the address there was: whoever took the account over would otherwise be the only one told. A vault that can send
+    mail asks for a code sent to the new address; an administrator may have switched that off, and then the two go in
+    one save."""
     from conftest import ApiClient, BASE_URL
     old, new = f"{unique('mine')}@example.com", f"{unique('theirs')}@example.com"
+    asked = {"email_change_requires_verification": admin.get("/settings").json()["email_change_requires_verification"]}
+    switched = admin.put("/settings", json={"email_change_requires_verification": False})
+    assert switched.status_code == 200, switched.text
     user = admin.create_user(email=old)
     try:
         link = admin.post(f"/users/{user['id']}/reset-link").json()["reset_link"]
@@ -173,6 +178,7 @@ def test_a_new_password_of_ones_own_is_told_by_email_too(admin, mail):
                                                                      "Your password was changed"]
     finally:
         admin.delete_user(user["id"])
+        admin.put("/settings", json=asked)
 
 
 @needs_mailpit
