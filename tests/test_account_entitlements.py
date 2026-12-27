@@ -365,7 +365,8 @@ _ZK_EXTRA_ASKED = {("app/api/api_server.py", "_zk_entitled"),
                    ("app/api/api_server.py", "_create_in_turn.recheck"),
                    ("app/api/api_server.py", "update_user"),
                    ("app/core/host_accounts.py", "set_entitlements"),
-                   ("app/core/deployment_profile.py", "reopened")}
+                   ("app/core/deployment_profile.py", "reopened"),
+                   ("app/core/whats_new.py", "_zero_knowledge")}
 # The limits module's names for it (other modules have a ZERO_KNOWLEDGE of their own: a vault type's word), and the
 # names that are the extra's wherever they appear.
 _ZK_EXTRA_CONSTANTS = {"ZERO_KNOWLEDGE", "ZK_DEFAULT_KEY"}
@@ -401,9 +402,9 @@ def _zk_extra_uses(source, rel):
 def test_only_a_create_and_what_changes_or_reports_it_ask_the_zero_knowledge_extra():
     """The guard behind the behaviour above: across the app (the module that defines the extra and the model aside),
     the zero-knowledge extra is named only by the create gate, its recheck, /zk-enabled, the bell's count (which says
-    whether an encryption key is still to be set up), the two that change it and the warning that reports its
-    default, in any spelling: _zk_entitled, account_limits.entitled(..., ZERO_KNOWLEDGE), the column or the default
-    by name."""
+    whether an encryption key is still to be set up), What's new (which tells of such vaults), the two that
+    change it and the warning that reports its default, in any spelling: _zk_entitled,
+    account_limits.entitled(..., ZERO_KNOWLEDGE), the column or the default by name."""
     found = set()
     for path in (ROOT / "app").rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()
