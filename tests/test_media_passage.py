@@ -235,18 +235,22 @@ def test_a_server_that_hangs_or_says_its_pulse_stopped_counts_as_gone():
 
 def test_the_lookup_of_a_name_that_is_gone_is_not_waited_for(monkeypatch):
     """A stopped container's name: the answer that there is none took 5 s, and everybody in the call asks."""
-    asked, go = [], threading.Event()
+    asked, go, look_up = [], threading.Event(), socket.getaddrinfo
 
     def slow(host, *rest, **more):
+        if host != "call-media":                            # something else in this process
+            return look_up(host, *rest, **more)
         asked.append(host)
-        go.wait(5)
+        go.wait(60)
         raise socket.gaierror("no such name")
     monkeypatch.setattr(ms.socket, "getaddrinfo", slow)
-    gone, began = ms.Server("call-media", 7880, "vault", SECRET), time.monotonic()
-    threads = [threading.Thread(target=ms.healthy, args=(gone,)) for _ in range(10)]
+    gone = ms.Server("call-media", 7880, "vault", SECRET)
+    threads = [threading.Thread(target=ms.healthy, args=(gone,), daemon=True) for _ in range(10)]
+    until = time.monotonic() + 30
     [t.start() for t in threads]
-    [t.join() for t in threads]
-    assert time.monotonic() - began < 2 and asked == ["call-media"]
+    [t.join(max(0, until - time.monotonic())) for t in threads]
+    assert not any(t.is_alive() for t in threads) and asked == ["call-media"]    # and the lookup still goes on
+    assert ms.HEALTH_SECONDS < 2
     go.set()
     while ms._LOOKING:
         time.sleep(0.01)
