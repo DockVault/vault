@@ -82,7 +82,11 @@ class Device:
         set_up_a_key(self.page, PASSPHRASE)
 
     def notes(self):
-        self.page.click('.sidebar-item[data-section="notes"]')
+        """The Notes page. Loaded again, the page may stand there already and ask for the passphrase, over the menu."""
+        try:
+            self.page.click('.sidebar-item[data-section="notes"]', timeout=5000)
+        except PlaywrightTimeout:
+            expect(self.page.locator(PROMPT)).to_be_visible()
         expect(self.page.locator("#notes-section")).to_be_visible(timeout=10000)
 
     def passphrase(self):
