@@ -186,6 +186,20 @@ def test_earlier_versions_are_counted_on_the_page_and_read_on_request(db, people
     assert [v["revision"] for v in page1["earlier"] + page2["earlier"]] == [1, 2] and page2["more"] is None
 
 
+def test_a_page_does_not_load_the_texts_of_earlier_versions(db, people, monkeypatch):  # noqa: F811
+    """It counts them; a hold may have kept thousands of one event, each with a text of its own. Mutation: they are
+    loaded with the page: caught."""
+    event = _event(db, people.otto, people.olga)
+    case = _case(db, people, people.olga)
+    for n in range(1, 6):
+        _version(db, event, n, kept_at=KEPT + n * HOUR)
+    _now(db, event, 6)
+    loaded, was = [], cca._versions
+    monkeypatch.setattr(cca, "_versions", lambda db, events: loaded.append(was(db, events)) or was(db, events))
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert shown["earlier_count"] == 5 and [len(rows) for rows in loaded] == [0]
+
+
 def test_without_a_hold_nothing_is_earlier_and_nothing_is_recorded_for_it(db, people):  # noqa: F811
     event = _event(db, people.olga)
     case = _case(db, people, people.olga)

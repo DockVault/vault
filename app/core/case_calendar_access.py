@@ -648,7 +648,8 @@ def _shown(db, person: uuid.UUID, events: List[Theirs]) -> Tuple[List[dict], Lis
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, HeldCalendarAnswer as KA
     ids = [e.id for e in events]
     rows = {e.id: e for e in db.query(CalendarEvent).filter(CalendarEvent.id.in_(ids))}
-    versions, then = _versions(db, events), _kept_people(db, events)
+    # The version shown alone: a hold may have kept thousands beside it, each with its sealed text (_earlier).
+    versions, then = _versions(db, [e._replace(earlier=()) for e in events]), _kept_people(db, events)
     people: Dict[uuid.UUID, list] = {}
     for event, who in db.query(CalendarPerson.event_id, CalendarPerson.user_id).filter(
             CalendarPerson.event_id.in_(ids)).order_by(CalendarPerson.added_at, CalendarPerson.user_id):
