@@ -27210,6 +27210,8 @@ async def send_note(
         db.commit()
     except IntegrityError:
         db.rollback()
+        if db.query(User.id).filter(User.id == recipient_id).first() is None:       # deleted meanwhile
+            raise HTTPException(status_code=404, detail="Recipient not found")
         if made is None or db.query(Note.id).filter(Note.id == made.id).first() is None:
             raise
         raise _note_refused("note_id_taken", "There is a note with this id already. Nothing was sent.")

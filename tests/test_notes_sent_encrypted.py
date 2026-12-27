@@ -2,8 +2,10 @@
 sender's browser and what it refuses, whose keys it hands out, and what becomes of the copy at the person who got it.
 That a copy opens for that person alone is in tests/test_note_copies_js.py; who may send to whom, for this route among
 all others, in tests/test_contacts_reach.py."""
+import ast
 import base64
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +19,9 @@ from app.core import contacts, live_session, note_copies, note_encryption_marker
 from app.core import note_encryption as ne
 
 pytestmark = pytest.mark.unit
+
+TREES = {path.name: ast.parse(path.read_text(encoding="utf-8"))
+         for path in sorted((Path(__file__).resolve().parents[1] / "app").rglob("*.py"))}
 
 
 @pytest.fixture
@@ -340,6 +345,45 @@ def test_a_deleted_recipient_takes_the_copy_along_and_leaves_the_note(town):
     before = row(town, town.note)
     _gone(town, town.ben)
     assert row(town, one) is None and row(town, town.note) == before
+
+
+# --------------------------------------------------------------------------------------------- keys, holds and cases
+
+def test_a_copy_opens_with_the_same_two_keys_after_either_person_renews_their_passphrase(town):
+    """A new passphrase, or a stronger lock around the private key, leaves the public half as it is, and an account's
+    key is never replaced: nothing here writes one but its registration."""
+    sent(town)
+    received = ask(town, town.ben, "GET", "/notes/received")[1]["notes"]
+    before = look(town, town.ben, town.ann)
+    with town.factory() as db:
+        for pair in db.query(m.UserKeyPair):
+            pair.encrypted_private_key = "locked anew"
+        db.commit()
+    assert ask(town, town.ben, "GET", "/notes/received")[1]["notes"] == received
+    assert look(town, town.ben, town.ann) == before
+    made, written = [], []
+    for name, tree in TREES.items():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("UserKeyPair"):
+                made.append(name)
+            targets = node.targets if isinstance(node, ast.Assign) else []
+            written += [name for one in targets if isinstance(one, ast.Attribute) and one.attr == "public_key"]
+    assert (made, written) == (["ecc_router.py"], [])
+
+
+def test_nobodys_own_notes_are_in_a_case_or_a_hold_whoever_can_read_them(town):
+    """Neither a case nor a legal hold reads or keeps the notes of anybody's Notes page, so a copy is as far from them
+    as the note it was made of: what its recipient deletes is gone."""
+    readers = [name for name in TREES if any(word in name for word in ("case", "hold", "kept"))]
+    assert {"case_access.py", "kept_tables.py", "legal_holds.py"} <= set(readers)
+    for name in readers:
+        named = {node.attr if isinstance(node, ast.Attribute) else node.id for node in ast.walk(TREES[name])
+                 if isinstance(node, (ast.Attribute, ast.Name))}
+        named |= {alias.name for node in ast.walk(TREES[name]) if isinstance(node, ast.ImportFrom)
+                  for alias in node.names}
+        assert "Note" not in named, name
+    one, _copy = sent(town)
+    assert ask(town, town.ben, "DELETE", f"/notes/{one}")[0] == 200 and row(town, one) is None
 
 
 # --------------------------------------------------------------------------------------------- an older release

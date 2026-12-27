@@ -130,6 +130,8 @@ NOT_RECORDED = {
     ("app/api/api_server.py", "PUT /notes/{note_id}/beside"):
         "keeps an encrypted version beside the owner's own readable note, which stays the note; the confirmation that "
         "makes it the note is recorded",
+    ("app/api/api_server.py", "POST /notes/public-keys"):
+        "answers with the public keys of people a note may be sent to, and stores nothing; the sending is recorded",
     ("app/api/api_server.py", "PUT /users/me/preferences"):
         "the person's own display preferences (skin, sort order)",
     ("app/api/settings_catalogue_router.py", "POST /settings/catalogue/seen"):
