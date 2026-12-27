@@ -1096,6 +1096,15 @@
         return sayRead(id, next.seq, 0, leaving);
     }
 
+    // The rooms' channels that were read here and left a moment ago, and the vault may not know it yet: what still waits
+    // there is told now, before the numbers of the rooms are asked for (static/js/rooms.js readCounts). A read the vault
+    // keeps not taking is not among them once its pause is over: the numbers are not asked for again and again for it.
+    function leftUntold() {
+        const left = [...S.reads.keys()].filter((id) => S.saying.has(id) && S.channels.has(id) && !readIn(id));
+        left.forEach((id) => sayWaiting(id));
+        return left;
+    }
+
     // Every chat's, as the page is hidden, closes or its session ends. Told, or null when there was nothing to tell.
     function sayAllWaiting() {
         const told = [...S.reads.keys()].map((id) => sayWaiting(id, true)).filter(Boolean);
@@ -4980,7 +4989,7 @@
     }
 
     window.Chat = { start, openPage, reset, openFloat, openConversation, want, mountChannel, unmountChannel,
-        visibleIn, readIn, unsent, unsentTexts, lost, _state: S,
+        visibleIn, readIn, leftUntold, unsent, unsentTexts, lost, _state: S,
         _acts: { send, editMessage, deleteMessage, emptied, loadThread, askSoon, markRead, openConversation } };
 
     // ------------------------------------------------------------------ for the search box (static/js/search.js)

@@ -449,10 +449,22 @@
         R.countTimer = setTimeout(() => { R.countTimer = null; readCounts(); }, wait);
     }
 
+    // The channels that were read here and left, whose reading the vault may not know yet as it is asked for numbers.
+    function leftUntold() {
+        return window.Chat && window.Chat.leftUntold ? window.Chat.leftUntold() : [];
+    }
+
+    // Rooms or channels drawn with the numbers the vault gave with them, counted before such a reading got there: the
+    // page's own stand instead, until the next count.
+    function ownCounts() {
+        if (leftUntold().length) drawCounts();
+    }
+
     async function readCounts() {
         const generation = R.generation;
         R.counting = true;
         R.countedAt = Date.now();
+        leftUntold().forEach((id) => R.readAt.set(id, R.countedAt));
         R.countDraw = Math.random();
         const byMe = R.byMe;                             // what is changed from now on is for the next answer too
         R.byMe = new Set();
@@ -1291,6 +1303,7 @@
             return;
         }
         rooms.forEach((room) => list.appendChild(roomCard(room)));
+        ownCounts();
     }
 
     function roomCard(room) {
@@ -1514,8 +1527,9 @@
             manages(room) ? 'Make one for a part of the work, with the people it needs.'
                 : 'A manager of the room makes them.',
             manages(room) && open ? [btn('btn btn-primary btn-sm', 'New channel', () => newChannel(room))] : []);
-        if (shown) { await showChannel(main, room, shown); return; }
+        if (shown) { ownCounts(); await showChannel(main, room, shown); return; }
         if (window.Chat && window.Chat.unmountChannel) window.Chat.unmountChannel();
+        ownCounts();
         if (!wanted) (turns ? rail : main).appendChild(none());
     }
 

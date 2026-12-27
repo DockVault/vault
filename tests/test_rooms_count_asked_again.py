@@ -21,10 +21,10 @@ FIRST = 400
 AGAIN = 2000
 
 
-def _scenario(name: str) -> dict:
+def _scenario(*said: str, page: str = "rooms_count_page.js") -> dict:
     node = shutil.which("node")
     assert node, "Node is required: the shipped code must not be skipped"
-    done = subprocess.run([node, "tests/js/rooms_count_page.js", name], cwd=ROOT, capture_output=True, text=True,
+    done = subprocess.run([node, f"tests/js/{page}", *said], cwd=ROOT, capture_output=True, text=True,
                           encoding="utf-8", timeout=240)
     assert done.returncode == 0, done.stdout + done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -124,3 +124,31 @@ def test_a_channel_read_here_while_its_count_waits_is_not_new_when_it_comes():
     out = _scenario("read_while_waiting")
     assert out["read"] == {"told": 0, "asked": 1}, out
     assert out["unread"] == {"told": 2, "asked": 2}, "the same message unread is told"
+
+
+@pytest.mark.parametrize("people", [2, 50, 500])
+def test_a_channel_read_and_left_is_not_new_while_its_read_waits_to_be_told(people):
+    """What is read after the first message waits to be told (static/js/chat.js sayUpTo). Another page of the vault in
+    front of the channel meanwhile: its number does not come back, and what was read is not told of again. Mutations:
+    the count asked with the read untold (leftUntold), or what it says of that channel believed (readCounts): caught,
+    each."""
+    out = _scenario(str(people), page="rooms_read_later.js")
+    assert out["here"] and out["before"] == ["read 6"], "the second waits"
+    assert out["news"] == [] and set(out["numbers"]) == {0}, out
+    assert out["sent"][0] == "read 7" and out["sent"].count("read 7") == 1, "told before the next count, and once"
+
+
+@pytest.mark.parametrize("people", [2, 500])
+@pytest.mark.parametrize("to", ["list", "room", "phone"])
+def test_a_list_drawn_after_a_channel_was_read_does_not_show_that_as_new(to, people):
+    """The rooms' cards, the channels of a room opened again, and a phone's list of them. Mutation: they show the
+    numbers the vault gave with them (ownCounts, asked by each): caught, each."""
+    out = _scenario(str(people), to, page="rooms_read_later.js")
+    assert out["here"] and out["cards"] == [""] and out["news"] == [], out
+
+
+def test_a_read_the_vault_keeps_not_taking_does_not_have_the_numbers_asked_for_all_the_while():
+    """Mutation: a channel is among leftUntold as long as its read is said again: caught (a count every two seconds)."""
+    out = _scenario("2", "busy", page="rooms_read_later.js")
+    assert out["sent"].count("read 7") > 2, "said again, and again"
+    assert out["sent"].count("count") <= 4, out["sent"]

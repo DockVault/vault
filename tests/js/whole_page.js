@@ -35,7 +35,7 @@ function load(options) {
         ? (type, fn) => { (heard[type] = heard[type] || []).push(fn); } : quiet);
     define('dispatchEvent', options && options.events
         ? (e) => { (heard[e.type] || []).slice().forEach((fn) => fn(e)); return true; } : () => true);
-    define('matchMedia', () => ({ matches: false, addEventListener: quiet }));
+    define('matchMedia', () => ({ matches: !!(options && options.phone), addEventListener: quiet }));
     const print = console.log.bind(console);
     ['log', 'warn', 'error', 'info', 'debug'].forEach((k) => { console[k] = quiet; });
 
