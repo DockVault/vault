@@ -226,3 +226,23 @@ def test_who_cannot_get_an_encrypted_copy_is_shown_with_the_reason_and_not_chose
     assert got["first"] == [None, "", None, False] and got["second"] == ["b", "Benedict", "key", True]
     assert "Benedict" in got["drawn"] and "code of Benedict" in got["drawn"]
     assert got["readable"] == ["a", "ann", None, True] and got["looks"] == [["a", "b"]]
+
+
+def test_a_note_only_its_owner_can_read_goes_and_comes_through_the_browser_alone():
+    """The page's own requests send and add a readable note only. Mutations: the encrypted one sent, or added, by the
+    request for a readable one: caught."""
+    got = _page(r"""
+    const mine = { ...one, encrypted: true }, came = { ...one, id: 'got', title: 'got', encrypted: true };
+    Object.assign(state, { notes: [mine, two], notesReceived: [came] });
+    global.isCodedCryptoError = () => false;
+    out.asked = [];
+    global.SentNotes = { send: async (form) => { out.asked.push(['send', form.id, form.to]); return true; },
+        add: async (note) => { out.asked.push(['add', note.id]); return out.asked.length > 2; } };
+    openSendNote('one'); to('ben'); await confirmSendNote();
+    out.no = await adoptNote('got'); out.yes = await adoptNote('got');
+    openSendNote('two'); to('ben'); await confirmSendNote();
+    """)
+    assert got["asked"] == [["send", "one", "ben"], ["add", "got"], ["add", "got"]]
+    assert (got["no"], got["yes"]) == (False, True)
+    assert got["said"] == ["ok: Note sent", "ok: Added to your notes", "ok: Note sent"]
+    assert [one[1:3] for one in got["sent"]] == [["/notes/two/send", "ben"]]

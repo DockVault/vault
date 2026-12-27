@@ -115,9 +115,10 @@ def test_one_that_somebody_else_made_is_not_shown_and_names_nobody(did):
 
 def test_a_list_does_not_make_a_note_ones_own_or_somebody_elses(did):
     """What somebody sent never stands among one's own as if one had written it, nor the other way round. Mutation:
-    how a note is opened decided by its own header and not by the list it came in."""
+    how a note is opened decided by its own header and not by the list it came in, or by whether its sender has a key.
+    """
     moved = did["a_list_does_not_make_a_note_ones_own_or_somebody_elses"]
-    assert moved["mine_as_sent"] == NOT_SHOWN
+    assert moved["mine_as_sent"] == moved["mine_as_sent_by_nobody"] == NOT_SHOWN
     assert (moved["copy_as_mine"]["state"], moved["copy_as_mine"]["title"]) == ("failed", "")
     assert moved["copy_as_mine"]["words"].startswith("This note does not open.")
 

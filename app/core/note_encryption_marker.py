@@ -23,7 +23,8 @@ UNDO = ("Only the people themselves can undo it: ask each of them to turn encryp
         "{version} or later runs again they are there as before, and what was written over them is a note of its own.")
 
 # What reads the rows in this tree, as "path:function": the server hands them out, the browser opens them.
-READERS = ("app/api/api_server.py:_note_dict", "static/js/ecc_crypto.js:openNote")
+READERS = ("app/api/api_server.py:_note_dict", "static/js/ecc_crypto.js:openNote",
+           "static/js/ecc_crypto.js:openNoteCopy")
 
 
 def holds(db, now=None) -> bool:

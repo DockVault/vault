@@ -256,7 +256,10 @@ const SCENARIOS = {
         const asSent = { ...mine, sent_from: 'bob', sent_from_user_id: BOB };
         N.sentToMe([asSent]);
         await opened(copy);
-        return { copy_as_mine: await opened(asMine), mine_as_sent: await opened(asSent) };
+        const asSentByNobody = { ...mine, sent_from: 'bob', sent_from_user_id: null };
+        N.sentToMe([asSentByNobody]);
+        return { copy_as_mine: await opened(asMine), mine_as_sent: await opened(asSent),
+            mine_as_sent_by_nobody: await opened(asSentByNobody) };
     },
 
     async one_from_a_later_version_says_so() {
