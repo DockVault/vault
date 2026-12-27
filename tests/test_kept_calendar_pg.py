@@ -1047,6 +1047,21 @@ def test_a_later_case_finds_each_time_somebody_was_in_an_event_that_is_there(w, 
         assert db.query(m.ComplianceCaseEvent).filter_by(case_id=later).count() == had
 
 
+def test_a_deletion_nobody_wrote_down_is_told_without_a_moment(w):  # noqa: F811
+    """Deleted once the hold was released, and whom its case is about had been taken out before: no record ended with
+    the event. A case approved since says that it was deleted and not when, never the moment at which the last kept
+    version went. Mutation: that moment for the deletion: caught."""
+    first = _case(w, w.bob)
+    id_ = _event(w, w.bob, w.cyd)
+    core._change(w, w.ada, id_, 1, w.cyd, words="Without Bob")
+    _release(w, first, legal_holds.utcnow() + timedelta(days=30))
+    _drops(w, id_)
+    later = _case(w, w.cyd, hold=False)
+    assert _approved(w, later) == 1
+    theirs = _read(w, later, w.cyd)[0][id_]
+    assert (theirs.version.revision, theirs.removed) == (1, (None, "deleted"))
+
+
 def test_an_event_that_is_gone_is_counted_where_nobody_knows_which_version_they_saw(w):  # noqa: F811
     """Taken out before the hold, and the event saved again before it: the case says that there is one it cannot show,
     as it does of an event that is there. Mutation: such a row dropped: caught."""

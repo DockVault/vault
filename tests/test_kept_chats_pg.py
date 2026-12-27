@@ -689,3 +689,28 @@ def test_a_later_case_finds_what_an_earlier_hold_kept_of_a_conversation_that_is_
     db.execute(text("UPDATE legal_hold_vaults SET released_at = :n, purge_after = :n"), {"n": before})
     db.commit()
     assert approved((person, olga.id)) is None and kc.purge(sessionmaker(bind=engine), now=late) == 1
+
+
+def test_a_later_case_finds_of_the_channels_that_are_gone_those_of_its_own_rooms_alone(db):
+    """Two rooms under a hold, a channel of each deleted: a case approved since on one of them has that room's channel,
+    and one on somebody who was in neither has none. Mutation: whose room it is not asked: caught."""
+    from app.core import case_chats
+    ada = _person(db, "ada")
+    rooms = [m.Room(id=uuid.uuid4(), enc_name="x", created_by=ada.id) for _ in range(2)]
+    db.add_all(rooms)
+    db.commit()
+    _case(db, *((kc.ROOM_CHATS, room.id) for room in rooms))
+    channels = [_talk(db, ada, room_id=room.id).id for room in rooms]
+    for channel in channels:
+        _say(db, db.get(m.ChatConversation, channel), ada, "said in it")
+        db.execute(text("DELETE FROM chat_conversations WHERE id = :c"), {"c": channel})
+    db.commit()
+
+    def covered(*scope):
+        later = _case(db, scope, hold=False)
+        case_chats.lock(db, later)
+        case_chats.cover(db, later)
+        db.commit()
+        return {(r.conversation_id, r.through) for r in db.query(m.ComplianceCaseChat).filter_by(case_id=later.id)}
+    assert covered(kc.ROOM_CHATS, rooms[0].id) == {(channels[0], "room")}
+    assert covered(kc.PERSON_CHATS, _person(db, "eve").id) == set()
