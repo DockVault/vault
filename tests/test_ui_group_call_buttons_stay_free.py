@@ -45,6 +45,11 @@ NO_SOUND = """(() => {
     // On the prototype: Safari's engine may make navigator.mediaDevices anew, without what was set on it.
     MediaDevices.prototype.getUserMedia = async () => window.__stream(['audio']);
     MediaDevices.prototype.enumerateDevices = async () => [];
+    // WebKit as Playwright builds it for Linux cannot encrypt a call, which Safari can. Nobody joins this one.
+    if (typeof window.RTCRtpScriptTransform !== 'function') {
+        window.RTCRtpScriptTransform = class {};
+        RTCRtpSender.prototype.transform = RTCRtpReceiver.prototype.transform = null;
+    }
 })();"""
 
 # The call's own clocks are stopped, so nothing but this test draws. ``draw`` puts ``people`` persons in the call, each
