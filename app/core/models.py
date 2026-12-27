@@ -1390,6 +1390,29 @@ _sa_event.listen(Vault, 'load', _decrypt_vault_fields)
 _sa_event.listen(Vault, 'refresh', _decrypt_vault_fields)
 
 
+def names_alone(db, table, *where) -> dict:
+    """{id: name} of the vaults, folders or files (``table``) that ``where`` finds, for a list that shows nothing else
+    of them. Each is named as its whole row would be, by the events above: the name sealed at rest is opened, and one
+    that was sealed in the browser or does not open leaves what the plain column holds. But only the name is read and
+    opened, and the key that the keys of all of them come from is derived once."""
+    from app.core.security import is_zk_sealed_name, object_fields_opener
+    if table is File:
+        found = db.query(File.id, File.vault_id, File.original_name, File.enc_name, File.enc_mime)
+    elif table is Folder:
+        found = db.query(Folder.id, Folder.vault_id, Folder.name, Folder.enc_name)
+    else:                                                   # a vault is its own scope
+        found = db.query(Vault.id, Vault.id.label('vault_id'), Vault.name, Vault.enc_name)
+    opened, names = object_fields_opener(), {}
+    for one, vault_id, name, *sealed in found.filter(*where):
+        if sealed[0] and not any(map(is_zk_sealed_name, sealed)):
+            try:
+                name = opened(vault_id, one, sealed[0], 'name')
+            except Exception:  # noqa: BLE001 -- as when the whole row is loaded: the id is logged, never the name
+                print(f"⚠ {table.__name__.lower()} name decrypt failed for {one}")
+        names[one] = name
+    return names
+
+
 # --- Cross-vault-move guard (at-rest AAD integrity) -------------------------
 # Every at-rest blob is bound by AAD to (vault_id, id): the file CONTENT stream
 # (GcmChunkStreamCodec) and the encrypted name/MIME (encrypt_object_field) both

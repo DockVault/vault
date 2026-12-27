@@ -11,7 +11,8 @@ folder or file name; the offline lanes could not see it, because their databases
 Static on purpose: it reads the syntax tree of app/, so it costs nothing and needs no deployment. It looks only
 at what a query projects (the arguments of query, with_entities, add_columns, load_only, values and select),
 never at filters or ordering. How many bytes a field takes as it is stored (long_lists.bytes_of) is not its text, and
-may be asked.
+may be asked. One function reads the columns and opens the names itself, as the events would, for the lists that show
+names alone: models.names_alone (tests/test_share_names_sealed.py says that it names a row as the whole row does).
 """
 import ast
 import pathlib
@@ -45,6 +46,7 @@ SEALED = {
 SEALED_IN_PLACE = {"Note": {"title", "body"}, "NoteLink": {"title_snapshot", "body_snapshot"}}
 SEALED_FIELDS = {**{model: set().union(*by_col.values()) for model, by_col in SEALED.items()}, **SEALED_IN_PLACE}
 
+OPENS_THEM_ITSELF = ("app/core/models.py", "names_alone")
 PROJECTING = {"query", "with_entities", "add_columns", "load_only", "values", "select"}
 
 
@@ -114,14 +116,23 @@ def test_every_model_whose_load_event_opens_a_value_is_listed_here():
         f"the models a load event opens are {sorted(listened)}; this test lists {sorted(SEALED_FIELDS)}")
 
 
+def _lines_of(source, name):
+    """The lines of the one function called ``name`` in ``source``."""
+    one, = [node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == name]
+    return range(one.lineno, one.end_lineno + 1)
+
+
 def test_no_query_in_app_reads_a_sealed_name_as_a_column():
     found = []
     for path in sorted(APP.rglob("*.py")):
-        for line, field in sealed_column_reads(path.read_text(encoding="utf-8"), str(path)):
-            found.append(f"{path.relative_to(ROOT).as_posix()}:{line} {field}")
+        source, where = path.read_text(encoding="utf-8"), path.relative_to(ROOT).as_posix()
+        opened = _lines_of(source, OPENS_THEM_ITSELF[1]) if where == OPENS_THEM_ITSELF[0] else ()
+        for line, field in sealed_column_reads(source, str(path)):
+            if line not in opened:
+                found.append(f"{where}:{line} {field}")
     assert not found, (
         "These queries read a sealed field as a column, which is NULL for a standard vault. Load the whole row "
-        "and read the attribute from it:\n" + "\n".join(found))
+        "and read the attribute from it, or ask models.names_alone for names:\n" + "\n".join(found))
 
 
 @pytest.mark.parametrize("source", [

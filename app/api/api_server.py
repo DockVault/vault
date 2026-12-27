@@ -25268,19 +25268,19 @@ def _share_target_names(db: Session, shares) -> dict:
     "file": {id: original name}}, a file only while it is live, in three queries at most (what _share_dict and
     _shared_with_me_dict read one share at a time).
 
-    Whole rows are loaded, never the name columns alone: a standard vault keeps these names sealed at rest
-    (enc_name, with the plain column NULL), and only loading a whole row opens them."""
+    A standard vault keeps these names sealed at rest, and models.names_alone opens them: nothing else of the vaults,
+    folders and files is read, as nothing else of them is shown."""
+    from app.core.models import names_alone
     vault_ids = {s.vault_id for s in shares if s.vault_id}
     folder_ids = {s.target_folder_id for s in shares if s.target_type == "folder" and s.target_folder_id}
     file_ids = {s.target_file_id for s in shares if s.target_type == "file" and s.target_file_id}
     names = {"vault": {}, "folder": {}, "file": {}}
     if vault_ids:
-        names["vault"] = {v.id: v.name for v in db.query(Vault).filter(Vault.id.in_(vault_ids)).all()}
+        names["vault"] = names_alone(db, Vault, Vault.id.in_(vault_ids))
     if folder_ids:
-        names["folder"] = {f.id: f.name for f in db.query(Folder).filter(Folder.id.in_(folder_ids)).all()}
+        names["folder"] = names_alone(db, Folder, Folder.id.in_(folder_ids))
     if file_ids:
-        names["file"] = {x.id: x.original_name for x in db.query(File).filter(
-            File.id.in_(file_ids), file_expiry.live_clause()).all()}
+        names["file"] = names_alone(db, File, File.id.in_(file_ids), file_expiry.live_clause())
     return names
 
 
