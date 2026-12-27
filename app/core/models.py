@@ -1297,7 +1297,8 @@ from sqlalchemy.orm import attributes as _sa_attributes
 
 
 def _decrypt_file_names(target, *_args):
-    from app.core.security import decrypt_object_field, is_zk_sealed_name
+    from app.core.security import is_zk_sealed_name, object_fields_opener
+    opened = object_fields_opener()                         # one key for the row's three fields
     # The content checksum is sealed at rest for EVERY file (server-computed, never a ZK browser blob),
     # so decrypt it FIRST -- before the name/MIME logic and its ZK early-return, and independently of
     # whether this file has a sealed name. The ETag/MAC derivation and the integrity read the plaintext.
@@ -1306,7 +1307,7 @@ def _decrypt_file_names(target, *_args):
         try:
             _sa_attributes.set_committed_value(
                 target, 'checksum_sha256',
-                decrypt_object_field(target.vault_id, target.id, enc_checksum, 'checksum'))
+                opened(target.vault_id, target.id, enc_checksum, 'checksum'))
         except Exception:  # noqa: BLE001 — never let a decrypt error break a load
             # checksum_sha256 is left None, so the download integrity verifier fails CLOSED (it cannot
             # confirm the streamed bytes). Intentional: the startup key canary already refuses to boot
@@ -1324,7 +1325,7 @@ def _decrypt_file_names(target, *_args):
         return
     if enc_name:
         try:
-            plain = decrypt_object_field(target.vault_id, target.id, enc_name, 'name')
+            plain = opened(target.vault_id, target.id, enc_name, 'name')
             # Sealed rows store only the original name (enc_name); the sanitized `name`
             # column is intentionally collapsed to the same value on read. Nothing relies
             # on `name` holding the distinct sanitized form (storage keys off the UUID,
@@ -1339,7 +1340,7 @@ def _decrypt_file_names(target, *_args):
         try:
             _sa_attributes.set_committed_value(
                 target, 'mime_type',
-                decrypt_object_field(target.vault_id, target.id, enc_mime, 'mime'))
+                opened(target.vault_id, target.id, enc_mime, 'mime'))
         except Exception:  # noqa: BLE001
             print(f"⚠ file mime decrypt failed for {getattr(target, 'id', None)}")
 
@@ -1361,7 +1362,8 @@ def _decrypt_folder_name(target, *_args):
 
 
 def _decrypt_vault_fields(target, *_args):
-    from app.core.security import decrypt_object_field, is_zk_sealed_name
+    from app.core.security import is_zk_sealed_name, object_fields_opener
+    opened = object_fields_opener()
     # Standard vaults seal both name and description at rest server-side; a ZK vault's enc_name /
     # enc_description are browser-encrypted under the vault DEK (zk2:) and MUST be left opaque — the
     # plaintext `name`/`description` columns stay whatever they held (a label / NULL), and the browser
@@ -1374,7 +1376,7 @@ def _decrypt_vault_fields(target, *_args):
             # Keyed per-vault: a vault is its own scope, so (vault_id, obj_id) is (id, id).
             _sa_attributes.set_committed_value(
                 target, _field,
-                decrypt_object_field(target.id, target.id, _blob, _field))
+                opened(target.id, target.id, _blob, _field))
         except Exception:  # noqa: BLE001 — never let a decrypt error break a load (SFTP dir name guard)
             # Log the id (never the plaintext); the value is left as-is rather than blanked.
             print(f"⚠ vault {_field} decrypt failed for {getattr(target, 'id', None)}")
@@ -3004,21 +3006,23 @@ from sqlalchemy.orm import object_session as _object_session  # noqa: E402
 
 def _decrypt_note_fields(target, *_args):
     from app.core.database import carries
-    from app.core.security import decrypt_note_field, is_note_sealed
+    from app.core.security import is_note_sealed, note_fields_opener
+    opened = note_fields_opener()
     for _field in ('title', 'body'):
         _v = getattr(target, _field, None)
         if is_note_sealed(_v):
             carries(_object_session(target), _v)
             try:
                 _sa_attributes.set_committed_value(
-                    target, _field, decrypt_note_field(target.id, _v, _field))
+                    target, _field, opened(target.id, _v, _field))
             except Exception:  # noqa: BLE001 — marker-prefixed non-seal / wrong key: read as-is
                 pass
 
 
 def _decrypt_notelink_snapshot(target, *_args):
     from app.core.database import carries
-    from app.core.security import decrypt_note_field, is_note_sealed
+    from app.core.security import is_note_sealed, note_fields_opener
+    opened = note_fields_opener()
     for _field in ('title_snapshot', 'body_snapshot'):
         # Only what was read: a list that leaves the long text out (defer) must not fetch it here, a row at a time.
         # Asked for later, it comes with a 'refresh', which decrypts it then.
@@ -3027,7 +3031,7 @@ def _decrypt_notelink_snapshot(target, *_args):
             carries(_object_session(target), _v)
             try:
                 _sa_attributes.set_committed_value(
-                    target, _field, decrypt_note_field(target.id, _v, _field))
+                    target, _field, opened(target.id, _v, _field))
             except Exception:  # noqa: BLE001
                 pass
 
@@ -3651,7 +3655,8 @@ def _decrypt_chunked_session_name(target, *_args):
     the load. Registered on BOTH load and refresh: expire_on_commit re-reads the attribute after the
     session's TTL-push commit, so refresh must restore it too or completion would store a wrong name.
     """
-    from app.core.security import decrypt_object_field, is_zk_sealed_name
+    from app.core.security import is_zk_sealed_name, object_fields_opener
+    opened = object_fields_opener()
     enc_name = getattr(target, 'enc_name', None)
     enc_mime = getattr(target, 'enc_mime', None)
     if not enc_name and not enc_mime:
@@ -3662,14 +3667,14 @@ def _decrypt_chunked_session_name(target, *_args):
         try:
             _sa_attributes.set_committed_value(
                 target, 'filename',
-                decrypt_object_field(target.vault_id, target.id, enc_name, 'name'))
+                opened(target.vault_id, target.id, enc_name, 'name'))
         except Exception:  # noqa: BLE001 — never let a decrypt error break a load
             print(f"⚠ upload-session name decrypt failed for {getattr(target, 'id', None)}")
     if enc_mime:
         try:
             _sa_attributes.set_committed_value(
                 target, 'mime_type',
-                decrypt_object_field(target.vault_id, target.id, enc_mime, 'mime'))
+                opened(target.vault_id, target.id, enc_mime, 'mime'))
         except Exception:  # noqa: BLE001
             print(f"⚠ upload-session mime decrypt failed for {getattr(target, 'id', None)}")
 

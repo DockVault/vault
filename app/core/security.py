@@ -1024,16 +1024,34 @@ def _name_blind_index_root():
     ).derive(_runtime_settings().encryption_key.encode())
 
 
-def _name_object_key(vault_id, obj_id) -> bytes:
+def _name_object_key(vault_id, obj_id, root: Optional[bytes] = None) -> bytes:
     return HKDF(
         algorithm=hashes.SHA256(), length=32,
         salt=b'dockvault-name-obj-v1',
         info=_uuid_bytes(vault_id) + _uuid_bytes(obj_id),
-    ).derive(_name_encryption_root())
+    ).derive(root or _name_encryption_root())
 
 
 def _name_field_aad(field: str, vault_id, obj_id) -> bytes:
     return b'dockvault-field:' + field.encode() + b':' + _uuid_bytes(vault_id) + _uuid_bytes(obj_id)
+
+
+def _opener(root_of, key_of, aad_of, marker: str = ''):
+    """Opens sealed fields one after the other: (the ids of the row, the sealed text, the field) -> the text. The key
+    that every row's key comes from is derived once, and the key of a row once for its fields that follow each other,
+    when the first of them is opened. For the fields of one row, or for the rows of one list while it is made: the keys
+    are held by what this returns and by nothing else, so it is kept no longer than that."""
+    root = row = aesgcm = None
+
+    def opened(*asked) -> str:
+        nonlocal root, row, aesgcm
+        *of, token, field = asked
+        raw = base64.b64decode(token[len(marker):])
+        if of != row:
+            root = root or root_of()
+            row, aesgcm = of, AESGCM(key_of(*of, root))
+        return aesgcm.decrypt(raw[:_GCM_NONCE_SIZE], raw[_GCM_NONCE_SIZE:], aad_of(field, *of)).decode('utf-8')
+    return opened
 
 
 def encrypt_object_field(vault_id, obj_id, plaintext: str, field: str) -> str:
@@ -1048,10 +1066,12 @@ def encrypt_object_field(vault_id, obj_id, plaintext: str, field: str) -> str:
 
 def decrypt_object_field(vault_id, obj_id, token: str, field: str) -> str:
     """Inverse of encrypt_object_field. Raises on tamper / wrong object."""
-    raw = base64.b64decode(token)
-    nonce, ct = raw[:_GCM_NONCE_SIZE], raw[_GCM_NONCE_SIZE:]
-    aesgcm = AESGCM(_name_object_key(vault_id, obj_id))
-    return aesgcm.decrypt(nonce, ct, _name_field_aad(field, vault_id, obj_id)).decode('utf-8')
+    return object_fields_opener()(vault_id, obj_id, token, field)
+
+
+def object_fields_opener():
+    """decrypt_object_field for several fields one after the other (_opener)."""
+    return _opener(_name_encryption_root, _name_object_key, _name_field_aad)
 
 
 # --- Note content sealing (personal notes + their public-link snapshots) ---------------------
@@ -1070,11 +1090,11 @@ def _note_encryption_root():
     ).derive(_runtime_settings().encryption_key.encode())
 
 
-def _note_object_key(row_id) -> bytes:
+def _note_object_key(row_id, root: Optional[bytes] = None) -> bytes:
     return HKDF(
         algorithm=hashes.SHA256(), length=32,
         salt=b'dockvault-note-obj-v1', info=_uuid_bytes(row_id),
-    ).derive(_note_encryption_root())
+    ).derive(root or _note_encryption_root())
 
 
 def _note_field_aad(field: str, row_id) -> bytes:
@@ -1100,10 +1120,12 @@ def encrypt_note_field(row_id, plaintext: str, field: str) -> str:
 def decrypt_note_field(row_id, token: str, field: str) -> str:
     """Inverse of encrypt_note_field (`token` includes the marker). Raises on tamper / wrong row /
     a marker-prefixed value that is not actually a seal."""
-    raw = base64.b64decode(token[len(_NOTE_SEAL_PREFIX):])
-    nonce, ct = raw[:_GCM_NONCE_SIZE], raw[_GCM_NONCE_SIZE:]
-    aesgcm = AESGCM(_note_object_key(row_id))
-    return aesgcm.decrypt(nonce, ct, _note_field_aad(field, row_id)).decode('utf-8')
+    return note_fields_opener()(row_id, token, field)
+
+
+def note_fields_opener():
+    """decrypt_note_field for several fields one after the other (_opener)."""
+    return _opener(_note_encryption_root, _note_object_key, _note_field_aad, _NOTE_SEAL_PREFIX)
 
 
 
