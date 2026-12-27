@@ -352,7 +352,8 @@ def test_who_left_and_what_changed_after_is_told_by_what_the_triggers_kept(w):  
         his, hers = (cca.standing(db, row, who, [id_])[id_] for who in (w.bob, w.ada))
         assert (his.version.revision, his.changed_after, his.removed[0]) == (1, (changed,), deleted)
         assert (hers.version.revision, hers.changed_after) == (2, None)
-        ((told,), _sealed), ((shown,), _too) = (cca._shown(db, who, [e]) for who, e in ((w.ada, hers), (w.bob, his)))
+        ((told,), _sealed), ((shown,), _too) = (
+            cca._shown(db, row, who, [e]) for who, e in ((w.ada, hers), (w.bob, his)))
         assert [(p["id"], p["at"], p["taken_out"]) for p in told["had_left"]] == [
             (str(w.bob), left.isoformat() + "Z", False)] and shown["had_left"] is None
 

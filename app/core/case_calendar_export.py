@@ -151,6 +151,8 @@ def as_kept(event: dict, username: Optional[str]) -> Optional[str]:
                     "its words if it lies outside them." if many == 1 else
                     f"A legal hold kept {many} earlier versions of it that may lie within the dates: they follow, and "
                     "one that lies outside them is without its words.")
+        if event.get("kept_notes"):
+            said.append(f"The same goes for the notes written to {'it' if many == 1 else 'them'}.")
         return " ".join(said)
     if since:
         said.append(f"Moved out of the case's dates {_when(since['at'])}, to {_is_now(since)}.")
@@ -229,12 +231,19 @@ def event_text(event: dict, username: Optional[str]) -> str:
 
 
 def _note_text(note: dict, event: dict) -> str:
+    if note["why"] == access.OUTSIDE:
+        return (f"{INDENT}a note ({_gone(note)}): written to an earlier version that took place outside the case's "
+                "dates, so what it says and who wrote it are not in this export")
     said = _NOTE_WHY[note["why"]] if note["why"] else _indented(note["text"], INDENT * 2)
     if note["proposes"]:
         said += f"{' ' if said else ''}(suggests {_time(note['proposes'], event['all_day'])})"
-    gone = (f", {'written over' if note['removed_why'] == access.REPLACED else 'deleted'} "
-            f"{_when(note['removed_at'])}, kept by a legal hold") if note.get("removed_why") else ""
+    gone = f", {_gone(note)}" if note.get("removed_why") else ""
     return f"{INDENT}{_name(note['username'])} wrote ({_answers([note], event)}{gone}): {said}"
+
+
+def _gone(note: dict) -> str:
+    return (f"{'written over' if note['removed_why'] == access.REPLACED else 'deleted'} {_when(note['removed_at'])}, "
+            "kept by a legal hold")
 
 
 def kept_text(what: str, kept: dict, event: dict) -> str:

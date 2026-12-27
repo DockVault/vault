@@ -197,8 +197,9 @@ def test_what_the_triggers_keep_is_what_the_case_shows(db, people):  # noqa: F81
 
 def test_an_event_given_another_time_within_its_month_under_a_hold_is_not_lost(db, people):  # noqa: F811
     """The whole way, by what the triggers keep: the vault is told the month alone, the case covers some days of it, and
-    the event is saved again on another day. It stays in the list without its words, and the version of before is told,
-    with the note of before not. Mutation: only counted, as without a hold: caught."""
+    the event is saved again on another day. It stays in the list without its words, and the version of before is told
+    with the note written to it; one written to the event as it is now is not. Mutation: only counted, as without a
+    hold: caught."""
     event = _event(db, people.otto, people.olga, at=(datetime(2027, 5, 10, 9),), months=[MAY, MAY], title="The 10")
     _answer(db, event, people.olga, text="I will be there")
     case = _case(db, people, people.olga, files_from=datetime(2027, 5, 9), files_to=datetime(2027, 5, 15))
@@ -207,15 +208,20 @@ def test_an_event_given_another_time_within_its_month_under_a_hold_is_not_lost(d
     db.commit()
     later = datetime(2027, 5, 20, 9)
     _again(db, event, (later, later + HOUR, 0), months=[MAY, MAY], title="The 20")
-    db.query(m.CalendarAnswer).filter_by(event_id=event.id).delete()
-    db.commit()
+    for again in (True, False):
+        db.query(m.CalendarAnswer).filter_by(event_id=event.id).delete()
+        db.commit()
+        if again:
+            _answer(db, event, people.olga, text="Not on the 20th", revision=event.revision)
     out = _month(db, case, people, people.olga)
     (shown,) = out["events"]
     assert (shown["id"], shown["why"], shown["earlier_count"], shown["kept_notes"], out["outside"]) == (
-        str(event.id), cca.OUTSIDE, 1, 0, 0) and "The 20" not in json.dumps(out)
+        str(event.id), cca.OUTSIDE, 1, 1, 0) and "The 20" not in json.dumps(out)
     kept = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
     assert [(v["title"], v["organiser"]["username"]) for v in kept["earlier"]] == [("The 10", "otto")]
-    assert kept["more"] is None and db.query(m.HeldCalendarAnswer).count() == 1
+    assert kept["more"] == 1 and db.query(m.HeldCalendarAnswer).count() == 2
+    kept = cca.earlier(db, case.id, people.uma, people.olga.id, event.id, offset=1)
+    assert ([n["text"] for n in kept["notes"]], kept["more"]) == (["I will be there"], None)
 
 
 @pytest.mark.parametrize("seed", range(4, 8))

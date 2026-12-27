@@ -86,20 +86,27 @@ Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows wh
 - **An event that turns out to take place outside the dates stays in the list where the hold kept earlier versions of
   it.** The vault was told only its months, so nobody knows before they are open whether one of them lies within the
   dates: counted alone, an event given another time under a hold would be out of the case unseen. The entry has no words
-  and no people (`outside`, with `organiser`, `state`, `people` and `answers` empty and no notes) and says it: "It now
+  and no people (`outside`, with `organiser`, `state`, `people` and `answers` empty) and says it: "It now
   takes place outside the case's dates, so what it says, who is in it and what was written with the answers are not
   shown. A legal hold kept 2 earlier versions of it that may lie within the dates: open them to see." The months beside
   it are those it takes place in now, or last did, also where it was moved to another month since. Of one that was
   deleted, or that the person had left, it says so of the last version kept. The earlier versions are asked for as those
   of any other event. One within the dates shows its words and people, and who organised it; one outside them stands
-  there without, since the list was counted before it was open. The notes the hold kept are not given, as they go with
-  the event shown. Where the hold kept nothing earlier, the event is only counted.
+  there without, since the list was counted before it was open. Where the hold kept nothing earlier, the event is only
+  counted.
+- **A note written over or deleted is told when the version it was written to is.** An answer carries the revision it
+  was given to, so nothing is guessed. Not told, and not counted, is one written to a version outside the dates: to the
+  event after it was moved out of them, also where it came back, and to the present version of one that was found
+  outside. Such an event tells the notes to its earlier versions (`kept_notes`). Where the vault was told only the
+  months of a version, its text is opened before the notes to it: if it lies outside the dates, the note stands there
+  as the version does, without its words, who wrote it and what they answered, and its key is not opened. A note to a
+  version that nobody kept, one of before the hold, goes with the version shown, unless that lies outside the dates.
 - Which versions are the person's goes by each time they were in the event: one that stood while they were away was
   never theirs, nor one that went before they came in. Where the record does not know their last version, none is shown.
 - An event counts within the case's dates when any version kept from the person's time in it took place within them.
   Where its present times do not, the case shows the latest version that did, whole, and of the event as it is now only
   where it went and whether it was changed since (`moved`): not its present text, place or answers, whose key is not
-  opened, nor a note the hold kept that was written to a later version than the one shown. The record of the read names such events (`kept_version_ids`), and the person's page says how many.
+  opened. The record of the read names such events (`kept_version_ids`), and the person's page says how many.
 - A kept version's key is the copy the hold kept (`readers.open_kept_copies`), opened for the case alone and recorded
   first as a live one is.
 - **It need not be a hold of the case itself.** A case shows the versions kept of its people within its dates also where

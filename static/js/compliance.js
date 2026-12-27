@@ -2735,7 +2735,9 @@
                 : e.removed_why ? 'The last version that a legal hold kept took' : 'It now takes')
                 + ' place outside the case\'s dates, so what it says, who is in it and what was written with the answers are not shown.',
                 'A legal hold kept ' + (one ? 'one earlier version' : e.earlier_count + ' earlier versions')
-                + ' of it that may lie within the dates: open ' + (one ? 'it' : 'them') + ' to see.'].filter(Boolean).join(' ');
+                + ' of it that may lie within the dates'
+                + (e.kept_notes ? ', and ' + plural(e.kept_notes, 'note') + ' written to ' + (one ? 'it' : 'them') : '')
+                + ': open ' + (one && !e.kept_notes ? 'it' : 'them') + ' to see.'].filter(Boolean).join(' ');
         }
         return [deleted,
             e.moved_since && 'Moved out of the case\'s dates ' + when(e.moved_since.at) + ', to '
@@ -2824,9 +2826,10 @@
             rows.append(...(out.earlier || []).map((v) => {
                 const one = el('div', 'cmp-calendar-version text-sm');
                 one.dataset.revision = v.revision;
-                const name = v.title || (v.why ? 'A version that is not shown' : 'No title');
+                const name = v.title || (v.why ? 'An earlier version, not shown' : 'No title');
                 one.appendChild(el('strong', null, name));
-                one.appendChild(el('span', 'cmp-chat-mark text-sm', ' as it stood until ' + when(v.until)
+                one.appendChild(el('span', 'cmp-chat-mark text-sm',
+                    (v.why && !v.title ? ' · it stood until ' : ' as it stood until ') + when(v.until)
                     + (v.state === 'cancelled' ? ' · cancelled' : '')));
                 const taking = (v.times || []).filter((t) => t[2] === TAKES_PLACE);
                 (taking.length ? taking : v.times || []).slice(0, TIMES_SHOWN)
@@ -2841,9 +2844,15 @@
                 return one;
             }), ...(out.notes || []).map((n) => {
                 const line = el('div', 'cmp-calendar-note cmp-calendar-kept-note text-sm');
+                const gone = (n.removed_why === 'replaced' ? 'written over ' : 'deleted ') + when(n.removed_at);
+                if (n.why === 'outside') {
+                    line.appendChild(el('strong', null, 'A note, not shown'));
+                    line.appendChild(el('span', null, ' (' + gone
+                        + '): it was written to a version that took place outside the case\'s dates.'));
+                    return line;
+                }
                 line.appendChild(el('strong', null, n.username || 'a deleted account'));
-                line.appendChild(el('span', 'cmp-chat-text', ' (' + answersText([n], e) + ', '
-                    + (n.removed_why === 'replaced' ? 'written over ' : 'deleted ') + when(n.removed_at) + '): '
+                line.appendChild(el('span', 'cmp-chat-text', ' (' + answersText([n], e) + ', ' + gone + '): '
                     + (n.why ? (n.why === 'people_only' ? 'only its people can read this' : 'could not be opened')
                         : [n.text, n.proposes && 'suggests ' + timeText(n.proposes, e.all_day)]
                             .filter(Boolean).join(' · '))));

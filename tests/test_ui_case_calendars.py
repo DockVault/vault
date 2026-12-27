@@ -65,7 +65,7 @@ for e in given["events"]:
 for a in given["answers"]:
     id_, note = uuid.UUID(a["id"]), base64.b64decode(a["text"])
     db.add(m.CalendarAnswer(id=id_, event_id=uuid.UUID(a["event"]), user_id=uuid.UUID(a["by"]), answer=a["answer"],
-                            revision=1, number=1, time_at=moment(-1), readers="server", sealed_note=note,
+                            revision=a["revision"], number=1, time_at=moment(-1), readers="server", sealed_note=note,
                             sealed_organiser_key="k", organiser_key_sha384="0", sealed_own_key="k",
                             own_key_sha384="0", sender_key="s"))
     copy("answer", id_, note, a["key"])
@@ -89,10 +89,11 @@ def _event(by, *people, at, long=timedelta(hours=1), readers="server", told=True
             **_sealed("event", said, by, id_, 1 if readers == "server" else 0)}
 
 
-def _answer(event, by, answer, text):
+def _answer(event, by, answer, text, revision=1):
     id_ = str(uuid.uuid4())
-    words = dict(answer=answer, time=-1, revision=1, to=None, text=text, proposes=None)
-    return {"id": id_, "event": event["id"], "by": by, "answer": answer, **_sealed("note", words, by, event["id"], 1)}
+    words = dict(answer=answer, time=-1, revision=revision, to=None, text=text, proposes=None)
+    return {"id": id_, "event": event["id"], "by": by, "answer": answer, "revision": revision,
+            **_sealed("note", words, by, event["id"], 1)}
 
 
 @pytest.fixture(scope="module")
@@ -566,6 +567,8 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
         version = changed.locator('.cmp-calendar-version[data-revision="1"]')
         expect(version).to_contain_text("Plans", timeout=15000)
         expect(version).to_contain_text("Room 1")
+        expect(changed).to_contain_text("Organised by")
+        expect(version).not_to_contain_text("Organised by")         # the event itself says it
         expect(changed.locator(".cmp-calendar-earlier-open")).to_be_hidden()
 
         deleted = _row(page, gone)
@@ -608,14 +611,18 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
 def test_an_event_given_another_time_outside_the_dates_names_the_versions_kept_of_it(browser: Browser, admin, world):
     """The vault was told only its month, of which the case covers some days: its text says that it takes place on
     another. Under a hold it stays in the list with that and how many earlier versions were kept, and with nothing it
-    says; opened, the one within the dates is told and the other one is not. Where nothing was kept it is counted."""
+    says; opened, the one within the dates is told with the note written to it, and the other one and its note are not.
+    Of one she had left it says so of the last version she saw. Where nothing was kept it is counted. One that only its
+    people can open, of which the vault knows the month alone, says that the vault was not told when."""
     olga, otto = world["olga"], world["otto"]
     uma, uma_c, codes = new_auditor_account(admin)
     grant_right(world["admins"], uma["id"])
     later = HERE.replace(day=20)
-    plans, gone, never = (_event(otto["id"], olga["id"], at=at, told=False, title=title) for at, title in (
-        (HERE, "Plans"), (HERE + timedelta(days=1), "Offsite"), (later, "Never within")))
-    mine, said = [plans, gone, never], _answer(plans, olga["id"], "yes", "Count me in")
+    plans, gone, never, lunch = (_event(otto["id"], olga["id"], at=at, told=False, title=title) for at, title in (
+        (HERE, "Plans"), (HERE + timedelta(days=1), "Offsite"), (later, "Never within"), (HERE, "Lunch")))
+    closed = _event(otto["id"], olga["id"], at=HERE, told=False, readers="nobody", title="For us alone")
+    mine, said = [plans, gone, never, lunch, closed], _answer(plans, olga["id"], "yes", "Count me in")
+    after = _answer(plans, olga["id"], "no", "Not on that day", revision=2)
     in_api_container(SEED.format(given=json.dumps({"events": mine, "answers": [said]})))
     case = approved_case(world["admins"], (uma, uma_c, codes), [], hold=True,
                          files_from=HERE.replace(day=5, hour=0, tzinfo=None).isoformat(),
@@ -627,8 +634,14 @@ def test_an_event_given_another_time_outside_the_dates_names_the_versions_kept_o
     try:
         in_api_container(AFTER.format(given=json.dumps({"left": [], "deleted": [gone["id"]], "saved": [
             _again(plans, at=later, title="Plans, later"),
+            _again(gone, at=later, title="Offsite, later"),
+            _again(lunch, at=later, title="Lunch, later")]})))
+        psql(f"DELETE FROM calendar_answers WHERE id = '{said['id']}'")
+        in_api_container(SEED.format(given=json.dumps({"events": [], "answers": [after]})))
+        psql(f"DELETE FROM calendar_answers WHERE id = '{after['id']}'")
+        in_api_container(AFTER.format(given=json.dumps({"left": [[lunch["id"], olga["id"]]], "deleted": [], "saved": [
             _again(plans, at=later + timedelta(days=2), number=3, title="Plans, later still", place="Room 9"),
-            _again(gone, at=later, title="Offsite, later")]})))
+            _again(lunch, at=later, number=3, title="Lunch, without her")]})))
         _login(page, uma, codes)
         _compliance(page)
         page.locator(f'.cmp-case-row[data-case-id="{case["id"]}"]').click()
@@ -640,8 +653,8 @@ def test_an_event_given_another_time_outside_the_dates_names_the_versions_kept_o
         expect(row.locator(".cmp-chat-who strong")).to_have_text("An event outside the case's dates", timeout=15000)
         expect(row.locator(".cmp-calendar-kept")).to_have_text(
             "It now takes place outside the case's dates, so what it says, who is in it and what was written with the "
-            "answers are not shown. A legal hold kept 2 earlier versions of it that may lie within the dates: open "
-            "them to see.")
+            "answers are not shown. A legal hold kept 2 earlier versions of it that may lie within the dates, and 2 "
+            "notes written to them: open them to see.")
         expect(row.locator(".cmp-calendar-months")).to_have_text(f"In {HERE:%B} {HERE:%Y}.")
         for word in ("Plans", "Room 9", otto["_username"], olga["_username"], "Organised by"):
             expect(row).not_to_contain_text(word)
@@ -652,10 +665,29 @@ def test_an_event_given_another_time_outside_the_dates_names_the_versions_kept_o
         expect(first).to_contain_text(f"{HERE:%b} 10, {HERE:%Y}")
         for word in ("Organised by", otto["_username"], olga["_username"]):
             expect(first).to_contain_text(word)
-        expect(second).to_contain_text("A version that is not shown")
+        expect(second.locator("strong").first).to_have_text("An earlier version, not shown")
+        expect(second.locator(".cmp-chat-mark")).to_have_text(re.compile(r"^ · it stood until .*20\d\d"))
         expect(second).to_contain_text("It took place outside the case's dates, so what it says is not shown.")
         for word in ("later", "Organised by", "In it"):
             expect(second).not_to_contain_text(word)
+        row.get_by_role("button", name="More").click()
+        notes = row.locator(".cmp-calendar-kept-note")
+        expect(notes).to_have_count(2, timeout=15000)
+        expect(notes.nth(0)).to_contain_text("Count me in")
+        expect(notes.nth(1)).to_have_text(re.compile(
+            r"^A note, not shown \(deleted .*20\d\d.*\): it was written to a version that took place outside the case's "
+            r"dates\.$"))
+        expect(row).not_to_contain_text("Not on that day")
+
+        left = _row(page, lunch)
+        expect(left.locator(".cmp-calendar-kept")).to_have_text(re.compile(
+            f"^The last version that {olga['_username']} saw and a legal hold kept took place outside the case's dates, "
+            r"so .* are not shown\. A legal hold kept one earlier version of it that may lie within the dates: open it "
+            r"to see\.$"))
+        alone = _row(page, closed)
+        expect(alone.locator(".cmp-chat-who strong")).to_have_text("An event that only its people can read")
+        expect(alone.locator(".cmp-calendar-months")).to_have_text(
+            f"In {HERE:%B} {HERE:%Y}. The vault was not told when.")
 
         deleted = _row(page, gone)
         expect(deleted.locator(".cmp-calendar-kept")).to_have_text(re.compile(
@@ -672,4 +704,4 @@ def test_an_event_given_another_time_outside_the_dates_names_the_versions_kept_o
     finally:
         _close(page)
         forget_grants(uma["id"])
-        _forget(case, mine, said)
+        _forget(case, mine, said, after)
