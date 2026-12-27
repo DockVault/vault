@@ -102,6 +102,7 @@ WRITE_BUFFER = 32 * KiB
 ANSWER_PIECE = 256 * KiB
 SIP = 64 * KiB                    # what is read of a connection with TLS at once. No more is read while so much
 UNREAD = 32 * KiB                 # stands there undeciphered: two of its records, for a part of one would wait for ever
+SIPS_FROM = 8                     # and it is so once there are this many; for a few, uvloop's own way is less work
 # The parser is given no more than this at once, but for a body whose length is known.
 PIECE = 16 * KiB
 # Every head ends with these four bytes, and so does every body sent in chunks: the parser refuses any other line end.
@@ -115,7 +116,8 @@ TURN_SECONDS = 0.002
 # answer that waits, the file it is read from. Measured on a container of 512 MiB with all of its places taken: 350 KiB
 # for a body that is refused or not whole, 640 for a reader that reads nothing, what the system holds for it included;
 # an open page's WebSocket 75, which is why four of those have one place. A piece of an upload on its way holds no more
-# than that in this process, by SIP, UNREAD and upload_chunk_crypto.HELD_BY_A_PIECE: a test adds them up.
+# than that in this process, by SIP, UNREAD and upload_chunk_crypto.HELD_BY_A_PIECE: a test adds them up. What the first
+# few (SIPS_FROM) hold beyond it is less than SHORT_BEFORE keeps free.
 PER_CONNECTION = 640 * KiB
 SOCKETS_A_PLACE = 4
 LEAST, MOST = 64, 4096
@@ -226,10 +228,11 @@ def _is_loopback(host: str) -> bool:
 
 class Place:
     """One connection, from its accept to its end."""
-    __slots__ = ("raw", "source", "since", "http", "_book", "_over", "_dropped")
+    __slots__ = ("raw", "source", "since", "http", "sips", "_book", "_over", "_dropped")
 
     def __init__(self, book, raw, source, now):
         self.raw, self.source, self.since, self.http, self._book = raw, source, now, None, book
+        self.sips = len(book.places) >= SIPS_FROM
         self._over = self._dropped = False
 
     def gone(self) -> None:
@@ -804,7 +807,7 @@ class Door(asyncio.BufferedProtocol):
                 self.loop, self.http, self.context, waiter, server_side=True,
                 ssl_handshake_timeout=HANDSHAKE_SECONDS, ssl_shutdown_timeout=GOODBYE_SECONDS)
             tls.place = place
-            raw.set_protocol(_Sips(tls))
+            raw.set_protocol(_Sips(tls) if place.sips else tls)
             tls.connection_made(raw)
             if self.early:
                 tls.get_buffer(EARLY)[:len(self.early)] = self.early
@@ -1004,8 +1007,8 @@ class RequestGuard(HttpToolsProtocol):
         self._line = _Line(transport)
         self.flow = _Flow(self._line)
         transport.set_write_buffer_limits(high=WRITE_BUFFER)
-        if hasattr(transport, "set_read_buffer_limits"):            # it is TLS, and reads on up to 256 KiB by itself
-            transport.set_read_buffer_limits(high=UNREAD, low=UNREAD)
+        if self.place is not None and self.place.sips and hasattr(transport, "set_read_buffer_limits"):     # with TLS
+            transport.set_read_buffer_limits(high=UNREAD, low=UNREAD)       # by itself it reads on up to 256 KiB
         self._watch()
 
     def data_received(self, data) -> None:

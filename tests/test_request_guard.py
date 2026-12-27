@@ -512,6 +512,7 @@ def test_a_body_waits_in_little_memory_below_tls(monkeypatch, stock):
     """Whoever sends faster than the application reads: what is read at once and what stands there undeciphered are
     part of what a place counts. Nothing of the body is lost by it."""
     monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(64))
+    monkeypatch.setattr(rg, "SIPS_FROM", 0)
     size, stands = 8 * MiB, [-1, -2]
     with gs.Server(rg.server_options(), tls=True, stock=stock) as s, s.connect() as c:
         c.sendall(_head(b"/unread", b"Content-Length: %d\r\n" % size, b"POST"))
@@ -530,6 +531,25 @@ def test_a_body_waits_in_little_memory_below_tls(monkeypatch, stock):
         s.app.go.set()
         assert _bodies(gs.heard(c, until=b"/unread %d" % size)) == [f"/unread {size}"]
         sender.join(5)
+
+
+@pytest.mark.parametrize("stock", [False, True], ids=["uvloop", "asyncio"])
+def test_only_the_first_few_are_read_in_large_pieces(monkeypatch, stock):
+    """However they come and go: whoever comes while there are so many already is read in small ones."""
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(64))
+    with gs.Server(rg.server_options(), tls=True, stock=stock) as s, contextlib.ExitStack() as all_of_them:
+        def comes():
+            before = set(s.connections.places)
+            c = all_of_them.enter_context(s.connect())
+            c.sendall(GET)
+            assert _bodies(gs.heard(c, until=b"/a 0")) == ["/a 0"]
+            (place,) = s.connections.places - before
+            return c, len(place.raw.get_protocol().get_buffer(MiB)) > rg.SIP
+        those = [comes() for _ in range(rg.SIPS_FROM + 3)]
+        assert [large for _c, large in those] == [True] * rg.SIPS_FROM + [False] * 3
+        those[0][0].close()
+        assert gs.wait_for(lambda: len(s.connections.places) == rg.SIPS_FROM + 2)
+        assert not comes()[1]
 
 
 @pytest.mark.skipif(not hasattr(socket, "SO_REUSEPORT"), reason="the system's own bounds, on Linux")

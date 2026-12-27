@@ -948,8 +948,8 @@ and nobody idle is left to give theirs. An answer whose reader takes nothing for
 second, gives its place up when somebody waits for one, and not before; from an address that holds half of all places
 it is 5 seconds, and 2 while little memory is free. So does an upload of which nothing comes for 10 seconds, or less
 than 1 KiB a second: in the web page "Resume" goes on from the part that was cut. An answer waits in the server's
-memory in pieces of 256 KiB, whatever the size of the file. An upload is read, encrypted and written 64 KiB at a time,
-however fast or slowly it comes, and what it holds meanwhile is part of what its place counts.
+memory in pieces of 256 KiB, whatever the size of the file. An upload is encrypted and written 64 KiB at a time, however
+fast or slowly it comes, and what it holds meanwhile is part of what its place counts.
 
 The log says when somebody has waited for a second or was turned away, and then once a minute how many had to wait, for
 how long, and whose connections were ended for them. That all places are taken by itself is no trouble and is not

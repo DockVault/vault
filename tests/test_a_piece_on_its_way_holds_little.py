@@ -115,6 +115,8 @@ def test_a_place_for_a_connection_counts_a_piece_on_its_way():
               + response_tripwire.REQUEST_BODY_READ)
     assert beside + HELD_BY_A_PIECE <= request_guard.PER_CONNECTION, (
         "a piece on its way holds more than its connection's place counts")
+    # The first few are read in larger pieces, each of which stands in the same places. What is kept free holds that.
+    assert request_guard.SIPS_FROM * 2 * MiB <= request_guard.SHORT_BEFORE
 
 
 # ---- how it is written ---------------------------------------------------------------------------------------------
