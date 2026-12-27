@@ -675,4 +675,4 @@ due.forEach((fn) => fn());
 await settle();
 out([waiting, says('asked').length]);
 """)
-    assert out == [2, 0]
+    assert out == [3, 0], "a question, a read to say again, and the pause after it"

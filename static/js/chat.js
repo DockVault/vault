@@ -33,6 +33,11 @@
     // a random wait, longer the more people there are, so that the questions do not come all at once either.
     const SPREAD_EACH_MS = 40;
     const SPREAD_MOST_MS = 8000;
+    // How long the vault is not told again that more was read, by how many people the chat has, and at least and at most
+    // (sayUpTo).
+    const READ_PAUSE_EACH_MS = 80;
+    const READ_PAUSE_MS = 2000;
+    const READ_PAUSE_MOST_MS = 8000;
     // A question the vault did not answer (too busy) is asked again: after 2 to 4 seconds, then twice that, and so on.
     // After the last of them the next change asks, or the connection as it comes back.
     const AGAIN_MS = 2000;
@@ -58,7 +63,8 @@
         told: new Map(),         // conversation id -> the question it stands as told by (putConversation)
         heard: new Map(),        // conversation id -> the numbers of its new messages no answer has counted yet
         asking: new Map(),       // conversation id -> its next question (askSoon)
-        saying: new Map(),       // conversation id -> how many of its reads are on their way to the vault (sayRead)
+        reads: new Map(),        // conversation id -> {seq, timer}: read since the vault was told, and when it is told
+        saying: new Map(),       // conversation id -> how many of its reads are on their way to the vault (goesOut)
         behind: new Set(),       // conversations to ask about once those have got there (readBehind)
         unseen: new Set(),       // shown as read because they are open, though that was not said yet (lookAgain)
         typing: new Map(),       // conversation id -> Map(user id -> timer)
@@ -396,7 +402,9 @@
     // only be asked once the vault knows (sayRead).
     function readBehind(id, seq) {
         S.behind.add(id);
-        if (!S.saying.get(id)) sayRead(id, seq, 0);
+        if (S.saying.get(id)) return;
+        goesOut(id);
+        sayRead(id, seq, 0);
     }
 
     // The last message an answer knows of: what is newer is not in its count.
@@ -904,6 +912,10 @@
         S.asking.delete(key);
         S.heard.delete(key);
         S.unseen.delete(key);
+        clearTimeout((S.reads.get(key) || {}).timer);
+        S.reads.delete(key);
+        S.saying.delete(key);
+        S.behind.delete(key);
         S.drafts.delete(key);
         S.threads.delete(key);
         S.channels.delete(key);
@@ -1042,20 +1054,63 @@
         c.missed_calls = 0;
         updateBadge();
         renderList();
-        sayRead(String(id), seq, 0);
+        sayUpTo(String(id), seq);
+    }
+
+    // The vault is told of the first read at once. What is read after it within a short pause is told together when the
+    // pause ends, up to the last, or as the person leaves (sayWaiting): in a chat of many everybody reads every message,
+    // and everybody is told of each read. Here it is read at once, and to be told counts as on its way.
+    function sayUpTo(id, seq) {
+        const next = S.reads.get(id);
+        if (next) {
+            if (!next.seq) goesOut(id);
+            next.seq = seq;
+            return;
+        }
+        pauseReads(id);
+        goesOut(id);
+        sayRead(id, seq, 0);
+    }
+
+    function pauseReads(id) {
+        const people = ((conv(id) || {}).members || []).length;
+        const ms = Math.min(READ_PAUSE_MOST_MS, Math.max(READ_PAUSE_MS, people * READ_PAUSE_EACH_MS));
+        S.reads.set(id, { seq: 0, timer: setTimeout(() => sayWaiting(id), ms) });
+    }
+
+    // What was read since is told now. ``leaving``: the page may be gone before the answer.
+    function sayWaiting(id, leaving) {
+        const next = S.reads.get(id);
+        if (!next) return null;
+        clearTimeout(next.timer);
+        S.reads.delete(id);
+        if (!next.seq) return null;
+        pauseReads(id);
+        return sayRead(id, next.seq, 0, leaving);
+    }
+
+    // Every chat's, as the page is hidden, closes or its session ends. Told, or null when there was nothing to tell.
+    function sayAllWaiting() {
+        const told = [...S.reads.keys()].map((id) => sayWaiting(id, true)).filter(Boolean);
+        return told.length ? Promise.all(told) : null;
+    }
+
+    function goesOut(id) {
+        S.saying.set(id, (S.saying.get(id) || 0) + 1);
     }
 
     // One the vault did not take because it was too busy, or that did not get there, is said again, unless more was
     // read by then: else what was read here would be new again on the person's other devices, and here after a reload.
-    async function sayRead(id, seq, failed) {
+    async function sayRead(id, seq, failed, leaving) {
         const { saying, behind } = S;
         const over = () => {
-            saying.set(id, saying.get(id) - 1);
-            return !saying.get(id) && saying.delete(id) && behind.delete(id);
+            const left = (saying.get(id) || 1) - 1;
+            if (left) { saying.set(id, left); return false; }
+            return saying.delete(id) && behind.delete(id);
         };
-        if (!failed) saying.set(id, (saying.get(id) || 0) + 1);
         try {
-            await api(`/chat/conversations/${encodeURIComponent(id)}/read`, { method: 'POST', body: JSON.stringify({ seq }) });
+            await api(`/chat/conversations/${encodeURIComponent(id)}/read`,
+                { method: 'POST', body: JSON.stringify({ seq }), ...(leaving && { keepalive: true }) });
         } catch (e) {
             if (failed >= AGAIN_TIMES || (e && e.status && e.status < 500 && e.status !== 429)) { over(); return; }
             const { me } = S;
@@ -1890,7 +1945,7 @@
         show(id) {
             const before = this.id;
             this.id = id ? String(id) : null;
-            if (before !== this.id) { closeMenu(false); putAway(before); }
+            if (before !== this.id) { closeMenu(false); putAway(before); sayWaiting(before); }
             this.keys = {};             // of the vaults its files were picked from ({vault id: key})
             this.nodes.clear();
             this.list.replaceChildren();
@@ -4627,7 +4682,7 @@
         const f = floatEl();
         f.classList.toggle('is-min', S.float.minimized);
         renderFloatTitle();
-        if (!min) { S.floatView.scrollToEnd(); markRead(S.float.id); }
+        if (!min) { S.floatView.scrollToEnd(); markRead(S.float.id); } else sayWaiting(S.float.id);
     }
 
     function closeFloat() {
@@ -4727,7 +4782,12 @@
         S.wanted = /^[0-9a-f-]{36}$/i.test(String(id || '')) ? String(id).toLowerCase() : null;
     }
 
+    // The answer: what the end of the session waits for (app.js logout), if anything.
     function reset() {
+        // What was read is told, while the session still holds its token.
+        const told = S.ready && typeof authToken !== 'undefined' && authToken ? sayAllWaiting() : null;
+        S.reads.forEach((next) => clearTimeout(next.timer));
+        S.reads = new Map();
         // No longer online, now rather than when the mark runs out (while the session still holds its token).
         clearTimeout(S.presenceTimer);
         S.presenceTimer = null;
@@ -4789,6 +4849,7 @@
         if (detail) detail.replaceChildren();
         navShow('chats', false);
         updateBadge();
+        return told;
     }
 
     window.addEventListener('dockvault:chat-invitation', () => { if (S.ready) refreshListSoon(); });
@@ -4834,6 +4895,9 @@
     }
     document.addEventListener('visibilitychange', cameBack);
     window.addEventListener('focus', cameBack);
+    // Hidden, on a phone perhaps for good, or closed: what was read waits no longer.
+    document.addEventListener('visibilitychange', () => { if (document.hidden) sayAllWaiting(); });
+    window.addEventListener('pagehide', sayAllWaiting);
     // Used again after a while in which nobody touched the page (static/js/live.js).
     window.addEventListener('dockvault:front', cameBack);
 

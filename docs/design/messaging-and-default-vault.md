@@ -139,7 +139,9 @@ deleted, or is in a vault the reader can no longer open, keeps its card with its
 - **Text**: besides control and reordering characters, tag characters are removed except inside a flag emoji, and a
   message or group name made only of characters that look blank (Hangul fillers, the braille blank) counts as empty.
 - **Reach in a direct chat**: typing signals and edits ask that the other person can still be reached, as sending
-  does; a read mark tells the others only when it moves.
+  does; a read mark tells the others only when it moves. A page tells the first read at once, and what is read after it
+  together: 2 to 8 seconds later, the more people the longer, or as the chat is left, the page hidden or the session
+  ended.
 - **Search**: under the company-directory reach, an address is matched only where it would be shown (an
   administrator, a contact, or someone findable by anyone), so a prefix of an email cannot be guessed letter by letter.
 - **Presence**: whether someone is online is never stored in the database. The web app sends a heartbeat every 55

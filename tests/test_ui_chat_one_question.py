@@ -255,3 +255,37 @@ def test_a_chat_that_shows_until_another_one_is_there_is_not_read(page: Page, te
     there = next(c["unread"] for c in me.get("/chat/conversations").json()["conversations"] if c["id"] == last)
     expect(_item(page, last).locator(".chat-item-count")).to_have_text("1")
     assert held and there == 1 and _ours(errors) == []
+
+
+@pytest.mark.parametrize("how", ["another chat", "signed out"])
+def test_what_was_read_last_is_told_as_the_chat_is_left(page: Page, ten, errors, how):  # noqa: F811
+    """Several messages read one after another are told together after a pause (tests/test_chat_reads_together.py).
+    Here it does not end by itself: whoever leaves has told what they read, before the session is over too."""
+    ada, _others, clients, direct, _team = ten
+    me = _client(ada)
+
+    def told():
+        return me.get(f"/chat/conversations/{direct[1]}").json()["conversation"]["last_read_seq"]
+    page.add_init_script("""(() => { const real = window.setTimeout;
+        window.setTimeout = (fn, ms, ...more) => real(fn, ms === 2000 ? 3600000 : ms, ...more); })()""")
+    _login(page, ada["_username"], ada["_password"])
+    _open_chats(page)
+    with page.expect_response(re.compile(r"/read$")):
+        _item(page, direct[1]).click()
+    first = told()
+    last = clients[1].post(f"/chat/conversations/{direct[1]}/messages", json={"text": "one more"}).json()["message"]["seq"]
+    expect(page.locator("#chats-section .chat-bubble", has_text="one more")).to_be_visible(timeout=10000)
+    page.wait_for_function("([id, seq]) => Chat._state.byId.get(id).last_read_seq === seq", arg=[direct[1], last])
+    expect(_item(page, direct[1]).locator(".chat-item-count")).to_have_count(0)
+    assert first < last and told() == first, "read here, and to be told with what comes next"
+    if how == "another chat":
+        with page.expect_response(re.compile(rf"/chat/conversations/{direct[1]}/read$")):
+            _item(page, direct[2]).click()
+    else:
+        page.evaluate("() => { logout(SIGN_OUT_ASKED); }")
+        expect(page.locator("#login-screen")).to_be_visible(timeout=15000)
+        for _ in range(50):                         # the sign-in shows before the vault has answered it
+            if told() == last:
+                break
+            page.wait_for_timeout(100)
+    assert told() == last and _ours(errors) == []

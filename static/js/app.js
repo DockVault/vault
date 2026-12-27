@@ -5940,7 +5940,8 @@ function logout(how, reason) {
     if (window.GroupCalls && typeof window.GroupCalls.reset === 'function') {
         try { callsEnding.push(window.GroupCalls.reset()); } catch (_) {}
     }
-    if (window.Chat && typeof window.Chat.reset === 'function') { try { window.Chat.reset(); } catch (_) {} }
+    // What was read last in a chat is told as it goes, and waited for in the same way.
+    if (window.Chat && typeof window.Chat.reset === 'function') { try { callsEnding.push(window.Chat.reset()); } catch (_) {} }
     if (window.Rooms && typeof window.Rooms.reset === 'function') { try { window.Rooms.reset(); } catch (_) {} }
     if (window.Live) window.Live.reset();
     // Notices on this device (static/js/push.js): a sign-out the person asked for turns them off in this browser too,
