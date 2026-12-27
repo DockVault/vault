@@ -622,6 +622,38 @@ def test_a_large_piece_is_read_off_the_event_loop_and_a_small_one_on_it(state):
     assert state.made == [(HIT, "database-row", "response.stream")]
 
 
+@pytest.mark.parametrize("headers, where", [([], "response.stream"), ([(b"content-length", b"%d")], "response.body")],
+                         ids=["read as it passes", "held to be read"])
+def test_a_worker_thread_keeps_nothing_of_what_it_has_read(state, monkeypatch, headers, where):
+    """A thread says that it is done before it lets go of what it was given: on a busy computer it held a piece that
+    had gone out beside the next one. So it is given a list that is empty again before the piece goes out."""
+    given, held = [], []
+
+    async def in_a_thread(fn, *args):
+        given.extend(args)              # and goes on holding them
+        return fn(*args)
+    monkeypatch.setattr(rt, "_off_loop", in_a_thread)
+    pieces = [b"l" * (rt.ON_LOOP_BYTES + 1), ROW.encode() + b"l" * rt.ON_LOOP_BYTES]
+    length = b"%d" % sum(map(len, pieces))
+    messages = _stream_messages(pieces, headers=[(name, length) for name, _value in headers])
+    out = []
+
+    async def app(scope, receive, send):
+        for message in messages:
+            await send(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        out.append(message)
+        held.append(sum(map(len, given)))
+    run_coroutine(filtered(app)({"type": "http", "method": "GET", "path": "/activity/export", "headers": []},
+                                receive, send))
+    assert out == messages and state.made == [(HIT, "database-row", where)]
+    assert given and held == [0] * len(messages)
+
+
 def _ordered(app_messages, *, scope, fail_on=None):
     """Run ``app_messages`` through the filter; each message sent and each detection told is written into one log,
     in the order they happen. ``fail_on`` makes the client's side fail (OSError) when a message holding it is sent."""

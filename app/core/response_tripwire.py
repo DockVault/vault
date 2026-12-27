@@ -660,7 +660,12 @@ async def _off_loop(fn: Callable, *args):
 async def _read_on(reader: Stream, pieces: Sequence) -> Dict[str, str]:
     """reader.read(pieces): in a worker thread when they hold more than ON_LOOP_BYTES, else on the event loop."""
     if sum(len(piece) for piece in pieces) > ON_LOOP_BYTES:
-        return await _off_loop(reader.read, list(pieces))
+        held = list(pieces)
+        new = await _off_loop(reader.read, held)
+        # The thread says first that it is done, and lets go of what it was given later. Not in a "finally": where the
+        # wait is cancelled, the thread still reads.
+        held.clear()
+        return new
     return reader.read(pieces)
 
 
@@ -879,6 +884,7 @@ class _Cycle(_Reading):
         try:
             if self.size > ON_LOOP_BYTES:
                 self.found = await _off_loop(found.find, pieces)
+                pieces.clear()                              # as in _read_on
             else:
                 self.found = found.find(pieces)
         except Exception as exc:  # noqa: BLE001 - the filter's own fault: the response goes out as it came
