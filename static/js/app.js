@@ -20824,7 +20824,7 @@ async function _zkUnlockOnce(why) {
     const beside = zkBeside();
     const priv = await step(() => zkFetchPrivateEnvelope());
     if (!priv || !priv.has_keypair || !priv.encrypted_private_key) {
-        throw new Error(ZK_SET_UP_FIRST);
+        throw Object.assign(new Error(ZK_SET_UP_FIRST), { code: 'zk_no_encryption_key' });
     }
     // Validate shape and bounds BEFORE asking for a passphrase, so a corrupt or hostile blob
     // fails immediately rather than after the user has typed one. Accepts legacy, v1 and v2 alike.

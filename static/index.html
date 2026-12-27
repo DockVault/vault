@@ -48,7 +48,7 @@
     <link rel="stylesheet" href="/static/css/group_calls.css?h=dcf5f0d9ecd342b4" integrity="sha384-3PXw2ezTQrRE11KBVzEzhqHbBmmUPDcQeF69gIJc5jTDEeodgWbkWCc39pQeUeVt">
     <link rel="stylesheet" href="/static/css/search.css?h=d92b7e5f70e07e5b" integrity="sha384-2St+X3DgflvxW+O+nnG1FbVHVyvNGhsnE+oD+8oZu2GfeipfKg07nQm91If9pgRm">
     <!-- "Your encryption key is not set up yet" (static/js/key-reminder.js). -->
-    <link rel="stylesheet" href="/static/css/key-reminder.css?h=e622581beecb2493" integrity="sha384-5iJYG+7LJJMy8I/oGawvIGSWgIk4bYwHCPmn9nPY0EBLq+YPCG6VdWJGsHCsimkM">
+    <link rel="stylesheet" href="/static/css/key-reminder.css?h=b28cc0628ff91deb" integrity="sha384-sozAYo/5Hes6diPxUO11zeHtnKSU2MwQWAgBAdveysgXfn2vmAY03jldF+aQ14On">
     <!-- "Set up your encryption key", a window with steps (static/js/key-window.js). -->
     <link rel="stylesheet" href="/static/css/key-window.css?h=1c3cbf5e79b007c6" integrity="sha384-HDy/XnmwB8YGqdsVj+m9BTC1zJow63zo0CG3eyYQUvJm3wwnHJ3RTpUo5SGyU2c9">
     <!-- "Sign in with one touch next time" (static/js/passkey-offer.js). -->
@@ -539,7 +539,8 @@
              hangs from the bar moves; hidden while a notice to read stands above the bar (notice-banner.js). -->
         <div id="key-line" class="key-line" role="region" aria-label="Encryption key" hidden>
             <svg class="icon key-line-icon" aria-hidden="true"><use href="#i-key"/></svg>
-            <p class="key-line-text">Your encryption key is not set up yet. You need it for zero-knowledge vaults.</p>
+            <p class="key-line-text">Your encryption key is not set up yet. You need it for
+                <span id="key-line-calendar" hidden>your calendar and for</span> zero-knowledge vaults.</p>
             <div class="key-line-actions">
                 <button type="button" class="key-line-action" id="key-line-set-up">Set it up</button>
                 <button type="button" class="key-line-action" id="key-line-not-now">Not now</button>
@@ -5060,12 +5061,12 @@
     <script src="/static/js/key-window.js?h=e7f3fe478f73689d" integrity="sha384-5/P+R49zaJ0ylqtAdbFDRErXCmxR2q3rb8QGvSdOBzBWg+i32pY0k8NkgEKfghxv"></script>
     <script src="/static/js/key-set-up.js?h=dacb52e243fad248" integrity="sha384-2stS4kP60kil+9BuLnEEOSwMZRB+BzUFHG+5zlAeqZ8+fIHoQyjXg0vAzW8WvXvH"></script>
     <script src="/static/js/passkey-offer.js?h=e4312b6fa0cd8d0d" integrity="sha384-5DErb6DNjQ0n79jOSi8vAKuaAd6hztkgmB0P5ec5A/LO63YMZpQsVwfVMiBH1+fw"></script>
-    <script src="/static/js/key-reminder.js?h=534d4c89d6f7ce73" integrity="sha384-U01Midb3znP1xMTme2QRx1yGno2HGyTdTL9vow8gS5qEJbmHaSrfcsyPb/6VLxoT"></script>
+    <script src="/static/js/key-reminder.js?h=b0b408efdf48e2cd" integrity="sha384-sLQI799I4s2Xg0hz/BNsjAqj1bI6euQNeR3kptrDfbwp43+1986qygFBlAZR472h"></script>
     <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
     <script src="/static/js/vault-receipts.js?h=e3d8bedf53152431" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/long-folder.js?h=aa0f1f6ff86e4819" integrity="sha384-qg8fb/huSBkjzmJgSQBtEZagH42J9sbtJaGnHq5tudDF/msuwt5Sibqdy55IY+LT"></script>
     <script src="/static/js/side-menu.js?h=e75b9b21a93d8bff" integrity="sha384-51ubIak9i/9PaoEiAcGoj6/Pi3kP7gyvtyqT2tMChfKuCrSQNitViVKE2Aq00w+8"></script>
-    <script src="/static/js/app.js?h=098433a7f7f37a0f" integrity="sha384-CYQzp/fzeg/cTNsmZKo9s9pCfS5HjIk6XFpxEfBzQVrWwv71Oi2j2pyKrB0KrmXK"></script>
+    <script src="/static/js/app.js?h=547797c6c91973a0" integrity="sha384-VHeXxskZc6CPA+9JHIX+w9oqvoSAmeM57J/sTPTp/010G/u0kNG/d2VSK75MyLSJ"></script>
     <script src="/static/js/between-vaults.js?h=646989e55487c019" integrity="sha384-ZGmJ5VSHwBkOWm3kEsqYqqzOEtdMp77oNPrs30LD7jX9ONvVm7//aT3lRoJHvwZw"></script>
     <script src="/static/js/follow.js?h=101a9446962b286c" integrity="sha384-EBqURpYrKGyXTnqDd+jkAA/sKq0KtUXvuaB76KvNJIEMMuxWAOs0nJ+A1hoJDcDn"></script>
     <script src="/static/js/dashboard-actions.js?h=cd1a46578e44c210" integrity="sha384-zRpGV45EwhBWKa1iUNjXUhE7s2gmyJXmlq4hSrpw5RjGMPXkE2fX81Q112WEO4AF"></script>
@@ -5140,7 +5141,7 @@
     <script src="/static/js/calendar_bring.js?h=5dded47313479191" integrity="sha384-Xd7UcxNHkZHZbPJ675mv9jU73yp0nycjYQNpf0IEElI8STDpaLc1CyCH4x3lM+k/"></script>
     <script src="/static/js/calendar_waits.js?h=e00216bebc3574b0" integrity="sha384-4AIWvrw1dLC2Qv0Rm65+LWJQVlOPvIF1+B3j6AOQLLI3ebOHnc8cEcypc6cUtrtG"></script>
     <script src="/static/js/calendar_window.js?h=d908edaebd7f7b5b" integrity="sha384-2Qjtrr1/e1sv6K3F5eSITrqDuS/C7BWGeJ8bNf8ip5sCfzZ/0qQK2VU5hVsZM0wo"></script>
-    <script src="/static/js/calendar.js?h=c26de72301b8836a" integrity="sha384-wm3nIwG4g2rc7QyI/8QnF8SYtCEbSCUIAAaBeXdLLSBxsPY2O9ECk67dkSE7cwJc"></script>
+    <script src="/static/js/calendar.js?h=f5128b802af96d05" integrity="sha384-9RKLgCr5bQUALBsBF0/v0lBUh6R0noSlbTSwM/J7W3vSoszqOcG+ra1qfv68o6gl"></script>
     <script src="/static/js/search.js?h=7864a92d298e47a6" integrity="sha384-eGSpLSmOR6beTIM+0gGg61L+ivGyaJDPHlhYDQdeesRTv5I1P15BE+81qvOZSod2"></script>
     <script src="/static/js/push.js?h=e2a8f7a06fd0565c" integrity="sha384-4qj3oG/QVlx1RRFiKzG4ByrHKjU61qeoX746Qhjvqj+9qY2hTe+W6RZOk7E3dZvE"></script>
     <script src="/static/js/whats-new.js?h=d3aff85a094a81ef" integrity="sha384-06/4WglKge/On0RMr59VgKgbIPBgRT1kNP783AEg9O+nBhLDI6Ww4ws/AGpbVjQ8"></script>

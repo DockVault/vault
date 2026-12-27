@@ -135,6 +135,7 @@
             if (!again) {
                 navShow('calendar', offered());
                 navDecided('calendar');
+                window.KeyReminder?.calendar(offered());
             }
             if (offered()) askWhatWaits();
             // Whoever came to the page meanwhile stands before the line that it did not answer.
@@ -298,11 +299,17 @@
             load();
         },
     });
+    // Whoever has set up no key yet is taken to where that is done: they have nothing to unlock.
     async function unlock() {
         try {
             await zkEnsureUnlocked('Enter your passphrase to open your calendar.');
             return Boolean(zkState.privateKey);
         } catch (error) {
+            if (error && error.code === 'zk_no_encryption_key') {
+                openKeySetUp({ back: 'Go on to your calendar', says: { kind: 'info',
+                    text: 'First choose the passphrase that opens your calendar.' } });
+                return false;
+            }
             if (error && error.message && !error.shown) showError(error.message);
             return false;
         }

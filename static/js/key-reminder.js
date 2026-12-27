@@ -8,6 +8,7 @@
  * request it makes once a minute anyway (the bell's unread count) asks for the same answer.
  *
  * KeyReminder.update(answer)  what the server said: 'set', 'missing', 'not_offered', or nothing at all.
+ * KeyReminder.calendar(there) whether this person has a calendar, which needs the key too: the line says so.
  * KeyReminder.asks()          whether the page still has to ask.
  * KeyReminder.giveWay()       something else was asked in this sign-in: the line stays away until the next.
  * KeyReminder.reset()         the session ended.
@@ -115,12 +116,17 @@ window.KeyReminder = (function () {
         draw();
     }
 
+    function calendar(there) {
+        if ($('key-line-calendar')) $('key-line-calendar').hidden = !there;
+    }
+
     function reset() {
         // Another tab may have stored the next sign-in's choice already.
         try { if (localStorage.getItem(HIDDEN_KEY) === session) localStorage.removeItem(HIDDEN_KEY); } catch (_) {}
         session = '';
         state = null;
         hiddenHere = false;
+        calendar(false);
         draw(true);
     }
 
@@ -137,5 +143,5 @@ window.KeyReminder = (function () {
             { attributes: true, attributeFilter: ['class', 'hidden'], childList: true, subtree: true }));
     }
 
-    return { update, asks: () => state !== 'set', giveWay, reset };
+    return { update, calendar, asks: () => state !== 'set', giveWay, reset };
 })();

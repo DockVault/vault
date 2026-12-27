@@ -546,6 +546,22 @@ def test_an_event_changed_while_the_passphrase_was_locked_is_not_written_over_un
     assert people.read("ada", id_)["words"]["title"] == "Dinner"
 
 
+def test_whoever_has_no_key_yet_is_taken_to_its_set_up_and_a_new_event_needs_one(people):  # noqa: F811
+    """There is nothing to unlock. Mutation: what went wrong is said: caught."""
+    page = Page(people, "ada").open()
+    page.page.evaluate("""() => { window.opened = []; window.openKeySetUp = (how) => window.opened.push(how);
+        window.lock();
+        window.zkEnsureUnlocked = async () => { throw Object.assign(new Error('No key.'),
+            { code: 'zk_no_encryption_key' }); }; }""")
+    page.root.get_by_role("button", name="New event").click()
+    page.page.wait_for_function("() => window.opened.length === 1")
+    assert page.page.evaluate("() => window.opened[0]") == {
+        "back": "Go on to your calendar",
+        "says": {"kind": "info", "text": "First choose the passphrase that opens your calendar."}}
+    expect(page.window).to_have_count(0)
+    assert page.page.evaluate("() => window.said") == []
+
+
 def test_the_key_is_asked_for_before_one_writes_and_a_refusal_is_said(people):  # noqa: F811
     page = Page(people, "ada")
     people.page.evaluate("() => { window.lock(); window.refused = 'Wrong passphrase.'; }")

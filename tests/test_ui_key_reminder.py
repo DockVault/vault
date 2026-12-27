@@ -10,16 +10,18 @@ import pytest
 from playwright.sync_api import Page, expect
 
 from _account_menu import open_account_menu, open_appearance
+from _chat_settings_live import put_chat_setting
 from _ui_hand_over import sign_out
 from conftest import ApiClient, ensure_ecc_keypair, personal, unique
-from _ui_encryption_key import ACCOUNTS, STATUS, WINDOW, at, enter, leave_the_rest, open_the_set_up
+from _ui_encryption_key import ACCOUNTS, MAIN, OTHER, SAYS, STATUS, WINDOW, at, enter, leave_the_rest, open_the_set_up
 from test_ui_accessibility import _findings, _said
 
 pytestmark = pytest.mark.ui
 
 SKINS = pytest.mark.parametrize("skin", ["v1", "v2"])
 LINE = "#key-line"
-WORDS = "Your encryption key is not set up yet. You need it for zero-knowledge vaults."
+WORDS = "Your encryption key is not set up yet. You need it for your calendar and for zero-knowledge vaults."
+WITHOUT = "Your encryption key is not set up yet. You need it for zero-knowledge vaults."
 AVATAR_MARK, ROW_MARK = "#profile-key-mark", "#encryption-key-mark"
 BELL = "/notifications/unread-count"
 
@@ -93,7 +95,7 @@ def test_the_marks_and_the_line(page: Page, person, skin, size):
     _enter(page, person())
     _told(page)
     line = page.get_by_role("region", name="Encryption key")
-    expect(line).to_contain_text(WORDS)
+    expect(line).to_contain_text(WORDS, use_inner_text=True)
     expect(line.get_by_role("button", name="Set it up")).to_be_visible()
     expect(line.get_by_role("button", name="Not now")).to_be_visible()
 
@@ -242,6 +244,67 @@ def test_the_key_ends_it_at_once(page: Page, person):
     expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
     _the_minute_passes(page)
     _not_told(page)
+
+
+def test_the_line_names_the_calendar_only_where_there_is_one(page: Page, admin, person):
+    """And not once the next person signs in who has none. Mutations: always, never: each caught."""
+    def calendar(on):
+        saved = put_chat_setting(admin, "calendar_enabled", on)
+        assert saved.status_code == 200, saved.text
+        for _ in range(100):
+            if admin.get("/calendar/config").json()["available"] is on:
+                return
+            page.wait_for_timeout(300)
+        raise AssertionError("the setting did not take effect")
+    _look(page)
+    line = page.locator(LINE)
+    account = person()
+    _enter(page, account)
+    _told(page)
+    expect(line).to_contain_text(WORDS, use_inner_text=True)
+    sign_out(page)
+    assert page.locator("#key-line-calendar").evaluate("(node) => node.hidden")
+    try:
+        calendar(False)
+        _enter(page, account)
+        _told(page)
+        page.wait_for_load_state("networkidle")
+        expect(line).to_contain_text(WITHOUT, use_inner_text=True)
+    finally:
+        calendar(True)
+
+
+@pytest.mark.parametrize("vaults", [True, False], ids=["with-zero-knowledge-vaults", "without"])
+def test_a_new_event_opens_the_set_up_and_then_the_event(page: Page, person, allowed, vaults):
+    """Whoever pressed "New event" first of all read an error that sent them to another menu. Where nobody can make a
+    zero-knowledge vault no line says that a key is missing, and an event needs one all the same. Mutation: the error
+    is said as it was: caught."""
+    _look(page)
+    account = person()
+    allowed(vaults)
+    _enter(page, account)
+    page.click('.sidebar-item[data-section="calendar"]')
+    calendar = page.locator("#calendar-root")
+    calendar.get_by_role("button", name="New event").first.click()
+    at(page, "passphrase")
+    expect(page.locator(SAYS)).to_have_text("First choose the passphrase that opens your calendar.")
+    expect(page.locator(".toast")).to_have_count(0)
+    enter(page, new="orchid-lantern-72", again="orchid-lantern-72")
+    at(page, "post-quantum", "choice")
+    page.check(f"{WINDOW}-choose-later")
+    page.click(MAIN)
+    at(page, "file", "new")
+    page.click(OTHER)
+    at(page, "done")
+    expect(page.locator(MAIN)).to_have_text("Go on to your calendar")
+    page.click(MAIN)
+    expect(page.locator(WINDOW)).to_have_count(0)
+    calendar.get_by_role("button", name="New event").first.click()
+    window = page.locator(".cal-window")
+    window.get_by_label("Title").fill("Dentist")
+    window.get_by_role("button", name="Save", exact=True).click()
+    expect(window).to_have_count(0)
+    expect(calendar.get_by_role("button", name=re.compile("^Dentist")).first).to_be_visible()
 
 
 def test_allowed_later_or_set_up_elsewhere_it_follows_with_no_request_of_its_own(page: Page, person, allowed):

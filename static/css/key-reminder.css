@@ -25,7 +25,7 @@
 /* One line at a time: a notice the person has to read comes first. */
 .notice-banners:not(:empty) ~ .key-line { display: none; }
 .key-line-icon { flex: 0 0 auto; width: 15px; height: 15px; }
-.key-line-text { margin: 0; min-width: 0; }
+.key-line-text { margin: 0; min-width: 0; max-width: none; }
 .key-line-actions { display: flex; gap: .25rem; margin-left: auto; flex: 0 0 auto; }
 .key-line-action {
     background: transparent; border: 0; border-radius: var(--radius-sm); cursor: pointer;
