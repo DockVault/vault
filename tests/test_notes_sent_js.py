@@ -59,6 +59,8 @@ def test_the_person_is_shown_with_their_code_and_a_warning_where_one_is_due(did)
     assert shown["plain"] == [code]
     assert shown["flagged"][0] == code
     assert shown["flagged"][1].startswith("This code was made within 14 days after an administrator changed this ")
+    assert shown["without"] == ["The security code of this person could not be shown. Choose them again before you "
+                                "send.", shown["flagged"][1]]
 
 
 def test_the_way_is_closed_where_the_vault_takes_none(did):

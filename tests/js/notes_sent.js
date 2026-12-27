@@ -156,7 +156,12 @@ const SCENARIOS = {
             await S.drawPerson(box, (await S.look([BOB])).get(BOB));
             return box.children.map(c => c.textContent);
         };
-        return { plain: await drawn({}), flagged: await drawn({ registered_after_admin_change: true }) };
+        const plain = await drawn({}), flagged = await drawn({ registered_after_admin_change: true });
+        const works = global.zkKeyFingerprint;
+        global.zkKeyFingerprint = async () => { throw new Error('no hash here'); };
+        const without = await drawn({ registered_after_admin_change: true });
+        global.zkKeyFingerprint = works;
+        return { plain, flagged, without };
     },
 
     async the_way_is_closed_where_the_vault_takes_none() {

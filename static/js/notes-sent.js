@@ -52,14 +52,22 @@ const SentNotes = (() => {
     // Under the name of the person who was chosen: how to be sure of them, in the words of the dialog that shares a
     // vault (showGrantRecipientKey).
     async function drawPerson(box, person) {
-        const pem = await eccLib().exportPublicKeyPEM(await eccLib()._crypto().kem('key').publicFromRaw(person.point));
-        const code = _el('p', 'text-tertiary text-sm', `Security code: ${await zkKeyFingerprint(pem)}. To be sure it `
-            + 'is really them, compare this code with them by phone.');
-        const warning = person.flagged ? [_el('p', 'text-sm text-warning', 'This code was made within 14 days after an '
-            + "administrator changed this account's sign-in details, or while its password was one an administrator "
-            + 'chose. Somebody else may be behind it. Compare the code with the person before sending.')] : [];
-        if (warning.length) warning[0].setAttribute('role', 'note');
-        box.append(code, ...warning);
+        const code = _el('p', 'text-tertiary text-sm', 'Security code: ...');
+        box.append(code);
+        if (person.flagged) {
+            const warning = _el('p', 'text-sm text-warning', 'This code was made within 14 days after an administrator '
+                + "changed this account's sign-in details, or while its password was one an administrator chose. "
+                + 'Somebody else may be behind it. Compare the code with the person before sending.');
+            warning.setAttribute('role', 'note');
+            box.append(warning);
+        }
+        try {
+            const key = await eccLib()._crypto().kem('key').publicFromRaw(person.point);
+            code.textContent = `Security code: ${await zkKeyFingerprint(await eccLib().exportPublicKeyPEM(key))}. `
+                + 'To be sure it is really them, compare this code with them by phone.';
+        } catch (_error) {
+            code.textContent = 'The security code of this person could not be shown. Choose them again before you send.';
+        }
     }
 
     // The way to a person in the vault, in the dialog that shares `note`: closed, and said why, before anybody is

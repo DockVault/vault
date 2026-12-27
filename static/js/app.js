@@ -31814,8 +31814,8 @@ function openSendNote(id) {
 
 let _noteRecipientSearch = null;       // the search for who gets the copy (People.search)
 
-// The people found for the note in the form. An encrypted copy is for the name and the key of one look at whoever gets it
-// (static/js/notes-sent.js): they are shown by the name that look has, and it stays with them.
+// The people found for the note in the form. An encrypted copy is for the name and the key of one look at whoever
+// gets it (static/js/notes-sent.js): they are shown by the name that look has, and it stays with them.
 async function _noteRecipientsFound(text) {
     const { sealed } = state.noteSendForm;
     const found = await searchPeopleToShareWith(text);
@@ -31838,7 +31838,7 @@ function _noteRecipient(person) {
         _noteRecipient(null);
         document.getElementById('note-send-search').focus();
     })] : []));
-    if (form.person) SentNotes.drawPerson(chosen.appendChild(_el('div')), form.person).catch(() => {});
+    if (form.person) SentNotes.drawPerson(chosen.appendChild(_el('div')), form.person);
     chosen.hidden = !person;
     document.getElementById('note-send-confirm').disabled = !person;
     Dialogs.unsaved(document.getElementById('note-send-modal'), !!person);
