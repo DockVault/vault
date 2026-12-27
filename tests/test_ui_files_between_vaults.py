@@ -17,6 +17,7 @@ import uuid
 import pytest
 from playwright.sync_api import Page, expect
 
+from _chat_settings_live import forget_step_ups
 from conftest import BASE_URL, unique
 from test_ui_e2e import _create_zk_vault_via_ui, _login
 from test_ui_zk_key_proof import PASSPHRASE, _psql, zk  # noqa: F401 (zk is a fixture)
@@ -41,6 +42,7 @@ READ_BACK = """async (id) => {
 def changed(admin, key, value):
     """The managed setting ``key`` at ``value`` for a while, as an administrator changes it."""
     def put(to):
+        forget_step_ups(admin)      # those of the tests before count too, and at the limit nothing is put back
         step = admin.post("/auth/second-factor/step-up",
                           json={"action": "admin.people.write", "method": "password", "code": admin._credentials[1]})
         assert step.status_code == 200, step.text
