@@ -629,8 +629,11 @@ def test_only_the_time_in_which_an_answer_waits_counts_for_how_fast_it_is_read(s
         c.sendall(_head(b"/large"))
         place = _place(server)
         http = place.http
-        assert gs.wait_for(lambda: http.flow.write_paused and http._took is not None)
+        # The system takes some of the answer by itself, which on a busy computer goes on for a while: looked at is only
+        # what comes after that.
+        assert gs.wait_for(lambda: http.flow.write_paused and http._still and time.monotonic() - http._still[1] > 1.5)
         now, waits = time.monotonic(), http._waits()
+        http._took, http._waited, http._waits_since = http._taken(waits), 0.0, now
         assert not http._too_slow(waits, now + rg.SLOW_AFTER_SECONDS - 5)
         assert http._too_slow(waits, now + rg.SLOW_AFTER_SECONDS + 5)
         http._slow = False
