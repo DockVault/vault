@@ -170,7 +170,7 @@ or the calendar leaves the case, and is recorded as stopped. Each page is record
   their calendar, and each time some of it was read or exported: when, and how many events.
 - Under a legal hold they are told too, of each step of the hold (placed, confirmed, released), also of a hold placed on
   its own; their page then says that a legal hold keeps what is deleted or changed in their calendar.
-- The others in an event are not told, for the reason section 6 of `chat-holds-and-export.md` gives.
+- Nobody else in an event is told, for the reason section 6 of `chat-holds-and-export.md` gives.
 
 ## 5. Limits
 

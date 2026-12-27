@@ -771,9 +771,9 @@ it, and everybody can change their answers. But each version of a covered event 
 its times, who was in it, the answers and the keys wrapped for its people, until the hold is released and its purge
 delay passes. Where the vault had a copy of an event's key ("Vault"), that copy is kept too, also when the event later
 becomes "Nobody else": the case can then still read what the event said before. What is written afterwards stays
-readable only for the people in the event. The people in an event are not told that it is kept. While a hold stands,
-past events are not deleted by the setting that deletes them after some days. A version saved over before the hold is
-gone.
+readable only for the people in the event. The person whose calendar the hold covers is told when it is placed,
+confirmed and released; nobody else in an event is told that it is kept. While a hold stands, past events are not
+deleted by the setting that deletes them after some days. A version saved over before the hold is gone.
 
 While a legal hold stands on a vault, or what it kept waits for its purge (files and folders deleted from the
 vault, and the old names of those renamed in it), the vault cannot be deleted, and a zero-knowledge vault's older

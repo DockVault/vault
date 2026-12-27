@@ -176,18 +176,19 @@ as the chats' purge does, and leaves what an approval or an undo holds for its n
 of ten people is about 15 KB a save. There is no limit, and 60 saves a minute are allowed: somebody who saved the
 longest text without end would fill about 3.5 GB a day with the texts alone. What a hold keeps counts for nobody's
 storage, neither the organiser's calendar nor the deployment's limit, because a limit could only drop a version or be
-felt by the person, who would learn from it that something is kept. So it is for the people who hold to watch: the
-hold's card says about how much is kept of the calendars (`kept.event_bytes`), and it goes with the purge.
+felt by whoever saves the event, who may be somebody the hold is not about and is not told of it. So it is for the
+people who hold to watch: the hold's card says about how much is kept of the calendars (`kept.event_bytes`), and it goes
+with the purge.
 
 What a case shows of what was kept, and its export: `calendars-in-cases.md`, sections 2 and 3.
 
 The person whose calendar a hold covers is told as an owner is, at each step of the hold, also when the hold was placed
 on its own and reads nothing; the case is on their page, which says that a legal hold keeps what is deleted or changed
-in their calendar. The hold's card names whose calendars it covers and counts the events kept. A release before 0.43.0
-has no calendar: while a case that is not closed asks for one it does not start (`cases-asking-for-calendars`). Once
-the case is closed, what its hold kept waits for its purge, which an earlier release never does, so it would keep those
-rows past the date the release set: it does not start until the last of them is purged either
-(`calendars-kept-by-legal-holds`, written by the close and removed by that purge).
+in their calendar. Nobody else in their events is told. The hold's card names whose calendars it covers and counts the
+events kept. A release before 0.43.0 has no calendar: while a case that is not closed asks for one it does not start
+(`cases-asking-for-calendars`). Once the case is closed, what its hold kept waits for its purge, which an earlier
+release never does, so it would keep those rows past the date the release set: it does not start until the last of them
+is purged either (`calendars-kept-by-legal-holds`, written by the close and removed by that purge).
 
 ## 4. Reading
 
