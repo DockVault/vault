@@ -300,7 +300,7 @@
     });
     async function unlock() {
         try {
-            await zkEnsureUnlocked();
+            await zkEnsureUnlocked('Enter your passphrase to open your calendar.');
             return Boolean(zkState.privateKey);
         } catch (error) {
             if (error && error.message && !error.shown) showError(error.message);
@@ -609,7 +609,8 @@
                 id: times.length > 1 ? `${e.id} ${start}` : e.id, event: e.id, start, answer, gone, own: may,
                 title: w ? w.title : sheet.why === 'locked' ? null : CLOSED,
                 place: w ? w.place : '', icon: w ? w.icon : '', kind: own ? own.colour : 'teal', called: own && own.name,
-                private: e.own && e.people.length === 1, repeats: times.length > 1 && !vote || Boolean(e.series),
+                private: e.own && e.readers === 'nobody' && e.people.length === 1,
+                repeats: times.length > 1 && !vote || Boolean(e.series),
                 yes: !vote && !e.own && Boolean(said) && said.answer === 'yes',
             };
             if (e.all_day) {

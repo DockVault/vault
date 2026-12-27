@@ -27,7 +27,9 @@ APP = """([name, id]) => {
     };
     window.eccLib = () => window.lib;
     window.zkKeyFingerprint = async () => 'AAAA BBBB';
-    window.zkEnsureUnlocked = async () => {
+    window.why = [];                                        // what stood over the passphrase's field
+    window.zkEnsureUnlocked = async (why) => {
+        window.why.push(why);
         if (window.refused) throw new Error(window.refused);
         window.zkState.privateKey = window.has[name];
         window.Calendar.keyChanged();
@@ -288,6 +290,26 @@ def test_a_cancelled_event_and_a_vote_are_seen_as_such(people):  # noqa: F811
     expect(page.root.locator(".cal-held")).to_have_count(0)            # its times are asked for, not moved
 
 
+@pytest.mark.parametrize("readers, invited, only", [("nobody", (), True), ("server", (), False),
+                                                    ("nobody", ("bob",), False)],
+                         ids=["nobody else", "administrators", "somebody invited"])
+def test_only_you_stands_where_nobody_else_can_read_it(people, readers, invited, only):  # noqa: F811
+    """The padlock in the week, the words in the agenda and what is read out: administrators are somebody too."""
+    people.save("ada", people.new("ada", *invited, readers=readers))
+    page = Page(people, "ada").open()
+    lock = page.event("Lunch").locator("use[href='#i-lock']")
+    expect(lock).to_have_count(int(only))
+    assert ("only you" in page.event("Lunch").get_attribute("aria-label")) == only
+    page.root.get_by_role("button", name="Agenda", exact=True).click()
+    row = page.root.locator(".cal-agenda-row").filter(has_text="Lunch")
+    expect(row).to_be_visible()
+    expect(row.locator("use[href='#i-lock']")).to_have_count(int(only))
+    assert ("Only you" in row.inner_text()) == only
+    row.locator(".cal-open").click()                        # and the event's own window says the same
+    expect(page.window).to_contain_text({"server": "Administrators can read it."}.get(
+        readers, "Only you can read it." if only else "Only the people invited can read it."))
+
+
 def test_whole_days_stand_on_their_days_in_every_zone(people):  # noqa: F811
     people.save("ada", people.new("ada", title="Away", when=[{"day": "2027-03-02", "days": 2, "allDay": True}]))
     page = Page(people, "ada").open()
@@ -430,6 +452,7 @@ def test_the_key_is_asked_for_before_one_writes_and_a_refusal_is_said(people):  
     page.root.get_by_role("button", name="New event").click()
     people.page.wait_for_function("() => window.said.length")
     assert people.page.evaluate("() => window.said") == ["Wrong passphrase."]
+    assert people.page.evaluate("() => window.why") == ["Enter your passphrase to open your calendar."]
     expect(page.window).to_have_count(0)
     people.page.evaluate("() => { window.refused = null; }")
     page.root.get_by_role("button", name="New event").click()

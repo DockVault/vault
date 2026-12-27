@@ -14,7 +14,7 @@
  *     kind, called                its colour, one of KINDS, and what the person calls this kind of event
  *     place, room, call, join     what is written under the title; `join`: the call can be joined now
  *     answer                      'ask' (not answered yet), 'maybe', 'no', or nothing
- *     gone, own, private          cancelled; may be moved by this person; nobody else is in it
+ *     gone, own, private          cancelled; may be moved by this person; nobody else can read it
  *     repeats, yes                one time of a series; this person said yes to it
  *     pause                       minutes kept free after it
  *
@@ -412,7 +412,7 @@
         // The organiser's icon stands before the title; where there is no room for both, the title stays (calendar.css).
         const titled = (t) => [known(t) && window.CalendarIcons.draw(t.item.icon),
             nameOf(t)].filter(Boolean);
-        // Small signs beside the title: it is one time of a series, and nobody else is in it.
+        // Small signs beside the title: it is one time of a series, and nobody else can read it.
         const signs = ({ item }) => [item.repeats && 'repeat', item.private && 'lock'].filter(Boolean).map(icon);
         const kindOf = (t) => (known(t) ? `cal-k-${KINDS.includes(t.item.kind) ? t.item.kind : 'grey'}` : 'cal-shut');
         function stateOf(t) {
