@@ -219,8 +219,8 @@ def test_each_wrap_has_its_own_label_and_the_label_table_says_which():
     others = set(used) - {row[4] for row in wraps}
     assert others == {"dv-w3-pop", "dv-call-half"} and "`0x0705`" in used["dv-w3-pop"]
     # Not one of this document: the same HPKE to the same kind of key, so the label has to be another one.
-    assert "`0x0261`" in used["dv-call-half"]
-    half = REGISTRY.by_id("0x0261")
+    assert "`0x02d1`" in used["dv-call-half"]
+    half = REGISTRY.by_id("0x02d1")
     assert (half.name, half.kind) == ("dv-call-half-mlkem1024-p384-v1", "call-half")
     pop = REGISTRY.by_id("0x0705")
     assert (pop.kind, pop.key_suite) == ("proof", HYBRID_KEY)

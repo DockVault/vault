@@ -691,7 +691,7 @@ with the HPKE suite of section 6, so that no two of them can produce the same `i
 | `dv-w3-index` | 11 | 60 | the name-index key wrap, `0x0232` |
 | `dv-w3-link` | 10 | 59 | the link-token wrap, `0x0242` |
 | `dv-w3-pop` | 9 | 58 | the proof that a submitted hybrid key is held, `0x0705` (section 5.4) |
-| `dv-call-half` | 12 | 61 | half of the secret two browsers in a call share, `0x0261` (`docs/design/calls.md`) |
+| `dv-call-half` | 12 | 61 | half of the secret two browsers in a call share, `0x02d1` (`docs/design/calls.md`) |
 
 The proof of possession seals a fresh challenge to the very key the direct, team-private, name-index and
 link-token wraps seal to, which is why its label is in this table. Its context is not that of 5.2 but

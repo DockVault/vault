@@ -138,7 +138,7 @@ are `p384-v1` (version-1 wraps, read and never written), `p384-v2` (the wraps th
   fingerprints and the PKCE method, `0x08xx` server seals, `0x09xx` keyed hashes and digests, `0x0axx`
   session tokens and one-time codes, `0x0bxx` the audit chain and local tags, `0x0cxx` signatures,
   those the vault only verifies included. The suites of a call stand with what they are like: the sealed half
-  and the secrets under `0x026x`, the frames under `0x034x`, the check by voice beside the fingerprints
+  and the secrets under `0x02dx`, the frames under `0x034x`, the check by voice beside the fingerprints
   (`0x0724`). The grouping carries no meaning and no reader relies on
   it. `0x0000` and `0xffff` are never ids.
 - **Names** are ASCII and lowercase. **No name is a prefix or a suffix of another**, so a search for

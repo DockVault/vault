@@ -235,7 +235,7 @@
       "source": ["static/js/ecc_crypto.js"]
     },
     {
-      "id": "0x0261", "name": "dv-call-half-mlkem1024-p384-v1", "kind": "call-half", "status": "preferred",
+      "id": "0x02d1", "name": "dv-call-half-mlkem1024-p384-v1", "kind": "call-half", "status": "preferred",
       "summary": "Half of the secret two browsers in a call share: 32 random bytes sealed with HPKE to the hybrid key the other browser made for this call. The seal is bound to the call, both people, both keys, the connection's number and, between two people, the sender's connection certificate. Nothing stores it, and the private key goes when the call ends.",
       "key_suite": "dv-key-mlkem1024-p384-cg", "body": "hpke",
       "components": [{"role": "kem", "alg": "MLKEM1024-P384", "spec": "draft-irtf-cfrg-concrete-hybrid-kems-04"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
@@ -243,7 +243,7 @@
       "source": ["static/js/call_keys.js", "static/js/call_primitives.js"]
     },
     {
-      "id": "0x0262", "name": "dv-call-secret-sha384-gcm-v1", "kind": "call-secret", "status": "preferred",
+      "id": "0x02d2", "name": "dv-call-secret-sha384-gcm-v1", "kind": "call-secret", "status": "preferred",
       "summary": "The secrets of a call. Two browsers derive the one they share from both halves, bound to a hash of everything the two seals named. In a call through a media server one browser makes the call's secret and seals it for each other browser under a key derived from the secret the two share and bound to a hash of the list of who is in the call; a mark derived from a secret tells whether two browsers hold the same one.",
       "components": [{"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "hash", "alg": "SHA-384", "spec": "FIPS 180-4"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"pair_label": "dv-call-pair v1", "secret_label": "dv-call-secret v1", "list_label": "dv-call-list v1", "mark_label": "dv-call-mark v1", "secret_length": 32, "mark_length": 16},

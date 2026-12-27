@@ -76,8 +76,8 @@ PINNED = {
     "0x0313": ("dv-content-server-gcm-0x20", "content-server", None),
     "0x0314": ("dv-content-server-gcm-sha384", "content-server", None),
     "0x0321": ("dv-content-staging-gcm-v1", "content-staging", None),
-    "0x0261": ("dv-call-half-mlkem1024-p384-v1", "call-half", None),
-    "0x0262": ("dv-call-secret-sha384-gcm-v1", "call-secret", None),
+    "0x02d1": ("dv-call-half-mlkem1024-p384-v1", "call-half", None),
+    "0x02d2": ("dv-call-secret-sha384-gcm-v1", "call-secret", None),
     "0x0331": ("dv-push-message-aes128gcm", "push-message", None),
     "0x0341": ("dv-call-frame-sframe-gcm-v1", "call-frame", None),
     "0x0401": ("dv-name-zk-gcm-v1", "name-zk", "zk1:"),
@@ -355,10 +355,10 @@ IN_USE = {
     "0x0c22": (None, (("signature", "RSASSA-PSS with SHA-256"), ("hash", "SHA-256")),
                {"jose_alg": "PS256", "rsa_min_bits": 2048}),
     "0x0c23": (None, (("signature", "ECDSA P-256 with SHA-256"), ("hash", "SHA-256")), {"jose_alg": "ES256"}),
-    "0x0261": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"),
+    "0x02d1": ("dv-key-mlkem1024-p384-cg", (("kem", "MLKEM1024-P384"), ("kdf", "HKDF-SHA384"),
                                             ("aead", "AES-256-GCM")),
                {"info_label": "dv-call-half", "half_length": 32}),
-    "0x0262": (None, (("kdf", "HKDF-SHA384"), ("hash", "SHA-384"), ("aead", "AES-256-GCM")),
+    "0x02d2": (None, (("kdf", "HKDF-SHA384"), ("hash", "SHA-384"), ("aead", "AES-256-GCM")),
                {"pair_label": "dv-call-pair v1", "secret_label": "dv-call-secret v1",
                 "list_label": "dv-call-list v1", "mark_label": "dv-call-mark v1",
                 "secret_length": 32, "mark_length": 16}),
@@ -392,7 +392,7 @@ BODIES = {
     "0x0242": "hpke",
     # Half of the secret two browsers in a call share, sealed to the key the other made for the call: not a wrap
     # (the registry's HPKE_CALL_HALF).
-    "0x0261": "hpke",
+    "0x02d1": "hpke",
     # A proof of possession sealed to a hybrid key: the challenge, not a wrap (the registry's HPKE_PROOF).
     "0x0705": "hpke",
 }
