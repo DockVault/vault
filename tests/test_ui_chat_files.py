@@ -978,6 +978,8 @@ def test_a_card_says_when_its_file_is_out_of_reach(page: Page, pair, errors, bro
     gone = _copy_of(bob_c, cid, "deleted.txt")
     assert bob_c.post(f"/vaults/{main}/files/{gone['file_id']}/delete").status_code in (200, 204)
     old = _copy_of(bob_c, cid, "expired.txt")
+    # In a vault whose expiry is off, the sweep that runs every minute takes such a deadline away again.
+    psql(f"UPDATE vaults SET expire_files_after_days = 30 WHERE id = '{main}'")
     psql(f"UPDATE files SET expires_at = (now() at time zone 'utc') - interval '1 day' WHERE id = '{old['file_id']}'")
     _copy_of(bob_c, cid, "team.txt")
 
