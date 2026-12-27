@@ -581,6 +581,22 @@ def test_a_hold_on_a_calendar_keeps_an_earlier_release_from_starting_until_the_l
     assert rbm.KEPT_EVENTS not in _unmet(w), "the purge of the last kept rows takes the row away"
 
 
+def test_a_hold_whose_case_was_narrowed_keeps_an_earlier_release_from_starting(w, monkeypatch):  # noqa: F811
+    """The calendars left out of the case, its hold stands and goes on keeping what changes: no case asks for a calendar
+    then, and nobody sees the triggers write. Mutation: the row asked of the kept rows alone: caught."""
+    monkeypatch.setattr(recording_marker, "running_version", lambda: "0.43.0")
+    _no_case_open(w)
+    case = _case(w, w.bob)
+    id_ = core._create(w, w.ada, w.bob).id
+    with w.factory() as db:
+        for item in db.query(m.ComplianceCaseScope).filter_by(case_id=case):
+            db.delete(item)
+        db.commit()
+    core._change(w, w.ada, id_, 1, w.bob, words="Dinner")
+    assert _kept(w, id_)["held_calendar_events"] == 1 and rbm.CASE_EVENTS not in _unmet(w)
+    assert rbm.KEPT_EVENTS in _unmet(w)
+
+
 def test_a_close_beside_a_save_that_kept_a_version_waits_for_it_and_leaves_the_row(w, monkeypatch):  # noqa: F811
     """The kept rows are written by a trigger, which no listener sees. A close of the last case that asked for a
     calendar, at the moment a save under its hold has kept a version and not yet committed, waits for that save and

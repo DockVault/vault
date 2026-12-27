@@ -331,8 +331,15 @@ def _case_events(db, now) -> bool:
 KEPT_EVENT_TABLES = tuple(kept for _live, kept in kept_calendar.KEPT)
 
 
+# A hold that stands over an event its case recorded: the triggers keep what changes of it, also once the case was
+# narrowed to leave its calendars out and no case asks for one (kept_calendar.HELD_EVENT).
+STANDING_EVENT_HOLD_SQL = ("SELECT 1 FROM compliance_case_events cc JOIN legal_hold_vaults h ON h.case_id = cc.case_id "
+                           "AND h.released_at IS NULL LIMIT 1")
+
+
 def _kept_events(db, now) -> bool:
-    """Whether a legal hold keeps anything of a calendar. The kept rows are written by the database's triggers, which
+    """Whether a legal hold keeps anything of a calendar, or stands and will (STANDING_EVENT_HOLD_SQL). The kept rows
+    are written by the database's triggers, which
     no listener sees, and only while a case that asks for a calendar is open: its cases' row holds then, and the close
     of the last such case moves this one. A save that kept a version and has not yet committed is not seen; while a
     case still asks for a calendar that is no matter (its own close asks again), but once none does, nothing would.
@@ -342,7 +349,7 @@ def _kept_events(db, now) -> bool:
     def kept():
         return db.execute(text(" UNION ALL ".join(f"SELECT 1 FROM {table}" for table in KEPT_EVENT_TABLES)
                                + " LIMIT 1")).first() is not None
-    if kept():
+    if kept() or db.execute(text(STANDING_EVENT_HOLD_SQL)).first() is not None:
         return True
     if not _postgres(db) or _case_events(db, now):
         return False
