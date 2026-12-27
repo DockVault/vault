@@ -381,7 +381,7 @@ def test_the_same_call_goes_ahead_when_another_admin_remains(route, the_rule_say
     # It asks for the keys people were given meanwhile, which the stand-in cannot answer.
     monkeypatch.setattr(ecc_router, "no_key_came_meanwhile", lambda db, user_id: None)
     # And for the events they organise.
-    monkeypatch.setattr(calendar_gone, "person_leaves", lambda db, user_id: None)
+    monkeypatch.setattr(calendar_gone, "person_leaves", lambda db, user_id, by=None: None)
     db = _RecordingDB(target)
 
     try:

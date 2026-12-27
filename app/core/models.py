@@ -5342,14 +5342,7 @@ class HeldChatMember(KeptBase):
 # stood and the vault's copies of the keys. Only a key copy is kept once; the others have no key in the database (an
 # event stands once for every revision, and a revision may come twice), so these columns tell their rows apart here.
 # When they may be purged is read from the holds over their event (kept_calendar.purgeable).
-class _Kept:
-    kept_at = Column(DateTime, primary_key=True)
-    kept_reason = Column(String(16), nullable=True)
-    kept_by = Column(String(64), nullable=True)
-    purge_after = Column(DateTime, nullable=True)
-
-
-class HeldCalendarEvent(_Kept, KeptBase):
+class HeldCalendarEvent(KeptBase):
     __tablename__ = 'held_calendar_events'
 
     id = Column(UUID(as_uuid=True), primary_key=True)
@@ -5382,9 +5375,13 @@ class HeldCalendarEvent(_Kept, KeptBase):
     was_at = Column(DateTime, nullable=True)
     mark = Column(String(8), nullable=True)
     organiser_mark = Column(String(8), nullable=True)
+    kept_at = Column(DateTime, primary_key=True)
+    kept_reason = Column(String(16), nullable=True)
+    kept_by = Column(String(64), nullable=True)
+    purge_after = Column(DateTime, nullable=True)
 
 
-class HeldCalendarTime(_Kept, KeptBase):
+class HeldCalendarTime(KeptBase):
     __tablename__ = 'held_calendar_times'
 
     event_id = Column(UUID(as_uuid=True), primary_key=True)
@@ -5392,9 +5389,13 @@ class HeldCalendarTime(_Kept, KeptBase):
     starts_at = Column(DateTime, primary_key=True)
     ends_at = Column(DateTime, nullable=True)
     what = Column(SmallInteger, nullable=True)
+    kept_at = Column(DateTime, primary_key=True)
+    kept_reason = Column(String(16), nullable=True)
+    kept_by = Column(String(64), nullable=True)
+    purge_after = Column(DateTime, nullable=True)
 
 
-class HeldCalendarPerson(_Kept, KeptBase):
+class HeldCalendarPerson(KeptBase):
     __tablename__ = 'held_calendar_people'
 
     event_id = Column(UUID(as_uuid=True), primary_key=True)
@@ -5409,9 +5410,13 @@ class HeldCalendarPerson(_Kept, KeptBase):
     answer_no = Column(Integer, nullable=True)
     added_at = Column(DateTime, nullable=True)
     mark = Column(String(8), nullable=True)
+    kept_at = Column(DateTime, primary_key=True)
+    kept_reason = Column(String(16), nullable=True)
+    kept_by = Column(String(64), nullable=True)
+    purge_after = Column(DateTime, nullable=True)
 
 
-class HeldCalendarPastPerson(_Kept, KeptBase):
+class HeldCalendarPastPerson(KeptBase):
     __tablename__ = 'held_calendar_past_people'
 
     event_id = Column(UUID(as_uuid=True), primary_key=True)
@@ -5426,9 +5431,13 @@ class HeldCalendarPastPerson(_Kept, KeptBase):
     first_at = Column(DateTime, nullable=True)
     first_month = Column(Integer, nullable=True)
     since = Column(DateTime, nullable=True)
+    kept_at = Column(DateTime, primary_key=True)
+    kept_reason = Column(String(16), nullable=True)
+    kept_by = Column(String(64), nullable=True)
+    purge_after = Column(DateTime, nullable=True)
 
 
-class HeldCalendarAnswer(_Kept, KeptBase):
+class HeldCalendarAnswer(KeptBase):
     __tablename__ = 'held_calendar_answers'
 
     id = Column(UUID(as_uuid=True), primary_key=True)
@@ -5447,6 +5456,10 @@ class HeldCalendarAnswer(_Kept, KeptBase):
     sender_key = Column(String(132), nullable=True)
     suggestion = Column(String(8), nullable=True)
     answered_at = Column(DateTime, nullable=True)
+    kept_at = Column(DateTime, primary_key=True)
+    kept_reason = Column(String(16), nullable=True)
+    kept_by = Column(String(64), nullable=True)
+    purge_after = Column(DateTime, nullable=True)
 
 
 class HeldItemKeyCopy(KeptBase):
