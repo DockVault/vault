@@ -341,6 +341,25 @@ def test_shares_that_are_full_are_not_looked_at_again_and_again(signed_in, monke
     assert _got(_answer(w, monkeypatch, ask))[2] == _cards(w, monkeypatch, ask) and len(steps) == 2 + 4 + 1
 
 
+def test_offers_that_come_and_go_all_the_time_are_busy_and_not_one_long_step(signed_in, monkeypatch):
+    """(mutation: that some stood otherwise not told on (_look) -> all of them are made in the last look)"""
+    w = signed_in
+    w.who = "sam"
+    monkeypatch.setattr(ll, "PART_ROWS", 1)
+    _run(w, m.ShareClaim.__table__.delete(), m.Share.__table__.delete())
+    for _ in range(3):
+        _share(w, "file")
+    turn = [_vault(w, is_active=False), _vault(w, is_active=True)]
+
+    def other():
+        turn.reverse()
+        turn[1]()
+    steps = _at(monkeypatch, {2 + (look + 1) * (3 + 1) - 1: [other] for look in range(ll.LOOKS)})
+    with pytest.raises(hash_slots.Busy):
+        _got(_answer(w, monkeypatch, _shares(w, "list_shared_with_me", "sam")))
+    assert len(steps) == 2 + ll.LOOKS * (3 + 1) and _none_held(w)
+
+
 def test_a_claimed_share_that_runs_out_meanwhile_names_nothing(signed_in, monkeypatch):
     """Nobody writes its row when it does; another of the same folder goes on."""
     w = signed_in
