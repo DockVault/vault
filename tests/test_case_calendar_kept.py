@@ -662,6 +662,59 @@ def test_an_event_found_outside_and_moved_to_another_month_since_says_the_month_
     assert [v["title"] for v in page["earlier"]] == ["The 10"]
 
 
+@pytest.mark.parametrize("became", ("stands", "deleted", "moved and deleted"))
+def test_an_event_found_outside_the_dates_tells_nothing_of_what_it_had(db, people, became):  # noqa: F811
+    """One that has everything an entry can say: a series, a vote and its end, who had left it, a change after the
+    approval, a move to another month. None of it is told, on the page or in the export's text. Mutations: its series,
+    the end of its vote, when it was changed, where it was moved to, or who had left it told, each alone: caught."""
+    event = _event(db, people.olga, people.bob, at=_days(10))
+    _gone(db, event, people.bob, since=KEPT)
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 9), files_to=datetime(2027, 5, 15))
+    late, series, kept_at = case.approved_at + HOUR, uuid.uuid4(), KEPT + 2 * HOUR
+    for n, day in enumerate((10, 20)):
+        _version(db, event, n + 1, at=_days(day), kept_at=KEPT + n * HOUR, title=f"The {day}")
+    moved, gone = became.startswith("moved"), became != "stands"
+    last = (datetime(2027, 6, 10, 9),) if moved else _days(22)
+    _now(db, event, 3, at=last, title="Later")
+    if gone:
+        _deleted(db, event, at=kept_at, times=last)
+        db.query(m.HeldCalendarEvent).filter_by(id=event.id).update(
+            {"series_id": series, "state": "vote", "vote_ends": AT, "changed_at": late})
+    else:
+        event.series_id, event.replaces, event.changed_at = series, AT, late
+        event.state, event.vote_ends = "vote", AT
+    _months_alone(db, event)
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert {k: v for k, v in shown.items() if v} == {
+        "id": str(event.id), "months": [202706 if moved else MAY] * 2, "why": cca.OUTSIDE, "people_why": cca.OUTSIDE,
+        "earlier_count": 1 if moved else 2, **({
+            "removed_at": kept_at.isoformat() + "Z", "removed_why": "deleted", "kept_version": True} if gone else {})}
+    assert "bob" not in text_of.event_text({**shown, "notes": []}, "olga")
+
+
+def test_their_own_answer_to_an_event_found_outside_the_dates_is_not_told(db, people):  # noqa: F811
+    """One that hides its people tells them their own answer beside it; found outside, not even that. Mutation: told:
+    caught."""
+    event = _event(db, people.otto, people.olga, at=_days(10), visible=False)
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 9), files_to=datetime(2027, 5, 15))
+    _version(db, event, 1, at=_days(10), visible=False)
+    _now(db, event, 2, at=_days(20), people_visible=False)
+    _answer(db, event, people.olga, "maybe", revision=2)
+    _months_alone(db, event)
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["why"], shown["answers"], shown["people"], shown["people_why"]) == (
+        cca.OUTSIDE, None, None, cca.OUTSIDE)
+
+
+def test_an_event_that_they_had_left_and_that_stands_is_not_said_to_be_their_last_version():
+    """Shown by no kept version, it is the event as it is, not the last one they saw. Mutation: whether a version was
+    kept not asked: caught."""
+    entry = {"why": cca.OUTSIDE, "removed_why": None, "moved_since": None, "left_at": "2027-05-20T14:00:00Z",
+             "kept_version": False, "earlier_count": 1}
+    assert text_of.as_kept(entry, "olga").startswith("It now takes place outside the case's dates")
+    assert text_of.as_kept({**entry, "kept_version": True}, "olga").startswith("The last version that olga saw")
+
+
 def test_the_notes_a_hold_kept_of_an_event_found_outside_the_dates_are_not_told(db, people):  # noqa: F811
     """They go with the event as it is shown. One that turns out to lie within the dates tells them as ever; one of
     which nothing earlier was kept is only counted, and asked for by its id tells nothing either. Mutations: the

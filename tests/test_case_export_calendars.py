@@ -185,6 +185,15 @@ def test_an_earlier_version_of_whole_days_is_told_in_days_whatever_the_event_is_
     assert "        when: 2027-05-03, all day" in told.splitlines()
 
 
+def test_an_earlier_version_says_who_organised_it_where_the_event_itself_does_not():
+    """Mutation: said again with every version of an event that says it: caught."""
+    olga = {"id": "o", "username": "olga"}
+    before = dict(revision=1, until="2027-05-20T12:00:00Z", why=None, title="Away", place="", text="", state="planned",
+                  all_day=False, cancelled_from=None, times=[], organiser=olga, people=None)
+    said = [text_of.kept_text("earlier", before, {"organiser": who}) for who in (olga, None)]
+    assert ["organised by: olga" in text for text in said] == [False, True]
+
+
 def test_a_note_that_went_along_from_the_series_stands_with_the_event_it_is_with_now(db, people, codes):
     series = _event(db, people.olga, people.otto, title="Round")
     moved = _event(db, people.olga, people.otto, at=(AT + HOUR,), title="Moved", series=str(uuid.uuid4()))
@@ -645,9 +654,10 @@ def test_what_happened_to_an_event_after_the_approval_is_in_each_file_and_counte
     (listed,) = _manifest(archive)["calendars"]
     assert {k: listed[k] for k in ("events", "not_opened", "moved_out", "changed_after_approval",
                                    "closed_after_approval", "deleted_since", "changed_since", "unknown_since",
-                                   "gone_meanwhile", "outside_dates")} == {
+                                   "gone_meanwhile", "outside_dates", "outside_with_earlier")} == {
         "events": 4, "not_opened": 1, "moved_out": 1, "changed_after_approval": 2, "closed_after_approval": 1,
-        "deleted_since": 1, "changed_since": 0, "unknown_since": 0, "gone_meanwhile": 0, "outside_dates": 0}
+        "deleted_since": 1, "changed_since": 0, "unknown_since": 0, "gone_meanwhile": 0, "outside_dates": 0,
+        "outside_with_earlier": 0}
     said = archive.read("README.txt").decode()
     assert all(f'"{k}"' in said for k in listed if k not in (
         "person_id", "username", "status", "events", "entries")), "the README names each count"
