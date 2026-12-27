@@ -309,6 +309,23 @@ def test_which_offers_can_be_had_is_the_same_for_a_whole_list_as_for_a_part(sign
     assert len(expected) == 48 and len(cards) == 6
 
 
+def test_a_claimed_file_that_runs_out_meanwhile_is_not_named(signed_in, monkeypatch):
+    """The share and the claim are as they were, and nobody has written the file's row. (mutation: the version without
+    the file -> its name)"""
+    w = signed_in
+    w.who = "sam"
+    _run(w, m.ShareClaim.__table__.delete())
+    _claimed(w, _share(w, "file", audience_user_ids=[]), w.sam)
+    _file_ends(w, datetime.utcnow() + timedelta(days=1))()
+    ask = _shares(w, "list_shared_with_me", "sam")
+    assert b'"f6.txt"' in _cards(w, monkeypatch, ask)
+    from app.core import file_expiry
+    now = file_expiry.utc_now()
+    _at(monkeypatch, {3: [lambda: monkeypatch.setattr(file_expiry, "utc_now", lambda: now + timedelta(days=2))]})
+    got = _got(_answer(w, monkeypatch, ask))[2]
+    assert got == _cards(w, monkeypatch, ask) and b'"f6.txt"' not in got and b'"active"' in got
+
+
 def test_shares_that_are_full_are_not_looked_at_again_and_again(signed_in, monkeypatch):
     """No card is made of them though their vault and file stand well. (mutation: how one stood taken from whether it
     has a card -> all are made again at each look, and then the list is "busy")"""

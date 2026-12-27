@@ -26048,12 +26048,12 @@ async def list_shared_with_me(
 
     def ids(session):
         _gids, claimed, pushed = _shares_to(session, who)
-        now = datetime.utcnow()                             # a share that has run out names nothing any more
-        claims = claimed.with_entities(ShareClaim.id, Share.id, long_lists.version_of(ShareClaim, Share),
-                                       Share.expires_at).all()
-        have = {share for _claim, share, _version, _until in claims}
-        return ([((ShareClaim, claim), f"{version} {until is not None and until <= now}")
-                 for claim, _share, version, until in claims]
+        now = datetime.utcnow()                             # a share or a file that has run out is not named any more
+        claims = _with_its_live_file(claimed).with_entities(
+            ShareClaim.id, Share.id, long_lists.version_of(ShareClaim, Share), Share.expires_at, File.id).all()
+        have = {share for _claim, share, *_ in claims}
+        return ([((ShareClaim, claim), f"{version} {until is not None and until <= now} {live}")
+                 for claim, _share, version, until, live in claims]
                 + [((Share, one), version) for one, version in
                    pushed.with_entities(Share.id, long_lists.version_of(Share)) if one not in have])
 
