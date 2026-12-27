@@ -211,6 +211,23 @@ def test_twelve_come_at_once_and_do_not_all_ask_in_the_same_moment():
     assert got["over"] == 1 and got["asks"] <= 6
 
 
+def test_a_new_keeper_who_sleeps_is_reported_sooner_than_the_first():
+    """Everybody has a pair secret with the next one already, so its secret is waited for 2.5 s and not 4."""
+    got = run("""
+        const [ada, ben, cyd, dan] = await joins('ada', 'ben', 'cyd', 'dan');
+        ada.asleep = ben.asleep = true;
+        vault.answers = (tab) => (tab.asleep ? { status: 503 } : null);
+        const awake = [cyd, dan, await vault.joins('eve')];
+        await waits(300);
+        vault.leaves(ada);                    // and ben is the keeper, while the secret for eve is still missing
+        const from = performance.now();
+        while (!awake.every((p) => p.secret.holds === vault.n) && performance.now() - from < 20000) await rest(3);
+        const asked = awake.flatMap((p) => p.said.filter((d) => d.type === 'no-secret').map((d) => d.at - from));
+        out({ first: Math.min(...asked), took: performance.now() - from, over: vault.tookOver });
+    """)
+    assert 2500 <= got["first"] < 2700 and got["took"] < 3500 and got["over"] == 1, got
+
+
 def test_a_busy_vault_is_asked_less_often_not_more():
     got = run("""
         const [ada, ben, cyd] = await joins('ada', 'ben', 'cyd');
