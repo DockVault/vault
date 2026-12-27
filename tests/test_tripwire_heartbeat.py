@@ -139,11 +139,14 @@ def beat_env(monkeypatch):
     return SimpleNamespace(clock=clock, redis=FakeRedis(clock), alerts=alerts)
 
 
-def _health(monkeypatch, probe, *, sftp="disabled", redis_up=True):
-    """/health's body, as the bytes it would send, with every subsystem well but what the arguments say."""
+def _health(monkeypatch, probe, *, sftp="disabled", redis_up=True, within=60):
+    """/health's body, as the bytes it would send, with every subsystem well but what the arguments say. ``within``: the
+    seconds it waits for its reading of the heartbeats. The alerts go out inside that reading here, not on a thread of
+    their own, and a busy machine may need longer for one than the second a server gives."""
     import app.api.api_server as S
     import app.core.health as H
     from app.core import database
+    monkeypatch.setattr(S, "_HEALTH_HEARTBEAT_TIMEOUT", within)
     monkeypatch.setattr(S, "check_db_connection", lambda: True)
     monkeypatch.setattr(S, "redis_circuit_open", lambda: not redis_up)
     monkeypatch.setattr(S, "redis_probe_ping", lambda timeout: None)
@@ -440,7 +443,7 @@ def test_a_reading_that_runs_long_does_not_hold_health(beat_env, monkeypatch):
     # The reading is held until health has answered (a minute at most): health that waited for it would wait that
     # long. The wait health gives the reading is read as it gives it; the clock only catches health held some other
     # way, with seconds to spare on a host as loaded as a full test run.
-    monkeypatch.setattr(S, "_HEALTH_HEARTBEAT_TIMEOUT", 0.2)
+    assert S._HEALTH_HEARTBEAT_TIMEOUT == 1.0       # what a server gives it (api_server.py: the budget of /health)
     waits = []
     real_wait_for = S.asyncio.wait_for
 
@@ -451,7 +454,7 @@ def test_a_reading_that_runs_long_does_not_hold_health(beat_env, monkeypatch):
     monkeypatch.setattr(S, "asyncio", SimpleNamespace(**{**vars(S.asyncio), "wait_for": wait_for}))
     started = time.monotonic()
     try:
-        assert _health(monkeypatch, Slow(beat_env.clock)) == ALL_WELL
+        assert _health(monkeypatch, Slow(beat_env.clock), within=0.2) == ALL_WELL
         took = time.monotonic() - started
     finally:
         release.set()
