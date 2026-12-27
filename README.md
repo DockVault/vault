@@ -1155,6 +1155,21 @@ it never replaces a published image with a local build. The `build:` path stays 
 files, so you can always build your own (modified) image, which the AGPL license requires you be
 able to do.
 
+### Upgrading to 0.42.0
+
+- **Move the checkout first:** `git fetch --tags && git checkout v0.42.0`, then `python dockvault.py update`.
+- **If you changed a limit in a shipped compose file, write it into `.env` before that:** `VAULT_MEMORY=512m` for the
+  memory, `VAULT_CPUS=1.0` for the processor cores. Then take your change out of the file. Containers no longer swap, so
+  a compose file of your own that raises only `mem_limit` stops the vault from starting. The update looks for one before
+  it changes anything.
+- **If Session Timeout is short so that people sign in often,** lower "Stay signed in for at most" as well. A page
+  somebody works in now extends its sign-in by itself, up to that limit.
+- **If `.env` has a list in `CRYPTO_ALLOWED_SUITES`,** calls are off until it names what they are encrypted with.
+- **Reload open pages once after the update** before you call somebody.
+
+The names for that list, and how to go back, are under "Before you upgrade" and "Going back" in the
+[release notes](docs/release-notes/0.42.0.md).
+
 ### Upgrading to 0.41.0
 
 - **Take a backup before the update, in the folder your vault runs from, and keep it: it is the way back.** As soon as

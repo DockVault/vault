@@ -208,6 +208,37 @@ def test_the_way_back_says_which_counts_begin_again():
     assert answer not in (ROOT / api).read_text(encoding="utf-8")
 
 
+def test_the_way_back_says_what_the_release_before_does_not_read():
+    """0.41.0's compose files ask for two processor cores and know no line for them, nor the media server; the notes say
+    the same. Mutation: either sentence left out: caught."""
+    text, notes = rc.SUMMARY["going-back-to-0-41-0"], _text(f"docs/release-notes/{rc.INTO}.md")
+    old, new = _before("deploy/docker-compose.secure.yml"), _text("deploy/docker-compose.secure.yml")
+    assert "cpus: 2.0" in old and "VAULT_CPUS" not in old and "${VAULT_CPUS:-" in new
+    assert "write cpus: 1.0 for the vault in the compose file of 0.41.0 before you start it" in text
+    assert "write `cpus: 1.0` for the vault in the compose file of 0.41.0 before you start" in notes
+    assert "CALL_MEDIA" not in _before(".env.example") and "CALL_MEDIA=" in _text(".env.example")
+    assert "take CALL_MEDIA=on out of .env and run python dockvault.py start once before going back" in text
+    assert "(`CALL_MEDIA=on`), take the line out and run `python dockvault.py start` once" in notes
+
+
+def test_what_to_look_at_before_the_update_is_what_the_release_does():
+    """The suites a call needs, each by name, and the lines of .env that hold a container's limits; the README and the
+    notes send the reader the same way. Mutation: a suite more or less, or a line renamed: caught."""
+    from app.core import crypto_policy
+    notes, readme = _text(f"docs/release-notes/{rc.INTO}.md"), _text("README.md")
+    section = readme.split(f"### Upgrading to {rc.INTO}", 1)[1].split("### Upgrading to", 1)[0]
+    before = notes.split("### Before you upgrade", 1)[1].split("###", 1)[0]
+    for text in (rc.SUMMARY["calls-under-a-list-of-suites"], before):
+        assert set(re.findall(r"dv-[a-z0-9-]+", text)) == set(crypto_policy.call_suites())
+    limits, compose = rc.SUMMARY["limits-move-into-env"], _text("deploy/docker-compose.secure.yml")
+    for name in ("VAULT_MEMORY", "VAULT_CPUS"):
+        assert f"{name}=" in limits and f"{name}=" in section and f"${{{name}:-" in compose
+    assert "memswap_limit: *vault-memory" in compose and "run without swap" in limits
+    for text in (rc.SUMMARY["who-works-stays-signed-in"], before, section):
+        assert "Stay signed in for at most" in text
+    assert "Stay signed in for at most" in _text("static/index.html") + _text("static/js/app.js")
+
+
 # --------------------------------------------------------------------------- the tool, the conditions and the matrix
 
 def test_the_tool_goes_back_where_no_row_stands_and_shows_what_to_look_at_before():
@@ -243,7 +274,7 @@ def test_a_release_made_from_this_file_passes_the_matrix_check_the_gate_and_this
         path, rc.INTO, set(rc.before_the_release(data)["versions"]))
     assert reason is None and checked == data
     assert _script("upgrade_matrix").SUPPORTED_SCHEMA_VERSION == rc.SCHEMA_VERSION == data["schema_version"]
-    assert len(path.read_bytes()) < _script("upgrade_matrix").MAX_BYTES * 4 // 5
+    assert len(path.read_bytes()) < _script("upgrade_matrix").MAX_BYTES * 7 // 8       # the line of 0.41.0
 
 
 def test_the_release_changes_nothing_the_matrix_said_before():

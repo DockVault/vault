@@ -18,7 +18,8 @@ stops the way back and says why. requires_backup is false: the update alone writ
 setting is off as shipped. The way back from a removal of addresses is a backup made before the setting was turned on,
 which the second condition and the row say.
 
-The tool shows on the way back only the conditions whose text begins "Going back" (plan_downgrade_path): the third.
+The tool shows on the way back only the conditions whose text begins "Going back" (plan_downgrade_path): the third. The
+last three say what may have to be looked at before the update; nothing in the database shows them.
 
 The release keeps the matrix's schema_version (SCHEMA_VERSION), as the releases before did.
 """
@@ -65,12 +66,38 @@ SUMMARY = {
         "record."),
     "going-back-to-0-41-0": (
         "Going back, while KEEP_NO_ADDRESSES was not turned on: run python dockvault.py update --tag v0.41.0. The "
-        "counts of second-factor answers, and of the SSH keys offered over SFTP, begin again there: 0.41.0 keeps them "
-        "under other names."),
+        "counts of second-factor answers, and of the SSH keys offered over SFTP, begin again there: 0.41.0 keeps "
+        "them under other names. A passkey made from the offer after a sign-in is asked for after the password "
+        "there, so its owner needs that device to sign in. 0.41.0 asks everybody whether to stay signed in, and "
+        "signs nobody in automatically. It reads neither VAULT_CPUS nor the lines about memory: its own limits hold "
+        "again. On a server with one processor core, write cpus: 1.0 for the vault in the compose file of 0.41.0 "
+        "before you start it: Docker refuses the two it asks for otherwise. With a media server for group calls, "
+        "take CALL_MEDIA=on out of .env and run python dockvault.py start once before going back: 0.41.0 does not "
+        "know it and would leave it running."),
+    "who-works-stays-signed-in": (
+        "From 0.42.0 a page somebody works in extends its sign-in by itself, up to 'Stay signed in for at most' (24 "
+        "hours by default), and the question whether to stay signed in comes only when nobody has used the page. "
+        "After the last use the sign-in ends between half of Session Timeout and the whole of it. If Session Timeout "
+        "is short so that people sign in often, lower 'Stay signed in for at most' as well: nothing extends that "
+        "one."),
+    "calls-under-a-list-of-suites": (
+        "From 0.42.0 every call is encrypted between the browsers. Where CRYPTO_ALLOWED_SUITES in .env is a list, "
+        "calls are off until it also names dv-key-mlkem1024-p384-cg, dv-call-half-mlkem1024-p384-v1, "
+        "dv-call-secret-sha384-gcm-v1, dv-call-frame-sframe-gcm-v1 and dv-call-check-sha384-v1; the page and the "
+        "vault's log say so. Without the line, or with default, there is nothing to do. A page open during the "
+        "upgrade cannot call until it is reloaded."),
+    "limits-move-into-env": (
+        "Run git fetch --tags && git checkout v0.42.0 first, then python dockvault.py update. From 0.42.0 the limits "
+        "of the containers are lines in .env (VAULT_MEMORY=512m, VAULT_CPUS=1.0). A limit changed in a shipped "
+        "compose file moves there: take the change out before the checkout moves (git checkout -- deploy does it "
+        "when nothing else there is yours). The web server, the SFTP server and the cache run without swap, so one "
+        "does not start where a compose file of your own raises its mem_limit alone: the update looks for that "
+        "first, names the file and the line, and stops nothing."),
 }
 
 # Every condition of 0.42.0, in the order the release commit writes them on the edge.
-CONDITIONS = ("older-releases-refuse-no-addresses", "older-releases-refuse-removed-addresses", "going-back-to-0-41-0")
+CONDITIONS = ("older-releases-refuse-no-addresses", "older-releases-refuse-removed-addresses", "going-back-to-0-41-0",
+              "who-works-stays-signed-in", "calls-under-a-list-of-suites", "limits-move-into-env")
 # The conditions whose rows stop the upgraded deployment going back across the edge.
 BLOCKS_ROLLBACK = {"older-releases-refuse-no-addresses", "older-releases-refuse-removed-addresses"}
 # Checked on the upgraded database: going back.
