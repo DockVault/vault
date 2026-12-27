@@ -505,6 +505,11 @@ def test_it_fits_the_narrowest_phone(page: Page, person, skin):
     page.add_init_script(f"localStorage.setItem('ui', '{skin}')")
     _sign_in(page, person)
     page.evaluate("() => openUserSettingsModal('profile')")
+    page.wait_for_function("""() => {
+        const window = document.getElementById('user-settings-modal');
+        return [window, window.querySelector('.modal-content')]
+            .every((e) => e.getAnimations().every((a) => a.playState === 'finished'));
+    }""")                                                  # it rises into its place: measured before that, it is lower
     for name in [tab.lower() for tab in _tabs()]:
         show_tab(page, name)
         if name == "sign-in":

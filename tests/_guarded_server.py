@@ -165,10 +165,12 @@ class Server:
     def bare(self):
         return socket.create_connection(("127.0.0.1", self.port), timeout=10)
 
-    def connect(self):
+    def connect(self, within=10):
+        """``within``: how many seconds a handshake may take, which waits for a place as everything else does."""
         raw = self.bare()
         if not self.tls:
             return raw
+        raw.settimeout(within)
         context = ssl.create_default_context()
         context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
         return context.wrap_socket(raw)

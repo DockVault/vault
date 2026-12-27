@@ -1914,7 +1914,7 @@ def test_a_crowd_that_finds_no_place_waits_and_is_answered(monkeypatch):
 
     def ask(s):
         """Waits long for the first word: places come free after some three seconds, and a busy computer adds to it."""
-        with s.connect() as c:
+        with s.connect(within=30) as c:
             c.sendall(body)
             return _bodies(gs.heard(c, quiet=30, until=b"/a 20000"))
     for how in HOW:
