@@ -104,6 +104,7 @@ def test_a_page_opened_again_gives_up_what_it_asked_before():
     notes = _scenario("notes_opened_again")
     # Five openings of three lists, and the waits of the last one only (77 when each kept asking).
     assert notes["asked"] <= 30 and notes["said"] == []
+    assert notes["key"] == 5, "whether the account has a key is asked once for each opening"
     assert _scenario("dashboard_opened_again")["asked"] <= 10
 
 
@@ -176,6 +177,17 @@ def test_the_sentences_about_the_public_links_of_notes_are_true():
     kept = _scenario("notes_links_kept")["shows"]
     assert kept.startswith("Your public links could not be loaded again. These are the ones you saw before.")
     assert "Link 1" in kept
+
+
+def test_a_tab_of_notes_pressed_early_is_never_said_to_be_empty_and_its_list_is_drawn_once():
+    out = _scenario("notes_tab_pressed_early")
+    # (mutation: the lists drawn before they were read -> "Notes other people send you will appear here.")
+    assert out["before"] == ""
+    # (mutation: the account's key asked after the lists -> the list is drawn, and drawn again under the pointer.)
+    assert out["shows"] is True and out["drawn_again"] is False, out
+    assert out["lists_there"] == "" or out["lists_there"].startswith("For you"), out
+    assert out["busy"] == "The vault is busy. The list is still coming."
+    assert out["failed"] == "Your notes could not be loaded. Not now."
 
 
 def test_a_finished_upload_does_not_wait_for_the_list_while_it_holds_a_place():

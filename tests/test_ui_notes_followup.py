@@ -88,6 +88,44 @@ def test_notes_tab_persists_across_reload(page: Page, admin):
         admin.delete_user(user["id"])
 
 
+def test_a_tab_pressed_while_the_notes_load_draws_its_list_once(page: Page, admin):
+    """The lists are there and one more answer of the page's is not: a card shown now is not taken from under the
+    pointer when that answer comes, and the list is never said to be empty."""
+    user, other = admin.create_user(role="user"), admin.create_user(role="user")
+    title, held = unique("For you"), []
+    note = _client_for(other).post("/notes", json={"title": title, "body": "n"}).json()
+    try:
+        _client_for(other).post(f"/notes/{note['id']}/send",
+                                json={"recipient_user_id": user["id"]}).raise_for_status()
+        _login(page, user["_username"], user["_password"])
+        page.evaluate("""() => {
+            const list = document.getElementById('notes-received-list');
+            window.__cards = 0; window.__said = [];
+            new MutationObserver((all) => all.forEach((m) => m.addedNodes.forEach((n) => {
+                if (n.classList && n.classList.contains('note-card')) window.__cards += 1;
+                else window.__said.push(n.textContent); }))).observe(list, { childList: true });
+        }""")
+        page.route("**/ecc/keys/public", lambda route: held.append(route))
+        with page.expect_response("**/notes/received"), page.expect_response("**/note-links"), \
+                page.expect_response("**/notes"):
+            _open_notes(page)
+        page.wait_for_timeout(200)                      # the three lists are read
+        page.click('.tab-btn[data-notes-tab="received"]')
+        page.wait_for_timeout(300)
+        assert held, "the page asked whether the account has a key"
+        for route in held:
+            route.continue_()
+        page.unroute("**/ecc/keys/public")
+        expect(page.locator("#notes-received-list .note-card", has_text=title)).to_be_visible(timeout=10000)
+        page.wait_for_function("() => !_listQuestions.has('notes')", timeout=10000)
+        page.wait_for_timeout(300)
+        assert page.evaluate("() => window.__cards") == 1
+        assert not any(page.evaluate("() => window.__said"))
+    finally:
+        admin.delete_user(user["id"])
+        admin.delete_user(other["id"])
+
+
 def test_confidential_disables_never_expires(page: Page, admin, links_on):
     user = admin.create_user(role="user")
     c = _client_for(user)

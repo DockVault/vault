@@ -30618,14 +30618,19 @@ async function loadNotes() {
     const had = !!state.noteLinks;                        // read before: what it shows stays when this read fails
     _notesState();
     wireNotesOnce();
-    const mine = document.getElementById('notes-list');
-    if (mine) mine.replaceChildren(_el('div', 'spinner'));
+    // Until the first reading is done, each of the three lists says that it is coming; later only My notes does, and
+    // the other two keep what they show.
+    const coming = (had ? ['notes-list'] : ['notes-list', 'notes-received-list', 'notes-shared-list'])
+        .map((id) => document.getElementById(id)).filter(Boolean);
+    coming.forEach((box) => box.replaceChildren(_el('div', 'spinner')));
     // The page opened again gives up what it asked for before, and so does leaving it (listQuestion).
     const q = listQuestion('notes', 'notes');
-    const how = { list: q, onBusy: () => listStillComing(mine, q) };
+    const how = { list: q, onBusy: () => coming.forEach((box) => listStillComing(box, q)) };
     try {
         // Public links are best-effort: if the endpoint is unavailable the notes still render, and Shared says that
-        // the links are not there, never that there are none.
+        // the links are not there, never that there are none. Whether the account has a key, which the links' cards
+        // say, is asked beside the lists: asked after them, a tab pressed meanwhile drew the lists, and they were
+        // drawn again a moment later, under the pointer.
         const [a, b, c] = await Promise.all([
             wholeList('/notes', 'notes', how),
             wholeList('/notes/received', 'notes', how),
@@ -30633,13 +30638,13 @@ async function loadNotes() {
                 if (isGivenUp(e)) throw e;
                 return null;
             }),
+            _refreshAccountKeypairFlag(),
         ]);
+        if (q.gone) return;
         state.notes = a;
         state.notesReceived = b;
         state.noteLinksMissing = !c;
         state.noteLinks = c || state.noteLinks || [];
-        await _refreshAccountKeypairFlag();
-        if (q.gone) return;
         renderNotes();
     } catch (e) {
         if (isGivenUp(e)) return;
@@ -30648,10 +30653,8 @@ async function loadNotes() {
             showError('Your notes could not be loaded again. You see them as they were before.');
             return;
         }
-        if (mine) {
-            mine.replaceChildren(_el('div', 'alert alert-error',
-                listFailedWords(e, 'Your notes could not be loaded.')));
-        }
+        coming.forEach((box) => box.replaceChildren(_el('div', 'alert alert-error',
+            listFailedWords(e, 'Your notes could not be loaded.'))));
     } finally {
         q.over();
     }
@@ -30671,6 +30674,8 @@ function renderNotes() {
     if (mineTab) mineTab.style.display = state.notesTab === 'mine' ? '' : 'none';
     if (recvTab) recvTab.style.display = state.notesTab === 'received' ? '' : 'none';
     if (sharedTab) sharedTab.style.display = state.notesTab === 'shared' ? '' : 'none';
+    // Nothing read yet: what loadNotes said in the lists stays, and none of them is said to be empty.
+    if (!state.noteLinks) return;
     // My-notes count badge
     const mineBadge = document.getElementById('notes-mine-count');
     if (mineBadge) {

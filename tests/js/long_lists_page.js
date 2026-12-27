@@ -358,7 +358,8 @@ const S = {
         open('notes'); ['/notes', '/notes/received', '/note-links'].forEach((p) => { routes[p] = () => BUSY; });
         for (let i = 0; i < 5; i += 1) { loadNotes(); await pass(3000); }
         await pass(400000);
-        return { asked: asked.length, said };
+        const key = ask('/ecc/keys/public').length;
+        return { asked: asked.length - key, key, said };
     },
     async dashboard_opened_again() {
         open('dashboard'); routes[MINE] = () => BUSY;
@@ -420,6 +421,33 @@ const S = {
         routes['/note-links'] = { links: [] };
         frame('#notes'); await pass(20000);
         return { first, then: words('notes-shared-list') };
+    },
+    // Notes opened for the first time, and its tab "Sent to me" pressed while the answers come: each list takes a
+    // second, whether the account has a key three, or the server is busy at first, or the lists do not come.
+    async notes_tab_pressed_early() {
+        const got = {}, seen = () => words('notes-received-list');
+        const press = () => { state.notesTab = 'received'; renderNotes(); };
+        const opened = () => { open('notes'); state.noteLinks = undefined; state.notes = undefined;
+            state.notesReceived = undefined; state.notesTab = 'mine'; };
+        const slow = (json, takes) => ({ status: 200, json, takes });
+        const card = () => box('notes-received-list').querySelector('.note-card');
+        opened();
+        routes['/notes'] = slow({ notes: [] }, 1000); routes['/note-links'] = slow({ links: [] }, 1000);
+        routes['/notes/received'] = slow({ notes: [{ id: 'n', title: 'For you', sent_from: 'bob' }] }, 1000);
+        routes['/ecc/keys/public'] = slow({ has_keypair: false }, 3000);
+        loadNotes(); await pass(500); press();
+        got.before = seen();
+        await pass(1500); press();
+        const first = card(); got.lists_there = seen();
+        await pass(5000);
+        got.shows = seen().startsWith('For you'); got.drawn_again = !!first && first !== card();
+        opened(); routes['/notes/received'] = () => BUSY;
+        loadNotes(); await pass(21000); press();
+        got.busy = seen();
+        opened(); routes['/notes/received'] = { status: 500, json: { detail: 'Not now.' } };
+        loadNotes(); await pass(9000); press();
+        got.failed = seen();
+        return got;
     },
     // The links' list does not come again: the ones shown are said to be the earlier ones.
     async notes_links_kept() {
