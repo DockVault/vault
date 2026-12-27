@@ -20,7 +20,7 @@ import uuid
 import pytest
 
 from conftest import unique, ensure_ecc_keypair, create_zk_vault
-from conftest import put_zk
+from conftest import post_zk, put_zk
 
 
 def _wrap(user_id):
@@ -54,6 +54,16 @@ def _zk(client):
     finally:
         client.put("/settings", json={
             "zero_knowledge_enabled": before.get("zero_knowledge_enabled", False)})
+
+
+def _add_member(admin, vault, user):
+    """Give somebody the vault as the web app does: its key, wrapped for them, and then the membership. Without a
+    key of the vault that is switched on, nobody is handed a copy of the name-index key."""
+    post_zk(admin, f"/ecc/vaults/{vault['id']}/members", json={
+        "user_id": str(user["id"]), "wrapped_dek": f"dek-{uuid.uuid4().hex}",
+        "ephemeral_public_key": f"eph-{uuid.uuid4().hex}"}).raise_for_status()
+    admin.post(f"/vaults/{vault['id']}/permissions",
+               json={"user_id": str(user["id"]), "level": "read"}).raise_for_status()
 
 
 def test_a_vault_without_a_key_answers_null_not_404(admin, zk_vault):
@@ -99,9 +109,7 @@ def test_a_member_who_joined_after_minting_gets_their_wrap(admin, temp_user, tem
     only their own -- the read is keyed by the caller, not the vault."""
     vid = zk_vault["id"]
     ensure_ecc_keypair(temp_user_client)
-    # authz so the member may release keys at all
-    admin.post(f"/vaults/{vid}/permissions",
-               json={"user_id": str(temp_user["id"]), "level": "read"}).raise_for_status()
+    _add_member(admin, zk_vault, temp_user)
 
     owner_wrap = _wrap(admin.user["id"])
     member_wrap = _wrap(temp_user["id"])
@@ -161,8 +169,10 @@ def test_adding_a_wrap_for_a_new_member_succeeds_and_leaves_the_key(admin, temp_
     owner_wrap = _wrap(admin.user["id"])
     put_zk(admin, f"/ecc/vaults/{vid}/index-key", json={"wraps": [owner_wrap]}).raise_for_status()
 
-    admin.post(f"/vaults/{vid}/permissions",
-               json={"user_id": str(temp_user["id"]), "level": "read"}).raise_for_status()
+    _add_member(admin, zk_vault, temp_user)
+    # Added, and with no copy yet: null, and the client matches names the older way.
+    before = temp_user_client.get(f"/ecc/vaults/{vid}/index-key")
+    assert (before.status_code, before.json()["index_key"]) == (200, None)
     member_wrap = _wrap(temp_user["id"])
     r = put_zk(admin, f"/ecc/vaults/{vid}/index-key", json={"wraps": [member_wrap]})
     assert r.status_code == 200, r.text
@@ -170,6 +180,27 @@ def test_adding_a_wrap_for_a_new_member_succeeds_and_leaves_the_key(admin, temp_
     # The new member gets THEIR wrap; the owner still gets the original.
     assert temp_user_client.get(f"/ecc/vaults/{vid}/index-key").json()["index_key"] == member_wrap["encrypted_index_key"]
     assert admin.get(f"/ecc/vaults/{vid}/index-key").json()["index_key"] == owner_wrap["encrypted_index_key"]
+
+
+def test_a_member_whose_vault_key_is_still_to_come_gets_their_copy_with_it(admin, temp_user, temp_user_client,
+                                                                          zk_vault):
+    """Somebody can be a member before anyone wrapped the vault's key for them (they had set up no encryption key).
+    A copy of the name-index key stored for them meanwhile waits, and is handed out once they hold the vault's key."""
+    vid = zk_vault["id"]
+    ensure_ecc_keypair(temp_user_client)
+    admin.post(f"/vaults/{vid}/permissions",
+               json={"user_id": str(temp_user["id"]), "level": "read"}).raise_for_status()
+    member_wrap = _wrap(temp_user["id"])
+    put_zk(admin, f"/ecc/vaults/{vid}/index-key",
+           json={"wraps": [_wrap(admin.user["id"]), member_wrap]}).raise_for_status()
+
+    waits = temp_user_client.get(f"/ecc/vaults/{vid}/index-key")
+    assert (waits.status_code, waits.json()["index_key"]) == (200, None)
+    assert member_wrap["encrypted_index_key"] not in waits.text
+
+    _add_member(admin, zk_vault, temp_user)
+    assert temp_user_client.get(f"/ecc/vaults/{vid}/index-key").json()["index_key"] == \
+        member_wrap["encrypted_index_key"]
 
 
 def test_re_wrapping_an_existing_member_is_refused(admin, zk_vault):
