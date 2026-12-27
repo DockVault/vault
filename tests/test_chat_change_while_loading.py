@@ -23,7 +23,8 @@ const waiting = [];
 const plain = ctx.apiRequest;
 ctx.apiRequest = (path, o) => {
     if (!/\\/messages/.test(path)) return plain(path, o);
-    log.push(['asked', path.replace(/^.*\\/messages/, '')]);
+    // Without the people the page names in every question for messages (tests/test_chat_people_left_out.py).
+    log.push(['asked', path.replace(/^.*\\/messages/, '').replace(/&people=\\w*$/, '')]);
     return new Promise((yes, no) => waiting.push({ yes, no }));
 };
 const answer = async (what) => { waiting.shift().yes(what); await settle(); };

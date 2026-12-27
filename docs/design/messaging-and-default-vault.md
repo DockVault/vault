@@ -193,7 +193,9 @@ Chat (`app/api/chat_router.py`): `GET /chat/config`, `GET /chat/people`, `GET|PO
 `GET|PATCH /chat/conversations/{id}`, `POST /chat/conversations/{id}/members`,
 `DELETE /chat/conversations/{id}/members/{user_id}`, `POST /chat/conversations/{id}/leave`,
 `POST /chat/conversations/{id}/clear` (`seq`, the last message to hide; left out, all of them),
-`GET|POST /chat/conversations/{id}/messages`,
+`GET|POST /chat/conversations/{id}/messages` (each page of messages brings how the conversation stands; with
+`people`, the mark an earlier answer gave of who is in it, they are left out while nothing of what the caller is shown
+of them changed but how far they have read, which `read` tells in the order of their ids),
 `POST /chat/conversations/{id}/files/check` (a room's channel only: whether a message may carry these files, asked
 before anything is uploaded; it writes nothing),
 `POST /chat/conversations/{id}/read`, `POST /chat/conversations/{id}/typing`, `PATCH /chat/messages/{id}`,

@@ -784,6 +784,24 @@
         else if (!S.listTimer) S.listTimer = setTimeout(loadConversations, Math.random() * LIST_SPREAD_MS);
     }
 
+    // The conversation ``c`` of an answer, with its people. The page names the mark of those it has (``kept``, as the
+    // question went out); while they are the same the answer leaves them out, and tells how far each has read (``read``,
+    // in the order of their ids; null where that is not shown). Kept as text: what the page has is changed as people
+    // read (onNudge), and a mark stands for what the vault said.
+    function withPeople(c, t, kept) {
+        if (!c || !c.people) return c;                                  // a vault that knows of no mark
+        const { people, read, ...rest } = c;
+        if (rest.members) {
+            t.people = { mark: people, text: JSON.stringify({ members: rest.members, invited: rest.invited }) };
+            return rest;
+        }
+        const known = JSON.parse(kept.text);
+        [...known.members].sort((a, b) => (a.id < b.id ? -1 : 1)).forEach((p, i) => {
+            if (read[i] != null) p.last_read_seq = read[i];
+        });
+        return Object.assign(rest, known);
+    }
+
     async function loadThread(id, opts) {
         const t = thread(id);
         const o = opts || {};
@@ -811,6 +829,8 @@
         let path = `/chat/conversations/${encodeURIComponent(id)}/messages?limit=50`;
         if (o.before) path += `&before=${o.before}`;
         if (o.after != null) path += `&after=${o.after}`;
+        const kept = t.people;
+        path += `&people=${kept ? kept.mark : ''}`;
         const first = !t.loaded && o.after == null && !o.before;
         if (first) t.lost = false;
         let mine = null;
@@ -819,7 +839,7 @@
         mine = (async () => {
             try {
                 const out = await api(path);
-                if (out.conversation) putConversation(out.conversation, asked);
+                if (out.conversation) putConversation(withPeople(out.conversation, t, kept), asked);
                 if (!o.before) answered(id, asked, true);
                 if (o.anew) {
                     // Someone who reads further up keeps what they read, and what is newer follows it without a gap.

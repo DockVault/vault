@@ -979,7 +979,8 @@ def test_the_chats_answers_are_plain_values_written_as_they_always_were(kinds):
         assert got.body == before({"conversations": listed, "invitations": []})
         for name, (cid, _listed) in chats.items():
             assert routes.get_conversation(cid, me, db).body == before({"conversation": _one(w, w.bob, cid)}), name
-            page = routes.list_messages(cid, before=None, after=None, limit=50, current_user=me, db=db)
+            page = routes.list_messages(cid, before=None, after=None, limit=50, people=None,
+                                        current_user=me, db=db)
             assert page.body == before(_page(w, w.bob, cid)), name
         assert "an answer" in str(_page(w, w.bob, own)) and "see these" in str(
             _page(w, w.bob, chats["with files last"][0]))

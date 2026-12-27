@@ -644,11 +644,14 @@ class MessageDelete(BaseModel):
 @router.get("/chat/conversations/{conversation_id}/messages")
 def list_messages(conversation_id: uuid.UUID, before: Optional[int] = Query(None, ge=0),
                   after: Optional[int] = Query(None, ge=0), limit: int = Query(chat.PAGE_LIMIT, ge=1, le=chat.MAX_PAGE),
+                  people: Optional[str] = Query(None, max_length=64),
                   current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """A page of messages, oldest first: the newest, those before ``before``, or those after ``after``."""
+    """A page of messages, oldest first: the newest, those before ``before``, or those after ``after``; and how the
+    conversation stands. With ``people``, the mark an answer gave of who is in it (empty: none yet), they are left out
+    while they are the same (chat.without_known_people)."""
     _ready_in(current_user)
     try:
-        page = chat.page(db, current_user, conversation_id, before=before, after=after, limit=limit)
+        page = chat.page(db, current_user, conversation_id, before=before, after=after, limit=limit, people=people)
     except chat.ChatError as exc:
         _raise(exc)
     return _as_it_stands(page)

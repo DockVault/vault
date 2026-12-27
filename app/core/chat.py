@@ -31,6 +31,7 @@ Functions take the request's session; they raise ChatError with an HTTP status a
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -1295,9 +1296,11 @@ def _visible(db, me, member, conversation_id):
                                          ChatMessage.seq > _floor(member), ~ChatMessage.id.in_(hidden)))
 
 
-def page(db, me, conversation_id, *, before=None, after=None, limit=None) -> dict:
+def page(db, me, conversation_id, *, before=None, after=None, limit=None, people=None) -> dict:
     """A page of the conversation's messages ``me`` sees, oldest first: the newest ``limit`` (default), those before
-    ``before``, or those after ``after`` (the catch-up after a nudge)."""
+    ``before``, or those after ``after`` (the catch-up after a nudge). ``people``: the mark of the conversation's
+    people the caller has from an answer before, empty for none (without_known_people); None: who takes them as they
+    are, every time."""
     from app.core.models import ChatMessage
     conv, member = membership(db, conversation_id, me.id)
     try:
@@ -1321,9 +1324,27 @@ def page(db, me, conversation_id, *, before=None, after=None, limit=None) -> dic
     # A page that ends with the newest message there is has the chat's last line in hand.
     newest = (rows[-1], len(files.get(rows[-1].id, ()))) if rows and before is None and not more else None
     conversation = as_listed(db, me, conv, member, newest=newest)
-    return {"conversation": conversation,
-            "messages": messages_out(db, me, rows, {p["id"]: p["username"] for p in conversation["members"]}, files),
-            "has_older": bool(older), "has_newer": bool(more)}
+    messages = messages_out(db, me, rows, {p["id"]: p["username"] for p in conversation["members"]}, files)
+    if people is not None:
+        conversation = without_known_people(conversation, people)
+    return {"conversation": conversation, "messages": messages, "has_older": bool(older), "has_newer": bool(more)}
+
+
+def without_known_people(conversation: dict, known: str) -> dict:
+    """``conversation`` for a page that keeps its people from one answer to the next: with their mark (``people``),
+    and where that is the one the page names (``known``), without its ``members`` and whom ``me`` ``invited``. They
+    are the most of the answer and seldom change, while every message that is read changes how far somebody has read:
+    so that is no part of the mark, and is told beside it (``read``: for each of them in the order of their ids, None
+    where ``me`` sees no read mark). All else that is left out is in the mark, whatever it is: what differs in one
+    letter from what the page has is sent whole."""
+    people = sorted(conversation["members"], key=lambda p: p["id"])
+    left_out = [[{**p, "last_read_seq": 0} if "last_read_seq" in p else p for p in people],
+                conversation.get("invited")]
+    mark = hashlib.sha256(json.dumps(left_out).encode("ascii")).hexdigest()[:32]
+    if mark != known:
+        return {**conversation, "people": mark}
+    kept = {key: value for key, value in conversation.items() if key not in ("members", "invited")}
+    return {**kept, "people": mark, "read": [p.get("last_read_seq") for p in people]}
 
 
 def messages_out(db, me, rows, known=None, files=None) -> list:
