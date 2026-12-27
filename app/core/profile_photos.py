@@ -55,6 +55,17 @@ def versions_for(db, ids: Iterable) -> dict:
             db.query(PersonPhoto.user_id, PersonPhoto.version).filter(PersonPhoto.user_id.in_(_uuids(wanted))).all()}
 
 
+def version_beside(viewer):
+    """versions_for as a column beside ``users``, for a statement that reads the names of many: the version of each
+    one's photo, NULL for one who has none. NULL for all while photos are turned off, and for a temporary credential.
+    For rows that name their person only, as add_to."""
+    from sqlalchemy import String, cast, null, select
+    from app.core.models import PersonPhoto, User
+    if temporary(viewer) or not profile_photo_settings.enabled():
+        return cast(null(), String)
+    return select(PersonPhoto.version).where(PersonPhoto.user_id == User.id).correlate(User).scalar_subquery()
+
+
 def holders(db, ids: Iterable) -> set:
     """The ids among ``ids`` whose person has a photo, whether or not photos are turned on: for the administrator, who
     may remove one while they are off. Never a version, so nothing here opens a photo."""

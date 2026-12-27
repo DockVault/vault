@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from sqlalchemy import event
 
 from _bare_api_env import set_bare_api_env
 
@@ -408,11 +409,22 @@ def test_a_list_of_chats_reads_the_photos_once(town, switch, monkeypatch):
         _photo(w, who)
         _chat_of(w, w.ada, who)
     asked = []
-    real = pp.versions_for
-    monkeypatch.setattr(pp, "versions_for", lambda db, ids: asked.append(set(ids)) or real(db, ids))
-    with w.factory() as db:
-        assert len(chat.list_for(db, db.get(m.User, w.ada))) == 3
-    assert asked == [{w.ada, w.bob, w.cy, w.dee}]
+
+    def heard(_conn, _cursor, statement, _values, _context, _many):
+        asked.append(statement)
+    event.listen(w.engine, "before_cursor_execute", heard)
+    try:
+        for on, statements in ((True, 1), (False, 0)):
+            switch(on)
+            with w.factory() as db:
+                me = db.get(m.User, w.ada)
+                asked.clear()
+                listed = chat.list_for(db, me)
+            assert len(listed) == 3
+            assert sum("photo" in p for c in listed for p in c["members"]) == (3 if on else 0)
+            assert sum("person_photos" in s for s in asked) == statements
+    finally:
+        event.remove(w.engine, "before_cursor_execute", heard)
 
 
 def test_a_person_the_search_does_not_give_is_given_no_photo(town, switch):
@@ -680,9 +692,9 @@ def test_the_lists_that_give_out_a_photo_are_these_and_each_names_its_people():
     a notice sent through a push service (app/core/push_notices.py), what a compliance case shows, a vault's members
     where a name may be withheld, the audit log and its search."""
     assert _using("holders") == {("app/api/api_server.py", "list_users")}, "who has one, without a version"
-    assert _using("add_to", "versions_for", "own", "picture") == {
-        ("app/core/chat.py", "search_people"), ("app/core/chat.py", "conversation_dict"),
-        ("app/core/chat.py", "one_by_one"), ("app/core/rooms.py", "members"), ("app/core/rooms.py", "people_to_add"),
+    assert _using("add_to", "versions_for", "version_beside", "own", "picture") == {
+        ("app/core/chat.py", "search_people"), ("app/core/chat.py", "_people_in"),
+        ("app/core/rooms.py", "members"), ("app/core/rooms.py", "people_to_add"),
         ("app/core/rooms.py", "hand_over_people"), ("app/core/person_card.py", "_answer"),
         ("app/api/api_server.py", "search_users"),
         ("app/api/api_server.py", "_search_exact_username"), ("app/api/api_server.py", "list_users"),

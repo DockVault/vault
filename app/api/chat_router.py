@@ -576,7 +576,7 @@ def mark_read(conversation_id: uuid.UUID, body: dict, current_user: User = Depen
             # longer there, and the read that is stored is answered as any other.
             try:
                 conv, _member = chat.membership(db, conversation_id, current_user.id)
-                told += chat_presence.activity_told(db, current_user, _members(db, conversation_id),
+                told += chat_presence.activity_told(db, current_user, conversation_id,
                                                     in_room=conv.room_id is not None)
             except chat.ChatError:
                 pass
@@ -603,7 +603,7 @@ def typing(conversation_id: uuid.UUID, current_user: User = Depends(get_current_
         _raise(exc)
     if not cs.value(cs.TYPING):
         return {"status": "off"}
-    told = chat_presence.activity_told(db, current_user, _members(db, conversation_id),
+    told = chat_presence.activity_told(db, current_user, conversation_id,
                                        in_room=conv.room_id is not None)
     chat.nudge(told, conversation_id, "typing", actor=current_user.id, db=db)
     return {"status": "sent"}

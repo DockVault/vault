@@ -19,7 +19,7 @@ set_bare_api_env()
 
 from test_chat_core import (_befriend, _db, _direct, _group, _list, _me, _say, _settings, _status,  # noqa: E402,F401
                             room)
-from test_host_accounts import _person, world  # noqa: E402,F401
+from test_host_accounts import _insert, _person, world  # noqa: E402,F401
 
 from app.api import chat_router as routes  # noqa: E402
 from app.core import chat, chat_presence  # noqa: E402
@@ -183,21 +183,28 @@ def test_administrator_power_shows_nobodys_activity(told):
     assert _typing(w, w.ada, cid) == []
 
 
+def _shown(db, viewer, ids, **where):
+    return {r[0] for r in db.query(m.User.id).filter(
+        m.User.id.in_(ids), chat_presence.activity_shown(db, viewer, **where)).all()}
+
+
 def test_in_a_rooms_channel_the_reach_rule_is_not_asked_and_hiding_is(told):
     """A room's people were brought together by the room, people from outside among them. Mutations: the reach asked in
     a room; hiding not asked there: caught."""
     w = told
+    cid = _group(w, w.ada, "Plans", [w.bob])
+    _insert(w, "chat_members", conversation_id=cid, user_id=w.eve, place="member")
     w.set(REACH=cs.REACH_CONTACTS)
     with _db(w) as db:
         ada, bob = _me(db, w.ada), _me(db, w.bob)
-        assert chat_presence.activity_told(db, ada, [w.ada, w.bob, w.eve], in_room=True) == [w.bob, w.eve]
-        assert chat_presence.activity_told(db, ada, [w.ada, w.bob, w.eve]) == []
-        assert chat_presence.activity_shown(db, bob, [w.ada, w.bob, w.eve], in_room=True) == {str(w.ada), str(w.eve)}
-        assert chat_presence.activity_shown(db, bob, [w.ada, w.bob, w.eve]) == set()
+        assert set(chat_presence.activity_told(db, ada, cid, in_room=True)) == {w.bob, w.eve}
+        assert chat_presence.activity_told(db, ada, cid) == []
+        assert _shown(db, bob, [w.ada, w.eve], in_room=True) == {w.ada, w.eve}
+        assert _shown(db, bob, [w.ada, w.eve]) == set()
     _set(w, w.ada, chat_show_online=False)
     with _db(w) as db:
-        assert chat_presence.activity_told(db, _me(db, w.ada), [w.bob, w.eve], in_room=True) == []
-        assert chat_presence.activity_shown(db, _me(db, w.bob), [w.ada, w.eve], in_room=True) == {str(w.eve)}
+        assert chat_presence.activity_told(db, _me(db, w.ada), cid, in_room=True) == []
+        assert _shown(db, _me(db, w.bob), [w.ada, w.eve], in_room=True) == {w.eve}
 
 
 def test_the_list_reads_whose_marks_show_once_however_many_conversations(told, monkeypatch):
@@ -211,6 +218,19 @@ def test_the_list_reads_whose_marks_show_once_however_many_conversations(told, m
     assert len(_list(w, w.ada)) == 3 and asked == [1]
     w.set(RECEIPTS=False)
     assert len(_list(w, w.ada)) == 3 and asked == [1], "and not at all while read receipts are off"
+    assert not any("last_read_seq" in p for c in _list(w, w.ada) for p in c["members"]), "nor one's own then"
+
+
+def test_the_directorys_rules_are_read_once_for_both_ways(told, monkeypatch):
+    """Whom ada may message, and who may message her: one policy says both. Mutation: read for each: caught."""
+    from app.core import contacts
+    w = told
+    cid = _group(w, w.ada, "Plans", [w.bob, w.cy])
+    _say(w, w.ada, cid, "hello")
+    read, real = [], contacts.policy
+    monkeypatch.setattr(contacts, "policy", lambda *a, **k: read.append(1) or real(*a, **k))
+    assert cs.value(cs.REACH) == cs.REACH_DIRECTORY and _marks(w, w.ada, cid) == ["ada", "bob", "cy"]
+    assert len(read) == 2, "once for the list, once for the conversation alone"
 
 
 # --------------------------------------------------------------------------- group chats turned off

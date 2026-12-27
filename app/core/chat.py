@@ -192,10 +192,18 @@ def may_message(db, me, target_ids=(), *, files: bool = False, usernames=(), as_
     if not ids and not names:
         return set()
     named = ([User.id.in_(ids)] if ids else []) + ([User.username.in_(names)] if names else [])
+    conditions = _may_be_messaged(db, me, contacts.policy(db), files=files, as_admin=as_admin)
+    return {str(r[0]) for r in db.query(User.id).filter(or_(*named), *conditions).all()}
+
+
+def _may_be_messaged(db, me, pol, *, files: bool = False, as_admin: Optional[bool] = None) -> list:
+    """The conditions on ``users`` of the people ``me`` may message (may_message), ``pol`` the policy in force."""
+    from sqlalchemy import or_
+    from app.core import contacts
+    from app.core.models import User
     # Only active people of this vault, whatever the rule: a suspended or external account is nobody here.
-    conditions = [or_(*named), User.id != me.id, _active_internal()]
+    conditions = [User.id != me.id, _active_internal()]
     reach = cs.value(cs.REACH)
-    pol = contacts.policy(db)
     admin = _acts_as_admin(me) if as_admin is None else as_admin
     if reach == cs.REACH_CONTACTS:
         conditions.append(contacts.contact_exists(me.id, User.id))
@@ -206,23 +214,24 @@ def may_message(db, me, target_ids=(), *, files: bool = False, usernames=(), as_
     else:
         scope = None if admin else ("same_department" if _department_scope(db, me.id) is not None else None)
         conditions.extend(contacts.reach_conditions(me, pol, scope=scope, as_admin=admin))
-    return {str(r[0]) for r in db.query(User.id).filter(*conditions).all()}
+    return conditions
 
 
-def may_message_each_other(db, me, target_ids) -> set:
-    """The ids (as strings) among ``target_ids`` of the people ``me`` may message now who may message ``me`` too,
-    neither with administrator power: between them what the chat shows of what somebody is doing (chat_presence)
-    goes. Of the rules only the directory's asks the choices of the person reached, so there ``me``'s own are asked for the way
-    back: a stranger may message ``me`` only while ``me`` lets anyone find them and share with them."""
+def may_message_each_other(db, me) -> list:
+    """The conditions on ``users`` of the people ``me`` may message now who may message ``me`` too, neither with
+    administrator power: between them what the chat shows of what somebody is doing (chat_presence) goes. Of the rules
+    only the directory's asks the choices of the person reached, so there ``me``'s own are asked for the way back: a
+    stranger may message ``me`` only while ``me`` lets anyone find them and share with them."""
     from app.core import contacts
-    allowed = may_message(db, me, target_ids, as_admin=False)
-    if not allowed or cs.value(cs.REACH) != cs.REACH_DIRECTORY:
-        return allowed
+    from app.core.models import User
     pol = contacts.policy(db)
+    conditions = _may_be_messaged(db, me, pol, as_admin=False)
+    if cs.value(cs.REACH) != cs.REACH_DIRECTORY:
+        return conditions
     if (contacts.findable_in_force(getattr(me, contacts.FINDABLE_COLUMN, None), pol) == contacts.ANYONE
             and contacts.reachable_in_force(getattr(me, contacts.REACHABLE_COLUMN, None), pol) == contacts.ANYONE):
-        return allowed
-    return allowed & _contact_set(db, me.id, [uuid.UUID(i) for i in allowed])
+        return conditions
+    return [*conditions, contacts.contact_exists(me.id, User.id)]
 
 
 def _everyone_lets_in(db, me, pol, *, files: bool, as_admin: bool):
@@ -903,54 +912,38 @@ def _floor(member) -> int:
     return max(int(member.cleared_seq or 0), int(member.joined_seq or 0))
 
 
-def conversation_dict(db, me, conv, member, *, members=None, last=None, unread=NOTHING_NEW, shown=None,
-                      invited=None, photos=None) -> dict:
+def conversation_dict(db, me, conv, member, *, people=None, last=None, unread=NOTHING_NEW, invited=None) -> dict:
     """The conversation as ``me``'s page reads it, its people with their names and the version of each one's photo
-    (app/core/profile_photos.py). ``shown``: whose read marks ``me`` sees among its members, as ids
-    (chat_presence.activity_shown), ``invited``, the people ``me`` invited to each group
-    (group_invites.people_invited), and ``photos``, those versions, where the caller read them for many conversations
-    at once; None: read here. Only a group's owner is given whom they invited to it (``invited``)."""
-    from app.core import chat_presence, group_invites
-    from app.core.models import ChatMember
-    if members is None:
-        members = _people_in(db, ChatMember.conversation_id == conv.id)
-    receipts = bool(cs.value(cs.RECEIPTS))
-    if receipts and shown is None:
-        shown = chat_presence.activity_shown(db, me, [m.user_id for m, _u, _a in members],
-                                             in_room=conv.room_id is not None)
-    # A group whose owner's account was deleted or deactivated is shown as owned by its longest-standing active member,
-    # who becomes its owner on their first change of it (_require_owner).
-    heir = None
-    if conv.kind == GROUP and members and not any(m.place == "owner" and a for m, _u, a in members):
-        live = [r for r in members if r[2]]
-        if live:
-            heir = str(min(live, key=lambda r: (r[0].joined_at or datetime.min, str(r[0].user_id)))[0].user_id)
-    people = []
-    mine = str(me.id)
-    for m, username, active in members:
-        uid = str(m.user_id)
-        role = "owner" if uid == heir else ("member" if heir and m.place == "owner" else m.place)
-        entry = {"id": uid, "username": username, "role": role, "active": bool(active)}
-        if receipts and (uid == mine or uid in shown):
-            entry["last_read_seq"] = int(m.last_read_seq or 0)
-        people.append(entry)
-    if photos is None:
-        profile_photos.add_to(db, me, people)
-    else:
-        for entry in people:
-            if entry["id"] in photos:
-                entry["photo"] = photos[entry["id"]]
+    (app/core/profile_photos.py). ``people``, who is in it (_people_in), and ``invited``, the people ``me`` invited to
+    each group (group_invites.people_invited), where the caller read them for many conversations at once; None: read
+    here. Only a group's owner is given whom they invited to it (``invited``)."""
+    from app.core import group_invites
+    if people is None:
+        people = _people_in(db, me, [conv])
+    heir, mine = people.heirs.get(str(conv.id)), str(me.id)
+    members = []
+    for _conversation, uid, place, read_to in people.seats.get(str(conv.id), ()):
+        person = people.persons.get(uid)
+        if person is None:                      # their account was deleted between the two statements of _people_in
+            continue
+        role = "owner" if uid == heir else ("member" if heir and place == "owner" else place)
+        entry = {"id": uid, "username": person.username, "role": role, "active": person.active}
+        if person.reads:
+            entry["last_read_seq"] = int(read_to or 0)
+        if person.photo:
+            entry["photo"] = person.photo
+        members.append(entry)
     title = unseal(conv.id, conv.enc_title, "title") if conv.kind == GROUP else None
     if conv.kind == DIRECT:
-        other = next((p for p in people if p["id"] != mine), None)
+        other = next((p for p in members if p["id"] != mine), None)
         title = other["username"] if other else "Conversation"
-    role = "owner" if str(member.user_id) == heir else member.place
+    role = _role(conv, member, people)
     asked = {}
     if conv.kind == GROUP and conv.room_id is None and role == "owner":
         if invited is None:
             invited = group_invites.people_invited(db, me, [conv.id])
         asked = {"invited": invited.get(conv.id, [])}
-    return {"id": str(conv.id), "kind": conv.kind, "title": title, "members": people, **asked,
+    return {"id": str(conv.id), "kind": conv.kind, "title": title, "members": members, **asked,
             "role": role, "muted": bool(member.muted),
             "last_seq": int(conv.last_seq or 0), "last_read_seq": int(member.last_read_seq or 0),
             "floor_seq": _floor(member), "unread": unread.total, "missed_calls": unread.calls,
@@ -959,28 +952,97 @@ def conversation_dict(db, me, conv, member, *, members=None, last=None, unread=N
             "channel": conv.channel, "internal_only": bool(conv.internal_only)}
 
 
-def _people_in(db, which) -> list:
-    """(a membership, the person's name, whether they are active) of each membership that is ``which``. Rows of the
-    columns a page is shown and no more, which take a fraction of what the objects would: every member of every chat is
-    a row of the chat list, thousands of them."""
-    from sqlalchemy import select
+class Person(NamedTuple):
+    """Somebody in a conversation, as ``me`` is shown them: ``reads``, whether ``me`` sees how far they have read
+    (chat_presence), and ``photo``, the version of their photo, if they have one."""
+    username: str
+    active: bool
+    reads: bool
+    photo: Optional[str]
+
+
+class People(NamedTuple):
+    """Who is in some conversations, as ``me`` is shown them, every id as its text: ``seats``, {conversation: [its rows,
+    each (conversation, person, place, last message read)]}, ``persons``, {person: Person}, and ``heirs`` (_heirs)."""
+    seats: dict
+    persons: dict
+    heirs: dict
+
+
+def _read_as_text(db, column):
+    """``column``, an id, read as its text: an object made of each costs more than all else that is done with it."""
+    from sqlalchemy import String, Uuid, cast, type_coerce
+    if db.get_bind().dialect.name == "postgresql":
+        return cast(column, String)
+    return type_coerce(column, Uuid(as_uuid=False))
+
+
+def _people_in(db, me, convs) -> People:
+    """The People of ``convs``, all of the Chats page or all of one room, in one statement for one conversation and in
+    two for many: each person is read once, however many of them they are in. Every member of every chat is a row of
+    the chat list, thousands of them, so the rows are the table's own, which cost less than those of the class."""
+    from sqlalchemy import false, select
+    from app.core import chat_presence
     from app.core.models import ChatMember, User
-    return [(row, row.username, row.is_active) for row in db.execute(
-        select(ChatMember.conversation_id, ChatMember.user_id, ChatMember.place, ChatMember.joined_at,
-               ChatMember.last_read_seq, User.username, User.is_active)
-        .join(User, User.id == ChatMember.user_id).where(which))]
+    receipts, member = bool(cs.value(cs.RECEIPTS)), ChatMember.__table__.c
+    here = member.conversation_id.in_([c.id for c in convs])
+    seat = (_read_as_text(db, member.conversation_id), _read_as_text(db, member.user_id), member.place,
+            member.last_read_seq)
+    person = (User.username, User.is_active,
+              chat_presence.activity_shown(db, me, in_room=convs[0].room_id is not None) if receipts else false(),
+              profile_photos.version_beside(me))
+    if len(convs) == 1:
+        rows = db.execute(select(*seat, *person).select_from(ChatMember.__table__)
+                          .join(User, User.id == member.user_id).where(here)).all()
+        found, sat = [(r[1], *r[4:]) for r in rows], [r[:4] for r in rows]
+    else:
+        sat = db.execute(select(*seat).where(here)).all()
+        found = db.execute(select(_read_as_text(db, User.id), *person)
+                           .where(User.id.in_(select(member.user_id).where(here)))).all()
+    mine = str(me.id)
+    persons = {uid: Person(name, bool(active), receipts and (uid == mine or bool(shown)), photo)
+               for uid, name, active, shown, photo in found}
+    seats: dict = {}
+    for row in sat:
+        seats.setdefault(row[0], []).append(row)
+    return People(seats, persons, _heirs(db, seats, persons, [str(c.id) for c in convs if c.kind == GROUP]))
 
 
-def as_listed(db, me, conv, member) -> dict:
+def _heirs(db, seats, persons, groups) -> dict:
+    """{group: who is shown as its owner} for those of ``groups`` whose owner's account was deleted or deactivated: the
+    longest-standing active member, who becomes the owner on their first change of it (_require_owner)."""
+    from sqlalchemy import select
+    from app.core.models import ChatMember
+    active = {uid for uid, person in persons.items() if person.active}
+    left = [g for g in groups if not any(r[2] == "owner" and r[1] in active for r in seats.get(g, ()))]
+    if not left:
+        return {}
+    first: dict = {}
+    for group, uid, joined in db.execute(
+            select(_read_as_text(db, ChatMember.conversation_id), _read_as_text(db, ChatMember.user_id),
+                   ChatMember.joined_at)
+            .where(ChatMember.conversation_id.in_([uuid.UUID(g) for g in left]))):
+        if uid in active:
+            first[group] = min(first.get(group, (datetime.max, "")), (joined or datetime.min, uid))
+    return {group: uid for group, (_joined, uid) in first.items()}
+
+
+def _role(conv, member, people) -> str:
+    """What ``member``, the reader's own row, makes them in the conversation as they are shown it."""
+    return "owner" if people.heirs.get(str(conv.id)) == str(member.user_id) else member.place
+
+
+def as_listed(db, me, conv, member, *, newest=None) -> dict:
     """One conversation as ``me``'s list has it, its last message and unread count included, and ``listed`` true; so a
     page that is told of a change asks for that one and not for the list. One that is in no list of ``me``'s now
     (cleared, with nothing new in it) is answered without them, ``listed`` false. A secure room's channel is as
-    conversation_dict answers it: its numbers are the room's to tell."""
+    conversation_dict answers it: its numbers are the room's to tell. ``newest``: (the last message ``me`` sees in it,
+    how many files of it), where the caller has read them."""
     if conv.room_id is not None:
         return conversation_dict(db, me, conv, member)
     if _is_listed(me, conv, member):
         # The caller has just read this seat (membership): it is not asked for a second time.
-        return {**next(one_by_one(db, me, rows=[(conv, member)])), "listed": True}
+        return {**next(one_by_one(db, me, rows=[(conv, member)], newest=newest)), "listed": True}
     return {**conversation_dict(db, me, conv, member), "listed": False}
 
 
@@ -991,45 +1053,42 @@ def list_for(db, me, *, room_id=None) -> list:
     return list(one_by_one(db, me, room_id=room_id))
 
 
-def one_by_one(db, me, *, room_id=None, rows=None):
+def one_by_one(db, me, *, room_id=None, rows=None, newest=None):
     """The conversations of ``list_for``, each made when it is asked for; with ``rows``, (conversation, ``me``'s
-    membership) of chats of that list the caller has read, those alone."""
+    membership) of chats of that list the caller has read, those alone (``newest``, for one: as_listed)."""
     from sqlalchemy import func, select
-    from app.core import chat_presence, group_invites
+    from app.core import group_invites
     from app.core.models import ChatMember, ChatMessage
     if rows is None:
         rows = _listed(db, me, room_id=room_id)
     if not rows:
         return
     ids = [c.id for c, _ in rows]
-    members: dict = {}
-    for person in _people_in(db, ChatMember.conversation_id.in_(ids)):
-        members.setdefault(person[0].conversation_id, []).append(person)
+    people = _people_in(db, me, [c for c, _ in rows])
     unread = _unread_counts(db, me, ids)
-    # The newest message each person may see in each chat: the greatest seq per chat (seq rises across every chat).
-    newest = (db.query(_in_each(db, me, func.max(ChatMessage.seq), _cleared_or_joined()).scalar_subquery().label("seq"))
-              .select_from(ChatMember).filter(ChatMember.user_id == me.id, ChatMember.conversation_id.in_(ids))
-              .subquery())
-    # A subquery of its own (never correlated with the outer chat_messages): the seqs, then their rows.
-    last_rows = db.query(ChatMessage).filter(ChatMessage.seq.in_(select(newest.c.seq))).all()
+    if newest is not None:
+        last_rows, counts = [newest[0]], {newest[0].id: newest[1]}
+    else:
+        # The newest message each person may see in each chat: the greatest seq per chat (seq rises across every chat).
+        tops = (db.query(_in_each(db, me, func.max(ChatMessage.seq), _cleared_or_joined())
+                         .scalar_subquery().label("seq"))
+                .select_from(ChatMember).filter(ChatMember.user_id == me.id, ChatMember.conversation_id.in_(ids))
+                .subquery())
+        # A subquery of its own (never correlated with the outer chat_messages): the seqs, then their rows.
+        last_rows = db.query(ChatMessage).filter(ChatMessage.seq.in_(select(tops.c.seq))).all()
+        counts = _attachment_counts(db, me.id, [m.id for m in last_rows])
     last = {m.conversation_id: m for m in last_rows}
-    names = _names_for(db, last_rows, {str(m.user_id): name for one in members.values() for m, name, _active in one})
-    counts = _attachment_counts(db, me.id, [m.id for m in last_rows])
-    # Whose read marks show, read once for every conversation (all of them the Chats page's, or all of one room).
-    shown = chat_presence.activity_shown(db, me, {m.user_id for rows_ in members.values() for m, _u, _a in rows_},
-                                         in_room=room_id is not None) if cs.value(cs.RECEIPTS) else set()
+    names = _names_for(db, last_rows, {uid: person.username for uid, person in people.persons.items()})
+    # Nobody but a group's owner is told whom they invited to it, so nothing is asked for one who owns none.
     invited = {} if room_id is not None else group_invites.people_invited(
-        db, me, [c.id for c, _ in rows if c.kind == GROUP])
-    photos = {} if profile_photos.temporary(me) else profile_photos.versions_for(
-        db, {m.user_id for listed in members.values() for m, _name, _active in listed})
+        db, me, [c.id for c, member in rows if c.kind == GROUP and _role(c, member, people) == "owner"])
     for conv, member in rows:
         msg = last.get(conv.id)
         preview = None
         if msg is not None:
             preview = _preview(msg, names, counts.get(msg.id, 0))
-        yield conversation_dict(db, me, conv, member, members=members.get(conv.id, []), last=preview,
-                                unread=unread.get(conv.id, NOTHING_NEW), shown=shown, invited=invited,
-                                photos=photos)
+        yield conversation_dict(db, me, conv, member, people=people, last=preview,
+                                unread=unread.get(conv.id, NOTHING_NEW), invited=invited)
 
 
 def people_listed(db, me):
@@ -1258,19 +1317,24 @@ def page(db, me, conversation_id, *, before=None, after=None, limit=None) -> dic
         older = len(rows) > limit
         rows = list(reversed(rows[:limit]))
         more = False
-    conversation = as_listed(db, me, conv, member)
+    files = _attachments_for(db, me, [m.id for m in rows])
+    # A page that ends with the newest message there is has the chat's last line in hand.
+    newest = (rows[-1], len(files.get(rows[-1].id, ()))) if rows and before is None and not more else None
+    conversation = as_listed(db, me, conv, member, newest=newest)
     return {"conversation": conversation,
-            "messages": messages_out(db, me, rows, {p["id"]: p["username"] for p in conversation["members"]}),
+            "messages": messages_out(db, me, rows, {p["id"]: p["username"] for p in conversation["members"]}, files),
             "has_older": bool(older), "has_newer": bool(more)}
 
 
-def messages_out(db, me, rows, known=None) -> list:
-    """``rows`` as ``me`` reads them; ``known``: names the caller has just read (_names_for)."""
+def messages_out(db, me, rows, known=None, files=None) -> list:
+    """``rows`` as ``me`` reads them; ``known``: names the caller has just read (_names_for), and ``files``, what they
+    have attached (_attachments_for), where the caller read that."""
     if not rows:
         return []
     from app.core.models import ChatMember, ChatMessage, ChatMessageHide
     names = _names_for(db, rows, known)
-    files = _attachments_for(db, me, [m.id for m in rows])
+    if files is None:
+        files = _attachments_for(db, me, [m.id for m in rows])
     reply_ids = [m.reply_to_id for m in rows if m.reply_to_id]
     replies = {}
     if reply_ids:

@@ -81,31 +81,30 @@ def partners(db, user) -> list:
     return [i for i in ids if str(i) in reachable]
 
 
-def activity_shown(db, viewer, ids, *, in_room: bool = False) -> set:
-    """The ids (as strings) among ``ids`` whose typing and read marks ``viewer`` may see: those who do not hide when
-    they are online, and outside a secure room those ``viewer`` may message, and who may message them, now."""
+def activity_shown(db, viewer, *, in_room: bool = False):
+    """The condition on ``users`` of the people whose typing and read marks ``viewer`` may see: those who do not hide
+    when they are online, and outside a secure room those ``viewer`` may message, and who may message them, now. What
+    it says of ``viewer`` means nothing: their own marks are always theirs."""
+    from sqlalchemy import and_
     from app.core import chat
     from app.core.models import User
-    ids = [i for i in ids if str(i) != str(viewer.id)]
-    if not ids:
-        return set()
-    showing = {str(r[0]) for r in db.query(User.id).filter(User.id.in_(ids), User.chat_show_online.isnot(False)).all()}
-    if in_room or not showing:
-        return showing
-    return chat.may_message_each_other(db, viewer, showing)
+    showing = User.chat_show_online.isnot(False)
+    return showing if in_room else and_(showing, *chat.may_message_each_other(db, viewer))
 
 
-def activity_told(db, actor, ids, *, in_room: bool = False) -> list:
-    """Those of ``ids`` who are told that ``actor`` is typing or has read something: nobody while ``actor`` hides when
-    they are online, else whom activity_shown would show it to. Never ``actor``."""
+def activity_told(db, actor, conversation_id, *, in_room: bool = False) -> list:
+    """The people of the conversation who are told that ``actor`` is typing or has read something: nobody while
+    ``actor`` hides when they are online, else everyone in it in a secure room, and those ``actor`` may message, and
+    who may message them, now outside of one. Never ``actor``."""
     from app.core import chat
-    others = [i for i in ids if str(i) != str(actor.id)]
-    if not others or not shows(actor):
+    from app.core.models import ChatMember, User
+    if not shows(actor):
         return []
-    if in_room:
-        return others
-    told = chat.may_message_each_other(db, actor, others)
-    return [i for i in others if str(i) in told]
+    told = db.query(ChatMember.user_id).filter(ChatMember.conversation_id == conversation_id,
+                                               ChatMember.user_id != actor.id)
+    if not in_room:
+        told = told.join(User, User.id == ChatMember.user_id).filter(*chat.may_message_each_other(db, actor))
+    return [r[0] for r in told.all()]
 
 
 def online_partners(db, user) -> list:

@@ -78,23 +78,21 @@ def _answerable():
     is in the group, and the person is not (_in_the_group). Any other waits for that to be so again, or for another
     invitation in its place (invite), and until then counts nowhere."""
     from sqlalchemy import exists
-    from sqlalchemy.orm import aliased
     from app.core.models import ChatGroupInvite, ChatMember, User
-    sender, place = aliased(User), aliased(ChatMember)
-    return exists().where(sender.id == ChatGroupInvite.invited_by, sender.is_active.is_(True),
-                          place.conversation_id == ChatGroupInvite.conversation_id,
-                          place.user_id == sender.id) & ~_in_the_group()
+    sender, place = User.__table__.alias(), ChatMember.__table__.alias()
+    return exists().where(sender.c.id == ChatGroupInvite.invited_by, sender.c.is_active.is_(True),
+                          place.c.conversation_id == ChatGroupInvite.conversation_id,
+                          place.c.user_id == sender.c.id) & ~_in_the_group()
 
 
 def _in_the_group():
     """The condition of an invitation whose person is in the group: an earlier release, which knows no invitations,
     added them."""
     from sqlalchemy import exists
-    from sqlalchemy.orm import aliased
     from app.core.models import ChatGroupInvite, ChatMember
-    own = aliased(ChatMember)
-    return exists().where(own.conversation_id == ChatGroupInvite.conversation_id,
-                          own.user_id == ChatGroupInvite.user_id)
+    own = ChatMember.__table__.alias()
+    return exists().where(own.c.conversation_id == ChatGroupInvite.conversation_id,
+                          own.c.user_id == ChatGroupInvite.user_id)
 
 
 def clear_answered_by_an_earlier_release(db) -> int:

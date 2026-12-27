@@ -26,6 +26,7 @@ from test_chat_core import (  # noqa: F401 -- the vault's own accounts and chats
 )
 from test_chat_page_reads import _node
 from test_chat_privacy import _set, told  # noqa: F401
+from test_host_accounts import _insert
 
 from app.api import chat_router as routes  # noqa: E402
 from app.core.models import RoleEnum  # noqa: E402
@@ -695,17 +696,17 @@ def _one(w, who, cid):
 
 
 @pytest.fixture
-def kinds(room, monkeypatch):  # noqa: F811
+def kinds(room):  # noqa: F811
     """bob's chats, one of every kind: name -> (id, whether it is in his list)."""
     w = room
-    monkeypatch.setattr(chat, "_attachment_counts", lambda db, me, ids: {i: 2 for i in ids if i in with_files})
-    with_files = set()
     two, _ = _direct(w, w.ada, w.bob)
     _say(w, w.ada, two, "one")
     _say(w, w.ada, two, "two")
     out = {"two people": (two, True)}
     out["with files last"] = (_group(w, w.ada, "files", [w.bob]), True)
-    with_files.add(_say(w, w.ada, out["with files last"][0], "see these"))
+    files = _say(w, w.ada, out["with files last"][0], "see these")
+    for at, whose in enumerate((w.bob, w.bob, w.cy)):                    # two copies of his own, one of somebody else
+        _insert(w, "chat_attachments", message_id=files, holder_id=whose, state="failed", size_bytes=1, position=at)
     out["last deleted"] = (_group(w, w.ada, "deleted", [w.bob]), True)
     _say(w, w.ada, out["last deleted"][0], "first")
     gone = _say(w, w.ada, out["last deleted"][0], "a slip")
@@ -776,11 +777,13 @@ def _reads(asked, what):
 NAMES = "SELECT users.id AS users_id, users.username AS users_username FROM users WHERE users.id IN"
 
 
-@pytest.mark.parametrize("name, alone, with_messages", [("two people", 8, 10), ("muted", 9, 11), ("one's own", 9, 11)])
-def test_nothing_is_read_twice_for_one_chat(kinds, monkeypatch, name, alone, with_messages):
-    """The seat is read once and gives the answer, and nobody's name is asked for beside the members', who were just
-    read with theirs. Mutations: the seat read again (as_listed through the list), the names of the last line's or of
-    the messages' senders asked for again (known not given): caught, each."""
+@pytest.mark.parametrize("name, alone, with_messages", [("two people", 6, 6), ("muted", 6, 6), ("one's own", 7, 7)])
+def test_nothing_is_read_twice_for_one_chat(kinds, name, alone, with_messages):
+    """The seat is read once and gives the answer, nobody's name is asked for beside the members', who were just read
+    with theirs, and the last message is not asked for where the messages were. Whom was invited is asked for the
+    owner alone. Mutations: the seat read again (as_listed through the list), the names of the last line's or of the
+    messages' senders asked for again (known not given), the newest message or its files read again (newest, files not
+    given), the invitations asked for whoever reads: caught, each."""
     w, chats = kinds
     cid = chats[name][0]
     with _db(w) as db:
@@ -797,6 +800,54 @@ def test_nothing_is_read_twice_for_one_chat(kinds, monkeypatch, name, alone, wit
         assert len(_reads(asked, "FROM chat_conversations JOIN chat_members")) == 1
         assert not _reads(asked, NAMES)
     assert (len(one), len(page)) == (alone, with_messages)
+
+
+def test_the_people_of_all_chats_are_read_at_once_and_each_once(kinds):
+    """Two statements for the list, however many chats: the seats, then the people in them, each once. One for a chat
+    alone. Mutations: the people read with every seat of theirs, or for each chat: caught."""
+    w, chats = kinds
+    with _db(w) as db:
+        me = _me(db, w.bob)
+        with _asked(db) as asked:
+            assert len(chat.list_for(db, me)) == sum(listed for _cid, listed in chats.values()) > 5
+        convs = [chat.membership(db, cid, w.bob)[0] for cid, _listed in chats.values()]
+        with _asked(db) as people:
+            got = chat._people_in(db, me, convs)
+        with _asked(db) as alone:
+            one = chat._people_in(db, me, convs[:1])
+    assert len(asked) == 9
+    assert len(people) == 2 and set(got.persons) == {str(w.ada), str(w.bob)}
+    assert len(alone) == 1 and one.persons == got.persons and one.seats == {
+        str(convs[0].id): got.seats[str(convs[0].id)]}
+
+
+def test_somebody_deleted_between_the_two_statements_is_left_out(kinds):
+    """Their seat was read and they are gone when the people are. Mutation: looked up all the same: caught."""
+    w, chats = kinds
+    with _db(w) as db:
+        me = _me(db, w.bob)
+        conv, member = chat.membership(db, chats["two people"][0], w.bob)
+        people = chat._people_in(db, me, [conv])
+        del people.persons[str(w.ada)]
+        out = chat.conversation_dict(db, me, conv, member, people=people)
+    assert [p["username"] for p in out["members"]] == ["bob"] and out["title"] == "Conversation"
+
+
+def test_a_page_that_ends_before_the_newest_message_still_shows_the_newest_in_the_list(room):  # noqa: F811
+    """Older messages, or the first of many new ones: the chat's last line is the newest there is, not the last of
+    the page; and so it is where the page asked for has no message. Mutation: the last message of the page taken
+    whatever was asked: caught, for each of the three."""
+    w = room
+    cid, _ = _direct(w, w.ada, w.bob)
+    for text in ("one", "two", "three", "four"):
+        _say(w, w.ada, cid, text)
+    seqs = [x["seq"] for x in _page(w, w.bob, cid)["messages"]]
+    for asked, texts in (({}, ["one", "two", "three", "four"]), ({"after": seqs[1]}, ["three", "four"]),
+                         ({"before": seqs[2]}, ["one", "two"]), ({"after": 0, "limit": 2}, ["one", "two"]),
+                         ({"after": seqs[-1]}, [])):
+        got = _page(w, w.bob, cid, **asked)
+        assert [x["text"] for x in got["messages"]] == texts, asked
+        assert got["conversation"]["last_message"]["text"] == "four", asked
 
 
 def test_somebody_who_is_gone_from_the_chat_keeps_their_name_in_it(room):  # noqa: F811

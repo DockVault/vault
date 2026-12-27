@@ -383,6 +383,22 @@ def test_an_invitation_whose_sender_is_no_longer_in_the_group_counts_nowhere(ask
     assert [i["invited_by"]["username"] for i in _listing(w, w.bob)["invitations"]] == ["cy"]
 
 
+def test_who_is_shown_as_the_owner_sees_whom_they_invited_themselves(asked):
+    """cy owned the group and invited bob, then ada owned it; her account is deactivated, so cy is shown as its owner,
+    in the list as in the conversation read alone. Mutation: the list asks for those of the stored owner only: caught."""
+    w = asked
+    cid = _start(w, w.ada, "Trip", w.bob, w.cy)["conversation"]["id"]
+    with _db(w) as db:
+        db.query(m.ChatGroupInvite).update({"invited_by": w.cy})
+        db.commit()
+    assert "invited" not in _list(w, w.cy)[0]
+    _set(w, w.ada, is_active=False)
+    with _db(w) as db:
+        conv, member = chat.membership(db, uuid.UUID(cid), w.cy)
+        alone = chat.conversation_dict(db, _me(db, w.cy), conv, member)
+    assert _list(w, w.cy)[0]["invited"] == alone["invited"] == [{"id": str(w.bob), "username": "bob"}]
+
+
 def test_a_new_owner_is_not_told_whom_an_earlier_one_invited(asked):
     """ada's account is deactivated, cy takes the group over by a change, and ada is back as a member. Her invitation of
     bob still waits for him; cy neither reads his name nor can end it, and asking bob themselves is answered as for
