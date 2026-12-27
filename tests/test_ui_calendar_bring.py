@@ -449,7 +449,7 @@ def test_a_key_that_is_locked_meanwhile_ends_it_and_the_window_says_so(people): 
     assert kept in (20, 40)
     expect(_count(page)).to_have_text(f"{kept} events came in.")
     page.titled("Not all of them came in")
-    expect(page.window).to_contain_text("This is locked, so it cannot be done. Unlock it and try again.")
+    expect(page.window).to_contain_text("This needs your passphrase. Try again, and you are asked for it.")
     expect(page.window).to_contain_text(f"{50 - kept} events are not saved.")
 
 

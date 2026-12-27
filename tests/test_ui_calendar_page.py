@@ -12,6 +12,7 @@ from _calendar_page import _answer as page_files
 from _calendar_page import at
 from _calendar_people import ROOT, People, at_desks, plain, r, w, world  # noqa: F401
 from playwright.sync_api import expect
+from test_host_accounts import _rows as _rows_of
 from test_ui_calendar_window import ANSWER, MORE, _names, _series
 
 from app.core import calendar_format as cf
@@ -32,6 +33,7 @@ APP = """([name, id]) => {
     window.zkEnsureUnlocked = async (why) => {
         window.why.push(why);
         if (window.refused) throw new Error(window.refused);
+        window.has[name] = window.has[name] || kept;
         window.zkState.privateKey = window.has[name];
         window.Calendar.keyChanged();
     };
@@ -60,7 +62,12 @@ APP = """([name, id]) => {
         window.said.push(`to ${where}`);
         window.Calendar.openPage();
     };
-    window.lock = () => { window.zkState.privateKey = null; window.Calendar.keyChanged(); };
+    let kept = null;                                        // what the passphrase opens again
+    window.lock = () => {
+        kept = window.has[name] || kept;
+        window.has[name] = window.zkState.privateKey = null;
+        window.Calendar.keyChanged();
+    };
 }"""
 MARCH = {"when": [{"day": "2027-03-03", "clock": "14:00", "minutes": 90, "zone": "Europe/Athens"}]}
 
@@ -444,6 +451,99 @@ def test_a_key_that_is_locked_while_one_writes_does_not_take_the_words(people): 
     page.window.get_by_label("Title").fill("Half written")
     people.page.evaluate("() => window.lock()")
     expect(page.window.get_by_label("Title")).to_have_value("Half written")
+
+
+def _written(page, title="Dentist"):
+    """Begins an event, writes in it, and the passphrase locks."""
+    page.root.get_by_role("button", name="New event").click()
+    page.window.get_by_label("Title").fill(title)
+    page.window.get_by_label("Place").fill("Room 4")
+    page.page.evaluate("() => { window.lock(); window.why = []; }")
+
+
+def _events(people):
+    return sorted(str(row["id"]) for row in _rows_of(people.w, "calendar_events"))
+
+
+def _press(page, name):
+    page.window.get_by_role("button", name=name, exact=True).click()
+
+
+def test_save_asks_for_the_passphrase_that_locked_meanwhile_and_saves_once(people):  # noqa: F811
+    """The window said "Unlock it and try again", and nothing in it unlocked: what one had written could only be copied
+    out by hand. Mutations: it is not asked for, what was pressed is not done then, done twice: each caught."""
+    page = Page(people, "ada").open()
+    _written(page)
+    people.page.evaluate("() => { window.refused = 'Unlock cancelled.'; }")
+    _press(page, "Save")
+    expect(page.window.get_by_role("alert")).to_have_text("This needs your passphrase. Try again, and you are asked "
+                                                          "for it.")
+    assert people.page.evaluate("() => [window.why.length, window.said]") == [1, ["Unlock cancelled."]]
+    for label, words in (("Title", "Dentist"), ("Place", "Room 4")):
+        expect(page.window.get_by_label(label)).to_have_value(words)
+    assert _events(people) == []
+    people.page.evaluate("() => { window.refused = null; }")
+    _press(page, "Save")
+    expect(page.window).to_have_count(0)
+    expect(page.event("Dentist")).to_be_visible()
+    assert len(_events(people)) == 1 and people.page.evaluate("() => window.why.length") == 2
+
+
+@pytest.mark.parametrize("lost", ["after", "both"], ids=["looked for at once", "at the next press"])
+def test_a_save_without_an_answer_and_a_passphrase_that_locked_make_one_event(people, lost):  # noqa: F811
+    """The save is there, its answer was lost, and the passphrase locks before the next press."""
+    page = Page(people, "ada").open()
+    page.root.get_by_role("button", name="New event").click()
+    page.window.get_by_label("Title").fill("Dentist")
+    people.lose = lost
+    if lost == "both":
+        _press(page, "Save")
+        expect(page.window.get_by_role("alert")).to_contain_text("No answer came")
+    people.page.evaluate("() => window.lock()")
+    _press(page, "Save")
+    expect(page.window).to_have_count(0)
+    expect(page.event("Dentist")).to_be_visible()
+    assert len(_events(people)) == 1
+
+
+def test_what_was_said_yes_to_before_the_passphrase_locked_is_not_asked_again(people):  # noqa: F811
+    """Whoever compares a number by telephone comes back to a locked page. Mutation: the questions begin anew:
+    caught."""
+    people.w.rule("choose_nobody")
+    page = Page(people, "ada").open()
+    page.root.get_by_role("button", name="New event").click()
+    page.window.get_by_label("Title").fill("Dentist")
+    page.window.get_by_label("People", exact=True).fill("bob")
+    page.window.locator(".cal-found-one", has_text="bob").click()
+    _press(page, "Send invitations")
+    page.titled("Is this bob?")
+    page.window.get_by_role("checkbox", name="bob can read it").uncheck()
+    people.page.evaluate("() => window.lock()")
+    _press(page, "Save")
+    expect(page.window).to_have_count(0)
+    (id_,) = _events(people)
+    assert people.read("bob", id_)["why"] == "no_key", "they had been left out"
+    assert people.read("ada", id_)["words"]["title"] == "Dentist"
+
+
+def test_an_event_changed_while_the_passphrase_was_locked_is_not_written_over_unsaid(people):  # noqa: F811
+    """The refusal of the first press reads the event again, while nothing opens. Mutation: what was read then stands
+    for good: caught."""
+    id_ = people.save("ada", people.new("ada"))
+    draft = people.draft("ada", id_, place="Room 9")
+    page = Page(people, "ada").open()
+    page.event("Lunch").click()
+    _press(page, "Edit")
+    page.window.get_by_label("Title").fill("Dinner")
+    people.save("ada", draft)
+    # It locks when the save is refused, before the event is read again.
+    people.page.evaluate("""() => { const real = window.apiRequest; window.apiRequest = (path, options) =>
+        real(path, options).catch((error) => { if (options.method === 'PUT') window.lock(); throw error; }); }""")
+    _press(page, "Save")
+    expect(page.window.get_by_role("alert")).to_contain_text("changed on another page of yours meanwhile")
+    _press(page, "Save")
+    expect(page.window).to_have_count(0)
+    assert people.read("ada", id_)["words"]["title"] == "Dinner"
 
 
 def test_the_key_is_asked_for_before_one_writes_and_a_refusal_is_said(people):  # noqa: F811

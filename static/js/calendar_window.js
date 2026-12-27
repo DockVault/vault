@@ -65,7 +65,7 @@
         || (node.labels && node.labels[0] ? node.labels[0].textContent : node.textContent)}`;
     const placeOf = (zone) => zone.split('/').pop().replace(/_/g, ' ');
     const FAILED = {
-        locked: 'This is locked, so it cannot be done. Unlock it and try again.',
+        locked: 'This needs your passphrase. Try again, and you are asked for it.',
         readers: 'What the vault says about who can open this is not what the event itself says. Nothing was saved.',
         unopened: 'This event cannot be opened here, so this cannot be done.',
         strange: 'This page cannot work with when this event is. Nothing was saved.',
@@ -311,6 +311,18 @@
                 if (!on && heard) follow();
                 if (on) made.modal.setAttribute('aria-busy', 'true'); else made.modal.removeAttribute('aria-busy');
             }
+            // Whose passphrase locked meanwhile is asked for it, and what they pressed is done then. Not a second time
+            // where it was: whatever needs the passphrase stops before a word of it is sent.
+            async function unlocked(work) {
+                try {
+                    return await work();
+                } catch (error) {
+                    if (error.why !== 'locked' || error.refused || closed) throw error;
+                    if (await O.unlock() && !closed) return work();
+                    error.refused = true;
+                    throw error;
+                }
+            }
             async function run(work, failed) {
                 if (busy) return undefined;
                 working(true);
@@ -318,7 +330,7 @@
                 status.textContent = '';
                 const step = top();
                 try {
-                    return await work();
+                    return await unlocked(work);
                 } catch (error) {
                     if (closed) return undefined;
                     if (steps.includes(step) && step !== top()) back(steps.indexOf(step) + 1);
@@ -345,7 +357,7 @@
             async function ask(work, about = {}) {
                 const said = {};
                 for (;;) {
-                    const got = await work(said);
+                    const got = await unlocked(() => work(said));
                     if (!got || !got.asks) return got;
                     for (const one of got.asks) if (!await question(one, said, about)) return null;
                 }
@@ -934,10 +946,7 @@
             const give = (what) => does(async (said) => {
                 if (it.why === 'locked') {
                     if (!await O.unlock()) return null;
-                    it = await desk.readOne(sheet.event.id);
-                    if (it.event.revision !== sheet.event.revision) {
-                        throw Object.assign(new Error('It was changed just now.'), { reason: 'changed' });
-                    }
+                    it = await reopened(sheet);
                 }
                 return desk.answer(it, { time: time(), ...what }, said);
             }, told, { ...typed(), text: what.text });
@@ -1127,6 +1136,15 @@
             };
         }
 
+        // The event of a sheet that was read while the passphrase was locked, or that it became another one since.
+        async function reopened(sheet) {
+            const it = await desk.readOne(sheet.event.id);
+            if (it.event.revision !== sheet.event.revision) {
+                throw Object.assign(new Error('It was changed just now.'), { reason: 'changed' });
+            }
+            return it;
+        }
+
         // ---- writing it ----
 
         // Which times of a series are changed.
@@ -1201,6 +1219,10 @@
                 if (got.says) { W.say(got.says); return; }
                 for (const person of form.people()) if (person.name) W.names.set(person.id, person.name);
                 await W.run(async () => {
+                    if (on && on.why === 'locked') {
+                        on = await reopened(on);
+                        await suggested();
+                    }
                     const draft = { ...got.draft, id, base: fresh ? null : on };
                     if (one) draft.series = { sheet: on, start: one[0] };
                     await reading;
@@ -1432,13 +1454,15 @@
         }
         // The field for what is called `on` there, null for a new event; or nothing where they cannot be read.
         function kindField(W, on, changed) {
-            const now = O.kinds && O.kinds.now();
-            if (!readable(now)) return null;
-            const its = K.field({ words: now.words, on, changed, another: () => W.go(kindStep(W, its)) });
-            return { ...its, of: (id) => O.kinds.now().words.of[id] || '' };
+            const first = O.kinds && O.kinds.now();
+            if (!readable(first)) return null;
+            // As they were here, while the passphrase is locked and until they are read again.
+            const words_ = () => (readable(O.kinds.now()) ? O.kinds.now() : first).words;
+            const its = K.field({ words: first.words, on, changed, another: () => W.go(kindStep(W, its, words_())) });
+            return { ...its, of: (id) => words_().of[id] || '' };
         }
-        function kindStep(W, its) {
-            const one = K.one(O.kinds.now().words);
+        function kindStep(W, its, now) {
+            const one = K.one(now);
             return {
                 title: 'New category', box: el('div', 'cal-ask', one.node,
                     line('Only you see your categories. In the calendar settings you change them.')),

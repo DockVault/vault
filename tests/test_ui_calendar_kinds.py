@@ -191,6 +191,24 @@ def test_a_new_event_gets_its_kind_with_it(people):  # noqa: F811
     expect(page.event("At home")).to_have_class(re.compile("cal-k-amber"))
 
 
+def test_the_category_goes_with_an_event_whose_passphrase_locked_meanwhile(people):  # noqa: F811
+    """The categories are not on the page any more then, and are read again only after the save. Mutation: they are
+    asked for the moment it is saved: caught."""
+    people.run("ada", ADD, [WORK])
+    page = Page(people, "ada").open()
+    page.root.get_by_role("button", name="New event").click()
+    page.window.get_by_label("Title").fill("Dentist")
+    page.window.get_by_role("button", name="More options").click()
+    page.window.get_by_label("Category", exact=True).select_option("Interviews")
+    people.page.evaluate("""() => { window.lock(); const real = window.apiRequest;
+        window.apiRequest = (path, options) => (path === '/calendar/book' && options.method === 'GET' && !window.late
+            ? new Promise((go) => { window.late = () => go(real(path, options)); }) : real(path, options)); }""")
+    page.window.get_by_role("button", name="Save", exact=True).click()
+    expect(page.window).to_have_count(0)
+    people.page.evaluate("() => window.late()")
+    expect(page.event("Dentist")).to_have_attribute("aria-label", re.compile("Interviews"))
+
+
 def test_one_time_of_a_series_goes_by_the_series(people):  # noqa: F811
     people.run("ada", ADD, [WORK, HOME])
     id_ = _series(people)
