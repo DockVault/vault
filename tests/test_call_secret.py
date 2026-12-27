@@ -160,7 +160,7 @@ def test_the_keeper_and_the_next_leave_together():
 
 
 def test_a_join_each_second_holds_nobody_back():
-    """Eight come within four seconds and two leave meanwhile. The keeper gathers what comes within a second."""
+    """Eight come within four seconds. The keeper gathers what comes within a second of its last secret."""
     got = run("""
         const [ada] = await joins('ada');
         const coming = [];
@@ -169,15 +169,20 @@ def test_a_join_each_second_holds_nobody_back():
             await waits(500);
         }
         const tabs = await Promise.all(coming);
-        vault.leaves(tabs[0]);
-        await waits(300);
-        vault.leaves(tabs[4]);
-        const took = await vault.agree();
-        out({ took, hear: await allHear(), over: vault.tookOver, secrets: vault.sent.length, n: vault.n,
-            given: new Set(vault.sent).size });
+        await vault.agree();
+        // Four leave within a second, the first when the last secret is older than that: one secret at once, and one
+        // for the three others together, a second later.
+        await waits(1100);
+        const before = vault.n;
+        const from = performance.now();
+        for (const n of [0, 2, 4, 6]) { vault.leaves(tabs[n]); await waits(200); }
+        await vault.agree();
+        const took = performance.now() - from;
+        out({ took, hear: await allHear(), over: vault.tookOver, left: vault.n - before,
+            made: new Set(vault.sent.filter((n) => n > before)).size });
     """)
-    assert got["hear"] and got["over"] == 0 and got["took"] < 3000
-    assert got["given"] < got["n"]                              # fewer secrets than changes
+    assert got["hear"] and got["over"] == 0 and 1000 <= got["took"] < 1500, got
+    assert got["left"] == 4 and got["made"] == 2, got
 
 
 def test_twelve_come_at_once_and_do_not_all_ask_in_the_same_moment():

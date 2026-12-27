@@ -16,6 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { fast, rest, waits } = require('./still_clock.js');
 
 const ROOT = path.resolve(__dirname, '../..');
 const run = (file) => vm.runInThisContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), { filename: file });
@@ -27,18 +28,6 @@ globalThis.CallKeys = CallKeys;
 const CallList = require(path.join(ROOT, 'static/js/call_list.js'));
 const CallSecret = require(path.join(ROOT, 'static/js/call_secret.js'));
 const CallFrames = require(path.join(ROOT, 'static/js/call_frames.worker.js'));
-
-const realTimeout = setTimeout;
-const realInterval = setInterval;
-const realNow = performance.now.bind(performance);
-let speed = 1;
-let began = realNow();
-Object.defineProperty(globalThis, 'performance', { value: { now: () => (realNow() - began) * speed } });
-globalThis.setTimeout = (fn, ms) => realTimeout(fn, (ms || 0) / speed);
-globalThis.setInterval = (fn, ms) => realInterval(fn, ms / speed);
-const fast = (times) => { began = realNow() - performance.now() / times; speed = times; };
-const rest = (ms) => new Promise((go) => { realTimeout(go, ms); });
-const waits = (ms) => new Promise((go) => { setTimeout(go, ms); });    // on the page's clock
 
 const CALL = '00000000-1111-2222-3333-444444444444';
 const LINE = 'the call';

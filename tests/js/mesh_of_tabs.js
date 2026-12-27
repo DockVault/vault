@@ -14,6 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { fast, rest } = require('./still_clock.js');
 
 const ROOT = path.resolve(__dirname, '../..');
 const run = (file) => vm.runInThisContext(fs.readFileSync(path.join(ROOT, file), 'utf8'), { filename: file });
@@ -27,16 +28,6 @@ run('static/js/group_call_crypto.js');
 require('./mini_dom.js').install();
 run('static/js/group_call_sign.js');
 
-const realTimeout = setTimeout;
-const realInterval = setInterval;
-const realNow = performance.now.bind(performance);
-let speed = 1;
-let began = realNow();
-Object.defineProperty(globalThis, 'performance', { value: { now: () => (realNow() - began) * speed } });
-globalThis.setTimeout = (fn, ms) => realTimeout(fn, (ms || 0) / speed);
-globalThis.setInterval = (fn, ms) => realInterval(fn, ms / speed);
-const fast = (times) => { began = realNow(); speed = times; };
-const rest = (ms) => new Promise((go) => { realTimeout(go, ms); });
 
 const hex = (bytes) => Buffer.from(bytes).toString('hex');
 const TOP = ['v=0', 'o=- 1 2 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDLE 0 1 2'];
