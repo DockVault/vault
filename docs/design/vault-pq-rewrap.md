@@ -222,7 +222,7 @@ writes what it is about:
 - `older-releases-refuse-pq-wraps` holds while any version-2 envelope or hybrid component exists, and ends
   when none does;
 - `older-releases-refuse-version-3-wraps` holds while any `key_wraps` row exists, and ends when none does. It
-  asks for a version above every release that serves no version-3 wrap (0.43.0: no release up to 0.42 serves one);
+  asks for a version above every release that serves no version-3 wrap (0.44.0: no release up to 0.43 serves one);
 - `older-releases-refuse-pq-only-vaults` holds while any zero-knowledge vault has `v3_only_epoch` equal to
   its `dek_version`, or still uses a data-key epoch that has no version-2 wrap left (for a file's content, a
   folder's name, the vault's own name or what a legal hold kept), and ends when no vault does (v3 design,

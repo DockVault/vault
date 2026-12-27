@@ -555,7 +555,7 @@ def test_a_key_column_left_empty_is_one_no_build_of_0_41_0_writes():
     for table in ("vault_member_keys", "vault_member_index_keys"):
         assert _tables()[table].columns["ephemeral_public_key"].nullable, table
     assert crypto_policy.WRAP_V3_WRITER is False
-    assert rbm.BY_KEY[pq_retire_marker.KEY].introduced == "0.43.0"
+    assert rbm.BY_KEY[pq_retire_marker.KEY].introduced == "0.44.0"
 
 
 def test_only_the_listed_rows_ask_for_0_41_0():

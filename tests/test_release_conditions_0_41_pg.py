@@ -131,8 +131,8 @@ def test_each_query_finds_its_own_row_and_no_other(engine):
     caught."""
     assert all(rows == [] for rows in _found(engine).values())
     for key, version in (("secure-rooms", "0.40.0"), ("run-administrators", "0.39.0"), ("legal-holds", "0.34.0"),
-                         ("older-releases-refuse-version-3-wraps", "0.43.0"),
-                         ("older-releases-refuse-pq-only-vaults", "0.43.0")):
+                         ("older-releases-refuse-version-3-wraps", "0.44.0"),
+                         ("older-releases-refuse-pq-only-vaults", "0.44.0")):
         _requirement(engine, key, version)
     assert all(rows == [] for rows in _found(engine).values())
     inserted = []

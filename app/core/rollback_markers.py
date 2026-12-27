@@ -82,8 +82,8 @@ Each row asks for the release that introduced it (Row.introduced): 0.37.0 for th
 ``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
 ``people-group-choices`` and the hybrid keys, 0.42.0 for the two of addresses, 0.43.0 for the encrypted notes and
 the two of the calendar. A build made before that release asks for its own version instead, so it starts on its
-own data (required_version). A row about records no release up to 0.42 reads (the version-3 wraps and the vaults that
-only they open) asks for 0.43.0, so that none of them starts on data a later release wrote; a release without the reader
+own data (required_version). A row about records no release up to 0.43 reads (the version-3 wraps and the vaults that
+only they open) asks for 0.44.0, so that none of them starts on data a later release wrote; a release without the reader
 raises it, the one that brings the reader makes it its own version (see ROWS). A build older than the version a row
 already asks for leaves that row as it is, also when ALLOW_START_ON_NEWER_DATA started it
 (recording_marker.asks_above_this_build).
@@ -542,17 +542,17 @@ ROWS = (
         "ALLOW_START_ON_NEWER_DATA starts this version, which ignores their choice while it runs.",
         _group_choices, ("users",), "0.41.0"),
     # Each post-quantum row asks for a release that reads what it is about: hybrid keys and newer envelopes, 0.41.0.
-    # No release up to 0.42 reads a version-3 wrap or opens a vault that only such wraps open, so those two rows ask
-    # for 0.43.0, which refuses them all, a later 0.42 too. A release that still has no reader raises the row above
+    # No release up to 0.43 reads a version-3 wrap or opens a vault that only such wraps open, so those two rows ask
+    # for 0.44.0, which refuses them all, a later 0.43 too. A release that still has no reader raises the row above
     # itself; the commit that brings the reader names it in its module's READERS and has the row ask for the release
     # that ships it.
     Row(PQ_WRAPS, pq_wrap_marker.REASON, pq_wrap_marker.UNDO, pq_wrap_marker.holds, pq_wrap_marker.TABLES,
         "0.41.0"),
     Row(PQ_ONLY_VAULTS, pq_retire_marker.REASON, pq_retire_marker.UNDO, pq_retire_marker.holds,
-        pq_retire_marker.TABLES, "0.43.0",
+        pq_retire_marker.TABLES, "0.44.0",
         Each(pq_retire_marker.vaults_of, pq_retire_marker.holds_among, pq_retire_marker.holds_beside)),
     Row(PQ_KEY_WRAPS, pq_key_wraps_marker.REASON, pq_key_wraps_marker.UNDO, pq_key_wraps_marker.holds,
-        pq_key_wraps_marker.TABLES, "0.43.0"),
+        pq_key_wraps_marker.TABLES, "0.44.0"),
     Row(NO_ADDRESSES,
         "This vault keeps no client addresses (KEEP_NO_ADDRESSES=true). A release before {introduced} ignores the "
         "setting and writes addresses down again: beside sessions, in Activity, in alerts, in notices and in its log.",

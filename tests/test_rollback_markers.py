@@ -776,7 +776,7 @@ def test_downgrade_blockers_names_it(make, monkeypatch):
 
 LATER = {rbm.RUN_ADMINISTRATORS: "0.39.0", rbm.SECURE_ROOMS: "0.40.0", rbm.FROM_OUTSIDE: "0.40.0",
          rbm.CASE_CHATS: "0.40.0", rbm.GROUP_CHOICES: "0.41.0", rbm.PQ_WRAPS: "0.41.0",
-         rbm.PQ_ONLY_VAULTS: "0.43.0", rbm.PQ_KEY_WRAPS: "0.43.0",
+         rbm.PQ_ONLY_VAULTS: "0.44.0", rbm.PQ_KEY_WRAPS: "0.44.0",
          rbm.NO_ADDRESSES: "0.42.0", rbm.ADDRESSES_REMOVED: "0.42.0", rbm.ENCRYPTED_NOTES: "0.43.0",
          rbm.CASE_EVENTS: "0.43.0", rbm.KEPT_EVENTS: "0.43.0"}
 
@@ -1026,16 +1026,17 @@ def test_the_other_rows_still_ask_for_0_37_0(make, monkeypatch):
     """Built as 0.42.0, every row asks for the release that introduced it and says so, so 0.37.0 and 0.38.1 still
     start on the first rows' state; the temporary administrators' asks for 0.39.0, the two of the rooms for 0.40.0,
     people's choice about groups and the hybrid keys for 0.41.0, the two of a vault without addresses for 0.42.0, the
-    encrypted notes, the two of the calendar, the version-3 wraps and the vaults only they open for 0.43.0, which this
-    build, older than that, writes as its own version. Mutation: required_version answering one version for every row, or
-    texts naming it: caught."""
+    encrypted notes and the two of the calendar for 0.43.0, the version-3 wraps and the vaults only they open for
+    0.44.0, which this build, older than both, writes as its own version. Mutation: required_version answering one
+    version for every row, or texts naming it: caught."""
     monkeypatch.setattr(recording_marker, "running_version", lambda: "0.42.0")
     db = _all_rows_written(make, monkeypatch)
     rows = _rows(make)
     assert set(rbm.KEYS) <= set(rows)
     for key in rbm.KEYS:
         asked = LATER.get(key, "0.37.0")
-        written = "0.42.0" if asked == "0.43.0" else asked      # a build before the release starts on its data
+        # A build before the release starts on its data.
+        written = "0.42.0" if asked in ("0.43.0", "0.44.0") else asked
         assert rbm.BY_KEY[key].introduced == asked, key
         assert rbm.required_version(key) == written, key
         assert rows[key][0] == written, key

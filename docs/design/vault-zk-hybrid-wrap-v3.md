@@ -1561,8 +1561,8 @@ Added by the amendment of 2026-12-22:
   row, of any kind, brings `older-releases-refuse-version-3-wraps` up to date (module
   `app/core/pq_key_wraps_marker.py`), a row of the same shape that ends by itself when no row is left. Each
   marker asks for a release that reads what it is about: 0.41.0 reads hybrid keys and envelopes, but no
-  release up to 0.42 serves a version-3 wrap, so the marker of the wraps, like the one of 16.3, asks for
-  0.43.0 and refuses them all, a later 0.42 too. A release without the reader raises it above itself; the
+  release up to 0.43 serves a version-3 wrap, so the marker of the wraps, like the one of 16.3, asks for
+  0.44.0 and refuses them all, a later 0.43 too. A release without the reader raises it above itself; the
   commit that brings the reader has it ask for the release that ships the reader. A test ties each marker
   to the names of its readers. The reader ships one release before the writer, so that a vault can go back
   from the first release that writes these wraps.
@@ -1973,7 +1973,7 @@ that entry's generation holds a version-2 wrap. Only a vault that took part (a `
 `retirement_epoch` set, or a member row with `retired_at`) is asked. It ends by itself once no vault
 holds: once nothing uses such an epoch and no current epoch is version-3 only, an older image can open
 everything that is left. The escape of section 13 skips every marker alike, so this row changes what an
-older image is told, not whether it starts. Like the marker of the wraps (13), it asks for 0.43.0 while no
+older image is told, not whether it starts. Like the marker of the wraps (13), it asks for 0.44.0 while no
 release opens such a vault. Its undo text: "This cannot be undone. Restore a backup
 taken before the first post-quantum key was made. An owner key reset in an older release would leave these
 files and names behind." `dockvault.py update` names it as a reason a rollback is
