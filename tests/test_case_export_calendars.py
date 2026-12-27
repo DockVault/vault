@@ -4,6 +4,7 @@ that never say more than one another, and listed in the manifest with their hash
 # ruff: noqa: F811 -- the fixtures are imported by name and used as parameters
 import hashlib
 import json
+import re
 import uuid
 from datetime import datetime, timedelta
 
@@ -504,6 +505,36 @@ def test_an_event_deleted_under_a_hold_while_the_export_runs_comes_out_as_delete
     assert shown[3]["removed_why"] == "deleted" and not any(e["removed_why"] for e in shown[:3])
     (listed,) = _manifest(archive)["calendars"]
     assert (listed["events"], listed["gone_meanwhile"]) == (4, 0)
+
+
+def test_a_case_shows_what_another_cases_hold_kept_and_does_not_say_whose_it_is(db, people, codes):
+    """The approver allowed these people and these dates, whoever had it kept. Neither the page nor a file of the export
+    names the case whose hold it is, or who placed it. Mutations: only what the case's own hold kept, or who changed it
+    (kept_by) told: caught."""
+    from test_case_calendar_kept import _deleted, _now, _version
+    from test_case_events import WHY
+    from app.core import legal_holds
+    theirs = legal_holds.place_hold_only(db, people.ada, [people.v2.id], calendars=_calendars(people.olga), **WHY)
+    db.commit()
+    gone, kept = _event(db, people.otto, people.olga), _event(db, people.olga, at=(AT + HOUR,))
+    case = _covers(db, people, people.olga)
+    assert db.query(m.LegalHoldVault).filter_by(case_id=case.id).count() == 0
+    _version(db, kept, 1, at=(AT + HOUR,), title="First")
+    _now(db, kept, 2, at=(AT + HOUR,), title="Second")
+    _deleted(db, gone)
+    for table in (m.HeldCalendarEvent, m.HeldCalendarTime, m.HeldCalendarPerson):
+        db.query(table).update({"kept_by": "ada"})
+    db.commit()
+    month = cca.page(db, case.id, people.uma, people.olga.id, month=202705)
+    versions = cca.earlier(db, case.id, people.uma, people.olga.id, kept.id)
+    assert [e["removed_why"] for e in month["events"]] == ["deleted", None] and len(versions["earlier"]) == 1
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    assert '"First"' in _three(archive)[1]
+    told = [json.dumps([month, versions]).encode()] + [archive.read(name) for name in archive.namelist()]
+    told += [json.dumps(r.details).encode() for r in db.query(m.AuditLog).filter_by(case_id=case.id)]
+    for said in told:
+        for word in (str(theirs.id), theirs.number, "ada", str(people.ada.id)):
+            assert not re.search(rb"\b" + re.escape(word.encode()) + rb"\b", said), word
 
 
 def test_an_event_moved_out_under_a_hold_is_counted_as_moved_and_not_in_the_calendar_file(db, people, codes):

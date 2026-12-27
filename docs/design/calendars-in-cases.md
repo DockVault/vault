@@ -88,6 +88,12 @@ Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows wh
   opened. The record of the read names such events (`kept_version_ids`), and the person's page says how many.
 - A kept version's key is the copy the hold kept (`readers.open_kept_copies`), opened for the case alone and recorded
   first as a live one is.
+- **It need not be a hold of the case itself.** A case shows the versions kept of its people within its dates also where
+  another case's hold kept them, and a case without a hold does too, as files and chats do: the approver allowed the
+  calendars of these people between these dates, and what was kept of them is part of that, whoever asked for it to be
+  kept. Left out, the case would show an event as if nothing had been changed, or count as deleted what the vault still
+  has. The auditor sees by it that a legal hold covers or covered the event. Neither the page nor a file of the export
+  nor the record says which: no case, no number and nobody's name.
 
 Each reading is recorded before a key is opened (`case_calendar_viewed`: whose calendar, which events, how many), and
 counts in the hourly limit on views. After the record, whether an event may be shown is looked at again, and its text
