@@ -332,6 +332,8 @@ def test_a_restart_of_the_vault_is_not_heard(crew):  # noqa: F811
 
 @pytest.fixture
 def small_calls_direct(admin, group_calls_on):  # noqa: F811
+    if not admin.get("/admin/calls/media-server").json()["ready"]:
+        pytest.skip("this vault has no media server for group calls")
     assert put_chat_setting(admin, "chat_call_small_direct", True).status_code == 200
     yield
     put_chat_setting(admin, "chat_call_small_direct", False)
