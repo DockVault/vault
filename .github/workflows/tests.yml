@@ -24,7 +24,7 @@ on:
 permissions:
   contents: read
 
-# Dependabot opens several pull requests in the same minute, and each took the ten shards, the scenarios
+# Dependabot opens several pull requests in the same minute, and each took every shard, the scenarios
 # and the browsers, so a person's own run waited behind them. Its runs are in one group of their own, where a
 # newer one ends the older, and take the light lane only: the preflight, which installs and audits the locks
 # and runs the offline lane. The jobs that ask `github.triggering_actor` below are skipped for it. A skipped
@@ -105,7 +105,7 @@ jobs:
   # the configuration scenarios run in jobs of their own, each on its own runner and its own
   # disposable stack built from this commit.
   #
-  # - integration: the tests that need a stack, against the shipped configuration, in ten shards.
+  # - integration: the tests that need a stack, against the shipped configuration, in fourteen shards.
   #   `.github/suite-shards.json` records how long each test file took, and
   #   `.github/scripts/suite_shards.py` deals the files out so that the shards take about the same
   #   time. Each shard selects the offline lane's marker expression, negated: the offline tests ran
@@ -124,12 +124,12 @@ jobs:
   # The suite used to be one job: about 15,000 tests in one process on one stack, 129 to 163
   # minutes, stopping at its first failure, so that three unrelated failures took three rounds to
   # see. It ran the offline tests a second time, after preflight had passed them. On the recorded
-  # times the stack tests take 382 minutes in all and about 38 in each of ten shards. A release run has
+  # times the stack tests take 539 minutes in all and about 38 in each of fourteen shards. A release run has
   # nine more jobs beside the shards at one time, and the organisation may have 20 at once, in all of
-  # its repositories together: an eleventh shard would be the last that fits. The scenarios and the two jobs with
-  # Firefox start only when preflight has ended, and the short jobs with it. The shards do not wait
-  # for preflight: a shard's result is known in about 41 minutes whatever the offline lane does, and
-  # the suite-report job needs both.
+  # its repositories together: three jobs wait at first, for the short ones that end in a few minutes. The
+  # scenarios and the two jobs with Firefox start only when preflight has ended. The shards do not wait
+  # for preflight: a shard's result is known in about 41 minutes from its start whatever the offline lane does,
+  # and the suite-report job needs both.
   #
   # The scenarios used to follow the suite in its job and took about 7.4 of its minutes. With
   # them in, the 0.32.6 job measured 49.5 minutes against a 60-minute cap, and the tests 0.33.0
@@ -141,7 +141,7 @@ jobs:
   # scenarios and the joined report. None of them may carry an `if` that would skip it on a tag: a
   # skipped job counts as passed. The one they carry asks for a pull request first.
   integration:
-    name: Full suite, shard ${{ matrix.shard }} of 10 (API + browser + SFTP)
+    name: Full suite, shard ${{ matrix.shard }} of 14 (API + browser + SFTP)
     if: github.event_name != 'pull_request' || github.triggering_actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     # The limit ends a hang; it is not a budget. On the recorded times a shard runs about 38
@@ -154,7 +154,7 @@ jobs:
       fail-fast: false
       matrix:
         # As many as `shards` in .github/suite-shards.json (a contract test holds the two together).
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
