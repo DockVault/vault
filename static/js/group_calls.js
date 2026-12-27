@@ -1715,7 +1715,8 @@
     // half-made. A step that waits for a connection closed meanwhile ends with it (CallConnection.of).
     function onSignal(ev) {
         const call = G.call;
-        if (!call || ev.call_id !== call.id || ev.to_device !== DEVICE) return Promise.resolve();
+        // Until the join is answered there is no call, and a message that names none is for nobody.
+        if (!call || !call.id || ev.call_id !== call.id || ev.to_device !== DEVICE) return Promise.resolve();
         if (call.mesh) { call.mesh.signal(ev); return Promise.resolve(); }
         const from = String(ev.actor_id || '');
         const turn = (call.turns.get(from) || Promise.resolve())

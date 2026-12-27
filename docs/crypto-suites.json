@@ -470,7 +470,7 @@
     },
     {
       "id": "0x0724", "name": "dv-call-check-sha384-v1", "kind": "call-check", "status": "preferred",
-      "summary": "The check by voice: every browser in the call first promises a random value by its SHA-384 hash and then shows it; the eight digits all of them show come from a SHA-384 hash over the call, the round, everybody's name and key as this browser holds them, and all the values. Whoever stands between two people makes the numbers differ, all but once in a hundred million rounds.",
+      "summary": "The check by voice: every browser in the call first promises a random value by its SHA-384 hash and then shows it; each person has a number of eight digits, which comes from a SHA-384 hash over the call, the round, everybody's name and key as this browser holds them, all the values and whose number it is. Whoever stands between two people makes the numbers differ, all but once in a hundred million rounds.",
       "components": [{"role": "hash", "alg": "SHA-384", "spec": "FIPS 180-4"}],
       "params": {"people_label": "dv-call-people v1", "promise_label": "dv-call-check v1", "code_label": "dv-call-code v1", "digits": 8},
       "source": ["static/js/call_keys.js", "static/js/call_primitives.js"]

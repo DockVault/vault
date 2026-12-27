@@ -477,6 +477,24 @@ out({ told, said: a.said, call: !!a.Calls._state.call, opened: a.opened, cards: 
                    "ringing": True, "answered": 0}
 
 
+def test_a_vault_that_places_a_call_without_keys_gets_nothing():
+    """The caller's side of the same: the call is ended before anybody is connected."""
+    out = _node("""
+const a = tab('a', { live: [] });
+a.on('dockvault:signed-in');
+await settle();
+const real = a.page.apiRequest;
+a.page.apiRequest = async (path, o) => {
+    const r = await real(path, o);
+    return path.endsWith(`/${CID}/calls`) ? { call: { id: 'c2', kind: 'audio', state: 'ringing' } } : r;
+};
+await a.Calls.start(CID, 'audio');
+await new Promise((r) => setTimeout(r, 60));
+out({ said: a.said, call: !!a.Calls._state.call, ended: a.asked.filter((p) => p.endsWith('/c2/end')).length });
+""")
+    assert out == {"said": ["This page is from before the update. Reload it, then call."], "call": False, "ended": 1}
+
+
 def test_a_vault_that_answers_with_a_call_without_keys_gets_nothing():
     """One of a release before the calls were encrypted, or one that says so."""
     out = _node("""

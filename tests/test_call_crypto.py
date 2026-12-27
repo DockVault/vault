@@ -445,6 +445,49 @@ def test_a_worker_that_takes_no_stream_ends_the_call_before_anything_is_on():
     assert out["said"] == ["worker"] and {track for _, track in out["on"]} == {None}
 
 
+# A call that ends: with its keys made, twice over, and while they are being made. ``left``: how often the keys were
+# dropped. Dropping them may fail (a provider that broke), which is nobody's error to see.
+END = """
+const fs = require('fs');
+const vm = require('vm');
+const out = { left: [], stopped: 0, loose: 0 };
+process.on('unhandledRejection', () => { out.loose += 1; });
+const window = { CallPrimitives: {} };
+const tab = (name, fails) => ({ name, leave: async () => { out.left.push(name); if (fails) throw new Error('broken'); } });
+let making = null;
+const context = vm.createContext({ window, navigator: {}, performance, setTimeout, clearTimeout, clearInterval,
+    CallKeys: { join: () => new Promise((done) => { making = done; }) } });
+vm.runInContext(fs.readFileSync('static/js/call_crypto.js', 'utf8'), context);
+const made = () => Object.assign(Object.create(window.CallCrypto.Seal.prototype), { on: {}, links: new Set(), over: false,
+    tab: null, timer: null, frames: { stop: () => { out.stopped += 1; } } });
+(async () => {
+    const whole = made();
+    const joined = whole.join('a call');
+    making(tab('whole'));
+    out.joined = (await joined).name;
+    whole.end();
+    whole.end();
+    const early = made();
+    const coming = early.join('another');
+    early.end();
+    making(tab('early', true));
+    out.given = await coming;
+    await new Promise((done) => { setTimeout(done, 20); });
+    process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+def test_a_call_that_ends_drops_its_keys_once_also_while_they_are_being_made():
+    node = shutil.which("node")
+    assert node, "these tests need Node"
+    done = subprocess.run([node, "-e", END], capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=60,
+                          check=False)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {"joined": "whole", "given": None, "left": ["whole", "early"], "stopped": 2,
+                                       "loose": 0}
+
+
 def test_there_is_no_other_kind_of_call_than_an_encrypted_one():
     """The page is given the cryptography by one file of its own, loaded before those that make calls; none of these
     knows a call without it, and the vault takes no page that says nothing of it."""

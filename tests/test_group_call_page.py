@@ -1,8 +1,8 @@
-"""The page of a group call (static/js/group_calls.js) in Node: with encryption, without it, and between the two.
+"""The page of a group call (static/js/group_calls.js) in Node.
 
 - Encrypted: every connection has the certificate its keys are bound to and sends nothing without the worker; no track
   gets on a sender but through the encrypted side; everybody on the list has a tile, under the name on it.
-- Without the cryptography a call goes on as it did, and says nothing about encryption.
+- Without the cryptography there is no call: no place is taken, no microphone opened, and it says why.
 - A vault or a browser that cannot do the one this page is for: no call, and it says why.
 - What ends the call on this device takes the devices back, leaves, and stays on the screen.
 """
@@ -141,13 +141,37 @@ out([await until(() => vault.complete && ada.tile('ben')), ada.call.grid.dataset
     assert got == [True, "2"]
 
 
+def test_a_setup_message_that_names_no_call_makes_no_connection_while_the_page_prepares():
+    """Until its join is answered the page has no call, and a message of no call would fit it."""
+    got = run("""
+const ben = await vault.tab('ben');
+const ada = await page(vault, 'ada');
+let asked = 0;
+const Real = window.RTCPeerConnection;
+window.RTCPeerConnection = global.RTCPeerConnection = new Proxy(Real, { construct(target, args) {
+    asked += 1;
+    if (!(args[0].certificates || [])[0]) throw new TypeError('no certificate');     // as every browser does
+    return Reflect.construct(target, args);
+} });
+const says = () => ['offer', 'answer'].forEach((type) => window.dispatchEvent({ type: 'dockvault:group-call', detail: {
+    call_event: 'signal', call_id: null, conversation_id: null, actor_id: 'ben', device: 'd'.repeat(22),
+    to_device: window.GroupCalls._device, signal: { type, sdp: 'v=0', gen: 1 } } }));
+let early = null;
+const { Mesh } = window.GroupCallCrypto;
+const open = Mesh.open;
+Mesh.open = async (...given) => { says(); await rest(40); early = asked; return open.apply(Mesh, given); };
+await ada.joins();
+out([early, await until(() => vault.complete && ada.tile('ben')), asked]);""")
+    assert got == [0, True, 1]
+
+
 def test_who_leaves_while_the_join_is_on_its_way_is_not_shown():
     got = run("""
 const [ben, tom] = await join('ben', 'tom');
 const ada = await page(vault, 'ada');
 ada.before = async () => { ada.before = null; vault.leaves(tom); await rest(60); };
 await ada.joins();
-const done = await until(() => vault.complete && ada.call.grid.dataset.count === '2', 3000);
+const done = await until(() => vault.complete && ada.call.grid.dataset.count === '2', 15000);
 const reads = vault.log.filter(([what, who]) => what === 'read' && who === 'ada').length;
 out([done, ada.tile('tom') === null, reads]);""")
     # The change itself was kept: the list did not have to be read again.

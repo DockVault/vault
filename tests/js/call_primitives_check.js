@@ -10,10 +10,12 @@
 //   refused      what is no public key; what does not open; a key of another page, and one that was forgotten
 //   handle       what a private key shows
 //   copies       each function with every input overwritten the moment it was called
+//   kinds        what each function says to something that is no Uint8Array
 //   answers      whether two answers share memory, or one stays in the page after its caller overwrites it
 //   wiped        of the copies that hold a secret: how many were made, and how many still hold it afterwards
 //   loading      when the library is asked for: before ready(), by two at once, after one that failed
 //   lies         a platform or a library that computes wrongly, one step at a time: what ready() says, and says again
+//   late         what sealTo says to a library whose text has another length once ready() found it right
 //   registry     what ready() says with one suite of a call, or the type of its key, taken out of use
 //   parts        what the page has where one of the files this one stands on did not load
 const path = require('path');
@@ -180,6 +182,35 @@ async function copies() {
     return got;
 }
 
+// What is no Uint8Array would be read as nothing, as zeros or cut short, and a secret of zeros opens to everybody.
+async function kinds() {
+    const { functions } = pageFunctions();
+    const { publicKey, privateKey } = await functions.newKeyPair();
+    const sealed = await functions.sealTo(publicKey, some(61), some(32));
+    const wrong = [some(32).buffer, new DataView(new ArrayBuffer(32)), 'a'.repeat(32), 32, { length: 32 }, null,
+        undefined, new Uint16Array(32), Array(32).fill(7)];
+    const asks = [
+        (x) => functions.sha384(x),
+        (x) => functions.hkdfSha384(x, some(48), some(20), 32), (x) => functions.hkdfSha384(some(64), x, some(20), 32),
+        (x) => functions.hkdfSha384(some(64), some(48), x, 32),
+        (x) => functions.aesGcmSeal(x, some(12), some(32)), (x) => functions.aesGcmSeal(some(32), x, some(32)),
+        (x) => functions.aesGcmSeal(some(32), some(12), x),
+        (x) => functions.aesGcmOpen(x, some(12), some(48)), (x) => functions.aesGcmOpen(some(32), x, some(48)),
+        (x) => functions.aesGcmOpen(some(32), some(12), x),
+        (x) => functions.sealTo(x, some(61), some(32)), (x) => functions.sealTo(publicKey, x, some(32)),
+        (x) => functions.sealTo(publicKey, some(61), x),
+        (x) => functions.openFrom(privateKey, x, sealed), (x) => functions.openFrom(privateKey, some(61), x),
+    ];
+    const got = [];
+    for (const [n, ask] of asks.entries()) {
+        for (const [m, x] of wrong.entries()) {
+            const said = await why(() => ask(x));
+            if (said !== 'TypeError') got.push([n, m, said]);
+        }
+    }
+    return { asked: asks.length * wrong.length, taken: got };
+}
+
 async function answers() {
     const { functions } = pageFunctions();
     const { publicKey, privateKey } = await functions.newKeyPair();
@@ -300,6 +331,27 @@ async function lies() {
     return got;
 }
 
+// The library answers rightly while it is checked, and wrongly afterwards: such a half is not sent.
+async function late() {
+    const got = {};
+    for (const [name, spoil] of Object.entries({
+        right: (text) => text, short: (text) => text.slice(0, -1), long: (text) => Uint8Array.from([...text, 0]),
+        none: () => new Uint8Array(0),
+    })) {
+        let checked = false;
+        const { functions } = pageFunctions({ load: (library) => ({ ...library, ml_kem1024: { ...library.ml_kem1024,
+            encapsulate: (...a) => {
+                const answer = library.ml_kem1024.encapsulate(...a);
+                return checked ? { ...answer, cipherText: spoil(answer.cipherText) } : answer;
+            } } }) });
+        const { publicKey } = await functions.newKeyPair();
+        await functions.ready();
+        checked = true;
+        got[name] = await why(() => functions.sealTo(publicKey, some(61), some(32)));
+    }
+    return got;
+}
+
 async function registry() {
     const all = JSON.parse(require('fs').readFileSync(path.join(ROOT, 'docs/crypto-suites.json'), 'utf8')).suites;
     const mine = all.filter((suite) => suite.kind.startsWith('call-') && suite.kind !== 'call-frame').map((s) => s.name);
@@ -340,8 +392,8 @@ async function parts() {
 }
 
 (async () => {
-    for (const part of [shape, published, between, refused, handle, copies, answers, wiped, loading, lies, registry,
-        parts]) {
+    for (const part of [shape, published, between, refused, handle, copies, kinds, answers, wiped, loading, lies, late,
+        registry, parts]) {
         out[part.name] = await part();
     }
     process.stdout.write(JSON.stringify(out));

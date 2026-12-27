@@ -96,8 +96,18 @@ def test_what_is_given_is_copied_before_anything_is_waited_for(seen):
         ("sha384", "hkdfSha384", "aesGcmSeal", "aesGcmOpen", "sealTo", "openFrom", "leaves"), True)
 
 
+def test_only_bytes_are_taken(seen):
+    """An ArrayBuffer has no length of its own and would be read as nothing, {length: 32} as a key of zeros."""
+    assert seen["kinds"] == {"asked": 135, "taken": []}
+
+
 def test_an_answer_is_the_callers_own_and_stays_nowhere_else(seen):
     assert seen["answers"] == {"apart": True, "again": True, "whole": True}
+
+
+def test_a_half_that_nobody_could_open_is_not_sent(seen):
+    """The library is checked once; a text of another length that it makes later is looked at before it goes out."""
+    assert seen["late"] == {"right": "done", "short": "TypeError", "long": "TypeError", "none": "TypeError"}
 
 
 def test_no_copy_of_a_secret_is_left_behind(seen):

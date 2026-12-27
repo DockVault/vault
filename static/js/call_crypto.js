@@ -501,7 +501,7 @@
         /** This tab's key pair for this call; null when the call was over meanwhile. */
         async join(call) {
             const tab = await CallKeys.join(primitives(), call);
-            if (this.over) { tab.leave(); return null; }
+            if (this.over) { tab.leave().catch(() => {}); return null; }
             this.tab = tab;
             return tab;
         }

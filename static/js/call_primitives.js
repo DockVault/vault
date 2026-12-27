@@ -10,8 +10,8 @@
  * - A provider reads what it is given only after it has checked itself, so after a wait. Every function here copies
  *   its bytes before it waits for anything, and overwrites the copies it made of a secret.
  * - The providers of the calls are a set of their own, held in here. The private key of a call is a handle that says
- *   nothing, and only this set knows the seed behind it: another script of the page cannot ask for it, and forget()
- *   overwrites it.
+ *   nothing, and only this set knows the seed behind it: whoever else in the page holds the handle cannot use it, and
+ *   forget() overwrites the seed.
  * - Nothing is fetched or checked before the first call. ready() does both: it fetches the library with ML-KEM, and has
  *   every provider a call uses check itself against published answers. A call begins only once it has answered. A
  *   library that did not arrive is asked for again at the next call; a provider that failed its check never comes back.
@@ -49,6 +49,8 @@
 
     /** Runs ``work`` with copies of these bytes, made before anything is waited for, and overwrites them after it. */
     async function withCopies(given, work) {
+        // Anything else would be read as nothing, as zeros or cut short, without a word.
+        if (!given.every(bytes => bytes instanceof Uint8Array)) throw new TypeError('A call computes with bytes only.');
         const copies = given.map(bytes => Uint8Array.from(bytes));
         try {
             return await work(...copies);
