@@ -193,8 +193,8 @@ def test_what_a_case_and_the_way_back_need_is_what_the_rows_say():
 
 
 def test_the_suites_named_are_those_a_list_from_before_leaves_out():
-    """A list that named all 0.42.0 could write: 0.43.0 says at each start what it misses, one name after another, and
-    0.42.0 refuses a name it does not know. Mutation: a name left out of the text, or one too many: caught."""
+    """A list that named all 0.42.0 could write: 0.43.0 says at the start what it misses, and 0.42.0 refuses a name it
+    does not know. Mutation: a name left out of the text, or one too many: caught."""
     from app.core import crypto_policy as cp
     text = rc.SUMMARY["suites-of-notes-and-events"]
     named = re.findall(r"dv-[a-z0-9-]+", text)
@@ -204,12 +204,9 @@ def test_the_suites_named_are_those_a_list_from_before_leaves_out():
     old = json.loads(_before("docs/crypto-suites.json"))
     known = {suite["name"] for suite in old["suites"]}
     assert not known & set(named)
-    missing = []
-    while cp.allowed_mismatch(tuple(listed)) is not None:
-        missing.append(re.search(r"leaves out (\S+), which", cp.allowed_mismatch(tuple(listed))).group(1))
-        listed.append(missing[-1])
-        assert len(missing) <= len(mine), "the check asks for the same name again"
-    assert missing == named and cp.allowed_problem(tuple(listed[:-1])) is None, "a start is not stopped by it"
+    missing = re.search(r"leaves out (.+?), which", cp.allowed_mismatch(tuple(listed))).group(1).split(", ")
+    assert missing == named and cp.allowed_problem(tuple(listed)) is None, "a start is not stopped by it"
+    assert cp.allowed_mismatch((*listed, *missing)) is None, "one start names them all"
     assert 'return f"{ALLOWED_SUITES}: {name} is not a suite of the registry"' in _before("app/core/crypto_policy.py")
     assert "0.42.0 does not start with them" in text
     assert "take the names 0.43.0 brought out of it first" in rc.SUMMARY["going-back-to-0-42-0"]

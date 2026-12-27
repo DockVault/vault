@@ -259,31 +259,32 @@ def allowed_problem(value) -> Optional[str]:
     if why is not None or _named(value) == (DEFAULT,):
         return why
     known = {s.name for s in _registry().suites}
-    for name in _named(value):
-        if name not in known:
-            return f"{ALLOWED_SUITES}: {name} is not a suite of the registry"
+    others = [name for name in _named(value) if name not in known]
+    if others:
+        return (f"{ALLOWED_SUITES}: {', '.join(others)} "
+                f"{'is not a suite' if len(others) == 1 else 'are not suites'} of the registry")
     return _when_in_effect(allowed_mismatch(value))
 
 
 def allowed_mismatch(value) -> Optional[str]:
-    """Where a valid CRYPTO_ALLOWED_SUITES no longer matches this build's registry, or None."""
+    """Where a valid CRYPTO_ALLOWED_SUITES no longer matches this build's registry, or None. All of it at once: a
+    release may add several suites, and whoever adds one name to .env starts the vault again to read of the next."""
     if _list_problem(ALLOWED_SUITES, value) is not None or _named(value) == (DEFAULT,):
         return None
     reg = _registry()
     known = {s.name for s in reg.suites}
-    for name in _named(value):
-        if name not in known:
-            continue
-        why = _not_written(reg.by_name(name))
-        if why is not None:
-            return f"{ALLOWED_SUITES}: {name} {why}"
-    for s in reg.suites:
-        # A suite of the calls may be left out: that turns the calls off (calls_problem says so), and nothing else.
-        if s.status == "preferred" and s.kind not in CALL_KINDS and s.name not in _named(value):
-            return (f"{ALLOWED_SUITES} leaves out {s.name}, which this build writes for {s.kind}: a writer "
-                    f"would have no suite of its own to choose. Add {s.name} to {ALLOWED_SUITES.upper()} in .env, "
-                    f"or set it to {DEFAULT}")
-    return None
+    never = [f"{name} {why}" for name in _named(value) if name in known
+             for why in [_not_written(reg.by_name(name))] if why is not None]
+    # A suite of the calls may be left out: that turns the calls off (calls_problem says so), and nothing else.
+    left_out = [s for s in reg.suites
+                if s.status == "preferred" and s.kind not in CALL_KINDS and s.name not in _named(value)]
+    said = [f"{ALLOWED_SUITES}: {', '.join(never)}"] if never else []
+    if left_out:
+        names, kinds = (", ".join(dict.fromkeys(each)) for each in zip(*((s.name, s.kind) for s in left_out)))
+        said.append(f"{ALLOWED_SUITES} leaves out {names}, which this build writes for {kinds}: a writer would have no "
+                    f"suite of its own to choose. Add {names if len(left_out) == 1 else 'them'} to "
+                    f"{ALLOWED_SUITES.upper()} in .env, or set it to {DEFAULT}")
+    return ". ".join(said) or None
 
 
 def call_suites() -> Tuple[str, ...]:

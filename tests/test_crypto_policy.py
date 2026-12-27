@@ -202,6 +202,8 @@ REFUSED = [
     (cp.ALLOWED_SUITES, "", "names no suite"),
     (cp.ALLOWED_SUITES, "default,dv-jwt-hs256", "default stands alone"),
     (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-nothing", "dv-nothing is not a suite of the registry"),
+    (cp.ALLOWED_SUITES, "dv-other," + ALL_ALLOWED + ",dv-nothing",
+     "crypto_allowed_suites: dv-other, dv-nothing are not suites of the registry"),
     (cp.ALLOWED_SUITES, ALL_ALLOWED + ",dv-jwt-hs384", "names dv-jwt-hs384 twice"),
     (cp.PREFERRED_WRAP_SUITE, "p384-v9", "must name a wrap level of the registry: p384-v1, p384-v2"),
     (cp.MIN_WRAP_SUITE, "P384-V2", "must name a wrap level"),
@@ -291,6 +293,34 @@ def test_an_explicit_list_that_leaves_out_a_suite_this_build_writes_names_the_su
         "crypto_allowed_suites leaves out dv-jwt-hs256, which this build writes for session-token: a writer would "
         "have no suite of its own to choose. Add dv-jwt-hs256 to CRYPTO_ALLOWED_SUITES in .env, or set it to default "
         "(reported only in this release: beside calls, nothing reads it yet)"]
+
+
+def test_a_list_from_before_notes_and_events_were_encrypted_names_all_that_is_missing_at_once(env):
+    """One start, one change of .env. It said one name a start, seven starts after an update to this release.
+    Mutation: only the first name: caught."""
+    new = ("dv-wrap-note-p384-gcm-v4", "dv-wrap-notelink-p384-gcm-v4", "dv-wrap-event-p384-gcm-v4",
+           "dv-wrap-answer-p384-gcm-v4", "dv-wrap-book-p384-gcm-v4", "dv-wrap-roster-p384-gcm-v4",
+           "dv-seal-item-key-v1")
+    before = [name for name in ALL_ALLOWED.split(",") if name not in new]
+    env.crypto_allowed_suites = ",".join(before)
+    assert _crypto_problems() == []
+    assert reg.notices(env) == [
+        f"crypto_allowed_suites leaves out {', '.join(new)}, which this build writes for wrap-note, wrap-notelink, "
+        "wrap-event, wrap-answer, wrap-book, wrap-roster, field-seal: a writer would have no suite of its own to "
+        "choose. Add them to CRYPTO_ALLOWED_SUITES in .env, or set it to default (reported only in this release: "
+        "beside calls, nothing reads it yet)"]
+    env.crypto_allowed_suites = ",".join([*before, *new])
+    assert reg.notices(env) == []
+
+
+def test_names_that_do_not_belong_and_names_that_are_missing_are_said_together(env):
+    env.crypto_allowed_suites = ("dv-envelope-v1," + ALL_ALLOWED.replace("dv-jwt-hs256,", "")
+                                 + ",dv-wrap-direct-p384-aeskw-v1")
+    [said] = reg.notices(env)
+    assert said.startswith(
+        "crypto_allowed_suites: dv-envelope-v1 is a format this release does not write, dv-wrap-direct-p384-aeskw-v1 "
+        "is legacy-read-only, and only a preferred or allowed suite may be written. crypto_allowed_suites leaves out "
+        "dv-jwt-hs256, which this build writes for session-token: ")
 
 
 CALL_SUITES = ("dv-key-mlkem1024-p384-cg", "dv-call-half-mlkem1024-p384-v1", "dv-call-secret-sha384-gcm-v1",
