@@ -2,6 +2,68 @@
   "about": "What each version brought, for What's new (static/js/whats-new.js draws it, app/core/whats_new.py decides who is shown which highlight). Newest first. tests/test_whats_new_file.py holds what an entry may be.",
   "versions": [
     {
+      "version": "0.42.0",
+      "name": "Calls, files and fewer questions",
+      "highlights": [
+        {
+          "id": "calls-encrypted",
+          "short": "calls only its people can hear",
+          "title": "Only the people in a call can hear it",
+          "text": "Nobody in between can hear or see a call, not in a group either. Press Check this call and read the numbers to each other to be sure.",
+          "picture": "call-check",
+          "tag": "Experimental",
+          "for": "everyone",
+          "needs": ["calls"]
+        },
+        {
+          "id": "files-between-vaults",
+          "short": "files from vault to vault",
+          "title": "Take a file to another vault",
+          "text": "Copy or cut a file and paste it into another vault, a zero-knowledge one too. Before one leaves a zero-knowledge vault, you read who can open it then.",
+          "picture": "between",
+          "for": "everyone",
+          "needs": ["zero-knowledge", "vault-groups"]
+        },
+        {
+          "id": "one-touch",
+          "short": "one touch in place of a password",
+          "title": "Sign in with one touch",
+          "text": "After you sign in with your password, the vault can offer your fingerprint, face or PIN for next time. Your password goes on working.",
+          "picture": "touch",
+          "for": "everyone",
+          "needs": ["passkey-offer"],
+          "target": "your-passkeys"
+        },
+        {
+          "id": "large-folders",
+          "short": "large folders in a moment",
+          "title": "Large folders open in a moment",
+          "text": "A folder with thousands of files is there in a second or two. Tick a file, hold Shift and tick another: all between them are selected.",
+          "picture": "many-files",
+          "for": "everyone",
+          "by_itself": true
+        },
+        {
+          "id": "stay-signed-in",
+          "short": "no question while you work",
+          "title": "You stay signed in while you work",
+          "text": "The question whether to stay signed in comes only when nobody has used the page for a while. Work in one tab counts for all your tabs.",
+          "picture": "working",
+          "for": "everyone",
+          "by_itself": true
+        },
+        {
+          "id": "page-stands-still",
+          "short": "a page that stands still",
+          "title": "What you press stays where it is",
+          "text": "The menu, the sign-in page and the menu of your account no longer move while they load, so you press what you meant to.",
+          "picture": "still",
+          "for": "everyone",
+          "by_itself": true
+        }
+      ]
+    },
+    {
       "version": "0.41.0",
       "name": "Photos, names and groups",
       "date": "2026-12-28",

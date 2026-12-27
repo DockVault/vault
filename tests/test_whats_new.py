@@ -21,7 +21,8 @@ from _route_walk import served_routes
 from app.api import whats_new_router as routes
 from app.api.user_management_api import get_current_user
 from app.core import (account_limits, admin_power, chat, data_requirements, deployment_profile, group_calls,
-                      profile_photo_settings, push_settings, rooms, settings_store, sftp_versions, surfaces, whats_new)
+                      profile_photo_settings, push_settings, rooms, settings_store, sftp_versions, surfaces, webauthn_settings,
+                      whats_new)
 from app.core import endpoint_permissions, models as m
 from app.services import hybrid_keys
 from test_host_accounts import _insert, _person, _rows, _vault, api, world  # noqa: F401 -- the fixture is used below
@@ -399,6 +400,8 @@ def test_every_feature_has_a_state_for_everybody(vault):
 
 ON, OFF, ABSENT = whats_new.ON, whats_new.OFF, whats_new.ABSENT
 NO = "no"
+# What it takes for a passkey to be offered: passkeys on, the offer on, and an address one can be made at.
+PASSKEY_OFFER = ("enabled", "offers", "passkeys_can_be_made")
 
 
 @pytest.mark.parametrize("name, patches, blob, state", [
@@ -432,6 +435,15 @@ NO = "no"
     ("administration-on-demand", [(surfaces, "deployment_mode", lambda: surfaces.COMBINED)], {}, OFF),
     ("post-quantum-key", [(hybrid_keys, "rewrap_setting", lambda: "on-unlock")], {}, ON),
     ("post-quantum-key", [(hybrid_keys, "rewrap_setting", lambda: "off")], {}, OFF),
+    ("zero-knowledge", [(api, "_zk_enabled", lambda db: True), (account_limits, "entitled", lambda *a, **k: True)], {},
+     ON),
+    ("zero-knowledge", [(api, "_zk_enabled", lambda db: True), (account_limits, "entitled", lambda *a, **k: False)], {},
+     ABSENT),
+    ("zero-knowledge", [(api, "_zk_enabled", lambda db: False)], {}, OFF),
+    ("zero-knowledge", [(api, "_zk_enabled", lambda db: True), (api, "_allowed_vault_types", lambda: {"standard"})], {},
+     OFF),
+    *[("passkey-offer", [(webauthn_settings, name, lambda on=name != missing: on) for name in PASSKEY_OFFER], {},
+       OFF if missing else ON) for missing in (None, *PASSKEY_OFFER)],
 ])
 def test_the_state_of_each_feature(vault, name, patches, blob, state):
     from app.core import chat_settings, room_settings

@@ -53,7 +53,7 @@ def test_the_versions_are_released_ones_or_the_one_being_prepared_newest_first()
     for version, notes in NOTES.items():
         assert version in MATRIX or notes.is_file(), f"{version} is neither released nor has release notes"
     unreleased = [v for v in listed if v not in MATRIX]
-    assert len(unreleased) <= 1, "one version is prepared at a time"
+    assert len(unreleased) <= 2, "one version is prepared at a time, and the next one beside it while it waits"
     assert not any(str(MATRIX.get(v, {}).get("notes", "")).startswith("Not published.") for v in listed)
 
 
@@ -89,6 +89,9 @@ def test_no_highlight_is_named_twice():
 # told of what they cannot find. A new highlight gets its line here.
 EVERYONE, ADMINISTRATORS = whats_new.EVERYONE, whats_new.ADMINISTRATORS
 MEANT = {
+    "calls-encrypted": (EVERYONE, ["calls"]), "files-between-vaults": (EVERYONE, ["zero-knowledge", "vault-groups"]),
+    "one-touch": (EVERYONE, ["passkey-offer"]), "large-folders": (EVERYONE, []), "stay-signed-in": (EVERYONE, []),
+    "page-stands-still": (EVERYONE, []),
     "profile-photo": (EVERYONE, ["photos"]), "person-card": (EVERYONE, ["directory"]),
     "vault-groups": (EVERYONE, ["vault-groups"]), "shows-by-itself": (EVERYONE, []),
     "call-comes-back": (EVERYONE, ["calls"]), "links-terminal": (EVERYONE, ["links"]), "ssh-keys": (EVERYONE, ["sftp"]),

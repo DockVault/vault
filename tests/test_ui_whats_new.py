@@ -27,7 +27,6 @@ pytestmark = pytest.mark.ui
 FILE = json.loads((Path(__file__).resolve().parent.parent / "static" / "whats-new.json").read_text(encoding="utf-8"))
 VERSIONS = FILE["versions"]
 NEWEST = VERSIONS[0]["version"]
-
 DESKTOP, PHONE, NARROW = ({"width": 1280, "height": 800}, {"width": 390, "height": 844}, {"width": 375, "height": 812})
 EVERYWHERE = pytest.mark.parametrize(
     "skin,theme,size",
@@ -40,9 +39,15 @@ RING, WORDS = ".wn-show-ring", ".wn-show-box"
 
 # What a highlight may need that a personal deployment has: what it does not have, nobody is told of there
 # (app/core/whats_new.py). test_a_personal_deployment_tells_what_these_tests_think asks the vault itself.
-# The people the tests make there may have more vaults and publish links (HOST_GRANTS in tests/conftest.py).
+# The people the tests make there may have more vaults, zero-knowledge ones too, and publish links (HOST_GRANTS in
+# tests/conftest.py).
 ON_A_PERSONAL_ONE = {"photos", "chats", "push", "links", "vault-groups", "administration-on-demand",
-                     "post-quantum-key"}
+                     "zero-knowledge", "post-quantum-key"}
+
+
+def _told_in(highlight):
+    """The version that tells of ``highlight``."""
+    return next(v["version"] for v in VERSIONS if any(h["id"] == highlight for h in v["highlights"]))
 
 
 def _theirs(version, administrators: bool):
@@ -504,8 +509,10 @@ def test_no_show_me_where_the_place_is_not_there(page: Page, newcomer):
     _sign_in(page, newcomer)
     page.wait_for_load_state("networkidle")
     for h in ("vault-groups", "session-cookie") + (() if personal() else ("links-terminal",)):
-        page.evaluate("([v, h]) => { WhatsNew.open(v, h); }", [NEWEST, h])
-        expect(page.locator(TITLE)).to_be_visible()
+        version = _told_in(h)
+        page.evaluate("([v, h]) => { WhatsNew.open(v, h); }", [version, h])
+        title = next(x["title"] for v in VERSIONS for x in v["highlights"] if x["id"] == h)
+        expect(page.locator(TITLE)).to_have_text(title)
         expect(page.locator(SHOW_ME)).to_have_count(0)
         page.keyboard.press("Escape")
         expect(page.locator(WINDOW)).to_have_count(0)
@@ -515,7 +522,7 @@ def test_what_is_pointed_at_can_be_used_and_a_dialog_comes_first(page: Page, per
     _told_all(page, False)
     _sign_in(page, person)
     page.wait_for_load_state("networkidle")
-    page.evaluate("(v) => { WhatsNew.open(v, 'profile-photo'); }", NEWEST)
+    page.evaluate("(v) => { WhatsNew.open(v, 'profile-photo'); }", _told_in("profile-photo"))
     page.click(SHOW_ME)
     _pointed(page, "my photo")
     # A dialog of the app: the pointer waits behind it, and is there again after it.
@@ -537,7 +544,7 @@ def test_what_is_pointed_at_can_be_used_and_a_dialog_comes_first(page: Page, per
 
 
 @pytest.mark.parametrize("target, tab", [("your-account", "Profile"), ("your-sounds", "Preferences"),
-                                         ("your-ssh-keys", "SFTP")])
+                                         ("your-ssh-keys", "SFTP"), ("your-passkeys", "Sign-in")])
 def test_your_account_opens_on_the_tab_a_highlight_is_about(page: Page, person, target, tab):
     """The pointer is on the menu's item; pressed, it opens the window on that tab. Gone back without pressing it, the
     next opening is an ordinary one."""

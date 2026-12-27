@@ -306,6 +306,26 @@
     }
 
     const PICTURES = {
+        'call-check': () => piece('phone', 'Check this call',
+            row(['MA', 1], '4829 1703', 'You read this number aloud'),
+            row(['NI', 2], 'nikos read the right number', 'Nobody is in between', icon('check'))),
+        between: () => piece('vault', 'Project Falcon',
+            row('file-text', 'Offer 2027.pdf', 'Copied from Finance', icon('copy'), 'is-new'),
+            row('users', 'Who can open it here', 'Administrators and you', small('Copy', true))),
+        touch: () => piece('login', 'Sign in',
+            row('fingerprint', 'Sign in with a passkey', 'Fingerprint, face or PIN', small('Sign in', true)),
+            row('lock', 'Your password', 'Goes on working', icon('check'))),
+        'many-files': () => piece('folder', 'Archive \u00b7 4,812 files',
+            row('file-text', 'Scan 0418.pdf', 'Ticked', icon('check'), 'is-new'),
+            row('file-text', 'Scan 0419.pdf', 'Selected with it', icon('check'), 'is-new'),
+            row('file-text', 'Scan 0420.pdf', 'Ticked with Shift held', icon('check'), 'is-new')),
+        working: () => piece('clock', 'Your session',
+            row(['MA', 1], 'maria', 'Working: nothing is asked', icon('check')),
+            row('clock', 'Nobody at the page', 'It asks after a while', small('Stay signed in'))),
+        still: () => piece('menu', 'Menu',
+            row('dashboard', 'Dashboard', 'Complete when it appears', icon('check')),
+            row('vault', 'Vaults', 'Does not move under the pointer', icon('check')),
+            row('message', 'Chats', 'Nothing comes in above it', icon('check'))),
         photo: () => piece('user', 'My photo',
             add(el('div', 'wn-p-photo'), face('MA'),
                 add(el('span', 'wn-p-main'), el('span', 'wt-p-label', 'maria'),
@@ -598,6 +618,7 @@
         // Your account opens on the tab the highlight is about, when the menu's item is pressed.
         'your-account': inAccountMenu('settings-btn', 'profile'),
         'your-sounds': inAccountMenu('settings-btn', 'preferences'),
+        'your-passkeys': inAccountMenu('settings-btn', 'sign-in'),
         // Where the vault runs no SFTP, that tab is not there (static/js/account-window.js).
         'your-ssh-keys': inAccountMenu('settings-btn', 'sftp', () => _tcSftpRuns()),
         notices: inAccountMenu('push-notices-btn'),

@@ -237,6 +237,21 @@ def _post_quantum_key(db, user, blob):
     return _on(hybrid_keys.rewrap_setting() == hybrid_keys.FIRST_KEYS_SETTING)
 
 
+def _zero_knowledge(db, user, blob):
+    """Zero-knowledge vaults, for somebody whose account includes them."""
+    from app.api import api_server as api
+    from app.core import account_limits
+    if not (api._zk_enabled(db) and "zero_knowledge" in api._allowed_vault_types()):
+        return OFF
+    return ON if account_limits.entitled(db, user, account_limits.ZERO_KNOWLEDGE, blob=blob) else ABSENT
+
+
+def _passkey_offer(db, user, blob):
+    """A passkey offered after a sign-in with the password, where one can be made (Settings, Sign-in methods)."""
+    from app.core import webauthn_settings as ws
+    return _on(ws.enabled() and ws.offers() and ws.passkeys_can_be_made())
+
+
 def _on_demand(db, user, blob):
     from app.core import surfaces
     return _on(surfaces.deployment_mode() == surfaces.ON_DEMAND)
@@ -247,6 +262,7 @@ FEATURES: dict[str, Callable] = {
     "photos": _photos, "directory": _directory, "chats": _chats, "calls": _calls, "group-calls": _group_calls,
     "rooms": _rooms, "push": _push, "links": _links, "vault-groups": _vault_groups, "sftp": _sftp,
     "administration-on-demand": _on_demand, "post-quantum-key": _post_quantum_key,
+    "zero-knowledge": _zero_knowledge, "passkey-offer": _passkey_offer,
 }
 
 
