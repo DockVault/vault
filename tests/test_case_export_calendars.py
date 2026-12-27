@@ -427,6 +427,23 @@ def test_an_event_deleted_under_a_hold_while_the_export_runs_comes_out_as_delete
     assert (listed["events"], listed["gone_meanwhile"]) == (4, 0)
 
 
+def test_an_event_moved_out_under_a_hold_is_counted_as_moved_and_not_in_the_calendar_file(db, people, codes):
+    """It is shown by the version that stood within the dates, and takes place there no more. Mutations: in the
+    calendar file all the same, or not counted in the manifest: caught."""
+    from test_case_calendar_kept import _now, _version
+    moved, stays = _event(db, people.olga), _event(db, people.olga, at=(AT + HOUR,))
+    case = _covers(db, people, people.olga, **IN_MAY)
+    _version(db, moved, 1, title="Budget")
+    _now(db, moved, 2, at=(datetime(2027, 7, 6, 9),), title="Budget, in July")
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    whole, _text, ics = _three(archive)
+    assert [(e["id"], e["moved_since"] is not None) for e in whole["events"]] == [
+        (str(moved.id), True), (str(stays.id), False)]
+    assert ics.count("BEGIN:VEVENT") == 1 and str(moved.id) not in ics
+    (listed,) = _manifest(archive)["calendars"]
+    assert (listed["events"], listed["moved_out"]) == (2, 1)
+
+
 # --------------------------------------------------------------------------- what became of an event since the approval
 
 def test_what_happened_to_an_event_after_the_approval_is_in_each_file_and_counted(db, people, codes):

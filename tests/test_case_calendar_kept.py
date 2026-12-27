@@ -244,6 +244,41 @@ def test_whose_versions_go_by_each_part_of_their_time_in_it(db, people):  # noqa
     assert [v["title"] for v in out["earlier"]] == ["Hers once", "Hers again"]
 
 
+def test_an_event_moved_out_and_then_deleted_under_a_hold_says_both(db, people):  # noqa: F811
+    """Nothing of it is left to ask where it went: the last version the hold kept says it. Mutation: no word of the
+    move for an event that is gone: caught."""
+    event = _event(db, people.otto, people.olga, title="Budget")
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 1), files_to=datetime(2027, 5, 31))
+    _version(db, event, 1, title="Budget")
+    july = datetime(2027, 7, 6, 9)
+    _now(db, event, 2, at=(july,), title="Budget, in July")
+    _version(db, event, 2, at=(july,), kept_at=KEPT + HOUR, why="deleted", title="Budget, in July")
+    for table in (m.CalendarTime, m.CalendarPerson):
+        db.query(table).filter_by(event_id=event.id).delete()
+    db.query(m.ItemKeyCopy).filter_by(item_id=event.id).delete()
+    db.query(m.CalendarEvent).filter_by(id=event.id).delete()
+    db.commit()
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["title"], shown["removed_why"], shown["removed_at"]) == (
+        "Budget", "deleted", (KEPT + HOUR).isoformat() + "Z")
+    assert shown["moved_since"]["times"] == [[cf.seconds(july), cf.seconds(july + HOUR), 0]]
+    assert "July" not in json.dumps(shown)
+
+
+def test_who_was_in_an_earlier_version_is_not_told_of_an_event_they_left(db, people):  # noqa: F811
+    """As the event's own entry does not tell it. Mutation: the people of the earlier version named: caught."""
+    event = _event(db, people.otto, people.olga, people.bob)
+    _gone(db, event, people.olga, since=AT)
+    case = _case(db, people, people.olga)
+    db.query(m.ComplianceCaseEvent).filter_by(event_id=event.id, through_id=people.olga.id).update({"last_revision": 2})
+    db.commit()
+    _version(db, event, 1, title="First")
+    _version(db, event, 2, kept_at=KEPT + HOUR, title="Second")
+    _now(db, event, 3, title="Third")
+    (first,) = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)["earlier"]
+    assert (first["title"], first["people"], first["people_why"]) == ("First", None, "left")
+
+
 def test_a_part_whose_last_revision_is_not_known_shows_none(db, people):  # noqa: F811
     event = _event(db, people.otto, people.olga)
     case = _case(db, people, people.olga)
