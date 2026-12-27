@@ -26,6 +26,13 @@ and version numbers, never what an event says). The database keeps the record tr
 invited to later is added, one they leave is ended. Somebody who left an event is recorded with the last version that
 stood while they were in it.
 
+An event that was deleted before the approval is written down too, where a legal hold kept it and still stands, or was
+released and waits for its purge. A hold is placed first so that the case asked for after it finds what was deleted
+meanwhile, and it is as often another case's as the case's own. Whose it was is read from the last version kept: who
+was in it, and who had left it by then with what they last saw. It is written down only where a version of theirs took
+place within the case's dates, as an event that is gone never moves into them. The purge waits while the approval holds
+the event's records; once what the hold kept is purged, the case counts the event as deleted.
+
 An event can be moved after the case began, and then no longer takes place within its dates. So that this cannot pass
 unseen, the database keeps when a version took place at the moment that version goes, because the event is saved again
 or deleted: its times as far as they fall within the dates of a case that covers it (`compliance_case_event_times`:
@@ -150,8 +157,8 @@ or the calendar leaves the case, and is recorded as stopped. Each page is record
   would be a text that nobody but that person can open; and it is about how they see their events, not about what was
   planned with others. Their working hours and time zone, which the vault does know, are settings and no event.
 - What was deleted before the case was approved is not recorded, and what is deleted after is counted alone, unless a
-  legal hold keeps it: then it is shown as it was kept. What was
-  moved out of the dates before the approval is outside the case, and nothing says that it was moved.
+  legal hold keeps it: then it is shown as it was kept. What was moved out of the dates before the approval is outside
+  the case, and nothing says that it was moved, unless a legal hold kept the version within them.
 - Calendars of a case are read one after the other, in the line and the memory of the calendar's own long answers. When
   others wait there too, the page waits its turn.
 - The digest of a text says nothing about what is in it. It proves that a text is the same one, not who wrote it.

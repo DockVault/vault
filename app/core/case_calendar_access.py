@@ -342,6 +342,24 @@ def stands_for(db, case, person: uuid.UUID, ids: Iterable[uuid.UUID]) -> Dict[uu
         else {}
 
 
+def keep_times(db, case, person: uuid.UUID, ids: Iterable[uuid.UUID]) -> Dict[uuid.UUID, datetime]:
+    """Of ``ids``, events that are gone and that ``case`` has only now recorded of ``person``, those a version a legal
+    hold kept stands for: {event: when that version went}. Its times within the case's dates are written down as the
+    database writes them when a version goes (app/core/kept_calendar.py), so that the case still counts the event once
+    what the hold kept is purged."""
+    from app.core.models import ComplianceCaseEventTime as CT, HeldCalendarEvent as K
+    which, dates = stands_for(db, case, person, ids), _dates(case)
+    times = _times_kept(db, which.values())
+    for row in db.query(K.id, K.revision, K.kept_at, K.month_from, K.month_to, K.all_day).filter(
+            _one_of(K, list(which.values()))) if which else ():
+        its = {t[:2] for t in _counting(times.get((row.id, row.revision, row.kept_at), ()))}
+        for start, end in its or {(_start_of(row.month_from), _start_of(_after(row.month_to)))}:
+            if _within(start, end, *dates):
+                db.add(CT(case_id=case.id, through_id=person, event_id=row.id, starts_at=start, ends_at=end,
+                          told=bool(its), all_day=bool(row.all_day), gone_at=row.kept_at))
+    return {id_: kept_at for id_, _revision, kept_at in which.values()}
+
+
 def _times_kept(db, versions: Iterable[tuple]) -> Dict[tuple, Tuple[tuple, ...]]:
     """{(event, revision, kept_at): its times} of ``versions``."""
     from app.core.models import HeldCalendarTime as KT
@@ -406,8 +424,8 @@ def held(db, case, person: uuid.UUID, ids: Iterable[uuid.UUID]) -> Dict[uuid.UUI
         shown, theirs, last, now = version(its["inside"]), its["theirs"], its["last"], live.get(id_)
         # Released before it was deleted, the hold kept nothing of that: the records of who was in it end with it.
         removed = None if now is not None else (last.kept_at, last.kept_reason) if last.kept_reason != REPLACED else (
-            max((p.until for p in parts[id_] if p.until is not None and p.last_revision is None), default=None),
-            DELETED)
+            max((p.until for p in parts[id_] if p.until is not None and p.last_revision is None
+                 and p.until > last.kept_at), default=None), DELETED)
         # Where the last version they saw takes place, outside the dates: the event as it is, or a later kept one.
         if id_ in seen:
             elsewhere = (tuple(times.get(id_, ())), (now.month_from, now.month_to), bool(now.all_day))

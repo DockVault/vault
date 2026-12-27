@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
 from app.core import case_cover
@@ -36,6 +36,10 @@ READS_SHOWN = 200                       # on a person's own page
 NOT_KNOWN = 0                           # last_revision: they were in it, and which text stood then is not known
 # The same going, told by the clock of the application and by that of the database.
 SAME_MOMENT = timedelta(minutes=1)
+
+
+def utcnow() -> datetime:
+    return datetime.utcnow()
 
 
 def items(db, case) -> list:
@@ -201,7 +205,7 @@ def lock(db, case, *, held: bool = True, records: bool = False) -> None:
 
 
 def _take(db, case, *, held: bool, records: bool) -> None:
-    from sqlalchemy import or_, select
+    from sqlalchemy import false, or_, select
     from app.core.models import CalendarEvent, CalendarPastPerson, CalendarPerson, ComplianceCaseEvent as C
     whose = subjects(db, case)
     which = [CalendarEvent.id.in_(select(place.event_id).where(place.user_id.in_(whose)))
@@ -211,9 +215,13 @@ def _take(db, case, *, held: bool, records: bool) -> None:
     if which:
         db.query(CalendarEvent.id).filter(or_(*which)).order_by(
             CalendarEvent.series_id.isnot(None), CalendarEvent.id).with_for_update(of=CalendarEvent).all()
-    if records:
+    # An event that is gone has no row: while the records of it are locked, whatever case they are of, the purge leaves
+    # what a hold kept of it (kept_calendar.covers_in_use).
+    gone = C.event_id.in_(select(_last_kept(whose).subquery().c.id)) if whose else false()
+    if records or whose:
         key = (C.case_id, C.event_id, C.through_id, C.since)
-        db.query(*key).filter(C.case_id == case.id).order_by(*key).with_for_update().all()
+        db.query(*key).filter(or_(gone, C.case_id == case.id) if records else gone).order_by(
+            *key).with_for_update().all()
 
 
 def cover(db, case) -> int:
@@ -245,7 +253,61 @@ def cover(db, case) -> int:
                       last_revision=_last_seen(row)))
     db.add_all(rows)
     db.flush()
-    return len(found)
+    return len(found | _cover_gone(db, case, whose, open_ | set(ended)))
+
+
+def _last_kept(whose: List[uuid.UUID]):
+    """Of the events that are gone, and that ``whose`` were in, the last version a legal hold kept, (id, kept_at), while
+    a hold over it stands or waits for its purge: the select."""
+    from sqlalchemy import exists, func, or_, select
+    from app.core import kept_calendar
+    from app.core.models import (CalendarEvent as E, HeldCalendarEvent as K, HeldCalendarPastPerson as KL,
+                                 HeldCalendarPerson as KP)
+    return select(K.id, func.max(K.kept_at).label("kept_at")).where(
+        or_(*(K.id.in_(select(t.event_id).where(t.user_id.in_(whose))) for t in (KP, KL))),
+        ~exists().where(E.id == K.id), ~kept_calendar.purgeable(K.id, utcnow())).group_by(K.id)
+
+
+def _cover_gone(db, case, whose: List[uuid.UUID], had: set) -> set:
+    """Record for ``case`` the events of ``whose`` that are gone and that a legal hold kept, another case's or its own,
+    beside those it has (``had``, (event, person)); answers which it covers. A hold is placed first so that the case
+    asked for after it finds what was deleted meanwhile. As the last version kept says it: who was in the event was in
+    it to its end, and of who had left, what they last saw. Only where a version of theirs takes place within the case's
+    dates: an event that is there may come to do so yet, one that is gone never does."""
+    from sqlalchemy import and_, func
+    from app.core import case_calendar_access as access
+    from app.core.models import (ComplianceCaseEvent as C, HeldCalendarEvent as K, HeldCalendarPastPerson as KL,
+                                 HeldCalendarPerson as KP)
+    last = _last_kept(whose).subquery()
+    kept = and_(K.id == last.c.id, K.kept_at == last.c.kept_at)
+    # Deleted after the hold was released, it was not kept then: when, its records say, which ended with it.
+    ends = dict(db.query(C.event_id, func.max(C.until)).join(last, last.c.id == C.event_id).filter(
+        C.last_revision.is_(None)).group_by(C.event_id).all())
+    rows: Dict[tuple, C] = {}
+    for p in db.query(KP.event_id, KP.user_id, KP.added_at, K.kept_at, K.kept_reason).join(K, and_(
+            K.id == KP.event_id, K.revision == KP.revision, K.kept_at == KP.kept_at)).join(last, kept).filter(
+            KP.user_id.in_(whose)):
+        rows[p.event_id, p.user_id] = C(
+            case_id=case.id, event_id=p.event_id, through_id=p.user_id, since=p.added_at,
+            until=p.kept_at if p.kept_reason != access.REPLACED else max(p.kept_at, ends.get(p.event_id) or p.kept_at))
+    for p in db.query(KL.event_id, KL.user_id, KL.since, KL.left_with, KL.key_revision, K.revision, K.changed_at).join(
+            K, and_(K.id == KL.event_id, K.kept_at == KL.kept_at)).join(last, kept).filter(KL.user_id.in_(whose)):
+        rows[p.event_id, p.user_id] = C(case_id=case.id, event_id=p.event_id, through_id=p.user_id, since=p.since,
+                                        until=p.since, last_revision=_last_seen(p))
+    found = {event for event, who in rows if (event, who) in had}
+    rows = {key: row for key, row in rows.items() if key not in had}
+    db.add_all(rows.values())
+    db.flush()
+    for person in whose:
+        its = {event: row for (event, who), row in rows.items() if who == person}
+        shown = access.keep_times(db, case, person, its)
+        for event, row in its.items():
+            row.times_kept_at = shown.get(event)
+            if event not in shown:
+                db.delete(row)
+        found |= set(shown)
+    db.flush()
+    return found
 
 
 def _last_seen(gone) -> int:

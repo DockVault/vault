@@ -891,6 +891,89 @@ def test_an_undo_that_holds_the_records_first_leaves_the_event_to_the_hold_it_re
     assert _purge(w, after + timedelta(days=1)) == 0 and all(_kept(w, id_)[t] for t in ("held_calendar_events",))
 
 
+def _approved(w, case, then=lambda: None):  # noqa: F811
+    """``case`` covered as its approval covers it, ``then`` called before it commits."""
+    with w.factory() as db:
+        row = db.get(m.ComplianceCase, case)
+        row.files_from, row.files_to = core.DAY, core.DAY + timedelta(days=1, microseconds=-1)
+        db.flush()
+        held = db.query(m.LegalHoldVault).filter_by(case_id=case, released_at=None).count() > 0
+        case_events.lock(db, row, held=held)
+        found = case_events.cover(db, row)
+        then()
+        db.commit()
+        return found
+
+
+def _read(w, case, who):  # noqa: F811
+    from app.core import case_calendar_access as cca
+    with w.factory() as db:
+        row = db.get(m.ComplianceCase, case)
+        ids = [id_ for _when, id_ in cca.in_view(db, row, who)]
+        return cca.standing(db, row, who, ids), cca.not_shown(db, row, who)
+
+
+@pytest.mark.parametrize("released", ["no", "after", "before"])
+def test_a_later_case_finds_what_an_earlier_hold_kept_of_an_event_that_is_gone(w, released):  # noqa: F811
+    """Deleted under a hold (that stands yet, or was released ``after``), or ``before`` its purge once it was released:
+    a case approved since has the event as the hold last kept it, with when it was deleted, and counts it as deleted
+    once that is purged. Only within its dates, and only of whom it is about. Mutations: the events of every date or of
+    everybody, or the kept version's moment for the deletion: caught."""
+    first = _case(w, w.bob, w.cyd)
+    inside, outside, others = _event(w, w.bob), _event(w, w.bob), _event(w, w.cyd)
+    core._change(w, w.ada, inside, 1, w.bob, words="Dinner")
+    core._change(w, w.ada, outside, 1, w.bob, times=(LATER,))
+    if released == "before":
+        _release(w, first, legal_holds.utcnow() + timedelta(days=30))
+    with w.factory() as db:
+        for id_ in (inside, outside, others):
+            cal.delete(db, core._me(db, w.ada), id_)
+    if released == "after":
+        _release(w, first, legal_holds.utcnow() + timedelta(days=30))
+    with w.factory() as db:
+        # The version of it that took place within the dates is not kept: only the one outside them is.
+        for table, column in ((m.HeldCalendarEvent, m.HeldCalendarEvent.id), (m.HeldCalendarTime,
+                                                                              m.HeldCalendarTime.event_id)):
+            db.query(table).filter(column == outside, table.revision == 1).delete()
+        (gone,) = db.query(m.ComplianceCaseEvent.until).filter_by(case_id=first, event_id=inside).one()
+        db.commit()
+    later = _case(w, w.bob, hold=False)
+    assert _approved(w, later) == 1
+    shown, counted = _read(w, later, w.bob)
+    assert set(shown) == {inside} and counted == (0, 0, 0)
+    theirs, last = shown[inside], 1 if released == "before" else 2
+    assert (theirs.version.revision, theirs.earlier, theirs.until) == (last, last - 1, None)
+    assert theirs.removed[1] == "deleted" and abs(theirs.removed[0] - gone) < timedelta(seconds=1)
+    assert _approved(w, later) == 1 and len(_read(w, later, w.bob)[0]) == 1, "written again, it adds nothing"
+    _release(w, first, NOW - timedelta(days=1))
+    assert _purge(w, NOW) >= 1
+    assert _read(w, later, w.bob) == ({}, (0, 1, 0))
+
+
+def test_a_case_approved_once_the_purge_of_an_earlier_hold_is_due_finds_nothing_of_it(w):  # noqa: F811
+    first, id_ = _case(w, w.bob), _event(w, w.bob)
+    with w.factory() as db:
+        cal.delete(db, core._me(db, w.ada), id_)
+    _release(w, first, legal_holds.utcnow() - timedelta(seconds=1))
+    later = _case(w, w.bob)
+    assert _approved(w, later) == 0 and _read(w, later, w.bob) == ({}, (0, 0, 0))
+    assert _purge(w, legal_holds.utcnow()) == 1
+
+
+def test_an_approval_that_found_a_deleted_event_first_keeps_it_from_the_purge(w):  # noqa: F811
+    """The purge comes due while the approval of a case with a hold has not committed: it leaves the event, and finds
+    the new hold at its next pass. Mutation: the records of the event not locked by the approval: caught."""
+    first, id_ = _case(w, w.bob), _event(w, w.bob)
+    with w.factory() as db:
+        cal.delete(db, core._me(db, w.ada), id_)
+    after = legal_holds.utcnow() + timedelta(days=1)
+    _release(w, first, after)
+    later, purged = _case(w, w.bob), []
+    assert _approved(w, later, lambda: purged.append(_purge(w, after + timedelta(seconds=1)))) == 1
+    assert purged == [0] and _purge(w, after + timedelta(days=1)) == 0
+    assert set(_read(w, later, w.bob)[0]) == {id_}
+
+
 def test_a_purge_that_took_the_event_first_leaves_the_undo_too_late(w, monkeypatch):  # noqa: F811
     """The purge, its time come, holds the event's records; the undo, waiting for them, reads the time once it has
     them, and is refused as too late: no hold is restored over what was purged."""

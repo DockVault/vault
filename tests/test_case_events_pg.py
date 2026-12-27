@@ -262,7 +262,7 @@ def test_a_series_is_locked_before_what_stands_for_its_times(w, monkeypatch):  #
         happens.listen(w.engine, "before_cursor_execute", lambda c, cur, sql, *a: said.append(sql))
         case_events.lock(db, db.get(m.ComplianceCase, case))
         db.rollback()
-    (locks,) = [sql for sql in said if "FROM calendar_events" in sql and "FOR UPDATE" in sql]
+    (locks,) = [sql for sql in said if "FOR UPDATE OF calendar_events" in sql]
     assert "series_id IS NOT NULL, calendar_events.id" in locks and "FOR UPDATE OF calendar_events" in locks
     with w.factory() as db:
         case_events.cover(db, db.get(m.ComplianceCase, case))

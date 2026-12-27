@@ -12,13 +12,14 @@ from datetime import datetime, timedelta
 import pytest
 
 from test_case_calendar_read import (AT, HOUR, MAY, WORDS, _answer, _case, _event, _month, _seal, _why)
-from test_case_events import _gone
+from test_case_events import WHY, _gone
 from test_cases import _rows, db, people, settings, told  # noqa: F401
 
 from app.api import compliance_router as cr
 from app.core import calendar_format as cf
 from app.core import case_calendar_access as cca
 from app.core import case_calendar_export as text_of
+from app.core import legal_holds as holds
 from app.core import models as m
 from app.core import owner_access as oa
 from app.core import security
@@ -77,10 +78,10 @@ def _now(db, event, revision, *, at=(AT,), **words):
     db.commit()
 
 
-def _deleted(db, event, *, at=KEPT):
+def _deleted(db, event, *, at=KEPT, times=(AT,)):
     """``event`` deleted under a hold: the version kept then, with the answers that stood (kept by the same statement,
     so at the same moment), and the live rows gone."""
-    _version(db, event, event.revision, kept_at=at, why="deleted", title="Budget")
+    _version(db, event, event.revision, at=times, kept_at=at, why="deleted", title="Budget")
     for a in db.query(m.CalendarAnswer).filter_by(event_id=event.id):
         db.add(m.HeldCalendarAnswer(**{c.name: getattr(a, c.name) for c in m.CalendarAnswer.__table__.columns},
                                     kept_at=at, kept_reason="deleted"))
@@ -203,6 +204,39 @@ def test_an_event_changed_after_they_left_is_shown_as_the_version_they_saw(db, p
     assert "moved to Friday" not in json.dumps(shown) and "Budget, cancelled" not in json.dumps(shown)
     (calendar,) = cca.listing(db, case.id, people.uma)["calendars"]
     assert (calendar["events"], calendar["changed"]) == (1, 0)
+
+
+def test_a_case_finds_what_a_hold_placed_before_it_kept_of_a_deleted_event(db, people):  # noqa: F811
+    """A hold is placed on olga's calendar, an event of it is deleted, and only then the case is approved: the event is
+    on the page as the hold last kept it, with its mark; of bob, who had left it, what he last saw. An event outside
+    the case's dates is in no count, nor is one of somebody the case is not about. Mutations: not looked for (no case
+    could read what the hold was placed for), or the dates left aside: caught."""
+    vault = people.v1
+    holds.place_hold_only(db, people.carl, [vault.id], calendars=[
+        {"kind": "person_events", "target_id": p.id} for p in (people.olga, people.bob)], **WHY)
+    db.commit()
+    in_april = (datetime(2027, 4, 2, 9),)
+    event, others = _event(db, people.otto, people.olga, people.bob), _event(db, people.otto)
+    april = _event(db, people.otto, people.olga, at=in_april)
+    # The triggers cover the events that come after the hold; by hand here.
+    db.add_all([m.ComplianceCaseEvent(case_id=db.query(m.LegalHoldVault.case_id).scalar(), event_id=e.id,
+                                      through_id=people.olga.id, since=KEPT - timedelta(days=30), until=KEPT)
+                for e in (event, april, others)])
+    _gone(db, event, people.bob, since=KEPT - timedelta(days=1), key_revision=1)
+    event.changed_at = KEPT - timedelta(days=3)
+    for one, times in ((event, (AT,)), (april, in_april), (others, (AT,))):
+        _deleted(db, one, times=times)
+    case = _case(db, people, people.olga, people.bob, files_from=datetime(2027, 5, 1), files_to=datetime(2027, 5, 31))
+    (approved,) = _rows(db, "case_approved")
+    assert approved.details["events"] == 1
+    (hers,), (his,) = (_month(db, case, people, who)["events"] for who in (people.olga, people.bob))
+    head, kept, _ics = _said(hers)
+    assert head.endswith('"Budget" (deleted)')
+    assert kept == "    Deleted 2027-05-20 12:00 UTC. Shown as the legal hold last kept it."
+    assert his["left_at"] == "2027-05-19T12:00:00Z" and his["removed_at"] == KEPT.isoformat() + "Z"
+    listed = {c["username"]: c for c in cca.listing(db, case.id, people.uma)["calendars"]}
+    assert {who: [c[k] for k in ("events", "changed", "deleted", "unknown")] for who, c in listed.items()} == {
+        "olga": [1, 0, 0, 0], "bob": [1, 0, 0, 0]}
 
 
 # --------------------------------------------------------------------------- earlier versions
