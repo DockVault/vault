@@ -740,7 +740,7 @@ def test_an_event_found_outside_the_dates_is_exported_for_the_earlier_versions_k
     assert [(v["title"], v["why"], bool(v["people"])) for v in entry["earlier"]] == [
         ("The 10", None, True), (None, cca.OUTSIDE, False)]
     lines = text.splitlines()
-    at = lines.index("[2027-05 to 2027-05, the vault was not told when] An event outside the case's dates")
+    at = lines.index("[2027-05] An event outside the case's dates")
     assert lines[at + 2].startswith("    It now takes place outside the case's dates, so what it says")
     assert lines[at + 3:at + 7] == [
         '    earlier version, revision 1, until 2027-05-20 12:00 UTC: "The 10"',

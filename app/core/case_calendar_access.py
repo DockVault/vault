@@ -722,11 +722,13 @@ def _moment(seconds: int) -> datetime:
 def _found_outside(entry: dict) -> dict:
     """An event whose text, once open, says that it takes place outside the case's dates, while a legal hold kept
     earlier versions of it: that it is there, what became of it and how many those are. Nothing it says, nobody in it,
-    and no note, since a note is told with the event as it is shown. Whether an earlier version lies within the dates
-    nobody knows before it is open (earlier)."""
-    return _tell({**entry, **_NOT_TOLD, "vote_ends": None, "series": None, "changed_at": None, "changed_since": None,
-                  "closed_since": None, "answers": None, "had_left": None, "moved_since": None, "kept_notes": 0},
-                 OUTSIDE)
+    and no note, since a note is told with the event as it is shown. Its months are those of where it takes place now
+    (or last did): the text that was opened may be one of before it was moved to another month. Whether an earlier
+    version lies within the dates nobody knows before it is open (earlier)."""
+    months = (entry["moved_since"] or entry)["months"]
+    return _tell({**entry, **_NOT_TOLD, "months": months, "vote_ends": None, "series": None, "changed_at": None,
+                  "changed_since": None, "closed_since": None, "answers": None, "had_left": None, "moved_since": None,
+                  "kept_notes": 0}, OUTSIDE)
 
 
 class Read(NamedTuple):

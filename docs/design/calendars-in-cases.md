@@ -88,7 +88,8 @@ Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows wh
   dates: counted alone, an event given another time under a hold would be out of the case unseen. The entry has no words
   and no people (`outside`, with `organiser`, `state`, `people` and `answers` empty and no notes) and says it: "It now
   takes place outside the case's dates, so what it says, who is in it and what was written with the answers are not
-  shown. A legal hold kept 2 earlier versions of it that may lie within the dates: open them to see." Of one that was
+  shown. A legal hold kept 2 earlier versions of it that may lie within the dates: open them to see." The months beside
+  it are those it takes place in now, or last did, also where it was moved to another month since. Of one that was
   deleted, or that the person had left, it says so of the last version kept. The earlier versions are asked for as those
   of any other event. One within the dates shows its words and people, and who organised it; one outside them stands
   there without, since the list was counted before it was open. The notes the hold kept are not given, as they go with

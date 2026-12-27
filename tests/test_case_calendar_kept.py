@@ -617,7 +617,7 @@ def test_an_event_found_outside_the_dates_stays_in_the_list_for_the_earlier_vers
         "id": str(event.id), "months": [MAY, MAY], "why": cca.OUTSIDE, "people_why": cca.OUTSIDE, "earlier_count": 2,
         **more}
     head, kept, ics = _said(shown)
-    assert head.startswith("[2027-05 to 2027-05, the vault was not told when] An event outside the case's dates")
+    assert head.startswith("[2027-05] An event outside the case's dates")
     assert kept == "    " + says + NOT_SAID + THEY_FOLLOW and ics == ""
     assert _why(cca.notes, db, case.id, people.uma, people.olga.id, event.id) == cca.NO_SUCH_EVENT
     page = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
@@ -632,6 +632,34 @@ def test_an_event_found_outside_the_dates_stays_in_the_list_for_the_earlier_vers
     assert "        organised by: otto" in text[0].splitlines() and "organised" not in text[1]
     assert _viewed(db)["earlier"] == 2 and page["more"] is None and page["notes"] == []
     assert all(words not in json.dumps([out, page]) for words in ("The 2", "22nd"))
+
+
+@pytest.mark.parametrize("with_times", (False, True))
+@pytest.mark.parametrize("became", ("stands", "deleted"))
+def test_an_event_found_outside_and_moved_to_another_month_since_says_the_month_of_now(  # noqa: F811
+        db, people, became, with_times):
+    """On another day of its month, which the vault is not told, then in the next month: the last text that may lie
+    within the dates is opened and does not, and the event takes place in June, not in May. Mutation: the months of
+    the text that was opened: caught."""
+    june = datetime(2027, 6, 10, 9)
+    event = _event(db, people.otto, people.olga, at=_days(10))
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 9), files_to=datetime(2027, 5, 15))
+    for n, day in enumerate((10, 20)):
+        _version(db, event, n + 1, at=_days(day), kept_at=KEPT + n * HOUR, title=f"The {day}")
+    _now(db, event, 3, at=(june,), title="In June")
+    if became == "deleted":
+        _deleted(db, event, at=KEPT + 2 * HOUR, times=(june,))
+    _months_alone(db, event)
+    if with_times:
+        table, more = (m.CalendarTime, {}) if became == "stands" else (
+            m.HeldCalendarTime, {"revision": 3, "kept_at": KEPT + 2 * HOUR, "kept_reason": "deleted"})
+        db.add(table(event_id=event.id, starts_at=june, ends_at=june + HOUR, what=0, **more))
+        db.commit()
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["why"], shown["months"], shown["times"], shown["earlier_count"]) == (cca.OUTSIDE, [202706] * 2, [], 1)
+    assert _said(shown)[0].startswith("[2027-06] An event outside the case's dates")
+    page = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
+    assert [v["title"] for v in page["earlier"]] == ["The 10"]
 
 
 def test_the_notes_a_hold_kept_of_an_event_found_outside_the_dates_are_not_told(db, people):  # noqa: F811

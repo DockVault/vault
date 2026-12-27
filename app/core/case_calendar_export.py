@@ -90,8 +90,12 @@ def _day(moment: str) -> str:
     return f"{moment[:16].replace('T', ' ')} UTC"
 
 
-def _months(months: Iterable[int]) -> str:
-    return "{} to {}, the vault was not told when".format(*(f"{month // 100}-{month % 100:02d}" for month in months))
+def _months(months: Iterable[int], told: bool = False) -> str:
+    """``told``: why no more than the months is given is said beside them."""
+    first, last = (f"{month // 100}-{month % 100:02d}" for month in months)
+    if told:
+        return first if first == last else f"{first} to {last}"
+    return f"{first} to {last}, the vault was not told when"
 
 
 def head_text(calendar: dict) -> str:
@@ -184,10 +188,10 @@ def event_text(event: dict, username: Optional[str]) -> str:
     """One event of the calendar of ``username`` as the text shows it, with the notes that stand; what a legal hold kept
     beside it (kept_text) and an empty line follow."""
     times = _taking_place(event)
-    first = _time(times[0], event["all_day"]) if times else _months(event["months"])
+    outside = event["why"] == access.OUTSIDE
+    first = _time(times[0], event["all_day"]) if times else _months(event["months"], told=outside)
     if event["moved"]:
         return _moved_text(event, first, times)
-    outside = event["why"] == access.OUTSIDE
     marks = [_WHY[event["why"]] if event["why"] and not outside else None, _state(event),
              f"changed on {_day(event['changed_since'])}, after the case began" if event["changed_since"] else None,
              f"closed to administrators on {_day(event['closed_since'])}, after the case began"
