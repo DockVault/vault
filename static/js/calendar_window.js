@@ -226,7 +226,7 @@
                 made.foot.replaceChildren(...(step.foot || []));
                 made.foot.hidden = !(step.foot || []).length;
                 status.textContent = news.textContent = '';
-                if (resting) rested();
+                rested();
                 made.modal.querySelector('.modal-content').scrollTop = 0;
             }
             function focus(step) {
@@ -314,7 +314,7 @@
             }
             // What the next press does is another thing than what the last one did, and it was said this moment.
             // Whoever pressed twice, or again because it took a while, has not read it: for a second no press is taken.
-            const DOES = '.modal-footer .btn-primary, .cal-answers .btn';
+            const DOES = '.modal-footer .btn-primary, .cal-answers .btn, .cal-both .btn';
             let resting = null;
             function rest() {
                 clearTimeout(resting);
@@ -499,7 +499,7 @@
                 if (again && again.type === 'text') again.setSelectionRange(held[1], held[2]);
             }
             return { made, go, show, back, close, run, ask, nameOf, personOf, faceOf, learn, names, swap, away, again,
-                sheet: () => current, say, rest,
+                sheet: () => current, say, rest, rested,
                 news: (text) => { news.textContent = text; },
                 edited: () => { top().edited = true; window.Dialogs.unsaved(made.modal, true); },
                 step: top, isClosed: () => closed };
@@ -757,8 +757,8 @@
             if (event.own && others.some((one) => one.stale)) {
                 const ids = others.filter((one) => one.stale).map((one) => one.id);
                 box.append(says('lock', line(`${listed(ids.map(W.nameOf))} cannot read this event yet.`),
-                    button('btn btn-secondary btn-sm', () => does((said) => desk.giveKeys(sheet, ids, said)),
-                        'Let them read it')));
+                    button('btn btn-secondary btn-sm', () => does(async (said) => desk.giveKeys(
+                        sheet.why === 'locked' ? await reopened(sheet) : sheet, ids, said)), 'Let them read it')));
             }
 
             // Who can open it.
@@ -939,6 +939,7 @@
                     el('small', 'cal-state', its ? SAID[its.answer] : 'Not answered'));
             });
             list.replaceChildren(...rows);
+            W.rested();                                 // they may have come within the second
             const text = [[count.yes, 'yes'], [count.maybe, 'maybe'], [count.no, 'no'], [count.open, 'not answered']]
                 .filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(', ');
             const place = list.parentElement && list.parentElement.querySelector('.cal-counts');
@@ -1040,7 +1041,7 @@
             return {
                 title: 'Suggest another time',
                 box: el('div', 'cal-ask cal-form', el('div', 'cal-f-row', day, from),
-                    line('Only the organiser sees it, and nothing changes until they take it.', 'cal-soft'),
+                    line('It goes to the organiser, and nothing changes until they take it.', 'cal-soft'),
                 answer, text),
                 foot: [button('btn btn-secondary', () => W.back(), 'Go back'), button('btn btn-primary', () => {
                     if (!T.isDay(day.value) || !T.isClock(from.value)) {

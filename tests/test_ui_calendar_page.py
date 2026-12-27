@@ -533,6 +533,22 @@ def test_a_window_that_ended_does_not_ask_and_does_not_save_any_more(people, end
         "() => window.asked.filter(([, , path]) => path.startsWith('/calendar/events'))") == []
 
 
+def test_somebody_is_let_read_an_event_that_was_opened_while_it_was_locked(people):  # noqa: F811
+    """bob has a new key since. The press asked for the passphrase, was given it, and said again and again that it needs
+    it. Mutation: the event as it was read while locked is saved: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.new_key("bob")
+    page = Page(people, "ada").open()
+    page.page.evaluate("() => { window.lock(); window.why = []; }")
+    page.root.locator(".cal-ev").first.click()
+    _press(page, "Let them read it")
+    page.titled("Is this bob?")
+    _press(page, "Save")
+    page.titled("Lunch")
+    assert page.page.evaluate("() => window.why.length") == 1
+    assert people.read("bob", id_)["words"]["title"] == "Lunch"
+
+
 def test_what_was_said_yes_to_before_the_passphrase_locked_is_not_asked_again(people):  # noqa: F811
     """Whoever compares a number by telephone comes back to a locked page. Mutation: the questions begin anew:
     caught."""

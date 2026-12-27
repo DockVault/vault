@@ -1258,6 +1258,72 @@ def test_an_answer_to_an_event_that_became_another_one_is_not_given_by_a_second_
     expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
 
 
+def test_a_step_left_while_its_buttons_rest_works_when_it_is_shown_again(win, people):
+    """Its own buttons were gone from the window when the second was over. Mutation: only what is shown then is set
+    free: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("ada", id_)
+    win.press("Edit")
+    win.box.get_by_label("Title").fill("Mine")
+    people.save("ada", people.draft("ada", id_, title="Theirs"))
+    win.press("Save")
+    win.says("changed on another page of yours")
+    save = win.box.get_by_role("button", name="Save", exact=True)
+    expect(save).to_have_attribute("aria-disabled", "true")
+    win.page.keyboard.press("Escape")
+    win.title("Leave without saving?")
+    win.page.wait_for_timeout(1100)
+    win.press("Go back")
+    expect(save).to_be_visible()
+    expect(save).not_to_have_attribute("aria-disabled", "true", timeout=1500)
+
+
+@pytest.mark.parametrize("press", ["Take this time", "Keep the time"])
+def test_a_suggested_time_is_not_decided_by_a_second_press_when_the_event_is_another_one(win, people, press):
+    """bob suggests yet another time meanwhile. The first press said "Nothing was done.", and the second one decided
+    about the new one, which nobody had read. Mutation: these two are taken at once: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    half_two = [at(DAY, "14:30") // 1000, at(DAY, "15:30") // 1000]
+    people.do("bob", ANSWER, id_, {"answer": "maybe", "proposes": half_two})
+    win.open("ada", id_)
+    expect(win.box.get_by_role("button", name=press)).to_be_visible()
+    three = [at(DAY, "15:00") // 1000, at(DAY, "16:00") // 1000]
+    people.do("bob", ANSWER, id_, {"answer": "no", "proposes": three})
+    before = people.read("ada", id_)["event"]
+    win.page.evaluate("""(name) => { const box = [...document.querySelectorAll('.cal-window')].pop();
+        window.looks = [];
+        new MutationObserver((_all, it) => { if (!/It was changed just now/.test(box.textContent)) return;
+            it.disconnect();
+            for (const after of [100, 300]) setTimeout(() => {
+                const one = [...box.querySelectorAll('.cal-both .btn')].find((b) => b.textContent === name);
+                window.looks.push(one.getAttribute('aria-disabled'));
+                one.click();
+            }, after);
+        }).observe(box, { childList: true, characterData: true, subtree: true }); }""", press)
+    win.press(press)
+    expect(win.box.locator(".cal-news")).to_contain_text("Nothing was done.")
+    win.page.wait_for_function("() => window.looks.length === 2")
+    assert win.page.evaluate("() => window.looks") == ["true", "true"], "a press that is not taken looks so"
+    expect(win.box).not_to_have_attribute("aria-busy", "true")
+    now = people.read("ada", id_)["event"]
+    assert (now["revision"], now["people"]) == (before["revision"], before["people"])
+    expect(win.box.get_by_role("button", name=press)).not_to_have_attribute("aria-disabled", "true")
+    win.press(press)
+    win.page.wait_for_function("() => window.corner.length")
+
+
+def test_who_suggests_another_time_does_not_read_that_the_organiser_alone_can_see_it(win, people):
+    """The vault holds the note where it holds the event. Mutation: the sentence of an event nobody else can read:
+    caught."""
+    id_ = people.save("ada", people.new("ada", "bob", readers="server"))
+    win.open("bob", id_)
+    expect(win.box.locator(".modal-body")).to_contain_text("Administrators can read it.")
+    win.press("Another time")
+    win.title("Suggest another time")
+    expect(win.box.locator(".cal-ask")).to_contain_text("nothing changes until they take it")
+    expect(win.box.locator(".cal-ask")).not_to_contain_text(re.compile("only the organiser", re.I))
+
+
 def test_that_the_changed_event_cannot_be_read_either_is_said(win, people):
     """The window said nothing at all then: the press did nothing that could be seen."""
     id_ = people.save("ada", people.new("ada"))
