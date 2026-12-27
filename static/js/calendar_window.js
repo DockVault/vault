@@ -731,7 +731,7 @@
             const people = el('ul', 'cal-people');
             people.setAttribute('aria-label', 'Invited');
             if (others.length || !event.own) {
-                const count = event.invited === null ? 'Only the organiser can see who is invited.'
+                const count = event.invited === null ? 'The organiser does not show who is invited.'
                     : `${event.invited} invited`;
                 // The organiser stands apart: they are not one of those invited.
                 const theirs = el('ul', 'cal-people cal-organiser', event.organiser_deleted
@@ -741,7 +741,7 @@
                     el('small', 'cal-state', 'Organiser')));
                 theirs.setAttribute('aria-label', 'Organiser');
                 box.append(part('users', theirs, line(count), event.own && !event.people_visible
-                    ? el('small', null, 'Only you can see who is invited.') : null, el('small', 'cal-counts'), people));
+                    ? el('small', null, 'The others cannot see who is invited.') : null, el('small', 'cal-counts'), people));
             }
             const left = event.left || [];
             if (left.length && !cancelled) {

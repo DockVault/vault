@@ -1659,10 +1659,10 @@ def test_a_change_from_another_page_is_said_before_it_is_written_over(win, peopl
 def test_hidden_people_are_said_to_be_hidden_to_both_sides(win, people):
     id_ = people.save("ada", people.new("ada", "bob", "cyd", people_visible=False))
     win.open("bob", id_)
-    win.says("Only the organiser can see who is invited.")
+    win.says("The organiser does not show who is invited.")
     expect(win.box.locator(".cal-person", has_text="cyd")).to_have_count(0)
     win.open("ada", id_)
-    win.says("Only you can see who is invited.")
+    win.says("The others cannot see who is invited.")
     win.press("Edit")
     guess = win.box.get_by_text("can still guess it from when that person is busy", exact=False)
     expect(guess).to_be_visible()

@@ -122,7 +122,7 @@
             const ended = e.organiser_deleted ? 'The organiser\'s account was deleted.' : 'This vote has ended.';
             const so = `${voted.length} of ${others.length} ${others.length === 1 ? 'has' : 'have'} voted, as the `
                 + 'vault counts them.';
-            about.textContent = !isOpen ? ended : everybody ? so : 'Only the organiser sees who voted.';
+            about.textContent = !isOpen ? ended : everybody ? so : 'The others cannot see who voted.';
             const ends = isOpen && e.vote_ends !== null ? e.vote_ends * 1000 : null;
             until.hidden = ends === null;
             if (ends !== null) {

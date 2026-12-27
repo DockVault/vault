@@ -114,7 +114,7 @@ def test_who_is_hidden_is_not_counted_before_the_invited(opened):  # noqa: F811
     hidden = _vote(own=False, people_visible=False)
     hidden["people"] = [hidden["people"][0], hidden["people"][4]]                   # what the server gives them
     show_vote(page, hidden, me="farid")
-    expect(page.get_by_text("Only the organiser sees who voted.")).to_be_visible()
+    expect(page.get_by_text("The others cannot see who voted.")).to_be_visible()
     assert page.locator(".cal-vote summary").count() == page.locator(".cal-vote-marks").count() == 0
     expect(_answer(page, FIRST, "Yes")).to_be_visible()
 
