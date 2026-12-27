@@ -61,6 +61,7 @@ def test_a_key_that_was_never_shown_gets_nothing(browser, admin, zk):  # noqa: F
         page.click("#vault-grant-confirm")
         expect(rows[0].get_by_role("alert")).to_have_text(
             "Their security code changed. Compare it again before sharing.")
+        expect(page.get_by_text(f"There is a new security code for {changed['_username']}: compare it")).to_be_visible()
         expect(codes[0]).not_to_have_text(before)
         expect(rows[1].get_by_role("alert")).to_have_count(0)
         assert sent == [] and [c.get(f"/ecc/vaults/{vid}/keys").status_code for c in (cc, cs)] == [403, 403]

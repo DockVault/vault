@@ -29620,103 +29620,152 @@ async function zkRecipientKey(userId) {
     if (!pk || !pk.has_keypair || !pk.public_key) return { pem: null };
     const code = await zkKeyFingerprint(pk.public_key);
     if (!code) throw new Error('The code of their key could not be worked out.');
-    return { pem: pk.public_key, code, since: pk.registered_at, flagged: pk.registered_after_admin_change === true };
+    return { pem: pk.public_key, code, flagged: pk.registered_after_admin_change === true,
+        since: typeof pk.registered_at === 'string' ? pk.registered_at : null };
 }
 
-// `news`: what to say above the code where it is not the one that stood here.
+// `news`: what to say above the code where it is not the one that stood here, or in its place where there is none.
+// The key counts once its code stands there, and not before.
 function drawGrantRecipientKey(box, key, news = '') {
-    box.recipientKey = key;
-    const shown = document.createElement('div');
-    shown.className = 'text-xs text-tertiary';
-    if (news) {
-        const said = document.createElement('div');
-        said.className = 'text-xs text-warning';
-        said.setAttribute('role', 'alert');
-        said.textContent = news;
-        box.replaceChildren(said, shown);
-    } else {
-        box.replaceChildren(shown);
-    }
-    if (!key.pem) {
-        shown.textContent = 'Has never opened a vault like this. Ask them to sign in once and follow the steps.';
+    box.recipientKey = null;
+    const line = (text, className, role) => {
+        const made = document.createElement('div');
+        made.className = `text-xs ${className}`;
+        if (role) made.setAttribute('role', role);
+        made.textContent = text;
+        return made;
+    };
+    const lines = news ? [line(news, 'text-warning', 'alert')] : [];
+    try {
+        if (key.pem) {
+            const setUp = parseServerTime(key.since);
+            const code = line(`Security code: ${key.code}` + (setUp ? `, since ${setUp.toLocaleDateString()}` : ''),
+                'text-tertiary');
+            code.setAttribute('data-key-fingerprint', key.code);
+            lines.push(code, line('To be sure it is really them, compare this code with them by phone.',
+                'text-tertiary'));
+            if (key.flagged) {
+                lines.push(line("This code was made within 14 days after an administrator changed this account's "
+                    + 'sign-in details, or while its password was one an administrator chose. Somebody else may be '
+                    + 'behind it. Compare the code with the person before sharing.',
+                'text-warning grant-key-flag', 'note'));
+            }
+        } else if (!news) {
+            lines.push(line('Has never opened a vault like this. Ask them to sign in once and follow the steps.',
+                'text-tertiary'));
+        }
+        box.replaceChildren(...lines);
+    } catch (_) {
+        box.replaceChildren(line('Their security code could not be shown.', 'text-tertiary'));
         return;
     }
-    const setUp = parseServerTime(key.since);
-    shown.textContent = `Security code: ${key.code}` + (setUp ? `, since ${setUp.toLocaleDateString()}` : '');
-    shown.setAttribute('data-key-fingerprint', key.code);
-    const compare = document.createElement('div');
-    compare.className = 'text-xs text-tertiary';
-    compare.textContent = 'To be sure it is really them, compare this code with them by phone.';
-    box.appendChild(compare);
-    if (key.flagged) {
-        const flag = document.createElement('div');
-        flag.className = 'text-xs text-warning grant-key-flag';
-        flag.setAttribute('role', 'note');
-        flag.textContent = "This code was made within 14 days after an administrator changed this account's sign-in "
-            + 'details, or while its password was one an administrator chose. Somebody else may be '
-            + 'behind it. Compare the code with the person before sharing.';
-        box.appendChild(flag);
-    }
+    box.recipientKey = key;
 }
 
 // Whose security codes are being looked up is waited for: nobody shares with a code that is not there yet.
 function updateVaultGrantCount() {
     const n = document.querySelectorAll('#vault-grant-list input:checked').length;
+    // While true, or while it says what is going on, no press counts (grantRecipientKeys).
+    const { checking } = vaultGrantState.opened || {};
     const looking = !!document.querySelector('#vault-grant-list [data-looking]');
+    const doing = typeof checking === 'string' ? checking : looking ? 'Looking up their security codes…' : '';
     const countEl = document.getElementById('vault-grant-count');
-    if (countEl) {
-        countEl.textContent = n ? `${n} selected` + (looking ? '. Looking up their security codes…' : '') : '';
-    }
+    if (countEl) countEl.textContent = n ? [`${n} selected`, doing].filter(Boolean).join('. ') : '';
     const btn = document.getElementById('vault-grant-confirm');
-    if (btn) btn.disabled = n === 0 || looking || !!(vaultGrantState.opened && vaultGrantState.opened.checking);
+    if (btn) btn.disabled = n === 0 || looking || !!checking;
 }
 
+const GRANT_LOOK_MS = 1000;     // a code just put up is looked at before a press counts: a double click is one press
+
 // The keys to share with, by person: those whose codes stand in the dialog, once the vault has said again that they are
-// theirs. Null, with nothing shared with anybody, where one is another by now or is not known; the dialog then shows
-// what is so, and a new press goes on from there. `boxes`: person -> where their code stands.
-async function grantRecipientKeys(boxes, opened) {
-    const shown = new Map([...boxes].map(([id, box]) => [id, box.recipientKey]));
-    const missing = [...boxes].filter(([id]) => !shown.get(id));
-    if (missing.length) {
-        const again = missing.filter(([, box]) => !box.dataset.looking);
-        await runAtMost(again, BULK_SHARE_AT_ONCE, ([id, box]) => showGrantRecipientKey(id, box));
-        showWarning('Nothing was shared yet: look at their security codes first.');
-        return null;
-    }
-    opened.checking = true;
-    updateVaultGrantCount();
-    const now = await runAtMost(shown.keys(), BULK_SHARE_AT_ONCE, zkRecipientKey);
-    const unknown = now.find((one) => one.status !== 'fulfilled');
-    const others = [...shown].filter(([, key], i) => !unknown && now[i].value.pem !== key.pem);
-    if (!unknown && !others.length) return shown;
-    opened.checking = false;
-    if (unknown) {
-        showError(`Nothing was shared. ${serverSaid(unknown.reason, 'Their security code could not be looked up.')}`);
-    } else {
-        const latest = new Map([...shown.keys()].map((id, i) => [id, now[i].value]));
-        for (const [id, before] of others) {
-            const key = latest.get(id);
-            if (boxes.get(id).recipientKey !== before) continue;   // unticked meanwhile
-            drawGrantRecipientKey(boxes.get(id), key, !key.pem ? 'The vault has no security code for them any more.'
-                : before.pem ? 'Their security code changed. Compare it again before sharing.'
-                    : 'They have a security code now. Compare it before sharing.');
+// theirs. Null, with nothing shared with anybody, where one is another by now or is not known, and where the dialog is
+// not as it was at the press; it then shows what is so, and a new press goes on from there.
+async function grantRecipientKeys(ticked, opened) {
+    const people = ticked.map((input) => {
+        const row = input.closest('.pick-row');
+        const box = row.querySelector('.grant-key-info');
+        return { id: input.value, input, row, box, key: box.recipientKey,
+            name: row.querySelector('.cell-user-name').textContent };
+    });
+    const names = (some) => (some.length < 3 ? some.map((one) => one.name).join(' and ')
+        : `${some[0].name}, ${some[1].name} and ${some.length - 2} more`);
+    const stands = () => _linkFormStands('vault-grant-modal', opened, vaultGrantState.opened);
+    const checking = (what) => { opened.checking = what; updateVaultGrantCount(); };
+    const notLookedUp = (some) =>
+        `The security code of ${names(some)} could not be looked up: untick them, or try again.`;
+    const nothing = async (why, first) => {
+        if (!stands()) {
+            showWarning('Nothing was shared: the window was closed before the security codes were checked.');
+            return null;
         }
-        showWarning('Nothing was shared yet: a security code changed.');
+        if (why.length) showWarning(`Nothing was shared yet. ${why.join(' ')}`);
+        checking(true);
+        if (first) {
+            first.input.focus({ preventScroll: true });
+            first.row.scrollIntoView({ block: 'nearest' });
+        }
+        await new Promise((go) => setTimeout(go, GRANT_LOOK_MS));
+        checking(false);
+        return null;
+    };
+
+    if (opened.checking || people.some((one) => one.box.dataset.looking)) return null;     // the button is off
+    const missing = people.filter((one) => !one.key);
+    if (missing.length) {
+        checking('Looking up their security codes…');
+        await runAtMost(missing, BULK_SHARE_AT_ONCE, async (one) => {
+            if (one.input.checked) await showGrantRecipientKey(one.id, one.box);
+        });
+        const left = missing.filter((one) => one.input.checked);
+        const without = left.filter((one) => !one.box.recipientKey);
+        const found = left.filter((one) => one.box.recipientKey);
+        return nothing([
+            ...(without.length ? [notLookedUp(without)] : []),
+            ...(found.length ? [`Look at the security code of ${names(found)}, then press Grant access again.`] : []),
+        ], without[0] || found[0]);
     }
-    updateVaultGrantCount();
-    return null;
+
+    checking('Checking their security codes once more…');
+    const now = await runAtMost(people, BULK_SHARE_AT_ONCE, (one) => zkRecipientKey(one.id));
+    people.forEach((one, i) => { one.now = now[i].status === 'fulfilled' ? now[i].value : null; });
+    const unknown = people.filter((one) => !one.now);
+    const others = people.filter((one) => one.now && one.now.pem !== one.key.pem);
+    const inTheList = Array.from(document.querySelectorAll('#vault-grant-list input:checked'));
+    const asPressed = stands() && inTheList.length === ticked.length && inTheList.every((one) => ticked.includes(one))
+        && people.every((one) => one.box.recipientKey === one.key);
+    if (asPressed && !unknown.length && !others.length) {
+        checking(true);
+        return new Map(people.map((one) => [one.id, one.key]));
+    }
+    // Whoever was unticked, or ticked anew, meanwhile has nothing here any more, or a code of their own.
+    const changed = stands() ? others.filter((one) => one.box.recipientKey === one.key) : [];
+    for (const one of changed) {
+        drawGrantRecipientKey(one.box, one.now, !one.now.pem
+            ? 'The vault has no security code for them any more. Ask them what happened before you give them access.'
+            : one.key.pem ? 'Their security code changed. Compare it again before sharing.'
+                : 'They have a security code now. Compare it before sharing.');
+    }
+    const compare = changed.filter((one) => one.now.pem);
+    const gone = changed.filter((one) => !one.now.pem);
+    const why = [
+        ...(unknown.length ? [notLookedUp(unknown)] : []),
+        ...(compare.length
+            ? [`There is a new security code for ${names(compare)}: compare it, then press Grant access again.`] : []),
+        ...(gone.length ? [`The vault has no security code for ${names(gone)} any more.`] : []),
+    ];
+    return nothing(why.length ? why : ['Who is ticked changed meanwhile: press Grant access again.'],
+        changed[0] || unknown[0]);
 }
 
 async function confirmVaultGrant() {
     const ticked = Array.from(document.querySelectorAll('#vault-grant-list input:checked'));
     const ids = ticked.map(c => c.value);
-    const level = document.getElementById('vault-grant-level').value;
     const { vault, opened } = vaultGrantState;   // the one the dialog was opened for, to the last of them
     if (!ids.length || !mayChangeAccessOf(vault)) return;
     const zk = isZkVault(vault);
-    const keys = zk && await grantRecipientKeys(new Map(ticked.map(c =>
-        [c.value, c.closest('.pick-row').querySelector('.grant-key-info')])), opened);
+    const keys = zk && await grantRecipientKeys(ticked, opened);
     if (zk && !keys) return;
+    const level = document.getElementById('vault-grant-level').value;
     // A few at a time (static/js/zk-background.js), each share's requests one after another.
     const results = await runAtMost(ids, BULK_SHARE_AT_ONCE, async uid => {
         // Zero-knowledge: try to wrap the DEK to each recipient. A keyless recipient returns
