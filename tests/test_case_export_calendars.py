@@ -412,6 +412,24 @@ def test_under_a_hold_a_deleted_event_and_earlier_versions_are_exported_and_the_
     assert [earlier.details[k] for k in ("events", "earlier", "item_ids")] == [0, 1, [str(kept.id)]]
 
 
+def test_an_earlier_version_that_was_cancelled_says_so_in_the_text(db, people, codes):
+    """An organiser's account that goes cancels what is to come and saves nothing else: the two versions kept are the
+    same but for that. Mutation: said in the .json alone: caught."""
+    from test_case_calendar_kept import KEPT, _now, _version
+    event = _event(db, people.olga)
+    case = _covers(db, people, people.olga)
+    _version(db, event, 1)
+    for row in (*db.query(m.HeldCalendarEvent), *db.query(m.HeldCalendarTime), *db.query(m.HeldCalendarPerson)):
+        its = {c.name: getattr(row, c.name) for c in row.__table__.columns}
+        for n, state in enumerate(("cancelled", "vote"), 1):
+            db.add(type(row)(**{**its, "kept_at": KEPT + n * HOUR, **({"state": state} if "state" in its else {})}))
+    db.query(m.HeldCalendarEvent).filter_by(kept_at=KEPT).update({"cancelled_from": AT})
+    _now(db, event, 2)
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    heads = [line.partition('"Budget"')[2] for line in _three(archive)[1].splitlines() if "earlier version," in line]
+    assert heads == [" (cancelled after 2027-05-03 09:00 UTC)", " (cancelled)", " (a vote on the time)"]
+
+
 def test_thousands_of_earlier_versions_are_read_a_page_at_a_time_and_a_part_may_end_between_them(
         db, people, codes, monkeypatch):
     """What a hold kept beside one event is read KEPT_AT_ONCE at a time, each page recorded and let go before the next,

@@ -152,6 +152,29 @@ def test_the_notes_are_judged_and_read_at_one_moment_too(db, other, people, monk
     assert _why(cca.notes, db, case.id, people.uma, people.olga.id, second.id) == cca.NO_SUCH_EVENT
 
 
+@pytest.mark.parametrize("first", ("not_shown", "in_view"))
+def test_an_event_deleted_as_an_export_lists_a_calendar_is_counted_once(db, other, people,  # noqa: F811
+                                                                        monkeypatch, first):
+    """Among the events or among those deleted, never in both: the two are asked of one moment. Mutation: asked one
+    after the other as the database stands: caught."""
+    from types import SimpleNamespace
+    from app.core import case_export as ce
+    events = [_event(db, people.olga) for _n in range(3)]
+    case = _case(db, people, people.olga, **IN_MAY)
+    real = getattr(cca, first)
+
+    def then_one_goes(session, *args):
+        found = real(session, *args)
+        _deletes(other, events[1])
+        return found
+    monkeypatch.setattr(cca, first, then_one_goes)
+    export = SimpleNamespace(_db_factory=sessionmaker(bind=db.get_bind()),
+                             _case=lambda session, _now: session.get(m.ComplianceCase, case.id))
+    calendar = ce.Calendar(id=str(people.olga.id))
+    listed = ce.ExportStream._list_calendar(export, calendar)
+    assert (len(listed), calendar.about["deleted"]) == (3, 0)
+
+
 def test_what_the_triggers_keep_is_what_the_case_shows(db, people):  # noqa: F811
     """Moved out, deleted, and written anew after they had left it: listed by what the database wrote itself."""
     june = AT + timedelta(days=40)

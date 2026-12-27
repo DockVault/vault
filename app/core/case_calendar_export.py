@@ -158,6 +158,13 @@ def _moved_text(event: dict, first: str, times: list) -> str:
         f"{INDENT}organised by: {_name(event['organiser']['username'])}"]) + "\n"
 
 
+def _state(event: dict) -> Optional[str]:
+    """Whether the event, or an earlier version of it, was cancelled, or a vote on its time."""
+    return ("cancelled" if event["state"] == cal.CANCELLED else
+            f"cancelled after {_moment(event['cancelled_from']):%Y-%m-%d %H:%M} UTC"
+            if event["cancelled_from"] is not None else "a vote on the time" if event["state"] == cal.VOTE else None)
+
+
 def event_text(event: dict, username: Optional[str]) -> str:
     """One event of the calendar of ``username`` as the text shows it, with the notes that stand; what a legal hold kept
     beside it (kept_text) and an empty line follow."""
@@ -165,10 +172,7 @@ def event_text(event: dict, username: Optional[str]) -> str:
     first = _time(times[0], event["all_day"]) if times else _months(event["months"])
     if event["moved"]:
         return _moved_text(event, first, times)
-    marks = [_WHY[event["why"]] if event["why"] else None,
-             "cancelled" if event["state"] == cal.CANCELLED else
-             f"cancelled after {_moment(event['cancelled_from']):%Y-%m-%d %H:%M} UTC"
-             if event["cancelled_from"] is not None else "a vote on the time" if event["state"] == cal.VOTE else None,
+    marks = [_WHY[event["why"]] if event["why"] else None, _state(event),
              f"changed on {_day(event['changed_since'])}, after the case began" if event["changed_since"] else None,
              f"closed to administrators on {_day(event['closed_since'])}, after the case began"
              if event["closed_since"] else None,
@@ -227,7 +231,7 @@ def _earlier_text(before: dict, all_day: bool) -> str:
     title = _one_line(before["title"])
     title = "an earlier version" if before["why"] else _quoted(title) if title else "No title"
     out = [f"{INDENT}earlier version, revision {before['revision']}, until {_when(before['until'])}: {title}"
-           + (f" ({_WHY[before['why']]})" if before["why"] else "")]
+           + "".join(f" ({mark})" for mark in (_WHY[before["why"]] if before["why"] else None, _state(before)) if mark)]
     out += [f"{INDENT * 2}{'also' if i else 'when'}: {_time(t, all_day)}" for i, t in enumerate(times[:TIMES_SHOWN])]
     if before["place"]:
         out.append(f"{INDENT * 2}where: {_one_line(before['place'])}")

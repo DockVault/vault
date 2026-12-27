@@ -665,6 +665,13 @@ What it holds
                                      An event that says "moved out of the case's dates" took place within them and was
                                      moved later: when it was, when it was moved and when it is now is here
                                      ("moved_out" in the manifest); what it says now is not.
+                                     Where a legal hold kept what was changed or deleted, an event that was deleted or
+                                     moved is here as the hold last kept it, and says so: "Deleted ..." or "Moved out
+                                     of the case's dates ...". It is not in the .ics, where it would stand as if it
+                                     took place. An event's earlier versions ("earlier version", "earlier" in the
+                                     .json) and the notes written over or deleted stand with it, in the .json and the
+                                     .txt; one with very many goes on in the next part, marked "goes_on" in the .json,
+                                     and is counted once.
                                      Some events say "cannot be opened by administrators": only the organiser and the
                                      people invited can read what such an event says. This export has when it is, who
                                      organised it and, where the person may see it, who was invited and what they
