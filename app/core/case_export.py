@@ -666,7 +666,10 @@ What it holds
                                      they were open ("outside_dates").
                                      An event that says "moved out of the case's dates" took place within them and was
                                      moved later: when it was, when it was moved and when it is now is here
-                                     ("moved_out" in the manifest); what it says now is not.
+                                     ("moved_out" in the manifest); what it says now is not. The list of calendars in
+                                     the case counts every event moved out of the dates as "moved since"; those shown
+                                     as a legal hold kept them, or found outside the dates, are not in "moved_out", so
+                                     that number may be smaller.
                                      Where a legal hold kept what was changed or deleted, an event that was deleted or
                                      moved is here as the hold last kept it, and says so: "Deleted ..." or "Moved out
                                      of the case's dates ...". It is not in the .ics, where it would stand as if it
