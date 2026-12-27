@@ -226,7 +226,7 @@ def test_what_somebody_may_do_in_a_vault_is_that_of_the_end(vaults, asks, monkey
 
         def then(last):
             if not done:
-                done.append(card(b"[" + b",".join(text for _, text in answer._made.values()) + b"]"))
+                done.append(card(b"[" + b",".join(one[1] for one in answer._made.values()) + b"]"))
                 change(w)
             return look(last)
         answer._look = then

@@ -244,6 +244,86 @@ def test_a_share_that_cannot_be_had_any_more_is_not_offered(signed_in, monkeypat
     assert _got(_answer(w, monkeypatch, ask))[2] == _cards(w, monkeypatch, ask) == b"[]"
 
 
+STANDS = {"the vault": (dict(is_active=False), dict(is_active=True)),
+          "its password": (dict(password_hash="x"), dict(password_hash=None))}
+
+
+def _file_ends(w, at):
+    files = m.File.__table__
+    return lambda: _run(w, files.update().where(files.c.original_name == "f6.txt").values(expires_at=at))
+
+
+@pytest.mark.parametrize("what", (*STANDS, "the file"))
+def test_an_offer_is_there_or_not_as_it_stands_at_the_end(signed_in, monkeypatch, what):
+    """Whether its text was made while it could be had, or not. How they stand is asked once, though there are three
+    parts. (mutations: asked in every step; the texts kept however their shares stand; every text made again)"""
+    w = signed_in
+    w.who = "sam"
+    monkeypatch.setattr(ll, "PART_ROWS", 1)
+    _share(w, "file")
+    _share(w, target_type="vault", target_folder_id=None)
+    off, on = ((_vault(w, **one) for one in STANDS[what]) if what in STANDS else
+               (_file_ends(w, datetime.utcnow() - timedelta(seconds=1)), _file_ends(w, None)))
+    ask, seen = _shares(w, "list_shared_with_me", "sam"), []
+    offered = _cards(w, monkeypatch, ask)
+    sa.event.listen(w.engine, "before_cursor_execute", lambda *a: "JOIN vaults ON" in a[2] and seen.append(a[2]))
+    off()
+    taken = _cards(w, monkeypatch, ask)
+    assert offered.count(b'"available"') == 2 > taken.count(b'"available"') and b"f6.txt" not in taken
+    on()
+    for changes, last in (({}, offered), ({2: [off]}, taken), ({2: [on]}, offered), ({5: [off]}, taken),
+                          ({5: [on]}, offered), ({2: [off], 5: [on]}, offered), ({3: [off], 4: [on]}, offered)):
+        seen.clear()
+        with monkeypatch.context() as here:
+            steps = _at(here, changes)
+            assert _got(_answer(w, here, ask))[2] == last, changes
+        # Where two parts of it have to be made again, there is another look after them.
+        assert len(seen) == (1 if len(steps) == 2 + 3 + 1 else 2) and len(steps) in (6, 9), (changes, len(steps), seen)
+        assert changes or len(steps) == 6
+
+
+def test_which_offers_can_be_had_is_the_same_for_a_whole_list_as_for_a_part(signed_in):
+    """Asked for all of them in one question, and found while the cards of some are made: were the two to differ for a
+    share, its text would be made again at every look. (mutations: one of the conditions left out of the question)"""
+    w = signed_in
+    _run(w, m.ShareClaim.__table__.delete(), m.Share.__table__.delete())
+    soon, gone = (datetime.utcnow() + timedelta(days=n) for n in (1, -1))
+    expected = {}
+    for active in (True, False):
+        for kind in ("standard", "zero_knowledge"):
+            for password in (None, "", "x"):
+                vault = new_vault(w, w.olga, f"{active} {kind} {password}", kind)
+                _run(w, m.Vault.__table__.update().where(m.Vault.id == vault).values(
+                    is_active=active, password_hash=password))
+                can = active and kind == "standard" and not password
+                for until in (None, soon, gone):
+                    expected[_share(w, "file", vault_id=vault, target_file_id=_file(w, vault, 5, expires_at=until))] = (
+                        can and until is not gone)
+                expected[_share(w, vault_id=vault, target_type="vault", target_folder_id=None)] = can
+    with w.factory() as db:
+        gids, _claimed_ones, pushed = api._shares_to(db, w.sam)
+        away = set()
+        cards = api._shares_received(db, w.sam, gids, [], pushed.all(), away)
+        assert api._offers_standing(pushed) == expected == {one: one not in away for one in expected}
+    assert {uuid.UUID(card["share_id"]) for card in cards} == {one for one, can in expected.items() if can}
+    assert len(expected) == 48 and len(cards) == 6
+
+
+def test_shares_that_are_full_are_not_looked_at_again_and_again(signed_in, monkeypatch):
+    """No card is made of them though their vault and file stand well. (mutation: how one stood taken from whether it
+    has a card -> all are made again at each look, and then the list is "busy")"""
+    w = signed_in
+    w.who = "sam"
+    monkeypatch.setattr(ll, "PART_ROWS", 1)
+    _run(w, m.ShareClaim.__table__.delete(), m.Share.__table__.delete())
+    for _ in range(3):
+        _claimed(w, _share(w, "file", max_recipients=1), w.max)
+    _share(w, "file")
+    ask = _shares(w, "list_shared_with_me", "sam")
+    steps = _at(monkeypatch, {})
+    assert _got(_answer(w, monkeypatch, ask))[2] == _cards(w, monkeypatch, ask) and len(steps) == 2 + 4 + 1
+
+
 def test_a_claimed_share_that_runs_out_meanwhile_names_nothing(signed_in, monkeypatch):
     """Nobody writes its row when it does; another of the same folder goes on."""
     w = signed_in
@@ -261,13 +341,23 @@ def test_a_claimed_share_that_runs_out_meanwhile_names_nothing(signed_in, monkey
     assert got == _cards(w, monkeypatch, ask) and got.count(b'"expired"') == got.count(b'"Photos"') == 1
 
 
-def test_an_offer_that_ends_and_comes_back_is_there(signed_in, monkeypatch):
+@pytest.mark.parametrize("of", ("the vault", "their department"))
+def test_an_offer_that_ends_and_comes_back_is_there(signed_in, monkeypatch, of):
+    """(mutation: the departments no part of what the texts were made under -> it is missing)"""
     w = signed_in
     w.who = "sam"
-    _share(w, "file")
+    sales, members = _insert(w, "groups", name="Sales"), m.user_groups
+    _share(w, "file", claim_audience="departments", audience_user_ids=[], audience_department_ids=[str(sales)])
+
+    def joined():
+        _run(w, members.insert().values(user_id=w.sam, group_id=sales, group_role="member"))
+    joined()
+    off, on = ((_vault(w, is_active=False), _vault(w, is_active=True)) if of == "the vault" else
+               (lambda: _run(w, members.delete().where(members.c.user_id == w.sam)), joined))
     ask = _shares(w, "list_shared_with_me", "sam")
     before = _cards(w, monkeypatch, ask)
-    _at(monkeypatch, {2: [_vault(w, is_active=False)], 3: [_vault(w, is_active=True)]})
+    assert b'"available"' in before
+    _at(monkeypatch, {2: [off], 3: [on]})
     assert _got(_answer(w, monkeypatch, ask))[2] == before
 
 

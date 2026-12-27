@@ -775,6 +775,10 @@ class WholeList(Response):
     but the rows themselves: as plain values that can be compared, cheap to ask, for it is asked in every step. A list
     has to say it, also where it is nothing (``its_own``): the texts are made at different moments, and one that was
     made while somebody might see more must not be sent once they may see less.
+    ``stands(session, who)``: for a list each of whose rows is shown or not by something of its own that its version
+    does not tell and that is not cheap to ask: how each of them stands, {key: a plain value}. It is no part of the view
+    then and is asked in the last look alone. ``read`` says how each row stood when it was read, {key: (how it stood,
+    the item or None)}: the text of one that stands otherwise by the last look is not sent, but made again.
     ``beside(session, who)``: items after those of the rows, which are not in the database; asked before the last look,
     so that what becomes a row meanwhile is not missing from both.
     ``last(session, who)``: what is done once the whole list is made and before its first byte, and may commit: where
@@ -786,14 +790,16 @@ class WholeList(Response):
 
     def __init__(self, account, let_in: Callable, rows: Callable, read: Callable, written,
                  beside: Optional[Callable] = None, lists: Optional[Lists] = None, *, view: Callable,
-                 too_long: str = TOO_LONG, last: Optional[Callable] = None):
+                 stands: Optional[Callable] = None, too_long: str = TOO_LONG, last: Optional[Callable] = None):
         super().__init__()
         self._account = account if isinstance(account, Visitor) else str(account)
         self._let_in, self._rows, self._read, self._last = let_in, rows, read, last
         self._written, self._beside = written, beside or (lambda session, who: [])
         self._lists = lists or _of_this_process()
         self._view, self._seen = view, None                # what every text that is kept was made under
-        self._made = {}                                    # key -> (the version its text is of, the text or None)
+        self._stands = stands
+        self._made = {}                                    # key -> (the version its text is of, the text or None, how
+        #                                                    the row stood when it was made)
         self._bytes = 0                                    # of those texts
         self._too_long, self._most = too_long, most_at_once()
         if self._most is not None and isinstance(account, Visitor):
@@ -876,15 +882,27 @@ class WholeList(Response):
         self._made.clear()
         return had
 
+    def _stood_so(self, session, who) -> bool:
+        """Lets go of the texts of rows that stand otherwise now than when they were made. Whether there were any."""
+        if self._stands is None:
+            return False
+        now = self._stands(session, who)
+        other = [key for key, (_version, _text, stood) in self._made.items() if stood != now.get(key)]
+        for key in other:
+            self._bytes -= len(self._made.pop(key)[1] or "")
+        return bool(other)
+
     def _make(self, session, who, part: list) -> None:
         # The version is the one the rows were asked for with, before they are read here. One that is written between
         # the two has another at the next look, and is made again.
         items = self._read(session, who, [key for key, _ in part])
         for key, version in part:
-            item = items.pop(key, None)
+            item, stood = items.pop(key, None), None
+            if self._stands is not None and item is not None:
+                stood, item = item
             text = None if item is None else self._written.text(item)
             self._bytes += len(text or "") - len(self._made.get(key, (None, None))[1] or "")
-            self._made[key] = (version, text)
+            self._made[key] = (version, text, stood)
 
     def _at_the_end(self, session) -> None:
         self._last(session, self._let_in(session))
@@ -896,6 +914,7 @@ class WholeList(Response):
             beside = self._beside(session, who)
             with _one_moment(session):
                 rows, another = list(self._counted(session, who)), self._seen_now(session, who)
+                another = self._stood_so(session, who) or another
                 missing = self._missing(rows)
                 if len(missing) > 1 and not last:
                     return rows

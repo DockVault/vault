@@ -25588,14 +25588,14 @@ async def list_my_shares(
         view=long_lists.its_own)
 
 
-def _long_list_of_shares(request, who, ids, cards, *, view):
+def _long_list_of_shares(request, who, ids, cards, *, view, stands=None):
     """The answer of a list of the account ``who`` whose cards are ``cards(session, ids)``, {id: card}, of the ids and
     versions ``ids(session)`` (app/core/long_lists.py). Their names are of vaults that are not zero-knowledge, so none
-    is long. ``view`` as there. Whether the session still stands is asked before each part."""
+    is long. ``view`` and ``stands`` as there. Whether the session still stands is asked before each part."""
     return long_lists.WholeList(
         who, lambda session: _user_for_token(_bearer_credentials(request).credentials, session, let_in_before=True),
         lambda session, _user: [(*one, 0) for one in ids(session)],
-        lambda session, _user, some: cards(session, some), JsonList(), view=view)
+        lambda session, _user, some: cards(session, some), JsonList(), view=view, stands=stands)
 
 
 def _my_shares(db: Session, shares) -> list:
@@ -25958,21 +25958,29 @@ def _shared_with_me_dict(db: Session, claim: ShareClaim, share: Share,
     }
 
 
-def _shared_available_dicts(db: Session, shares) -> list:
+def _vault_offers_shares():
+    """The condition on a vault whose shares are offered: not deleted, not zero-knowledge, without a password."""
+    from sqlalchemy import and_, func
+    return and_(Vault.is_active.is_(True), Vault.type != "zero_knowledge", func.coalesce(Vault.password_hash, "") == "")
+
+
+def _shared_available_dicts(db: Session, shares, away: Optional[set] = None) -> list:
     """The DIRECT-PUSH shares addressed to the current user (named users/departments audience) that they
     have NOT claimed yet, as 'available' cards they can claim in one click, in the order given and in a number
     of queries that does not grow with them. Left out: a share whose vault is no longer shareable (deleted /
-    zero-knowledge / password-protected) or whose file has expired, so a stale push isn't offered."""
+    zero-knowledge / password-protected) or whose file has expired, so a stale push isn't offered. The ids of
+    these are put into ``away``: _offers_standing says the same of them for a whole list."""
     from sqlalchemy import func
-    vault_ids = {share.vault_id for share in shares}
-    # The columns alone first, so that no name is opened of a vault whose shares are not offered.
-    offered = {vid for vid, kind, password in db.query(Vault.id, Vault.type, Vault.password_hash).filter(
-        Vault.id.in_(vault_ids), Vault.is_active.is_(True)).all()
-        if kind != "zero_knowledge" and not password} if vault_ids else set()
+    vault_ids, asked = {share.vault_id for share in shares}, {share.id for share in shares}
+    # The vaults first, so that no name is opened of one whose shares are not offered.
+    offered = {vid for vid, in db.query(Vault.id).filter(Vault.id.in_(vault_ids), _vault_offers_shares())
+               } if vault_ids else set()
     shares = [share for share in shares if share.vault_id in offered]
     names = _share_target_names(db, shares)
     # Nor is a push whose file has expired: it could only be refused at claim.
     shares = [share for share in shares if share.target_type != "file" or share.target_file_id in names["file"]]
+    if away is not None:
+        away.update(asked.difference(share.id for share in shares))
     # A share whose recipient cap is already full can never be claimed by a new recipient — don't offer
     # a dead-end 'Claim' card (the claim would just 409). First-come-first-served among the pushed set.
     capped = [share.id for share in shares if share.max_recipients is not None]
@@ -25981,6 +25989,22 @@ def _shared_available_dicts(db: Session, shares) -> list:
     ) if capped else {}
     return [_shared_available_dict(share, *_share_names_of(db, share, names)) for share in shares
             if share.max_recipients is None or taken.get(share.id, 0) < share.max_recipients]
+
+
+def _with_its_live_file(query):
+    """The shares of ``query``, each with the File it is of while that is live."""
+    from sqlalchemy import and_
+    return query.outerjoin(File, and_(Share.target_type == "file", File.id == Share.target_file_id,
+                                      file_expiry.live_clause()))
+
+
+def _offers_standing(shares) -> dict:
+    """{share id: whether it could be opened now} of the query ``shares``, by its vault and its file, in one question:
+    what _shared_available_dicts finds of the shares it is given."""
+    from sqlalchemy import and_, or_
+    return dict(_with_its_live_file(shares.order_by(None)).outerjoin(
+        Vault, and_(Vault.id == Share.vault_id, _vault_offers_shares())).with_entities(
+        Share.id, and_(Vault.id.isnot(None), or_(Share.target_type != "file", File.id.isnot(None)))).all())
 
 
 def _shared_available_dict(share: Share, vault_name: Optional[str], target_name: Optional[str]) -> dict:
@@ -26034,25 +26058,20 @@ async def list_shared_with_me(
                    pushed.with_entities(Share.id, long_lists.version_of(Share)) if one not in have])
 
     def offers(session, _user):
-        """What decides, beside the shares, which of those addressed to them are offered: their departments, and how
-        the vaults and files stand (_shared_available_dicts)."""
-        from sqlalchemy import and_
-        gids, _claimed, pushed = _shares_to(session, who)
-        stand = pushed.order_by(None).outerjoin(Vault, Vault.id == Share.vault_id).outerjoin(
-            File, and_(Share.target_type == "file", File.id == Share.target_file_id, file_expiry.live_clause())
-        ).with_entities(Vault.id, Vault.is_active, Vault.type, Vault.password_hash.is_(None), File.id).distinct()
-        return sorted(gids), {tuple(one) for one in stand}
+        """Whether each of the shares addressed to them can be had, by its vault and its file: no share's row says so."""
+        return {(Share, one): can for one, can in _offers_standing(_shares_to(session, who)[2]).items()}
 
     def cards(session, some):
         gids, claimed, pushed = _shares_to(session, who)
         wanted = [one for of, one in some if of is ShareClaim]
         claims = claimed.filter(ShareClaim.id.in_(wanted)).all() if wanted else []
-        found = {claim.id: (claim, share) for claim, share in claims}
-        key = {str(one): (of, one) for of, one in some}
-        return {key[card["claim_id"] or card["share_id"]]: card for card in _shares_received(
+        found, away = {claim.id: (claim, share) for claim, share in claims}, set()
+        made = {card["claim_id"] or card["share_id"]: card for card in _shares_received(
             session, who, gids, [found[one] for one in wanted if one in found],
-            _these(pushed, Share, [one for of, one in some if of is Share]))}
-    return _long_list_of_shares(request, who, ids, cards, view=offers)
+            _these(pushed, Share, [one for of, one in some if of is Share]), away)}
+        return {(of, one): (one not in away if of is Share else None, made.get(str(one))) for of, one in some}
+    return _long_list_of_shares(request, who, ids, cards, stands=offers,
+                                view=lambda session, _user: sorted(map(str, _user_group_ids(session, who))))
 
 
 def _shares_to(db: Session, who):
@@ -26076,9 +26095,10 @@ def _shares_to(db: Session, who):
     return gids, claimed, pushed
 
 
-def _shares_received(db: Session, who, gids, rows, pushed) -> list:
+def _shares_received(db: Session, who, gids, rows, pushed, away: Optional[set] = None) -> list:
     """The cards of list_shared_with_me for the account ``who`` in the departments ``gids``: of the shares it claimed,
-    ``rows`` (each with its claim), and of those addressed to it that it has not, ``pushed``."""
+    ``rows`` (each with its claim), and of those addressed to it that it has not, ``pushed`` (``away`` as in
+    _shared_available_dicts)."""
     # The sharers' names for every card in one query, not one query per card.
     creator_ids = {share.creator_id for _claim, share in rows if share.creator_id}
     sharer_names = dict(db.query(User.id, User.username).filter(User.id.in_(creator_ids)).all()) if creator_ids else {}
@@ -26090,7 +26110,7 @@ def _shares_received(db: Session, who, gids, rows, pushed) -> list:
 
     out.extend(_shared_available_dicts(db, [
         share for share in pushed if sharing_policy.user_matches_claim_audience(
-            share.claim_audience, share.audience_user_ids, share.audience_department_ids, who, gids)]))
+            share.claim_audience, share.audience_user_ids, share.audience_department_ids, who, gids)], away))
     return out
 
 

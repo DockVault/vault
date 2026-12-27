@@ -245,9 +245,9 @@ def asked(folder, monkeypatch):
         gids, claimed, _pushed = real(db, who)
         return gids, claimed, db.query(m.Share).order_by(m.Share.created_at.desc())
 
-    def made(db, who, gids, rows, pushed):
+    def made(db, who, gids, rows, pushed, *away):
         asked.append((who, gids))
-        return cards(db, who, gids, rows, pushed)
+        return cards(db, who, gids, rows, pushed, *away)
     monkeypatch.setattr(api, "_shares_to", noted)
     monkeypatch.setattr(api, "_shares_received", made)
     monkeypatch.setattr(api, "_user_group_ids", lambda db, who: list(folder.departments))
@@ -343,6 +343,28 @@ def test_a_list_that_does_not_say_what_decides_who_sees_what_is_not_made():
         ll.WholeList("ada", None, None, None, R.JsonList())
     with pytest.raises(TypeError, match="view"):
         ll.answer(None, "notes", [], None, {}, "ada")
+
+
+def test_how_each_row_stands_is_asked_once_and_the_text_of_one_that_stands_otherwise_is_made_again(sessions, places):
+    """(mutations: the texts kept however their rows stand -> what was 0 while it was shown is sent; all of them made
+    again, or asked in every part)"""
+    stand, read, asked = {0: "shown", 1: "shown", 2: "hidden", 3: "hidden"}, [], []
+
+    def of(session, who, ids):
+        read.append(ids)
+        made = {one: (stand[one], one if stand[one] == "shown" else None) for one in ids}
+        if len(read) == 4:                                  # all is made once
+            stand.update({0: "hidden", 2: "shown"})
+        return made
+
+    def stands(session, who):
+        asked.append(len(read))
+        return dict(stand)
+    whole = ll.WholeList("ada", lambda s: None, lambda s, who: [(n, "", ll.PART_BYTES if n < 4 else 0) for n in stand],
+                         of, R.JsonList(), view=ll.its_own, stands=stands)
+    status, _headers, body = _got(whole)
+    assert (status, json.loads(body)) == (200, [1, 2]) and sorted(read[4:]) == [[0], [2]], read
+    assert read[:4] == [[0], [1], [2], [3]] and asked == [4, 6] and whole._bytes == 2
 
 
 VERY_LONG = 1 + ll.ONE_ACCOUNT // ll.PART_BYTES
