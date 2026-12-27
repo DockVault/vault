@@ -34,11 +34,11 @@ jobs:
     # tests it took about 17 minutes on Linux and 53 to 69 on Windows, where the audit chain's tests spend
     # most of their time on file opens, renames and lookups, and SQLite looks on the disk for a journal file
     # at each statement. A limit of 25 minutes cancelled the Windows lane with no test failing, so Windows has
-    # 120. A Linux run took 29 minutes with installing on 0.37.0's lane (about 17,500 tests), so Linux has 60.
-    # Those are times of the lane in one process. It has about 29,700 tests at 0.41.0 and now runs across the
-    # runner's CPUs on both systems, which takes less; the limits stay as they are until runs made that way
-    # on these runners have been timed.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 120 || 60 }}
+    # 120. A Linux run took 29 minutes with installing on 0.37.0's lane (about 17,500 tests), and had 60.
+    # Those are times of the lane in one process. It has about 33,900 tests at 0.41.0 and now runs across the
+    # runner's CPUs on both systems. Two Linux runners took it at a speed that makes 51 and 71 minutes of the
+    # whole, two Windows runners at one that makes 60 and 64, so both have 120.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
