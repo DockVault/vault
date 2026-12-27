@@ -14,6 +14,7 @@
   * a deletion of an event writes down its id, also where a whole series goes;
   * a reading while a change is saved between two of its statements: text, key, times and people of one revision;
   * an event made, changed or answered while its organiser's account goes: none stays planned without an organiser;
+  * a series and the events for its times are changed while the account of somebody in them goes: both are done;
   * when somebody is busy, read in several parts from more times than one part holds, as offline;
   * two processes look for reminders at once: each person is told once; an account deleted meanwhile is left out, and
     the others with it are told; and a look reads the times of its moment through their index, not every event;
@@ -403,6 +404,32 @@ def test_a_change_and_an_answer_while_the_organisers_account_goes(w):
     other = core._create(w, w.cyd, w.bob).id
     gone, answered = _second_waits_for_first(w, _account_goes(w, w.cyd), _answers(w, w.bob, other))
     assert (gone, answered) == ("gone", (409, "no_organiser"))
+
+
+@pytest.mark.parametrize("who, stops_at", [("bob", "series"), ("cyd", "first")])
+def test_a_series_takes_its_times_back_while_the_account_of_somebody_in_them_goes(w, monkeypatch, who, stops_at):
+    """Both hold the series first and then what stands for its times, by their ids. bob is in all of them, cyd only in
+    the two events for one time each, which have the lower ids. The account goes while the save holds the series, or the
+    first of the two, and wants the next. Mutations, in how an account's events are held: by the ids alone (bob), the
+    ids the other way round (cyd): the database ends one of the two, each caught."""
+    def id_that_begins(with_):
+        return uuid.UUID(with_ + uuid.uuid4().hex[1:])
+    series, one, two = id_that_begins("f"), id_that_begins("0"), id_that_begins("1")
+    core._create(w, w.ada, w.bob, times=core.WEEKLY, id_=series)
+    for n, id_ in ((1, one), (2, two)):
+        core._move(w, w.ada, series, n, w.bob, w.cyd, in_series=[w.bob], id_=id_)
+    save = core._save(w, w.ada, w.bob, before="nobody", of=series, times=core.WEEKLY)
+    seen, stop = core._seen(w, series, 3), {"series": series, "first": one}[stops_at]
+
+    def pause(hold):
+        holds = cal._hold
+        monkeypatch.setattr(cal, "_hold", lambda db, id_: (holds(db, id_), id_ == stop and hold()))
+    saved, gone = _second_waits_for_first(w, lambda db: cal.change(
+        db, core._me(db, w.ada), series, seen, save, scope=core.SCOPE, drops=[one, two]),
+        _account_goes(w, getattr(w, who)), pause)
+    assert isinstance(saved, cal.Done) and gone == "gone", (saved, gone)
+    assert w.count("SELECT count(*) FROM calendar_events WHERE id IN (:a, :b)", a=one, b=two) == 0
+    assert [p["id"] for p in core._one(w, w.ada, series)["people"]] == [str(w.ada)] + [str(w.bob)] * (who == "cyd")
 
 
 def test_when_somebody_is_busy_is_read_in_parts(w):
