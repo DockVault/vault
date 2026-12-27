@@ -310,6 +310,16 @@ export class ECCCryptoLibrary {
         ownKey: NoteOwnKey): Promise<{ sealedKey: Base64; sealedText: Uint8Array }>;
     openNote(sealed: { sealedKey: Base64; sealedText: Uint8Array | ArrayBuffer }, context: NoteContext,
         ownKey: NoteOwnKey | NoteHybridReader): Promise<{ title: string; text: string; savedAt: number }>;
+    /** A copy for somebody else, a note of theirs with an id of its own. `recipientPoint` is that person's P-384 key as
+     *  97 bytes, from the same look at them as `recipientId`: nothing here can tell that the two belong together. */
+    sealNoteCopy(note: { title: string; text: string },
+        context: { noteId: string; recipientId: string; savedAt?: number },
+        ownKey: NoteOwnKey, recipientPoint: Uint8Array): Promise<{ sealedKey: Base64; sealedText: Uint8Array }>;
+    /** `senderPoint` is the key of the person shown as the sender, never one that came with the copy: a copy somebody
+     *  else made does not open. */
+    openNoteCopy(sealed: { sealedKey: Base64; sealedText: Uint8Array | ArrayBuffer }, context: NoteContext,
+        ownKey: NoteOwnKey | NoteHybridReader, senderPoint: Uint8Array):
+        Promise<{ title: string; text: string; savedAt: number }>;
     /** `key` is the part of the address after the #, 64 characters: the key and what names this very text. It goes into
      *  no request. */
     sealNoteLink(copy: { title: string; text: string; message?: string },
