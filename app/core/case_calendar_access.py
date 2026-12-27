@@ -63,6 +63,7 @@ EARLIER_PAGE = 20
 PEOPLE_ONLY = "people_only"             # only its people can open it: the vault has no key
 CANNOT_OPEN = "cannot_open"             # the vault's copy of the key is not there, or does not open it
 MOVED = "moved_out"                     # it takes place within the case's dates no more
+OUTSIDE = "outside"                     # an earlier version: its text, once open, says that it took place outside them
 # Why it is not said who else is in an event.
 HIDDEN, LEFT = "hidden", "left"
 
@@ -1138,7 +1139,7 @@ def earlier(db, case_id, user, person_id, event_id, *, offset: int = 0, now=None
     notes_ = kept_notes(db, person, theirs, noted, offset=max(0, offset - theirs.earlier))
     words = opened(db, case, user, sealed + [s for _beside, s in notes_])
     end = offset + len(entries) + len(notes_)
-    return {"earlier": [_named(_tell(entry, words[(s.id, s.number)]), s) for entry, s in zip(entries, sealed)],
+    return {"earlier": _told_earlier(case, entries, sealed, words),
             "notes": _said(db, notes_, words), "more": end if end < every else None}
 
 
@@ -1174,8 +1175,14 @@ def kept_beside(db, case_id, user, person: uuid.UUID, event: uuid.UUID, limit: i
         return [note for _its, note in _told_with(db, some, opened(db, case, user, [s for _beside, s in some]))]
     entries, sealed = _earlier(db, person, theirs, earlier_versions(
         db, case, person, event, min(limit, theirs.earlier - offset), offset=offset))
-    words = opened(db, case, user, sealed)
-    return [_named(_tell(entry, words[(s.id, s.number)]), s) for entry, s in zip(entries, sealed)]
+    return _told_earlier(case, entries, sealed, opened(db, case, user, sealed))
+
+
+def _told_earlier(case, entries: List[dict], sealed: List[Sealed], words: dict) -> List[dict]:
+    """The earlier versions ``entries`` with their words. One that turns out to take place outside the case's dates, of
+    which the vault was told the months alone, stands among them without: it was counted before it was open."""
+    told = [(entry, _tell(entry, words[(s.id, s.number)]), s) for entry, s in zip(entries, sealed)]
+    return [_named(_tell(entry, OUTSIDE) if _outside(_dates(case), open_) else open_, s) for entry, open_, s in told]
 
 
 def _told_with(db, notes: list, words: dict) -> List[tuple]:

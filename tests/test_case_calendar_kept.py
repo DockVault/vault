@@ -546,3 +546,18 @@ def test_the_route_answers_and_refuses(db, people):  # noqa: F811
     with pytest.raises(HTTPException) as refused:
         run_coroutine(cr.case_calendar_earlier(case.id, people.olga.id, uuid.uuid4(), offset=0, **with_))
     assert refused.value.status_code == 404
+
+
+def test_an_earlier_version_that_turns_out_to_be_outside_the_dates_is_shown_without_its_words(db, people):  # noqa: F811
+    """The vault was told the month alone and the case covers part of it: only the text says when, as for an event. On
+    the page, and in what an export reads. Mutation: told as any other: caught."""
+    event = _event(db, people.olga, at=(datetime(2027, 5, 10, 9),))
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 9), files_to=datetime(2027, 5, 15))
+    for n, day in enumerate((11, 20)):
+        _version(db, event, n + 1, at=(datetime(2027, 5, day, 9),), kept_at=KEPT + n * HOUR, title=f"The {day}")
+    db.query(m.HeldCalendarTime).delete()
+    _now(db, event, 3, at=(datetime(2027, 5, 10, 9),))
+    page = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)["earlier"]
+    assert page == cca.kept_beside(db, case.id, people.uma, people.olga.id, event.id, 10)
+    assert [(v["title"], v["why"], len(v["times"])) for v in page] == [("The 11", None, 1), (None, cca.OUTSIDE, 0)]
+    assert "The 20" not in json.dumps(page)

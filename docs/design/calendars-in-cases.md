@@ -60,7 +60,8 @@ month at a time. An event is shown as that person sees it, not more:
   same for a series that lost its one time within the dates.
 - An event changed after the case began, or sealed again for its people only, says so with the date.
 - Where the vault was told only the months of an event, its text says when it is. One that turns out to take place
-  outside the case's dates is counted and not shown.
+  outside the case's dates is counted and not shown. An earlier version a legal hold kept stands in the list without its
+  words then (`outside`), since the list was counted before it was open.
 
 Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows what the hold kept, by the same rules:
 

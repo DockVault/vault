@@ -27,6 +27,7 @@ INDENT = "    "
 _WHY = {
     access.PEOPLE_ONLY: "exists, cannot be opened by administrators: only the people in it can read what it says",
     access.CANNOT_OPEN: "exists, could not be opened: what it says is not in this export",
+    access.OUTSIDE: "took place outside the case's dates: what it says is not in this export",
 }
 # The marks that turn the direction of writing: with one, a name or a title can show what stands after it as its own.
 _TURNS = dict.fromkeys([0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)])

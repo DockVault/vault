@@ -2701,6 +2701,7 @@
     const NO_WORDS = {
         people_only: 'Only the people in it can read what it says. Shown is what the vault itself knows: when it is, and who is in it.',
         moved_out: 'It took place within the case\'s dates, and was moved. What it says now is outside the case, so it is not shown.',
+        outside: 'It took place outside the case\'s dates, so what it says is not shown.',
         cannot_open: 'What it says could not be opened. Shown is what the vault itself knows: when it is, and who is in it.',
     };
 
@@ -2808,7 +2809,7 @@
             rows.append(...(out.earlier || []).map((v) => {
                 const one = el('div', 'cmp-calendar-version text-sm');
                 one.dataset.revision = v.revision;
-                const name = v.title || (v.why ? 'A version that could not be opened' : 'No title');
+                const name = v.title || (v.why ? 'A version that is not shown' : 'No title');
                 one.appendChild(el('strong', null, name));
                 one.appendChild(el('span', 'cmp-chat-mark text-sm', ' as it stood until ' + when(v.until)
                     + (v.state === 'cancelled' ? ' · cancelled' : '')));
