@@ -99,7 +99,7 @@ Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows wh
 - An event counts within the case's dates when any version kept from the person's time in it took place within them.
   Where its present times do not, the case shows the latest version that did, whole, and of the event as it is now only
   where it went and whether it was changed since (`moved`): not its present text, place or answers, whose key is not
-  opened. The record of the read names such events (`kept_version_ids`), and the person's page says how many.
+  opened, nor a note the hold kept that was written to a later version than the one shown. The record of the read names such events (`kept_version_ids`), and the person's page says how many.
 - A kept version's key is the copy the hold kept (`readers.open_kept_copies`), opened for the case alone and recorded
   first as a live one is.
 - **It need not be a hold of the case itself.** A case shows the versions kept of its people within its dates also where

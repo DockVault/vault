@@ -840,14 +840,17 @@ def _organisers(db, events: List[Theirs]) -> Dict[uuid.UUID, tuple]:
         for row in db.query(table.id, table.organiser_id, table.series_id).filter(which)}
 
 
-def _notes_kept_of(person: uuid.UUID, organisers: Dict[uuid.UUID, tuple]) -> list:
-    """The notes a legal hold kept of the events of ``organisers`` (_organisers) that ``person`` can read, as
-    sealed_notes has it."""
-    from sqlalchemy import or_
+def _notes_kept_of(person: uuid.UUID, organisers: Dict[uuid.UUID, tuple], events: List[Theirs]) -> list:
+    """The notes a legal hold kept of the events of ``organisers`` (_organisers, those of ``events``) that ``person``
+    can read, as sealed_notes has it. Of an event that was moved out of the case's dates, those written up to the
+    version shown: a later one is about the event as it is outside them."""
+    from sqlalchemy import and_, not_, or_
     from app.core.models import HeldCalendarAnswer as KA
+    since = [and_(KA.event_id == e.id, KA.revision > e.version.revision) for e in events
+             if e.version is not None and e.moved_since is not None]
     organised = [id_ for id_, (organiser, _series) in organisers.items() if organiser == person]
     return [KA.sealed_note.isnot(None), KA.event_id.in_(list(organisers)),
-            or_(KA.user_id == person, KA.event_id.in_(organised))]
+            or_(KA.user_id == person, KA.event_id.in_(organised)), *([not_(or_(*since))] if since else [])]
 
 
 def _with_notes(events: List[Theirs]) -> List[Theirs]:
@@ -869,8 +872,8 @@ def kept_notes(db, person: uuid.UUID, theirs: Theirs, limit: int, *, offset: int
               "removed_at": ca._iso(a.kept_at), "removed_why": a.kept_reason},
              Sealed(cs.ANSWER, a.id, a.number, a.readers or readers.NOBODY, a.sealed_note, a.user_id,
                     (a.event_id,) if series is None else (a.event_id, series), kept=True))
-            for a in db.query(KA).filter(*_notes_kept_of(person, organisers)).order_by(KA.kept_at, KA.id).offset(
-                offset).limit(limit)]
+            for a in db.query(KA).filter(*_notes_kept_of(person, organisers, [theirs])).order_by(
+                KA.kept_at, KA.id).offset(offset).limit(limit)]
 
 
 def _kept_note_counts(db, person: uuid.UUID, events: List[Theirs]) -> Dict[uuid.UUID, int]:
@@ -878,7 +881,7 @@ def _kept_note_counts(db, person: uuid.UUID, events: List[Theirs]) -> Dict[uuid.
     from app.core.models import HeldCalendarAnswer as KA
     organisers = _organisers(db, _with_notes(events))
     return {id_: int(n) for id_, n in db.query(KA.event_id, func.count()).filter(
-        *_notes_kept_of(person, organisers)).group_by(KA.event_id)} if organisers else {}
+        *_notes_kept_of(person, organisers, events)).group_by(KA.event_id)} if organisers else {}
 
 
 def told_notes(db, case, user, notes: list) -> List[dict]:

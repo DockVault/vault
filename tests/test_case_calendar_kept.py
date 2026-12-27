@@ -687,6 +687,30 @@ def test_the_notes_a_hold_kept_of_an_event_found_outside_the_dates_are_not_told(
         assert first["more"] == (1 if notes else None) and then["more"] is None
 
 
+def test_a_note_written_after_an_event_was_moved_out_of_the_dates_is_not_told(db, people):  # noqa: F811
+    """What is said of the event as it is outside them is not the case's, and a note is no less said than its text.
+    Mutation: every note the hold kept told, whenever it was written: caught."""
+    july = datetime(2027, 7, 5, 9)
+    event = _event(db, people.otto, people.olga)
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 1), files_to=datetime(2027, 5, 31))
+    _version(db, event, 1, kept_at=KEPT, title="Within")
+    _now(db, event, 2, at=(july,), title="In July")
+    note = db.get(m.CalendarAnswer, _answer(db, event, people.olga, text="Said of May", revision=1))
+    row = {c.name: getattr(note, c.name) for c in m.CalendarAnswer.__table__.columns}
+    db.add(m.HeldCalendarAnswer(**row, kept_at=KEPT, kept_reason="replaced"))
+    db.delete(note)
+    db.commit()
+    late = db.get(m.CalendarAnswer, _answer(db, event, people.olga, text="Said of July", revision=2))
+    row = {c.name: getattr(late, c.name) for c in m.CalendarAnswer.__table__.columns}
+    db.add(m.HeldCalendarAnswer(**row, kept_at=KEPT + HOUR, kept_reason="replaced"))
+    db.commit()
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["title"], shown["moved_since"]["months"], shown["kept_notes"]) == ("Within", [202707] * 2, 1)
+    page = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
+    read = cca.kept_beside(db, case.id, people.uma, people.olga.id, event.id, 10, notes=True)
+    assert [n["text"] for n in page["notes"]] == [n["text"] for n in read] == ["Said of May"] and page["more"] is None
+
+
 def test_their_own_kept_notes_of_an_event_they_had_left_are_not_told(db, people):  # noqa: F811
     """As those that stand are not. Mutation: the kept notes told also of an event they had left: caught."""
     left, there = _event(db, people.otto, people.olga), _event(db, people.otto, people.olga, at=(AT + HOUR,))
