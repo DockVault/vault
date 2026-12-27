@@ -494,11 +494,14 @@ def _again(event, *, at=None, **words):
     return {"id": event["id"], "times": times, **_sealed("event", said, event["by"], event["id"], 1, number=2)}
 
 
-def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Browser, world):
+def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Browser, admin, world):
     """Under the case's hold an event saved again shows its earlier version on request, one deleted is shown as it
     was with when it went, and one moved out of the case's dates is shown as it was within them with only where it
     went and when; none of the last two offers today's notes."""
-    olga, otto, uma, codes = world["olga"], world["otto"], world["uma"], world["codes"]
+    olga, otto = world["olga"], world["otto"]
+    # An auditor of its own: the tests before this one use up the ten recovery codes of the file's.
+    uma, uma_c, codes = new_auditor_account(admin)
+    grant_right(world["admins"], uma["id"])
     soon = HERE + timedelta(days=3)
     plans = _event(otto["id"], olga["id"], at=soon, title="Plans", place="Room 1")
     gone = _event(otto["id"], olga["id"], at=soon + timedelta(hours=2), title="Offsite")
@@ -507,7 +510,7 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
     in_api_container(SEED.format(given=json.dumps({"events": mine, "answers": [said]})))
     first = HERE.replace(day=1, hour=0)
     last = (first + timedelta(days=32)).replace(day=1) - timedelta(seconds=1)
-    case = approved_case(world["admins"], (uma, world["uma_c"], codes), [], hold=True,
+    case = approved_case(world["admins"], (uma, uma_c, codes), [], hold=True,
                          files_from=first.replace(tzinfo=None).isoformat(),
                          files_to=last.replace(tzinfo=None).isoformat(),
                          scope=[{"kind": "person_events", "target_id": olga["id"]},
@@ -553,6 +556,7 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
         assert _errors(page) == [], _errors(page)
     finally:
         _close(page)
+        forget_grants(uma["id"])
         ids = ", ".join(f"'{e['id']}'" for e in mine)
         psql(f"UPDATE legal_hold_vaults SET released_at = now() WHERE case_id = '{case['id']}' AND released_at IS NULL")
         psql(f"DELETE FROM calendar_events WHERE id IN ({ids})")
