@@ -469,7 +469,7 @@ differ, no note is written.
 | The account of somebody invited is deleted | their answers and notes go with it |
 | "Vault" becomes "Nobody else" | the event has a new key, and the server's copies of it and of all its notes are deleted, unless a legal hold covers the event: then they are kept for the case (below). The text of a note still says that there was one. Backups made before open what was there then |
 | "Nobody else" becomes "Vault" | the event has a new key and the server a copy of it. Notes from before stay as they were |
-| A legal hold covers the event | every revision saved over or deleted is kept as it was: its text, times and people with the wraps of that revision, the answers and notes, and the server's copies of the keys. A copy deleted because "Vault" became "Nobody else" is kept with them, so what the event said until then still opens for the case; what is written after it does not. Nobody in the event is told |
+| A legal hold covers the event | every revision saved over or deleted is kept as it was: its text, times and people with the wraps of that revision, the answers and notes, and the server's copies of the keys. A copy deleted because "Vault" became "Nobody else" is kept with them, so what the event said until then still opens for the case; what is written after it does not. Each save keeps the revision before it whole, without a limit, and it counts for nobody's storage (`chat-holds-and-export.md`, section 3.1). Nobody in the event is told |
 
 ## 6. What the page and the server add
 

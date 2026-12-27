@@ -1729,7 +1729,8 @@
             ['Vaults', plural((h.holds || []).length, 'vault') + (standing.length !== (h.holds || []).length ? ' (' + standing.length + ' standing)' : '')],
             ['Kept so far', plural(h.kept.files, 'file') + ', ' + sizeText(h.kept.bytes) + (h.kept.folders ? ', ' + plural(h.kept.folders, 'folder') : '')
                 + (h.kept.messages ? ', ' + plural(h.kept.messages, 'message') : '')
-                + (h.kept.events ? ', ' + plural(h.kept.events, 'event') + ' as they were' : '')],
+                + (h.kept.events ? ', ' + plural(h.kept.events, 'event') + ' as they were ('
+                    + sizeText(h.kept.event_bytes) + ')' : '')],
             ['Chats', h.chats_of ? chatsOfText(h.chats_of) : null],
             ['Calendars', h.calendars_of ? calendarsOfText(h.calendars_of) : null],
             ['Confirm by', standing.filter((x) => x.confirm_by).map((x) => when(x.confirm_by))[0] || null],

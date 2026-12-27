@@ -586,8 +586,8 @@ def _hold_view(db, case, viewer, now) -> dict:
         "kept": {"files": int(kept_files or 0), "bytes": int(kept_bytes or 0), "folders": int(kept_folders or 0),
                  **({"messages": case_chats.kept_messages(
                      db, case, holds=None if acts_as_admin(viewer) else rows)} if chats else {}),
-                 **({"events": case_events.kept_events(
-                     db, case, holds=None if acts_as_admin(viewer) else rows)} if calendars else {})},
+                 **(dict(zip(("events", "event_bytes"), case_events.kept_events(
+                     db, case, holds=None if acts_as_admin(viewer) else rows))) if calendars else {})},
         "chats_of": chats_of, "calendars_of": calendars_of,
         "chats_no_longer_read": any(x["no_longer_read"] for found in (chats_of or {}).values() for x in found),
         "you_may": {"confirm": may(_confirm_refusal), "review": may(_review_refusal),

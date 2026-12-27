@@ -165,6 +165,8 @@ or the calendar leaves the case, and is recorded as stopped. Each page is record
 - What was deleted before the case was approved is not recorded, and what is deleted after is counted alone, unless a
   legal hold keeps it: then it is shown as it was kept. What was moved out of the dates before the approval is outside
   the case, and nothing says that it was moved, unless a legal hold kept the version within them.
+- What a legal hold keeps of a calendar has no limit and counts for nobody's storage: every save keeps the version
+  before it whole. How much that can be, and where it is shown, is in section 3.1 of `chat-holds-and-export.md`.
 - Calendars of a case are read one after the other, in the line and the memory of the calendar's own long answers. When
   others wait there too, the page waits its turn.
 - The digest of a text says nothing about what is in it. It proves that a text is the same one, not who wrote it.

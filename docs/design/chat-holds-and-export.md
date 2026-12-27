@@ -171,6 +171,14 @@ again where a save holds an event and waits for the turn. The purge takes each e
 as the chats' purge does, and leaves what an approval or an undo holds for its next pass. App code:
 `app/core/kept_calendar.py`.
 
+**What it takes on the disk.** Each save under a hold keeps the version before it whole, not what differs: its text
+(up to 40 KiB), the organiser's list (up to 40 KiB), about 1 KiB for each person and 128 bytes for each time. A meeting
+of ten people is about 15 KB a save. There is no limit, and 60 saves a minute are allowed: somebody who saved the
+longest text without end would fill about 3.5 GB a day with the texts alone. What a hold keeps counts for nobody's
+storage, neither the organiser's calendar nor the deployment's limit, because a limit could only drop a version or be
+felt by the person, who would learn from it that something is kept. So it is for the people who hold to watch: the
+hold's card says about how much is kept of the calendars (`kept.event_bytes`), and it goes with the purge.
+
 What a case shows of what was kept, and its export: `calendars-in-cases.md`, sections 2 and 3.
 
 The person whose calendar a hold covers is told as an owner is, at each step of the hold, also when the hold was placed
