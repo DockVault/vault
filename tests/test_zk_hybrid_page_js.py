@@ -954,8 +954,8 @@ def test_the_button_is_there_again_when_the_person_does_not_give_the_passphrase(
 
 
 def test_the_key_window_opened_twice_at_once_says_everything_once(page):
-    """The badge and the line about the post-quantum key, and the fingerprint between them where there is one."""
-    assert page["working"]["twice"] == [2, 3]
+    """The badge and the line about the post-quantum key, and the security code between them, or its button."""
+    assert page["working"]["twice"] == [3, 3]
 
 
 @pytest.mark.parametrize("name, least, uses", [("setUp", 54, 38), ("unlock", 4, 6), ("finish", 15, 19),

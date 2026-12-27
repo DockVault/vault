@@ -422,7 +422,8 @@ def test_the_share_dialog_shows_a_ticked_recipients_key_for_a_zero_knowledge_vau
     show = "".join(_function(name) for name in ("showGrantRecipientKey", "zkRecipientKey", "drawGrantRecipientKey"))
     # The fingerprint is the one the person sees for their own key under "Your account".
     assert "await zkKeyFingerprint(pk.public_key)" in show
-    assert "zkKeyFingerprint(pub.public_key)" in _function("refreshEncryptionKeyStatus")
+    assert "zkKeyFingerprint(pub.public_key)" in _function("refreshEncryptionKeyStatus")     # its cases:
+    #                                                                       tests/test_the_own_security_code.py
     assert "pk.registered_after_admin_change === true" in show
     assert "This code was made within 14 days after an administrator changed this account" in show
     assert "or while its password was one an administrator chose" in show

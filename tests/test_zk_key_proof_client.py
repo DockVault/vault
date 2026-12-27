@@ -114,7 +114,7 @@ def test_an_older_server_is_told_apart_by_a_404_without_a_reason():
 def test_concurrent_callers_share_one_unlock():
     unlock = _function("zkEnsureUnlocked")
     assert "if (!_zkUnlockInFlight) {" in unlock
-    assert "_zkUnlockInFlight = _zkUnlockOnce().finally(() => { _zkUnlockInFlight = null; });" in unlock
+    assert "_zkUnlockInFlight = _zkUnlockOnce(why).finally(() => { _zkUnlockInFlight = null; });" in unlock
     assert "return _zkUnlockInFlight;" in unlock
     assert "showPrompt(" not in unlock and "showPrompt(" in _function("_zkUnlockOnce")
 

@@ -47,7 +47,7 @@ KEY_REGISTERED_TEXT = (
     "An encryption key was set up for your account, and zero-knowledge vaults are shared with you under it "
     "from now on. If you did not set it up yourself, tell your administrators at once: whoever set it up "
     "can open what is shared with you. The key's fingerprint is {fingerprint}. \"Encryption key\" in the "
-    "account menu at the top right shows the fingerprint of the key your account has."
+    "account menu at the top right shows your own, once you have entered your passphrase."
 )
 MISMATCH_TITLE = "A member's key for one of your vaults does not match"
 # What each kind of report tells the owner. Only a key that does not match (dek_check, team_key) stops the member

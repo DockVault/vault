@@ -20817,10 +20817,11 @@ function zkHeldPrivateKey() {
     return zkState.privateKey;
 }
 
-async function zkEnsureUnlocked() {
+// `why`: the sentence over the passphrase's field, where it is not for a vault.
+async function zkEnsureUnlocked(why) {
     if (zkState.privateKey) return zkState.privateKey;
     if (!_zkUnlockInFlight) {
-        _zkUnlockInFlight = _zkUnlockOnce().finally(() => { _zkUnlockInFlight = null; });
+        _zkUnlockInFlight = _zkUnlockOnce(why).finally(() => { _zkUnlockInFlight = null; });
     }
     return _zkUnlockInFlight;
 }
@@ -20920,7 +20921,7 @@ function zkBeside(kitFormat) {
     };
 }
 
-async function _zkUnlockOnce() {
+async function _zkUnlockOnce(why) {
     const step = _zkSteps();   // every await below: a sign-out meanwhile ends the unlock (see _zkSignOuts)
     const beside = zkBeside();
     const priv = await step(() => zkFetchPrivateEnvelope());
@@ -20943,7 +20944,7 @@ async function _zkUnlockOnce() {
     // server that cannot supply it fails the unlock early rather than after the passphrase.
     const pub = await step(() => apiRequest('/ecc/keys/public', { silent: true }));
     const pass = await step(() => showPrompt(
-        'Enter your encryption passphrase to unlock zero-knowledge vaults.',
+        why || 'Enter your encryption passphrase to unlock zero-knowledge vaults.',
         'Unlock encryption key', { password: true }
     ));
     if (pass === null) throw new Error('Unlock cancelled.');
@@ -20956,7 +20957,8 @@ async function _zkUnlockOnce() {
         // A wrong passphrase and tampered ciphertext are one outcome to AES-GCM. Everything
         // else -- an unsupported envelope, an unusable key, no WebCrypto at all -- is NOT, and
         // reporting it as a bad passphrase sends the user to re-type a passphrase that is right.
-        throw new Error(safeMessageForCode(e && e.code, 'unlock'));
+        throw Object.assign(new Error(safeMessageForCode(e && e.code, 'unlock')),
+            { notItsKey: !!e && e.code === 'KEY_MISMATCH' });
     }
     // Decrypting proves the passphrase; it does not prove this is the ACCOUNT's key. Compare the
     // recovered key with the registered public key as canonical raw points, and FAIL CLOSED when
@@ -20969,10 +20971,10 @@ async function _zkUnlockOnce() {
         throw new Error(safeMessageForCode(e && e.code, 'unlock'));   // the browser's fault, not the key's
     }
     if (!consistent) {
-        throw new Error(
+        throw Object.assign(new Error(
             'The stored encryption key does not match this account’s registered public key. ' +
             'This is not a passphrase problem — nothing has been unlocked.'
-        );
+        ), { notItsKey: true });
     }
     zkState.privateKey = await step(() => eccLib().importPrivateKeyPEM(pem, false));  // non-extractable runtime key
     zkKeyIsOpen();
@@ -21263,6 +21265,17 @@ async function zkRestoreFromRecoveryKey(kitText) {
     zkKeyIsOpen();
 }
 
+// Whether a public key belongs to the account key opened here: both ends of an exchange with a key made for this once
+// come to the same secret.
+async function zkIsPublicHalfOf(key, pem) {
+    let named;
+    try { named = await eccLib().importPublicKeyPEM(pem); } catch (_) { return false; }
+    const once = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-384' }, false, ['deriveBits']);
+    const [a, b] = (await Promise.all([[key, once.publicKey], [once.privateKey, named]].map(([mine, theirs]) =>
+        crypto.subtle.deriveBits({ name: 'ECDH', public: theirs }, mine, 384)))).map((bits) => new Uint8Array(bits));
+    return a.length === b.length && a.every((byte, i) => byte === b[i]);
+}
+
 // Return the server-authoritative public identity key needed to create a zero-knowledge vault, or
 // guide a user who has none to set one up first. The create then also proves the account's identity
 // key (zkKeyProofRequest), so it unlocks the private key too: a vault created without that proof
@@ -21335,11 +21348,14 @@ async function zkServerKeyName(pem) {
 }
 
 let _encryptionKeyDraws = 0;   // the window may be opened, or its work end, while an earlier look is on its way
-async function refreshEncryptionKeyStatus() {
+// `notOwn`: an unlock found that what the vault holds for this account is not its key.
+async function refreshEncryptionKeyStatus({ notOwn = false } = {}) {
     const modal = document.getElementById('encryption-key-modal');
     const statusEl = document.getElementById('encryption-key-status');
     if (!modal || !statusEl) return;
     const draw = ++_encryptionKeyDraws;
+    const signOuts = _zkSignOuts;                   // after a sign-out nothing is asked, or drawn for the next person
+    const over = () => draw !== _encryptionKeyDraws || signOuts !== _zkSignOuts;
     const setupBtn = document.getElementById('encryption-key-setup-btn');
     // The parts of the window that not every answer has. The change of the passphrase and the recovery file are there
     // only once a key exists.
@@ -21378,7 +21394,7 @@ async function refreshEncryptionKeyStatus() {
     if (!modal.classList.contains('active')) say([box('info', 'Checking your encryption key…')]);
     let pub = null, lookupFailed = false;
     try { pub = await apiRequest('/ecc/keys/public', { silent: true }); } catch (_) { lookupFailed = true; }
-    if (draw !== _encryptionKeyDraws) return;
+    if (over()) return;
 
     if (lookupFailed) {
         // Couldn't determine status — do NOT imply "no key" (that would push the
@@ -21392,29 +21408,65 @@ async function refreshEncryptionKeyStatus() {
         // re-setup here: a new keypair would orphan every wrapped DEK and lock the
         // user out of their existing zero-knowledge vaults.
         const lines = [box('success', 'Your encryption key is set up and active.')];
-        const fp = await zkKeyFingerprint(pub.public_key);
-        if (draw !== _encryptionKeyDraws) return;
-        if (fp) {
+        // The code that others compare is only shown once the key it is made of is known to be the one opened here.
+        const key = zkState.privateKey;
+        const own = !notOwn && (!key || await zkIsPublicHalfOf(key, pub.public_key));
+        const fp = own && key ? await zkKeyFingerprint(pub.public_key) : '';
+        if (over()) return;
+        if (!own) {
+            const warns = box('error', 'Your security code is not shown: the key that this vault has for you is not '
+                + 'yours. Do not share anything and do not accept anything shared with you. Tell an administrator.');
+            warns.setAttribute('role', 'alert');
+            say([warns], 'buttons');
+            return;
+        }
+        if (fp || !key) {
             const fpRow = document.createElement('div');
             fpRow.className = 'text-tertiary text-sm';
             fpRow.style.marginTop = '8px';
             const label = document.createElement('span');
             label.textContent = 'Security code: ';
-            const code = document.createElement('code');
-            code.textContent = fp;
-            fpRow.append(label, code);
+            let shown;
+            if (fp) {
+                shown = document.createElement('code');
+                shown.textContent = fp;
+            } else {
+                shown = document.createElement('button');
+                shown.type = 'button';
+                shown.className = 'btn btn-sm btn-secondary';
+                shown.id = 'encryption-key-show-code-btn';
+                shown.textContent = 'Show';
+                shown.setAttribute('aria-label', 'Show my security code');
+                shown.addEventListener('click', () => showOwnSecurityCode(shown));
+            }
+            fpRow.append(label, shown);
             lines.push(fpRow);
         }
         const hybridRow = document.createElement('div');
         hybridRow.className = 'text-tertiary text-sm';
         lines.push(hybridRow);
         await zkBeside().status(hybridRow);
-        if (draw !== _encryptionKeyDraws) return;
+        if (over()) return;
         say(lines, 'change', 'recovery', 'buttons');    // a passphrase change, a recovery file saved or restored from
     } else {
         if (setupBtn) setupBtn.disabled = false;
         say([box('info', "You don't have an encryption key yet. Set one up to use zero-knowledge "
             + 'vaults and let others share them with you.')], 'hint', 'setup', 'buttons');
+    }
+}
+
+async function showOwnSecurityCode(btn) {
+    let notOwn = false;
+    btn.disabled = true;
+    try {
+        await zkEnsureUnlocked('Enter your encryption passphrase to see your security code.');
+    } catch (e) {
+        notOwn = !!(e && e.notItsKey);
+        const msg = (e && e.message) || '';
+        if (!notOwn && !/cancelled/i.test(msg)) showError(msg || 'Your security code could not be shown.');
+    } finally {
+        btn.disabled = false;
+        await refreshEncryptionKeyStatus({ notOwn });
     }
 }
 

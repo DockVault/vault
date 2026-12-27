@@ -94,6 +94,7 @@ const SHIPPED = ['ZK_MISMATCH_SENTENCE', 'ZK_AUTH_SENTENCE', 'SET_UP_TWO_FACTOR'
     'zkFetchPrivateEnvelope', '_zkUnlockOnce', 'zkRegisterNewKeypair', 'zkChangePassphrase', 'zkExportRecoveryKey',
     'zkRestoreFromRecoveryKey', 'zkPutPrivateEnvelope', 'zkWrapPrivateKey', 'zkIsPossessionChallengeRefusal',
     'errorKind', 'safeMessageForCode', 'isCodedCryptoError', 'formatBytes', 'zkBeside', 'refreshEncryptionKeyStatus',
+    'zkIsPublicHalfOf', 'showOwnSecurityCode',
     'openEncryptionKeyModal', 'openKeySetUp', 'zkAskNewPassphrase', 'zkServerKeyName',
 ].map(shipped).join('');
 
@@ -399,7 +400,8 @@ async function begun() {
 }
 
 /** What the key window's line about the post-quantum key holds, a button last. */
-const lineOf = p => (p.status.inside.find(e => e.inside.length) || { inside: [] }).inside;
+const lineOf = p => (p.status.inside.find(e => e.inside.length && e.inside[0].textContent !== 'Security code: ')
+    || { inside: [] }).inside;
 const FINISH = 'Finish it now';
 const theButton = p => lineOf(p).find(e => e.textContent === FINISH);
 
@@ -1219,7 +1221,7 @@ const scenarios = {
             const p = tab(server);
             await p.refreshEncryptionKeyStatus();
             await settled();
-            const [badge, row] = p.status.inside;
+            const badge = p.status.inside[0], row = p.status.inside.at(-1);      // between them: the security code
             out[name] = row.inside.map(l => l.textContent);
             out.set = (out.set !== false) && /set up and active/.test(badge.textContent)
                 && (row.style.marginTop === '8px') === (row.inside.length > 0);
@@ -1315,7 +1317,9 @@ const scenarios = {
         await two.openEncryptionKeyModal();
         await settled();
         out.twice = [two.status.inside.length];
-        const late = tab(twice);
+        const late = tab(twice, UNLOCK);
+        await late.zkEnsureUnlocked();
+        await late.looked();
         late.fingerprint = () => {
             late.fingerprint = () => 'AB CD';
             late.openEncryptionKeyModal();
