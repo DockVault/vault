@@ -12,6 +12,7 @@ import ast
 import copy
 import importlib.util
 import json
+import re
 import types
 from pathlib import Path
 
@@ -295,12 +296,15 @@ def test_an_explicit_list_that_leaves_out_a_suite_this_build_writes_names_the_su
         "(reported only in this release: beside calls, nothing reads it yet)"]
 
 
+NOTE_AND_EVENT_SUITES = (
+    "dv-wrap-note-p384-gcm-v4", "dv-wrap-notelink-p384-gcm-v4", "dv-wrap-event-p384-gcm-v4",
+    "dv-wrap-answer-p384-gcm-v4", "dv-wrap-book-p384-gcm-v4", "dv-wrap-roster-p384-gcm-v4", "dv-seal-item-key-v1")
+
+
 def test_a_list_from_before_notes_and_events_were_encrypted_names_all_that_is_missing_at_once(env):
     """One start, one change of .env. It said one name a start, seven starts after an update to this release.
     Mutation: only the first name: caught."""
-    new = ("dv-wrap-note-p384-gcm-v4", "dv-wrap-notelink-p384-gcm-v4", "dv-wrap-event-p384-gcm-v4",
-           "dv-wrap-answer-p384-gcm-v4", "dv-wrap-book-p384-gcm-v4", "dv-wrap-roster-p384-gcm-v4",
-           "dv-seal-item-key-v1")
+    new = NOTE_AND_EVENT_SUITES
     before = [name for name in ALL_ALLOWED.split(",") if name not in new]
     env.crypto_allowed_suites = ",".join(before)
     assert _crypto_problems() == []
@@ -371,6 +375,16 @@ def test_the_env_example_names_what_a_call_needs():
     text = (ROOT / ".env.example").read_text(encoding="utf-8")
     about = text[text.index("# The suites the vault may write: default"):text.index("# CRYPTO_ALLOWED_SUITES=default")]
     assert [name for name in CALL_SUITES if name not in about] == []
+
+
+def test_the_env_example_names_what_notes_and_events_brought_and_when_to_take_it_out():
+    """The names are those the start asks a list from before 0.43.0 for (above). Mutation: one of them is not named:
+    caught."""
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    about = " ".join(text[text.index("# A list written before 0.43.0"):text.index("# CRYPTO_ALLOWED_SUITES=default")]
+                     .replace("\n#", " ").split())
+    assert re.findall(r"dv-[a-z0-9-]+", about) == list(NOTE_AND_EVENT_SUITES)
+    assert "Add them after the update, and take them out again before going back to 0.42.0" in about
 
 
 def test_a_later_registry_that_adds_a_preferred_suite_or_raises_the_floor_does_not_stop_the_start(env, monkeypatch):

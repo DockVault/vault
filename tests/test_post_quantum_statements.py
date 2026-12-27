@@ -345,6 +345,19 @@ def test_the_algorithms_the_no_claim_paragraph_names_are_the_codes(policy, setti
         assert "AES-256-GCM" in {c.alg for c in content.components}, kind
 
 
+def test_the_policy_says_which_copies_of_an_events_keys_the_server_keeps_and_until_when(policy):
+    """It named the event's own key alone. The kinds are those the vault makes a copy of (app/core/readers.py), and a
+    hold keeps them (held_item_key_copies). Mutations: the notes' or the hold's sentence left out: each caught."""
+    from app.core import calendar_settings, models, readers
+    said = _flat(policy)
+    assert {calendar_settings.EVENT, calendar_settings.ANSWER} <= set(readers.kinds())
+    assert ("a copy of the event's key and of the key of each note beside an answer, sealed under keys of its "
+            "own") in said
+    assert models.HeldItemKeyCopy.__tablename__ == "held_item_key_copies"
+    assert ('It deletes these copies when the choice becomes "Nobody else" and when the event is deleted. Under a '
+            "legal hold that covers the event it keeps the copies there were until then") in said
+
+
 def test_neither_text_claims_what_the_product_does_not_do():
     policy_text = _flat((ROOT / ".github" / "SECURITY.md").read_text(encoding="utf-8"))
     readme_text = _flat((ROOT / "README.md").read_text(encoding="utf-8"))

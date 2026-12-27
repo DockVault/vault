@@ -309,8 +309,10 @@ The two for notes exist only where an administrator offers the encryption of not
 They and the four for the calendar are made with HKDF-SHA384 in place of HKDF-SHA256;
 [docs/design/vault-note-encryption-v1.md](../docs/design/vault-note-encryption-v1.md) and
 [docs/design/vault-calendar-encryption-v1.md](../docs/design/vault-calendar-encryption-v1.md) say how. For an event
-whose choice is "Vault", the server also keeps a copy of the event's key sealed under a key of its own, so that it can
-read the event.
+whose choice is "Vault", the server also keeps a copy of the event's key and of the key of each note beside an answer,
+sealed under keys of its own, so that it can read them. It deletes these copies when the choice becomes "Nobody else"
+and when the event is deleted. Under a legal hold that covers the event it keeps the copies there were until then, each
+with the version it opens, until the hold is over and what it kept is deleted.
 
 Hybrid wraps, ML-KEM-1024 combined with P-384, are specified with frozen test vectors in
 [docs/design/vault-zk-hybrid-wrap-v3.md](../docs/design/vault-zk-hybrid-wrap-v3.md). The web app's crypto
