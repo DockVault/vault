@@ -127,6 +127,17 @@
     background: var(--hover-overlay);
 }
 
+/* A button that reads as a link. It has no surface of its own, so it is right on whatever it stands on. */
+.btn-link {
+    background: transparent;
+    color: var(--brand-words);
+}
+
+.btn-link:hover:not(:disabled) {
+    color: var(--link-hover);
+    text-decoration: underline;
+}
+
 /* Icon Button - Square */
 .btn-icon {
     padding: var(--space-sm);
