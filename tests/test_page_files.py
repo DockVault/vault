@@ -329,8 +329,9 @@ def test_every_address_of_a_page_file_sends_both_forms(vault, path):
     # What the route's own handler says goes out with the file.
     assert plain.get("service-worker-allowed") == ("/" if worker else None)
     assert ("noindex" in plain.get("x-robots-tag", "")) is path.endswith("/a-token")
-    assert plain["content-type"].partition(";")[0] == ("application/javascript" if worker else "text/javascript"
-                                                       if path.endswith(".js") else "text/html")
+    # A script has the type its computer knows for it, and Windows keeps that in its registry: a browser takes either.
+    kinds = {"application/javascript"} if worker else {"text/javascript", "application/javascript"}
+    assert plain["content-type"].partition(";")[0] in (kinds if path.endswith(".js") else {"text/html"})
 
 
 def test_the_browser_keeps_scripts_and_styles_and_asks_each_time(vault):
