@@ -452,6 +452,7 @@
 .cal-inside [hidden] { display: none !important; }
 .cal-inside .btn .icon { margin-right: .35rem; }
 .cal-soft { color: var(--text-secondary); }
+.cal-window .btn[aria-disabled="true"] { opacity: .6; cursor: default; }          /* until what it says was read */
 .cal-said { margin: 0; color: var(--text-primary); font-weight: 600; }
 .cal-said:not(:empty) { padding: .6rem var(--space-lg) var(--space-md); }
 .cal-text { white-space: pre-wrap; }

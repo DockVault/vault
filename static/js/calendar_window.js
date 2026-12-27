@@ -64,6 +64,7 @@
     const signOf = (node) => `${node.tagName} ${node.getAttribute('aria-label')
         || (node.labels && node.labels[0] ? node.labels[0].textContent : node.textContent)}`;
     const placeOf = (zone) => zone.split('/').pop().replace(/_/g, ' ');
+    const READ = 1000;                          // the least time anybody needs for a sentence, in ms
     const FAILED = {
         locked: 'This needs your passphrase. Try again, and you are asked for it.',
         readers: 'What the vault says about who can open this is not what the event itself says. Nothing was saved.',
@@ -225,6 +226,7 @@
                 made.foot.replaceChildren(...(step.foot || []));
                 made.foot.hidden = !(step.foot || []).length;
                 status.textContent = news.textContent = '';
+                if (resting) rested();
                 made.modal.querySelector('.modal-content').scrollTop = 0;
             }
             function focus(step) {
@@ -305,6 +307,29 @@
                 leaveAll();
             }, true);
 
+            // Said below the step and brought into sight: at the edge the buttons would stand over it.
+            function say(text) {
+                status.textContent = text;
+                if (text) status.scrollIntoView({ block: 'center' });
+            }
+            // What the next press does is another thing than what the last one did, and it was said this moment.
+            // Whoever pressed twice, or again because it took a while, has not read it: for a second no press is taken.
+            const DOES = '.modal-footer .btn-primary, .cal-answers .btn';
+            let resting = null;
+            function rest() {
+                clearTimeout(resting);
+                resting = setTimeout(() => { resting = null; rested(); }, READ);
+                rested();
+            }
+            function rested() {
+                for (const one of made.modal.querySelectorAll(DOES)) {
+                    if (resting) one.setAttribute('aria-disabled', 'true'); else one.removeAttribute('aria-disabled');
+                }
+            }
+            made.modal.addEventListener('click', (event) => {
+                if (resting && event.target.closest(DOES)) event.stopImmediatePropagation();
+            }, true);
+
             // One piece of work at a time. What it fails with is said below the step it was begun from.
             function working(on) {
                 busy = on;
@@ -334,9 +359,14 @@
                 } catch (error) {
                     if (closed) return undefined;
                     if (steps.includes(step) && step !== top()) back(steps.indexOf(step) + 1);
-                    if (failed && await failed(error)) return undefined;
-                    status.textContent = failure(error);
-                    status.scrollIntoView({ block: 'center' });          // at the edge the buttons would stand over it
+                    try {
+                        if (failed && await failed(error)) return undefined;
+                    } catch (another) {                                  // what is there now could not be read either
+                        if (closed) return undefined;
+                        say(failure(another));
+                        return undefined;
+                    }
+                    say(failure(error));
                     return undefined;
                 } finally {
                     working(false);
@@ -469,8 +499,7 @@
                 if (again && again.type === 'text') again.setSelectionRange(held[1], held[2]);
             }
             return { made, go, show, back, close, run, ask, nameOf, personOf, faceOf, learn, names, swap, away, again,
-                sheet: () => current,
-                say: (text) => { status.textContent = text; },
+                sheet: () => current, say, rest,
                 news: (text) => { news.textContent = text; },
                 edited: () => { top().edited = true; window.Dialogs.unsaved(made.modal, true); },
                 step: top, isClosed: () => closed };
@@ -560,6 +589,7 @@
             W.show(sheetStep(W, next, at, typed || {}));
             W.news(['It was changed just now.', ...changes(was, next, W.nameOf, false),
                 isGone(next) ? '' : typed ? 'Please answer again.' : 'Nothing was done.'].filter(Boolean).join(' '));
+            W.rest();
             return true;
         };
 
@@ -1266,10 +1296,12 @@
                         W.say(`${listed(came.map((person) => W.nameOf(person.id)))} ${came.length === 1 ? 'is' : 'are'} `
                             + 'in this event since you opened it, and in the list here now. Save again to put this '
                             + 'in the place of what is there.');
+                        W.rest();
                         return true;
                     }
                     W.say('This event was changed on another page of yours meanwhile. Save again to put this in its '
                         + 'place.');
+                    W.rest();
                     return true;
                 });
             }
@@ -1427,6 +1459,7 @@
                         const its = there && !series ? await desk.suggested(now_) : [];
                         W.show(there ? moveStep(W, now_, start, when, its) : sheetStep(W, now_, start));
                         W.say('This event was changed on another page of yours meanwhile.');
+                        W.rest();
                         return true;
                     }), pulled ? 'Save' : 'Move')],
             };

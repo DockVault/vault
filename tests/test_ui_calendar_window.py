@@ -1160,10 +1160,89 @@ def test_what_went_wrong_is_said_where_it_is_seen(win, people, monkeypatch):
         raise cal.CalendarError(409, "No luck today.", "luck")
     monkeypatch.setattr(cal, "answer", no_luck)
     win.press("Yes")
+    expect(win.box.get_by_role("alert")).to_have_text("No luck today.")
+    _seen(win)
+
+
+def _seen(win):
+    """What the window says stands in sight, its first line and its last."""
     said = win.box.get_by_role("alert")
-    expect(said).to_have_text("No luck today.")
-    at, foot = said.bounding_box(), win.box.locator(".modal-footer").bounding_box()
-    assert 0 < at["y"] and at["y"] + at["height"] <= foot["y"] + 1
+    expect(said).not_to_be_empty()
+    assert said.evaluate("""(node) => { const box = node.getBoundingClientRect(); const x = box.left + box.width / 2;
+        return [box.top + 12, box.bottom - 16].map((y) => document.elementFromPoint(x, y) === node); }""") == [
+            True, True], said.bounding_box()
+
+
+SIZES = [(1280, 800), (1366, 768), (375, 812), (360, 640)]
+
+
+@pytest.mark.parametrize("size", SIZES, ids=str)
+def test_that_an_event_was_changed_elsewhere_is_seen_before_a_press_writes_over_it(win, people, size):
+    """The sentence stood behind the buttons, and whoever pressed Save a second time wrote over what they had never
+    read of. Mutations: it is not brought into sight, the next press is taken at once: each caught."""
+    win.page.set_viewport_size({"width": size[0], "height": size[1]})
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("ada", id_)
+    win.press("Edit")
+    win.box.get_by_label("Title").fill("Mine")
+    people.save("ada", people.draft("ada", id_, title="Theirs"))
+    # A second press that was made while the first was on its way comes in with the sentence, and a moment later.
+    win.page.evaluate("""() => { const box = [...document.querySelectorAll('.cal-window')].pop();
+        window.more = 0;
+        new MutationObserver((_all, it) => { it.disconnect();
+            for (const after of [0, 300]) setTimeout(() => { window.more += 1;
+                box.querySelector('.modal-footer .btn-primary').click(); }, after);
+        }).observe(box.querySelector('.cal-said'), { childList: true, characterData: true, subtree: true }); }""")
+    win.press("Save")
+    win.says("changed on another page of yours")
+    _seen(win)
+    win.page.wait_for_function("() => window.more === 2")
+    expect(win.box).not_to_have_attribute("aria-busy", "true")
+    expect(win.box.get_by_label("Title")).to_have_value("Mine")
+    assert people.read("ada", id_)["words"]["title"] == "Theirs"
+    win.press("Save")
+    win.closed()
+    assert people.read("ada", id_)["words"]["title"] == "Mine"
+
+
+def test_an_answer_to_an_event_that_became_another_one_is_not_given_by_a_second_press(win, people):
+    """Mutation: the next press is taken at once: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    people.save("ada", people.draft("ada", id_, title="Dinner"))
+    win.page.evaluate("""() => { const box = [...document.querySelectorAll('.cal-window')].pop();
+        window.more = 0;
+        new MutationObserver((_all, it) => { if (!/Please answer again/.test(box.textContent)) return;
+            it.disconnect();
+            for (const after of [0, 100, 300]) setTimeout(() => { window.more += 1;
+                [...box.querySelectorAll('.cal-answers .btn')].find((one) => one.textContent === 'Yes').click();
+            }, after);
+        }).observe(box, { childList: true, characterData: true, subtree: true }); }""")
+    win.press("Yes")
+    expect(win.box.locator(".cal-news")).to_contain_text("Please answer again.")
+    win.page.wait_for_function("() => window.more === 3")
+    expect(win.box).not_to_have_attribute("aria-busy", "true")
+    expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "false")
+    win.press("Yes")
+    expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
+
+
+def test_that_the_changed_event_cannot_be_read_either_is_said(win, people):
+    """The window said nothing at all then: the press did nothing that could be seen."""
+    id_ = people.save("ada", people.new("ada"))
+    win.open("ada", id_)
+    win.press("Edit")
+    win.box.get_by_label("Title").fill("Mine")
+    people.save("ada", people.draft("ada", id_, title="Theirs"))
+    win.page.evaluate("""() => { const real = window.fetch; window.fetch = (url, options) => (
+        url.endsWith('/calendar/read') ? Promise.reject(new Error('gone')) : real(url, options));
+        window.mend = () => { window.fetch = real; }; }""")
+    win.press("Save")
+    _seen(win)
+    win.page.evaluate("() => window.mend()")
+    win.press("Save")
+    win.says("changed on another page of yours")
+    expect(win.box.get_by_label("Title")).to_have_value("Mine")
 
 
 # ---- a series ----
@@ -1236,6 +1315,7 @@ def test_a_cut_that_failed_half_way_is_finished_and_not_done_twice(win, people):
         window.mend = () => { window.fetch = real; }; }""")
     win.press("Save")
     win.says("The old one still has these times too")
+    _seen(win)
     win.page.evaluate("() => window.mend()")
     win.press("Save")
     win.closed()
