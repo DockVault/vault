@@ -156,6 +156,7 @@ async function later() {
         'suite 0x0282, a hybrid wrap': changed(1733, ...suite(0x0282)),
         'suite 0x0282 at the length of today': changed(165, ...suite(0x0282)),
         "the kind's own next suite": changed(1733, ...suite(0x02c2)),
+        'a suite this build only lists': changed(165, ...suite(0x0104)),
         'version 3': changed(165, [4, 3]),
         'a suite this build has for a note': changed(165, ...suite(0x0261)),
         "today's suite at another length": changed(1733),

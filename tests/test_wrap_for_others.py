@@ -171,7 +171,7 @@ def test_a_wrap_of_a_later_page_is_told_as_one_and_never_as_damaged(seen):
     assert got.pop("good") == FIRST["K"]
     newer = {"version 5": "version", "version 5 at the length of a hybrid wrap": "version",
              "suite 0x0282, a hybrid wrap": "suite", "suite 0x0282 at the length of today": "suite",
-             "the kind's own next suite": "suite"}
+             "the kind's own next suite": "suite", "a suite this build only lists": "suite"}
     wrong = {"version 3": "version", "a suite this build has for a note": "suite",
              "today's suite at another length": "header-and-length", "another purpose": "purpose"}
     assert got == {**{name: f"WRAP_UNSUPPORTED @ unwrapKeyFrom.{step}" for name, step in newer.items()},
