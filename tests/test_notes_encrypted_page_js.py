@@ -479,6 +479,13 @@ def test_a_link_is_made_of_what_the_note_is_now(did):
                             "Administrators can read this copy."]
 
 
+def test_another_note_does_not_stand_in_for_the_one_asked_for(did):
+    """The server answers with another note of the same person: it opens under its own id, and its words would go into
+    the link. Mutation: the id of the answer not compared: "shared: secret one"."""
+    assert did["another_note_does_not_stand_in_for_the_one_asked_for"] == (
+        "The vault answered with another note than the one asked for.")
+
+
 def test_a_lock_takes_the_links_away_too(did):
     """Mutations: the copy, the address or an open dialog left on the page behind a lock."""
     got = did["a_lock_takes_the_links_away_too"]

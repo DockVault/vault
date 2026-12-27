@@ -31664,12 +31664,16 @@ async function _noteSaved(edited, saved, said) {
     await loadNotes();
 }
 
-// A note as the server has it now; null when it was deleted.
+// A note as the server has it now; null when it was deleted. Another note than the one asked for is refused: it would
+// open all the same, and its words would be saved, shared or sent in place of this one's.
 async function _noteFromServer(id) {
     const path = '/notes/' + id;
     const before = _knownNotes(path);
-    try { return _inOrder(path, [await apiRequest(path, { silent: true })], before)[0]; }
+    let note;
+    try { note = await apiRequest(path, { silent: true }); }
     catch (e) { if (e && e.status === 404) return null; throw e; }
+    if (!note || note.id !== id) throw new Error('The vault answered with another note than the one asked for.');
+    return _inOrder(path, [note], before)[0];
 }
 
 function _askAboutNote(title, text, choices) {

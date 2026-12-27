@@ -167,9 +167,6 @@ Object.assign(global, {
         return got;
     },
     wholeList: async (route, name) => (await apiRequest(route))[name],
-    _noteFromServer: async (id) => {
-        try { return await apiRequest('/notes/' + id); } catch (e) { if (e.status === 404) return null; throw e; }
-    },
     zkEnsureUnlocked: async (why) => {
         if (zk.privateKey) return zk.privateKey;
         t.passphrases.push(why);
@@ -235,6 +232,13 @@ async function opened(id) {
 }
 
 const refused = async (run) => { try { await run(); return null; } catch (e) { return e.reason || e.message; } };
+
+// How the page reads a note again is app.js's own.
+const app = require('fs').readFileSync(require.resolve('../../static/js/app.js'), 'utf8');
+for (const head of ['function _inOrder(', 'function _knownNotes(', 'async function _noteFromServer(']) {
+    const start = app.indexOf('\n' + head);
+    (0, eval)(app.slice(start, app.indexOf('\n}\n', start) + 3));
+}
 
 const SCENARIOS = {
     async a_new_note_goes_out_encrypted() {
@@ -1351,6 +1355,19 @@ const SCENARIOS = {
         await loadNotes();
         return { seals, made, plain, older, broken, gone, words, off: [P.sealsLink(state.notes[0]),
             P.sealsLink({ encrypted: true })], sent: server.sent.length };
+    },
+
+    async another_note_does_not_stand_in_for_the_one_asked_for() {
+        const id = await elsewhere('for the visitor', 'words');
+        const other = await elsewhere('secret one', 'secret text');
+        await loadNotes();
+        await zkEnsureUnlocked('x');
+        server.notes.set(id, server.notes.get(other));
+        try {
+            const one = await P.sealLink(id, '');
+            const got = await lib.openNoteLink(Buffer.from(one.sealed.text, 'base64'), one.key, { linkId: one.id });
+            return `shared: ${got.title}`;
+        } catch (error) { return error.message; }
     },
 
     async a_lock_takes_the_links_away_too() {
