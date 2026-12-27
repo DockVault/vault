@@ -10,6 +10,7 @@
 """
 import asyncio
 import collections
+import concurrent.futures
 import contextlib
 import functools
 import gc
@@ -936,6 +937,41 @@ def test_the_round_of_the_loop_is_one_since_the_last_part_was_made(monkeypatch):
     assert lists._after_the_other(lambda: 3, None, loop) == 3
     assert time.monotonic() - began > 0.35, "each of the two waited for its own"
     assert len(told) == 2 and not lists._at_work.locked()
+
+
+def test_of_those_that_stand_ready_one_is_made_in_a_round_of_the_loop(monkeypatch):
+    """(all of them wait for the same round: they are made one after the other, and nobody else comes in between)"""
+    monkeypatch.setattr(ll, "ROUND_SECONDS", 30)
+    lists, told, begun = _lists()[0], [], []
+    loop = SimpleNamespace(call_soon_threadsafe=told.append)
+    ready = [threading.Thread(target=lists._after_the_other, args=(lambda: begun.append(1), None, loop), daemon=True)
+             for _ in range(3)]
+    for one in ready:
+        one.start()
+    for many in (1, 2, 3):                       # the first needs no round, each of the others one
+        end = time.monotonic() + 10
+        while not told and time.monotonic() < end:
+            time.sleep(0.005)
+        time.sleep(0.05)
+        assert len(begun) == many and len(told) == 1
+        told.pop()()
+    for one in ready:
+        one.join(10)
+    assert not lists._at_work.locked()
+
+
+def test_nothing_is_made_for_who_left_while_the_loop_came_round(monkeypatch):
+    """The loop learns in that round who has left. (looked for before the wait: made for nobody)"""
+    monkeypatch.setattr(ll, "ROUND_SECONDS", 30)
+    lists, told, made, gone = _lists()[0], [], [], concurrent.futures.Future()
+    loop = SimpleNamespace(call_soon_threadsafe=told.append)
+    assert lists._after_the_other(lambda: 1, None, loop) == 1
+    comes_round = threading.Timer(0.1, lambda: (gone.set_result(None), told.pop()()))
+    comes_round.start()
+    with pytest.raises(ll._Gone):
+        lists._after_the_other(lambda: made.append(1), gone, loop)
+    comes_round.join()
+    assert not made and not lists._at_work.locked()
 
 
 def test_the_lists_leave_threads_and_connections_for_the_others(monkeypatch):

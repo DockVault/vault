@@ -527,16 +527,23 @@ def test_a_client_that_reads_slowly_holds_no_place_and_no_session(sessions, plac
 
 # --------------------------------------------------------------------------- what changed while it waited
 
-async def _changed_while_it_waits(w, ask, change, between=False):
-    """What the answer of ``ask(db)`` is, or raises, when ``change(w)`` happens while it waits for its turn, or
-    ``between`` two of its parts."""
+async def _changed_while_it_waits(w, ask, change, when="waiting"):
+    """What the answer of ``ask(db)`` is, or raises, when ``change(w)`` happens while it waits for its turn, or while it
+    has it and stands ready in its thread, or between two of its parts."""
     with w.factory() as db:
         answer = await ask(db)
         assert isinstance(answer, ll.WholeList) and not db.in_transaction()
-    if between:
+    if when == "between two parts":
         rows = answer._first
         answer._first = lambda session: [rows(session), change(w)][0]
         return b"".join(m["body"] for m in (await _sent(answer))[1:])
+    if when == "standing ready":
+        with ll._lists._at_work:
+            waiting = asyncio.create_task(_sent(answer))
+            await _until(lambda: ll._lists._out and ll._lists._places().held)      # counted before, and not made
+            await asyncio.sleep(.05)
+            change(w)
+        return b"".join(m["body"] for m in (await waiting)[1:])
     ll._lists._counting = asyncio.Lock()        # of this event loop
     async with ll._lists._counting:
         waiting = asyncio.create_task(_sent(answer))
@@ -559,13 +566,13 @@ def _end(w):
     ("credential", lambda w: setattr(w, "may", w.other), 404),
 ), ids=("no longer a member", "the share taken back", "the folder deleted", "the session ended", "a vault password set",
         "the credential's right taken away", "the credential's folder taken away"))
-@pytest.mark.parametrize("between", (False, True), ids=("waiting", "between two parts"))
-def test_what_ends_while_a_list_waits_is_not_shown(signed_in, monkeypatch, who, change, status, between):
+@pytest.mark.parametrize("when", ("waiting", "standing ready", "between two parts"))
+def test_what_ends_while_a_list_waits_is_not_shown(signed_in, monkeypatch, who, change, status, when):
     w = signed_in
     w.who = who
     monkeypatch.setattr(ll, "AT_ONCE_ROWS", IN_A_THREAD)
     with pytest.raises((HTTPException, api.PasswordRequiredError)) as refused:
-        run_coroutine(_changed_while_it_waits(w, lambda db: _list(w, db, who, w.top), change, between))
+        run_coroutine(_changed_while_it_waits(w, lambda db: _list(w, db, who, w.top), change, when))
     assert _answered(refused.value)[0] == status, refused.value
 
 
