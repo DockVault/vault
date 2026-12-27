@@ -274,7 +274,7 @@ def _server(methods: str, scenarios: str) -> str:
     own = "".join(js[js.index(head):js.index("\n}\n", js.index(head)) + 3]
                   for head in ("function askInTurn(ask) {", "function uniqueUploadName(name, existing) {",
                                "function isCodedCryptoError(e) {", "async function cannotReadFile(file, at) {"))
-    own += js[js.index("const FILE_NOT_READ ="):js.index("';\n", js.index("const FILE_NOT_READ =")) + 3]
+    own += js[js.index("const VAULT_NOT_REACHED ="):js.index("';\n", js.index("const FILE_NOT_READ =")) + 3]
     return SERVER.replace("ASK_IN_TURN\n", own) % (methods, scenarios)
 
 
@@ -1924,7 +1924,9 @@ def test_a_file_that_cannot_be_read_is_told_from_a_lost_connection():
         assert (one["asked"], one["puts"], one["row"]["status"]) == (asked, puts, "error"), (key, one)
         assert one["row"]["error"].startswith("DockVault could not read this file. "), (key, one)
         assert one["told"] == one["row"]["error"], (key, one)
-    assert out["lost"]["row"]["error"] == out["slow"]["row"]["error"] == "Failed to fetch", out
+    # Not the browser's own words for it ("Failed to fetch"). Mutation: the error not marked where it is sent.
+    away = "The vault could not be reached. Resume goes on where it stopped."
+    assert out["lost"]["row"]["error"] == out["slow"]["row"]["error"] == out["lost"]["told"] == away, out
     assert out["unsealed"]["row"]["error"] == "not encrypted", out
     assert out["refused"]["row"]["error"] == "The vault is full" and out["refused"]["asked"] == [at], out
     assert not out["cancelled"]["row"]["error"] and not out["signedOut"]["error"], out

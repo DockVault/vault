@@ -214,6 +214,7 @@ const state = { currentVault: null }, isZkVault = () => false;
 const zkUploadStore = { delete: async () => {} };
 const isCodedCryptoError = (e) => !!(e && e.code), safeMessageForCode = () => 'coded';
 const FILE_NOT_READ = 'not read';
+const VAULT_NOT_REACHED = 'not reached';
 let gone = false; const cannotReadFile = async (file, at) => gone && at === 0;
 const zkGetVaultDek = async () => 'dek';
 const zkGetWriteDek = async () => 'dek';

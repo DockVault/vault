@@ -25927,7 +25927,15 @@ const uploadManager = {
         const signal = run._abort ? run._abort.signal : undefined;
         let sent = signal ? { ...(opts || {}), signal } : (opts || {});
         const sentToken = authToken;
-        const send = () => _fetchWhenFree(url, sent, () => { ask(); return !wanted || wanted(); });
+        const send = async () => {
+            try {
+                return await _fetchWhenFree(url, sent, () => { ask(); return !wanted || wanted(); });
+            } catch (err) {
+                // The browser's own error where no answer came: the vault is away (being updated) or the network is.
+                if (err && err.name === 'TypeError') err.unreached = true;
+                throw err;
+            }
+        };
         return send().then(async (resp) => {
             // Refused for a session another tab has replaced since with the same person's (renewed, or signed in
             // again): sent once more with that one, so that the upload goes on. The body is a slice, sent afresh.
@@ -26886,7 +26894,7 @@ const uploadManager = {
             }
             it.status = 'error';
             it.error = unread ? FILE_NOT_READ : coded && !unanswered ? zkWriteFailureMessage(err)
-                : !unanswered ? err.message || String(err)
+                : !unanswered ? (err.unreached ? VAULT_NOT_REACHED : err.message || String(err))
                 : unsure ? unsure + ' Resume asks again, and nothing is stored twice.'
                 : from && from.remote ? 'The connection was lost, so it is not known whether the copy is there. Look '
                     + 'for it in the folder. Resume asks again, and nothing is copied twice.'
@@ -28332,6 +28340,7 @@ async function cannotReadFile(file, at) {
     return Promise.race([read, late]).finally(() => clearTimeout(clock));
 }
 
+const VAULT_NOT_REACHED = 'The vault could not be reached. Resume goes on where it stopped.';
 const FILE_NOT_READ = 'DockVault could not read this file. It may have been moved, changed or removed, or it is not on '
     + 'this device yet. Open it on your device, then choose it again.';
 
