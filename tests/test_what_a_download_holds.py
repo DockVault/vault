@@ -378,7 +378,11 @@ def _file_goes(world, server, c):
 
 
 def _server_stops(world, server, c):
+    """The process ends here. Python's own loop leaves what it had not sent yet with the connection it closed, which
+    nobody else holds; the loop of a vault's server lets go of it."""
     server.stop()
+    for connection in server.server.server_state.connections:
+        getattr(connection.transport, "_buffer", []).clear()
 
 
 ENDS = {"it was read to its end": _reads_on, "its client left": _leaves, "its session ended": _session_ends,
