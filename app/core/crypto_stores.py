@@ -140,7 +140,7 @@ STORES: Tuple[Store, ...] = (
         about="The key of a note its owner's browser encrypted, wrapped to the owner's own key, for one revision of "
               "the note. The server checks the header and never opens it.",
     ),
-    # What the calendar seals (docs/design/vault-calendar-encryption-v1.md, section 4). No page writes one yet.
+    # What the calendar seals (docs/design/vault-calendar-encryption-v1.md, section 4).
     *(Store(table, column, (kind,), HEADER, CLIENT, purpose=purpose,
             about=f"{what}, wrapped in a browser to that person's own key, for one revision. The server checks the "
                   "header and never opens it.")

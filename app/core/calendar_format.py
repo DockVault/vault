@@ -7,8 +7,8 @@ Two looks, and no third:
 - from inside (``open_event``, ``open_note``), only where the vault may read it too (app/core/readers.py): that the key
   the server was given opens it, and that it says the same as what was sent beside it.
 
-Nothing in the browser writes these texts in this build, so ``READY`` is False and every write of one is refused
-(``NotReady``) before anything is stored. Reading and all that carries no sealed text work.
+``READY``: whether this build saves such texts. Where it is False, no page shows a calendar and every write of one is
+refused (``NotReady``) before anything is stored; reading and all that carries no sealed text work.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from datetime import datetime
 
 from app.core.readers import MARKS
 
-READY = False
+READY = True
 
 EVENT = "event"
 NOTE = "answer"

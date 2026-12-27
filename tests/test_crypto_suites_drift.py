@@ -861,17 +861,19 @@ def test_every_wrap_to_a_key_is_ranked_in_one_level():
 
 
 def test_the_levels_this_build_writes_hold_exactly_the_preferred_wraps_to_a_key():
-    """One level for a vault's keys and one for a note's, and no level that holds both."""
+    """One level for a vault's keys, one for a note's and one for the calendar's, and no level that holds two."""
     r = crypto_suites.REGISTRY
-    notes = ("wrap-note", "wrap-notelink", "wrap-notecopy")
-    assert all(len({r.by_name(n).kind in notes for n in level.suites}) == 1 for level in r.wrap_order)
-    for of_notes, name, hybrid in ((False, "p384-v2", "mlkem1024-p384-v3"),
-                                   (True, "note-p384-v4", "note-mlkem1024-p384-v4")):
+    of = {**dict.fromkeys(("wrap-note", "wrap-notelink", "wrap-notecopy"), "notes"),
+          **dict.fromkeys(("wrap-event", "wrap-answer", "wrap-book", "wrap-roster"), "calendar")}
+    assert all(len({of.get(r.by_name(n).kind) for n in level.suites}) == 1 for level in r.wrap_order)
+    for whose, name, hybrid in ((None, "p384-v2", "mlkem1024-p384-v3"),
+                                ("notes", "note-p384-v4", "note-mlkem1024-p384-v4"),
+                                ("calendar", "calendar-p384-v4", None)):
         preferred = {s.name for s in r.suites if s.kind.startswith("wrap-") and s.key_suite is not None
-                     and s.status == "preferred" and (s.kind in notes) == of_notes}
+                     and s.status == "preferred" and of.get(s.kind) == whose}
         written = [level for level in r.wrap_order if set(level.suites) == preferred]
         assert [(level.name, level.post_quantum) for level in written] == [(name, False)]
-        assert r.wrap_level(hybrid).post_quantum
+        assert hybrid is None or r.wrap_level(hybrid).post_quantum
     assert [level.name for level in r.wrap_order if level.post_quantum] == ["mlkem1024-p384-v3",
                                                                             "note-mlkem1024-p384-v4"]
 

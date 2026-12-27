@@ -93,10 +93,10 @@ NOTE_HYBRID_WRITER = False
 # Nor does any page send a copy of an encrypted note to somebody else.
 NOTE_COPY_KIND = "wrap-notecopy"
 NOTE_COPY_WRITER = False
-# The wraps of what the calendar seals: a level of their own too, and no setting of a vault names it. A page writes them
-# from the release in which the calendar's texts are saved (app/core/calendar_format.py, READY): the two go together.
+# The wraps of what the calendar seals: a level of their own too, and no setting of a vault names it. The calendar's
+# page writes them where the calendar's texts are saved (app/core/calendar_format.py, READY): the two go together.
 CALENDAR_KINDS = ("wrap-event", "wrap-answer", "wrap-book", "wrap-roster")
-CALENDAR_WRITER = False
+CALENDAR_WRITER = True
 
 # Whether anything reads these settings to choose what to write. Not in this release.
 IN_EFFECT = False

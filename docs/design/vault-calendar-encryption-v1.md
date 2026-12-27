@@ -1,9 +1,9 @@
 # The calendar's texts, encrypted in the browser: the format
 
 **Status: frozen since 26 December 2026.** No field, no order and no bound changes any more; what comes later is added
-as 3.5 says. **Nothing is stored in it yet.** The server checks and, where the vault may read an event too, opens these
-texts (`app/core/calendar_format.py`); the page makes and reads the blocks (`static/js/calendar_text.js`). Every write
-is refused until the wraps of section 4 are in the browser's library and in the registry.
+as 3.5 says. The server checks and, where the vault may read an event too, opens these
+texts (`app/core/calendar_format.py`); the page makes and reads the blocks (`static/js/calendar_text.js`) and wraps
+their keys (`static/js/calendar_keys.js`).
 
 What people write in an event, in a note to their answer and in their own calendar is encrypted in their browser,
 under a new key at every save. The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. What

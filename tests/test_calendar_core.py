@@ -2,8 +2,8 @@
 database with its foreign keys enforced: who may see, change and answer an event, what a write must name, whose keys go
 with it, and what a page is told. tests/test_calendar_reach.py: whom one may invite, who hears of whom, the limits.
 
-The sealed texts here are a stand-in of the test's own (``Toy``): the bytes the calendar's pages write are not settled
-in this build, which therefore stores none (test_nothing_is_stored_while_the_format_is_not_settled).
+The sealed texts here are a stand-in of the test's own (``Toy``). What the calendar's pages write is tested with the
+page itself (test_calendar_keys_js.py, test_ui_calendar_window.py) and against the vectors (test_calendar_vectors.py).
 """
 import base64
 import hashlib
@@ -532,9 +532,10 @@ def test_an_event_without_its_organiser_among_its_people_is_none(w):
             assert _refused(cal.create, db, _me(db, who), uuid.uuid4(), save, scope=SCOPE) == (422, code)
 
 
-def test_nothing_is_stored_while_the_format_is_not_settled(w, monkeypatch):
+def test_nothing_is_stored_where_the_build_does_not_save_the_texts(w, monkeypatch):
     monkeypatch.undo()
-    assert cf.READY is False
+    assert cf.READY is True, "this build saves them"
+    monkeypatch.setattr(cf, "READY", False)
     for kind in cf.MOST:
         with pytest.raises(cf.NotReady):
             cf.text_of(kind, Toy.seal("x"))

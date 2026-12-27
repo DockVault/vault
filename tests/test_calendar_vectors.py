@@ -359,16 +359,15 @@ def test_the_server_knows_a_wrap_by_its_eight_bytes_and_its_length():
 # --------------------------------------------------------------------------- the document
 
 def test_the_registry_holds_the_four_wraps_under_the_same_numbers_and_names():
-    """The web app's library reads and makes them; no page writes one before the calendar's texts are saved, and both
-    are said in one release."""
+    """The calendar's page writes them, so they are what the registry prefers, and the two switches say the same."""
     held = {suite.kind: suite for suite in REGISTRY.suites if suite.kind in ref.WRAPS}
     assert {kind: (int(suite.id, 16), suite.name, suite.key_suite, suite.status) for kind, suite in held.items()} == {
-        kind: (wrap.suite, wrap.name, "dv-key-p384", "allowed") for kind, wrap in ref.WRAPS.items()}
+        kind: (wrap.suite, wrap.name, "dv-key-p384", "preferred") for kind, wrap in ref.WRAPS.items()}
     assert {kind: (suite.params["purpose"], suite.params["hkdf_info"].encode(), suite.params["length"])
             for kind, suite in held.items()} == {
         kind: (wrap.purpose, wrap.label, 165) for kind, wrap in ref.WRAPS.items()}
     assert set(crypto_policy.CALENDAR_KINDS) == set(ref.WRAPS)
-    assert crypto_policy.CALENDAR_WRITER is cf.READY
+    assert crypto_policy.CALENDAR_WRITER is cf.READY is True
     level = REGISTRY.wrap_level("calendar-p384-v4")
     assert set(level.suites) == {wrap.name for wrap in ref.WRAPS.values()}
     assert level.name not in crypto_policy.wrap_levels(), "a setting of a vault can name the calendar's wraps"
