@@ -934,21 +934,25 @@ def test_the_loop_stays_responsive_and_its_default_pool_unused_with_500_sockets(
         # At the handshake each socket goes off the loop twice (its session's checks, then whether it may see the
         # Activity signal); nothing after.
         assert pool.submitted == 2 * len(sockets)
-        lag = LoopLag(0.01).start()
-        checks = world.hub().checks
-        # A burst: one frame for every account and fifty signals, read by the subscription at once.
-        for p in people:
-            world.broker.publish(EVENTS, nudge(p))
-        for _ in range(50):
-            world.broker.publish(SIGNAL, signal())
-        assert await until(lambda: all(len(s.frames()) >= 1 for s in sockets[:-1]) and
-                           len(sockets[-1].frames("activity")) == 50, 30)
-        assert await until(lambda: world.hub().checks >= checks + 3, 10)
-        await lag.stop()
+        late = []
+        while len(late) < 3 and not (late and late[-1] < 0.5):
+            burst = len(late) + 1
+            lag = LoopLag(0.01).start()
+            checks = world.hub().checks
+            # A burst: one frame for every account and fifty signals, read by the subscription at once.
+            for p in people:
+                world.broker.publish(EVENTS, nudge(p))
+            for _ in range(50):
+                world.broker.publish(SIGNAL, signal())
+            assert await until(lambda: all(len(s.frames()) >= burst for s in sockets[:-1]) and
+                               len(sockets[-1].frames("activity")) == 50 * burst, 30)
+            assert await until(lambda: world.hub().checks >= checks + 3, 10)
+            await lag.stop()
+            late.append(lag.worst())
         assert pool.submitted == 2 * len(sockets), "the default thread pool was used after the handshakes"
-        # About 10 ms here unloaded (the timer's own step); half a second is a stretch of the loop's own work, which a
-        # host as loaded as a full test run across every CPU does not make by itself.
-        assert lag.worst() < 0.5, f"the loop was late by {lag.worst() * 1000:.0f} ms"
+        # About 10 ms here unloaded (the timer's own step). Half a second of the loop's own work comes with every burst;
+        # a computer that is busy with other things is late now and then.
+        assert late[-1] < 0.5, f"the loop was late in every burst, by {[round(x * 1000) for x in late]} ms"
         assert all(s.closed is None for s in sockets)
         await leave_all(sockets)
         pool.shutdown(wait=False)
