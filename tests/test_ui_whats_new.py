@@ -141,7 +141,8 @@ def _told_all(page: Page, administrators: bool):
 
 def _fits(page: Page, inside: str, where: str):
     """Nothing wider than the screen, and nothing of ``inside`` cut off at its sides."""
-    assert page.evaluate(OVERFLOW_JS) == [], where
+    wide = page.evaluate(OVERFLOW_JS)
+    assert not wide, f"{where}: {wide}"
     cut = page.evaluate("""(sel) => { const w = document.documentElement.clientWidth;
         const out = (r) => r.width && (r.right > w + 1 || r.left < -1);
         return Array.from(document.querySelectorAll(sel + ', ' + sel + ' *'))
@@ -203,8 +204,9 @@ def test_the_entry_stands_on_its_own_at_the_foot_of_the_menu(page: Page, person,
     expect(entry).to_be_in_viewport(ratio=1)        # without any scrolling, also where the menu is longer than the window
     rail, at = page.locator("#sidebar").bounding_box(), entry.bounding_box()
     assert 0 <= rail["y"] + rail["height"] - at["y"] - at["height"] <= 16, (rail, at)
-    others = page.locator("#sidebar nav .sidebar-item:visible").all()
-    assert len(others) >= 5
+    others = page.locator("#sidebar nav .sidebar-item:visible")
+    expect(others.nth(4)).to_be_visible()           # what depends on the vault's settings comes in a moment later
+    others = others.all()
     # What goes on under it does not show through.
     assert not re.search(r"rgba\(.*, 0(\.\d+)?\)|/ 0?\.\d+\)", foot.evaluate("e => getComputedStyle(e).backgroundColor"))
     for other in others:                            # and nothing of the menu stays behind it
@@ -227,8 +229,9 @@ def test_in_a_very_low_window_the_foot_leaves_the_menu_its_room(page: Page, pers
         expect(page.locator("#sidebar")).to_be_in_viewport()
     foot = page.locator("#sidebar .sidebar-foot")
     assert foot.evaluate("e => getComputedStyle(e).position") == "static"
-    others = page.locator("#sidebar nav .sidebar-item:visible").all()
-    assert len(others) >= 5
+    others = page.locator("#sidebar nav .sidebar-item:visible")
+    expect(others.nth(4)).to_be_visible()           # what depends on the vault's settings comes in a moment later
+    others = others.all()
     for item in [*others, page.locator("#nav-whats-new")]:
         item.click(trial=True, timeout=5000)        # scrolled to, and nothing stands over it
     page.click("#nav-whats-new")
