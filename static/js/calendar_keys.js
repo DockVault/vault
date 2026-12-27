@@ -54,7 +54,10 @@
         async function own() {
             const key = privateKey();
             const half = key && lib.ownPublicKey(key);
-            if (!half) return null;
+            if (!half) {
+                mine = null;                        // locked: nothing here holds the private key any longer
+                return null;
+            }
             if (!mine || mine.of !== key) {
                 const point = new Uint8Array(await lib._crypto().kem('key').publicToRaw(half));
                 mine = { of: key, point, sha384: await sha384(point) };
@@ -176,9 +179,13 @@
         // Somebody's public key as the server gave it, looked at: its hash, and the fingerprint its owner sees under
         // "Your account", worked out from the very key that will be used.
         async function look(point64) {
-            const point = fromBase64(point64);
-            const pem = await lib.exportPublicKeyPEM(await lib._crypto().kem('key').publicFromRaw(point));
-            return { point, sha384: await sha384(point), fingerprint: await fingerprint(pem) };
+            try {
+                const point = fromBase64(point64);
+                const pem = await lib.exportPublicKeyPEM(await lib._crypto().kem('key').publicFromRaw(point));
+                return { point, sha384: await sha384(point), fingerprint: await fingerprint(pem) };
+            } catch (error) {
+                throw judged(error);                // no key this page can use: that event's trouble alone
+            }
         }
 
         return { own, seal, open, fromLater, again, look };

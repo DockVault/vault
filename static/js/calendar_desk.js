@@ -365,10 +365,11 @@
             const found = {};
             if (!ids.length) return found;
             for (const one of (await api('POST', '/calendar/public-keys', { people: ids })).keys) {
-                found[one.id] = one.public_key ? {
-                    ...await keys.look(one.public_key), set_up: one.registered_at,
-                    flagged: one.registered_after_admin_change === true,
-                } : null;
+                // One nobody can use is none: the others' events and keys are not held up by it.
+                const key = one.public_key ? await keys.look(one.public_key).catch(() => null) : null;
+                found[one.id] = key && {
+                    ...key, set_up: one.registered_at, flagged: one.registered_after_admin_change === true,
+                };
             }
             return found;
         }

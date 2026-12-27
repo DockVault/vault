@@ -170,7 +170,25 @@ def test_a_person_whose_key_was_not_found_gets_no_wrap(seen):
 
 
 def test_nothing_is_handed_over_that_does_not_open_again_or_while_the_key_is_closed(seen):
-    assert seen["not_read_back"] == {"why": "damaged"}
+    assert seen["not_read_back"] == seen["not_what_was_meant"] == {"why": "damaged"}
     assert seen["closed"]["own"] is None
     assert seen["no_half"] == {"why": "locked"}
     assert seen["closed"]["open"] == seen["closed"]["seal"] == {"why": "locked"}
+
+
+def test_no_key_of_a_text_stays_where_the_page_had_it(seen):
+    """Mutations: seal() or open() leaves the bytes of the key as they were."""
+    assert seen["keys_held"] == [False, False]
+
+
+def test_a_browser_without_cryptography_is_no_damage(seen):
+    assert seen["no_cryptography"] == [None, "CRYPTO_UNAVAILABLE"]
+
+
+def test_a_key_nobody_can_use_says_why(seen):
+    """An error without a reason would end the reading of every other event of the page."""
+    assert seen["odd_key"] == [{"why": "damaged"}] * 4
+
+
+def test_a_new_key_of_the_same_person_is_seen_without_loading_the_page_again(seen):
+    assert seen["another_key"] is True

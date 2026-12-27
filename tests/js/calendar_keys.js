@@ -26,7 +26,7 @@ async function person({ id, scalar, point }) {
     const whole = await crypto.subtle.importKey('jwk', secret, curve, true, ['deriveBits']);
     const lib = new Library();
     const privateKey = await lib.importPrivateKeyPEM(await lib.exportPrivateKeyPEM(whole), false);
-    const has = { open: true };
+    const has = { open: true, key: privateKey };
     const keys = CalendarKeys.make({
         lib, me: id, privateKey: () => (has.open ? privateKey : null), fingerprint: async (pem) => pem.split("\n")[0],
     });
@@ -79,6 +79,49 @@ async function person({ id, scalar, point }) {
     out.not_read_back = await answerOf(who.ada.keys.seal('event', event.words,
         { ...event.place, people: [{ id: who.ada.id }] }));
     delete who.ada.lib.wrapKeyFor;
+    // Nor is one that opens as something else than what was meant.
+    const encrypt = who.ada.lib.encryptFileV2.bind(who.ada.lib);
+    const other = CalendarText.block('event', { ...event.words, title: 'Something else' }, event.place);
+    who.ada.lib.encryptFileV2 = (block, ...rest) => encrypt(other, ...rest);
+    out.not_what_was_meant = await answerOf(who.ada.keys.seal('event', event.words,
+        { ...event.place, people: [{ id: who.ada.id }] }));
+    delete who.ada.lib.encryptFileV2;
+
+    // Every key of a text that went through the page's hands is overwritten when it is done with it.
+    const held = [];
+    const random = crypto.getRandomValues.bind(crypto);
+    crypto.getRandomValues = (array) => {
+        const got = random(array);
+        if (got.length === 32) held.push(got);
+        return got;
+    };
+    const again = await who.ada.keys.seal('event', event.words, { ...event.place, people: [{ id: who.ada.id }] });
+    delete crypto.getRandomValues;
+    const unwrap = who.ada.lib.unwrapKeyFrom.bind(who.ada.lib);
+    who.ada.lib.unwrapKeyFrom = async (...all) => { const raw = await unwrap(...all); held.push(raw); return raw; };
+    await who.ada.keys.open('event', { text: again.text, key: again.keys[who.ada.id].key }, event.place);
+    delete who.ada.lib.unwrapKeyFrom;
+    out.keys_held = held.map((raw) => raw.some((byte) => byte !== 0));
+
+    // A browser that cannot do it says so: that is no damage of the text.
+    who.ada.lib.unwrapKeyFrom = async () => { throw Object.assign(new Error('no'), { code: 'CRYPTO_UNAVAILABLE' }); };
+    out.no_cryptography = await who.ada.keys.open('event', { text: mine.text, key: mine.keys[who.ada.id].key },
+        event.place).catch((error) => [error.why || null, error.code]);
+    delete who.ada.lib.unwrapKeyFrom;
+
+    // A key nobody can use, and a page whose person sets up a new key without loading it again.
+    out.odd_key = [];
+    for (const odd of ['', 'not base64', b64(who.bob.raw.slice(1)),
+        b64(who.bob.raw.map((b, i) => (i === 96 ? b ^ 1 : b)))]) {
+        out.odd_key.push(await answerOf(who.ada.keys.look(odd)));
+    }
+    const now = { key: who.ada.has.key };
+    const changing = CalendarKeys.make({ lib: who.ada.lib, me: who.ada.id, privateKey: () => now.key,
+        fingerprint: async () => '' });
+    const first_key = (await changing.own()).sha384;
+    const next = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-384' }, true, ['deriveBits']);
+    now.key = await who.ada.lib.importPrivateKeyPEM(await who.ada.lib.exportPrivateKeyPEM(next.privateKey), false);
+    out.another_key = (await changing.own()).sha384 !== first_key;
 
     const refused = (work) => work.then(() => 'taken', (error) => error.code || String(error.stack));
     const ada = { id: who.ada.id };
