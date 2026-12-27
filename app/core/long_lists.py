@@ -44,7 +44,8 @@ What it takes, and what keeps anybody from taking it all:
 
 A list that waits WAIT_SECONDS for its room, for its turn or for a place in memory is answered busy (hash_slots.Busy:
 503 with Retry-After and the reason "busy") before its first byte, and the page asks again. While it waits it holds no
-database connection, no thread and no list of rows. One whose client has left waits no longer.
+database connection, no thread and no list of rows. One whose client has left waits no longer. One that stands ready
+has a thread and its place, but no connection either, and waits as long at most for the part that is made.
 """
 import asyncio
 import collections
@@ -479,16 +480,22 @@ class Lists:
     def _after_the_other(self, make: Callable, gone, loop):
         """What ``make`` returns, once the part before it is made and ``loop`` has come round since. Both waits are in a
         thread of off_loop's pool, in no more of them than READY says, and before ``make`` opens its session: they hold
-        no connection. A loop that does not come round is not waited for longer than ROUND_SECONDS."""
-        with self._at_work:
+        no connection. The part before it is waited for no longer than a turn is, and then it is busy; a loop that does
+        not come round no longer than ROUND_SECONDS, and then it is made."""
+        if not self._at_work.acquire(timeout=WAIT_SECONDS):
+            raise hash_slots.Busy("the long list before this one took too long")
+        try:
             self._came_round.wait(ROUND_SECONDS)
             if gone is not None:
                 _go_on(gone)
-            self._came_round.clear()
+            # Its own: what the loop is told late of the part before is not taken for a round since this one.
+            came_round = self._came_round = threading.Event()
             try:
                 return make()
             finally:
-                loop.call_soon_threadsafe(self._came_round.set)
+                loop.call_soon_threadsafe(came_round.set)
+        finally:
+            self._at_work.release()
 
 
 _lists: Optional[Lists] = None

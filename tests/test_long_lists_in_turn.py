@@ -898,6 +898,46 @@ def test_a_part_that_waits_in_its_thread_has_opened_nothing_and_lets_the_next_go
     assert not places.held and not lists._makers and not lists._at_work.locked()
 
 
+def test_who_stands_ready_waits_for_the_part_that_is_made_as_long_as_for_a_turn(monkeypatch):
+    """(without an end: whoever waits in the line is told "busy" in time, and those that stand ready are not)"""
+    monkeypatch.setattr(ll, "WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(ll, "ROUND_SECONDS", 30)
+    lists, places = _lists(ready=3)
+    begun, go_on = threading.Event(), threading.Event()
+
+    def takes_long():
+        begun.set()
+        assert go_on.wait(10)
+        return 1
+
+    async def go():
+        one = asyncio.ensure_future(lists.made(takes_long, "ada", 1))
+        await _until(begun.is_set)
+        others = asyncio.gather(*(lists.made(lambda: 2, who, 1) for who in ("ben", "cy")), return_exceptions=True)
+        told = await asyncio.wait_for(others, 5)
+        assert [type(each) for each in told] == [hash_slots.Busy] * 2
+        assert places.held == 1 and lists._at_work.locked(), "the one that is made goes on"
+        go_on.set()
+        assert await one == 1
+        assert await asyncio.wait_for(lists.made(lambda: 3, "ben", 1), 5) == 3
+    run_coroutine(go())
+    assert not places.held and not lists._makers and not lists._at_work.locked()
+
+
+def test_the_round_of_the_loop_is_one_since_the_last_part_was_made(monkeypatch):
+    """Also after a wait for it that ran out. (what the loop is told late of the part before is taken for a round since
+    this one: the next is begun at once, while others wait for the loop)"""
+    monkeypatch.setattr(ll, "ROUND_SECONDS", 0.2)
+    lists, told = _lists()[0], []
+    loop = SimpleNamespace(call_soon_threadsafe=told.append)           # it comes round where the test says so
+    assert lists._after_the_other(lambda: 1, None, loop) == 1
+    began = time.monotonic()
+    assert lists._after_the_other(lambda: told.pop(0)() or 2, None, loop) == 2         # the round of the first, late
+    assert lists._after_the_other(lambda: 3, None, loop) == 3
+    assert time.monotonic() - began > 0.35, "each of the two waited for its own"
+    assert len(told) == 2 and not lists._at_work.locked()
+
+
 def test_the_lists_leave_threads_and_connections_for_the_others(monkeypatch):
     """With all their turns taken, by lists that wait in their threads. (as many as there are of those kept beside the
     transfers for everything else: then a sign-in, an upload's end or the check of the vault's health is told "busy")"""

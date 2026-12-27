@@ -21,7 +21,8 @@ waits for it:
 
 Three rules for what is run here, which every caller keeps:
 
-- ``fn`` must not need the event loop (no awaiting, no loop-bound objects);
+- ``fn`` must not need the event loop (no awaiting, no loop-bound objects). A part of a long list waits for the loop
+  to come round, and is made without it after three seconds (app/core/long_lists.py);
 - work on the request's database session (``run_to_end_on_session``) runs only under a transfer slot (an
   upload's completion, a copy, a move to another vault, a folder copy: app/core/transfer_admission.py; a move
   within one vault is a reparent, which copies no bytes, takes no slot and runs on the loop), taken while the request
