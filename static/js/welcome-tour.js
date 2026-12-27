@@ -439,7 +439,7 @@
         // carries on from where it stopped.
         const tray = add(el('div', 'wt-p-tray'),
             add(el('div', 'wt-p-trayhead'), el('span', null, 'Uploads · 1 active'), icon('x')),
-            uploadRow('Drawings.zip', 'Failed to fetch', 41, 'error', ['play', 'x']),
+            uploadRow('Drawings.zip', 'The vault could not be reached.', 41, 'error', ['play', 'x']),
             uploadRow('Site survey.mp4', 'Uploading · 64% · 1.9 GB', 64, null, ['pause', 'x']),
             uploadRow('Kick-off notes.pdf', 'Done · 100% · 1.2 MB', 100, 'done', []));
         return add(win, drop, tray);

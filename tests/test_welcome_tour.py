@@ -1116,8 +1116,10 @@ out({
     has = lambda key, *words: [w for w in words if w not in got[key]]    # noqa: E731
     lacks = lambda key, *words: [w for w in words if w in got[key]]      # noqa: E731
     # Uploads: the tray's own words; a failed upload says why and offers Resume (it does not resume by itself).
+    away = "The vault could not be reached."
+    assert f"const VAULT_NOT_REACHED = '{away} Resume" in (ROOT / "static/js/app.js").read_text(encoding="utf-8")
     assert not has("upload", "Drop files here to upload", 'or click "Upload File" button', "Uploads · 1 active",
-                   "Failed to fetch", "Uploading · 64% · 1.9 GB", "Done · 100% · 1.2 MB")
+                   away, "Uploading · 64% · 1.9 GB", "Done · 100% · 1.2 MB")
     assert not lacks("upload", "Connection lost", "resuming")
     # The vault cards count files and members (no size), and the prompt is the app's, with its buttons.
     assert not has("zk", "Zero-knowledge", "•• files", "•• members", "Unlock encryption key",
