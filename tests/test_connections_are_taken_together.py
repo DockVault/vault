@@ -103,7 +103,8 @@ def test_after_a_stop_nobody_listens_and_what_goes_on_is_answered(tls):
                 time.sleep(0.01)
             except OSError as exc:
                 refused = exc.errno
-                break
+                if refused != errno.ECONNRESET:     # that one had been taken in at the moment the listeners closed
+                    break
         assert refused == errno.ECONNREFUSED and server.thread.is_alive()
         with socket.socket() as again:
             again.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
