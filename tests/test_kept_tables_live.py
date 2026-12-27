@@ -119,7 +119,14 @@ def test_every_hold_trigger_is_there_and_enable_always():
                     # The chats' (app/core/kept_chats.py).
                     "trg_chat_messages_keep_text": "chat_messages:A",
                     **{f"trg_{table}_{what}": f"{table}:A" for what in ("keep", "hold_truncate")
-                       for table in ("chat_messages", "chat_attachments", "chat_conversations", "chat_members")}}
+                       for table in ("chat_messages", "chat_attachments", "chat_conversations", "chat_members")},
+                    # The calendar's (app/core/kept_calendar.py). An event's times go with the event's row.
+                    **{f"trg_{table}_{what}": f"{table}:A" for what in ("keep", "hold_truncate")
+                       for table in ("calendar_events", "calendar_people", "calendar_past_people", "calendar_answers",
+                                     "item_key_copies")},
+                    "trg_calendar_times_hold_truncate": "calendar_times:A",
+                    "trg_calendar_events_keep_delete": "calendar_events:A",
+                    "trg_calendar_answers_keep_delete": "calendar_answers:A"}
 
 
 def _kept(file_id):

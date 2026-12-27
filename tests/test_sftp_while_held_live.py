@@ -3,7 +3,7 @@ on a throwaway database of the stack's server: with nothing held nobody is told 
 once a hold keeps a file's old name, every active administrator gets one notice in the app, and asking again the same
 day writes no second one. On a database whose kept tables a start skipped, the check fails, and Postgres aborts the
 transaction it fails in: the pruner's legal_holds job still commits what it did before the check and still purges,
-the files and the chats a hold kept.
+the files, the chats and the calendars a hold kept.
 test_sftp_while_held.py covers the rest offline.
 """
 import pytest
@@ -48,7 +48,7 @@ print(json.dumps(out))
 
 
 NO_KEPT_TABLES = PREAMBLE_WITHOUT_KEPT_TABLES + r'''
-from app.core import kept_chats, legal_holds, retention
+from app.core import kept_calendar, kept_chats, legal_holds, retention
 
 def lapse_due(session, when):
     session.execute(text("INSERT INTO system_settings (key, value) VALUES ('cond-lapsed', '{}')"))
@@ -58,6 +58,7 @@ legal_holds.lapse_due = lapse_due
 legal_holds.prompt_reviews = lambda session, when: None
 legal_holds.purge = lambda *a, **k: purged.append("files")
 kept_chats.purge = lambda *a, **k: purged.append("chats")
+kept_calendar.purge = lambda *a, **k: purged.append("calendars")
 out = {}
 try:
     retention.run_legal_holds(retention.Pass(SessionLocal, now=now))
@@ -93,4 +94,4 @@ def test_the_administrators_hear_of_an_sftp_server_of_another_version_while_a_ho
 def test_a_check_that_fails_on_postgres_leaves_the_rest_of_the_pass(throwaway_whose_errors_are_expected):
     out = run_in(throwaway_whose_errors_are_expected, NO_KEPT_TABLES)
     assert out["kept_tables"] is False, "a start that skipped the kept tables"
-    assert out["raised"] is None and out["lapsed"] == 1 and out["purged"] == ["files", "chats"]
+    assert out["raised"] is None and out["lapsed"] == 1 and out["purged"] == ["files", "chats", "calendars"]
