@@ -548,6 +548,14 @@ def test_a_text_or_a_wrap_no_page_writes_is_refused(w):
         with w.factory() as db:
             assert _refused(cal.create, db, _me(db, w.ada), uuid.uuid4(),
                             cal.Save(**{**save.__dict__, "people": people}), scope=SCOPE) == (422, "not_sealed"), wrong
+    # The key of the organiser's own list is looked at like everybody's: an event's is none, nor one for another key.
+    mine = save.list.key[1]
+    for wrong, why in (((wrap_for(w.ada), mine), (422, "not_sealed")), (("x", mine), (422, "not_sealed")),
+                       ((save.list.key[0], w.key[w.bob]), (409, "keys_changed"))):
+        listed = cal.Listed(**{**save.list.__dict__, "key": wrong})
+        with w.factory() as db:
+            assert _refused(cal.create, db, _me(db, w.ada), uuid.uuid4(), cal.Save(**{**save.__dict__, "list": listed}),
+                            scope=SCOPE) == why, wrong
     assert [r["id"] for r in _rows(w, "calendar_events")] == [done.id]
 
 

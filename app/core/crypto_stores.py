@@ -152,7 +152,9 @@ STORES: Tuple[Store, ...] = (
            "The key of an answer to an invitation for the event's organiser"),
           ("calendar_answers", "sealed_own_key", "wrap-answer", 0x0b,
            "The key of an answer to an invitation for whoever answered"),
-          ("calendar_books", "sealed_key", "wrap-book", 0x0c, "The key of a person's own calendar for themselves"))),
+          ("calendar_books", "sealed_key", "wrap-book", 0x0c, "The key of a person's own calendar for themselves"),
+          ("calendar_events", "list_key", "wrap-roster", 0x11,
+           "The key of an organiser's own list of who can open an event"))),
     Store(
         "vault_key_proofs", "sealed_private_key", ("wrap-proofkey",), HEADER, CLIENT,
         purpose=0x07,
@@ -236,8 +238,8 @@ NOT_STORES: Tuple[NotAStore, ...] = (
     NotAStore("item_key_copies", "sealed_key", "field-seal",
               "The server's copy of the key of an item a browser sealed, under a key the server derives."),
     *(NotAStore(table, column, "content-zk", "A text sealed in a browser, which the server keeps as it came.")
-      for table, column in (("calendar_events", "sealed_text"), ("calendar_answers", "sealed_note"),
-                            ("calendar_books", "sealed_text"))),
+      for table, column in (("calendar_events", "sealed_text"), ("calendar_events", "list_text"),
+                            ("calendar_answers", "sealed_note"), ("calendar_books", "sealed_text"))),
     # What a legal hold keeps of the calendar (app/core/kept_calendar.py): the same values, copied as they were.
     NotAStore("held_item_key_copies", "sealed_key", "field-seal",
               "The server's copy of the key of an item a browser sealed, under a key the server derives, kept by a "
@@ -245,9 +247,11 @@ NOT_STORES: Tuple[NotAStore, ...] = (
     *(NotAStore(table, column, None, "The key of what a person's browser sealed, wrapped there for one person, kept by "
                                      "a legal hold.")
       for table, column in (("held_calendar_people", "sealed_key"), ("held_calendar_answers", "sealed_organiser_key"),
-                            ("held_calendar_answers", "sealed_own_key"), ("held_calendar_past_people", "sealed_key"))),
+                            ("held_calendar_answers", "sealed_own_key"), ("held_calendar_past_people", "sealed_key"),
+                            ("held_calendar_events", "list_key"))),
     *(NotAStore(table, column, "content-zk", "A text sealed in a browser, kept by a legal hold as it came.")
-      for table, column in (("held_calendar_events", "sealed_text"), ("held_calendar_answers", "sealed_note"))),
+      for table, column in (("held_calendar_events", "sealed_text"), ("held_calendar_events", "list_text"),
+                            ("held_calendar_answers", "sealed_note"))),
     NotAStore("notes", "title", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("notes", "body", "field-seal", "Text sealed under a key the server derives."),
     NotAStore("notes", "sealed_text", "content-zk",

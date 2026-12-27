@@ -47,6 +47,8 @@ _KEY_BLOBS = {("vaults", "team_key"), ("vaults", "member_keys")}
 _SEALED_UNDER_A_PLAIN_NAME = {
     ("notes", "title"), ("notes", "body"), ("note_public_links", "title_snapshot"),
     ("note_public_links", "body_snapshot"), ("email_profiles", "smtp_password"),
+    ("calendar_events", "list_text"), ("calendar_events", "list_key"),
+    ("held_calendar_events", "list_text"), ("held_calendar_events", "list_key"),
 }
 
 # The kinds whose suites protect a key: every wrap kind, the envelope, and a Standard vault's sealed key.
@@ -208,10 +210,10 @@ def test_every_kind_named_is_a_registry_kind():
 def test_every_wrap_kind_has_a_store_and_every_store_holds_a_wrap():
     usable = {k for k in _KEY_KINDS if any(s.usable for s in REGISTRY.of_kind(k))}
     assert {"wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken", "envelope"} <= usable
-    # The browser's library makes and opens the key of a copy sent to somebody else and of the list of an event's
-    # people; no page does yet, and no column takes one. Whoever adds the column takes the kind out here.
+    # The browser's library makes and opens the key of a copy sent to somebody else; no page does yet, and no column
+    # takes one. Whoever adds the column takes the kind out here.
     without = sorted(k for k in usable if not crypto_stores.stores_of_kind(k))
-    assert without == ["wrap-notecopy", "wrap-roster"], \
+    assert without == ["wrap-notecopy"], \
         f"registry kinds that protect a key with no store in app/core/crypto_stores.py: {without}"
     for s in STORES:
         assert set(s.kinds) <= _KEY_KINDS, f"{s.table}.{s.column} holds {s.kinds}, which protect no key"
