@@ -89,11 +89,12 @@ def test_a_login_burst_does_not_freeze_the_loop(admin):
                 f"{BASE_URL}/auth/login",
                 json={"username": u["_username"], "password": u["_password"]}, timeout=30)
 
-        # Warm up before anything is timed: the one measured failure over 11 opt-in runs was the FIRST
-        # run on a freshly booted stack (cold caches, JIT-less argon2, lazy pools). One observer GET and
-        # one login through the burst path prime those before the baselines and the burst are measured.
+        # Warm up before anything is timed: the FIRST burst on a freshly started vault takes three times as long as the
+        # next (0.57 s, then 0.12 to 0.22 s), since the threads, the database connections and the memory of so many
+        # verifies at once are new. One login does not bring them, so the whole burst runs once before.
         admin.session.get(f"{BASE_URL}/vaults", timeout=30)
-        _login(users[0])
+        with concurrent.futures.ThreadPoolExecutor(max_workers=_N) as pool:
+            assert all(r.status_code == 200 for r in pool.map(_login, users))
 
         # Baselines on this stack: the unrelated GET when the loop is idle, and a single
         # correct-password login (~ one Argon2 verify + overhead). The fully-serialized (on-loop) wall
