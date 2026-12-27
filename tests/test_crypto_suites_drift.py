@@ -12,9 +12,11 @@ writes. Each test here fails on a different way for them to drift apart:
   * a suite in use comes to have another key type, other components, other params (a whole number
     among them) or another body, or goes back to reserved;
   * a reserved entry comes to name other algorithms;
-  * the two readers rank the wrap levels differently, or a shipped level moves or changes its suites.
+  * the two readers rank the wrap levels differently, or a shipped level moves or changes its suites;
+  * a number a release gave out stands for something else than in that release, read from the release's own tag: the
+    pins below are changed along with the file, by whoever joins two lines that gave out the same number.
 
-The last three are what "never reused, never changes meaning" means in practice: PINNED below lists every
+The last four are what "never reused, never changes meaning" means in practice: PINNED below lists every
 entry, IN_USE the key type, components and params of every suite in use, BODIES how each wrap in use to a
 key is sealed, and RESERVED_ALGS the algorithms of every reserved one. Adding a suite adds a line there;
 changing a line there is a change of meaning, and it shows.
@@ -706,6 +708,50 @@ def test_the_pins_reuse_no_id_name_or_label():
     names = [p[0] for p in PINNED.values()]
     labels = [p[2] for p in PINNED.values() if p[2] is not None]
     assert len(set(names)) == len(names) and len(set(labels)) == len(labels)
+
+
+def _as_released(entry: dict) -> tuple:
+    """What a number may never lose or change once a release has it. A reserved entry says who it is and its
+    algorithms; its numbers and its body may still be filled in, when it comes into use."""
+    parts = (entry["name"], entry["kind"], entry.get("label"),
+             tuple((c["role"], c["alg"]) for c in entry.get("components", ())))
+    return parts if entry["status"] == "reserved" else (*parts, entry.get("params"), entry.get("body"))
+
+
+def _otherwise(released: list, now: list) -> list:
+    """The entries of ``released`` that ``now`` has no longer, or with another meaning."""
+    here = {entry["id"]: entry for entry in now}
+    wrong = []
+    for entry in released:
+        was, is_ = _as_released(entry), _as_released(here[entry["id"]]) if entry["id"] in here else ()
+        if is_[:len(was)] != was:
+            wrong.append((entry["id"], was, is_))
+    return wrong
+
+
+def test_every_number_a_release_gave_out_means_what_it_meant_there():
+    """Mutations: a released number gets another name, kind, algorithm or purpose; one is taken away."""
+    def git(*words):
+        return subprocess.run(["git", *words], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=60)
+
+    now = json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))["suites"]
+    seen = {}
+    for tag in re.findall(r"^v\d+\.\d+\.\d+$", git("tag", "-l", "v*").stdout, re.M):
+        old = git("show", f"{tag}:docs/crypto-suites.json")
+        if old.returncode == 0:
+            seen[tag] = _otherwise(json.loads(old.stdout)["suites"], now)
+    assert {"v0.38.1", "v0.40.0"} <= set(seen), "this test needs the release tags (a full clone)"
+    assert {tag: wrong for tag, wrong in seen.items() if wrong} == {}
+
+
+@pytest.mark.parametrize("change", [
+    {"name": "dv-another"}, {"kind": "wrap-other"}, {"label": "ANOTHER"}, {"body": "another"},
+    {"components": []}, {"params": {"version": 2, "purpose": 0x7f}}, {"id": "0x7fff"},
+])
+def test_another_meaning_of_a_number_in_use_is_seen(change):
+    (entry,) = [s for s in json.loads(REGISTRY_FILE.read_text(encoding="utf-8"))["suites"] if s["id"] == "0x0203"]
+    assert _otherwise([entry], [entry]) == [] and _otherwise([entry], [{**entry, "summary": "Said better."}]) == []
+    assert [one[0] for one in _otherwise([entry], [{**entry, **change}])] == ["0x0203"]
 
 
 def test_no_reserved_entry_came_to_name_other_algorithms():
