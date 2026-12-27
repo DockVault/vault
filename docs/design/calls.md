@@ -190,9 +190,10 @@ address said beside the offer only can arrive after the first packet from it. Ch
 of which nobody told it, and goes on sending to the old network until nothing has come from there for two and a half
 seconds: the person who changed networks hears nothing for so long. Firefox checks a new way within a few milliseconds,
 so with Firefox offering to Chromium it came to that often, and with an address that came a tenth of a second late,
-every time. One case is left, which is the browser's own: where the way of before was a direct one and the new one goes
-through a router that translates addresses, Chromium takes the new one for the worse of the two, and the sound that it
-sends comes back only after those two and a half seconds.
+every time. That holds where the device comes back on the network it had. The pause stays wherever the browser ranks the
+new way below the old one, which Firefox does with most new addresses, and a direct way always stands above one
+through a router that translates addresses: Chromium then keeps to the old way until those two and a half seconds are
+over. It also stays where Chromium offers to Firefox.
 
 In a group call an offer that nobody has answered is said again as it is, twice at most and with the same number,
 before one with new addresses takes its place: after 20 s for a first connection, after 3 s for one in the place of a

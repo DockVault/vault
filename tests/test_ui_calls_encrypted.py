@@ -714,7 +714,8 @@ def test_another_network_keeps_the_keys_and_the_counters_go_on(two):  # noqa: F8
 def test_the_sound_does_not_stop_while_the_caller_changes_networks(two):  # noqa: F811
     """The addresses of the other network are in the offer itself. Said beside it, they can come after the first packet
     from there: Chromium then goes on sending to the old network for two and a half seconds, and the caller hears
-    nothing. Here those said beside it never come."""
+    nothing. Here those said beside it never come. Not asked where Chromium calls Firefox: that pause is still there,
+    and docs/design/calls.md says so."""
     a, b, cid = two()
     _call(a, b, cid)
     a.wait_for_timeout(1500)
