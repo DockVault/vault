@@ -134,6 +134,21 @@ def test_an_event_deleted_under_a_hold_is_shown_as_the_hold_kept_it(db, people):
     assert out["earlier"] == [] and out["more"] is None
 
 
+def test_somebody_who_left_before_the_deletion_is_not_in_the_deleted_event(db, people):  # noqa: F811
+    """A hold keeps their place when they leave, at the event's revision then: they are not in it at its end. Mutation:
+    everybody kept of the revision, whenever: caught."""
+    event = _event(db, people.otto, people.olga, people.bob)
+    case = _case(db, people, people.olga)
+    db.add(m.HeldCalendarPerson(event_id=event.id, user_id=people.bob.id, revision=1,
+                                added_at=KEPT - timedelta(days=30),
+                                kept_at=KEPT - timedelta(days=1), kept_reason="deleted"))
+    db.query(m.CalendarPerson).filter_by(event_id=event.id, user_id=people.bob.id).delete()
+    db.commit()
+    _deleted(db, event)
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert sorted(p["username"] for p in shown["people"]) == ["olga", "otto"]
+
+
 def test_an_event_changed_after_they_left_is_shown_as_the_version_they_saw(db, people):  # noqa: F811
     """Not the text that came later: the one that stood when they went, as the hold kept it, and nobody else in it.
     Mutation: the version chosen by the latest kept, not theirs: caught."""

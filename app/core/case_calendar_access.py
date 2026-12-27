@@ -615,14 +615,15 @@ def _versions(db, events: List[Theirs]) -> Dict[tuple, object]:
 
 
 def _kept_people(db, events: List[Theirs]) -> Dict[tuple, list]:
-    """{(event, revision): who was in it then, as a legal hold kept them}."""
+    """{(event, revision, kept_at): who was in it when that version went, as a legal hold kept them: by the statement
+    that kept the version. Whoever had left it before then is kept too, at the moment they left."""
     from app.core.models import HeldCalendarPerson as KP
     ids = [e.id for e in events if e.version or e.earlier]
     out: Dict[tuple, list] = {}
     if ids:
-        for row in db.query(KP.event_id, KP.revision, KP.user_id).filter(KP.event_id.in_(ids)).order_by(
+        for row in db.query(KP.event_id, KP.revision, KP.kept_at, KP.user_id).filter(KP.event_id.in_(ids)).order_by(
                 KP.added_at, KP.user_id, KP.kept_at):
-            its = out.setdefault((row.event_id, row.revision), [])
+            its = out.setdefault((row.event_id, row.revision, row.kept_at), [])
             if row.user_id not in its:
                 its.append(row.user_id)
     return out
@@ -681,7 +682,7 @@ def _shown(db, person: uuid.UUID, events: List[Theirs]) -> Tuple[List[dict], Lis
         if v is None:
             who_in, answered = people.get(event.id, ()), (lambda who: said.get((event.id, who), ()))
         else:
-            who_in = then.get((event.id, v.revision), ())
+            who_in = then.get((event.id, v.revision, v.kept_at), ())
             answered = (lambda who, at=v.kept_at: gone.get((event.id, who, at), ())) if v.why != REPLACED else None
 
         def answers(who):
@@ -724,7 +725,7 @@ def _earlier(db, person: uuid.UUID, theirs: Theirs, versions: List[Version]) -> 
                     "cancelled_from": _at(row.cancelled_from), "all_day": bool(row.all_day),
                     "times": [[cf.seconds(start), cf.seconds(end), what] for start, end, what in v.times],
                     "people": [{"id": str(who), "username": names.get(str(who))}
-                               for who in then.get((theirs.id, v.revision), ())] if all_of else None,
+                               for who in then.get((theirs.id, v.revision, v.kept_at), ())] if all_of else None,
                     "people_why": None if all_of else HIDDEN if theirs.until is None else LEFT})
         sealed.append(Sealed(cs.EVENT, theirs.id, v.revision, row.readers or readers.NOBODY, row.sealed_text,
                              row.made_by, (theirs.id,), kept=True))
