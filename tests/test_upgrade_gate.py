@@ -1865,6 +1865,7 @@ def _upgrade_onto_tls(tmp_path, monkeypatch, env_line, kind="plain"):
     monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.40.0", "the running container"))
     monkeypatch.setattr(tool, "_network_gateways", lambda: [])
     monkeypatch.setattr(dv, "docker_engine_kind", lambda *a, **k: kind)
+    monkeypatch.setattr(dv, "docker_desktop", lambda told: told == "desktop")   # on Windows it always says yes
     return tool
 
 
