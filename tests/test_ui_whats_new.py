@@ -41,7 +41,8 @@ RING, WORDS = ".wn-show-ring", ".wn-show-box"
 # What a highlight may need that a personal deployment has: what it does not have, nobody is told of there
 # (app/core/whats_new.py). test_a_personal_deployment_tells_what_these_tests_think asks the vault itself.
 # The people the tests make there may have more vaults and publish links (HOST_GRANTS in tests/conftest.py).
-ON_A_PERSONAL_ONE = {"photos", "chats", "push", "links", "vault-groups", "administration-on-demand"}
+ON_A_PERSONAL_ONE = {"photos", "chats", "push", "links", "vault-groups", "administration-on-demand",
+                     "post-quantum-key"}
 
 
 def _theirs(version, administrators: bool):
