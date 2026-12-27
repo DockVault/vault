@@ -382,7 +382,8 @@ def _server_stops(world, server, c):
     nobody else holds; the loop of a vault's server lets go of it."""
     server.stop()
     for connection in server.server.server_state.connections:
-        getattr(connection.transport, "_buffer", []).clear()
+        if unsent := getattr(connection.transport, "_buffer", None):
+            unsent.clear()
 
 
 ENDS = {"it was read to its end": _reads_on, "its client left": _leaves, "its session ended": _session_ends,
