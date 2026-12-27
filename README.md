@@ -220,6 +220,9 @@ page took, and the smallest size that held.
 | A business of 100, all at work at once | 1 GiB, and four cores | 2 GiB | 4 GB |
 | An enterprise | not measured; start with 4 GiB | | |
 
+The business of 100 is a hundred people who all work without a pause. It holds, but their longest lists, such as the
+chats, then take half a minute and more to come. A hundred people of whom a few work at a time are nearer to the office.
+
 The shipped compose files let the vault take up to 4 GiB, and it sees for itself how much the server has. To hold it to a
 size, change its `mem_limit` in `deploy/docker-compose.secure.yml`.
 
