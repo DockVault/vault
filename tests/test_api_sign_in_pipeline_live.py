@@ -1,7 +1,7 @@
 """The sign-in pipeline on a live stack: the sign-in paths answer as they always did, their tokens carry
-the proofs (``amr``), ``auth_time`` and ``mfa_at``, the audit row names the proofs, and the password
-stage (a sign-in that proved who the person is another way and must add the password) counts wrong
-answers like the form does.
+the proofs (``amr``), ``auth_time``, ``mfa_at`` and until when the sign-in can be kept going (``stay_until``),
+the audit row names the proofs, and the password stage (a sign-in that proved who the person is another way
+and must add the password) counts wrong answers like the form does.
 
 No route reaches the password stage yet (passkeys and single sign-on arrive later), so its token is
 minted inside the API container with the server's own secret and its pending login is written to the
@@ -35,8 +35,8 @@ PENDING_KEYS = {"access_token", "second_factor_required", "enrollment_required",
                 "stage", "pre_auth_token"}
 VERIFY_KEYS = {"access_token", "token_type", "recovery_code_used", "recovery_codes_remaining"}
 ACKNOWLEDGE_KEYS = {"enrolled", "method", "access_token", "token_type"}
-# A session token's claims (every sign-in has an id of its own, which its renewals keep), and what a second kind of
-# factor adds.
+# A session token's claims (every sign-in has an id of its own, which its renewals keep). A second kind of factor adds
+# one, and so does a sign-in that can be kept going (_holds_a_kept_sign_in): a temporary credential's cannot.
 TOKEN_KEYS = {"sub", "username", "session_token", "is_temporary", "amr", "auth_time", "sign_in_id", "exp", "iat"}
 PRE_AUTH_KEYS = {"sub", "username", "stage", "pre_auth", "methods_so_far", "ended", "exp", "iat"}
 
@@ -78,6 +78,14 @@ def _holds_exactly(claims, keys):
     else:
         assert claims.get("aud") == audience, claims
         assert set(claims) == keys | {"aud"}, claims
+
+
+def _holds_a_kept_sign_in(admin, claims, more=frozenset()):
+    """``claims`` are exactly a session token's, ``more``, and until when the sign-in can be kept going: the limit
+    that is set (a day where none is), counted from the sign-in."""
+    _holds_exactly(claims, TOKEN_KEYS | {"stay_until"} | more)
+    hours = admin.get("/settings").json().get("session_renewal_max_hours") or 24
+    assert claims["stay_until"] == claims["auth_time"] + hours * 3600, claims
 
 
 def _near_now(ts):
@@ -127,7 +135,7 @@ def _spent(pid):
     return _db(f"select consumed_at is not null from pending_logins where id = '{pid}'") == "t"
 
 
-def test_a_password_sign_in_answers_as_before_and_its_token_names_the_proof(temp_user):
+def test_a_password_sign_in_answers_as_before_and_its_token_names_the_proof(admin, temp_user):
     c = ApiClient()
     r = c.session.post(LOGIN, json={"username": temp_user["_username"], "password": temp_user["_password"]})
     assert r.status_code == 200, r.text
@@ -136,7 +144,7 @@ def test_a_password_sign_in_answers_as_before_and_its_token_names_the_proof(temp
     assert body["token_type"] == "bearer" and body["is_temporary"] is False and body["is_scoped_temp"] is False
     assert body["user"]["username"] == temp_user["_username"]
     claims = _claims(body["access_token"])
-    _holds_exactly(claims, TOKEN_KEYS)
+    _holds_a_kept_sign_in(admin, claims)
     assert claims["amr"] == ["pwd"] and claims["is_temporary"] is False and _near_now(claims["auth_time"])
     assert claims["sub"] == temp_user["id"] and claims["session_token"]
     me = c.session.get(f"{BASE_URL}/users/me", headers={"Authorization": f"Bearer {body['access_token']}"})
@@ -161,7 +169,7 @@ def test_a_temporary_credential_sign_in_answers_as_before_and_names_the_proof(ad
     assert claims["amr"] == ["pwd"] and claims["is_temporary"] is True and _near_now(claims["auth_time"])
 
 
-def test_a_two_step_sign_in_answers_as_before_plus_the_stage_and_its_token_names_both_proofs(temp_user,
+def test_a_two_step_sign_in_answers_as_before_plus_the_stage_and_its_token_names_both_proofs(admin, temp_user,
                                                                                                 temp_user_client):
     secret, _codes = enroll_totp(temp_user, temp_user_client)
     fresh = ApiClient()
@@ -186,7 +194,7 @@ def test_a_two_step_sign_in_answers_as_before_plus_the_stage_and_its_token_names
     assert vb["token_type"] == "bearer" and vb["recovery_code_used"] is False
     assert isinstance(vb["recovery_codes_remaining"], int) and vb["recovery_codes_remaining"] > 0
     claims = _claims(vb["access_token"])
-    _holds_exactly(claims, TOKEN_KEYS | {"mfa_at"})
+    _holds_a_kept_sign_in(admin, claims, {"mfa_at"})
     assert claims["amr"] == ["pwd", "totp"] and _near_now(claims["auth_time"]) and _near_now(claims["mfa_at"])
     me = fresh.session.get(f"{BASE_URL}/users/me", headers={"Authorization": f"Bearer {vb['access_token']}"})
     assert me.status_code == 200
@@ -228,7 +236,7 @@ def test_a_forced_enrollment_answers_as_before_plus_what_may_be_enrolled(admin):
             assert set(ab) == ACKNOWLEDGE_KEYS, ab
             assert ab["enrolled"] is True and ab["method"] == "totp" and ab["token_type"] == "bearer"
             claims = _claims(ab["access_token"])
-            _holds_exactly(claims, TOKEN_KEYS | {"mfa_at"})
+            _holds_a_kept_sign_in(admin, claims, {"mfa_at"})
             assert claims["amr"] == ["pwd", "totp"] and _near_now(claims["mfa_at"])
             me = fresh.session.get(f"{BASE_URL}/users/me/second-factor",
                                    headers={"Authorization": f"Bearer {ab['access_token']}"})
@@ -271,7 +279,7 @@ def test_the_password_stage_adds_the_password_to_a_proof_and_counts_wrong_answer
         body = r.json()
         assert set(body) == LOGIN_KEYS and body["user"]["username"] == user["_username"]
         claims = _claims(body["access_token"])
-        _holds_exactly(claims, TOKEN_KEYS | {"mfa_at"})
+        _holds_a_kept_sign_in(admin, claims, {"mfa_at"})
         assert claims["amr"] == ["hwk", "pwd"] and _near_now(claims["mfa_at"]) and _near_now(claims["auth_time"])
         assert c.session.get(f"{BASE_URL}/users/me",
                              headers={"Authorization": f"Bearer {body['access_token']}"}).status_code == 200
@@ -333,7 +341,7 @@ def test_an_administrator_without_the_password_is_asked_for_it_and_then_signed_i
         assert r.status_code == 200, r.text
         assert set(r.json()) == LOGIN_KEYS
         claims = _claims(r.json()["access_token"])
-        _holds_exactly(claims, TOKEN_KEYS | {"mfa_at"})
+        _holds_a_kept_sign_in(admin, claims, {"mfa_at"})
         assert claims["amr"] == ["hwk", "pwd"]
     finally:
         admin.delete_user(ta["id"])
@@ -363,7 +371,7 @@ def test_a_one_time_code_finishes_a_sign_in_once_and_holds_a_half_proof_for_the_
         body = r.json()
         assert set(body) == LOGIN_KEYS and body["user"]["username"] == user["_username"]
         claims = _claims(body["access_token"])
-        _holds_exactly(claims, TOKEN_KEYS | {"mfa_at"})
+        _holds_a_kept_sign_in(admin, claims, {"mfa_at"})
         assert claims["amr"] == ["hwk"]
         assert c.session.get(f"{BASE_URL}/users/me",
                              headers={"Authorization": f"Bearer {body['access_token']}"}).status_code == 200
