@@ -507,6 +507,31 @@ def test_an_answer_waits_in_little_memory(server):
         assert said.count(b"x") >= 400 * 65536
 
 
+@pytest.mark.parametrize("stock", [False, True], ids=["uvloop", "asyncio"])
+def test_a_body_waits_in_little_memory_below_tls(monkeypatch, stock):
+    """Whoever sends faster than the application reads: what is read at once and what stands there undeciphered are
+    part of what a place counts. Nothing of the body is lost by it."""
+    monkeypatch.setattr(rg, "_connections_here", lambda _most: rg.Connections(64))
+    size, stands = 8 * MiB, [-1, -2]
+    with gs.Server(rg.server_options(), tls=True, stock=stock) as s, s.connect() as c:
+        c.sendall(_head(b"/unread", b"Content-Length: %d\r\n" % size, b"POST"))
+        place = _place(s)
+        sender = threading.Thread(target=c.sendall, args=(b"a" * size,), daemon=True)
+        sender.start()
+
+        def comes_no_further():
+            time.sleep(0.2)
+            stands.append(place.http.transport.get_read_buffer_size())
+            return stands[-1] == stands[-2] > 0
+        assert gs.wait_for(comes_no_further)
+        assert rg.UNREAD <= stands[-1] <= rg.UNREAD + rg.SIP
+        assert len(place.http.cycle.body) <= 64 * KiB + rg.UNREAD + rg.SIP
+        assert len(place.raw.get_protocol().get_buffer(4 * MiB)) <= rg.SIP
+        s.app.go.set()
+        assert _bodies(gs.heard(c, until=b"/unread %d" % size)) == [f"/unread {size}"]
+        sender.join(5)
+
+
 @pytest.mark.skipif(not hasattr(socket, "SO_REUSEPORT"), reason="the system's own bounds, on Linux")
 def test_a_reader_that_was_fast_and_stops_costs_little_while_memory_is_short(server):
     """What the system holds for it goes with how fast it was: 4 MiB each, which nobody else counts."""

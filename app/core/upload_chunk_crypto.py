@@ -15,8 +15,10 @@ framing shape as the app's ``GcmChunkStreamCodec``. The plaintext length is writ
 offset once the whole chunk has streamed in (a placeholder is reserved up front and back-filled on
 clean close), so the byte accounting can read a chunk's plaintext size without decrypting it.
 
-Both the write and the read stay memory-bounded: the body is sealed one 1 MiB record at a time as
-it streams, and assembly yields it back one record at a time. A 64 MiB chunk is never held whole.
+Both the write and the read stay memory-bounded: the body is sealed in records of 64 KiB as it streams, so a piece on
+its way holds little, however it comes. Up to 0.40.0 a record held 1 MiB. Every reader takes records of any length up
+to that, so the releases read each other's pieces. Assembly yields 1 MiB at a time whatever the records are: that is
+the length of a record of the stored file, and a file of short ones would be slower to read for good.
 
 Read-old: a chunk file that does NOT start with MAGIC is a legacy plaintext chunk -- staged by a
 release before this change and still mid-flight across the upgrade. Its plaintext size is its
@@ -47,9 +49,15 @@ _HEADER_LEN = len(_MAGIC) + _LEN_FIELD  # 16
 _NONCE = 12
 _TAG = 16
 _REC_LEN_PREFIX = 4
-_FLUSH = 1024 * 1024                    # one record per MiB of plaintext -> bounded memory + record size
+_GATHERED = 64 * 1024                   # what one record holds, and the most that is gathered for the next one
+_WRITE_BUFFER = 8 * 1024                # of the staged file: Python's own is 128 KiB, for each piece on its way
+# What a piece on its way holds at most in seal_stream_to_file while more of it is waited for: what is gathered, which
+# a bytearray rounds up by an eighth, and the file's buffer. It is part of what a place for a connection counts
+# (request_guard.PER_CONNECTION).
+HELD_BY_A_PIECE = _GATHERED + _GATHERED // 8 + _WRITE_BUFFER
+_FLUSH = 1024 * 1024                    # what assembly yields at a time, and a record of an earlier release
 # A record's framed length is nonce + ciphertext(=plaintext+tag). Bound it so a corrupt length field
-# cannot drive a huge read. The writer never exceeds _FLUSH plaintext per record.
+# cannot drive a huge read. No writer exceeds _FLUSH plaintext per record.
 _REC_MAX = _NONCE + _FLUSH + _TAG + 1024
 
 
@@ -118,14 +126,15 @@ async def seal_stream_to_file(stream, dest_path: Path, limit: int, session_id, c
     out = None
     buf = bytearray()
 
-    def _emit(handle, block: bytes):
+    def _emit(handle, block):
         nonce = secrets.token_bytes(_NONCE)
         ct = aesgcm.encrypt(nonce, block, _rec_aad(session_id, chunk_index, state['record_index']))
-        handle.write(struct.pack('>I', _NONCE + len(ct)) + nonce + ct)
+        handle.write(struct.pack('>I', _NONCE + len(ct)) + nonce)
+        handle.write(ct)
         state['record_index'] += 1
 
     try:
-        with open(dest_path, 'wb') as handle:
+        with open(dest_path, 'wb', buffering=_WRITE_BUFFER) as handle:
             out = durable_write.WriteOut(handle)            # a client may send a large file as one part
             handle.write(_MAGIC + b'\x00' * _LEN_FIELD)     # placeholder length, back-filled on clean close
             async for piece in stream:
@@ -135,14 +144,18 @@ async def seal_stream_to_file(stream, dest_path: Path, limit: int, session_id, c
                 if plaintext_total > limit:
                     raise ChunkTooLarge(limit)
                 digest.update(piece)
-                buf.extend(piece)
-                while len(buf) >= _FLUSH:
-                    _emit(handle, bytes(buf[:_FLUSH]))
-                    del buf[:_FLUSH]
-                    if out.due(_FLUSH):
-                        await off_loop.run_to_end(out.write_out)
+                came = memoryview(piece)
+                while came:
+                    room = _GATHERED - len(buf)
+                    buf += came[:room]
+                    came = came[room:]
+                    if len(buf) == _GATHERED:
+                        _emit(handle, buf)
+                        buf.clear()
+                        if out.due(_GATHERED):
+                            await off_loop.run_to_end(out.write_out)
             if buf:
-                _emit(handle, bytes(buf))
+                _emit(handle, buf)
             if not plaintext_total:
                 raise EmptyBody()
             # Back-fill the true plaintext length at its fixed offset, now that it is known.
@@ -168,7 +181,8 @@ async def seal_stream_to_file(stream, dest_path: Path, limit: int, session_id, c
 
 
 def open_staged_chunk(path: Path, session_id, chunk_index: int):
-    """Yield the plaintext of a staged chunk in order, one block at a time (memory-bounded).
+    """Yield the plaintext of a staged chunk in order, 1 MiB at a time (memory-bounded) and the rest at its end,
+    whatever length its records have.
 
     Decrypts a sealed chunk; streams a legacy plaintext chunk (no MAGIC) verbatim so an upload that
     straddled the upgrade still assembles. Raises ``StagedChunkError`` on tamper/truncation of a
@@ -189,6 +203,7 @@ def open_staged_chunk(path: Path, session_id, chunk_index: int):
             return
         aesgcm = AESGCM(_stage_key(session_id))
         record_index = 0
+        together, size = [], 0
         while True:
             len_prefix = f.read(_REC_LEN_PREFIX)
             if not len_prefix:
@@ -207,4 +222,10 @@ def open_staged_chunk(path: Path, session_id, chunk_index: int):
             except Exception as exc:                        # noqa: BLE001 - any AEAD failure is fatal here
                 raise StagedChunkError("staged chunk record authentication failed") from exc
             record_index += 1
-            yield pt
+            together.append(pt)
+            size += len(pt)
+            if size >= _FLUSH:
+                whole, together, size = b"".join(together), [], 0
+                yield whole
+        if together:
+            yield b"".join(together)

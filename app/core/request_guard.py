@@ -100,6 +100,8 @@ IDLE_SECONDS = 130
 # Less than one piece of an answer (64 KiB), so that one waits here and not two; below TLS as much again.
 WRITE_BUFFER = 32 * KiB
 ANSWER_PIECE = 256 * KiB
+SIP = 64 * KiB                    # what is read of a connection with TLS at once. No more is read while so much
+UNREAD = 32 * KiB                 # stands there undeciphered: two of its records, for a part of one would wait for ever
 # The parser is given no more than this at once, but for a body whose length is known.
 PIECE = 16 * KiB
 # Every head ends with these four bytes, and so does every body sent in chunks: the parser refuses any other line end.
@@ -112,7 +114,8 @@ TURN_SECONDS = 0.002
 # What one connection may hold with TLS while it is served: its buffers, the head or the short body on its way, the
 # answer that waits, the file it is read from. Measured on a container of 512 MiB with all of its places taken: 350 KiB
 # for a body that is refused or not whole, 640 for a reader that reads nothing, what the system holds for it included;
-# an open page's WebSocket 75, which is why four of those have one place.
+# an open page's WebSocket 75, which is why four of those have one place. A piece of an upload on its way holds no more
+# than that in this process, by SIP, UNREAD and upload_chunk_crypto.HELD_BY_A_PIECE: a test adds them up.
 PER_CONNECTION = 640 * KiB
 SOCKETS_A_PLACE = 4
 LEAST, MOST = 64, 4096
@@ -741,6 +744,20 @@ def _tls_with_place(base):
     return Tls
 
 
+class _Sips(asyncio.BufferedProtocol):
+    """What comes for ``tls``, no more than SIP of it at a time. By itself uvloop's TLS reads four times that, and what
+    it has read stands in several buffers one after the other, two of which stay as large as they once were."""
+
+    def __init__(self, tls):
+        self._room = tls.get_buffer
+        self.buffer_updated, self.eof_received, self.connection_lost = (
+            tls.buffer_updated, tls.eof_received, tls.connection_lost)
+        self.pause_writing, self.resume_writing = tls.pause_writing, tls.resume_writing
+
+    def get_buffer(self, size: int):
+        return memoryview(self._room(size))[:SIP]
+
+
 class Door(asyncio.BufferedProtocol):
     """A connection as it is accepted: it takes its place, or waits for one; then its TLS handshake, if there is one,
     and it goes on to uvicorn's protocol. While it waits no more than its first EARLY bytes are read, which say that
@@ -787,7 +804,7 @@ class Door(asyncio.BufferedProtocol):
                 self.loop, self.http, self.context, waiter, server_side=True,
                 ssl_handshake_timeout=HANDSHAKE_SECONDS, ssl_shutdown_timeout=GOODBYE_SECONDS)
             tls.place = place
-            raw.set_protocol(tls)
+            raw.set_protocol(_Sips(tls))
             tls.connection_made(raw)
             if self.early:
                 tls.get_buffer(EARLY)[:len(self.early)] = self.early
@@ -987,6 +1004,8 @@ class RequestGuard(HttpToolsProtocol):
         self._line = _Line(transport)
         self.flow = _Flow(self._line)
         transport.set_write_buffer_limits(high=WRITE_BUFFER)
+        if hasattr(transport, "set_read_buffer_limits"):            # it is TLS, and reads on up to 256 KiB by itself
+            transport.set_read_buffer_limits(high=UNREAD, low=UNREAD)
         self._watch()
 
     def data_received(self, data) -> None:

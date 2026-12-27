@@ -31496,7 +31496,7 @@ async def upload_chunk(
     try:
         # The byte count is not needed here: the counters below are recomputed from what is
         # actually on disk, which is what stays right under a concurrent re-send. The chunk is
-        # sealed as it streams (each 1 MiB record AES-GCM-encrypted under a per-session key, bound
+        # sealed as it streams (each 64 KiB record AES-GCM-encrypted under a per-session key, bound
         # to this session+index) so no raw chunk is ever readable on the staging volume; `remaining`
         # still bounds PLAINTEXT bytes and `chunk_digest` is still over the plaintext, so the
         # ChunkTooLarge/EmptyBody contract and the resume digest are unchanged.
