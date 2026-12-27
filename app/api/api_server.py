@@ -20887,7 +20887,7 @@ class NoteSealed(_NoteBody):
     key_sha384: str = Field(pattern=r"^[0-9a-f]{96}$")
 
 
-class NoteLinkCreate(BaseModel):
+class NoteLinkCreate(_NoteBody):
     note_id: uuid.UUID
     tag_id: uuid.UUID
     token_len: Optional[int] = None
@@ -26476,7 +26476,7 @@ class NoteCopy(_NoteBody):
     sender_key_sha384: str = Field(pattern=r"^[0-9a-f]{96}$")
 
 
-class NoteSend(BaseModel):
+class NoteSend(_NoteBody):
     recipient_user_id: uuid.UUID
     copy_: Optional[NoteCopy] = Field(None, alias="copy")       # of an encrypted note, and only of one
 
@@ -26532,6 +26532,9 @@ def _clean_note_fields(title, body, max_body=_NOTE_BODY_MAX):
 
 def _note_refused(reason: str, detail: str, status_code: int = status.HTTP_409_CONFLICT, **more) -> RefusedWithMore:
     return RefusedWithMore(status_code, detail=detail, more={"reason": reason, **more})
+
+
+_NOTE_ID_TAKEN = "There is a note with this id already. Nothing was sent."
 
 
 def _note_changed(n) -> RefusedWithMore:
@@ -26789,7 +26792,8 @@ async def note_public_keys(
             identifier=str(current_user.id), limit=note_copies.LIMIT, window=note_copies.WINDOW,
             prefix="note_public_keys", fail_open=False)
     except RateLimiterUnavailable:
-        raise HTTPException(status_code=503, detail="Sending notes is temporarily unavailable.")
+        raise HTTPException(status_code=503, detail="People's encryption keys cannot be looked up just now. Try "
+                                                    "again in a moment.")
     if not allowed:
         raise HTTPException(status_code=429, detail="Too many requests; please slow down.",
                             headers={"Retry-After": str(retry_after_seconds(reset, note_copies.WINDOW))})
@@ -27107,7 +27111,8 @@ async def adopt_note(
     One that its sender encrypted for me is mine only once my browser wrote it anew: ``revision`` and ``was_sha256``
     (the SHA-256 of the encrypted text) of the note that was opened, with ``sealed`` for my own key and the revision
     after that one, or with ``title`` and ``body`` for a note that is readable from here on. Without them 409
-    ``note_encrypted``; 409 ``note_changed`` or ``note_key_changed`` as for a change of a note."""
+    ``note_encrypted``; 409 ``note_changed`` or ``note_key_changed`` as for a change of a note, and ``note_added`` where
+    it is among my notes already."""
     from app.core import note_encryption
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
@@ -27131,8 +27136,10 @@ async def adopt_note(
             _refuse_another_key(db, current_user, body.sealed.key_sha384, revision=n.revision)
             n.revision += 1
             _make_encrypted(n, *sealed)
+    elif body is not None and n.adopted:                # by another page, or by a request whose answer was lost
+        raise _note_refused("note_added", "This note is among your notes already.")
     elif body is not None:
-        raise _note_changed(n)                          # added by another page, which wrote it anew
+        raise _note_changed(n)
     n.adopted = True
     db.flush()
     db.refresh(n)
@@ -27203,6 +27210,9 @@ async def send_note(
     if made is None:
         copy.title, copy.body = title, text
     else:
+        # Asked first: whoever hears nothing of a sending that went, and changed the note since, is told by this.
+        if db.query(Note.id).filter(Note.id == made.id).first() is not None:
+            raise _note_refused("note_id_taken", _NOTE_ID_TAKEN)
         copy.id, copy.revision = made.id, 1
         _make_encrypted(copy, *_checked_copy(db, current_user, src, recipient, made))
     db.add(copy)
@@ -27214,7 +27224,7 @@ async def send_note(
             raise HTTPException(status_code=404, detail="Recipient not found")
         if made is None or db.query(Note.id).filter(Note.id == made.id).first() is None:
             raise
-        raise _note_refused("note_id_taken", "There is a note with this id already. Nothing was sent.")
+        raise _note_refused("note_id_taken", _NOTE_ID_TAKEN)
     # Best-effort in-app notification (separate session; never fails the send). The note TITLE is
     # sealed at rest (nenc1: in Note.title), so it must NOT be copied into the plaintext
     # notifications.body — the recipient opens the note via the deep link instead.

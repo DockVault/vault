@@ -246,3 +246,33 @@ def test_a_note_only_its_owner_can_read_goes_and_comes_through_the_browser_alone
     assert (got["no"], got["yes"]) == (False, True)
     assert got["said"] == ["ok: Note sent", "ok: Added to your notes", "ok: Note sent"]
     assert [one[1:3] for one in got["sent"]] == [["/notes/two/send", "ben"]]
+
+
+def test_a_note_is_added_once_however_often_it_is_pressed():
+    """Mutation: a second press asks again: caught."""
+    got = _page(r"""
+    hold = (method) => method === 'POST';
+    const twice = [adoptNote('got'), adoptNote('got')]; await rest(); await go(); out.done = await Promise.all(twice);
+    adoptNote('got'); await rest(); await go();
+    """)
+    assert got["done"] == [True, False] and [one[1] for one in got["sent"]] == ["/notes/got/adopt"] * 2
+
+
+def test_nobody_else_is_chosen_while_a_note_is_on_its_way():
+    """The answer is about the person the dialog names. Mutations: the list left open, an answer that comes meanwhile
+    drawn, the field still held for the next note: each caught."""
+    got = _page(r"""
+    hold = (method) => method === 'POST';
+    let slow = false;
+    global.searchPeopleToShareWith = async () => { if (slow) await wait(); return [{ id: 'cleo', username: 'cleo' }]; };
+    openSendNote('one'); _noteRecipient({ id: 'ben', username: 'ben' }); await _noteRecipientSearch.look();
+    const can = () => [$('note-send-search'), $('note-send-chosen').querySelector('.chip-remove')]
+        .map((el) => !el.disabled).concat($('note-send-results').children.length);
+    out.before = can(); slow = true; _noteRecipientSearch.look(); await rest();
+    confirmSendNote(); await rest(); await go(); out.meanwhile = can();
+    refuse = 'No'; await go(); out.after = can();
+    refuse = null; confirmSendNote(); await rest(); openSendNote('two'); out.next = !$('note-send-search').disabled;
+    await go();
+    """)
+    assert (got["before"], got["meanwhile"], got["after"]) == ([True, True, 1], [False, False, 0], [True, True, 0])
+    assert got["next"] is True

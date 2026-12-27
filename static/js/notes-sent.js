@@ -129,7 +129,8 @@ const SentNotes = (() => {
 
     // ---- adding one that somebody sent -------------------------------------------------------------------------
 
-    // Takes `note`, an encrypted copy, among one's own notes. False where whoever was sent it thought better of it.
+    // Takes `note`, an encrypted copy, among one's own notes. False where whoever was sent it thought better of it,
+    // and 'already' where it is among them: by another page, or by a request whose answer was lost.
     async function add(note) {
         const shown = await NotesPage.readable(note);
         if (!shown) return false;
@@ -141,18 +142,30 @@ const SentNotes = (() => {
         const next = note.revision + 1;
         const text = EncryptedNotes.cleaned(shown.title, shown.body, 0);
         const from = { revision: note.revision, was_sha256: shown.hash };
-        const adopt = (body) => apiRequest(`/notes/${note.id}/adopt`,
-            { method: 'POST', body: JSON.stringify({ ...from, ...body }) });
+        const adopt = async (body) => {
+            try {
+                return await apiRequest(`/notes/${note.id}/adopt`,
+                    { method: 'POST', body: JSON.stringify({ ...from, ...body }) });
+            } catch (error) {
+                if (error && error.reason === 'note_added') return null;
+                throw error;
+            }
+        };
         if (!NotesPage.sealsNew()) {
             if (!await _confirmOfNote('Administrators will be able to read this note.', 'Add it to your notes?', null,
                 'Add it')) return false;
-            await adopt(text);
-            EncryptedNotes.deleted(note.id, whose);         // readable is what they wanted it to be
-            return true;
+            // Readable is what they wanted it to be, also where no answer says whether it is.
+            const wanted = () => EncryptedNotes.deleted(note.id, whose);
+            let answer;
+            try { answer = await adopt(text); }
+            catch (error) { if (NotesPage.unsaid(error)) wanted(); throw error; }
+            wanted();
+            return answer ? true : 'already';
         }
         const made = await EncryptedNotes.seal(text, note.id, next, await NotesPage.key(FOR_ADDING));
         const answer = await adopt({ sealed: made.sealed });
-        if (!answer || answer.id !== note.id || answer.revision !== next) {
+        if (!answer) return 'already';
+        if ( answer.id !== note.id || answer.revision !== next) {
             throw new Error('No clear answer came. Reload the page to see whether the note is among yours.');
         }
         EncryptedNotes.saved(note.id, next, made, text);

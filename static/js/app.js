@@ -31772,23 +31772,31 @@ async function deleteNoteItem(id, title) {
     catch (e) { showError((e && e.message) || 'Could not delete the note'); }
 }
 
+const _notesBeingAdded = new Set();        // a second press waits for the first
+
 // Whether the note went among one's own.
 async function adoptNote(id) {
+    if (_notesBeingAdded.has(id)) return false;
     const note = (state.notesReceived || []).find((n) => n.id === id);
+    _notesBeingAdded.add(id);
     try {
         // An encrypted copy is written anew in this browser (static/js/notes-sent.js).
+        let done = true;
         if (note && note.encrypted) {
-            if (!await SentNotes.add(note)) return false;
+            done = await SentNotes.add(note);
+            if (!done) return false;
         } else {
             await apiRequest('/notes/' + id + '/adopt', { method: 'POST' });
         }
-        showSuccess('Added to your notes');
+        showSuccess(done === 'already' ? 'This note is among your notes already' : 'Added to your notes');
         await loadNotes();
         return true;
     } catch (e) {
         showError(isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock')
             : (e && e.message) || 'Could not add the note');
         return false;
+    } finally {
+        _notesBeingAdded.delete(id);
     }
 }
 
@@ -31803,7 +31811,7 @@ function openSendNote(id) {
         who.hidden = !who.textContent;
     }
     const search = document.getElementById('note-send-search');
-    if (search) search.value = '';
+    if (search) { search.value = ''; search.disabled = false; }         // held while the one before is on its way
     if (search && !_noteRecipientSearch) {
         _noteRecipientSearch = People.search(search, document.getElementById('note-send-results'), {
             ask: _noteRecipientsFound, pick: _noteRecipient,
@@ -31855,6 +31863,14 @@ async function confirmSendNote() {
     const here = () => _linkFormStands('note-send-modal', form, state.noteSendForm);
     const btn = document.getElementById('note-send-confirm');
     if (btn) btn.disabled = true;
+    // Nobody else is chosen while it goes: the dialog would name one person and be about another.
+    const still = (on) => {
+        if (on) _noteRecipientSearch.clear();            // an answer still on its way is not drawn either
+        [document.getElementById('note-send-search'),
+            ...document.getElementById('note-send-chosen').querySelectorAll('.chip-remove')]
+            .forEach((el) => { el.disabled = on; });
+    };
+    still(true);
     try {
         if (form.sealed) {
             if (!await SentNotes.send(form)) {
@@ -31873,6 +31889,8 @@ async function confirmSendNote() {
         if (!here()) { showError(`The note was not sent to ${name}: ${why}`); return; }
         showError(why);
         if (btn) btn.disabled = false;
+    } finally {
+        if (state.noteSendForm === form) still(false);
     }
 }
 

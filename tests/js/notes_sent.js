@@ -25,7 +25,8 @@ const [ANN, BOB, CAROL] = [1, 2, 3].map(personId);
 const NOTE = 'aaaaaaaa-0000-4000-8000-000000000000';
 const COPY = 'bbbbbbbb-0000-4000-8000-000000000000';
 const by = id => document.getElementById(id);
-for (const id of ['notes-section', 'notes-state', 'note-share-internal', 'note-share-internal-disabled']) {
+for (const id of ['notes-section', 'notes-state', 'note-share-internal', 'note-share-internal-disabled',
+    'notes-readable-again']) {
     const el = document.createElement(id === 'note-share-internal' ? 'button' : 'div');
     el.id = id;
     document.body.appendChild(el);
@@ -55,7 +56,6 @@ Object.assign(global, {
         if (got instanceof Error) throw got;
         return JSON.parse(JSON.stringify(got));
     },
-    _noteFromServer: async () => JSON.parse(JSON.stringify(t.note)),
     zkEnsureUnlocked: async why => {
         if (zk.privateKey) return zk.privateKey;
         t.passphrases.push(why);
@@ -64,6 +64,14 @@ Object.assign(global, {
         return zk.privateKey;
     },
 });
+
+// How the page reads a note again is app.js's own.
+const app = require('fs').readFileSync(require.resolve('../../static/js/app.js'), 'utf8');
+for (const [name, head] of [['_inOrder', 'function '], ['_knownNotes', 'function '],
+    ['_noteFromServer', 'async function ']]) {
+    const start = app.indexOf(`\n${head}${name}(`);
+    (0, eval)(app.slice(start, app.indexOf('\n}\n', start) + 3));
+}
 
 const people = {};
 async function unlock() {
@@ -84,16 +92,17 @@ const answerFor = (id, more = {}) => ({ id, may: true, name: people[id].name, pu
 const honest = (method, route, body) => {
     if (route === '/notes/public-keys') return { people: body.people.map(id => answerFor(id)) };
     if (route === '/zk-enabled') return { notes_encryption: t.policy };
+    if (method === 'GET' && /^\/notes\//.test(route)) return t.note || fault(404);
     if (/\/adopt$/.test(route)) {
         return { id: route.split('/')[2], revision: body.revision + 1, encrypted: !!body.sealed };
     }
     return { ok: true };
 };
 
-async function ownNote(title, body, revision = 4) {
-    const made = await lib.sealNote({ title, text: body }, { noteId: NOTE, ownerId: ANN, revision },
+async function ownNote(title, body, revision = 4, id = NOTE) {
+    const made = await lib.sealNote({ title, text: body }, { noteId: id, ownerId: ANN, revision },
         { privateKey: people[ANN].privateKey });
-    return { id: NOTE, encrypted: true, revision, title: 'x', body: 'y',
+    return { id, encrypted: true, revision, title: 'x', body: 'y',
         sealed: { key: made.sealedKey, text: base64(made.sealedText) } };
 }
 
@@ -211,6 +220,14 @@ const SCENARIOS = {
         return { readable, deleted: await refused(async () => S.send(await formFor(BOB))), sent: sends().length };
     },
 
+    // Another note of Ann's in place of the one she sends, or shares by a link: it opens, under its own id.
+    async another_note_of_ones_own_does_not_go_in_its_place() {
+        t.note = await ownNote('secret of another', 'not for bob', 1, COPY);
+        t.yes = true;
+        return { sending: await refused(async () => S.send(await formFor(BOB))),
+            link: await refused(() => P.sealLink(NOTE, '')), sent: sends().length };
+    },
+
     async nothing_goes_out_when_the_key_stays_locked() {
         t.note = await ownNote('secret title', '');
         const form = await formFor(BOB);
@@ -292,6 +309,61 @@ const SCENARIOS = {
         await P.came();
         await rest();
         return { without, times, then: views(), line: by('notes-state').hidden };
+    },
+
+    async what_is_ones_own_goes_on_opening_without_the_senders() {
+        const own = await ownNote('mine', '');
+        const made = await global.EncryptedLinks.make({ title: 'the link', body: '' }, '', zk.privateKey);
+        const link = { id: made.id, encrypted: true, sealed: { key: made.sealed.key, text: made.sealed.text } };
+        global.state = { notes: [], notesReceived: [await received(BOB)], noteLinks: [link] };
+        t.answer = (method, route, body) => (/public-keys/.test(route) ? fault(429) : honest(method, route, body));
+        P.drawn();
+        await rest();
+        const linkSays = global.EncryptedLinks.view(link).title;
+        state.notes = [own];                    // comes later, from another device
+        P.drawn();
+        await rest();
+        return { link: linkSays, own: N.view(own).title, received: N.view(state.notesReceived[0]).sealedState,
+            asked: t.requests.length };
+    },
+
+    async added_already_is_no_failure() {
+        t.answer = (method, route, body) => (/adopt$/.test(route) ? fault(409, 'note_added')
+            : honest(method, route, body));
+        return refused(async () => S.add(await received(BOB)));
+    },
+
+    // The answer to a yes was lost: that the note is readable is what its owner wanted.
+    async a_yes_whose_answer_was_lost_is_no_alarm_later() {
+        t.policy = { offered: true, choice: 'later' };
+        P.policyIs(t.policy);
+        t.yes = true;
+        t.answer = (method, route, body) => (/adopt$/.test(route) ? new Error('no answer')
+            : honest(method, route, body));
+        const row = await received(BOB);
+        await opened(row);
+        const before = N.known().has(COPY);
+        await refused(() => S.add(row));
+        const after = N.known().has(COPY);
+        t.answer = (method, route, body) => (/adopt$/.test(route) ? fault(409, 'note_changed')
+            : honest(method, route, body));
+        await opened(await received(BOB));
+        await refused(async () => S.add(await received(BOB)));
+        return { before, after, refused: N.known().has(COPY) };
+    },
+
+    // A note that was only theirs to read comes readable, first among what others sent, then among their own.
+    async the_way_to_keep_it_for_oneself_comes_with_the_note() {
+        P.policyIs(t.policy);
+        await opened(await received(BOB));
+        const row = { id: COPY, encrypted: false, revision: 1, title: 'a', body: 'b' };
+        const buttons = () => by('notes-readable-again').children.filter(c => c.tagName === 'BUTTON').length;
+        global.state = { notes: [], notesReceived: [row] };
+        P.drawn();
+        const sent = buttons();
+        state.notes = state.notesReceived.splice(0);
+        P.drawn();
+        return { sent, own: buttons() };
     },
 
     async a_lock_while_the_senders_are_asked_for_keeps_nothing() {

@@ -288,11 +288,15 @@ const NotesPage = (() => {
 
     // ---- opening ----------------------------------------------------------------------------------------------
 
+    // Without the senders, what others sent stays closed, and one's own opens.
+    const toOpen = () => rows().filter((n) => EncryptedNotes.isClosed(n)
+        && !(unasked && (state.notesReceived || []).includes(n)));
+
     function drawn() {
         followWork();
         drawLock();
-        const may = unlocked() && EncryptedNotes.canSeal() && !trouble && !unasked;
-        if (may && (rows().some(EncryptedNotes.isClosed) || links().some(EncryptedLinks.isClosed))) openAll();
+        const may = unlocked() && EncryptedNotes.canSeal() && !trouble;
+        if (may && (toOpen().length || links().some(EncryptedLinks.isClosed))) openAll();
         else if (!opening) sayState();
     }
 
@@ -302,7 +306,9 @@ const NotesPage = (() => {
         if (!box) return;
         const these = () => rows().filter(EncryptedNotes.lostIt);
         const many = these().length;
-        const drawnFor = many ? `${many} ${policy.offered}` : '';
+        const own = () => these().filter((n) => (state.notes || []).includes(n));
+        const mine = own().length;
+        const drawnFor = many ? `${many} ${mine} ${policy.offered}` : '';
         box.hidden = !many;
         if (box.dataset.many === drawnFor) return;
         box.dataset.many = drawnFor;
@@ -314,8 +320,6 @@ const NotesPage = (() => {
             return button;
         };
         const it = count(many, 'it', 'them');
-        const own = () => these().filter((n) => (state.notes || []).includes(n));
-        const mine = own().length;
         box.replaceChildren(paragraph(`Administrators can read ${count(many, '1 note', `${many} notes`)} that only you `
             + 'could read before. That is right if you changed this on another device, or if the vault was put back to '
             + `an older backup. If neither is so, do not trust what is in ${it}.`),
@@ -434,15 +438,17 @@ const NotesPage = (() => {
         try {
             do {
                 again = false;
-                await EncryptedNotes.open(inOrder(rows().filter(EncryptedNotes.isClosed)), zkState.privateKey, fillIn);
+                try {
+                    await EncryptedNotes.open(inOrder(toOpen()), zkState.privateKey, fillIn);
+                } catch (error) {
+                    if (!error || !error.lookUp) throw error;
+                    unasked = true;                             // the line above the lists says it
+                }
                 await EncryptedLinks.open(links(), zkState.privateKey, () => renderNotes());
             } while (again && unlocked());
         } catch (error) {
-            if (error && error.lookUp) unasked = true;          // the line above the lists says it
-            else {
-                trouble = true;
-                told(error, 'Your notes could not be opened.');
-            }
+            trouble = true;
+            told(error, 'Your notes could not be opened.');
         } finally {
             opening = false;
             sayState();

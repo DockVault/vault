@@ -105,6 +105,35 @@ def test_one_that_came_opens_with_the_key_of_who_is_shown(did):
                              "words": ""}
 
 
+def test_another_note_of_ones_own_does_not_go_in_its_place(did):
+    """The server chooses what it answers, and that note opens under its own id. Mutation: the id not compared."""
+    another = ["refused", "The vault answered with another note than the one asked for."]
+    assert did["another_note_of_ones_own_does_not_go_in_its_place"] == {"sending": another, "link": another, "sent": 0}
+
+
+def test_what_is_ones_own_goes_on_opening_without_the_senders(did):
+    """Links, and notes that come later. Mutations: the links after the notes in one attempt; nothing opened any more
+    once the senders could not be looked up."""
+    assert did["what_is_ones_own_goes_on_opening_without_the_senders"] == {
+        "link": "the link", "own": "mine", "received": "closed", "asked": 1}
+
+
+def test_what_was_added_already_is_among_ones_notes(did):
+    """Mutation: the refusal passed on as one that saved nothing."""
+    assert did["added_already_is_no_failure"] == ["gave", "already"]
+
+
+def test_a_yes_whose_answer_was_lost_is_no_alarm_later(did):
+    """One that was refused is not readable by that yes. Mutation: forgotten before the answer."""
+    assert did["a_yes_whose_answer_was_lost_is_no_alarm_later"] == {"before": True, "after": False, "refused": True}
+
+
+def test_the_way_to_keep_it_for_oneself_comes_with_the_note(did):
+    """[of the buttons under "Administrators can read 1 note that only you could read before"]. Mutation: drawn anew
+    only when their number changes."""
+    assert did["the_way_to_keep_it_for_oneself_comes_with_the_note"] == {"sent": 1, "own": 2}
+
+
 def test_one_that_somebody_else_made_is_not_shown_and_names_nobody(did):
     """Mutations: the recipient's own key where the sender's is missing; the row's name left beside the refusal."""
     assert did["one_that_somebody_else_made_is_not_shown"] == {

@@ -184,6 +184,23 @@ def test_an_id_that_is_taken_is_refused_whoever_has_the_note(town):
     assert held_by(town, town.ben) == 1
 
 
+def test_a_copy_that_went_is_said_to_be_there_also_when_the_note_was_changed_since(town):
+    """Whoever heard no answer sends it once more. Mutation: the revision looked at first, which says "Nothing was
+    sent": caught."""
+    _one, copy = sent(town)
+    own = sn.sealed(key_sha384=town.keys[town.ann])
+    assert ask(town, town.ann, "PATCH", f"/notes/{town.note}", revision=1, sealed=own)[0] == 200
+    assert reason(send(town, copy)) == "note_id_taken"
+    assert reason(send(town, copy_for(town, town.ben))) == "note_changed"
+
+
+def test_a_field_nobody_knows_is_refused_beside_a_copy_too(town):
+    copy = copy_for(town, town.ben)
+    assert ask(town, town.ann, "POST", f"/notes/{town.note}/send", recipient_user_id=str(town.ben), copy=copy,
+               title="plan")[0] == 422
+    assert held_by(town, town.ben) == 0
+
+
 def test_who_may_send_to_whom_is_what_it_was(town):
     """Before anything is said of the person's key. Mutation: the key looked at first: caught."""
     copy = copy_for(town, town.ben)
@@ -307,7 +324,7 @@ def test_what_was_opened_is_what_is_added(town):
     assert ask(town, town.ann, "POST", f"/notes/{one}/adopt", **good)[0] == 404
     assert row(town, one) == before
     assert add(town, one, **good)[0] == 200
-    assert reason(add(town, one, **good)) == "note_changed"         # another page added it meanwhile
+    assert reason(add(town, one, **good)) == "note_added"           # by another page, or an answer was lost
 
 
 def test_a_readable_note_is_added_as_before(town):
