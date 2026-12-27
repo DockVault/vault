@@ -125,8 +125,8 @@ level before it in the list; the order is the list's, never the names'.
 
 Every wrap that names a `key_suite`, in use or reserved, is ranked in one level. The shipped levels are
 `p384-v1` (version-1 wraps, read and never written), `p384-v2` (the wraps this build writes for a vault),
-`note-p384-v4` (those it writes for a note), `note-copy-p384-v4` (a copy of a note for somebody else, read and
-not yet written), `calendar-p384-v4` (what the calendar seals, read and not yet written), `mlkem1024-p384-v3`
+`note-p384-v4` (those it writes for a note), `note-copy-p384-v4` (those it writes for a copy
+of a note that is sent to somebody), `calendar-p384-v4` (those it writes for the calendar), `mlkem1024-p384-v3`
 (a vault's hybrid wraps, read and not yet written) and `note-mlkem1024-p384-v4` (a note's). A new level is
 added where it ranks. The settings of the crypto policy name the levels of a vault's keys alone (section 8).
 

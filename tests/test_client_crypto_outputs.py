@@ -73,6 +73,7 @@ HELD_BY_VECTORS = {
     "note_format.js": {"sealNote", "openNote", "sealNoteLink", "openNoteLink", "openNoteLinkKey", "isNoteLinkKey",
                        "noteWrapSuite", "noteTextHash", "ownPublicKey"},
     "wrap_for_others.js": {"wrapKeyFor", "unwrapKeyFrom"},
+    "note_copies.js": {"sealNoteCopy", "openNoteCopy"},
 }
 
 # The harness's fixed inputs, restated here so the frozen answers can be checked against them.

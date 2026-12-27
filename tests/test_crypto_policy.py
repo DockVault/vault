@@ -74,7 +74,6 @@ def _crypto_problems():
 READ_AND_NOT_WRITTEN = {"dv-envelope-v1",
                         "dv-sealed-secret-aes256gcm-v1", "dv-fingerprint-sha384", "dv-wrap-direct-none-label",
                         "dv-wrap-teampriv-none-label", "dv-wrap-index-none-label",
-                        *crypto_suites.REGISTRY.wrap_level("note-copy-p384-v4").suites,
                         *crypto_suites.REGISTRY.wrap_level("mlkem1024-p384-v3").suites,
                         *crypto_suites.REGISTRY.wrap_level("note-mlkem1024-p384-v4").suites}
 
@@ -462,9 +461,9 @@ def test_the_wraps_of_notes_are_no_vaults_level_and_wait_for_a_writer_of_their_o
     monkeypatch.setattr(cp, "NOTE_HYBRID_WRITER", True)
     assert hybrid <= set(cp.default_allowed())
     copy = "dv-wrap-notecopy-p384-gcm-v4"
+    assert copy in cp.default_allowed()                             # the notes page writes it
+    monkeypatch.setattr(cp, "NOTE_COPY_WRITER", False)
     assert copy not in cp.default_allowed()
-    monkeypatch.setattr(cp, "NOTE_COPY_WRITER", True)
-    assert copy in cp.default_allowed()
     calendar = set(crypto_suites.REGISTRY.wrap_level(levels[3]).suites)
     assert len(calendar) == 4 and calendar <= set(cp.default_allowed())            # the calendar's page writes them
     monkeypatch.setattr(cp, "CALENDAR_WRITER", False)

@@ -2463,12 +2463,13 @@ class ECCCryptoLibrary {
 
     /**
      * Seal the words of a note or a link under a key made here for this once, then wrap that key for their owner: the
-     * wrap is bound to the sealed text, so the text comes first. The key and the block are overwritten.
+     * wrap is bound to the sealed text, so the text comes first. The key and the block are overwritten. With `peer`,
+     * the public key of the person a copy is for, whoever wraps cannot open the wrap: the sealed text is read back here.
      * @private
      */
-    async _sealNoteText(kind, texts, savedAt, { subjectId, ownerId, revision }, ownKey, W) {
+    async _sealNoteText(kind, texts, savedAt, { subjectId, ownerId, revision }, ownKey, W, peer) {
         const code = CRYPTO_ERROR_CODES.INVALID_INPUT;
-        const given = { subjectId, recipientId: ownerId, revision, ownKey: this._p384Reader(ownKey) };
+        const given = { subjectId, recipientId: ownerId, revision, ownKey: this._p384Reader(ownKey), peer };
         // Looked at before anything is made, under this writer's own name.
         this._v4Context(this._v4Given(kind, given, W, code));
         this._ownPair(given.ownKey, W, code);
@@ -2478,6 +2479,11 @@ class ECCCryptoLibrary {
             const key = await this._crypto().aead('name').importRaw(raw, true, ['encrypt', 'decrypt']);
             const sealedText = (await this.encryptFileV2(block, key, this._noteSlots(kind, given))).bytes;
             const wrapped = await this._sealWrapV4(kind, raw, given, sealedText, W);
+            if (this.V4_WRAPS[kind].keyOnly) {
+                const [title, text, message] = texts;
+                await this._readBack({ title, text, message, savedAt }, () => this._openNoteText(
+                    sealedText, this._ownBytes(raw), this._noteSlots(kind, given), W), W);
+            }
             const address = kind === 'notelink'
                 ? this._linkAddress(raw, await this._textHash('wrap.notelink', sealedText)) : null;
             return { wrapped, sealedText, address };
@@ -2593,6 +2599,44 @@ class ECCCryptoLibrary {
         }, W);
         const { title, text, message, savedAt } = await this._openNoteText(
             bytes, raw, this._noteSlots('note', given), W);
+        if (message !== '') this._fail(CRYPTO_ERROR_CODES.CONTENT_INVALID, W + '.block');
+        return { title, text, savedAt };
+    }
+
+    /**
+     * Encrypt a copy of a note for another person, as a note of theirs with an id of its own (the design's section
+     * 4.4). The sender cannot open the wrap that comes back; the text was opened again and compared.
+     *
+     * @param {{title: string, text: string}} note
+     * @param {{noteId: string, recipientId: string, savedAt: (number|undefined)}} context the copy's own id, and the
+     *   person's, from the same look at that person as `recipientPoint`: nothing here can tell that they belong together
+     * @param {{privateKey: CryptoKey}} ownKey the sender's P-384 key, from importPrivateKeyPEM(pem, false)
+     * @param {Uint8Array} recipientPoint that person's public key, 97 bytes; never left out
+     * @returns {Promise<{sealedKey: string, sealedText: Uint8Array}>} the copy, as its revision 1
+     */
+    async sealNoteCopy(note, context, ownKey, recipientPoint) {
+        const W = 'sealNoteCopy';
+        const { noteId, recipientId, savedAt = Date.now() } = context || {};
+        const { title, text } = note || {};
+        const { wrapped: sealedKey, sealedText } = await this._sealNoteText('notecopy', [title, text, ''], savedAt,
+            { subjectId: noteId, ownerId: recipientId, revision: 1 }, ownKey, W, this._ownBytes(recipientPoint));
+        return { sealedKey, sealedText };
+    }
+
+    /**
+     * Open a copy somebody sent. `senderPoint` is the public key of the person who is shown as the sender, from one's
+     * own look at them and never from beside the copy: where another person made it, it does not open.
+     */
+    async openNoteCopy(sealed, context, ownKey, senderPoint) {
+        const W = 'openNoteCopy';
+        const { noteId, ownerId, revision } = context || {};
+        const { sealedKey, sealedText } = sealed || {};
+        const bytes = this._sealedTextBytes(sealedText, W);
+        const given = { subjectId: noteId, recipientId: ownerId, revision };
+        const raw = await this.unwrapKeyFrom('notecopy', sealedKey, bytes, given, this._p384Reader(ownKey),
+            senderPoint);
+        const { title, text, message, savedAt } = await this._openNoteText(
+            bytes, raw, this._noteSlots('notecopy', given), W);
         if (message !== '') this._fail(CRYPTO_ERROR_CODES.CONTENT_INVALID, W + '.block');
         return { title, text, savedAt };
     }
@@ -6041,6 +6085,8 @@ const _OPERATION_DEFAULT_CODE = Object.freeze({
     // Notes. What a wrap and a content reader answer they keep; the rest is the platform's.
     sealNote: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     openNote: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    sealNoteCopy: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
+    openNoteCopy: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     sealNoteLink: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     openNoteLink: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,
     openNoteLinkKey: CRYPTO_ERROR_CODES.CRYPTO_OPERATION_FAILED,

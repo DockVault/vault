@@ -306,8 +306,8 @@
       "source": ["static/js/ecc_crypto.js"]
     },
     {
-      "id": "0x02c1", "name": "dv-wrap-notecopy-p384-gcm-v4", "kind": "wrap-notecopy", "status": "allowed",
-      "summary": "The key of a copy of a note wrapped by the person who sends it to the person who gets it: built as a note's own, with the sender's key pair and the recipient's public key for the second ECDH secret. Read by the web app's library; no page writes one yet.",
+      "id": "0x02c1", "name": "dv-wrap-notecopy-p384-gcm-v4", "kind": "wrap-notecopy", "status": "preferred",
+      "summary": "The key of a copy of a note wrapped by the person who sends it to the person who gets it: built as a note's own, with the sender's key pair and the recipient's public key for the second ECDH secret. Made and read by the web app.",
       "key_suite": "dv-key-p384", "body": "kem-dem",
       "components": [{"role": "kem", "alg": "ECDH P-384", "spec": "NIST SP 800-56A"}, {"role": "kdf", "alg": "HKDF-SHA384", "spec": "RFC 5869"}, {"role": "aead", "alg": "AES-256-GCM", "spec": "NIST SP 800-38D"}],
       "params": {"version": 4, "purpose": 15, "hkdf_salt": "dockvault-zk-envelope-v2-salt-01", "hkdf_info": "dockvault-zk-note-copy-key-v4", "length": 165},
@@ -914,14 +914,14 @@
     },
     {
       "name": "note-copy-p384-v4", "post_quantum": false,
-      "summary": "Version-4 wraps of a copy of a note to another person's P-384 key, by whoever sends it. Read, not yet written. No setting of a vault names it.",
+      "summary": "Version-4 wraps of a copy of a note to another person's P-384 key, by whoever sends it. No setting of a vault names it.",
       "suites": [
         "dv-wrap-notecopy-p384-gcm-v4"
       ]
     },
     {
       "name": "calendar-p384-v4", "post_quantum": false,
-      "summary": "Version-4 wraps of what the calendar seals, each to a person's P-384 key. Read, not yet written. No setting of a vault names it.",
+      "summary": "Version-4 wraps of what the calendar seals, each to a person's P-384 key. No setting of a vault names it.",
       "suites": [
         "dv-wrap-event-p384-gcm-v4",
         "dv-wrap-answer-p384-gcm-v4",

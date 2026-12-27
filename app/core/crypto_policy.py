@@ -90,9 +90,10 @@ NO_WRITER = frozenset(suite.name for suite in uses.NOT_WRITTEN)
 # No page writes a note's hybrid wrap yet: the constant below says when one does, and WRAP_V3_WRITER says nothing of it.
 NOTE_KINDS = ("wrap-note", "wrap-notelink", "wrap-notecopy")
 NOTE_HYBRID_WRITER = False
-# Nor does any page send a copy of an encrypted note to somebody else.
+# The wrap of a copy of an encrypted note for the person it is sent to, a level of its own. The notes page writes it
+# where POST /notes/{note_id}/send takes it.
 NOTE_COPY_KIND = "wrap-notecopy"
-NOTE_COPY_WRITER = False
+NOTE_COPY_WRITER = True
 # The wraps of what the calendar seals: a level of their own too, and no setting of a vault names it. The calendar's
 # page writes them where the calendar's texts are saved (app/core/calendar_format.py, READY): the two go together.
 CALENDAR_KINDS = ("wrap-event", "wrap-answer", "wrap-book", "wrap-roster")
