@@ -976,9 +976,12 @@ def kept_beside(db, case_id, user, person: uuid.UUID, event: uuid.UUID, limit: i
 
 def _told_earlier(case, entries: List[dict], sealed: List[Sealed], words: dict) -> List[dict]:
     """The earlier versions ``entries`` with their words. One that turns out to take place outside the case's dates, of
-    which the vault was told the months alone, stands among them without: it was counted before it was open."""
+    which the vault was told the months alone, stands among them without, and without who was in it: it was counted
+    before it was open."""
     told = [(entry, _tell(entry, words[(s.id, s.number)]), s) for entry, s in zip(entries, sealed)]
-    return [_named(_tell(entry, OUTSIDE) if _outside(_dates(case), open_) else open_, s) for entry, open_, s in told]
+    nothing = {"state": None, "cancelled_from": None, "people": None, "people_why": OUTSIDE}
+    return [_named(_tell({**entry, **nothing}, OUTSIDE) if _outside(_dates(case), open_) else open_, s)
+            for entry, open_, s in told]
 
 
 def _told_with(db, notes: list, words: dict) -> List[tuple]:
