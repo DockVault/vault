@@ -244,15 +244,17 @@ def _whole(db, user, ids, scope: str) -> List[dict]:
     there = _in_its_moved(db, [id_ for id_ in own if moved[id_]])
     listed = {row.user_id for rows in (*people.values(), *left.values()) for row in rows}
     named = contacts.names_shown(db, user, [str(i) for i in listed], contacts.policy(db), scope=scope)
-    names = {id_: name if named is None or str(id_) in named or id_ == user.id else None
-             for id_, name in db.query(User.id, User.username).filter(User.id.in_(listed))}
+    every = {id_: name for id_, name in db.query(User.id, User.username).filter(User.id.in_(listed))}
+    names = {id_: name for id_, name in every.items() if named is None or str(id_) in named or id_ == user.id}
     keys = cal.keys_of(db, {row.user_id for id_ in own for row in people[id_]})
     # That somebody has a key by now is for who may still invite them to know.
     new = {row.user_id for id_ in own for row in people[id_] if keys.get(row.user_id) not in (None, row.key_sha384)}
     may = cal.in_reach(db, user, new, scope, in_it=True)
     keys = {id_: key for id_, key in keys.items() if id_ not in new or id_ == user.id or str(id_) in may}
-    return [_event(user, events[id_], mine[id_], people[id_], times[id_], answers[id_], left[id_], moved[id_], names,
-                   keys, there) for id_ in ids]
+    # Whoever invites somebody shows themselves to them, here as in the bell. Of the others in the event those are named
+    # whom the member list of a vault would name.
+    return [_event(user, events[id_], mine[id_], people[id_], times[id_], answers[id_], left[id_], moved[id_],
+                   {**names, events[id_].made_by: every.get(events[id_].made_by)}, keys, there) for id_ in ids]
 
 
 def _in_its_moved(db, series) -> Dict[tuple, int]:
@@ -270,13 +272,14 @@ def _in_its_moved(db, series) -> Dict[tuple, int]:
 
 
 def _event(user, event, mine, people, times, answers, left, moved, names, keys, there) -> dict:
-    """One event as ``user`` sees it. That somebody suggested another time is said to them and the organiser alone.
-    The others in it and what they answered: the organiser always, the invited where
-    the organiser lets them, but for answers from before that (_whole reads nobody else). The organiser alone is told
-    how many there are where they are hidden, who left (``closed``: and cannot come back), who has no key that opens
-    the event (``stale``: they have an encryption key, and the event was not wrapped for that one), which events stand
-    for times of it (``moved``), and of how many of those somebody has never been part (``missing``). ``was``: when it
-    began before it had these times, for whoever answered it then."""
+    """One event as ``user`` sees it. ``names``: of those they are shown by name; another one of the ``people`` has an
+    account all the same, and None for a name. That somebody suggested another time is said to them and the organiser
+    alone. The others in it and what they answered: the organiser always, the invited where the organiser lets them,
+    but for answers from before that (_whole reads nobody else). The organiser alone is told how many there are where
+    they are hidden, who left (``closed``: and cannot come back), who has no key that opens the event (``stale``: they
+    have an encryption key, and the event was not wrapped for that one), which events stand for times of it
+    (``moved``), and of how many of those somebody has never been part (``missing``). ``was``: when it began before it
+    had these times, for whoever answered it then."""
     own = event.organiser_id == user.id
     before = any(row.user_id == user.id and row.revision < event.asked_revision for row in answers)
     said: Dict[uuid.UUID, list] = {}
@@ -429,7 +432,6 @@ def left(db, user, after: Optional[str] = None, *, scope: str) -> dict:
     because the organiser may not reach them any more, closed the way or deleted the event, it is not in the list.
     ``more``: what to send as ``after`` for the rest."""
     from sqlalchemy import and_, or_
-    from app.core import contacts
     from app.core.models import CalendarEvent, CalendarPastPerson, User
     require(user)
     past = CalendarPastPerson
@@ -446,10 +448,9 @@ def left(db, user, after: Optional[str] = None, *, scope: str) -> dict:
     for organiser in db.query(User).filter(User.id.in_({row.organiser_id for row in shown})):
         if cal.in_reach(db, organiser, [user.id], scope):
             names[organiser.id] = organiser.username
-    named = contacts.names_shown(db, user, [str(id_) for id_ in names], contacts.policy(db), scope=scope)
     return {"events": [{
         "id": str(row.event_id), "starts_at": _at(row.first_at), "month": row.first_month,
-        "organiser": names[row.organiser_id] if named is None or str(row.organiser_id) in named else None,
+        "organiser": names[row.organiser_id],
         "left_at": row.since.isoformat() + "Z"} for row in shown if row.organiser_id in names],
         "more": f"{shown[-1].since.isoformat()}~{shown[-1].event_id}" if more else None}
 

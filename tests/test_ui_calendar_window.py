@@ -1651,7 +1651,8 @@ def test_people_stand_in_the_same_order_everywhere(win, people):
     id_ = people.save("ada", people.new("ada", "eve", "cyd", "dan", "bob"))
     def order(name):
         win.open(name, id_)
-        return win.box.locator(".cal-person > div").evaluate_all("(all) => all.map((one) => one.firstChild.data)")
+        return win.box.locator(".cal-person > div").evaluate_all(
+            "(all) => all.map((one) => one.firstChild.textContent)")
     assert order("cyd") == ["ada invited you.", "cyd (you)", "bob", "dan", "eve"]
     assert order("ada") == ["ada (you)", "bob", "cyd", "dan", "eve"]
     win.press("Edit")

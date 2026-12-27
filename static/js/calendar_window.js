@@ -377,13 +377,19 @@
                     go(step);
                 });
             }
-            const nameOf = (id, other = 'a deleted account') => names.get(id) || other;
+            // Whoever the vault lists without a name has an account: it only does not show their name to this person.
+            const hidden = new Set();
+            const nameOf = (id, other = hidden.has(id) ? words().unnamed(id) : 'a deleted account') =>
+                names.get(id) || other;
+            const personOf = (id) => F.person(id, names.get(id));                   // of one it lists
+            const faceOf = (id, cls) => F.face(names.get(id), cls);
             // Everywhere in the same order: the organiser, this person, and the others by their names.
             const learn = (sheet) => {
                 current = sheet;
                 const { event } = sheet;
                 for (const person of [...event.people, ...(event.left || [])]) {
                     if (person.name) names.set(person.id, person.name);
+                    else hidden.add(person.id);
                 }
                 const rank = ({ id }) => (id === event.organiser ? 0 : id === me.id ? 1 : 2);
                 event.people.sort((a, b) => rank(a) - rank(b) || nameOf(a.id).localeCompare(nameOf(b.id)));
@@ -450,7 +456,7 @@
                 (again || next.focus || next.foot[0]).focus({ preventScroll: true });
                 if (again && again.type === 'text') again.setSelectionRange(held[1], held[2]);
             }
-            return { made, go, show, back, close, run, ask, nameOf, learn, names, swap, away, again,
+            return { made, go, show, back, close, run, ask, nameOf, personOf, faceOf, learn, names, swap, away, again,
                 sheet: () => current,
                 say: (text) => { status.textContent = text; },
                 news: (text) => { news.textContent = text; },
@@ -688,7 +694,7 @@
                 // The organiser stands apart: they are not one of those invited.
                 const theirs = el('ul', 'cal-people cal-organiser', event.organiser_deleted
                     ? el('li', null, 'The organiser\'s account was deleted.')
-                    : el('li', 'cal-person', F.face(W.nameOf(event.organiser)), el('div', null, event.own
+                    : el('li', 'cal-person', W.faceOf(event.organiser), el('div', null, event.own
                         ? `${W.nameOf(me.id)} (you)` : `${W.nameOf(event.organiser)} invited you.`),
                     el('small', 'cal-state', 'Organiser')));
                 theirs.setAttribute('aria-label', 'Organiser');
@@ -822,8 +828,8 @@
                     turn.setAttribute('aria-label', `${turn.textContent}: ${W.nameOf(person.id)}`);
                 };
                 say();
-                list.append(el('li', 'cal-person', F.face(W.nameOf(person.id), ''),
-                    el('div', null, W.nameOf(person.id)), state, turn));
+                list.append(el('li', 'cal-person', W.faceOf(person.id, ''),
+                    el('div', null, W.personOf(person.id)), state, turn));
             }
             return list;
         }
@@ -832,12 +838,12 @@
         // Of an event that is `cancelled` it says who was in it, and nothing more.
         function drawPeople(W, sheet, at, list, notes, does, cancelled = false) {
             const { event, words: w } = sheet;
-            const named = (person) => (person.id === me.id ? `${W.nameOf(me.id)} (you)` : W.nameOf(person.id));
+            const named = ({ id }) => (id === me.id ? `${W.nameOf(id)} (you)` : W.personOf(id));
             const invited = event.people.filter((person) => person.id !== event.organiser);
             if (cancelled) {
-                list.replaceChildren(...invited.map((person) => el('li', 'cal-person', F.face(W.nameOf(person.id)),
+                list.replaceChildren(...invited.map((person) => el('li', 'cal-person', W.faceOf(person.id),
                     el('div', null, named(person)))), ...(event.left || []).map((one) => el('li', 'cal-person',
-                    F.face(W.nameOf(one.id), ''), el('div', null, W.nameOf(one.id)),
+                    W.faceOf(one.id, ''), el('div', null, W.personOf(one.id)),
                     el('small', 'cal-state', 'Left'))));
                 return;
             }
@@ -886,7 +892,7 @@
                     if (its_.childElementCount) about.push(its_);
                 } else if (suggested) about.push(el('small', null, 'Suggests another time.'));
                 if (suggested === 'kept') about.push(el('small', null, 'You keep the time.'));
-                return el('li', 'cal-person', F.face(W.nameOf(person.id), its ? `is-${its.answer}` : ''),
+                return el('li', 'cal-person', W.faceOf(person.id, its ? `is-${its.answer}` : ''),
                     el('div', null, named(person), ...about),
                     el('small', 'cal-state', its ? SAID[its.answer] : 'Not answered'));
             });
@@ -1080,7 +1086,7 @@
 
         function leaveStep(W, sheet, at) {
             const { event } = sheet;
-            const who = W.names.get(event.organiser) || 'this person';
+            const who = W.nameOf(event.organiser);
             const all = F.parts.input('checkbox', '');
             const about = el('small', null, `You leave every event ${who} made, also those that are cancelled or over. `
                 + 'You can come back to each one in the calendar settings. New invitations still come.');

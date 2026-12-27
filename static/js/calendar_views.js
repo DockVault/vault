@@ -1273,8 +1273,12 @@
     }
 
     // For the calendar's other windows, so that a day and a time are written alike in all of them.
+    // Whoever the vault does not name, in a sentence as the lists of the app have them (unnamedPerson in
+    // static/js/app.js): the start of their account's id tells which one it is. Their account is there.
+    const unnamed = (id) => `Name not shown (${String(id).slice(0, 8)})`;
+
     const words = Object.freeze({
-        dayText, icon,
+        dayText, icon, unnamed,
         clockText: (clock) => clockText(minuteOf(clock)),
         hourText: (clock) => (HOURS12 ? format({ hour: 'numeric' }).format(minuteOf(clock) * 60000) : clock),
     });

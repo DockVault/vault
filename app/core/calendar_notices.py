@@ -2,9 +2,10 @@
 them, the time is another one, it is cancelled, or a vote they have no answer to ends soon. Each is a line in the bell
 and a notice on their devices (app/core/push_notices.py); no email.
 
-- Who organises the event is named, as the server knows it; what the event is, or when, is in no notice: the server
-  does not know the one, and the page shows both. One line in the bell says when: that an organiser keeps the time,
-  for whoever suggested another one. No device is told it.
+- Who organises the event is named to those they invited, as the server knows it. Whoever suggests another time is
+  named to the organiser where the member list of a vault would name them, and is "Somebody" else. What the event is,
+  or when, is in no notice: the server does not know the one, and the page shows both. One line in the bell says when:
+  that an organiser keeps the time, for whoever suggested another one. No device is told it.
 - Nobody is told of what is over, of what they did themselves, or twice of one save: whoever is invited is not also
   told that the time is another one. Somebody taken out is not told: their page shows the event no more.
 - The bell has one line for each event and kind, the newest; a cancellation takes the others of its event away.
@@ -32,6 +33,7 @@ _WORDS = {
 }
 AGAIN = ". Please answer again."                 # to those whose answers a new time took away
 _OF_THE_TIME = (cal.NEW_TIME, cal.TAKEN, cal.KEPT)          # the newest of these takes the place of the others
+SOMEBODY = "Somebody"
 ORGANISER_GONE = ("Events in your calendar were cancelled", "The account of whoever organised them was deleted.")
 
 
@@ -60,7 +62,10 @@ def _tell(kind: str, event_id, people: List[str], by: Optional[tuple], again: bo
           starts: Optional[datetime] = None) -> None:
     from app.api.api_server import _notify_users
     from app.core import push_notices
-    title, body = (_WORDS[kind].format(name=by[1]), None) if by else ORGANISER_GONE
+    if kind == cal.SUGGESTED:                       # said to one person, the organiser
+        title, body = _WORDS[kind].format(name=_name_for(people[0], by)), None
+    else:
+        title, body = (_WORDS[kind].format(name=by[1]), None) if by else ORGANISER_GONE
     if again:
         title += AGAIN
     if kind == cal.KEPT:                            # said to one person
@@ -71,6 +76,30 @@ def _tell(kind: str, event_id, people: List[str], by: Optional[tuple], again: bo
     people = _make_way(people, [prefix, *(_prefix(one, event_id) for one in gone)])
     _notify_users(people, kind_of(kind), title, body, target=_of(event_id), dedup_prefix=prefix)
     push_notices.after_event(kind_of(kind), by and by[0], event_id, people)
+
+
+def shown_to(db, person, account_id, name: str) -> str:
+    """``name``, the username of ``account_id``, where the member list of a vault shows it to ``person``
+    (contacts.names_shown), and so the event's own page; else "Somebody"."""
+    from app.core import contacts, policy_settings
+    from app.core.models import User
+    viewer = db.get(User, uuid.UUID(str(person)))
+    if viewer is None:
+        return SOMEBODY
+    blob = contacts.stored_settings(db)
+    named = contacts.names_shown(db, viewer, [str(account_id)], contacts.policy(blob=blob),
+                                 scope=policy_settings.search_scope(blob))
+    return name if named is None or str(account_id) in named else SOMEBODY
+
+
+def _name_for(person: str, by: tuple) -> str:
+    from app.core.database import get_db_context
+    try:
+        with get_db_context() as db:
+            return shown_to(db, person, *by)
+    except Exception as exc:  # noqa: BLE001 -- a name is not told where it is not known that it may be
+        print(f"⚠ calendar notice without a name: {type(exc).__name__}")
+        return SOMEBODY
 
 
 def _when(starts: Optional[datetime], person: str) -> str:

@@ -388,16 +388,14 @@ def test_an_event_without_an_organiser_is_none_to_come_back_to(w):  # noqa: F811
         "list_text", "list_sha384", "list_key", "list_key_sha384", "list_sender_key")] == [None] * 5
 
 
-def test_the_name_of_who_invited_one_is_kept_from_who_may_not_find_them(w, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("found", ["prefix", "exact_username"])
+def test_whoever_left_an_event_reads_who_had_invited_them(w, monkeypatch, found):  # noqa: F811
+    """Also where a search would not find them: they had shown themselves with the invitation."""
+    monkeypatch.setattr(settings, "directory_discovery", found)
     done = _create(w, w.ada, w.bob)
     _leave(w, w.bob, done.id)
-
-    def named():
-        with w.factory() as db:
-            return look.left(db, _me(db, w.bob), scope=SCOPE)["events"][0]["organiser"]
-    assert named() == "ada"
-    monkeypatch.setattr(settings, "directory_discovery", "exact_username")
-    assert named() is None
+    with w.factory() as db:
+        assert look.left(db, _me(db, w.bob), scope=SCOPE)["events"][0]["organiser"] == "ada"
 
 
 def test_the_organiser_hears_that_somebody_has_a_key_now(w, monkeypatch):  # noqa: F811

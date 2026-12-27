@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_calendar_core import (  # noqa: F401
-    DAY, NINE, SCOPE, WEEKLY, _answer, _change, _create, _listed, _me, _move, _refused, _row, _save,
+    DAY, NINE, SCOPE, WEEKLY, _answer, _change, _create, _listed, _me, _move, _one, _refused, _row, _save,
     _seen, _times, _wraps, w)
 from test_calendar_reminders import _browsers_host, _phone, _saved, told  # noqa: F401
 from test_host_accounts import _rows, world  # noqa: F401
@@ -222,6 +222,30 @@ def test_a_suggestion_is_told_to_the_organiser_and_that_it_was_taken_to_who_made
     assert _news(told, done) == [("changed", id_, {"cyd"}), ("taken", id_, {"bob"})]
     assert _bell(told, told.bob) == [("calendar_taken", "ada took the time you suggested")], "and no new time as well"
     assert _bell(told, told.cyd) == [("calendar_changed", "ada changed the time of an event")]
+
+
+@pytest.mark.parametrize("found, says", [("prefix", "bob"), ("exact_username", "Somebody"), ("a friend", "bob")])
+def test_who_suggests_another_time_is_named_as_the_event_s_page_names_them(told, monkeypatch, found, says):
+    """The invited do not choose to show themselves to the organiser: the name goes by the vault's own rule on who can
+    be found, in the bell and on a device as on the page. Mutations: named in the bell, named on the device: each
+    caught."""
+    from app.core.config import settings
+    from test_calendar_reach import _friends
+    if found == "a friend":
+        _friends(told, told.ada, told.bob)
+    monkeypatch.setattr(settings, "directory_discovery", "prefix" if found == "prefix" else "exact_username")
+    phones = [_phone(told, who, lives=True) for who in (told.ada, told.bob)]
+    told.now = DAY
+    id_ = _send(told, _create(told, told.ada, told.bob)).id
+    _send(told, _answer(told, told.bob, id_, 1, "no", suggests=True), told.bob)
+    told.deliver()
+    page = {p["id"]: p["name"] for p in _one(told, told.ada, id_)["people"]}
+    assert (page[str(told.bob)] or "Somebody") == says
+    assert _bell(told, told.ada) == [("calendar_suggested", f"{says} suggests another time for an event")]
+    assert [(n["title"], n["body"]) for n in _to(told, phones[0])] == [(says, "Suggests another time")]
+    # Whoever invites somebody shows themselves.
+    assert _bell(told, told.bob) == [("calendar_invited", "ada invited you to an event")]
+    assert [n["title"] for n in _to(told, phones[1])] == ["ada"]
 
 
 def _keep(told, id_, person, number, who=None):  # noqa: F811

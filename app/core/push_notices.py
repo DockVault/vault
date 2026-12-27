@@ -1015,8 +1015,10 @@ def _plan(db, job: Job, now: datetime) -> Optional[_Plan]:
 
 def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
     """_plan for the notice of an event: the devices of those who are to be told now and have no page in front of
-    them. It never says which event. A reminder names nobody either; the others are titled with who organises it, for
-    a person who does not hide names, on a device whose sign-in lives."""
+    them. It never says which event. A reminder names nobody either; the others are titled with who organises it, or
+    who suggests another time (calendar_notices.shown_to), for a person who does not hide names, on a device whose
+    sign-in lives."""
+    from app.core import calendar, calendar_notices
     if not push_settings.enabled() or not _present(db):
         return None
     reminder = job.kind == EVENT_SOON
@@ -1026,6 +1028,8 @@ def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
     try:
         hidden = set() if reminder else hiding_names(db, told)
         brand, name = _brand_name(db), None if reminder else _username(db, job.actor_id)
+        if name and told and job.kind == calendar_notices.kind_of(calendar.SUGGESTED):
+            name = calendar_notices.shown_to(db, min(told), job.actor_id, name)     # it goes to the organiser alone
 
         def shown(title, url):
             return web_push.notice_bytes({

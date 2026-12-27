@@ -29,7 +29,10 @@
         let drawn = '';
         const parts = new Map();                        // by their names
 
-        const nameOf = (event, id) => (event.people.find((one) => one.id === id) || {}).name || 'Somebody';
+        const nameOf = (event, id) => {
+            const its = event.people.find((one) => one.id === id);
+            return !its ? 'a deleted account' : its.name || words().unnamed(id);
+        };
         // The time that comes next, as [start, end], of what takes place.
         const nextOf = ({ event, words: w }) => (w && w.times.length ? w.times : event.times)
             .find((time) => !time[2] && time[1] * 1000 > O.now()) || null;
@@ -41,7 +44,7 @@
         }
         const suggesting = ({ event }) => event.people.filter((person) => (person.answers || [])
             .some((one) => one.suggestion === 'made' && one.revision >= event.asked_revision))
-            .map((person) => person.name || 'Somebody').sort((a, b) => a.localeCompare(b));
+            .map((person) => nameOf(event, person.id)).sort((a, b) => a.localeCompare(b));
 
         // One entry of a list: { id, start, title, from, when }.
         function entry(name, sheet) {

@@ -16,6 +16,7 @@ from test_ui_calendar_window import ANSWER, MORE, _names, _series
 
 from app.core import calendar_format as cf
 from app.core import calendar_read
+from app.core.config import settings
 
 APP = """([name, id]) => {
     window.said = [];
@@ -1055,6 +1056,84 @@ def test_another_time_that_somebody_suggests_is_said_to_the_organiser(people):  
     page.window.locator(".cal-person", has_text="dan").get_by_role("button", name="Take this time").click()
     page.window.get_by_role("button", name="Take this time", exact=True).last.click()
     expect(_line(page)).to_be_hidden()
+
+
+# ---- who is named ----
+
+@pytest.fixture(params=["found by a search", "not found"])
+def shown(request, people, monkeypatch):  # noqa: F811
+    """The words that stand for somebody whom the vault's rule on who can be found names to the others, or does not. The
+    app's own title for one it does not name is taken along."""
+    found = request.param == "found by a search"
+    monkeypatch.setattr(settings, "directory_discovery", "prefix" if found else "exact_username")
+    script = (ROOT / "static/js/app.js").read_text(encoding="utf-8")
+    begins = script.index("function notNamedTitle(id)")
+    people.page.add_script_tag(content=script[begins:script.index("\n}\n", begins) + 2])
+    return lambda name: name if found else f"Name not shown ({people.id[name][:8]})"
+
+
+def _rows(page):
+    """Read in one go: the list is drawn anew when the notes are there."""
+    expect(page.window.locator(".cal-person").first).to_be_visible()
+    return page.page.evaluate("""() => [...document.querySelectorAll('.cal-window .cal-person > :nth-child(2)')]
+        .map((one) => one.innerText.split('\\n')[0])""")
+
+
+def test_whoever_invites_somebody_shows_themselves_and_the_others_by_the_vault_s_rule(people, shown):
+    """The page called the organiser a deleted account where only a full name finds somebody. Mutation: the others in
+    the event are one still: caught."""
+    people.save("ada", people.new("ada", "bob", "cyd", title="Budget meeting", people_visible=True, **MARCH))
+    page, cyd = Page(people, "bob").open(), shown("cyd")
+    page.event("Budget meeting").click()
+    assert _rows(page) == ["ada invited you.", "bob (you)", cyd]
+    title = page.window.locator(".cal-person", has_text=cyd).locator("span[title]")
+    if cyd == "cyd":
+        expect(title).to_have_count(0)
+    else:
+        expect(title).to_have_attribute("title", "Not named: you can't find this person in a search and they are not "
+                                                 f"your contact. Account id: {people.id['cyd']}")
+    page.window.get_by_role("button", name="Leave").click()
+    page.window.get_by_label("Also remove all other events from ada").check()
+
+
+def test_the_organiser_reads_of_nobody_as_deleted_who_has_an_account(people, shown):
+    """Where only a full name finds somebody, everybody invited was a deleted account for them, and "null" where a time
+    is looked for. Mutations: each of the places alone as it was: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", title="Budget meeting", **MARCH))
+    _suggests(people, "cyd", id_, "2027-03-04")
+    bob, cyd = shown("bob"), shown("cyd")
+    page = Page(people, "ada").open()
+    expect(_line(page).get_by_role("button")).to_have_text(f"{cyd} suggests another time for Budget meeting")
+    page.event("Budget meeting").click()
+    rows = _rows(page)
+    assert (rows[0], sorted(rows[1:])) == ("ada (you)", sorted([bob, cyd]))
+    page.window.get_by_role("button", name="Edit").first.click()
+    expect(page.window.get_by_role("button", name=f"Take {bob} out")).to_be_visible()
+    assert sorted(_rows(page)) == sorted(["ada", bob, cyd])
+    page.window.get_by_role("button", name="Find a time when everybody can").click()
+    who = page.window.locator(".cal-find-who b")
+    expect(who).to_have_count(3)
+    assert sorted(who.all_inner_texts()) == sorted(["ada", bob, cyd])
+    lanes = [one.get_attribute("aria-label").split(": ")[0] for one in page.window.locator(".cal-find-lane").all()]
+    assert sorted(lanes) == sorted(["ada", bob, cyd])
+    page.window.get_by_role("button", name="Go back").click()
+    page.window.get_by_role("button", name=f"Take {bob} out").click()
+    expect(page.window.get_by_text(f"{bob} is not invited any more.")).to_be_visible()
+    assert "deleted account" not in page.page.locator("body").inner_text().lower()
+
+
+def test_a_vote_names_people_as_the_event_does(people, shown):
+    when = [{"day": day, "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"} for day in ("2027-03-02",
+                                                                                              "2027-03-04")]
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", title="Which day", state="vote", when=when))
+    for name in ("bob", "cyd"):
+        people.do(name, ANSWER, id_, {"answer": "yes", "time": at("2027-03-02", "09:00") // 1000})
+    page = Page(people, "ada").open()
+    page.event("Which day").first.click()
+    expect(page.window.locator(".cal-vote")).to_be_visible()
+    page.window.locator(".cal-vote summary").first.click()
+    said = page.window.locator(".cal-vote").inner_text()
+    assert all(shown(name) in said for name in ("bob", "cyd")) and "Somebody" not in said
 
 
 def test_several_open_a_short_list_the_soonest_first(people):  # noqa: F811

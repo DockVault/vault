@@ -93,7 +93,7 @@
 
         const nameOf = (id) => {
             const person = s.event.people.find((p) => p.id === id);
-            return id === o.me ? 'You' : (person && person.name) || 'Somebody';
+            return id === o.me ? 'You' : (person && person.name) || words().unnamed(id);
         };
 
         // While one thing is saved nothing else can be pressed: the next would be an answer to what is not there yet.

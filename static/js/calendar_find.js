@@ -207,7 +207,7 @@
         if (!o.foot) box.append(foot);
         root.replaceChildren(box);
 
-        const nameOf = (who) => (s.people.find((p) => p.id === who) || {}).name || 'Somebody';
+        const nameOf = (who) => (s.people.find((p) => p.id === who) || {}).name || words().unnamed(who);
         const clockText = (at) => words().clockText(T.local(at, o.zone).clock);
         const timeText = (at) => `${words().dayText(T.local(at, o.zone).day, { weekday: 'short' })} ${clockText(at)}`;
 
@@ -350,10 +350,11 @@
                 const who = el('div', 'cal-find-who');
                 const about = person.id === o.me ? 'You' : got && !got.shown ? 'Cannot be seen'
                     : got ? whereabouts(got.zone, o.zone, b.from) : '';
-                who.append(el('b', '', person.name), el('small', '', about));
+                who.append(el('b', '', nameOf(person.id)), el('small', '', about));
                 const row = el('div', 'cal-find-lane');
                 row.setAttribute('role', 'img');
-                row.setAttribute('aria-label', `${person.name}: ${drawLane(row, lanes.get(person.id), place, b)}`);
+                row.setAttribute('aria-label',
+                    `${nameOf(person.id)}: ${drawLane(row, lanes.get(person.id), place, b)}`);
                 // Said, not left to the grid: what lies over all rows would push them aside.
                 who.style.gridArea = `${n + 2} / 1`;
                 row.style.gridArea = `${n + 2} / 2`;

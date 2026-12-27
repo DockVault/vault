@@ -342,6 +342,13 @@
         return node;
     }
 
+    // Somebody in a list. Why one is not named is said where it is pointed at, as in the app's other lists.
+    function person(id, name) {
+        const node = el('span', null, name || words().unnamed(id));
+        if (!name && window.notNamedTitle) node.title = window.notNamedTitle(id);
+        return node;
+    }
+
     // The icon of the event: a button, and the grid of all of them it opens, where the arrow keys go from one to the
     // next. One this page does not know stays the event's until another is chosen.
     function iconPart(given, chosen) {
@@ -649,16 +656,17 @@
             const its = span();
             const state = (id) => (its && !its.allDay && free.has(id) ? STATE[free.get(id)] : '');
             const row = ({ id, name }) => {
-                const li = el('li', 'cal-person', face(name), el('span', null, name || 'Deleted account'),
+                const who = name || words().unnamed(id);
+                const li = el('li', 'cal-person', face(name), person(id, name),
                     el('small', 'cal-state', id === O.me.id ? 'You' : null));
                 if (id !== O.me.id) {
                     const out = button('btn-icon', () => {
                         invited.splice(invited.findIndex((p) => p.id === id), 1);
-                        said.textContent = `${name || 'The deleted account'} is not invited any more.`;
+                        said.textContent = `${who} is not invited any more.`;
                         changed();
                         search.focus();
                     }, words().icon('x'));
-                    out.setAttribute('aria-label', `Take ${name || 'the deleted account'} out`);
+                    out.setAttribute('aria-label', `Take ${who} out`);
                     li.append(out);
                 }
                 return li;
@@ -915,8 +923,8 @@
     }
 
     window.CalendarForm = Object.freeze({
-        mount, ruleText, repeatText, mineFields, onlyMine, opensPart, reminds, toldText, stateOf, face, endsEarly,
-        shorter,
+        mount, ruleText, repeatText, mineFields, onlyMine, opensPart, reminds, toldText, stateOf, face, person,
+        endsEarly, shorter,
         parts: Object.freeze({ el, button, input, select, field, group, minuteOf, clockOf, REMIND }),
     });
 }());

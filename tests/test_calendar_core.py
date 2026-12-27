@@ -1265,11 +1265,20 @@ def test_what_is_counted_for_an_answer_is_not_less_than_the_answer(w):
             assert len(json.dumps(window)) <= look.window_size(db, me, DAY, DAY)
 
 
-def test_a_name_the_people_search_keeps_from_somebody_is_kept_here_too(w, monkeypatch):
-    done = _create(w, w.ada, w.bob)
+def test_a_name_the_people_search_keeps_from_somebody_is_kept_here_too_but_for_who_invited_them(w, monkeypatch):
+    """Whoever invites somebody shows themselves, in that event. Mutations: the organiser goes by the rule as well, they
+    are named in every event: each caught."""
+    hers, his = _create(w, w.ada, w.bob, w.cyd).id, _create(w, w.bob, w.ada, w.cyd).id
     monkeypatch.setattr(settings, "directory_discovery", "exact_username")
-    names = {p["id"]: p["name"] for p in _one(w, w.ada, done.id)["people"]}
-    assert names == {str(w.ada): "ada", str(w.bob): None}
+
+    def named(who, *ids):
+        with w.factory() as db:
+            read = look.read(db, _me(db, who), list(ids), scope=SCOPE)["events"]
+        return [sorted(p["name"] for p in event["people"] if p["name"]) for event in read]
+    assert named(w.ada, hers) == [["ada"]] and named(w.bob, hers) == [["ada", "bob"]]
+    assert named(w.cyd, hers, his) == [["ada", "cyd"], ["bob", "cyd"]]
+    monkeypatch.setattr(settings, "directory_discovery", "prefix")
+    assert named(w.cyd, hers) == [["ada", "bob", "cyd"]]
 
 
 def test_an_answer_and_a_place_in_an_event_go_with_the_account(w, monkeypatch):

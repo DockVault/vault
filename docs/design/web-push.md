@@ -48,8 +48,10 @@ Microsoft's for Edge on Windows).
   - A secure room: "New message in a secure room" / "Missed call in a secure room", titled with the vault's name; no
     room, channel or person is named, and it opens the vault's Secure rooms page. A room's incoming calls are not pushed.
   - An event: "You have an event in 10 minutes", titled with the vault's name; "Invitation to an event", "New time for
-    an event", "Event cancelled" and "A vote ends soon", titled with who organises it. Never which event; each kind has
-    one tag, so several are one line, and each of the last four comes at most once a minute.
+    an event", "Event cancelled", "A vote ends soon", "Took the time you suggested" and "Keeps the time", titled with
+    who organises it, who shows themselves to those they invite; "Suggests another time", titled with who suggests it,
+    or "Somebody" where a member list would not name them to the organiser. Never which event; each kind has one tag,
+    so several are one line, and each but the first comes at most once a minute.
   - "Hide names": the title is the vault's name instead of the person's.
   - Clicking a notice focuses a tab of the vault (or opens one) on the conversation; see "A tapped notice" below.
 - **"In front of the person."** Messages and incoming calls are not pushed while a page of the vault is visible and
