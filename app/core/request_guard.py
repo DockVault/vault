@@ -129,7 +129,8 @@ FREE_FOR_SECONDS = 0.2           # how long the answer to how much is free is ke
 WATCHED_FROM = 8                  # and how many connections there are before it is asked again and again
 # What the system may hold for a connection each way while memory is short or soon will be; it counts twice as much.
 # Left alone it goes up to 4 MiB for what a reader that was fast does not take, and further for what was sent and is not
-# read yet. What it holds already it keeps, so this begins while there is room for it.
+# read yet. What it holds already it keeps, so this begins while there is room for it, and at once when more than half
+# of all places are taken: what so many send stands there before memory is seen to be short.
 NARROW = 64 * KiB
 NARROW_FOR_SECONDS = 5.0          # and so long after it was short
 SO_BUF_LOCK = 72                  # Linux since 5.14: the system decides again. Before, it gets
@@ -161,7 +162,7 @@ NOTICED_SECONDS = 1.0             # nobody sees a shorter wait: places that are 
 # Those that wait. One costs 7 KiB, and what its other side sends before it is read: that together has a bound.
 LINE = 1024                       # more than two hundred people who come within a minute
 LINE_BYTES = 4 * MiB
-# While somebody waits or memory is soon short, the system takes this much from a new connection before anything is read
+# While somebody waits, or it is NARROW for all, the system takes this much from a new connection before anything is read
 # of it, and not 128 KiB: up to two thousand may stand there of which this process does not know yet. An upload over a
 # long line takes a second or two longer to come to its speed, so it is not so all the time.
 NEW_NARROW = 8 * KiB
@@ -374,8 +375,9 @@ class Connections:
     # how many
 
     def _ask_what_is_free(self) -> None:
-        now = self.clock()
-        if self.little_free is None or self._asked is not None and now - self._asked < FREE_FOR_SECONDS:
+        now, many = self.clock(), self._many()
+        if self.little_free is None or (self._asked is not None and now - self._asked < FREE_FOR_SECONDS
+                                        and (not many or self._narrow_until is not None)):
             return
         self._asked = now
         try:
@@ -384,13 +386,19 @@ class Connections:
             self.told.went_wrong(wrong, "How much memory is free could not be read.")
             return                      # what was known goes on
         self.tight, was = short is True, self._narrow_until is not None
-        if short:
+        if short or many:
             self._narrow_until = now + NARROW_FOR_SECONDS
         elif was and now >= self._narrow_until:
             self._narrow_until = None
         if was != (self._narrow_until is not None):
             for place in list(self.places):
                 self._alone(place, _buffers, place.raw, None if was else NARROW)
+
+    def _many(self) -> bool:
+        """Whether more than half of all places are taken."""
+        places = len(self.places)
+        return (places >= WATCHED_FROM and 2 * places > self.most
+                and 2 * self._taken(places, self._open_pages(self.sockets)) > self.most)
 
     def _how_new_ones_start(self) -> None:
         narrow = bool(self.line) or self._narrow_until is not None

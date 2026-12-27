@@ -1556,8 +1556,29 @@ def test_while_memory_is_short_the_system_holds_little_for_each(monkeypatch):
     assert not held
 
 
+def test_the_system_holds_little_for_each_at_once_when_most_places_are_taken(monkeypatch):
+    """What many send in one moment stands there before memory is seen to be short. An open page is a quarter of one."""
+    crowd, held, new = _Crowd(30), {}, []
+    crowd.book.listening = [types.SimpleNamespace(narrow=new.append)]
+    monkeypatch.setattr(rg, "_buffers", lambda raw, size: held.update({raw: size}))
+    monkeypatch.setattr(crowd, "goes_on", lambda _seconds: None)            # all of them come in one moment
+    pages = [crowd.come("office", "page") for _ in range(8)]
+    before = [crowd.come(f"{k}", "busy") for k in range(13)]
+    assert not held, "half and no more"
+    before += [crowd.come(f"{k}", "busy") for k in range(13, 16)]
+    assert held == {one.raw: rg.NARROW for one in pages + before} and not crowd.book.tight
+    monkeypatch.undo()
+    monkeypatch.setattr(rg, "_buffers", lambda raw, size: held.update({raw: size}))
+    crowd.goes_on(9)
+    assert set(held.values()) == {rg.NARROW} and new == [True], "for as long as there are so many"
+    for one in before[:4]:
+        one.place.gone()
+    crowd.goes_on(6)
+    assert {held[one.raw] for one in pages + before[4:]} == {None} and new == [True, False]
+
+
 def test_new_ones_start_small_while_somebody_waits_or_memory_is_soon_short():
-    crowd, said = _Crowd(8), []
+    crowd, said = _Crowd(16, files=8, fewest=8), []
     crowd.book.listening = [types.SimpleNamespace(narrow=said.append)]
     before = [crowd.come(f"{k}", "busy") for k in range(8)]
     assert said == []
