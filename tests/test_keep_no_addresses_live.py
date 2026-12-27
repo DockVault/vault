@@ -58,7 +58,7 @@ from _call_keyed import V1, key_of
 from _sf_helpers import totp
 from _throwaway_stack import make_tls_folders, refuse_volumes_in_use, run, stack_volumes, tear_down
 from app.core import surfaces
-from conftest import host_cannot_take_a_stack
+from conftest import create_zk_vault, host_cannot_take_a_stack, zk_chunked_upload
 
 # How long to wait for the audit log's addresses to go after the switch: 0, the default, does not wait for them.
 WAIT_MINUTES = float(os.environ.get("ADDRESS_REMOVAL_WAIT_MINUTES") or 0)
@@ -574,6 +574,22 @@ def _a_day(vault) -> SimpleNamespace:
                                             "email": f"{invited}@example.org"}, (200, 201))
     admin.post(f"/users/{ids['bob']}/send-reset-link", {}, (200, 202, 400, 403))
 
+    # Files between vaults, many deleted at once, a vault's password, a group call, and a sign-in that a browser asks a
+    # provider for without a press.
+    _what_moves_and_goes(a, b, admin, vault_id, file_id)
+    _a_group_call(vault, admin, (b, c, a), ids)
+    for place in (proxied4, proxied6, direct4):
+        passer_by = places[place]("somebody whose browser signs them in")
+        passer_by.get("/auth/sso/quiet", 401)
+        passer_by.post("/auth/sso/nobody/quiet", {}, (400, 403, 404, 409, 422))
+        passer_by.post("/auth/sso/quiet/finish", {}, (400, 401, 403, 404, 422))
+    guest.signs_in(invited, PASSWORD)
+    guest.get("/auth/sso/quiet")
+    guest.ask("PATCH", "/users/me", json={"current_password": PASSWORD, "new_password": PASSWORD + "-new"})
+    guest.signs_in(invited, PASSWORD + "-new")
+    told_of += vault.psql("SELECT title || ' ' || body FROM notifications WHERE type LIKE '%password%'")
+    assert "password" in told_of.lower(), "nobody was told of the new password"
+
     # A leak detector: a decoy's secret turns up in what somebody reads, from each kind of place.
     decoy = _need("api", run(["docker", "exec", vault.container("api"), "cat", "/app/storage/.backup-credentials"],
                              timeout=30))
@@ -606,6 +622,63 @@ def _a_day(vault) -> SimpleNamespace:
     mails = json.loads(vault.inside_the_web_server(MAILS))
     assert mails, "no mail was sent"
     return SimpleNamespace(told=told, answers=read, mails=mails, me=me, notices=told_of)
+
+
+def _what_moves_and_goes(a, b, admin, papers, file_id):
+    """``a``'s files between vaults, one of them a zero-knowledge one, and many deleted in one request; a vault that
+    asks for its password, and a password of their own that ``b`` changes."""
+    def as_the_tests_ask(who):
+        def way(method):
+            return lambda path, **kw: who.ask(method, path, tuple(range(200, 500)), **kw)
+        return SimpleNamespace(get=way("GET"), post=way("POST"), put=way("PUT"),
+                               user=who.get("/users/me").json())
+
+    browser = as_the_tests_ask(a)
+    sealed = create_zk_vault(browser)["id"]
+    secret = zk_chunked_upload(browser, sealed, "s.txt", b"s" * 92, b"k" * 32)
+    for source, file, dest in ((papers, file_id, sealed), (sealed, secret, papers)):
+        a.post(f"/vaults/{source}/files/{file}/carry", {"dest_vault_id": dest, "action": "copy"})
+        a.get(f"/vaults/{source}/files/{file}/download", (200, 206),
+              headers={"X-Carried-File": "1", "Range": "bytes=0-3"})
+    copied = a.post(f"/vaults/{papers}/files", files=[("files", ("s copy.txt", b"y" * 64, "text/plain"))],
+                    want=(200, 201)).json()["files"][0]["id"]
+    a.post(f"/vaults/{sealed}/files/{secret}/carried", {"dest_vault_id": papers, "new_file_id": copied, "size": 64,
+                                                        "action": "copy", "name_mark": "any"}, (200, 409))
+    many = [a.post(f"/vaults/{papers}/files", files=[("files", (f"old {n}.txt", b"old", "text/plain"))],
+                   want=(200, 201)).json()["files"][0]["id"] for n in range(3)]
+    gone = a.post(f"/vaults/{papers}/files/delete", {"ids": [*many, str(uuid.uuid4())]}).json()
+    assert gone["deleted"] == 3, gone
+
+    word = "The-word-of-this-1"
+    locked = b.post("/vaults", {"name": "Locked", "description": "", "password": word}, (200, 201)).json()
+    locked = (locked.get("vault") or locked)["id"]
+    b.post(f"/vaults/{locked}/receipts", {"password": "not-the-word"}, (401, 403))
+    receipt = b.post(f"/vaults/{locked}/receipts", {"password": word}).json()["open"]
+    b.get(f"/vaults/{locked}/files", headers={"X-Vault-Receipt": receipt})
+    b.ask("PATCH", "/users/me", 400, json={"current_password": "wrong", "new_password": PASSWORD + "-2"})
+
+
+def _a_group_call(vault, admin, people, ids):
+    """Three people in a group call, each in it from another place."""
+    b, c, a = people
+    admin.put("/settings/managed/chat_group_calls_enabled", {"value": True})
+    ends = time.time() + 60
+    while not (b.get("/chat/config").json().get("settings") or {}).get("group_calls"):
+        assert time.time() < ends, "group calls were not turned on"
+        time.sleep(3)
+    talk = b.post("/chat/conversations", {"people": [ids["cy"], ids["ada"]], "title": "All of us"}).json()
+    talk, tabs = talk["conversation"]["id"], {b: "groupBBBBBBBBBB1", c: "groupCCCCCCCCCC1", a: "groupAAAAAAAAAA1"}
+    call = b.post(f"/chat/conversations/{talk}/group-call",
+                  {"kind": "audio", "device": tabs[b], "media": V1, "key": key_of(tabs[b])}).json()["call"]["id"]
+    for who, address in ((c, vault.proxied4), (a, vault.proxied6)):
+        who.post(f"/chat/group-calls/{call}/join", {"device": tabs[who], "media": V1, "key": key_of(tabs[who])})
+        who.get(f"/chat/group-calls/{call}/ice")
+        where = {"candidate": f"candidate:1 1 udp 2122260223 {address} 54321 typ host", "sdpMid": "0",
+                 "sdpMLineIndex": 0}
+        who.post(f"/chat/group-calls/{call}/signal", {"device": tabs[who], "to_user": ids["bob"], "to_device": tabs[b],
+                                                      "data": {"type": "candidate", "candidate": where}})
+    for who in (a, c, b):
+        who.post(f"/chat/group-calls/{call}/leave", {"device": tabs[who]})
 
 
 def _the_administrators_pages(vault, admin) -> list:
