@@ -851,6 +851,25 @@ def test_a_page_that_ends_before_the_newest_message_still_shows_the_newest_in_th
         assert got["conversation"]["last_message"]["text"] == "four", asked
 
 
+def test_what_is_said_while_an_answer_is_made_is_not_counted_in_it(room, monkeypatch):  # noqa: F811
+    """The page adds what it hears of after the last message an answer names (lastCounted): counted in the answer as
+    well, one message was two new ones. Mutation: everything counted (upto): caught."""
+    w = room
+    cid = _group(w, w.ada, "Plans", [w.bob, w.cy])
+    _say(w, w.ada, cid, "one")
+    people = chat._people_in
+
+    def and_somebody_writes(*asked):
+        monkeypatch.setattr(chat, "_people_in", people)
+        _say(w, w.cy, cid, "two")
+        return people(*asked)
+    monkeypatch.setattr(chat, "_people_in", and_somebody_writes)
+    got = _page(w, w.bob, cid)
+    assert [x["text"] for x in got["messages"] if x["kind"] == "text"] == ["one"]
+    assert (got["conversation"]["last_message"]["text"], got["conversation"]["unread"]) == ("one", 1)
+    assert _page(w, w.bob, cid)["conversation"]["unread"] == 2
+
+
 def test_somebody_who_is_gone_from_the_chat_keeps_their_name_in_it(room):  # noqa: F811
     """Whoever is no member now, whose account is not active either, is asked for by their id, and by theirs alone.
     Mutation: a name not among the members'

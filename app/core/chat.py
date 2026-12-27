@@ -1066,7 +1066,7 @@ def one_by_one(db, me, *, room_id=None, rows=None, newest=None):
         return
     ids = [c.id for c, _ in rows]
     people = _people_in(db, me, [c for c, _ in rows])
-    unread = _unread_counts(db, me, ids)
+    unread = _unread_counts(db, me, ids, newest[0].seq if newest is not None else None)
     if newest is not None:
         last_rows, counts = [newest[0]], {newest[0].id: newest[1]}
     else:
@@ -1237,11 +1237,12 @@ def unread_in_rooms(db, me, room_ids) -> dict:
     return out
 
 
-def _unread_counts(db, me, ids) -> dict:
+def _unread_counts(db, me, ids, upto=None) -> dict:
     """What is new for ``me`` in each of the conversations ``ids``: {id: Unread}, those with nothing new left out. New
-    are the messages others wrote and the calls ``me`` missed (MISSED_CALL), after the last one read. A two-person
-    call's line is its caller's, so it is new to the other person alone; a group call's is new to whoever never joined
-    it, unless they take no part in the vault's calls (an account from outside it).
+    are the messages others wrote and the calls ``me`` missed (MISSED_CALL), after the last one read, and up to the
+    message ``upto`` where the answer says that one is the last. A two-person call's line is its caller's, so it is new
+    to the other person alone; a group call's is new to whoever never joined it, unless they take no part in the
+    vault's calls (an account from outside it).
 
     Counted chat by chat (``_in_each``): a long chat that was read costs a look into the index, one that was not only
     what is new in it."""
@@ -1254,6 +1255,8 @@ def _unread_counts(db, me, ids) -> dict:
               .filter(ChatGroupCallParticipant.user_id == me.id))
     new = (_in_each(db, me, func.count(ChatMessage.seq), _greater(ChatMember.last_read_seq, _cleared_or_joined()))
            .filter(ChatMessage.sender_id.is_(None) | (ChatMessage.sender_id != me.id), ChatMessage.deleted_at.is_(None)))
+    if upto is not None:
+        new = new.filter(ChatMessage.seq <= upto)
     messages = new.filter(ChatMessage.kind == "text")
     missed = new.filter(ChatMessage.kind == "system", ChatMessage.client_id.like(MISSED_CALL + "%"),
                         ChatMessage.sender_id.isnot(None) if refusal(me) else ChatMessage.client_id.notin_(joined))
