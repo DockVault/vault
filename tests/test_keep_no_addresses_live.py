@@ -25,7 +25,9 @@ it only when ADDRESS_REMOVAL_WAIT_MINUTES gives it the time.
 As shipped, the cache's folder is in memory. ADDRESS_TEST_CACHE=disk gives it a volume, an append-only file and a copy
 every few seconds, as an operator may: the search then reads that volume too.
 
-The administration on demand is a process of its own: its part of the day is a test of its own, in both settings.
+The administration on demand is a process of its own: its part of the day is a test of its own, in both settings. So
+is the day of the passkeys, which only a browser can make: it needs an address a passkey can be made for, and gets
+"localhost".
 
 The limits are asked in both settings: a place that guessed too often is refused, on the web and over SFTP, and
 another place is not.
@@ -101,6 +103,7 @@ class Vault:
     """One stack: ``layout`` "split" (web server and SFTP server in two containers) or "combined" (in one)."""
 
     def __init__(self, workdir, layout, **env):
+        env.setdefault("ALLOWED_HOSTS", f"http://{HOST}")
         self.image = _candidate_image()
         self.project, self.workdir, self.layout = f"addr{uuid.uuid4().hex[:8]}", str(workdir), layout
         self.admin_password = "Adm1n-" + secrets.token_hex(12)
@@ -122,7 +125,7 @@ class Vault:
             "JWT_SECRET_KEY": secrets.token_hex(32),
             "ADMIN_USERNAME": "admin", "ADMIN_EMAIL": "admin@example.org", "ADMIN_PASSWORD": self.admin_password,
             "VAULT_VOLUME_PREFIX": self.project, "LOG_TOKEN_PEPPER": secrets.token_hex(24),
-            "PLAN_LOG_PULL": "true", "INTERNAL_TLS": "off", "RUN_SFTP": "true", "ALLOWED_HOSTS": f"http://{HOST}",
+            "PLAN_LOG_PULL": "true", "INTERNAL_TLS": "off", "RUN_SFTP": "true",
             "TRUSTED_PROXIES": self.proxy,
             # One person does a day's work in two minutes here.
             "RATE_LIMIT_API_DEFAULT": "5000", "RATE_LIMIT_API_AUTH": "500",
@@ -936,4 +939,138 @@ def test_the_administration_on_demand_goes_by_the_same(tmp_path, keeps):
                 kinds = {re.split(r"[ :]", where)[0] for where in found.get(place, {})}
                 assert {"database", "log", "volume", "administrator's"} <= kinds, (place, sorted(found.get(place, {})))
     finally:
+        vault.down()
+
+
+# --------------------------------------------------------------------------- passkeys, in a browser
+
+class AtLocalhost:
+    """A port of this host's "localhost" that leads to the vault's web server. The vault sees the proxy's address, and
+    believes the address the browser names."""
+
+    def __init__(self):
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.url, self.to = f"http://localhost:{self.listener.getsockname()[1]}", None
+        threading.Thread(target=self._take, daemon=True).start()
+
+    def _take(self):
+        while True:
+            try:
+                one, _ = self.listener.accept()
+                other = socket.create_connection((self.to, 8000), 10)
+            except OSError:
+                if self.listener.fileno() < 0:
+                    return
+                one.close()
+                continue
+            other.settimeout(None)
+            for pair in ((one, other), (other, one)):
+                threading.Thread(target=self._carry, args=pair, daemon=True).start()
+
+    @staticmethod
+    def _carry(a, b):
+        try:
+            while data := a.recv(65536):
+                b.sendall(data)
+            b.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    def close(self):
+        self.listener.close()
+
+
+def _a_day_of_passkeys(vault, at, chromium, admin):
+    """Two people, each in a browser of their own at another place. ada takes the offer, signs in with the passkey,
+    renames it, and removes it; then tries it once more. bob is offered one too and wants none, and presses the button
+    of the sign-in page with no passkey in his device."""
+    from playwright.sync_api import expect
+    from test_ui_passkey_offer import CARD, _comes, _sign_in, _take
+    from test_ui_passkeys import NO_OFFER, _answer_prompt, _open_account, _sign_out
+
+    opened = []
+
+    def device(place):
+        context = chromium.new_context(base_url=at.url, extra_http_headers={"X-Forwarded-For": vault.planted[place]})
+        context.add_init_script(NO_OFFER)
+        page = context.new_page()
+        reader = context.new_cdp_session(page)
+        reader.send("WebAuthn.enable")
+        reader.send("WebAuthn.addVirtualAuthenticator", {"options": {
+            "protocol": "ctap2", "transport": "internal", "hasResidentKey": True, "hasUserVerification": True,
+            "isUserVerified": True, "automaticPresenceSimulation": True}})
+        opened.append(context)
+        return page
+
+    people = {}
+    for name in ("ada", "bob"):
+        people[name] = {"_username": name, "_password": PASSWORD}
+        admin.post("/users", {"username": name, "email": f"{name}@example.org", "password": PASSWORD, "role": "user"},
+                   (200, 201))
+    try:
+        page = device("through a proxy, IPv4")
+        _sign_in(page, people["ada"])
+        _take(page)
+        _sign_out(page)
+        page.click("#passkey-sign-in-btn")
+        expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+        _open_account(page)
+        row = page.locator("#us-passkeys-body .passkey-row")
+        expect(row).to_have_count(1, timeout=10000)
+        row.get_by_role("button", name="Rename").click()
+        _answer_prompt(page, "My laptop")
+        expect(row).to_contain_text("My laptop", timeout=10000)
+        row.get_by_role("button", name="Remove").click()
+        page.click("#confirm-modal-confirm-btn")
+        page.click("#stepup-passkey-alone")                  # the passkey itself is the proof
+        expect(row).to_have_count(0, timeout=10000)
+        _sign_out(page)
+        with page.expect_response(lambda r: r.request.method == "POST" and "passkey" in r.url and r.status >= 400,
+                                  timeout=20000):
+            page.click("#passkey-sign-in-btn")               # the device has it still, and the vault does not
+
+        page = device("through a proxy, IPv6")
+        _sign_in(page, people["bob"])
+        _comes(page)
+        page.click("#passkey-offer-never")
+        expect(page.locator(CARD)).to_be_hidden()
+        _sign_out(page)
+    finally:
+        for context in opened:
+            context.close()
+
+
+@pytest.mark.parametrize("keeps", [False, True], ids=["as shipped", "no addresses"])
+def test_a_day_of_passkeys_in_a_browser_leaves_no_address(tmp_path, playwright, keeps):
+    at = AtLocalhost()
+    vault = Vault(tmp_path, "split", KEEP_NO_ADDRESSES="true" if keeps else "false", PASSKEY_OFFER="true",
+                  ALLOWED_HOSTS=f"{at.url},http://{HOST}")
+    chromium = playwright.chromium.launch()
+    try:
+        vault.up()
+        at.to = f"{vault.inside}.10"
+        admin = Person(vault, "admin", "the proxy", [])
+        admin.signs_in("admin", vault.admin_password)
+        _a_day_of_passkeys(vault, at, chromium, admin)
+        rows = vault.psql("SELECT action FROM audit_logs WHERE username = 'ada' OR concat(details) LIKE '%passkey%' "
+                          "ORDER BY timestamp").splitlines()
+        assert [r for r in rows if "passkey" in r or "login" in r] == [
+            "login_success", "passkey_registered", "login_success", "passkey_renamed", "passkey_removed",
+            "login_failure"], rows
+        seen = SimpleNamespace(told=[], answers=[], mails=json.loads(vault.inside_the_web_server(MAILS)))
+        for page in ("/users", "/activity/events?limit=200", "/activity/export?format=ndjson", "/audit/log?limit=200"):
+            admin.read = seen.told
+            admin.get(page)
+        assert b"Traceback" not in vault.printed()["api"]
+        found = _where(vault, seen)
+        if keeps:
+            assert not found, _told(found)
+        else:
+            for place in ("through a proxy, IPv4", "through a proxy, IPv6"):
+                kinds = {re.split(r"[ :]", where)[0] for where in found.get(place, {})}
+                assert {"database", "cache's", "volume", "administrator's"} <= kinds, (
+                    place, sorted(found.get(place, {})))
+    finally:
+        chromium.close()
+        at.close()
         vault.down()
