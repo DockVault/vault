@@ -192,3 +192,8 @@ def test_a_key_nobody_can_use_says_why(seen):
 
 def test_a_new_key_of_the_same_person_is_seen_without_loading_the_page_again(seen):
     assert seen["another_key"] is True
+
+
+def test_a_key_that_locks_in_the_middle_is_told_as_locked(seen):
+    """Never as damage, which reads as if the event were lost. Mutation: the library gets a key that is not there."""
+    assert len(seen["locks"]) > 6 and all(one == {"why": "locked"} for one in seen["locks"]), seen["locks"]

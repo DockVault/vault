@@ -49,20 +49,18 @@
     }
 
     function make({ lib, me, privateKey, fingerprint }) {
-        let mine = null;                            // what own() worked out, and from which private key
+        // A private key -> what own() worked out from it. Held no longer than the key itself: a lock need not tell.
+        const halves = new WeakMap();
 
         async function own() {
             const key = privateKey();
             const half = key && lib.ownPublicKey(key);
-            if (!half) {
-                mine = null;                        // locked: nothing here holds the private key any longer
-                return null;
-            }
-            if (!mine || mine.of !== key) {
+            if (!half) return null;
+            if (!halves.has(key)) {
                 const point = new Uint8Array(await lib._crypto().kem('key').publicToRaw(half));
-                mine = { of: key, point, sha384: await sha384(point) };
+                halves.set(key, { point, sha384: await sha384(point) });
             }
-            return mine;
+            return halves.get(key);
         }
         async function opened() {
             const has = await own();
@@ -70,17 +68,24 @@
             return has;
         }
 
+        // The reader's private key for one use of it. It may have been locked since the work began.
+        function unlocked() {
+            const key = privateKey();
+            if (!key) throw problem('locked');
+            return { privateKey: key };
+        }
+
         const slots = ({ owner, subject, number }) => ({ vaultId: owner, objectId: subject, dekEpoch: number });
         const contentKey = (raw) => lib._crypto().aead('name').importRaw(raw, true, ['encrypt', 'decrypt']);
 
         // Both state whose key stands at the other end, the reader's own where they are that person: the library takes
         // no point left out for one's own.
-        const wrap = (kind, raw, sealed, { subject, number }, id, point) => lib.wrapKeyFor(WRAP[kind], raw, sealed,
-            { subjectId: subject, recipientId: id, revision: number }, { privateKey: privateKey() }, point);
+        const wrap = async (kind, raw, sealed, { subject, number }, id, point) => lib.wrapKeyFor(WRAP[kind], raw,
+            sealed, { subjectId: subject, recipientId: id, revision: number }, unlocked(), point);
         const unwrap = async (kind, item, sealed, { subject, number }) => {
             const point = item.sender ? fromBase64(item.sender) : (await opened()).point;
             return lib.unwrapKeyFrom(WRAP[kind], item.key, sealed,
-                { subjectId: subject, recipientId: me, revision: number }, { privateKey: privateKey() }, point);
+                { subjectId: subject, recipientId: me, revision: number }, unlocked(), point);
         };
 
         async function read(kind, raw, sealed, place) {

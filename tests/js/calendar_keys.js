@@ -123,6 +123,25 @@ async function person({ id, scalar, point }) {
     now.key = await who.ada.lib.importPrivateKeyPEM(await who.ada.lib.exportPrivateKeyPEM(next.privateKey), false);
     out.another_key = (await changing.own()).sha384 !== first_key;
 
+    // The key locks in the middle of the work, at each look the page takes at it.
+    out.locks = [];
+    let looks = 0;
+    let until = Infinity;
+    const locking = CalendarKeys.make({ lib: who.ada.lib, me: who.ada.id, fingerprint: async () => '',
+        privateKey: () => { looks += 1; return looks > until ? null : who.ada.has.key; } });
+    for (const work of [
+        () => locking.seal('event', event.words, { ...event.place, people: [{ id: who.ada.id }] }),
+        () => locking.open('event', { text: again.text, key: again.keys[who.ada.id].key }, event.place),
+    ]) {
+        [looks, until] = [0, Infinity];
+        await work();
+        const all = looks;
+        for (let n = 0; n < all; n += 1) {
+            [looks, until] = [0, n];
+            out.locks.push(await answerOf(work()));
+        }
+    }
+
     const refused = (work) => work.then(() => 'taken', (error) => error.code || String(error.stack));
     const ada = { id: who.ada.id };
     out.for_others = {};
