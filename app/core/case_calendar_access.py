@@ -24,8 +24,10 @@ could open then and no longer can.
 or changed after its person had left it, is shown as the version they saw; one moved out of the case's dates as the last
 version they saw within them, whole, with where it went (``moved_since``): otherwise moving a meeting would be a way out
 of a hold. Which versions are theirs: those that stood while the person was in the event. Its other versions within the
-dates, and the notes written over or deleted, come by a request of their own (earlier()). The keys of kept versions are
-the copies the hold kept (readers.open_kept_copies), read in the same moment as the rest.
+dates, and the notes written over or deleted, come by a request of their own (earlier()). Where the vault was told only
+the months of an event, and its text, once open, says that it takes place outside the dates, an earlier version may lie
+within them all the same: the event stays in the list then, without anything it says (_found_outside). The keys of kept
+versions are the copies the hold kept (readers.open_kept_copies), read in the same moment as the rest.
 
 The words come from the server's copy of the key (app/core/readers.py, open_copies), which writes who asked and for
 which case before it hands one out.
@@ -64,9 +66,11 @@ EARLIER_PAGE = 20
 PEOPLE_ONLY = "people_only"             # only its people can open it: the vault has no key
 CANNOT_OPEN = "cannot_open"             # the vault's copy of the key is not there, or does not open it
 MOVED = "moved_out"                     # it takes place within the case's dates no more
-OUTSIDE = "outside"                     # an earlier version: its text, once open, says that it took place outside them
+OUTSIDE = "outside"                     # its text, once open, says that it takes place outside them
 # Why it is not said who else is in an event.
 HIDDEN, LEFT = "hidden", "left"
+# What is not told of a version of an event that turned out to lie outside the dates.
+_NOT_TOLD = {"organiser": None, "state": None, "cancelled_from": None, "people": None, "people_why": OUTSIDE}
 
 ca.TEXTS.setdefault(NO_SUCH_CALENDAR, "No such calendar in this case.")
 ca.TEXTS.setdefault(NO_SUCH_EVENT, "No such event in this case.")
@@ -646,19 +650,20 @@ def _shown(db, person: uuid.UUID, events: List[Theirs]) -> Tuple[List[dict], Lis
 
 
 def _earlier(db, person: uuid.UUID, theirs: Theirs, versions: List[Version]) -> Tuple[List[dict], List[Sealed]]:
-    """``versions`` of one event as ``person`` saw each, but for the words: its times, state, and its people where it
-    showed them."""
+    """``versions`` of one event as ``person`` saw each, but for the words: its times, state, who organised it (the
+    event's own entry does not say it where it lies outside the dates), and its people where it showed them."""
     from app.core import chat
     if not versions:
         return [], []
     wanted = [_which(theirs.id, v) for v in versions]
     rows, then = _versions(db, wanted), _kept_people(db, wanted)
-    names = chat._usernames(db, {p for some in then.values() for p in some})
+    names = chat._usernames(db, {p for some in then.values() for p in some} | {r.made_by for r in rows.values()})
     out, sealed = [], []
     for v in versions:
         row = rows[_which(theirs.id, v)]
         all_of = theirs.until is None and (row.organiser_id == person or bool(row.people_visible))
         out.append({"revision": v.revision, "until": ca._iso(v.kept_at), "state": row.state,
+                    "organiser": {"id": str(row.made_by), "username": names.get(str(row.made_by))},
                     "cancelled_from": _at(row.cancelled_from), "all_day": bool(row.all_day),
                     "times": [[cf.seconds(start), cf.seconds(end), what] for start, end, what in v.times],
                     "people": [{"id": str(who), "username": names.get(str(who))}
@@ -714,9 +719,20 @@ def _moment(seconds: int) -> datetime:
     return cal.EPOCH + timedelta(seconds=seconds)
 
 
+def _found_outside(entry: dict) -> dict:
+    """An event whose text, once open, says that it takes place outside the case's dates, while a legal hold kept
+    earlier versions of it: that it is there, what became of it and how many those are. Nothing it says, nobody in it,
+    and no note, since a note is told with the event as it is shown. Whether an earlier version lies within the dates
+    nobody knows before it is open (earlier)."""
+    return _tell({**entry, **_NOT_TOLD, "vote_ends": None, "series": None, "changed_at": None, "changed_since": None,
+                  "closed_since": None, "answers": None, "had_left": None, "moved_since": None, "kept_notes": 0},
+                 OUTSIDE)
+
+
 class Read(NamedTuple):
     """What came of reading some events: those shown, each with the text it was made from (None: moved out, no text);
-    and how many, open, turned out to take place outside the case's dates. What is in neither went meanwhile."""
+    and how many, open, turned out to take place outside the case's dates and are only counted, as nothing earlier was
+    kept of them (_found_outside). What is in neither went meanwhile."""
     shown: List[Tuple[dict, Optional[Sealed]]]
     outside: int
 
@@ -737,11 +753,21 @@ def read(db, case_id, user, person: uuid.UUID, ids: List[uuid.UUID], *, month: O
     case = _again(db, case_id, user, person, now)
     there, dates = standing(db, case, person, ids, month), _dates(case)
     entries, sealed = _shown(db, person, [there[id_] for id_ in ids if id_ in there])
-    words = opened(db, case, user, [s for s in sealed if s is not None])
-    told = [({**entry, "title": None, "place": None, "text": None, "why": MOVED} if s is None
-             else _tell(entry, words[(s.id, s.number)]), s) for entry, s in zip(entries, sealed)]
-    shown = [(entry, s) for entry, s in told if s is None or not _outside(dates, entry)]
-    return Read(shown, len(told) - len(shown))
+    words, shown = opened(db, case, user, [s for s in sealed if s is not None]), []
+    for entry, s in zip(entries, sealed):
+        told = _tell(entry, MOVED if s is None else words[(s.id, s.number)])
+        if not _outside(dates, told):
+            shown.append((told, s))
+        elif entry["earlier_count"]:
+            shown.append((_found_outside(entry), s))
+    return Read(shown, len(entries) - len(shown))
+
+
+def _inside(db, case_id, user, person: uuid.UUID, event: uuid.UUID, now) -> Optional[int]:
+    """The revision of the text shown of ``event``, where that text says that it takes place within the dates: asked
+    where the vault was told only the months of it. The caller has recorded the read."""
+    return next((s.number for entry, s in read(db, case_id, user, person, [event], now=now).shown
+                 if s is not None and entry["why"] != OUTSIDE), None)
 
 
 def _record(db, case, user, person: uuid.UUID, now, **details) -> None:
@@ -765,7 +791,8 @@ def page(db, case_id, user, person_id, month: int, *, after: Optional[Tuple[date
     """The events of ``person_id`` that take place in ``month`` (year times 100 plus month), the earliest first, or
     those behind the one ``after`` names. ``more``: what to send as ``after`` for the next page. ``gone``: how many were
     changed or deleted while this was read, and are not here; ``outside``: how many turned out to take place outside
-    the case's dates. Raises ca.Refused."""
+    the case's dates, and are not here either (one that a legal hold kept earlier versions of is: _found_outside).
+    Raises ca.Refused."""
     now = now or ca.utcnow()
     case = ca.case_for(db, case_id, user, now=now)
     person = _person(db, case, person_id)
@@ -894,9 +921,7 @@ def notes(db, case_id, user, person_id, event_id, *, after=None, now=None) -> di
         return {"notes": [], "more": None}
     _record(db, case, user, person, now, events=1, notes=min(many, NOTES_PAGE), item_ids=[str(wanted)])
     # Where the vault was told only the months, only its text says whether it is within the dates: that same text, then.
-    inside = None
-    if not theirs.times:
-        inside = next((s.number for _entry, s in read(db, case_id, user, person, [wanted], now=now).shown if s), None)
+    inside = None if theirs.times else _inside(db, case_id, user, person, wanted, now)
     case = _again(db, case_id, user, person, now)
     theirs = _open_to_notes(db, case, person, [wanted]).get(wanted)
     if theirs is None or not theirs.times and theirs.revision != inside:
@@ -909,8 +934,9 @@ def notes(db, case_id, user, person_id, event_id, *, after=None, now=None) -> di
 def earlier(db, case_id, user, person_id, event_id, *, offset: int = 0, now=None) -> dict:
     """What a legal hold kept of one event beside the version shown, each as ``person_id`` could read it: its earlier
     versions, the oldest first, then the notes it kept, which begin on a page of their own: copies of one kind are
-    opened at a time. A page of EARLIER_PAGE from ``offset``, recorded and counted as a month is, then judged again as
-    of one moment as a month is; ``more``: where the next begins. Raises ca.Refused."""
+    opened at a time. The notes only where the version shown takes place within the dates. A page of EARLIER_PAGE from
+    ``offset``, recorded and counted as a month is, then judged again as of one moment as a month is; ``more``: where
+    the next begins. Raises ca.Refused."""
     now = now or ca.utcnow()
     case = ca.case_for(db, case_id, user, now=now)
     person, wanted = _person(db, case, person_id), rules.as_id(event_id)
@@ -923,13 +949,17 @@ def earlier(db, case_id, user, person_id, event_id, *, offset: int = 0, now=None
         versions = min(EARLIER_PAGE, max(0, theirs.earlier - offset))
         every = theirs.earlier + _kept_note_counts(db, person, [theirs]).get(wanted, 0)
         return theirs, versions, 0 if versions else min(EARLIER_PAGE, max(0, every - offset)), every
-    _theirs, some, noted, _every = page_of(case)
+    theirs, some, noted, every = page_of(case)
     if not some + noted:
         return {"earlier": [], "notes": [], "more": None}
     _record(db, case, user, person, now, events=1, earlier=some, notes=noted, item_ids=[str(wanted)],
             kept_version_ids=[str(wanted)])
+    # As for the notes of today: of an event the vault was told only the months of, its text says it.
+    inside = _inside(db, case_id, user, person, wanted, now) if every > theirs.earlier and not theirs.times else None
     case = _again(db, case_id, user, person, now)
     theirs, some, noted, every = page_of(case)
+    if not theirs.times and theirs.revision != inside:
+        noted, every = 0, theirs.earlier
     entries, sealed = _earlier(db, person, theirs,
                                earlier_versions(db, case, person, wanted, some, offset=offset))
     notes_ = kept_notes(db, person, theirs, noted, offset=max(0, offset - theirs.earlier))
@@ -953,7 +983,8 @@ def whole(db, case_id, user, person: uuid.UUID, ids: List[uuid.UUID], *, now=Non
         by_event.setdefault(str(its.of[0]), []).append(note)
     got = read(db, case_id, user, person, ids, now=now)
     return Read([(entry if s is None else _named(entry, s), s) for entry, s in (
-        ({**entry, "notes": by_event.get(entry["id"], []) if s is not None else []}, s) for entry, s in got.shown)],
+        ({**entry, "notes": by_event.get(entry["id"], []) if entry["why"] not in (MOVED, OUTSIDE) else []}, s)
+        for entry, s in got.shown)],
         got.outside)
 
 
@@ -979,8 +1010,7 @@ def _told_earlier(case, entries: List[dict], sealed: List[Sealed], words: dict) 
     which the vault was told the months alone, stands among them without, and without who was in it: it was counted
     before it was open."""
     told = [(entry, _tell(entry, words[(s.id, s.number)]), s) for entry, s in zip(entries, sealed)]
-    nothing = {"state": None, "cancelled_from": None, "people": None, "people_why": OUTSIDE}
-    return [_named(_tell({**entry, **nothing}, OUTSIDE) if _outside(_dates(case), open_) else open_, s)
+    return [_named(_tell({**entry, **_NOT_TOLD}, OUTSIDE) if _outside(_dates(case), open_) else open_, s)
             for entry, open_, s in told]
 
 

@@ -176,6 +176,15 @@ def test_a_time_left_out_and_whole_days_and_control_characters():
         "2027-05-04, all day", "2027-05-05 to 2027-05-06, all day"]
 
 
+def test_an_earlier_version_of_whole_days_is_told_in_days_whatever_the_event_is_now():
+    """Mutation: told as the event itself is, with the hours of midnight: caught."""
+    day = cf.seconds(datetime(2027, 5, 3))
+    before = dict(revision=1, until="2027-05-20T12:00:00Z", why=None, title="Away", place="", text="", state="planned",
+                  all_day=True, cancelled_from=None, times=[[day, day + 86400, 0]], organiser=None, people=None)
+    told = text_of.kept_text("earlier", before, {"all_day": False, "organiser": {"id": "o", "username": "olga"}})
+    assert "        when: 2027-05-03, all day" in told.splitlines()
+
+
 def test_a_note_that_went_along_from_the_series_stands_with_the_event_it_is_with_now(db, people, codes):
     series = _event(db, people.olga, people.otto, title="Round")
     moved = _event(db, people.olga, people.otto, at=(AT + HOUR,), title="Moved", series=str(uuid.uuid4()))
@@ -675,6 +684,47 @@ def test_an_event_found_outside_the_dates_once_it_is_open_is_only_counted(db, pe
     (listed,) = _manifest(archive)["calendars"]
     assert (listed["events"], listed["outside_dates"], listed["gone_meanwhile"]) == (1, 1, 0)
     assert not [n for n in archive.namelist() if b"The 20" in archive.read(n)]
+
+
+def test_an_event_found_outside_the_dates_is_exported_for_the_earlier_versions_kept_of_it(db, people, codes):
+    """In the .json and the .txt without what it says, with each version kept, and not in the .ics. The manifest counts
+    it by itself and nowhere else, beside one that is only counted, as nothing was kept of it. Mutations: left out, as
+    before; counted among those left out too; what was written with its answers told; its text's digest left out:
+    caught."""
+    from test_case_calendar_kept import KEPT, _days, _months_alone, _now, _version
+    dates = dict(files_from=datetime(2027, 5, 9), files_to=datetime(2027, 5, 15))
+    event = _event(db, people.otto, people.olga, people.mallory, at=_days(10), months=[202705, 202705])
+    _event(db, people.olga, at=_days(20), months=[202705, 202705], title="The 20")
+    _event(db, people.olga, at=_days(12), title="The 12")
+    case = _covers(db, people, people.olga, **dates)
+    for n, day in enumerate((10, 21)):
+        _version(db, event, n + 1, at=_days(day), kept_at=KEPT + n * HOUR, title=f"The {day}")
+    _now(db, event, 3, at=_days(22), title="The 22")
+    _answer(db, event, people.olga, text="On the 22nd then", revision=3)
+    _months_alone(db, event)
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    whole, text, ics = _three(archive)
+    (entry,) = [e for e in whole["events"] if e["id"] == str(event.id)]
+    assert (entry["why"], entry["title"], entry["organiser"], entry["people"], entry["answers"], entry["notes"]) == (
+        cca.OUTSIDE, None, None, None, None, [])
+    assert entry["text_sha384"] == hashlib.sha384(event.sealed_text).hexdigest() and entry["text_revision"] == 3
+    assert [(v["title"], v["why"], bool(v["people"])) for v in entry["earlier"]] == [
+        ("The 10", None, True), (None, cca.OUTSIDE, False)]
+    lines = text.splitlines()
+    at = lines.index("[2027-05 to 2027-05, the vault was not told when] An event outside the case's dates")
+    assert lines[at + 2].startswith("    It now takes place outside the case's dates, so what it says")
+    assert lines[at + 3:at + 7] == [
+        '    earlier version, revision 1, until 2027-05-20 12:00 UTC: "The 10"',
+        "        when: 2027-05-10 09:00 to 10:00 UTC", "        where: Room 4", "        organised by: otto"]
+    assert sorted(lines[at + 7:at + 10]) == [f"        in it: {who}" for who in ("mallory", "olga", "otto")]
+    assert ("    earlier version, revision 2, until 2027-05-20 13:00 UTC: an earlier version (took place outside the "
+            "case's dates: what it says is not in this export)") in lines
+    assert ics.count("BEGIN:VEVENT") == 1 and "SUMMARY:The 12" in ics
+    for name in archive.namelist():
+        assert not re.search(rb"The 2|22nd", archive.read(name)), name
+    (listed,) = _manifest(archive)["calendars"]
+    assert {k: v for k, v in listed.items() if k not in ("person_id", "username", "status", "entries") and v} == {
+        "events": 2, "outside_with_earlier": 1, "outside_dates": 1}
 
 
 def test_a_title_cannot_pass_for_what_the_export_says_of_an_event(db, people, codes):

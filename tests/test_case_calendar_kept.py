@@ -563,3 +563,97 @@ def test_an_earlier_version_that_turns_out_to_be_outside_the_dates_is_shown_with
     assert [(v["title"], v["why"], len(v["times"])) for v in page] == [("The 11", None, 1), (None, cca.OUTSIDE, 0)]
     assert "The 20" not in json.dumps(page)
     assert [(v["people"] is None, v["state"]) for v in page] == [(False, "planned"), (True, None)]
+
+
+# --------------------------------------------------------------------------- outside the dates, once it is open
+
+def _days(*days):
+    return tuple(datetime(2027, 5, day, 9) for day in days)
+
+
+def _months_alone(db, event):
+    """The vault is told only the months of ``event`` and of each version kept: its text says when it is."""
+    for table in (m.CalendarTime, m.HeldCalendarTime):
+        db.query(table).filter_by(event_id=event.id).delete()
+    db.commit()
+
+
+NOT_SAID = "so what it says, who is in it and what was written with the answers are not in this export. "
+THEY_FOLLOW = ("A legal hold kept 2 earlier versions of it that may lie within the dates: they follow, and one that "
+               "lies outside them is without its words.")
+
+
+@pytest.mark.parametrize("became, says, more", (
+    ("stands", "It now takes place outside the case's dates, ", {}),
+    ("deleted", "Deleted 2027-05-20 14:00 UTC. The last version that a legal hold kept took place outside the case's "
+                "dates, ", {"removed_at": "2027-05-20T14:00:00Z", "removed_why": "deleted", "kept_version": True}),
+    ("left", "The last version that olga saw and a legal hold kept took place outside the case's dates, ",
+     {"left_at": "2027-05-20T14:00:00Z", "changed_after": {"at": None}, "kept_version": True})))
+def test_an_event_found_outside_the_dates_stays_in_the_list_for_the_earlier_versions_kept_of_it(  # noqa: F811
+        db, people, became, says, more):
+    """The vault was told its month alone: whether an earlier version lies within the dates nobody knows before it is
+    open. The entry says that it takes place outside them and how many were kept, and nothing else of it; opened, the
+    version within the dates is told whole, and by whom, and the other one without. Nor what was written with its
+    answers. Mutations: only counted, as where nothing was kept; its people, its organiser or its words told; counted
+    among those left out too: caught."""
+    event, last = _event(db, people.otto, people.olga, people.bob, at=_days(10)), KEPT + 2 * HOUR
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 9), files_to=datetime(2027, 5, 15))
+    for n, day in enumerate((10, 20)):
+        _version(db, event, n + 1, at=_days(day), kept_at=KEPT + n * HOUR, title=f"The {day}")
+    _now(db, event, 3, at=_days(22), title="The 22")
+    _answer(db, event, people.olga, text="On the 22nd then", revision=3)
+    if became == "deleted":
+        _deleted(db, event, at=last, times=_days(22))
+    elif became == "left":
+        _gone(db, event, people.olga, since=last)
+        _parts(db, case, event, people.olga, (KEPT - timedelta(days=1), last, 1, 3))
+        _version(db, event, 3, at=_days(22), kept_at=last, title="The 22")
+        _now(db, event, 4, at=_days(23), title="The 23")
+    _months_alone(db, event)
+    out = _month(db, case, people, people.olga)
+    (shown,) = out["events"]
+    assert (out["gone"], out["outside"]) == (0, 0)
+    assert {k: v for k, v in shown.items() if v} == {
+        "id": str(event.id), "months": [MAY, MAY], "why": cca.OUTSIDE, "people_why": cca.OUTSIDE, "earlier_count": 2,
+        **more}
+    head, kept, ics = _said(shown)
+    assert head.startswith("[2027-05 to 2027-05, the vault was not told when] An event outside the case's dates")
+    assert kept == "    " + says + NOT_SAID + THEY_FOLLOW and ics == ""
+    assert _why(cca.notes, db, case.id, people.uma, people.olga.id, event.id) == cca.NO_SUCH_EVENT
+    page = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
+    assert page["earlier"] == cca.kept_beside(db, case.id, people.uma, people.olga.id, event.id, 10)
+    within, outside = page["earlier"]
+    assert (within["title"], within["organiser"]["username"], within["why"]) == ("The 10", "otto", None)
+    assert within["people"] is None if became == "left" else len(within["people"]) == 3
+    assert {k: v for k, v in outside.items() if v} == {
+        "revision": 2, "until": (KEPT + HOUR).isoformat() + "Z", "why": cca.OUTSIDE, "people_why": cca.OUTSIDE,
+        **{k: outside[k] for k in ("text_sha384", "text_bytes", "text_revision")}}
+    text = [text_of.kept_text("earlier", v, shown) for v in page["earlier"]]
+    assert "        organised by: otto" in text[0].splitlines() and "organised" not in text[1]
+    assert _viewed(db)["earlier"] == 2 and page["more"] is None and page["notes"] == []
+    assert all(words not in json.dumps([out, page]) for words in ("The 2", "22nd"))
+
+
+def test_the_notes_a_hold_kept_of_an_event_found_outside_the_dates_are_not_told(db, people):  # noqa: F811
+    """They go with the event as it is shown. One that turns out to lie within the dates tells them as ever; one of
+    which nothing earlier was kept is only counted, and asked for by its id tells nothing either. Mutations: the
+    text not asked when it is, or the notes counted in the entry: caught."""
+    events = [_event(db, people.olga, at=_days(day), months=[MAY, MAY], title=f"The {day}") for day in (20, 21, 10)]
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 9), files_to=datetime(2027, 5, 15))
+    for event in events:
+        note = db.get(m.CalendarAnswer, _answer(db, event, people.olga, text="Late"))
+        db.add(m.HeldCalendarAnswer(**{c.name: getattr(note, c.name) for c in m.CalendarAnswer.__table__.columns},
+                                    kept_at=KEPT, kept_reason="replaced"))
+    outside, alone, inside = events
+    for event in (outside, inside):
+        _version(db, event, 1, at=_days(11), title="Earlier")
+        _now(db, event, 2, at=_days(20 if event is outside else 10), title="Now")
+        _months_alone(db, event)
+    out = _month(db, case, people, people.olga)
+    assert {e["id"]: (e["earlier_count"], e["kept_notes"]) for e in out["events"]} == {
+        str(outside.id): (1, 0), str(inside.id): (1, 1)} and out["outside"] == 1
+    for event, versions, notes in ((outside, 1, 0), (alone, 0, 0), (inside, 1, 1)):
+        first = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
+        then = cca.earlier(db, case.id, people.uma, people.olga.id, event.id, offset=versions)
+        assert (len(first["earlier"]), len(then["notes"])) == (versions, notes)
+        assert first["more"] == (1 if notes else None) and then["more"] is None

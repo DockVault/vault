@@ -63,8 +63,7 @@ month at a time. An event is shown as that person sees it, not more:
   same for a series that lost its one time within the dates.
 - An event changed after the case began, or sealed again for its people only, says so with the date.
 - Where the vault was told only the months of an event, its text says when it is. One that turns out to take place
-  outside the case's dates is counted and not shown. An earlier version a legal hold kept stands in the list without its
-  words then (`outside`), and without who was in it, since the list was counted before it was open.
+  outside the case's dates is counted and not shown, unless a legal hold kept earlier versions of it (below).
 
 Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows what the hold kept, by the same rules:
 
@@ -84,6 +83,16 @@ Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows wh
   own times, place and people, and whether it showed them. A hold may keep thousands of versions of one event, each with
   hundreds of times and a long text: the database says which of them are the person's and lie within the dates, and
   times and texts are read only of the versions a page shows.
+- **An event that turns out to take place outside the dates stays in the list where the hold kept earlier versions of
+  it.** The vault was told only its months, so nobody knows before they are open whether one of them lies within the
+  dates: counted alone, an event given another time under a hold would be out of the case unseen. The entry has no words
+  and no people (`outside`, with `organiser`, `state`, `people` and `answers` empty and no notes) and says it: "It now
+  takes place outside the case's dates, so what it says, who is in it and what was written with the answers are not
+  shown. A legal hold kept 2 earlier versions of it that may lie within the dates: open them to see." Of one that was
+  deleted, or that the person had left, it says so of the last version kept. The earlier versions are asked for as those
+  of any other event. One within the dates shows its words and people, and who organised it; one outside them stands
+  there without, since the list was counted before it was open. The notes the hold kept are not given, as they go with
+  the event shown. Where the hold kept nothing earlier, the event is only counted.
 - Which versions are the person's goes by each time they were in the event: one that stood while they were away was
   never theirs, nor one that went before they came in. Where the record does not know their last version, none is shown.
 - An event counts within the case's dates when any version kept from the person's time in it took place within them.
@@ -143,7 +152,10 @@ know: how many events it has (`events`) and could not open (`not_opened`), how m
 dates (`moved_out`), changed (`changed_after_approval`) or closed to administrators (`closed_after_approval`) after the
 case began; and how many are not in it: deleted (`deleted_since`), changed after the person had left (`changed_since`),
 either without it being known whether they took place within the dates (`unknown_since`), gone while the export ran
-(`gone_meanwhile`), and found outside the dates once open (`outside_dates`). The archive's README says each in a line.
+(`gone_meanwhile`), and found outside the dates once open (`outside_dates`). One found outside them of which a legal
+hold kept earlier versions is in the `.json` and the `.txt` as section 2 says, with those versions, and not in the
+`.ics`: it counts among `events` and by itself (`outside_with_earlier`), and in none of the other numbers. The archive's
+README says each in a line.
 Under a legal hold an event deleted while the export runs is not gone but kept, and comes out as deleted; one shown by
 a kept version within the dates while it is now outside them counts in `moved_out`.
 
@@ -189,6 +201,8 @@ What can look like an omission and is none:
 - **An event moved out of the dates is listed without what it says now.** The approver allowed the case's dates and
   nothing else. Where a hold keeps the version that stood within them, that version is what is shown, whole, and the
   record says that the event counts by it: otherwise moving a meeting would be a way out of a hold.
+- **An event outside the dates may be listed though none of its earlier versions lies within them** (section 2). Nobody
+  knows before they are open, and the entry does not say that one does.
 - **A hidden list of the invited stays hidden from the auditor** in an invited person's calendar. The organiser's own
   calendar shows it.
 - **The others in an event are not told** that a calendar they appear in was read.

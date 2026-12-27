@@ -6,7 +6,8 @@ direction of writing is left out: nothing somebody wrote can pass for another ev
 
 Under a legal hold the text says of an event that was deleted, or moved out of the case's dates, when that was and that
 what is shown is what the hold last kept of it (as_kept), and gives each earlier version and each note the hold kept,
-marked as such. The calendar file leaves both out: either would stand in it as if it took place.
+marked as such. The calendar file leaves both out: either would stand in it as if it took place. An event found outside
+the dates once it was open, of which the hold kept earlier versions, stands in the text with those and nothing it says.
 
 The calendar file (RFC 5545) holds the events that have words. Every time stands in it by itself, as a moment in UTC:
 the server works out no rule of a series and knows no time zone, and a calendar program shows each time right all the
@@ -128,12 +129,25 @@ def _is_now(moved: dict) -> str:
 
 def as_kept(event: dict, username: Optional[str]) -> Optional[str]:
     """What became of an event that is shown by a version a legal hold kept, and that this is what is shown: the last
-    the hold kept, which need not be the last there was, since the hold may have been released before."""
-    if not event.get("kept_version"):
+    the hold kept, which need not be the last there was, since the hold may have been released before. Of one that was
+    found outside the case's dates: that, and how many earlier versions were kept, which may lie within them or not."""
+    outside = event["why"] == access.OUTSIDE
+    if not event.get("kept_version") and not outside:
         return None
     said, since = [], event["moved_since"]
     if event["removed_why"]:
         said.append(f"Deleted {_when(event['removed_at'])}.")
+    if outside:
+        left, many = event["left_at"] and event["kept_version"], event["earlier_count"]
+        said.append((f"The last version that {_name(username)} saw and a legal hold kept took" if left else
+                     "The last version that a legal hold kept took" if event["removed_why"] else "It now takes")
+                    + " place outside the case's dates, so what it says, who is in it and what was written with the "
+                      "answers are not in this export.")
+        said.append("A legal hold kept one earlier version of it that may lie within the dates: it follows, without "
+                    "its words if it lies outside them." if many == 1 else
+                    f"A legal hold kept {many} earlier versions of it that may lie within the dates: they follow, and "
+                    "one that lies outside them is without its words.")
+        return " ".join(said)
     if since:
         said.append(f"Moved out of the case's dates {_when(since['at'])}, to {_is_now(since)}.")
     within = " within them" if since else ""
@@ -173,14 +187,16 @@ def event_text(event: dict, username: Optional[str]) -> str:
     first = _time(times[0], event["all_day"]) if times else _months(event["months"])
     if event["moved"]:
         return _moved_text(event, first, times)
-    marks = [_WHY[event["why"]] if event["why"] else None, _state(event),
+    outside = event["why"] == access.OUTSIDE
+    marks = [_WHY[event["why"]] if event["why"] and not outside else None, _state(event),
              f"changed on {_day(event['changed_since'])}, after the case began" if event["changed_since"] else None,
              f"closed to administrators on {_day(event['closed_since'])}, after the case began"
              if event["closed_since"] else None,
              _until(event, username), "deleted" if event.get("removed_why") else None,
              "moved out of the case's dates" if event.get("moved_since") else None]
     title = _one_line(event["title"])
-    title = "An event" if event["why"] else _quoted(title) if title else "No title"
+    title = ("An event outside the case's dates" if outside else "An event" if event["why"] else
+             _quoted(title) if title else "No title")
     out = [f"[{first}] {title}" + "".join(f" ({mark})" for mark in marks if mark), f"{INDENT}event {event['id']}"]
     kept = as_kept(event, username)
     if kept:
@@ -190,7 +206,8 @@ def event_text(event: dict, username: Optional[str]) -> str:
     out += _also(times, event["all_day"])
     if event["place"]:
         out.append(f"{INDENT}where: {_one_line(event['place'])}")
-    out.append(f"{INDENT}organised by: {_name(event['organiser']['username'])}")
+    if event["organiser"]:
+        out.append(f"{INDENT}organised by: {_name(event['organiser']['username'])}")
     if event["people"] is not None:
         out += [f"{INDENT}in it: {_name(p['username'])}" + (
             "" if p["id"] == event["organiser"]["id"] or p["answers"] is None
@@ -218,7 +235,7 @@ def _note_text(note: dict, event: dict) -> str:
 
 def kept_text(what: str, kept: dict, event: dict) -> str:
     """One of the ``notes`` or of the ``earlier`` versions that a legal hold kept beside ``event``."""
-    return (_note_text(kept, event) if what == "notes" else _earlier_text(kept, event["all_day"])) + "\n"
+    return (_note_text(kept, event) if what == "notes" else _earlier_text(kept, event["organiser"] is None)) + "\n"
 
 
 def goes_on_text(event: dict, part: int) -> str:
@@ -226,16 +243,20 @@ def goes_on_text(event: dict, part: int) -> str:
     return f"What a legal hold kept beside event {event['id']} goes on from part {part}:\n"
 
 
-def _earlier_text(before: dict, all_day: bool) -> str:
-    """An earlier version that a legal hold kept, indented under its event."""
+def _earlier_text(before: dict, organiser: bool) -> str:
+    """An earlier version that a legal hold kept, indented under its event. ``organiser``: with who organised it, where
+    the event itself does not say it."""
     times = _taking_place(before)
     title = _one_line(before["title"])
     title = "an earlier version" if before["why"] else _quoted(title) if title else "No title"
     out = [f"{INDENT}earlier version, revision {before['revision']}, until {_when(before['until'])}: {title}"
            + "".join(f" ({mark})" for mark in (_WHY[before["why"]] if before["why"] else None, _state(before)) if mark)]
-    out += [f"{INDENT * 2}{'also' if i else 'when'}: {_time(t, all_day)}" for i, t in enumerate(times[:TIMES_SHOWN])]
+    out += [f"{INDENT * 2}{'also' if i else 'when'}: {_time(t, before['all_day'])}"
+            for i, t in enumerate(times[:TIMES_SHOWN])]
     if before["place"]:
         out.append(f"{INDENT * 2}where: {_one_line(before['place'])}")
+    if organiser and before["organiser"]:
+        out.append(f"{INDENT * 2}organised by: {_name(before['organiser']['username'])}")
     if before["people"] is not None:
         out += [f"{INDENT * 2}in it: {_name(p['username'])}" for p in before["people"]]
     if before["text"]:

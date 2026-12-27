@@ -7,6 +7,7 @@ never a text the person did not have. And the database's picking of events is th
 tests/test_case_calendar_read.py covers the rest offline, tests/test_case_events_pg.py what the triggers write.
 """
 import json
+import uuid
 from datetime import datetime, timedelta
 
 import pytest
@@ -36,7 +37,10 @@ def installed(engine):  # noqa: F811
 
 @pytest.fixture
 def db(engine):  # noqa: F811
-    with engine.begin() as c:
+    with engine.begin() as c:           # what a hold kept, and then the tables, which nothing of a hold is left in
+        c.execute(text("UPDATE legal_hold_vaults SET released_at = now() WHERE released_at IS NULL"))
+        for _live, kept in kc.KEPT:
+            c.execute(text(f"DELETE FROM {kept}"))
         c.execute(text("TRUNCATE users, calendar_events, compliance_cases, item_key_copies, audit_logs CASCADE"))
     with sessionmaker(bind=engine, autoflush=False)() as session:
         yield session
@@ -189,6 +193,29 @@ def test_what_the_triggers_keep_is_what_the_case_shows(db, people):  # noqa: F81
     assert shown == {str(moved.id): cca.MOVED, str(back.id): None}
     (calendar,) = cca.listing(db, case.id, people.uma)["calendars"]
     assert [calendar[k] for k in ("events", "moved", "changed", "deleted", "unknown")] == [2, 1, 1, 1, 0]
+
+
+def test_an_event_given_another_time_within_its_month_under_a_hold_is_not_lost(db, people):  # noqa: F811
+    """The whole way, by what the triggers keep: the vault is told the month alone, the case covers some days of it, and
+    the event is saved again on another day. It stays in the list without its words, and the version of before is told,
+    with the note of before not. Mutation: only counted, as without a hold: caught."""
+    event = _event(db, people.otto, people.olga, at=(datetime(2027, 5, 10, 9),), months=[MAY, MAY], title="The 10")
+    _answer(db, event, people.olga, text="I will be there")
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 9), files_to=datetime(2027, 5, 15))
+    db.add(m.LegalHoldVault(case_id=case.id, vault_id=uuid.uuid4(), placed_by_username="ada", placed_at=AT))
+    db.query(m.ComplianceCaseEvent).update({"since": datetime(2020, 1, 1)})     # before the clock's own now
+    db.commit()
+    later = datetime(2027, 5, 20, 9)
+    _again(db, event, (later, later + HOUR, 0), months=[MAY, MAY], title="The 20")
+    db.query(m.CalendarAnswer).filter_by(event_id=event.id).delete()
+    db.commit()
+    out = _month(db, case, people, people.olga)
+    (shown,) = out["events"]
+    assert (shown["id"], shown["why"], shown["earlier_count"], shown["kept_notes"], out["outside"]) == (
+        str(event.id), cca.OUTSIDE, 1, 0, 0) and "The 20" not in json.dumps(out)
+    kept = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
+    assert [(v["title"], v["organiser"]["username"]) for v in kept["earlier"]] == [("The 10", "otto")]
+    assert kept["more"] is None and db.query(m.HeldCalendarAnswer).count() == 1
 
 
 @pytest.mark.parametrize("seed", range(4, 8))

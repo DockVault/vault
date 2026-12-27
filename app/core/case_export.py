@@ -307,6 +307,7 @@ class Calendar:
     closed: int = 0                         # of them, those closed to administrators after it began
     gone: int = 0                           # events there as it began, and not when their turn came
     outside: int = 0                        # events that turned out, open, to take place outside the case's dates
+    outside_with_earlier: int = 0           # of ``events``, such ones that a hold kept earlier versions of
     arcname: Optional[str] = None           # without its ending
     sums: Dict[str, str] = field(default_factory=dict)
 
@@ -548,6 +549,7 @@ def calendar_rows(calendars: List[Calendar]) -> List[dict]:
                     "closed_after_approval": c.closed, "changed_since": about.get("changed"),
                     "deleted_since": about.get("deleted"), "unknown_since": about.get("unknown"),
                     "gone_meanwhile": c.gone, "outside_dates": c.outside,
+                    "outside_with_earlier": c.outside_with_earlier,
                     "entries": [{"entry": name, "sha256": digest} for name, digest in c.sums.items()]})
     return out
 
@@ -672,6 +674,12 @@ What it holds
                                      .json) and the notes written over or deleted stand with it, in the .json and the
                                      .txt; one with very many goes on in the next part, marked "goes_on" in the .json,
                                      and is counted once.
+                                     An event found to take place outside the case's dates once it was open is here all
+                                     the same where a legal hold kept earlier versions of it that may lie within them:
+                                     without what it says and who is in it ("outside" in the .json), and with those
+                                     versions, of which one that lies outside the dates is without its words too. The
+                                     manifest counts it in "events" and by itself ("outside_with_earlier"), and not in
+                                     "outside_dates".
                                      Some events say "cannot be opened by administrators": only the organiser and the
                                      people invited can read what such an event says. This export has when it is, who
                                      organised it and, where the person may see it, who was invited and what they
@@ -1090,6 +1098,7 @@ class ExportStream:
                 calendar.not_opened += event["why"] in (calendars_of.PEOPLE_ONLY, calendars_of.CANNOT_OPEN)
                 calendar.changed += event["changed_since"] is not None
                 calendar.closed += event["closed_since"] is not None
+                calendar.outside_with_earlier += event["why"] == calendars_of.OUTSIDE
             yield sink.take()                       # nothing, most often: the client is found gone all the same
         if gathered is None:
             return

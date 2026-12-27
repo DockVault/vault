@@ -56,7 +56,8 @@ for e in given["events"]:
                            month_to=end.year * 100 + end.month, changed_at=datetime.utcnow(), all_day=e["all_day"],
                            people_visible=e["visible"]))
     db.flush()
-    db.add_all([m.CalendarTime(event_id=id_, starts_at=moment(a), ends_at=moment(b), what=w) for a, b, w in e["times"]])
+    db.add_all([m.CalendarTime(event_id=id_, starts_at=moment(a), ends_at=moment(b), what=w)
+                for a, b, w in e["times"] if e["told"]])
     db.add_all([m.CalendarPerson(event_id=id_, user_id=uuid.UUID(who), added_at=datetime.utcnow())
                 for who in e["people"]])
     if e["readers"] == "server":
@@ -79,11 +80,12 @@ def _sealed(kind, words, by, thing, copies, number=1):
     return {"text": base64.b64encode(text).decode(), "key": base64.b64encode(key).decode()}
 
 
-def _event(by, *people, at, long=timedelta(hours=1), readers="server", **words):
+def _event(by, *people, at, long=timedelta(hours=1), readers="server", told=True, **words):
+    """``told``: the vault knows its times, and not its months alone."""
     id_, start = str(uuid.uuid4()), int(at.timestamp())
     said = {**WORDS, "times": [[start, start + int(long.total_seconds()), 0]], **words}
     return {"id": id_, "by": by, "people": [by, *people], "times": said["times"], "readers": readers,
-            "all_day": said["all_day"], "visible": said["people_visible"],
+            "all_day": said["all_day"], "visible": said["people_visible"], "told": told,
             **_sealed("event", said, by, id_, 1 if readers == "server" else 0)}
 
 
@@ -478,28 +480,43 @@ db.commit()
 for e in given["saved"]:
     id_, text = uuid.UUID(e["id"]), base64.b64decode(e["text"])
     event = db.get(m.CalendarEvent, id_)
-    event.revision, event.sealed_text, event.changed_at = 2, text, datetime.utcnow()
+    event.revision, event.sealed_text, event.changed_at = e["number"], text, datetime.utcnow()
     start, end = moment(e["times"][0][0]), moment(e["times"][-1][1])
     event.month_from, event.month_to = start.year * 100 + start.month, end.year * 100 + end.month
     db.flush()
     db.query(m.CalendarTime).filter_by(event_id=id_).delete()
-    db.add_all([m.CalendarTime(event_id=id_, starts_at=moment(a), ends_at=moment(b), what=w) for a, b, w in e["times"]])
+    db.add_all([m.CalendarTime(event_id=id_, starts_at=moment(a), ends_at=moment(b), what=w)
+                for a, b, w in e["times"] if e["told"]])
     db.query(m.ItemKeyCopy).filter_by(kind="event", item_id=id_).delete()
-    db.add(m.ItemKeyCopy(kind="event", item_id=id_, number=2, holder="server", sealed_key=seal_item_key(
-        base64.b64decode(e["key"]), text, kind="event", item_id=id_, number=2, holder="server")))
-    db.flush()
+    db.add(m.ItemKeyCopy(kind="event", item_id=id_, number=e["number"], holder="server", sealed_key=seal_item_key(
+        base64.b64decode(e["key"]), text, kind="event", item_id=id_, number=e["number"], holder="server")))
+    db.commit()
 for id_ in given["deleted"]:
     db.query(m.CalendarEvent).filter_by(id=uuid.UUID(id_)).delete()
 db.commit()
 """
 
 
-def _again(event, *, at=None, **words):
-    """``event`` as saved a second time: its words and times, its text sealed as revision 2."""
+def _again(event, *, at=None, number=2, **words):
+    """``event`` as saved again: its words and times, its text sealed as revision ``number``."""
     start = int(at.timestamp()) if at else event["times"][0][0]
     times = [[start, start + 3600, 0]]
     said = {**WORDS, "times": times, "people_visible": event["visible"], **words}
-    return {"id": event["id"], "times": times, **_sealed("event", said, event["by"], event["id"], 1, number=2)}
+    return {"id": event["id"], "times": times, "number": number, "told": event["told"],
+            **_sealed("event", said, event["by"], event["id"], 1, number=number)}
+
+
+def _forget(case, events, *answers):
+    """The hold released, and nothing left of ``events`` nor of what it kept of them."""
+    ids = ", ".join(f"'{e['id']}'" for e in events)
+    also = "".join(f", '{a['id']}'" for a in answers)
+    psql(f"UPDATE legal_hold_vaults SET released_at = now() WHERE case_id = '{case['id']}' AND released_at IS NULL")
+    psql(f"DELETE FROM calendar_events WHERE id IN ({ids})")
+    psql(f"DELETE FROM item_key_copies WHERE item_id IN ({ids}{also})")
+    psql(f"DELETE FROM held_calendar_events WHERE id IN ({ids})")
+    for table in ("held_calendar_times", "held_calendar_people", "held_calendar_past_people",
+                  "held_calendar_answers", "held_item_key_copies"):
+        psql(f"DELETE FROM {table} WHERE event_id IN ({ids})")
 
 
 def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Browser, admin, world):
@@ -585,11 +602,74 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
     finally:
         _close(page)
         forget_grants(uma["id"])
-        ids = ", ".join(f"'{e['id']}'" for e in mine)
-        psql(f"UPDATE legal_hold_vaults SET released_at = now() WHERE case_id = '{case['id']}' AND released_at IS NULL")
-        psql(f"DELETE FROM calendar_events WHERE id IN ({ids})")
-        psql(f"DELETE FROM item_key_copies WHERE item_id IN ({ids}, '{said['id']}')")
-        psql(f"DELETE FROM held_calendar_events WHERE id IN ({ids})")
-        for table in ("held_calendar_times", "held_calendar_people", "held_calendar_past_people",
-                      "held_calendar_answers", "held_item_key_copies"):
-            psql(f"DELETE FROM {table} WHERE event_id IN ({ids})")
+        _forget(case, mine, said)
+
+
+def test_an_event_given_another_time_outside_the_dates_names_the_versions_kept_of_it(browser: Browser, admin, world):
+    """The vault was told only its month, of which the case covers some days: its text says that it takes place on
+    another. Under a hold it stays in the list with that and how many earlier versions were kept, and with nothing it
+    says; opened, the one within the dates is told and the other one is not. Where nothing was kept it is counted."""
+    olga, otto = world["olga"], world["otto"]
+    uma, uma_c, codes = new_auditor_account(admin)
+    grant_right(world["admins"], uma["id"])
+    later = HERE.replace(day=20)
+    plans, gone, never = (_event(otto["id"], olga["id"], at=at, told=False, title=title) for at, title in (
+        (HERE, "Plans"), (HERE + timedelta(days=1), "Offsite"), (later, "Never within")))
+    mine, said = [plans, gone, never], _answer(plans, olga["id"], "yes", "Count me in")
+    in_api_container(SEED.format(given=json.dumps({"events": mine, "answers": [said]})))
+    case = approved_case(world["admins"], (uma, uma_c, codes), [], hold=True,
+                         files_from=HERE.replace(day=5, hour=0, tzinfo=None).isoformat(),
+                         files_to=HERE.replace(day=15, hour=0, tzinfo=None).isoformat(),
+                         scope=[{"kind": "person_events", "target_id": olga["id"]},
+                                {"kind": "vault", "target_id": world["vid"]}])
+    world["cases"].append(case["id"])
+    page = _page(browser, "v2", at=BASE_URL)
+    try:
+        in_api_container(AFTER.format(given=json.dumps({"left": [], "deleted": [gone["id"]], "saved": [
+            _again(plans, at=later, title="Plans, later"),
+            _again(plans, at=later + timedelta(days=2), number=3, title="Plans, later still", place="Room 9"),
+            _again(gone, at=later, title="Offsite, later")]})))
+        _login(page, uma, codes)
+        _compliance(page)
+        page.locator(f'.cmp-case-row[data-case-id="{case["id"]}"]').click()
+        page.locator(".cmp-open-ws").click()
+        page.locator('.cmp-ws-tab[data-tab="calendars"]').click()
+        page.locator(f'.cmp-calendar-item[data-person-id="{olga["id"]}"]').click()
+
+        row = _row(page, plans)
+        expect(row.locator(".cmp-chat-who strong")).to_have_text("An event outside the case's dates", timeout=15000)
+        expect(row.locator(".cmp-calendar-kept")).to_have_text(
+            "It now takes place outside the case's dates, so what it says, who is in it and what was written with the "
+            "answers are not shown. A legal hold kept 2 earlier versions of it that may lie within the dates: open "
+            "them to see.")
+        expect(row.locator(".cmp-calendar-months")).to_have_text(f"In {HERE:%B} {HERE:%Y}.")
+        for word in ("Plans", "Room 9", otto["_username"], olga["_username"], "Organised by"):
+            expect(row).not_to_contain_text(word)
+        expect(row.locator(".cmp-calendar-why, .cmp-calendar-notes-open")).to_have_count(0)     # said once, above
+        row.locator(".cmp-calendar-earlier-open").click()
+        first, second = (row.locator(f'.cmp-calendar-version[data-revision="{n}"]') for n in (1, 2))
+        expect(first.locator("strong").first).to_have_text("Plans", timeout=15000)
+        expect(first).to_contain_text(f"{HERE:%b} 10, {HERE:%Y}")
+        for word in ("Organised by", otto["_username"], olga["_username"]):
+            expect(first).to_contain_text(word)
+        expect(second).to_contain_text("A version that is not shown")
+        expect(second).to_contain_text("It took place outside the case's dates, so what it says is not shown.")
+        for word in ("later", "Organised by", "In it"):
+            expect(second).not_to_contain_text(word)
+
+        deleted = _row(page, gone)
+        expect(deleted.locator(".cmp-calendar-kept")).to_have_text(re.compile(
+            r"^Deleted .*20\d\d.*\. The last version that a legal hold kept took place outside the case's dates, so .* "
+            r"are not shown\. A legal hold kept one earlier version of it that may lie within the dates: open it to "
+            r"see\.$"))
+        expect(_row(page, never)).to_have_count(0)
+        expect(page.locator(".cmp-calendar-left")).to_have_text(
+            "1 event in this month takes place outside the case's dates, and is not shown.")
+        page.set_viewport_size(PHONE)
+        expect(row).to_be_visible()
+        _fits(page)
+        assert _errors(page) == [], _errors(page)
+    finally:
+        _close(page)
+        forget_grants(uma["id"])
+        _forget(case, mine, said)

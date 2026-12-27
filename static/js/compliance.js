@@ -2724,10 +2724,20 @@
     }
 
     // What became of an event shown by a version a legal hold kept, and that this is what is shown: the last the hold
-    // kept, which need not be the last there was. As the export's text says it.
+    // kept, which need not be the last there was. Of one that was found outside the case's dates once it was open: that,
+    // and how many earlier versions were kept, which may lie within them or not. As the export's text says it.
     function asKept(p, e) {
         const within = e.moved_since ? ' within them' : '';
-        return [e.removed_why && 'Deleted ' + (e.removed_at ? when(e.removed_at) : 'at a time not known') + '.',
+        const deleted = e.removed_why && 'Deleted ' + (e.removed_at ? when(e.removed_at) : 'at a time not known') + '.';
+        if (e.why === 'outside') {
+            const one = e.earlier_count === 1;
+            return [deleted, (e.left_at && e.kept_version ? 'The last version that ' + (p.username || 'they') + ' saw and a legal hold kept took'
+                : e.removed_why ? 'The last version that a legal hold kept took' : 'It now takes')
+                + ' place outside the case\'s dates, so what it says, who is in it and what was written with the answers are not shown.',
+                'A legal hold kept ' + (one ? 'one earlier version' : e.earlier_count + ' earlier versions')
+                + ' of it that may lie within the dates: open ' + (one ? 'it' : 'them') + ' to see.'].filter(Boolean).join(' ');
+        }
+        return [deleted,
             e.moved_since && 'Moved out of the case\'s dates ' + when(e.moved_since.at) + ', to '
                 + (e.moved_since.times.length ? '' : 'a time ') + whereNow(e.moved_since) + '.',
             e.left_at ? 'Shown as the last version' + within + ' that ' + (p.username || 'they') + ' saw and the legal hold kept.'
@@ -2740,6 +2750,7 @@
         const head = el('div', 'cmp-chat-who');
         head.appendChild(el('strong', null, e.title || (e.why === 'people_only' ? 'An event that only its people can read'
             : e.why === 'moved_out' ? 'An event that was moved out of the case\'s dates'
+            : e.why === 'outside' ? 'An event outside the case\'s dates'
             : (e.why ? 'An event that could not be opened' : 'No title'))));
         const marks = [];
         if (e.state === 'cancelled') marks.push('cancelled');
@@ -2753,7 +2764,8 @@
         if (e.moved_since) marks.push('moved out of the case\'s dates');
         if (marks.length) head.appendChild(el('span', 'cmp-chat-mark text-sm', marks.join(' · ')));
         row.appendChild(head);
-        if (e.kept_version) row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-kept', asKept(p, e)));
+        const outside = e.why === 'outside';
+        if (e.kept_version || outside) row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-kept', asKept(p, e)));
         const taking = (e.times || []).filter((t) => t[2] === TAKES_PLACE);
         const times = taking.length ? taking : (e.times || []);
         const from = monthStart(month) / 1000, to = monthStart(month % 100 < 12 ? month + 1 : month + 89) / 1000;
@@ -2761,11 +2773,14 @@
         here.slice(0, TIMES_SHOWN).forEach((t) => row.appendChild(el('div', 'cmp-calendar-time text-sm', timeText(t, e.all_day))));
         const rest = times.length - Math.min(here.length, TIMES_SHOWN);
         if (rest) row.appendChild(el('div', 'text-tertiary text-sm', 'And ' + plural(rest, 'other time') + '.'));
-        if (!times.length) row.appendChild(el('div', 'text-sm', 'Between ' + monthName(e.months[0]) + ' and ' + monthName(e.months[1]) + '. The vault was not told when.'));
+        if (!times.length) {
+            row.appendChild(el('div', 'text-sm cmp-calendar-months', (e.months[0] === e.months[1] ? 'In ' + monthName(e.months[0])
+                : 'Between ' + monthName(e.months[0]) + ' and ' + monthName(e.months[1])) + (outside ? '.' : '. The vault was not told when.')));
+        }
         const facts = [];
         if (e.moved) facts.push(['Moved', 'on ' + when(e.moved.at)], ['Now', whereNow(e.moved)]);
         if (e.place) facts.push(['Where', e.place]);
-        facts.push(['Organised by', e.organiser.username || 'a deleted account']);
+        if (e.organiser) facts.push(['Organised by', e.organiser.username || 'a deleted account']);
         if (e.people) {
             facts.push(['In it', e.people.map((x) => (x.username || 'a deleted account')
                 + (x.id === e.organiser.id || !x.answers ? '' : ' (' + answersText(x.answers, e) + ')')).join(', ')]);
@@ -2778,8 +2793,8 @@
         row.appendChild(lines(facts));
         if (e.people_why === 'hidden') row.appendChild(el('p', 'text-tertiary text-sm', 'Who else is invited is shown to the organiser only, and so not here.'));
         if (e.text) row.appendChild(el('div', 'cmp-chat-text', e.text));
-        if (e.why) row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-why', NO_WORDS[e.why] || NO_WORDS.cannot_open));
-        const own = e.organiser.id === p.id;
+        if (e.why && !outside) row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-why', NO_WORDS[e.why] || NO_WORDS.cannot_open));
+        const own = !!e.organiser && e.organiser.id === p.id;
         // Notes are today's answers: none for an event moved out, nor for one shown as a legal hold kept it (what the
         // hold kept of its notes comes with its earlier versions).
         const mine = ((e.people || []).find((x) => x.id === p.id) || {}).answers;
@@ -2818,6 +2833,7 @@
                     .forEach((t) => one.appendChild(el('div', 'cmp-calendar-time', timeText(t, v.all_day))));
                 const facts = [];
                 if (v.place) facts.push(['Where', v.place]);
+                if (!e.organiser && v.organiser) facts.push(['Organised by', v.organiser.username || 'a deleted account']);
                 if (v.people) facts.push(['In it', v.people.map((x) => x.username || 'a deleted account').join(', ')]);
                 one.appendChild(lines(facts));
                 if (v.text) one.appendChild(el('div', 'cmp-chat-text', v.text));
