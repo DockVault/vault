@@ -300,10 +300,17 @@ and AES-256-GCM, to a P-384 key pair.
 | A link's address token, wrapped to its owner | `dv-wrap-linktoken-p384-gcm-v2` | preferred |
 | The key of a note encrypted in the browser, wrapped to its owner | `dv-wrap-note-p384-gcm-v4` | preferred |
 | The key of a public link to an encrypted note, wrapped to the note's owner | `dv-wrap-notelink-p384-gcm-v4` | preferred |
+| The key of a calendar event, wrapped to each person in it | `dv-wrap-event-p384-gcm-v4` | preferred |
+| The key of a note beside an answer to an event, wrapped to the organiser and to whoever answered | `dv-wrap-answer-p384-gcm-v4` | preferred |
+| The key of a person's own calendar settings and kinds, wrapped to that person | `dv-wrap-book-p384-gcm-v4` | preferred |
+| The key of an organiser's own list of who can open an event, wrapped to the organiser | `dv-wrap-roster-p384-gcm-v4` | preferred |
 
-The last two exist only where an administrator offers the encryption of notes and the note's owner turned it on. They
-are made with HKDF-SHA384 in place of HKDF-SHA256;
-[docs/design/vault-note-encryption-v1.md](../docs/design/vault-note-encryption-v1.md) says how.
+The two for notes exist only where an administrator offers the encryption of notes and the note's owner turned it on.
+They and the four for the calendar are made with HKDF-SHA384 in place of HKDF-SHA256;
+[docs/design/vault-note-encryption-v1.md](../docs/design/vault-note-encryption-v1.md) and
+[docs/design/vault-calendar-encryption-v1.md](../docs/design/vault-calendar-encryption-v1.md) say how. For an event
+whose choice is "Vault", the server also keeps a copy of the event's key sealed under a key of its own, so that it can
+read the event.
 
 Hybrid wraps, ML-KEM-1024 combined with P-384, are specified with frozen test vectors in
 [docs/design/vault-zk-hybrid-wrap-v3.md](../docs/design/vault-zk-hybrid-wrap-v3.md). The web app's crypto

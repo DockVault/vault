@@ -163,13 +163,12 @@ def _kem_algs(suite) -> set:
 
 def test_the_table_of_what_the_server_keeps_is_what_this_build_writes_for_every_wrap_a_key_exchange_makes(policy):
     """One row for the key pairs, and one for the suite this build writes for each stored kind that a key exchange
-    makes (crypto_stores lists the stored kinds), so a new kind of wrap cannot be left out of the table. The calendar's
-    three have their columns and no writer yet: their rows are asked for with the suites it is to write."""
+    makes (crypto_stores lists the stored kinds), so a new kind of wrap cannot be left out of the table."""
     rows = TABLE_ROW.findall(policy)
     exchanged = {kind for store in crypto_stores.STORES if store.made_by == crypto_stores.CLIENT
                  for kind in store.kinds if any(_kem_algs(s) for s in REGISTRY.of_kind(kind))}
     assert exchanged == {"wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken", "wrap-note",
-                         "wrap-notelink", "wrap-event", "wrap-answer", "wrap-book"}
+                         "wrap-notelink", "wrap-event", "wrap-answer", "wrap-book", "wrap-roster"}
     expected = {s.name for kind in sorted(exchanged | {"key"}) for s in REGISTRY.preferred(kind)}
     assert {name for name, _status in rows} == expected
     assert len(rows) == len(expected)
@@ -227,17 +226,21 @@ def test_what_the_text_says_of_calls_is_what_the_registry_and_the_page_do(policy
 def test_the_wraps_the_text_calls_classical_are_ecdh_p384_hkdf_sha256_and_aes_256_gcm(policy):
     assert ("Every such wrap this release writes is classical: ECDH on the P-384 curve, HKDF-SHA256 and "
             "AES-256-GCM, to a P-384 key pair.") in _flat(policy)
-    notes = {"dv-wrap-note-p384-gcm-v4", "dv-wrap-notelink-p384-gcm-v4"}
-    assert "The last two exist only where" in _flat(policy) and "HKDF-SHA384 in place of HKDF-SHA256" in _flat(policy)
-    assert {name for name, _status in TABLE_ROW.findall(policy)[-2:]} == notes
+    notes = ["dv-wrap-note-p384-gcm-v4", "dv-wrap-notelink-p384-gcm-v4"]
+    calendar = [f"dv-wrap-{kind}-p384-gcm-v4" for kind in ("event", "answer", "book", "roster")]
+    assert ("The two for notes exist only where an administrator offers the encryption of notes and the note's owner "
+            "turned it on. They and the four for the calendar are made with HKDF-SHA384 in place of HKDF-SHA256"
+            ) in _flat(policy)
+    items = notes + calendar
+    assert [name for name, _status in TABLE_ROW.findall(policy)[-6:]] == items
     for name, _status in TABLE_ROW.findall(policy):
         algs = {c.alg for c in REGISTRY.by_name(name).components}
         if name == "dv-key-p384":
             assert algs == {"ECDH P-384"}
         else:
             assert algs - {"HKDF-SHA256"} == {"ECDH P-384", "AES-256-GCM"} | (
-                {"HKDF-SHA384"} if name in notes else set()), name
-            assert name in notes or "HKDF-SHA256" in algs, name
+                {"HKDF-SHA384"} if name in items else set()), name
+            assert name in items or "HKDF-SHA256" in algs, name
 
 
 def test_the_envelopes_figures_are_the_codes(policy):

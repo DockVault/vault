@@ -653,7 +653,8 @@ def test_after_its_token_ends_a_device_gets_notices_without_names_until_the_rene
     """Turned on through the route, a device keeps two times: its token's end, until which its notices name who wrote
     or called (the person hides no names here), and its sign-in's renewal limit (when the person signed in, plus 24
     hours by default). Between them the sign-in has ended: every notice names nobody, says the fewest words and opens
-    the front page, which asks to sign in. After the limit nothing is sent, and the pruner deletes the row."""
+    the front page, which asks to sign in. After the limit no message and no call is told, and the pruner deletes the
+    row once the reminders of the calendar have ended too."""
     from app.core import retention
     w = push
     browser, payload, row = _turned_on_through_the_route(w, monkeypatch)
@@ -704,7 +705,11 @@ def test_after_its_token_ends_a_device_gets_notices_without_names_until_the_rene
     assert job.run(p).deleted == 0 and _devices(w, w.bob) == [browser.endpoint]
     p = retention.Pass(w.factory, now=limit + timedelta(seconds=1), batch_rows=50)
     p.job_name = job.name
-    assert job.run(p).deleted == 1 and _devices(w, w.bob) == []
+    # Where there is a calendar the device is still reminded of events, until its reminders end too.
+    assert job.run(p).deleted == 0 and _devices(w, w.bob) == [browser.endpoint]
+    p = retention.Pass(w.factory, now=row["reminders_until"] + timedelta(seconds=1), batch_rows=50)
+    p.job_name = job.name
+    assert row["reminders_until"] > limit and job.run(p).deleted == 1 and _devices(w, w.bob) == []
 
 
 def test_the_rings_looks_run_on_one_thread_and_a_look_that_cannot_start_fails_no_call(push, monkeypatch):
