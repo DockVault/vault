@@ -55,6 +55,7 @@ LISTING_BYTES, PAGE_BYTES = 256 * 1024, calendar_read.READ_BYTES
 ROWS_AT_ONCE = 5_000
 NO_SUCH_CALENDAR, NO_SUCH_EVENT = "no_such_calendar", "no_such_event"
 REPLACED = "replaced"                   # why a kept version went: a newer one, not a deletion
+DELETED = "deleted"                     # why an event is gone of which the hold, released by then, kept no last version
 EARLIER_PAGE = 20
 
 # Why there are no words of an event or of a note.
@@ -259,9 +260,9 @@ def held(db, case, person: uuid.UUID, ids: Optional[Iterable[uuid.UUID]] = None)
     deleted, changed after they had left it, or moved out of the dates, is shown as the last of them that takes place
     within the dates, the rest of those before it as ``earlier``; where the last they saw is outside the dates, it says
     where (``moved_since``)."""
-    from sqlalchemy import select
+    from sqlalchemy import func, select
     from app.core.models import (CalendarEvent as E, CalendarTime as T, ComplianceCaseEvent as C,
-                                 HeldCalendarEvent as K)
+                                 ComplianceCaseEventTime as CT, HeldCalendarEvent as K)
     of = [C.case_id == case.id, C.through_id == person, *([C.event_id.in_(list(ids))] if ids is not None else [])]
     kept = _kept_versions(db, select(K.id).where(K.id.in_(select(C.event_id).where(*of))).distinct())
     if not kept:
@@ -279,13 +280,18 @@ def held(db, case, person: uuid.UUID, ids: Optional[Iterable[uuid.UUID]] = None)
         times.setdefault(row.event_id, []).append((row.starts_at, row.ends_at, row.what))
     days = _kept_all_day(db, kept)
     dates, out = _dates(case), {}
+    # When the last of its times within the dates went: a hold released by then kept no version of that moment.
+    left_dates = dict(db.query(CT.event_id, func.max(CT.gone_at)).filter(
+        CT.event_id.in_(wanted), *_kept(case, person, *dates)).group_by(CT.event_id))
     for id_, its in parts.items():
         versions = [v for v in kept[id_] if any(_covers(p, v) for p in its)]
         inside = [v for v in versions if _takes_place(v.times, v.months, *dates)]
         now = live.get(id_)
         seen = now is not None and any(p.until is None or (p.last_revision or 0) >= now.revision for p in its)
         last = kept[id_][-1] if now is None else None
-        removed = None if last is None else (last.kept_at, last.why) if last.why != REPLACED else (None, None)
+        # Released before it was deleted, the hold kept nothing of that: the records of who was in it end with it.
+        removed = None if last is None else (last.kept_at, last.why) if last.why != REPLACED else (
+            max((p.until for p in its if p.until is not None and p.last_revision is None), default=None), DELETED)
         if seen and _takes_place(tuple(times.get(id_, ())), (now.month_from, now.month_to), *dates):
             if inside:
                 out[id_] = Held(None, tuple(inside), None, None, None)
@@ -302,7 +308,8 @@ def held(db, case, person: uuid.UUID, ids: Optional[Iterable[uuid.UUID]] = None)
         else:
             elsewhere = None
         until = None if any(p.until is None or p.last_revision is None for p in its) else max(p.until for p in its)
-        out[id_] = Held(shown, tuple(inside[:-1]), removed, elsewhere and (shown.kept_at, *elsewhere), until)
+        out[id_] = Held(shown, tuple(inside[:-1]), removed, elsewhere and (
+            max(shown.kept_at, left_dates.get(id_, shown.kept_at)), *elsewhere), until)
     return out
 
 

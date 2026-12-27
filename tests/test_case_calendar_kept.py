@@ -301,6 +301,40 @@ def test_an_event_whose_present_times_fall_inside_is_shown_as_it_is_with_the_ear
     assert [v["title"] for v in out["earlier"]] == ["First in May"]
 
 
+def test_an_event_deleted_after_the_hold_was_released_says_that_it_is_gone(db, people):  # noqa: F811
+    """The hold kept its first version, was released, and the event was deleted before the purge: what is shown is that
+    version, and the event is said to be deleted, when the record of who was in it ended. Mutation: nothing said, as if
+    the event stood: caught."""
+    from app.core import case_calendar_export as text_of
+    event = _event(db, people.otto, people.olga, title="Budget")
+    case = _case(db, people, people.olga)
+    _version(db, event, 1, title="Budget")
+    _now(db, event, 2, title="Budget, the second text")
+    gone = KEPT + timedelta(days=2)
+    db.query(m.ComplianceCaseEvent).filter_by(event_id=event.id).update({"until": gone, "last_revision": None})
+    for table in (m.CalendarTime, m.CalendarPerson):
+        db.query(table).filter_by(event_id=event.id).delete()
+    db.query(m.CalendarEvent).filter_by(id=event.id).delete()
+    db.commit()
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["title"], shown["removed_why"], shown["removed_at"]) == ("Budget", "deleted", gone.isoformat() + "Z")
+    assert "".join(text_of.ics(shown, KEPT, "olga")) == "", "not in the calendar file as if it took place"
+    assert "deleted 2027-05-22" in text_of.event_text({**shown, "notes": []}, "olga")
+
+
+def test_an_event_moved_out_after_the_hold_was_released_says_when_it_moved(db, people):  # noqa: F811
+    """Not when the last version the hold kept was replaced. Mutation: the kept version's moment: caught."""
+    event = _event(db, people.otto, people.olga, title="Budget")
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 1), files_to=datetime(2027, 5, 31))
+    _version(db, event, 1, title="Budget")
+    moved = KEPT + timedelta(days=3)
+    db.add(m.ComplianceCaseEventTime(case_id=case.id, through_id=people.olga.id, event_id=event.id, starts_at=AT,
+                                     ends_at=AT + HOUR, told=True, all_day=False, gone_at=moved))
+    _now(db, event, 3, at=(datetime(2027, 7, 6, 9),), title="Budget, in July")
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert shown["moved_since"]["at"] == moved.isoformat() + "Z" and shown["removed_why"] is None
+
+
 # --------------------------------------------------------------------------- pages, and the route
 
 def test_what_a_hold_kept_counts_towards_a_page(db, people, monkeypatch):  # noqa: F811
