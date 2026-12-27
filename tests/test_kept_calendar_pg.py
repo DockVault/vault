@@ -739,6 +739,28 @@ def _release(w, case, purge_after):  # noqa: F811
                        "WHERE case_id = :c"), {"n": legal_holds.utcnow(), "p": purge_after, "c": case})
 
 
+def test_a_hold_placed_between_the_look_and_the_purge_keeps_the_rows(w, monkeypatch):  # noqa: F811
+    """The purge has found an event with nothing over it, and a hold on it is placed before the purge takes it: asked
+    again then, it takes nothing. Mutation: not asked again: caught."""
+    case = _case(w, w.bob)
+    id_ = _event(w, w.bob)
+    core._change(w, w.ada, id_, 1, w.bob, words="Dinner")
+    _release(w, case, NOW - timedelta(days=1))
+    look, placed = kc._one_to_purge, []
+
+    def then_a_hold(db, now, passed):
+        event = look(db, now, passed)
+        if event is not None and not placed:
+            placed.append(_case(w, w.bob))
+            with w.engine.begin() as c:
+                c.execute(text("INSERT INTO compliance_case_events (case_id, event_id, through_id, since) "
+                               "VALUES (:c, :e, :b, now())"), {"c": placed[0], "e": event, "b": w.bob})
+        return event
+    monkeypatch.setattr(kc, "_one_to_purge", then_a_hold)
+    assert _purge(w, NOW) == 0 and placed
+    assert _kept(w, id_)["held_calendar_events"] == 1
+
+
 def test_the_purge_waits_for_every_hold_and_its_delay_then_takes_everything_and_says_so(w):  # noqa: F811
     case, other = _case(w, w.bob), _case(w, w.bob)
     id_ = _event(w, w.bob, w.cyd, server=True)
