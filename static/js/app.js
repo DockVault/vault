@@ -23073,10 +23073,11 @@ async function zkWrapDekForRecipient(dek, recipientPub, transcript) {
 
 // Share a zero-knowledge vault with another user: unwrap the DEK locally, re-wrap
 // it to THEIR public key in the browser, and store the wrapped copy. The server
-// never sees the DEK. Throws if the recipient hasn't set up an encryption key.
-async function zkShareVaultToUser(vaultId, userId) {
-    const pk = await apiRequest(`/ecc/users/${userId}/public-key`, { silent: true });
-    if (!pk || !pk.has_keypair || !pk.public_key) {
+// never sees the DEK. `shown`: their key as the person sharing has it before them, with its security code
+// (zkRecipientKey). No other one is asked for here.
+async function zkShareVaultToUser(vaultId, userId, shown) {
+    if (!shown) throw new Error('Look at their security code before sharing.');
+    if (!shown.pem) {
         // Team-onboarding: a zero-knowledge DEK can't be wrapped for a keyless recipient yet, so
         // record an invite (which prompts them to set up a key) and report PENDING — do NOT throw.
         // The caller still creates the authz membership row (the server permits a keyless member);
@@ -23091,7 +23092,7 @@ async function zkShareVaultToUser(vaultId, userId) {
         } catch (_) { /* the membership row + pending state still stand */ }
         return { pending: true, invited };
     }
-    const recipientPub = await eccLib().importPublicKeyPEM(pk.public_key);
+    const recipientPub = await eccLib().importPublicKeyPEM(shown.pem);
     const keys = await apiRequest(`/ecc/vaults/${vaultId}/keys`, { silent: true });
     if (keys && keys.wrapped_team_privkey && keys.team_ephemeral_public_key) {
         // HIERARCHICAL: re-wrap the TEAM PRIVATE key to the recipient (O(1) — the DEK is not
@@ -29571,6 +29572,8 @@ function renderVaultGrantList() {
             cb.addEventListener('change', () => {
                 if (cb.checked) { showGrantRecipientKey(u.id, keyInfo); return; }
                 keyInfo.dataset.seq = String(Number(keyInfo.dataset.seq || 0) + 1);  // drops a lookup in flight
+                keyInfo.recipientKey = null;
+                keyInfo.removeAttribute('data-looking');
                 keyInfo.replaceChildren();
             });
         }
@@ -29586,35 +29589,66 @@ function renderVaultGrantList() {
 // under "Your account" -- and when it was set up, and flags a key set up within 14 days after an
 // administrator changed that account's sign-in details, or while its password was one an administrator
 // chose: that key may be someone else's.
+// The key a vault is shared with is the one whose code stands here: `box.recipientKey`, there as long as the code is.
 async function showGrantRecipientKey(userId, box) {
     const seq = String(Number(box.dataset.seq || 0) + 1);
     box.dataset.seq = seq;
+    box.recipientKey = null;
+    box.dataset.looking = '1';
     const shown = document.createElement('div');
     shown.className = 'text-xs text-tertiary';
     shown.textContent = 'Looking up their security code…';
     box.replaceChildren(shown);
-    let pk = null;
+    updateVaultGrantCount();
+    let key = null;
+    let failed = '';
     try {
-        pk = await apiRequest(`/ecc/users/${encodeURIComponent(userId)}/public-key`, { silent: true });
+        key = await zkRecipientKey(userId);
     } catch (e) {
-        if (box.dataset.seq === seq) shown.textContent = serverSaid(e, "Their security code could not be looked up.");
-        return;
+        failed = serverSaid(e, "Their security code could not be looked up.");
     }
     if (box.dataset.seq !== seq) return;   // unticked (or ticked again) while this was on its way
-    if (!pk || !pk.has_keypair || !pk.public_key) {
+    box.removeAttribute('data-looking');
+    if (key) drawGrantRecipientKey(box, key); else shown.textContent = failed;
+    updateVaultGrantCount();
+}
+
+// Somebody's public key and the code people compare, worked out here from that very key; `pem` null where they have
+// none.
+async function zkRecipientKey(userId) {
+    const pk = await apiRequest(`/ecc/users/${encodeURIComponent(userId)}/public-key`, { silent: true });
+    if (!pk || !pk.has_keypair || !pk.public_key) return { pem: null };
+    const code = await zkKeyFingerprint(pk.public_key);
+    if (!code) throw new Error('The code of their key could not be worked out.');
+    return { pem: pk.public_key, code, since: pk.registered_at, flagged: pk.registered_after_admin_change === true };
+}
+
+// `news`: what to say above the code where it is not the one that stood here.
+function drawGrantRecipientKey(box, key, news = '') {
+    box.recipientKey = key;
+    const shown = document.createElement('div');
+    shown.className = 'text-xs text-tertiary';
+    if (news) {
+        const said = document.createElement('div');
+        said.className = 'text-xs text-warning';
+        said.setAttribute('role', 'alert');
+        said.textContent = news;
+        box.replaceChildren(said, shown);
+    } else {
+        box.replaceChildren(shown);
+    }
+    if (!key.pem) {
         shown.textContent = 'Has never opened a vault like this. Ask them to sign in once and follow the steps.';
         return;
     }
-    const fingerprint = await zkKeyFingerprint(pk.public_key);
-    if (box.dataset.seq !== seq) return;
-    const setUp = parseServerTime(pk.registered_at);
-    shown.textContent = `Security code: ${fingerprint}` + (setUp ? `, since ${setUp.toLocaleDateString()}` : '');
-    shown.setAttribute('data-key-fingerprint', fingerprint);
+    const setUp = parseServerTime(key.since);
+    shown.textContent = `Security code: ${key.code}` + (setUp ? `, since ${setUp.toLocaleDateString()}` : '');
+    shown.setAttribute('data-key-fingerprint', key.code);
     const compare = document.createElement('div');
     compare.className = 'text-xs text-tertiary';
     compare.textContent = 'To be sure it is really them, compare this code with them by phone.';
     box.appendChild(compare);
-    if (pk.registered_after_admin_change === true) {
+    if (key.flagged) {
         const flag = document.createElement('div');
         flag.className = 'text-xs text-warning grant-key-flag';
         flag.setAttribute('role', 'note');
@@ -29625,20 +29659,64 @@ async function showGrantRecipientKey(userId, box) {
     }
 }
 
+// Whose security codes are being looked up is waited for: nobody shares with a code that is not there yet.
 function updateVaultGrantCount() {
     const n = document.querySelectorAll('#vault-grant-list input:checked').length;
+    const looking = !!document.querySelector('#vault-grant-list [data-looking]');
     const countEl = document.getElementById('vault-grant-count');
-    if (countEl) countEl.textContent = n ? `${n} selected` : '';
+    if (countEl) {
+        countEl.textContent = n ? `${n} selected` + (looking ? '. Looking up their security codes…' : '') : '';
+    }
     const btn = document.getElementById('vault-grant-confirm');
-    if (btn) btn.disabled = n === 0;
+    if (btn) btn.disabled = n === 0 || looking || !!(vaultGrantState.opened && vaultGrantState.opened.checking);
+}
+
+// The keys to share with, by person: those whose codes stand in the dialog, once the vault has said again that they are
+// theirs. Null, with nothing shared with anybody, where one is another by now or is not known; the dialog then shows
+// what is so, and a new press goes on from there. `boxes`: person -> where their code stands.
+async function grantRecipientKeys(boxes, opened) {
+    const shown = new Map([...boxes].map(([id, box]) => [id, box.recipientKey]));
+    const missing = [...boxes].filter(([id]) => !shown.get(id));
+    if (missing.length) {
+        const again = missing.filter(([, box]) => !box.dataset.looking);
+        await runAtMost(again, BULK_SHARE_AT_ONCE, ([id, box]) => showGrantRecipientKey(id, box));
+        showWarning('Nothing was shared yet: look at their security codes first.');
+        return null;
+    }
+    opened.checking = true;
+    updateVaultGrantCount();
+    const now = await runAtMost(shown.keys(), BULK_SHARE_AT_ONCE, zkRecipientKey);
+    const unknown = now.find((one) => one.status !== 'fulfilled');
+    const others = [...shown].filter(([, key], i) => !unknown && now[i].value.pem !== key.pem);
+    if (!unknown && !others.length) return shown;
+    opened.checking = false;
+    if (unknown) {
+        showError(`Nothing was shared. ${serverSaid(unknown.reason, 'Their security code could not be looked up.')}`);
+    } else {
+        const latest = new Map([...shown.keys()].map((id, i) => [id, now[i].value]));
+        for (const [id, before] of others) {
+            const key = latest.get(id);
+            if (boxes.get(id).recipientKey !== before) continue;   // unticked meanwhile
+            drawGrantRecipientKey(boxes.get(id), key, !key.pem ? 'The vault has no security code for them any more.'
+                : before.pem ? 'Their security code changed. Compare it again before sharing.'
+                    : 'They have a security code now. Compare it before sharing.');
+        }
+        showWarning('Nothing was shared yet: a security code changed.');
+    }
+    updateVaultGrantCount();
+    return null;
 }
 
 async function confirmVaultGrant() {
-    const ids = Array.from(document.querySelectorAll('#vault-grant-list input:checked')).map(c => c.value);
+    const ticked = Array.from(document.querySelectorAll('#vault-grant-list input:checked'));
+    const ids = ticked.map(c => c.value);
     const level = document.getElementById('vault-grant-level').value;
     const { vault, opened } = vaultGrantState;   // the one the dialog was opened for, to the last of them
     if (!ids.length || !mayChangeAccessOf(vault)) return;
     const zk = isZkVault(vault);
+    const keys = zk && await grantRecipientKeys(new Map(ticked.map(c =>
+        [c.value, c.closest('.pick-row').querySelector('.grant-key-info')])), opened);
+    if (zk && !keys) return;
     // A few at a time (static/js/zk-background.js), each share's requests one after another.
     const results = await runAtMost(ids, BULK_SHARE_AT_ONCE, async uid => {
         // Zero-knowledge: try to wrap the DEK to each recipient. A keyless recipient returns
@@ -29647,7 +29725,7 @@ async function confirmVaultGrant() {
         // they set up their encryption key.
         let pending = false;
         if (zk) {
-            const r = await zkShareVaultToUser(vault.id, uid);
+            const r = await zkShareVaultToUser(vault.id, uid, keys.get(uid));
             pending = !!(r && r.pending);
         }
         await apiRequest(`/vaults/${vault.id}/permissions`, { method: 'POST', body: JSON.stringify({ user_id: uid, level }) });

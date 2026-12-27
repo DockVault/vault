@@ -419,7 +419,7 @@ def test_the_share_dialog_shows_a_ticked_recipients_key_for_a_zero_knowledge_vau
     zk = render[render.index("if (isZkVault(vaultGrantState.vault)) {"):]
     zk = zk[:zk.index("label.append(")]
     assert "if (cb.checked) { showGrantRecipientKey(u.id, keyInfo); return; }" in zk
-    show = _function("showGrantRecipientKey")
+    show = "".join(_function(name) for name in ("showGrantRecipientKey", "zkRecipientKey", "drawGrantRecipientKey"))
     # The fingerprint is the one the person sees for their own key under "Your account".
     assert "await zkKeyFingerprint(pk.public_key)" in show
     assert "zkKeyFingerprint(pub.public_key)" in _function("refreshEncryptionKeyStatus")
@@ -429,7 +429,7 @@ def test_the_share_dialog_shows_a_ticked_recipients_key_for_a_zero_knowledge_vau
     # Built as text, never markup: the answer comes from the server.
     assert "innerHTML" not in show and "textContent" in show
     # An answer that arrives after the box was unticked is dropped.
-    assert show.count("if (box.dataset.seq !== seq) return;") == 2
+    assert show.count("if (box.dataset.seq !== seq) return;") == 1
 
 
 def test_the_public_key_lookup_says_when_the_key_was_set_up_and_whether_it_is_flagged():

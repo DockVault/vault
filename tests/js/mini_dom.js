@@ -136,7 +136,7 @@ function matchCompound(el, compound) {
     const m = rest.match(/^[a-zA-Z][\w-]*|^\*/);
     if (m) { if (m[0] !== '*' && el.localName !== m[0].toLowerCase()) return false; rest = rest.slice(m[0].length); }
     let consumed = 0;
-    const parts = /\.([\w-]+)|#([\w-]+)|\[([\w-]+)(?:(\*)?="([^"]*)")?\]|:not\(([^)]*)\)|(:disabled)|(:empty)/g;
+    const parts = /\.([\w-]+)|#([\w-]+)|\[([\w-]+)(?:(\*)?="([^"]*)")?\]|:not\(([^)]*)\)|(:disabled)|(:empty)|(:checked)/g;
     for (const t of rest.matchAll(parts)) {
         if (t.index !== consumed) throw new Error('unsupported selector: ' + compound);
         consumed += t[0].length;
@@ -148,7 +148,8 @@ function matchCompound(el, compound) {
             if (t[5] !== undefined && !(t[4] ? held.includes(t[5]) : held === t[5])) return false;
         } else if (t[6] !== undefined) { if (el.matches(t[6])) return false; }
         else if (t[7] !== undefined) { if (!el.disabled) return false; }
-        else if (t[8] !== undefined && el.childNodes.length) return false;
+        else if (t[8] !== undefined) { if (el.childNodes.length) return false; }
+        else if (t[9] !== undefined && !el.checked) return false;
     }
     if (consumed !== rest.length) throw new Error('unsupported selector: ' + compound);
     return true;

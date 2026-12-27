@@ -35,7 +35,8 @@ _DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
 OWNER_PASS = "passphrase-MC-owner-1"
 MEMBER_PASS = "passphrase-MC-member-1"
 
-SHARE = "async ([vaultId, userId]) => { await zkShareVaultToUser(vaultId, userId); return true; }"
+SHARE = ("async ([vaultId, userId]) => { await zkShareVaultToUser(vaultId, userId, await zkRecipientKey(userId)); "
+         "return true; }")
 
 
 def _psql(sql: str) -> str:

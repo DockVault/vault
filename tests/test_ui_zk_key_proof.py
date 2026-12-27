@@ -32,7 +32,8 @@ pytestmark = pytest.mark.ui
 _DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
 PASSPHRASE = "passphrase-KP-123"
 
-SHARE = "async ([vaultId, userId]) => { await zkShareVaultToUser(vaultId, userId); return true; }"
+SHARE = ("async ([vaultId, userId]) => { await zkShareVaultToUser(vaultId, userId, await zkRecipientKey(userId)); "
+         "return true; }")
 
 # The browser's own check of what a rotation wrote: the new epoch's key check against the new DEK, and
 # the lineage tag against the previous one.
@@ -178,8 +179,9 @@ def test_a_locked_share_to_five_asks_for_the_passphrase_once_and_sets_up_an_old_
         _psql(f"DELETE FROM vault_key_proofs WHERE vault_id = '{vid}'")
         page.evaluate("() => { zkResetKeys(); window.__prompts = 0; const p = showPrompt; "
                       "showPrompt = (...a) => { window.__prompts++; return p(...a); }; }")
-        page.evaluate("([v, ids]) => { window.__shares = Promise.allSettled(ids.map(u => zkShareVaultToUser(v, u)))"
-                      ".then(rs => rs.map(r => r.status)); }", [vid, [p["id"] for p, _ in people]])
+        page.evaluate("([v, ids]) => { window.__shares = Promise.allSettled(ids.map(async u => "
+                      "zkShareVaultToUser(v, u, await zkRecipientKey(u)))).then(rs => rs.map(r => r.status)); }",
+                      [vid, [p["id"] for p, _ in people]])
         expect(page.locator("#confirm-modal-input")).to_be_visible(timeout=10000)
         page.fill("#confirm-modal-input", PASSPHRASE)
         page.click("#confirm-modal-confirm-btn")
@@ -209,7 +211,8 @@ def test_a_request_that_loses_its_proof_is_refused_plainly_and_nobody_is_signed_
             headers = {k: v for k, v in route.request.headers.items() if k.lower() != "x-zk-key-proof"}
             route.continue_(headers=headers)
         page.route("**/ecc/vaults/*/members", strip)
-        error = page.evaluate("async ([v, u]) => { try { await zkShareVaultToUser(v, u); return null; } "
+        error = page.evaluate("async ([v, u]) => { try { "
+                              "await zkShareVaultToUser(v, u, await zkRecipientKey(u)); return null; } "
                               "catch (e) { return {status: e.status, reason: e.reason, message: e.message}; } }",
                               [vid, member["id"]])
         assert error["status"] == 428 and error["reason"] == "zk-key-proof-required", error
@@ -239,7 +242,8 @@ def test_a_server_without_key_proofs_is_recognised_by_its_plain_404(browser, zk)
         sent = []
         page.on("request", lambda req: sent.append(req.headers) if req.url.endswith("/members")
                 and req.method == "POST" else None)
-        error = page.evaluate("async ([v, u]) => { try { await zkShareVaultToUser(v, u); return null; } "
+        error = page.evaluate("async ([v, u]) => { try { "
+                              "await zkShareVaultToUser(v, u, await zkRecipientKey(u)); return null; } "
                               "catch (e) { return {status: e.status, reason: e.reason}; } }", [vid, member["id"]])
         assert sent and all("x-zk-key-proof" not in h for h in sent), "an old server was sent a proof"
         # This server does enforce proofs, so the request it got without one is refused.

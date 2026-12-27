@@ -32,7 +32,8 @@ from test_ui_e2e import _create_zk_vault_via_ui, _login, _u
 
 pytestmark = pytest.mark.ui
 
-SHARE_IN_THE_BROWSER = "async ([vaultId, userId]) => { await zkShareVaultToUser(vaultId, userId); return true; }"
+SHARE_IN_THE_BROWSER = ("async ([vaultId, userId]) => { "
+                        "await zkShareVaultToUser(vaultId, userId, await zkRecipientKey(userId)); return true; }")
 
 CAN_UNWRAP_CURRENT_KEY = """async (vaultId) => {
     const dek = await zkGetVaultDek(vaultId);

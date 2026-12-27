@@ -135,6 +135,6 @@ def test_the_owner_reset_is_offered_to_the_owner_only():
 
 
 def test_the_key_details_and_warning_are_built_as_text():
-    for fn in ("zkRenderKeyDetails", "refreshZkKeyChecks", "showGrantRecipientKey"):
+    for fn in ("zkRenderKeyDetails", "refreshZkKeyChecks", "showGrantRecipientKey", "drawGrantRecipientKey"):
         body = _function(fn)
         assert "innerHTML" not in body and "textContent" in body, fn

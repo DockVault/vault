@@ -541,11 +541,12 @@ def test_no_code_is_raised_from_a_server_response_field() -> None:
     """Whether some OTHER account has registered a key is guarded server-side against enumeration.
     Turning that answer into a stable code would rebuild the oracle on the client."""
     app = APP_JS.read_text(encoding="utf-8")
-    fn = app[app.index("async function zkShareVaultToUser("):]
-    fn = fn[: fn.index("\nasync function ")]
-    assert "has_keypair" in fn, "guard anchored on the wrong function"
-    assert "safeMessageForCode" not in fn
-    assert "CryptoError" not in fn
+    for name, anchor in (("zkRecipientKey", "has_keypair"), ("zkShareVaultToUser", "shown.pem")):
+        fn = app[app.index(f"async function {name}("):]
+        fn = fn[: fn.index("\n}\n")]
+        assert anchor in fn, "guard anchored on the wrong function"
+        assert "safeMessageForCode" not in fn
+        assert "CryptoError" not in fn
 
 
 # ---------------------------------------------------------------------------------------------
