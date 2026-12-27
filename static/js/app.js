@@ -8440,7 +8440,7 @@ document.getElementById('create-vault-form').addEventListener('submit', async (e
                 }
                 showError(isCodedCryptoError(err)
                     ? safeMessageForCode(err.code, 'unlock')
-                    : 'Encryption key setup failed.');
+                    : failedTo('create vault', err));
                 return;
             }
         }
@@ -21192,6 +21192,7 @@ async function zkIsPublicHalfOf(key, pem) {
 // key (zkKeyProofRequest), so it unlocks the private key too: a vault created without that proof
 // could be created "as" someone by whoever holds their session, under a key of that person's choosing.
 // First registration remains interactive.
+// The key named is only used where it is the public half of the one opened here.
 // Returns { pem, userId }. The account id comes back from the same response as the key, and
 // the caller needs it: a version-2 lock stamps the account it was made for, and the only other
 // source is local session state, which this app deliberately does not trust for this (see the
@@ -21205,6 +21206,13 @@ async function zkEnsurePublicKeyForCreate() {
         // so it would throw -- but because it would throw deep inside the crypto with a
         // message about the wrong thing, when the real fault is a response missing a field.
         if (!pub.user_id) throw new Error('Your account identity is unavailable.');
+        // The vault is locked for the key that opens here, so that key is opened first (making the vault needs it a
+        // moment later anyway) and the one named above has to be its public half.
+        const key = await zkEnsureUnlocked('Enter your encryption passphrase to make this vault.');
+        if (!await zkIsPublicHalfOf(key, pub.public_key)) {
+            throw new Error('your account is registered with another encryption key than the one you opened. '
+                + 'No vault was made. Sign out and in again, and if this comes back, ask your administrator.');
+        }
         return { pem: pub.public_key, userId: pub.user_id };
     }
     // REFUSE + GUIDE — do NOT silently register a keypair here. Registering mid-vault-create presents

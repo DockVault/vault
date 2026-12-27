@@ -2,7 +2,8 @@
 
 The live Playwright gate proves the request trace against the exact candidate image. These
 source-level assertions fail faster and make the boundary explicit for reviewers: the vault key is
-wrapped to the registered public identity key, and the create then proves, through the one key-proof
+wrapped to the registered public identity key, once that is found to be the public half of the key opened in this
+browser (its cases: tests/test_zk_create_with_the_own_key.py), and the create then proves, through the one key-proof
 helper, that this browser holds the account's identity key and the key the vault starts with -- so a
 session without the identity key cannot create a vault "as" its account under a key of its choosing.
 The create flow itself never reads the private identity envelope; the helper unlocks the key, once.
@@ -54,8 +55,8 @@ def test_create_public_key_helper_refuses_keyless_and_never_touches_private_key(
     assert "zkRegisterNewKeypair(" not in helper
     assert "zk_no_encryption_key" in helper
 
-    # The actual boundary, untouched: this helper must never reach for the private identity key.
-    assert "zkEnsureUnlocked" not in helper
+    # The key is opened by the one function that opens it; the helper never reaches for the private one itself.
+    assert helper.count("zkEnsureUnlocked(") == 1
     assert "/ecc/keys/private" not in helper
     assert "zkState.privateKey" not in helper
 
@@ -91,7 +92,7 @@ def test_create_submit_wraps_a_fresh_dek_to_the_server_public_key():
     assert mint_id in create_flow
     assert create_flow.index(mint_id) < create_flow.index(stamp)
 
-    # The create flow does not unlock or read the private envelope itself: the proof helper does, once.
+    # The create flow does not unlock or read the private envelope itself: its helpers do, once between them.
     assert "zkEnsureKeypair" not in create_flow
     assert "zkEnsureUnlocked" not in create_flow
     assert "/ecc/keys/private" not in create_flow

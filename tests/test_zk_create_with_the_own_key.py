@@ -1,0 +1,90 @@
+"""An encrypted vault is made with one's own key: the key the account is registered with has to be the public half of
+the one opened in this browser. The page's own functions (static/js/app.js) with real keys, against a vault that names
+the key a test gives it. In a browser: tests/test_ui_zk_create_with_the_own_key.py."""
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.unit
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = (ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+NOT_THE_ONE = ("your account is registered with another encryption key than the one you opened. No vault was made. "
+               "Sign out and in again, and if this comes back, ask your administrator.")
+
+
+def _function(name):
+    start = re.search(rf"\nasync function {re.escape(name)}\(", APP).start() + 1
+    return APP[start:APP.index("\n}\n", start) + 3]
+
+
+PAGE = r"""
+const { webcrypto } = require('crypto');
+if (!global.crypto) global.crypto = webcrypto;
+const curve = { name: 'ECDH', namedCurve: 'P-384' };
+const pair = () => crypto.subtle.generateKey(curve, true, ['deriveBits']);
+const pemOf = async (one) => Buffer.from(await crypto.subtle.exportKey('spki', one.publicKey)).toString('base64');
+const lib = {
+    importPublicKeyPEM: (pem) => crypto.subtle.importKey('spki', Buffer.from(pem, 'base64'), curve, true, []) };
+const eccLib = () => lib;
+let open = null, mine, says = {}, opens = async () => { open = mine.privateKey; return open; };
+const did = [];
+const apiRequest = async (path) => { did.push(path); return says; };
+const zkEnsureUnlocked = async () => { if (open) return open; did.push('asked'); return opens(); };
+const make = () => zkEnsurePublicKeyForCreate().then((got) => got, (e) => e.message);
+"""
+
+
+def _run(steps):
+    script = (PAGE + _function("zkIsPublicHalfOf") + _function("zkEnsurePublicKeyForCreate")
+              + "(async () => { const out = {}; mine = await pair();\n"
+              "const other = await pemOf(await pair()), own = await pemOf(mine);\n"
+              "const named = (pem) => { says = { has_keypair: true, public_key: pem, user_id: 'u' }; };\n" + steps
+              + "\nconsole.log(JSON.stringify({ ...out, did, own }));"
+                "\n})().catch((e) => { console.error(e); process.exit(1); });")
+    node = shutil.which("node")
+    assert node, "Node is required: the page's own code must not be skipped"
+    done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_with_ones_own_key_the_vault_is_made():
+    """Open already, nothing is asked; locked, the passphrase is asked for first. Mutation: not asked, so that nothing
+    is compared: caught."""
+    got = _run("named(own); out.locked = await make(); out.again = await make();")
+    assert got["locked"] == got["again"] == {"pem": got["own"], "userId": "u"}
+    assert got["did"] == ["/ecc/keys/public", "asked", "/ecc/keys/public"]
+
+
+def test_with_any_other_key_nothing_is_made_and_the_page_says_so():
+    """Mutations: not compared; compared only where the key was open already: caught."""
+    got = _run("named(other); out.locked = await make(); out.open = await make();")
+    assert got["locked"] == got["open"] == NOT_THE_ONE
+
+
+def test_what_cannot_be_compared_is_not_taken_for_the_same():
+    """Mutation: what is no key at all passes: caught."""
+    got = _run("named('no key at all'); out.none = await make();")
+    assert got["none"] == NOT_THE_ONE
+
+
+def test_a_passphrase_that_was_not_given_makes_nothing():
+    got = _run("named(own); opens = async () => { throw new Error('Unlock cancelled.'); }; out.said = await make();")
+    assert got["said"] == "Unlock cancelled."
+
+
+def test_whoever_has_no_key_yet_is_asked_for_no_passphrase():
+    got = _run("says = { has_keypair: false }; out.said = await make();")
+    assert got["said"].startswith("Set up your encryption key before") and got["did"] == ["/ecc/keys/public"]
+
+
+def test_the_form_shows_what_was_said():
+    """Mutation: one sentence for every reason: caught."""
+    form = APP[APP.index("document.getElementById('create-vault-form').addEventListener('submit'"):]
+    form = form[form.index("err.code === 'zk_no_encryption_key'"):form.index("await zkKeyProofRequest(")]
+    assert ": failedTo('create vault', err));" in form
