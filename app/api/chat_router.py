@@ -44,6 +44,12 @@ def _raise(exc: chat.ChatError):
     raise HTTPException(status_code=exc.status, detail=exc.detail)
 
 
+def _as_it_stands(answer: dict) -> JSONResponse:
+    """``answer`` of the chat, made of texts, numbers, true, false, None, lists and dicts and nothing else, written so:
+    a chat's many people are not looked through for what is not (response_hash_utils.JsonList ``plain``)."""
+    return JSONResponse(answer)
+
+
 def _ready(user) -> None:
     try:
         chat.require(user)
@@ -336,7 +342,7 @@ def list_conversations(current_user: User = Depends(get_current_user), db: Sessi
     def make(session, user):
         _ready(user)
         shape = {"conversations": [ITEMS], "invitations": group_invites.waiting_for(session, user)}
-        return JsonListWithETag(request, shape), ([one] for one in chat.one_by_one(session, user))
+        return JsonListWithETag(request, shape, plain=True), ([one] for one in chat.one_by_one(session, user))
     aside = _made_aside(request, db, current_user, chat.people_listed, make)
     if aside is not None:
         return aside
@@ -395,10 +401,10 @@ def get_conversation(conversation_id: uuid.UUID, current_user: User = Depends(ge
 
     def make(session, user):
         one = chat.as_listed(session, user, *seat_of(session, user))
-        return JsonList({"conversation": ITEMS}), ([one],)
+        return JsonList({"conversation": ITEMS}, plain=True), ([one],)
     seat = seat_of(db, current_user)
     return _made_aside(request, db, current_user, lambda session, _user: chat.people_of(session, conversation_id),
-                       make) or {"conversation": chat.as_listed(db, current_user, *seat)}
+                       make) or _as_it_stands({"conversation": chat.as_listed(db, current_user, *seat)})
 
 
 @router.patch("/chat/conversations/{conversation_id}")
@@ -642,9 +648,10 @@ def list_messages(conversation_id: uuid.UUID, before: Optional[int] = Query(None
     """A page of messages, oldest first: the newest, those before ``before``, or those after ``after``."""
     _ready_in(current_user)
     try:
-        return chat.page(db, current_user, conversation_id, before=before, after=after, limit=limit)
+        page = chat.page(db, current_user, conversation_id, before=before, after=after, limit=limit)
     except chat.ChatError as exc:
         _raise(exc)
+    return _as_it_stands(page)
 
 
 @router.post("/chat/conversations/{conversation_id}/messages")

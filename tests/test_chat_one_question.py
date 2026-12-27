@@ -13,6 +13,7 @@ again for each person who read it. Now:
   * an event that was lost is made good by the list, read again at what is heard next once it is ten minutes old.
 """
 import contextlib
+import json
 import uuid
 from datetime import datetime
 from types import SimpleNamespace
@@ -947,7 +948,45 @@ def test_only_a_member_is_answered_and_never_a_temporary_credential(kinds):
         refused.append(e.value.status_code)
     assert refused == [404, 404, 403] or refused == [404, 403, 403], refused
     with _db(w) as db:
-        assert chat_router.get_conversation(cid, _me(db, w.bob), db)["conversation"]["last_message"]["text"] == "two"
+        one = json.loads(chat_router.get_conversation(cid, _me(db, w.bob), db).body)["conversation"]
+    assert one["last_message"]["text"] == "two"
+
+
+def test_the_chats_answers_are_plain_values_written_as_they_always_were(kinds):
+    """A page of 0.41.0 and a script read the same letters: what the framework makes of an answer it looks through for
+    ids, dates and the like. With a file, an answer to a message, a line of a call, a group's invitation and a room's
+    channel among them. Mutations: an id or a time that is not its text, anywhere in one: caught."""
+    from fastapi.encoders import jsonable_encoder
+    from fastapi.responses import JSONResponse
+    from app.core.models import ChatConversation, ChatGroupInvite
+    w, chats = kinds
+    own = chats["one's own"][0]
+    first = _say(w, w.ada, own, "caf\u00e9 \u2013 \u65e5\u672c <b>")
+    _say(w, w.bob, own, "an answer", reply_to=first)
+    with _db(w) as db:
+        db.add(ChatGroupInvite(conversation_id=own, user_id=w.dee, invited_by=w.bob))
+        chat._system(db, db.get(ChatConversation, own), _me(db, w.ada), "call", targets=[w.bob], missed=True,
+                     call={"id": str(uuid.uuid4()), "kind": "video", "outcome": "missed", "seconds": 0})
+        db.commit()
+
+    def before(answer):
+        return JSONResponse(jsonable_encoder(answer)).body
+    with _db(w) as db:
+        me = _me(db, w.bob)
+        listed = chat.list_for(db, me)
+        assert "dee" in str(listed) and "missed" in str(listed) and any(c["last_message"] for c in listed)
+        got = routes.list_conversations(current_user=me, db=db, request=SimpleNamespace(headers={}))
+        assert got.body == before({"conversations": listed, "invitations": []})
+        for name, (cid, _listed) in chats.items():
+            assert routes.get_conversation(cid, me, db).body == before({"conversation": _one(w, w.bob, cid)}), name
+            page = routes.list_messages(cid, before=None, after=None, limit=50, current_user=me, db=db)
+            assert page.body == before(_page(w, w.bob, cid)), name
+        assert "an answer" in str(_page(w, w.bob, own)) and "see these" in str(
+            _page(w, w.bob, chats["with files last"][0]))
+        conv, seat = chat.membership(db, own, w.bob)
+        conv.room_id, conv.channel, conv.internal_only = uuid.uuid4(), "general", True
+        channel = {"conversation": chat.conversation_dict(db, me, conv, seat)}
+        assert routes._as_it_stands(channel).body == before(channel) and str(conv.room_id) in str(channel)
 
 
 def test_a_rooms_channel_is_answered_as_before(kinds):

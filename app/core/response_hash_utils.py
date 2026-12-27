@@ -208,7 +208,10 @@ class JsonList:
 
     _between = b","
 
-    def __init__(self, shape=(ITEMS,)):
+    def __init__(self, shape=(ITEMS,), *, plain: bool = False):
+        """``plain``: the items are made of dicts with texts as keys, lists, texts, numbers, true, false and None and
+        nothing else, so they are written as they stand. Looking through each for what is not costs ten times that."""
+        self._plain = plain
         self._begin, self._end = _around_the_items(self.text(shape).decode("utf-8"))
         self._pieces, self._piece, self._empty = [], bytearray(self._begin), True
         self._around = b"", b""
@@ -217,7 +220,7 @@ class JsonList:
         """What ``item`` is in the answer."""
         if isinstance(item, BaseModel):                    # of a route with a response_model
             return item.model_dump_json(by_alias=True).encode("utf-8")
-        return JSONResponse(jsonable_encoder(item)).body
+        return JSONResponse(item if self._plain else jsonable_encoder(item)).body
 
     def add(self, items: list) -> None:
         """The next items. ``items`` is empty afterwards: each is let go once it is written."""
@@ -253,8 +256,8 @@ class JsonList:
 class JsonListWithETag(JsonList):
     """The same answer with an ETag, made of its bytes: 304 when the caller has it already."""
 
-    def __init__(self, request: Request, shape=(ITEMS,)):
-        super().__init__(shape)
+    def __init__(self, request: Request, shape=(ITEMS,), **how):
+        super().__init__(shape, **how)
         self._request = request
 
     def answer(self) -> Response:
