@@ -617,10 +617,14 @@ def _covers_a_corner(page: Page, small: str, width: int, height: int, tall: floa
     assert box["width"] <= 361 and box["height"] <= tall * height, (width, height, box)
     shares = box["width"] * box["height"] / (width * height)
     assert shares <= 0.45, f"{width}x{height}: the call covers {shares:.0%} of the window"
-    # Nothing of its own buttons is cut off.
-    for button in frame.get_by_role("button").all():
-        b = button.bounding_box()
-        assert b and b["y"] >= box["y"], (width, height, b, box)
+    # Nothing of its own buttons is cut off. All looked at in one moment: one that is there only while the connection is
+    # looked for may go between two questions.
+    box, *buttons = frame.evaluate("""(f) => [f, ...f.querySelectorAll('button, [role=button]')].map((e) => {
+        const { x, y, width, height } = e.getBoundingClientRect(); return { x, y, width, height }; })
+        .filter((r) => r.width)""")
+    assert len(buttons) >= 3, (width, height, buttons)
+    for b in buttons:
+        assert b["y"] >= box["y"], (width, height, b, box)
         assert b["y"] + b["height"] <= box["y"] + box["height"] + 1, (width, height, b, box)
         assert b["x"] >= box["x"] and b["x"] + b["width"] <= box["x"] + box["width"] + 1, (width, height, b, box)
     grip = page.evaluate("""(s) => { const f = document.querySelector(s), r = f.getBoundingClientRect();
