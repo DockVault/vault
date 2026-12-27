@@ -28,10 +28,13 @@ stood while they were in it.
 
 An event that was deleted before the approval is written down too, where a legal hold kept it and still stands, or was
 released and waits for its purge. A hold is placed first so that the case asked for after it finds what was deleted
-meanwhile, and it is as often another case's as the case's own. Whose it was is read from the last version kept: who
-was in it, and who had left it by then with what they last saw. It is written down only where a version of theirs took
-place within the case's dates, as an event that is gone never moves into them. The purge waits while the approval holds
-the event's records; once what the hold kept is purged, the case counts the event as deleted.
+meanwhile, and it is as often another case's as the case's own. Whose it was is read from every version kept, not the
+last alone: each time somebody was in it, from when until when and from which version to which, also of whoever was
+taken out before it was deleted; and who had left before the hold, with what they last saw. It is written down only
+where a version of theirs took place within the case's dates, as an event that is gone never moves into them, or where
+it is not known which they saw: then the case counts it. The purge waits while the approval holds the event's records;
+once what the hold kept is purged, the case counts the event as deleted. Of an event that is there, each time somebody
+was in it before the approval is written down in the same way, where a hold kept a version of it.
 
 An event can be moved after the case began, and then no longer takes place within its dates. So that this cannot pass
 unseen, the database keeps when a version took place at the moment that version goes, because the event is saved again

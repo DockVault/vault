@@ -950,6 +950,117 @@ def test_a_later_case_finds_what_an_earlier_hold_kept_of_an_event_that_is_gone(w
     assert _read(w, later, w.bob) == ({}, (0, 1, 0))
 
 
+def _drops(w, id_):  # noqa: F811
+    with w.factory() as db:
+        cal.delete(db, core._me(db, w.ada), id_)
+
+
+@pytest.mark.parametrize("saves_after", [0, 2])
+def test_a_later_case_finds_who_had_been_taken_out_before_the_event_was_deleted(w, saves_after):  # noqa: F811
+    """Taken out by the organiser, the event saved again or not, then deleted: a case approved since shows the event as
+    they last saw it, with when they went, and none of what was saved after. Mutation: only who was in the last version
+    kept, or had left it by themselves: caught."""
+    _case(w, w.bob)
+    id_ = _event(w, w.bob, w.cyd)
+    core._change(w, w.ada, id_, 1, w.bob, w.cyd, words="Dinner")
+    core._change(w, w.ada, id_, 2, w.cyd, words="Without Bob")
+    for n in range(saves_after):
+        core._change(w, w.ada, id_, 3 + n, w.cyd, words="Never Bob's")
+    _drops(w, id_)
+    went = next(r["kept_at"] for r in _rows(w, "held_calendar_events", id_) if r["revision"] == 2)
+    later = _case(w, w.bob, hold=False)
+    assert _approved(w, later) == 1
+    (theirs,), counted = [*_read(w, later, w.bob)[0].values()], _read(w, later, w.bob)[1]
+    assert (theirs.version.revision, theirs.earlier, theirs.until, counted) == (2, 1, went, (0, 0, 0))
+    assert theirs.removed[1] == "deleted" and theirs.changed_after == (went,)
+
+
+def test_a_later_case_finds_each_time_somebody_was_in_an_event_that_is_gone(w):  # noqa: F811
+    """In it, taken out, and in it again at another date to its end: what stood in between is not theirs, and the
+    version of the first time, within the case's dates, stands for the event. Mutation: one row for a person, of the
+    last time: caught."""
+    _case(w, w.bob)
+    id_ = _event(w, w.bob, w.cyd)
+    core._change(w, w.ada, id_, 1, w.cyd, words="Without Bob")
+    core._change(w, w.ada, id_, 2, w.bob, w.cyd, words="Bob again", times=(LATER,))
+    _drops(w, id_)
+    later = _case(w, w.bob, hold=False)
+    assert _approved(w, later) == 1
+    shown, counted = _read(w, later, w.bob)
+    assert (shown[id_].version.revision, shown[id_].earlier, counted) == (1, 0, (0, 0, 0))
+    assert shown[id_].moved_since[1] == (LATER,)
+
+
+def test_a_later_case_finds_the_earlier_versions_of_who_had_left_an_event_that_is_gone(w):  # noqa: F811
+    """Mutation: of who had left only what they last saw: caught."""
+    _case(w, w.bob)
+    id_ = _event(w, w.bob, w.cyd)
+    core._change(w, w.ada, id_, 1, w.bob, w.cyd, words="Dinner")
+    with w.factory() as db:
+        cal.leave(db, core._me(db, w.bob), id_)
+    core._change(w, w.ada, id_, 2, w.cyd, words="Never Bob's")
+    _drops(w, id_)
+    later = _case(w, w.bob, hold=False)
+    assert _approved(w, later) == 1
+    (theirs,) = _read(w, later, w.bob)[0].values()
+    assert (theirs.version.revision, theirs.earlier) == (2, 1)
+
+
+@pytest.mark.parametrize("saves_after", [0, 1])
+def test_a_later_case_finds_who_had_been_taken_out_of_an_event_that_is_there(w, saves_after):  # noqa: F811
+    """As the hold kept it with them in it, and nothing saved since. Mutation: what a hold kept not asked: caught."""
+    _case(w, w.bob)
+    id_ = _event(w, w.bob, w.cyd)
+    core._change(w, w.ada, id_, 1, w.bob, w.cyd, words="Dinner")
+    core._change(w, w.ada, id_, 2, w.cyd, words="Without Bob")
+    for n in range(saves_after):
+        core._change(w, w.ada, id_, 3 + n, w.cyd, words="Never Bob's")
+    later = _case(w, w.bob, hold=False)
+    assert _approved(w, later) == 1
+    shown, counted = _read(w, later, w.bob)
+    assert (shown[id_].version.revision, shown[id_].earlier, shown[id_].removed, counted) == (2, 1, None, (0, 0, 0))
+    assert shown[id_].until is not None and shown[id_].changed_after is not None
+
+
+@pytest.mark.parametrize("still_in", [True, False])
+def test_a_later_case_finds_each_time_somebody_was_in_an_event_that_is_there(w, still_in):  # noqa: F811
+    """In it, taken out, and in it again: the first time as well, and of the version between nothing. The same once the
+    release of the case's own hold was undone. Mutation: who is in it asked for no time before: caught."""
+    from app.core import case_calendar_access as cca
+    _case(w, w.bob)
+    id_ = _event(w, w.bob, w.cyd)
+    core._change(w, w.ada, id_, 1, w.cyd, words="Without Bob")
+    core._change(w, w.ada, id_, 2, w.bob, w.cyd, words="With Bob again")
+    if not still_in:
+        core._change(w, w.ada, id_, 3, w.cyd, words="Never Bob's")
+    later = _case(w, w.bob)
+    assert _approved(w, later) == 1
+    shown, counted = _read(w, later, w.bob)
+    theirs = shown[id_]
+    assert (theirs.version and theirs.version.revision, theirs.earlier, counted) == (
+        None if still_in else 3, 1, (0, 0, 0))
+    with w.factory() as db:
+        (first,) = cca.earlier_versions(db, db.get(m.ComplianceCase, later), w.bob, id_, theirs.earlier)
+        assert first.revision == 1
+        had = db.query(m.ComplianceCaseEvent).filter_by(case_id=later).count()
+        case_events.cover(db, db.get(m.ComplianceCase, later))
+        assert db.query(m.ComplianceCaseEvent).filter_by(case_id=later).count() == had
+
+
+def test_an_event_that_is_gone_is_counted_where_nobody_knows_which_version_they_saw(w):  # noqa: F811
+    """Taken out before the hold, and the event saved again before it: the case says that there is one it cannot show,
+    as it does of an event that is there. Mutation: such a row dropped: caught."""
+    id_ = _event(w, w.bob, w.cyd)
+    core._change(w, w.ada, id_, 1, w.cyd, words="Without Bob")
+    core._change(w, w.ada, id_, 2, w.cyd, words="Never Bob's")
+    hold = _case(w, w.cyd)
+    _approved(w, hold)
+    _drops(w, id_)
+    later = _case(w, w.bob, hold=False)
+    assert _approved(w, later) == 1
+    assert _read(w, later, w.bob) == ({}, (0, 0, 1))
+
+
 def test_a_case_approved_once_the_purge_of_an_earlier_hold_is_due_finds_nothing_of_it(w):  # noqa: F811
     first, id_ = _case(w, w.bob), _event(w, w.bob)
     with w.factory() as db:
