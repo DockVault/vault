@@ -347,7 +347,7 @@ def test_a_body_in_tiny_chunks_waits_unread_while_the_application_does_not_read(
         with pytest.raises(OSError):
             while True:
                 c.sendall(b"1\r\na\r\n" * 10000)
-        [place] = server.connections.places
+        place = _place(server)
         assert len(place.http.cycle.body) < 256 * KiB
 
 
@@ -424,11 +424,13 @@ def test_the_body_of_a_request_that_waits_is_not_read_either(server):
             c.sendall(b"x" * 4194304)
         except OSError:
             pass                            # nor does the system take all of it, where it has less room
-        (place,) = s.connections.places
-        assert gs.wait_for(lambda: place.http._rest), "the second request has come"
-        data, at = place.http._rest
-        paused = place.http.flow.read_paused
-        monitored.set()
+        try:
+            place = _place(s)               # the system may have taken it all before the server's side of the handshake
+            assert gs.wait_for(lambda: place.http._rest), "the second request has come"
+            data, at = place.http._rest
+            paused = place.http.flow.read_paused
+        finally:
+            monitored.set()                 # else the server never stops, and the tests after this one count its rest
         assert paused and len(data) - at <= 256 * KiB, "it was read on"
 
 
