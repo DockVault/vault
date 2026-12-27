@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -594,7 +594,6 @@ def test_a_column_added_later_is_kept_too(db, held):
 
 
 def test_the_purge_waits_for_every_hold_and_its_delay_then_takes_everything_and_says_so(engine, db, held):
-    from datetime import timedelta
     olga, bob, conv, case = held
     other = _case(db, (kc.PERSON_CHATS, bob.id))
     _cover(db, other, conv, bob)
@@ -636,3 +635,57 @@ def test_the_purge_leaves_a_conversation_an_approval_has_locked(engine, db, held
     assert kc.purge(sessionmaker(bind=engine), now=datetime(2027, 6, 1)) == 0
     db.rollback()
     assert kc.purge(sessionmaker(bind=engine), now=datetime(2027, 6, 1)) == 1
+
+
+def test_a_later_case_finds_what_an_earlier_hold_kept_of_a_conversation_that_is_gone(engine, db, held):
+    """Deleted whole under a hold: a case approved since on olga, who was in it to its end, reads all of it, one on bob,
+    who left while it was held, as far as he read, and one on dora, who had left before the hold, up to the line that
+    says so. Not one whose dates it lies outside of, nor one on somebody never in it, nor once its purge is due. What
+    the later cases hold is purged no more. Mutations: the time of bob's going, the dates or the purge's turn left
+    aside: caught."""
+    import json
+    from app.core import case_chat_access as access
+    from app.core import case_chats, chat
+    olga, bob, conv, case = held
+    dora = _person(db, "dora")
+
+    def say(who, words, kind="text"):
+        msg = m.ChatMessage(id=uuid.uuid4(), conversation_id=conv.id, sender_id=who.id, kind=kind,
+                            created_at=datetime.utcnow())
+        msg.enc_body = chat.seal(msg.id, words, "body")
+        db.add(msg)
+        db.commit()
+        return int(msg.seq)
+
+    def approved(*scopes, meanwhile=lambda: None, **dates):
+        later = _case(db, *scopes)
+        for name, at in dates.items():
+            setattr(later, name, at)
+        case_chats.lock(db, later)
+        meanwhile()
+        found = case_chats.cover(db, later)
+        db.commit()
+        parts = access.parts(db, later)
+        assert found == len(parts) and set(parts) <= {conv.id}
+        return [int(r.seq) for r in access.read_rows(db, later, conv.id, parts[conv.id], NOW)] if parts else None
+    seqs = [say(bob, "one"), say(dora, json.dumps({"event": "left", "actor": str(dora.id), "targets": []}), "system")]
+    db.execute(text("DELETE FROM chat_members WHERE user_id = :u"), {"u": bob.id})
+    db.commit()
+    seqs.append(say(olga, "three"))
+    db.execute(text("DELETE FROM chat_conversations WHERE id = :c"), {"c": conv.id})
+    due = datetime.utcnow() + timedelta(days=1)
+    db.execute(text("UPDATE legal_hold_vaults SET released_at = :n, purge_after = :p WHERE case_id = :c"),
+               {"n": NOW, "p": due, "c": case.id})
+    db.commit()
+    person, before = kc.PERSON_CHATS, datetime(2020, 1, 1)
+    assert approved((person, _person(db, "eve").id)) is approved((person, olga.id), files_to=before) is None
+    assert approved((person, bob.id)) == approved((person, dora.id)) == seqs[:2]
+    db.execute(text("UPDATE legal_hold_vaults SET released_at = :n, purge_after = :p"), {"n": NOW, "p": due})
+    db.commit()
+    purged, late = [], due + timedelta(seconds=1)
+    assert approved((person, olga.id), meanwhile=lambda: purged.append(
+        kc.purge(sessionmaker(bind=engine), now=late))) == seqs
+    assert purged == [0] and kc.purge(sessionmaker(bind=engine), now=late) == 0
+    db.execute(text("UPDATE legal_hold_vaults SET released_at = :n, purge_after = :n"), {"n": before})
+    db.commit()
+    assert approved((person, olga.id)) is None and kc.purge(sessionmaker(bind=engine), now=late) == 1

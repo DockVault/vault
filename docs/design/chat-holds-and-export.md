@@ -44,6 +44,12 @@ out of because they left the room, were removed from it, or lost the role that p
 (General gets its own). A channel whose seat went with no line (before this release wrote them) is covered from their
 first message in it to their last, and one they never wrote in through the room's channels only.
 
+A conversation that was deleted before the case is approved is covered where a legal hold kept it, another case's or the
+case's own, while that hold stands or waits for its purge (from 0.43.0): a hold is placed first so that the case asked
+for after it finds what was deleted meanwhile. Who was in it, and until when, is read from the places and the lines
+kept, and only a part with a message within the case's dates is written down. The purge leaves such a conversation while
+an approval holds its records.
+
 Joining and leaving, and the step that writes the rows, take turns (an advisory lock, shared for a join or a leave): one
 that began first is waited for and read, one that comes after finds the case approved. The step gives way to other work
 on the same conversations and asks again for some seconds; if they stay busy it is refused for now, with nothing written.
