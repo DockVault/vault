@@ -173,6 +173,20 @@ def test_the_database_picks_as_the_rule_says(db, people, seed):  # noqa: F811
     pick.test_the_database_and_the_second_look_say_the_same_as_the_rule(db, people, seed)
 
 
+@pytest.mark.parametrize("seed", range(8))
+def test_the_database_picks_the_versions_a_hold_kept_as_the_rule_does(db, people, seed):  # noqa: F811
+    """What stands there is drawn whole, versions and all: the triggers write nothing beside it."""
+    db.execute(text("SET session_replication_role = replica"))
+    try:
+        pick.test_the_database_picks_the_versions_a_hold_kept_as_the_rule_does(db, people, seed)
+    finally:
+        db.rollback()
+        for _live, kept in kc.KEPT:
+            db.execute(text(f"DELETE FROM {kept}"))
+        db.execute(text("SET session_replication_role = DEFAULT"))
+        db.commit()
+
+
 def test_a_month_of_very_many_times_is_picked_by_the_database(db, people):  # noqa: F811
     """What the page takes from the database is a page, whatever there is."""
     from sqlalchemy import event as happens

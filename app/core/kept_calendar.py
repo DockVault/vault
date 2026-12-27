@@ -117,8 +117,10 @@ EXTRA = {"held_calendar_times": (("revision", "integer"),), "held_calendar_peopl
 # Only a key copy is kept once: an event stands once for every revision (and a revision may come twice: the organiser's
 # account goes, then the event), an answer once for every time it was written over, a person once for every revision.
 WITH_ID = ("held_item_key_copies",)
+# One version's times and people, among those of thousands of the event, and its copy of the key, are found by these.
 INDEXES = {"held_calendar_events": ("id",), "held_calendar_answers": ("event_id", "id"),
-           "held_item_key_copies": ("event_id",)}
+           "held_calendar_times": ("event_id, revision",), "held_calendar_people": ("event_id, revision",),
+           "held_item_key_copies": ("event_id", "item_id")}
 # What the store of the item keys calls an event's key and a note's (models.item_copies_go_with).
 EVENT_KIND, ANSWER_KIND = "event", "answer"
 # A change of these keeps the row: an event's revision, its state, the time from which a series is cancelled, its
@@ -283,7 +285,7 @@ def install(db) -> None:
         if kept in WITH_ID and not kt._has_primary_key(db, kept):
             db.execute(text(f"ALTER TABLE {kept} ADD PRIMARY KEY (id)"))
         for column in INDEXES.get(kept, ("event_id",)):
-            db.execute(text(f"CREATE INDEX IF NOT EXISTS idx_{kept}_{column} ON {kept} ({column})"))
+            db.execute(text(f"CREATE INDEX IF NOT EXISTS idx_{kept}_{column.replace(', ', '_')} ON {kept} ({column})"))
     for name, body in function_bodies(live_columns).items():
         db.execute(text(kt.function_ddl(name, body)))
     for trigger in ALL_TRIGGERS:

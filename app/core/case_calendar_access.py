@@ -32,6 +32,7 @@ which case before it hands one out.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import uuid
 from datetime import datetime, timedelta
@@ -95,10 +96,10 @@ class Theirs(NamedTuple):
     ``changed``: when it was last changed, if that was after the case began; ``closed``: when administrators, who could
     open it as the case began, no longer could.
 
-    Under a legal hold: ``version``, the kept version shown (None: the event as it is); ``earlier``, its other versions
-    within the dates that the person saw, the oldest first; ``removed``, (when, why) it was deleted, when unknown where
-    the hold that kept the rest was released by then; ``moved_since``, where the last version they saw takes place, when
-    that is outside the dates: (since when, its times, its months, whole days)."""
+    Under a legal hold: ``version``, the kept version shown (None: the event as it is); ``earlier``, how many other
+    versions within the dates the person saw (earlier_versions); ``removed``, (when, why) it was deleted, when unknown
+    where the hold that kept the rest was released by then; ``moved_since``, where the last version they saw takes
+    place, when that is outside the dates: (since when, its times, its months, whole days)."""
     id: uuid.UUID
     revision: int
     months: Tuple[int, int]
@@ -108,7 +109,7 @@ class Theirs(NamedTuple):
     closed: Optional[datetime]
     moved: Optional[Moved]
     version: Optional[Version] = None
-    earlier: Tuple[Version, ...] = ()
+    earlier: int = 0
     removed: Optional[tuple] = None
     moved_since: Optional[tuple] = None
 
@@ -168,21 +169,33 @@ def _in(table, first: datetime, last: datetime) -> list:
     return [table.starts_at <= last, or_(table.starts_at >= first, table.ends_at >= first + A_SECOND)]
 
 
-def _counts():
-    """_counting, for the rows of calendar_times."""
+def _of(times, beside) -> list:
+    """The rows of ``times`` (calendar_times, or what a legal hold kept of them) of the event ``beside``, a row of the
+    event or another of its times: where a hold kept them, of the same kept version."""
+    same = [times.event_id == (beside.event_id if hasattr(beside, "event_id") else beside.id)]
+    if hasattr(times, "kept_at"):
+        same += [times.revision == beside.revision, times.kept_at == beside.kept_at]
+    return same
+
+
+def _counts(table=None):
+    """_counting, for the rows of ``table``: calendar_times, or what a legal hold kept of them."""
     from sqlalchemy import exists, or_
     from sqlalchemy.orm import aliased
-    from app.core.models import CalendarTime as T
-    other = aliased(T)
-    return or_(T.what == cal.TAKES_PLACE,
-               ~exists().where(other.event_id == T.event_id, other.what == cal.TAKES_PLACE))
+    from app.core.models import CalendarTime
+    table = table or CalendarTime
+    other = aliased(table)
+    return or_(table.what == cal.TAKES_PLACE,
+               ~exists().where(*_of(other, table), other.what == cal.TAKES_PLACE))
 
 
-def _untold(first: datetime, last: datetime) -> list:
-    """The events whose times the vault was not told, by their months."""
+def _untold(first: datetime, last: datetime, event=None, times=None) -> list:
+    """The events whose times the vault was not told, by their months (or the kept versions of them)."""
     from sqlalchemy import exists
-    from app.core.models import CalendarEvent as E, CalendarTime as T
-    return [~exists().where(T.event_id == E.id), E.month_from <= cal.month_of(last), E.month_to >= cal.month_of(first)]
+    from app.core.models import CalendarEvent, CalendarTime
+    event, times = event or CalendarEvent, times or CalendarTime
+    return [~exists().where(*_of(times, event)), event.month_from <= cal.month_of(last),
+            event.month_to >= cal.month_of(first)]
 
 
 def _seen(case, person: uuid.UUID):
@@ -200,7 +213,8 @@ def _kept(case, person: uuid.UUID, first: datetime, last: datetime) -> list:
 
 
 def _moved_out(case, person: uuid.UUID, first: datetime, last: datetime) -> list:
-    """_kept, of the events that are there and take place within the case's dates no more."""
+    """_kept, of the events that are there and take place within the case's dates no more, and that no version a legal
+    hold kept stands for."""
     from sqlalchemy import exists, false, select
     from app.core.models import CalendarEvent as E, CalendarTime as T, ComplianceCaseEventTime as K
     if case.files_from is None and case.files_to is None:
@@ -208,69 +222,161 @@ def _moved_out(case, person: uuid.UUID, first: datetime, last: datetime) -> list
     dates = _dates(case)
     return [*_kept(case, person, first, last), K.event_id.in_(_seen(case, person)),
             ~exists().where(T.event_id == K.event_id, _counts(), *_in(T, *dates)),
-            K.event_id.notin_(select(E.id).where(*_untold(*dates)))]
+            K.event_id.notin_(select(E.id).where(*_untold(*dates))),
+            K.event_id.notin_(select(_by_kept(case, person).subquery().c.id))]
 
 
 # --------------------------------------------------------------------------- what a legal hold kept
+#
+# A hold may have kept thousands of versions of one event, each with hundreds of times and a long text. So the database
+# says which of them are the person's and lie within the dates, and gives of each event the few that decide how it is
+# shown; times and texts are read of the versions that are shown, never of all.
+
+def _uncompiled(read):
+    """``read``, whose queries PostgreSQL thinks hundreds of times dearer than they are: it would compile each for a
+    second (jit) that then runs for some milliseconds. Off to the end of the transaction."""
+    @functools.wraps(read)
+    def reads(db, *args, **kw):
+        if db.get_bind().dialect.name == "postgresql":
+            from sqlalchemy import text
+            db.execute(text("SET LOCAL jit = off"))
+        return read(db, *args, **kw)
+    return reads
+
 
 class Held(NamedTuple):
     """What a legal hold kept of one event of a person, as the case shows it: ``shown``, the kept version that stands
     for the event (None: it is shown as it is, or not at all); the rest as in Theirs."""
     shown: Optional[Version]
-    earlier: Tuple[Version, ...]
+    earlier: int
     removed: Optional[tuple]
     moved_since: Optional[tuple]
     until: Optional[datetime]
 
 
-def _covers(part, version: Version) -> bool:
-    """Whether ``version`` stood while the person of ``part`` (a row of compliance_case_events) was in the event: by
-    its revision where the part knows its first and last, and by when it went where it does not. A last revision of 0 is
-    not known, and covers none."""
-    if part.last_revision == 0 or version.kept_at <= part.since:
-        return False
-    if part.first_revision is not None and version.revision < part.first_revision:
-        return False
-    if part.last_revision is not None:
-        return version.revision <= part.last_revision
-    return part.until is None or version.kept_at <= part.until
+def _stood(part, version) -> list:
+    """The versions (``version``: held_calendar_events) that stood while the person of ``part`` (compliance_case_events)
+    was in the event: by its revision where the part knows its first and last, and by when it went where it does not. A
+    last revision of 0 is not known, and covers none."""
+    from sqlalchemy import and_, func, or_
+    return [func.coalesce(part.last_revision, -1) != case_events.NOT_KNOWN, version.kept_at > part.since,
+            or_(part.first_revision.is_(None), version.revision >= part.first_revision),
+            or_(version.revision <= part.last_revision, and_(
+                part.last_revision.is_(None), or_(part.until.is_(None), version.kept_at <= part.until)))]
 
 
-def _kept_versions(db, ids) -> Dict[uuid.UUID, List[Version]]:
-    """{event: the versions a legal hold kept of it, the first kept first}. ``ids``: a list or a query of them."""
-    from app.core.models import HeldCalendarEvent as K, HeldCalendarTime as KT
-    times: Dict[tuple, set] = {}
-    for row in db.query(KT.event_id, KT.revision, KT.starts_at, KT.ends_at, KT.what).filter(KT.event_id.in_(ids)):
-        times.setdefault((row.event_id, row.revision), set()).add((row.starts_at, row.ends_at, row.what))
-    out: Dict[uuid.UUID, List[Version]] = {}
-    for row in db.query(K.id, K.revision, K.kept_at, K.kept_reason, K.month_from, K.month_to).filter(
-            K.id.in_(ids)).order_by(K.kept_at, K.revision):
-        out.setdefault(row.id, []).append(Version(row.revision, row.kept_at, row.kept_reason,
-                                                  (row.month_from, row.month_to),
-                                                  tuple(sorted(times.get((row.id, row.revision), ())))))
-    return out
+def _theirs_kept(case, person: uuid.UUID) -> tuple:
+    """(whether a kept version stood while ``person`` was in it, whether it also takes place within the case's dates),
+    of the rows of held_calendar_events."""
+    from sqlalchemy import and_, exists, or_
+    from app.core.models import ComplianceCaseEvent as C, HeldCalendarEvent as K, HeldCalendarTime as KT
+    stood = exists().where(C.case_id == case.id, C.through_id == person, C.event_id == K.id, *_stood(C, K))
+    if case.files_from is None and case.files_to is None:
+        return stood, stood
+    dates, over = _dates(case), exists().where(*_of(KT, K), KT.what == cal.TAKES_PLACE)
+    # As _counts says it, asked once of a version instead of once of each of its times.
+    return stood, and_(stood, or_(
+        exists().where(*_of(KT, K), KT.what == cal.TAKES_PLACE, *_in(KT, *dates)),
+        and_(~over, exists().where(*_of(KT, K), *_in(KT, *dates))), and_(*_untold(*dates, K, KT))))
 
 
-def held(db, case, person: uuid.UUID, ids: Optional[Iterable[uuid.UUID]] = None) -> Dict[uuid.UUID, Held]:
-    """{event: what a legal hold kept of it that the case shows} of the events the case recorded of ``person`` (of
-    those, ``ids``) of which a hold kept anything. Bounded by what the holds kept, not by the calendar.
+def _ranked(case, person: uuid.UUID, ids: Optional[Iterable[uuid.UUID]] = None):
+    """Every version a legal hold kept of the events the case recorded of ``person`` (of those, ``ids``): whether it was
+    ``theirs``, and ``inside`` the dates; which it is from the last of its event, of theirs (``of_theirs``) and of those
+    inside (``of_inside``); and how ``many`` are inside."""
+    from sqlalchemy import case as when_, func, select
+    from app.core.models import ComplianceCaseEvent as C, HeldCalendarEvent as K
+    theirs, inside = _theirs_kept(case, person)
+    of = [C.case_id == case.id, C.through_id == person, *([C.event_id.in_(list(ids))] if ids is not None else [])]
+    # Worked out once for each version, though the ranks below ask for it more than once.
+    kept = select(K.id, K.revision, K.kept_at, K.kept_reason, K.month_from, K.month_to, K.all_day,
+                  theirs.label("theirs"), inside.label("inside")).where(
+        K.id.in_(select(C.event_id).where(*of))).cte("kept").prefix_with("MATERIALIZED", dialect="postgresql")
+
+    def rank(*beside):
+        return func.row_number().over(partition_by=(kept.c.id, *beside),
+                                      order_by=(kept.c.kept_at.desc(), kept.c.revision.desc()))
+    return select(kept, rank().label("of_all"), rank(kept.c.theirs).label("of_theirs"),
+                  rank(kept.c.inside).label("of_inside"),
+                  func.sum(when_((kept.c.inside, 1), else_=0)).over(partition_by=kept.c.id).label("many")).subquery()
+
+
+def _by_kept(case, person: uuid.UUID, ids: Optional[Iterable[uuid.UUID]] = None):
+    """The events of ``person`` that a kept version stands for, each by that version: the last of theirs that takes
+    place within the dates, where the event itself does not, is gone, or was changed after they had left it.
+    ``moved``: the last they saw takes place outside the dates."""
+    from sqlalchemy import or_, select
+    from app.core.models import CalendarEvent as E, CalendarTime as T
+    seen, dates = _seen(case, person), _dates(case)
+    ranked = _ranked(case, person, ids)
+    return select(ranked.c.id, ranked.c.revision, ranked.c.kept_at,
+                  or_(ranked.c.id.in_(seen), ranked.c.of_theirs > 1).label("moved")).where(
+        ranked.c.inside, ranked.c.of_inside == 1,
+        ranked.c.id.notin_(select(T.event_id).where(T.event_id.in_(seen), _counts(), *_in(T, *dates))),
+        ranked.c.id.notin_(select(E.id).where(E.id.in_(seen), *_untold(*dates))))
+
+
+def _one_of(table, versions):
+    """The rows of ``table`` (what a legal hold kept) of ``versions``: (event, revision, kept_at) of each, a list or a
+    query. By those three, as the statement that kept a version kept its times and people with it."""
+    from sqlalchemy import tuple_
+    event = table.event_id if hasattr(table, "event_id") else table.id
+    return tuple_(event, table.revision, table.kept_at).in_(versions)
+
+
+def _standing_for(case, person: uuid.UUID):
+    """_by_kept, for _one_of."""
+    from sqlalchemy import select
+    by = _by_kept(case, person).subquery()
+    return select(by.c.id, by.c.revision, by.c.kept_at)
+
+
+@_uncompiled
+def stands_for(db, case, person: uuid.UUID, ids: Iterable[uuid.UUID]) -> Dict[uuid.UUID, tuple]:
+    """{event: (event, revision, kept_at)} of those of ``ids`` that the case shows by a version a legal hold kept."""
+    ids = list(ids)
+    return {row.id: (row.id, row.revision, row.kept_at) for row in db.execute(_by_kept(case, person, ids))} if ids \
+        else {}
+
+
+def _times_kept(db, versions: Iterable[tuple]) -> Dict[tuple, Tuple[tuple, ...]]:
+    """{(event, revision, kept_at): its times} of ``versions``."""
+    from app.core.models import HeldCalendarTime as KT
+    versions, out = list(versions), {}
+    for row in db.query(KT.event_id, KT.revision, KT.kept_at, KT.starts_at, KT.ends_at, KT.what).filter(
+            _one_of(KT, versions)) if versions else ():
+        out.setdefault((row.event_id, row.revision, row.kept_at), set()).add((row.starts_at, row.ends_at, row.what))
+    return {which: tuple(sorted(times)) for which, times in out.items()}
+
+
+@_uncompiled
+def held(db, case, person: uuid.UUID, ids: Iterable[uuid.UUID]) -> Dict[uuid.UUID, Held]:
+    """{event: what a legal hold kept of it that the case shows} of those of ``ids`` the case recorded of ``person`` and
+    of which a hold kept anything.
 
     The versions that are theirs stood while they were in it. An event shown as it is (they are in it, or it is as they
     left it, and it takes place within the dates) has those versions within the dates as ``earlier``. Any other,
     deleted, changed after they had left it, or moved out of the dates, is shown as the last of them that takes place
     within the dates, the rest of those before it as ``earlier``; where the last they saw is outside the dates, it says
     where (``moved_since``)."""
-    from sqlalchemy import func, select
+    from sqlalchemy import and_, func, or_, select
     from app.core.models import (CalendarEvent as E, CalendarTime as T, ComplianceCaseEvent as C,
-                                 ComplianceCaseEventTime as CT, HeldCalendarEvent as K)
-    of = [C.case_id == case.id, C.through_id == person, *([C.event_id.in_(list(ids))] if ids is not None else [])]
-    kept = _kept_versions(db, select(K.id).where(K.id.in_(select(C.event_id).where(*of))).distinct())
-    if not kept:
+                                 ComplianceCaseEventTime as CT)
+    r = _ranked(case, person, ids)
+    # Of each event at most three: the last kept of all, the last that was theirs, the last of those within the dates.
+    ends: Dict[uuid.UUID, dict] = {}
+    for row in db.execute(select(r).where(or_(r.c.of_all == 1, and_(r.c.theirs, r.c.of_theirs == 1),
+                                              and_(r.c.inside, r.c.of_inside == 1)))):
+        its = ends.setdefault(row.id, {"many": row.many})
+        its.update({name: row for name, so in (("last", row.of_all == 1), ("theirs", row.theirs and row.of_theirs == 1),
+                                               ("inside", row.inside and row.of_inside == 1)) if so})
+    ends = {id_: its for id_, its in ends.items() if "inside" in its}
+    if not ends:
         return {}
-    wanted = list(kept)
+    wanted, dates, out = list(ends), _dates(case), {}
     parts: Dict[uuid.UUID, list] = {}
-    for row in db.query(C.event_id, C.since, C.until, C.first_revision, C.last_revision).filter(
-            *of, C.event_id.in_(wanted)):
+    for row in db.query(C.event_id, C.until, C.last_revision).filter(
+            C.case_id == case.id, C.through_id == person, C.event_id.in_(wanted)):
         parts.setdefault(row.event_id, []).append(row)
     live = {row.id: row for row in db.query(E.id, E.revision, E.month_from, E.month_to, E.all_day).filter(
         E.id.in_(wanted))}
@@ -278,74 +384,59 @@ def held(db, case, person: uuid.UUID, ids: Optional[Iterable[uuid.UUID]] = None)
     for row in db.query(T.event_id, T.starts_at, T.ends_at, T.what).filter(T.event_id.in_(wanted)).order_by(
             T.starts_at):
         times.setdefault(row.event_id, []).append((row.starts_at, row.ends_at, row.what))
-    days = _kept_all_day(db, kept)
-    dates, out = _dates(case), {}
+    seen = {id_ for id_, now in live.items() if any(
+        p.until is None or (p.last_revision or 0) >= now.revision for p in parts[id_])}
+    as_it_is = {id_ for id_ in seen if _takes_place(
+        tuple(times.get(id_, ())), (live[id_].month_from, live[id_].month_to), *dates)}
+    out = {id_: Held(None, ends[id_]["many"], None, None, None) for id_ in as_it_is}
+    by_version = {id_: its for id_, its in ends.items() if id_ not in as_it_is}
     # When the last of its times within the dates went: a hold released by then kept no version of that moment.
     left_dates = dict(db.query(CT.event_id, func.max(CT.gone_at)).filter(
-        CT.event_id.in_(wanted), *_kept(case, person, *dates)).group_by(CT.event_id))
-    for id_, its in parts.items():
-        versions = [v for v in kept[id_] if any(_covers(p, v) for p in its)]
-        inside = [v for v in versions if _takes_place(v.times, v.months, *dates)]
-        now = live.get(id_)
-        seen = now is not None and any(p.until is None or (p.last_revision or 0) >= now.revision for p in its)
-        last = kept[id_][-1] if now is None else None
+        CT.event_id.in_(list(by_version)), *_kept(case, person, *dates)).group_by(CT.event_id)) if by_version else {}
+    kept_times = _times_kept(db, {(id_, row.revision, row.kept_at) for id_, its in by_version.items()
+                                  for row in (its["inside"], its["theirs"])})
+
+    def version(row) -> Version:
+        return Version(row.revision, row.kept_at, row.kept_reason, (row.month_from, row.month_to),
+                       kept_times.get((row.id, row.revision, row.kept_at), ()))
+    for id_, its in by_version.items():
+        shown, theirs, last, now = version(its["inside"]), its["theirs"], its["last"], live.get(id_)
         # Released before it was deleted, the hold kept nothing of that: the records of who was in it end with it.
-        removed = None if last is None else (last.kept_at, last.why) if last.why != REPLACED else (
-            max((p.until for p in its if p.until is not None and p.last_revision is None), default=None), DELETED)
-        if seen and _takes_place(tuple(times.get(id_, ())), (now.month_from, now.month_to), *dates):
-            if inside:
-                out[id_] = Held(None, tuple(inside), None, None, None)
-            continue
-        if not inside:
-            continue
-        shown = inside[-1]
+        removed = None if now is not None else (last.kept_at, last.kept_reason) if last.kept_reason != REPLACED else (
+            max((p.until for p in parts[id_] if p.until is not None and p.last_revision is None), default=None),
+            DELETED)
         # Where the last version they saw takes place, outside the dates: the event as it is, or a later kept one.
-        if seen:
+        if id_ in seen:
             elsewhere = (tuple(times.get(id_, ())), (now.month_from, now.month_to), bool(now.all_day))
-        elif versions[-1] is not shown:
-            v = versions[-1]
-            elsewhere = (v.times, v.months, days.get((id_, v.revision, v.kept_at), False))
+        elif not theirs.inside:
+            v = version(theirs)
+            elsewhere = (v.times, v.months, bool(theirs.all_day))
         else:
             elsewhere = None
-        until = None if any(p.until is None or p.last_revision is None for p in its) else max(p.until for p in its)
-        out[id_] = Held(shown, tuple(inside[:-1]), removed, elsewhere and (
+        until = None if any(p.until is None or p.last_revision is None for p in parts[id_]) else max(
+            p.until for p in parts[id_])
+        out[id_] = Held(shown, its["many"] - 1, removed, elsewhere and (
             max(shown.kept_at, left_dates.get(id_, shown.kept_at)), *elsewhere), until)
     return out
 
 
-def _kept_all_day(db, kept: Dict[uuid.UUID, List[Version]]) -> Dict[tuple, bool]:
+@_uncompiled
+def earlier_versions(db, case, person: uuid.UUID, event: uuid.UUID, limit: int, *, offset: int = 0) -> List[Version]:
+    """``limit`` of the versions a legal hold kept of ``event`` that ``person`` saw and that take place within the
+    dates, the first kept first, from ``offset``. The last of them stands for the event where it is not shown as it is,
+    and is no earlier one: Theirs says how many are."""
+    from sqlalchemy import select
     from app.core.models import HeldCalendarEvent as K
-    return {(row.id, row.revision, row.kept_at): bool(row.all_day) for row in db.query(
-        K.id, K.revision, K.kept_at, K.all_day).filter(K.id.in_(list(kept)))}
+    if limit <= 0:
+        return []
+    rows = db.execute(select(K.revision, K.kept_at, K.kept_reason, K.month_from, K.month_to).where(
+        K.id == event, _theirs_kept(case, person)[1]).order_by(K.kept_at, K.revision).offset(offset).limit(limit)).all()
+    times = _times_kept(db, [(event, row.revision, row.kept_at) for row in rows])
+    return [Version(row.revision, row.kept_at, row.kept_reason, (row.month_from, row.month_to),
+                    times.get((event, row.revision, row.kept_at), ())) for row in rows]
 
 
-def _when(times, months: Tuple[int, int], first: datetime) -> datetime:
-    """When an event of ``times`` begins within the dates from ``first``, as in_view orders them."""
-    counted = _counting(times)
-    if not counted:
-        return max(_start_of(months[0]), first)
-    return min(max(start, first) for start, end, _what in counted if max(start, end - A_SECOND) >= first)
-
-
-def _kept_in(found: Dict[uuid.UUID, Held], first: datetime, last: datetime) -> Dict[uuid.UUID, datetime]:
-    """{event: when} of the events shown by a kept version that take place between ``first`` and ``last``."""
-    return {id_: _when(h.shown.times, h.shown.months, first) for id_, h in found.items()
-            if h.shown is not None and _takes_place(h.shown.times, h.shown.months, first, last)}
-
-
-def _not(column, ids: list) -> list:
-    return [column.notin_(ids)] if ids else []
-
-
-def _months_of(version: Version, first: datetime, last: datetime) -> List[Tuple[int, int]]:
-    """[(first month, last month)] of each time of ``version`` that counts, as far as it lies between the dates."""
-    counted = _counting(version.times)
-    if not counted:
-        return [(max(version.months[0], cal.month_of(first)), min(version.months[1], cal.month_of(last)))]
-    return [(cal.month_of(max(start, first)), cal.month_of(min(max(start, end - A_SECOND), last)))
-            for start, end, _what in counted if _within(start, end, first, last)]
-
-
+@_uncompiled
 def in_view(db, case, person: uuid.UUID, month: Optional[int] = None, *, after: Optional[tuple] = None,
             limit: Optional[int] = None) -> List[Tuple[datetime, uuid.UUID]]:
     """[(when, id)] of the events the case shows of ``person`` (in ``month``), the earliest first: when it takes place
@@ -353,53 +444,55 @@ def in_view(db, case, person: uuid.UUID, month: Optional[int] = None, *, after: 
     calendar may have hundreds of thousands of times. An event a legal hold shows by a kept version is in it by that
     version (held), and not as moved out."""
     from sqlalchemy import DateTime, and_, case as when_, func, literal, or_
-    from app.core.models import CalendarEvent as E, CalendarTime as T, ComplianceCaseEventTime as K
+    from app.core.models import (CalendarEvent as E, CalendarTime as T, ComplianceCaseEventTime as K,
+                                 HeldCalendarEvent as KE, HeldCalendarTime as KT)
     first, last = _dates(case, month)
     if first > last:
         return []
-    kept = held(db, case, person)
-    by_kept = [id_ for id_, h in kept.items() if h.shown is not None]
-    found: List[Tuple[datetime, uuid.UUID]] = [
-        (when, id_) for id_, when in _kept_in(kept, first, last).items()
-        if after is None or (when, str(id_)) > (after[0], str(after[1]))]
+    found: List[Tuple[datetime, uuid.UUID]] = []
     for table, which in ((T, [T.event_id.in_(_seen(case, person)), _counts(), *_in(T, first, last)]),
-                         (K, [*_moved_out(case, person, first, last), *_not(K.event_id, by_kept)])):
+                         (K, _moved_out(case, person, first, last)),
+                         (KT, [_one_of(KT, _standing_for(case, person)), _counts(KT), *_in(KT, first, last)])):
         at = func.min(when_((table.starts_at < first, literal(first, DateTime())), else_=table.starts_at))
         query = db.query(at, table.event_id).filter(*which).group_by(table.event_id).order_by(at, table.event_id)
         if after is not None:
             query = query.having(or_(at > after[0], and_(at == after[0], table.event_id > after[1])))
         found += [(when, id_) for when, id_ in (query.limit(limit) if limit is not None else query)]
-    untold = db.query(E.month_from, E.id).filter(E.id.in_(_seen(case, person)), *_untold(first, last))
-    if after is not None and month is not None:         # in one month they all begin with it
-        if after[0] > first:
-            untold = untold.filter(E.id.is_(None))
-        elif after[0] == first:
-            untold = untold.filter(E.id > after[1])
-    untold = untold.order_by(E.month_from, E.id) if month is None else untold.order_by(E.id)
-    found += [(max(_start_of(month_from), first), id_)
-              for month_from, id_ in (untold.limit(limit) if limit is not None else untold)]
+    for event, which in ((E, [E.id.in_(_seen(case, person)), *_untold(first, last)]),
+                         (KE, [_one_of(KE, _standing_for(case, person)), *_untold(first, last, KE, KT)])):
+        untold = db.query(event.month_from, event.id).filter(*which)
+        if after is not None and month is not None:         # in one month they all begin with it
+            if after[0] > first:
+                continue
+            if after[0] == first:
+                untold = untold.filter(event.id > after[1])
+        untold = untold.order_by(event.month_from, event.id) if month is None else untold.order_by(event.id)
+        found += [(max(_start_of(month_from), first), id_)
+                  for month_from, id_ in (untold.limit(limit) if limit is not None else untold)]
     return sorted(found, key=lambda one: (one[0], str(one[1])))[:limit]
 
 
+@_uncompiled
 def how_many(db, case, person: uuid.UUID) -> int:
     """How many events the case shows of ``person``."""
     from sqlalchemy import distinct, func
     from app.core.models import CalendarEvent as E, CalendarTime as T, ComplianceCaseEventTime as K
     dates = _dates(case)
-    by_kept = [id_ for id_, h in held(db, case, person).items() if h.shown is not None]
-    return len(by_kept) + sum(int(query.scalar() or 0) for query in (
+    return sum(int(query.scalar() or 0) for query in (
         db.query(func.count(distinct(T.event_id))).filter(T.event_id.in_(_seen(case, person)), _counts(),
                                                           *_in(T, *dates)),
         db.query(func.count(E.id)).filter(E.id.in_(_seen(case, person)), *_untold(*dates)),
-        db.query(func.count(distinct(K.event_id))).filter(*_moved_out(case, person, *dates),
-                                                          *_not(K.event_id, by_kept))))
+        db.query(func.count(distinct(K.event_id))).filter(*_moved_out(case, person, *dates)),
+        db.query(func.count()).select_from(_by_kept(case, person).subquery())))
 
 
+@_uncompiled
 def months_shown(db, case, person: uuid.UUID) -> Tuple[Dict[int, int], int, int]:
     """({month: how many events of ``person`` the case shows in it}, how many events, how many of them moved out of the
     dates). The rows are read as they come, never all held."""
-    from sqlalchemy import Integer, and_, case as when_, cast, extract
-    from app.core.models import CalendarEvent as E, CalendarTime as T, ComplianceCaseEventTime as K
+    from sqlalchemy import Integer, and_, case as when_, cast, extract, func
+    from app.core.models import (CalendarEvent as E, CalendarTime as T, ComplianceCaseEventTime as K,
+                                 HeldCalendarEvent as KE, HeldCalendarTime as KT)
     first, last = _dates(case)
     months: Dict[int, int] = {}
 
@@ -428,25 +521,28 @@ def months_shown(db, case, person: uuid.UUID) -> Tuple[Dict[int, int], int, int]
                 *which).distinct().order_by(table.event_id).yield_per(1000):
             yield id_, start, max(start, end - (1 if end % 100 > 1 else 89)) if over else end
 
-    told = count(spans(T, [T.event_id.in_(_seen(case, person)), _counts(), *_in(T, first, last)]))
-    untold = count(db.query(E.id, E.month_from, E.month_to).filter(
-        E.id.in_(_seen(case, person)), *_untold(first, last)).order_by(E.id).yield_per(1000))
-    kept = {id_: h for id_, h in held(db, case, person).items() if h.shown is not None}
-    moved = count(spans(K, [*_moved_out(case, person, first, last), *_not(K.event_id, list(kept))]))
-    by_kept = count((id_, start, end) for id_, h in sorted(kept.items(), key=lambda one: str(one[0]))
-                    for start, end in _months_of(h.shown, first, last))
-    return months, told + untold + moved + by_kept, moved + sum(h.moved_since is not None for h in kept.values())
+    def untold(event, which) -> int:
+        return count(db.query(event.id, event.month_from, event.month_to).filter(*which).order_by(
+            event.id).yield_per(1000))
+    seen = _seen(case, person)
+    moved = count(spans(K, _moved_out(case, person, first, last)))
+    events = (count(spans(T, [T.event_id.in_(seen), _counts(), *_in(T, first, last)]))
+              + untold(E, [E.id.in_(seen), *_untold(first, last)]) + moved
+              + count(spans(KT, [_one_of(KT, _standing_for(case, person)), _counts(KT), *_in(KT, first, last)]))
+              + untold(KE, [_one_of(KE, _standing_for(case, person)), *_untold(first, last, KE, KT)]))
+    by_kept = _by_kept(case, person).subquery()
+    return months, events, moved + int(db.query(func.count()).select_from(by_kept).filter(by_kept.c.moved).scalar())
 
 
+@_uncompiled
 def not_shown(db, case, person: uuid.UUID) -> NotShown:
     """The events the case recorded of ``person`` and cannot show, counted by the dates kept of them. One that a legal
     hold shows by a kept version is shown."""
-    from sqlalchemy import and_, case as when_, exists, func, not_, true
+    from sqlalchemy import and_, case as when_, exists, func, not_, select, true
     from app.core.models import CalendarEvent as E, ComplianceCaseEvent as C, ComplianceCaseEventTime as K
-    by_kept = [id_ for id_, h in held(db, case, person).items() if h.shown is not None]
     its = db.query(C.event_id, func.max(C.times_kept_at).label("kept")).filter(
         C.case_id == case.id, C.through_id == person, C.event_id.notin_(_seen(case, person)),
-        *_not(C.event_id, by_kept)).group_by(C.event_id).subquery()
+        C.event_id.notin_(select(_by_kept(case, person).subquery().c.id))).group_by(C.event_id).subquery()
     inside = true() if case.files_from is None and case.files_to is None else exists().where(
         K.event_id == its.c.event_id, *_kept(case, person, *_dates(case)))
     return NotShown(*(int(n or 0) for n in db.query(*(func.sum(when_((which, 1), else_=0)) for which in (
@@ -498,7 +594,7 @@ def standing(db, case, person: uuid.UUID, ids: Iterable[uuid.UUID], month: Optio
             row.id, row.revision, months, its_times, None if there else max(p.until for p in its),
             row.changed_at if row.revision > came_with and case.approved_at is not None
             and row.changed_at > case.approved_at else None, max(closed, default=None), moved,
-            earlier=kept[row.id].earlier if row.id in kept and moved is None else ())
+            earlier=kept[row.id].earlier if row.id in kept and moved is None else 0)
     return out
 
 
@@ -579,20 +675,22 @@ def _words(sealed: Sealed, key):
 
 # --------------------------------------------------------------------------- a month of one calendar
 
-def fits(db, ids: List[uuid.UUID]) -> List[uuid.UUID]:
-    """As many of ``ids``, from the first, as one page holds: what a legal hold kept of them counts too."""
+def fits(db, ids: List[uuid.UUID], by_kept: Dict[uuid.UUID, tuple]) -> List[uuid.UUID]:
+    """As many of ``ids``, from the first, as one page holds. Of those in ``by_kept`` (stands_for) the version a legal
+    hold kept that is shown counts, not what the hold kept beside it: no page loads that."""
     from sqlalchemy import func
-    from app.core.models import (CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime, HeldCalendarAnswer,
-                                 HeldCalendarEvent, HeldCalendarPerson, HeldCalendarTime)
+    from app.core.models import (CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime, HeldCalendarEvent,
+                                 HeldCalendarPerson, HeldCalendarTime)
+    versions = [by_kept[id_] for id_ in ids if id_ in by_kept]
     sizes: Dict[uuid.UUID, int] = {}
-    for model in (CalendarEvent, HeldCalendarEvent):
-        for id_, size in db.query(model.id, func.sum(cal.length(db, model.sealed_text))).filter(
-                model.id.in_(ids)).group_by(model.id):
-            sizes[id_] = sizes.get(id_, 0) + int(size or 0)
+    for model, which in ((CalendarEvent, CalendarEvent.id.in_([id_ for id_ in ids if id_ not in by_kept])),
+                         (HeldCalendarEvent, _one_of(HeldCalendarEvent, versions))):
+        for id_, size in db.query(model.id, cal.length(db, model.sealed_text)).filter(which):
+            sizes[id_] = int(size or 0)
     rows: Dict[uuid.UUID, int] = {}
-    for table in (CalendarPerson, CalendarTime, CalendarAnswer, HeldCalendarPerson, HeldCalendarTime,
-                  HeldCalendarAnswer):
-        for event, n in db.query(table.event_id, func.count()).filter(table.event_id.in_(ids)).group_by(table.event_id):
+    for table, which in (*((t, t.event_id.in_(ids)) for t in (CalendarPerson, CalendarTime, CalendarAnswer)),
+                         *((t, _one_of(t, versions)) for t in (HeldCalendarPerson, HeldCalendarTime))):
+        for event, n in db.query(table.event_id, func.count()).filter(which).group_by(table.event_id):
             rows[event] = rows.get(event, 0) + n
     out, held, taken = [], 0, 0
     for id_ in ids:
@@ -603,26 +701,25 @@ def fits(db, ids: List[uuid.UUID]) -> List[uuid.UUID]:
     return out
 
 
-def _versions(db, events: List[Theirs]) -> Dict[tuple, object]:
-    """{(event, revision, kept_at): the row a legal hold kept} of every version shown of ``events``, or beside them."""
-    from sqlalchemy import and_, or_
+def _which(event: uuid.UUID, version: Version) -> tuple:
+    return event, version.revision, version.kept_at
+
+
+def _versions(db, wanted: List[tuple]) -> Dict[tuple, object]:
+    """{(event, revision, kept_at): the row a legal hold kept} of the versions ``wanted``, each with its sealed text."""
     from app.core.models import HeldCalendarEvent as K
-    wanted = {(e.id, v.revision, v.kept_at) for e in events for v in (*([e.version] if e.version else []), *e.earlier)}
-    if not wanted:
-        return {}
-    rows = db.query(K).filter(or_(*[and_(K.id == i, K.revision == r, K.kept_at == at) for i, r, at in wanted]))
-    return {(row.id, row.revision, row.kept_at): row for row in rows}
+    return {(row.id, row.revision, row.kept_at): row for row in db.query(K).filter(_one_of(K, wanted))} if wanted \
+        else {}
 
 
-def _kept_people(db, events: List[Theirs]) -> Dict[tuple, list]:
-    """{(event, revision, kept_at): who was in it when that version went, as a legal hold kept them: by the statement
-    that kept the version. Whoever had left it before then is kept too, at the moment they left."""
+def _kept_people(db, wanted: List[tuple]) -> Dict[tuple, list]:
+    """{(event, revision, kept_at): who was in it when that version went} of the versions ``wanted``, as the statement
+    that kept the version kept them. Whoever had left it before then is kept too, at the moment they left."""
     from app.core.models import HeldCalendarPerson as KP
-    ids = [e.id for e in events if e.version or e.earlier]
     out: Dict[tuple, list] = {}
-    if ids:
-        for row in db.query(KP.event_id, KP.revision, KP.kept_at, KP.user_id).filter(KP.event_id.in_(ids)).order_by(
-                KP.added_at, KP.user_id, KP.kept_at):
+    if wanted:
+        for row in db.query(KP.event_id, KP.revision, KP.kept_at, KP.user_id).filter(_one_of(KP, wanted)).order_by(
+                KP.added_at, KP.user_id):
             its = out.setdefault((row.event_id, row.revision, row.kept_at), [])
             if row.user_id not in its:
                 its.append(row.user_id)
@@ -637,7 +734,7 @@ def _held_keys(theirs: Theirs, notes: int) -> dict:
             "moved_since": None if since is None else {
                 "at": ca._iso(since[0]), "months": list(since[2]), "all_day": since[3],
                 "times": [[cf.seconds(start), cf.seconds(end), what] for start, end, what in since[1]]},
-            "kept_version": theirs.version is not None, "earlier_count": len(theirs.earlier), "kept_notes": notes}
+            "kept_version": theirs.version is not None, "earlier_count": theirs.earlier, "kept_notes": notes}
 
 
 def _shown(db, person: uuid.UUID, events: List[Theirs]) -> Tuple[List[dict], List[Optional[Sealed]]]:
@@ -645,12 +742,13 @@ def _shown(db, person: uuid.UUID, events: List[Theirs]) -> Tuple[List[dict], Lis
     version a legal hold kept, its own people and whether it showed them, its own readers; its answers where it is the
     one kept when the event was deleted (those that stood then, kept by the same statement), else none: what stood
     beside an earlier version is not known."""
+    from sqlalchemy import tuple_
     from app.core import chat
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, HeldCalendarAnswer as KA
-    ids = [e.id for e in events]
+    # An event shown by a kept version is read of that version alone.
+    ids, by_kept = [e.id for e in events if e.version is None], [_which(e.id, e.version) for e in events if e.version]
     rows = {e.id: e for e in db.query(CalendarEvent).filter(CalendarEvent.id.in_(ids))}
-    # The version shown alone: a hold may have kept thousands beside it, each with its sealed text (_earlier).
-    versions, then = _versions(db, [e._replace(earlier=()) for e in events]), _kept_people(db, events)
+    versions, then = _versions(db, by_kept), _kept_people(db, by_kept)
     people: Dict[uuid.UUID, list] = {}
     for event, who in db.query(CalendarPerson.event_id, CalendarPerson.user_id).filter(
             CalendarPerson.event_id.in_(ids)).order_by(CalendarPerson.added_at, CalendarPerson.user_id):
@@ -661,17 +759,18 @@ def _shown(db, person: uuid.UUID, events: List[Theirs]) -> Tuple[List[dict], Lis
             A.event_id.in_(ids)).order_by(A.time_at):
         said.setdefault((a.event_id, a.user_id), []).append(a)
     gone: Dict[tuple, list] = {}
-    deleted = [e.id for e in events if e.version and e.version.why != REPLACED]
+    deleted = [(e.id, e.version.kept_at) for e in events if e.version and e.version.why != REPLACED]
     if deleted:
-        for a in db.query(KA).filter(KA.event_id.in_(deleted)).order_by(KA.time_at):
+        for a in db.query(KA.event_id, KA.user_id, KA.time_at, KA.answer, KA.revision, KA.suggestion, KA.answered_at,
+                          KA.kept_at).filter(tuple_(KA.event_id, KA.kept_at).in_(deleted)).order_by(KA.time_at):
             gone.setdefault((a.event_id, a.user_id, a.kept_at), []).append(a)
-    kept_notes = _kept_note_counts(db, person, events, rows, versions)
+    kept_notes = _kept_note_counts(db, person, events)
     names = chat._usernames(db, {p for some in (*people.values(), *then.values()) for p in some}
                             | {e.made_by for e in (*rows.values(), *versions.values()) if e.made_by})
     out, sealed = [], []
     for theirs in events:
         v = theirs.version
-        event = versions[(theirs.id, v.revision, v.kept_at)] if v else rows[theirs.id]
+        event = versions[_which(theirs.id, v)] if v else rows[theirs.id]
         organiser = {"id": str(event.made_by), "username": names.get(str(event.made_by))}
         if theirs.moved is not None:
             out.append({**_moved(theirs, organiser, event.all_day), **_held_keys(theirs, 0)})
@@ -682,7 +781,7 @@ def _shown(db, person: uuid.UUID, events: List[Theirs]) -> Tuple[List[dict], Lis
         if v is None:
             who_in, answered = people.get(event.id, ()), (lambda who: said.get((event.id, who), ()))
         else:
-            who_in = then.get((event.id, v.revision, v.kept_at), ())
+            who_in = then.get(_which(event.id, v), ())
             answered = (lambda who, at=v.kept_at: gone.get((event.id, who, at), ())) if v.why != REPLACED else None
 
         def answers(who):
@@ -714,18 +813,18 @@ def _earlier(db, person: uuid.UUID, theirs: Theirs, versions: List[Version]) -> 
     from app.core import chat
     if not versions:
         return [], []
-    event = theirs._replace(version=None, earlier=tuple(versions))
-    rows, then = _versions(db, [event]), _kept_people(db, [event])
+    wanted = [_which(theirs.id, v) for v in versions]
+    rows, then = _versions(db, wanted), _kept_people(db, wanted)
     names = chat._usernames(db, {p for some in then.values() for p in some})
     out, sealed = [], []
     for v in versions:
-        row = rows[(theirs.id, v.revision, v.kept_at)]
+        row = rows[_which(theirs.id, v)]
         all_of = theirs.until is None and (row.organiser_id == person or bool(row.people_visible))
         out.append({"revision": v.revision, "until": ca._iso(v.kept_at), "state": row.state,
                     "cancelled_from": _at(row.cancelled_from), "all_day": bool(row.all_day),
                     "times": [[cf.seconds(start), cf.seconds(end), what] for start, end, what in v.times],
                     "people": [{"id": str(who), "username": names.get(str(who))}
-                               for who in then.get((theirs.id, v.revision, v.kept_at), ())] if all_of else None,
+                               for who in then.get(_which(theirs.id, v), ())] if all_of else None,
                     "people_why": None if all_of else HIDDEN if theirs.until is None else LEFT})
         sealed.append(Sealed(cs.EVENT, theirs.id, v.revision, row.readers or readers.NOBODY, row.sealed_text,
                              row.made_by, (theirs.id,), kept=True))
@@ -797,27 +896,12 @@ def read(db, case_id, user, person: uuid.UUID, ids: List[uuid.UUID], *, month: O
     """The events ``ids`` whole, as ``person`` sees them, those that the case still shows (in ``month``). The caller
     has recorded the read. Whether an event may be shown, its text and the key of it are read as of one moment, which
     the opening of the keys ends (readers.open_copies): nothing is asked of the database after it."""
-    return _read(db, case_id, user, person, ids, month=month, now=now)
-
-
-def _read(db, case_id, user, person: uuid.UUID, ids: List[uuid.UUID], *, month: Optional[int] = None, now=None,
-          earlier: bool = False) -> Read:
-    """read(); with ``earlier``, each event with its earlier versions that a legal hold kept (``earlier``), opened in
-    the same moment as the rest."""
     case = _again(db, case_id, user, person, now)
     there, dates = standing(db, case, person, ids, month), _dates(case)
-    events = [there[id_] for id_ in ids if id_ in there]
-    entries, sealed = _shown(db, person, events)
-    befores = [_earlier(db, person, e, list(e.earlier)) if earlier and s is not None else ([], [])
-               for e, s in zip(events, sealed)]
-    words = opened(db, case, user, [s for s in sealed if s is not None] + [t for _e, more in befores for t in more])
-    told = []
-    for entry, s, (before, before_sealed) in zip(entries, sealed, befores):
-        entry = {**entry, "title": None, "place": None, "text": None, "why": MOVED} if s is None \
-            else _tell(entry, words[(s.id, s.number)])
-        if earlier:
-            entry["earlier"] = [_named(_tell(e, words[(t.id, t.number)]), t) for e, t in zip(before, before_sealed)]
-        told.append((entry, s))
+    entries, sealed = _shown(db, person, [there[id_] for id_ in ids if id_ in there])
+    words = opened(db, case, user, [s for s in sealed if s is not None])
+    told = [({**entry, "title": None, "place": None, "text": None, "why": MOVED} if s is None
+             else _tell(entry, words[(s.id, s.number)]), s) for entry, s in zip(entries, sealed)]
     shown = [(entry, s) for entry, s in told if s is None or not _outside(dates, entry)]
     return Read(shown, len(told) - len(shown))
 
@@ -848,12 +932,14 @@ def page(db, case_id, user, person_id, month: int, *, after: Optional[Tuple[date
     case = ca.case_for(db, case_id, user, now=now)
     person = _person(db, case, person_id)
     found = in_view(db, case, person, month, after=after, limit=PAGE + 1)
-    ids = fits(db, [id_ for _when, id_ in found[:PAGE]]) if found else []
+    ids = [id_ for _when, id_ in found[:PAGE]]
+    by_kept = stands_for(db, case, person, ids)
+    ids = fits(db, ids, by_kept) if ids else []
     if not ids:
         return {"month": month, "events": [], "more": None, "gone": 0, "outside": 0}
-    by_kept = [str(id_) for id_, h in held(db, case, person, ids).items() if h.shown is not None]
+    kept = [str(id_) for id_ in ids if id_ in by_kept]
     _record(db, case, user, person, now, events=len(ids), item_ids=[str(id_) for id_ in ids],
-            **({"kept_version_ids": by_kept} if by_kept else {}))
+            **({"kept_version_ids": kept} if kept else {}))
     got = read(db, case_id, user, person, ids, month=month, now=now)
     when, last = found[len(ids) - 1]
     return {"month": month, "events": [entry for entry, _sealed in got.shown],
@@ -878,51 +964,58 @@ def sealed_notes(db, person: uuid.UUID, events: List[uuid.UUID], *, after=None,
             for a, series in (query.limit(limit) if limit is not None else query)]
 
 
-def _organisers(db, events: List[Theirs], rows=None, versions=None) -> Dict[uuid.UUID, object]:
+def _organisers(db, events: List[Theirs]) -> Dict[uuid.UUID, tuple]:
     """{event: (its organiser, its series)} as the version shown of it has them."""
-    from app.core.models import CalendarEvent
-    rows = rows if rows is not None else {e.id: e for e in db.query(CalendarEvent).filter(
-        CalendarEvent.id.in_([e.id for e in events if e.version is None]))}
-    versions = versions if versions is not None else _versions(db, [e for e in events if e.version])
-    out = {}
-    for e in events:
-        row = versions.get((e.id, e.version.revision, e.version.kept_at)) if e.version else rows.get(e.id)
-        if row is not None:
-            out[e.id] = (row.organiser_id, row.series_id)
-    return out
+    from app.core.models import CalendarEvent as E, HeldCalendarEvent as K
+    kept = [_which(e.id, e.version) for e in events if e.version]
+    return {row.id: (row.organiser_id, row.series_id) for table, which in (
+        (E, E.id.in_([e.id for e in events if e.version is None])), (K, _one_of(K, kept)))
+        for row in db.query(table.id, table.organiser_id, table.series_id).filter(which)}
 
 
-def kept_notes(db, person: uuid.UUID, events: List[Theirs], organisers=None) -> list:
-    """[(what stands beside the note, the note)] that a legal hold kept of ``events`` (written over, or deleted with an
-    answer or the event), as sealed_notes gives them, the first kept first, each with when and why it went. Only of an
-    event ``person`` is in, or was in when it was deleted, within the dates."""
+def _notes_kept_of(person: uuid.UUID, organisers: Dict[uuid.UUID, tuple]) -> list:
+    """The notes a legal hold kept of the events of ``organisers`` (_organisers) that ``person`` can read, as
+    sealed_notes has it."""
+    from sqlalchemy import or_
     from app.core.models import HeldCalendarAnswer as KA
-    theirs = [e for e in events if e.until is None and e.moved is None]
-    if not theirs:
+    organised = [id_ for id_, (organiser, _series) in organisers.items() if organiser == person]
+    return [KA.sealed_note.isnot(None), KA.event_id.in_(list(organisers)),
+            or_(KA.user_id == person, KA.event_id.in_(organised))]
+
+
+def _with_notes(events: List[Theirs]) -> List[Theirs]:
+    """Of ``events``, those whose kept notes the case reads: they are in it, or were when it was deleted, and it takes
+    place within the dates."""
+    return [e for e in events if e.until is None and e.moved is None]
+
+
+def kept_notes(db, person: uuid.UUID, theirs: Theirs, limit: int, *, offset: int = 0) -> list:
+    """``limit`` of [(what stands beside the note, the note)] that a legal hold kept of an event (written over, or
+    deleted with an answer or the event), as sealed_notes gives them, each with when and why it went, the first kept
+    first, from ``offset``."""
+    from app.core.models import HeldCalendarAnswer as KA
+    organisers = _organisers(db, _with_notes([theirs]))
+    if not organisers or limit <= 0:
         return []
-    organisers = organisers if organisers is not None else _organisers(db, theirs)
-    out = []
-    for a in db.query(KA).filter(KA.event_id.in_([e.id for e in theirs]), KA.sealed_note.isnot(None)).order_by(
-            KA.kept_at, KA.id):
-        organiser, series = organisers.get(a.event_id, (None, None))
-        if organiser != person and a.user_id != person:
-            continue
-        out.append(({"id": str(a.id), "person": str(a.user_id), "answer": a.answer, "time": cf.seconds(a.time_at),
-                     "removed_at": ca._iso(a.kept_at), "removed_why": a.kept_reason},
-                    Sealed(cs.ANSWER, a.id, a.number, a.readers or readers.NOBODY, a.sealed_note, a.user_id,
-                           (a.event_id,) if series is None else (a.event_id, series), kept=True)))
-    return out
+    series = organisers[theirs.id][1]
+    return [({"id": str(a.id), "person": str(a.user_id), "answer": a.answer, "time": cf.seconds(a.time_at),
+              "removed_at": ca._iso(a.kept_at), "removed_why": a.kept_reason},
+             Sealed(cs.ANSWER, a.id, a.number, a.readers or readers.NOBODY, a.sealed_note, a.user_id,
+                    (a.event_id,) if series is None else (a.event_id, series), kept=True))
+            for a in db.query(KA).filter(*_notes_kept_of(person, organisers)).order_by(KA.kept_at, KA.id).offset(
+                offset).limit(limit)]
 
 
-def _kept_note_counts(db, person, events: List[Theirs], rows, versions) -> Dict[uuid.UUID, int]:
-    counts: Dict[uuid.UUID, int] = {}
-    for _beside, s in kept_notes(db, person, events, _organisers(db, events, rows, versions)):
-        counts[s.of[0]] = counts.get(s.of[0], 0) + 1
-    return counts
+def _kept_note_counts(db, person: uuid.UUID, events: List[Theirs]) -> Dict[uuid.UUID, int]:
+    from sqlalchemy import func
+    from app.core.models import HeldCalendarAnswer as KA
+    organisers = _organisers(db, _with_notes(events))
+    return {id_: int(n) for id_, n in db.query(KA.event_id, func.count()).filter(
+        *_notes_kept_of(person, organisers)).group_by(KA.event_id)} if organisers else {}
 
 
 def told_notes(db, case, user, notes: list) -> List[dict]:
-    """``notes`` (sealed_notes, kept_notes) with their words. One without words or a time suggested is left out:
+    """``notes`` (sealed_notes) with their words. One without words or a time suggested is left out:
     whoever has a key writes a note with every answer, mostly an empty one."""
     return _said(db, notes, opened(db, case, user, [s for _beside, s in notes]))
 
@@ -975,40 +1068,37 @@ def notes(db, case_id, user, person_id, event_id, *, after=None, now=None) -> di
     return {"notes": told_notes(db, case, user, found[:NOTES_PAGE]), "more": more}
 
 
-def _beside(db, person: uuid.UUID, theirs: Theirs) -> list:
-    """What a legal hold kept of one event beside the version shown: its earlier versions, the oldest first, then the
-    notes it kept."""
-    return [*theirs.earlier, *kept_notes(db, person, [theirs])]
-
-
 def earlier(db, case_id, user, person_id, event_id, *, offset: int = 0, now=None) -> dict:
-    """What a legal hold kept of one event beside the version shown (_beside), each as ``person_id`` could read it. A
-    page of EARLIER_PAGE from ``offset``, recorded and counted as a month is, then judged again as of one moment as a
-    month is; ``more``: where the next begins. Raises ca.Refused."""
+    """What a legal hold kept of one event beside the version shown, each as ``person_id`` could read it: its earlier
+    versions, the oldest first, then the notes it kept, which begin on a page of their own: copies of one kind are
+    opened at a time. A page of EARLIER_PAGE from ``offset``, recorded and counted as a month is, then judged again as
+    of one moment as a month is; ``more``: where the next begins. Raises ca.Refused."""
     now = now or ca.utcnow()
     case = ca.case_for(db, case_id, user, now=now)
     person, wanted = _person(db, case, person_id), rules.as_id(event_id)
 
     def page_of(case) -> tuple:
+        """(the event, how many of its versions this page has, how many notes, how many there are of both)."""
         theirs = standing(db, case, person, [wanted]).get(wanted) if wanted is not None else None
         if theirs is None or theirs.moved is not None:
             raise ca.Refused(NO_SUCH_EVENT)
-        return theirs, _beside(db, person, theirs)
-    theirs, items = page_of(case)
-    some = items[offset:offset + EARLIER_PAGE]
-    if not some:
+        versions = min(EARLIER_PAGE, max(0, theirs.earlier - offset))
+        every = theirs.earlier + _kept_note_counts(db, person, [theirs]).get(wanted, 0)
+        return theirs, versions, 0 if versions else min(EARLIER_PAGE, max(0, every - offset)), every
+    _theirs, some, noted, _every = page_of(case)
+    if not some + noted:
         return {"earlier": [], "notes": [], "more": None}
-    _record(db, case, user, person, now, events=1, earlier=sum(isinstance(v, Version) for v in some),
-            notes=sum(not isinstance(v, Version) for v in some), item_ids=[str(wanted)], kept_version_ids=[str(wanted)])
-    theirs, items = page_of(_again(db, case_id, user, person, now))
-    some = items[offset:offset + EARLIER_PAGE]
-    versions = [v for v in some if isinstance(v, Version)]
-    noted = [n for n in some if not isinstance(n, Version)]
-    entries, sealed = _earlier(db, person, theirs, versions)
-    words = opened(db, case, user, sealed + [s for _beside, s in noted])
-    end = offset + len(some)
+    _record(db, case, user, person, now, events=1, earlier=some, notes=noted, item_ids=[str(wanted)],
+            kept_version_ids=[str(wanted)])
+    case = _again(db, case_id, user, person, now)
+    theirs, some, noted, every = page_of(case)
+    entries, sealed = _earlier(db, person, theirs,
+                               earlier_versions(db, case, person, wanted, some, offset=offset))
+    notes_ = kept_notes(db, person, theirs, noted, offset=max(0, offset - theirs.earlier))
+    words = opened(db, case, user, sealed + [s for _beside, s in notes_])
+    end = offset + len(entries) + len(notes_)
     return {"earlier": [_named(_tell(entry, words[(s.id, s.number)]), s) for entry, s in zip(entries, sealed)],
-            "notes": _said(db, noted, words), "more": end if end < len(items) else None}
+            "notes": _said(db, notes_, words), "more": end if end < every else None}
 
 
 # --------------------------------------------------------------------------- for an export
@@ -1016,21 +1106,42 @@ def earlier(db, case_id, user, person_id, event_id, *, offset: int = 0, now=None
 def whole(db, case_id, user, person: uuid.UUID, ids: List[uuid.UUID], *, now=None) -> Read:
     """The events ``ids`` as read() gives them, each with what was written with its answers (``notes``). An event or a
     note without words says which sealed text it was (_named). The caller has recorded the read. The notes are read
-    first: those of an event that is gone when its own turn comes go with it. Under a legal hold each event also has
-    its earlier versions (``earlier``), and among its notes those the hold kept, each with when and why it went."""
+    first: those of an event that is gone when its own turn comes go with it. What a legal hold kept beside an event is
+    counted here and read by kept_beside()."""
     case = _again(db, case_id, user, person, now)
-    there = standing(db, case, person, ids)
-    beside = sealed_notes(db, person, [id_ for id_, e in there.items()
-                                       if e.until is None and e.moved is None and e.version is None])
-    beside += kept_notes(db, person, list(there.values()))
-    texts, by_event = {(b["id"], b.get("removed_at")): s for b, s in beside}, {}
-    for note in (told_notes(db, case, user, beside) if beside else []):
-        its = texts[(note["id"], note.get("removed_at"))]
-        by_event.setdefault(str(its.of[0]), []).append(_named(note, its))
-    got = _read(db, case_id, user, person, ids, now=now, earlier=True)
+    beside = sealed_notes(db, person, list(_open_to_notes(db, case, person, ids)))
+    by_event = {}
+    for its, note in _told_with(db, beside, opened(db, case, user, [s for _beside, s in beside]) if beside else {}):
+        by_event.setdefault(str(its.of[0]), []).append(note)
+    got = read(db, case_id, user, person, ids, now=now)
     return Read([(entry if s is None else _named(entry, s), s) for entry, s in (
         ({**entry, "notes": by_event.get(entry["id"], []) if s is not None else []}, s) for entry, s in got.shown)],
         got.outside)
+
+
+def kept_beside(db, case_id, user, person: uuid.UUID, event: uuid.UUID, limit: int, *, offset: int = 0,
+                notes: bool = False, now=None) -> List[dict]:
+    """``limit`` of what a legal hold kept of ``event`` beside the version shown, from ``offset``, the first kept first:
+    its earlier versions or, with ``notes``, the notes. Judged as of one moment, as read() is; the caller has recorded
+    it. Raises ca.Refused as read() does."""
+    case = _again(db, case_id, user, person, now)
+    theirs = standing(db, case, person, [event]).get(event)
+    if theirs is None or theirs.moved is not None:
+        return []
+    if notes:
+        some = kept_notes(db, person, theirs, limit, offset=offset)
+        return [note for _its, note in _told_with(db, some, opened(db, case, user, [s for _beside, s in some]))]
+    entries, sealed = _earlier(db, person, theirs, earlier_versions(
+        db, case, person, event, min(limit, theirs.earlier - offset), offset=offset))
+    words = opened(db, case, user, sealed)
+    return [_named(_tell(entry, words[(s.id, s.number)]), s) for entry, s in zip(entries, sealed)]
+
+
+def _told_with(db, notes: list, words: dict) -> List[tuple]:
+    """[(the sealed note, the note as _said tells it and _named names it)], those that are told."""
+    texts = {(b["id"], b.get("removed_at")): s for b, s in notes}
+    return [(its, _named(note, its)) for note, its in (
+        (note, texts[(note["id"], note.get("removed_at"))]) for note in _said(db, notes, words))]
 
 
 def _named(entry: dict, sealed: Sealed) -> dict:

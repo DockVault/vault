@@ -292,15 +292,18 @@ def _opened(db, items: List[Item], *, why: str, person, kept: bool) -> Dict[Tupl
         raise ValueError("copies of one kind at a time")
     from app.core.models import ItemKeyCopy
     kind = _known(items[0].kind)
-    ids = list({item.id for item in items})
+    # A legal hold may have kept a copy of each of thousands of numbers of one item: those asked for, not all.
+    ids, numbers = list({item.id for item in items}), list({item.number for item in items})
     copies = {(row.item_id, row.number): row.sealed_key
               for row in db.query(ItemKeyCopy.item_id, ItemKeyCopy.number, ItemKeyCopy.sealed_key).filter(
-                  ItemKeyCopy.kind == kind, ItemKeyCopy.holder == SERVER, ItemKeyCopy.item_id.in_(ids))}
+                  ItemKeyCopy.kind == kind, ItemKeyCopy.holder == SERVER, ItemKeyCopy.item_id.in_(ids),
+                  ItemKeyCopy.number.in_(numbers))}
     held: Dict[Tuple[uuid.UUID, int], str] = {}
     if kept:
         from app.core.models import HeldItemKeyCopy as Held
         for row in db.query(Held.item_id, Held.number, Held.sealed_key).filter(
-                Held.kind == kind, Held.holder == SERVER, Held.item_id.in_(ids)).order_by(Held.kept_at):
+                Held.kind == kind, Held.holder == SERVER, Held.item_id.in_(ids), Held.number.in_(numbers)).order_by(
+                Held.kept_at):
             if (row.item_id, row.number) not in copies:
                 held.setdefault((row.item_id, row.number), row.sealed_key)
     answer: Dict[Tuple[uuid.UUID, int], Union[bytes, NoKey]] = {}

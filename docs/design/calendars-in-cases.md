@@ -60,8 +60,11 @@ Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows wh
 - An event deleted is shown as it was when it went, with who was in it and their answers then, and when it was deleted
   (`removed_at`, `removed_why`). One changed after the person had left it is shown as the version they saw.
 - Of each event the month says how many earlier versions the hold kept (`earlier_count`) and how many notes written over
-  or deleted (`kept_notes`); they are read by a request of their own, event by event, as the notes are, and recorded as
-  a month is (`earlier`). Each version shows its own times, place and people, and whether it showed them.
+  or deleted (`kept_notes`); they are read by a request of their own, event by event, as the notes are, a page at a time
+  (the versions, then the notes on pages of their own), and recorded as a month is (`earlier`). Each version shows its
+  own times, place and people, and whether it showed them. A hold may keep thousands of versions of one event, each with
+  hundreds of times and a long text: the database says which of them are the person's and lie within the dates, and
+  times and texts are read only of the versions a page shows.
 - Which versions are the person's goes by each time they were in the event: one that stood while they were away was
   never theirs, nor one that went before they came in. Where the record does not know their last version, none is shown.
 - An event counts within the case's dates when any version kept from the person's time in it took place within them.
@@ -92,6 +95,9 @@ without. Under `calendars/` each has three files, made from one reading of its e
   in it and what they answered is in the other two.
 
 A long calendar goes on in further files ("part 2"), so the export's memory stays bounded and each key is opened once.
+What a hold kept of one event may be longer than a part: it is read 50 versions or notes at a time, each put into the
+files before the next are opened, and a part may end between two of them. The next part then begins with the event's id, marked
+in the `.json` as `goes_on`, and the rest of its versions or notes; the event counts once.
 
 **An event only its people can read is never copied out**, not even as it is encrypted, and neither is a key of
 anybody. A copy outside the vault would open for whoever has a key of one of its people one day, long after the event

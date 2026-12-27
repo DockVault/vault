@@ -60,6 +60,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
+from app.core import calendar_read
 from app.core import case_access as ca
 from app.core import case_calendar_access as calendars_of
 from app.core import case_chat_access as cca
@@ -76,6 +77,9 @@ MAX_CHATS = 2_000
 # opened once, so what the three say of it is held until they are written.
 EVENTS_AT_ONCE = 200
 CALENDAR_PART_BYTES = 8 * 1024 * 1024
+# What a legal hold kept beside one event, its earlier versions and notes, may be thousands: so many are read at once,
+# and a part of the calendar may end between them.
+KEPT_AT_ONCE = 50
 # While one file streams, the case is checked again once this many seconds have passed since the last check: a long
 # file stops soon after the case's access ends, not at its own end.
 RECHECK_SECONDS = 10
@@ -921,31 +925,47 @@ class ExportStream:
         finally:
             db.close()
 
+    def _whose(self, db, person: uuid.UUID, now):
+        """The case (_case), while it covers the calendar of ``person``; else the export stops: half a calendar never
+        passes for the whole of it."""
+        case = self._case(db, now)
+        if person not in case_events.subjects(db, case):
+            raise Stopped(LEFT_CASE)
+        return case
+
+    def _list_calendar(self, calendar: Calendar) -> Optional[List[uuid.UUID]]:
+        """The calendar's events within the case's dates, the earliest first, and in ``calendar`` whose it is and how
+        many the case cannot show: as of one moment, so that an event deleted now is in one of the two. None when the
+        case covers it no longer (listed LEFT_CASE)."""
+        person, db = uuid.UUID(calendar.id), self._db_factory()
+        try:
+            calendar_read.one_moment(db)
+            case = self._case(db, ca.utcnow())
+            if person not in case_events.subjects(db, case):
+                calendar.status = LEFT_CASE
+                return None
+            calendar.about = {"id": calendar.id, "username": ca._usernames(db, [person]).get(calendar.id),
+                              **calendars_of.not_shown(db, case, person)._asdict()}
+            return [id_ for _when, id_ in calendars_of.in_view(db, case, person)]
+        finally:
+            db.close()
+
     def _calendar_pages(self, calendar: Calendar) -> Iterator[List[dict]]:
-        """The calendar's events within the case's dates, the earliest first, a page at a time: the case and whom it
-        covers checked before each, and the page recorded before a key is opened. None when the case covers it no longer
-        (listed LEFT_CASE). An event deleted, or changed after they had left it, since it began is left out, and
-        counted, up to the moment its text is read (case_calendar_access.whole)."""
+        """The calendar's events (_list_calendar), a page at a time: the case and whom it covers checked before each,
+        and the page recorded before a key is opened. An event deleted, or changed after they had left it, since it
+        began is left out, and counted, up to the moment its text is read (case_calendar_access.whole)."""
         from app.core.models import User
-        person, ids, at = uuid.UUID(calendar.id), None, 0
-        while ids is None or at < len(ids):
+        person, ids, at = uuid.UUID(calendar.id), self._list_calendar(calendar), 0
+        while ids is not None and (not at or at < len(ids)):
             db = self._db_factory()
             try:
                 now = ca.utcnow()
-                case = self._case(db, now)
-                if person not in case_events.subjects(db, case):
-                    if ids is not None:
-                        raise Stopped(LEFT_CASE)    # half a calendar never passes for the whole of it
-                    calendar.status = LEFT_CASE
-                    return
-                if ids is None:
-                    ids = [id_ for _when, id_ in calendars_of.in_view(db, case, person)]
-                    calendar.about = {"id": calendar.id, "username": ca._usernames(db, [person]).get(calendar.id),
-                                      **calendars_of.not_shown(db, case, person)._asdict()}
-                some = calendars_of.fits(db, ids[at:at + EVENTS_AT_ONCE])
+                case = self._whose(db, person, now)
+                some = ids[at:at + EVENTS_AT_ONCE]
+                some = calendars_of.fits(db, some, calendars_of.stands_for(db, case, person, some))
                 there = calendars_of.standing(db, case, person, some)
                 held = [i for i in some if i in there]
-                at += len(some)
+                at += max(1, len(some))
                 user, page, outside = db.get(User, self.user_id), [], 0
                 try:
                     ca.record(db, case, user, case_events.EXPORTED, resource_type="calendar", resource_id=person,
@@ -965,17 +985,43 @@ class ExportStream:
                 db.close()
             yield page
 
+    def _kept_pages(self, calendar: Calendar, event: dict) -> Iterator[Tuple[str, List[dict]]]:
+        """What a legal hold kept beside ``event``, KEPT_AT_ONCE at a time: (``notes``, some of its notes), then
+        (``earlier``, some of its earlier versions), as many as ``event`` says. Each page is checked and recorded as a
+        page of events is, before a key is opened, and is let go before the next is read."""
+        from app.core.models import User
+        person = uuid.UUID(calendar.id)
+        for what, many in (("notes", event["kept_notes"]), ("earlier", event["earlier_count"])):
+            for at in range(0, many, KEPT_AT_ONCE):
+                some = min(KEPT_AT_ONCE, many - at)
+                db = self._db_factory()
+                try:
+                    now = ca.utcnow()
+                    case, user = self._whose(db, person, now), db.get(User, self.user_id)
+                    try:
+                        ca.record(db, case, user, case_events.EXPORTED, resource_type="calendar", resource_id=person,
+                                  details={"export_id": str(self.export_id), "events": 0, what: some,
+                                           "item_ids": [event["id"]]})
+                        page = calendars_of.kept_beside(db, self.case_id, user, person, uuid.UUID(event["id"]), some,
+                                                        offset=at, notes=what == "notes", now=now)
+                    except ca.Refused as refused:
+                        raise Stopped(LEFT_CASE if refused.reason == calendars_of.NO_SUCH_CALENDAR else refused.reason)
+                finally:
+                    db.close()
+                yield what, page
+
     def _write_calendar(self, archive, sink, calendar: Calendar, taken: set) -> Iterator[bytes]:
         """The calendar's three files: every field (.json), as text (.txt) and as a calendar file (.ics). They are
         gathered as its pages are read, so that they agree and each key is opened once, and written when they grow large
-        (then others go on, "part 2") and at the end."""
+        (then others go on, "part 2") and at the end. A part may end between what a legal hold kept beside one event:
+        the next begins with that event's id (``goes_on``) and the rest of it."""
         from app.core import case_calendar_export as as_text
         part, count, size, gathered = 1, 0, 0, None
 
         def write() -> None:
             name = calendar.arcname if part == 1 else unique_path(f"{calendar.arcname} part {part}", taken)
             for ending, close in (("json", "\n]}\n"), ("txt", ""), ("ics", as_text.ICS_END)):
-                data = "".join([*gathered[ending], close]).encode("utf-8")
+                data = "".join([*gathered.pop(ending), close]).encode("utf-8")
                 info = zipfile.ZipInfo(f"{name}.{ending}", date_time=_zip_time(self.now))
                 info.external_attr = 0o644 << 16
                 archive.writestr(info, data)
@@ -985,6 +1031,17 @@ class ExportStream:
         def begin() -> dict:
             return {"json": ['{"calendar": ', json.dumps({**calendar.about, "part": part}, ensure_ascii=False),
                              ', "events": ['], "txt": [as_text.head_text(calendar.about)], "ics": [as_text.ICS_HEAD]}
+
+        def put(ending: str, *texts: str) -> None:
+            nonlocal size
+            gathered[ending] += texts
+            size += sum(len(text) for text in texts)
+
+        def entry(fields: dict, name: str, items: List[dict]) -> str:
+            """An entry of the .json, open: ``name``, the last of its lists, goes on after ``items``."""
+            nonlocal count
+            count += 1
+            return ("," if count > 1 else "") + "\n" + json.dumps({**fields, name: items}, ensure_ascii=False)[:-2]
 
         for page in self._calendar_pages(calendar):
             if gathered is None:
@@ -997,14 +1054,30 @@ class ExportStream:
                     yield sink.take()
                     part, count, size = part + 1, 0, 0
                     gathered = begin()
-                for ending, texts in (
-                        ("json", [(",\n" if count else "\n") + json.dumps(event, ensure_ascii=False)]),
-                        ("txt", [as_text.event_text(event, calendar.about["username"])]),
-                        ("ics", as_text.ics(event, self.now, calendar.about["username"]))):
-                    for text in texts:
-                        gathered[ending].append(text)
-                        size += len(text)
-                count += 1
+                put("json", entry({k: v for k, v in event.items() if k != "notes"}, "notes", event["notes"]))
+                put("txt", as_text.event_text(event, calendar.about["username"]))
+                put("ics", *as_text.ics(event, self.now, calendar.about["username"]))
+                in_list, some_there = "notes", bool(event["notes"])
+                for what, some in self._kept_pages(calendar, event):
+                    if size >= CALENDAR_PART_BYTES:
+                        put("json", "]}")
+                        write()
+                        yield sink.take()
+                        part, count, size = part + 1, 0, 0
+                        gathered = begin()
+                        put("json", entry({"id": event["id"], "goes_on": True}, what, []))
+                        put("txt", as_text.goes_on_text(event, part - 1))
+                        in_list, some_there = what, False
+                    elif what != in_list:
+                        put("json", f'], "{what}": [')
+                        in_list, some_there = what, False
+                    if some:
+                        put("json", ", " if some_there else "", json.dumps(some, ensure_ascii=False)[1:-1])
+                        put("txt", *(as_text.kept_text(what, one, event) for one in some))
+                        some_there = True
+                    yield sink.take()
+                put("json", "]}" if in_list == "earlier" else '], "earlier": []}')
+                put("txt", "\n")
                 calendar.events += 1
                 calendar.moved += event["why"] == calendars_of.MOVED or bool(event.get("moved_since"))
                 calendar.not_opened += event["why"] in (calendars_of.PEOPLE_ONLY, calendars_of.CANNOT_OPEN)

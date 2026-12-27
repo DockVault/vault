@@ -131,11 +131,12 @@ def _moved_text(event: dict, first: str, times: list) -> str:
     return "\n".join([
         f"[{first}] An event (moved out of the case's dates on {_day(moved['at'])}, now on {is_now}{more}: what it "
         "says now is not in this export)", f"{INDENT}event {event['id']}", *_also(times, event["all_day"]),
-        f"{INDENT}organised by: {_name(event['organiser']['username'])}"]) + "\n\n"
+        f"{INDENT}organised by: {_name(event['organiser']['username'])}"]) + "\n"
 
 
 def event_text(event: dict, username: Optional[str]) -> str:
-    """One event of the calendar of ``username`` as the text shows it."""
+    """One event of the calendar of ``username`` as the text shows it, with the notes that stand; what a legal hold kept
+    beside it (kept_text) and an empty line follow."""
     times = _taking_place(event)
     first = _time(times[0], event["all_day"]) if times else _months(event["months"])
     if event["moved"]:
@@ -173,16 +174,27 @@ def event_text(event: dict, username: Optional[str]) -> str:
         out.append(f"{INDENT}their answer: {_answers(event['answers'], event)}")
     if event["text"]:
         out += [f"{INDENT}text:", f"{INDENT * 2}{_indented(event['text'], INDENT * 2)}"]
-    for note in event["notes"]:
-        said = _NOTE_WHY[note["why"]] if note["why"] else _indented(note["text"], INDENT * 2)
-        if note["proposes"]:
-            said += f"{' ' if said else ''}(suggests {_time(note['proposes'], event['all_day'])})"
-        gone = (f", {'written over' if note['removed_why'] == access.REPLACED else 'deleted'} "
-                f"{_when(note['removed_at'])}, kept by a legal hold") if note.get("removed_why") else ""
-        out.append(f"{INDENT}{_name(note['username'])} wrote ({_answers([note], event)}{gone}): {said}")
-    for before in event.get("earlier", ()):
-        out.append(_earlier_text(before, event["all_day"]))
-    return "\n".join(out) + "\n\n"
+    out += [_note_text(note, event) for note in event["notes"]]
+    return "\n".join(out) + "\n"
+
+
+def _note_text(note: dict, event: dict) -> str:
+    said = _NOTE_WHY[note["why"]] if note["why"] else _indented(note["text"], INDENT * 2)
+    if note["proposes"]:
+        said += f"{' ' if said else ''}(suggests {_time(note['proposes'], event['all_day'])})"
+    gone = (f", {'written over' if note['removed_why'] == access.REPLACED else 'deleted'} "
+            f"{_when(note['removed_at'])}, kept by a legal hold") if note.get("removed_why") else ""
+    return f"{INDENT}{_name(note['username'])} wrote ({_answers([note], event)}{gone}): {said}"
+
+
+def kept_text(what: str, kept: dict, event: dict) -> str:
+    """One of the ``notes`` or of the ``earlier`` versions that a legal hold kept beside ``event``."""
+    return (_note_text(kept, event) if what == "notes" else _earlier_text(kept, event["all_day"])) + "\n"
+
+
+def goes_on_text(event: dict, part: int) -> str:
+    """Before the rest of what was kept beside ``event``, which part ``part`` of the calendar holds."""
+    return f"What a legal hold kept beside event {event['id']} goes on from part {part}:\n"
 
 
 def _earlier_text(before: dict, all_day: bool) -> str:

@@ -317,8 +317,10 @@ def test_the_case_finds_what_the_triggers_kept_and_its_keys_open_by_the_copies_t
     with w.factory() as db:
         row = db.get(m.ComplianceCase, case)
         (theirs,) = cca.standing(db, row, w.bob, [id_]).values()
-        assert (theirs.version.revision, theirs.removed[1], [v.revision for v in theirs.earlier]) == (2, "deleted", [1])
-        assert theirs.times == (LATER,) and theirs.earlier[0].times == (core.NINE,)
+        assert (theirs.version.revision, theirs.removed[1], theirs.earlier) == (2, "deleted", 1)
+        assert theirs.times == (LATER,)
+        (before,) = cca.earlier_versions(db, row, w.bob, id_, 5)[:1]
+        assert (before.revision, before.times) == (1, (core.NINE,))
         assert cca.not_shown(db, row, w.bob) == (0, 0, 0) and cca.how_many(db, row, w.bob) == 1
         kept = {(k.revision): k for k in db.query(m.HeldCalendarEvent).filter_by(id=id_)}
         items = [readers.Item("event", id_, n, kept[n].sealed_text) for n in (1, 2)]

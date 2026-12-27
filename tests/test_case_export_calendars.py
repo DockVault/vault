@@ -198,7 +198,7 @@ def test_nothing_somebody_wrote_begins_a_line_of_the_text_as_an_event_does():
                  answers=None, notes=[dict(id="n", username=forged, answer="yes", time=-1, text=forged, proposes=None,
                                            why=None)])
     lines = text_of.event_text(event, forged).splitlines()
-    assert len([line for line in lines if not line.startswith("    ")]) == 2, "its first, and an empty one at its end"
+    assert len([line for line in lines if not line.startswith("    ")]) == 1, "its first alone"
     head = text_of.head_text({"id": "p", "username": forged, "changed": 1, "deleted": 2, "unknown": 3})
     assert not [line for line in head.splitlines() if line.startswith("[")]
 
@@ -405,8 +405,86 @@ def test_under_a_hold_a_deleted_event_and_earlier_versions_are_exported_and_the_
     assert len(uids) == 1 and str(kept.id) in uids[0] and str(gone.id) not in ics, "the deleted one is not there"
     (listed,) = _manifest(archive)["calendars"]
     assert (listed["events"], listed["deleted_since"], listed["gone_meanwhile"]) == (2, 0, 0)
-    pages = db.query(m.AuditLog).filter_by(action="case_calendar_exported").all()
-    assert [p.details.get("kept_version_ids") for p in pages] == [[str(gone.id)]]
+    page, earlier = db.query(m.AuditLog).filter_by(action="case_calendar_exported").order_by(m.AuditLog.timestamp)
+    assert page.details["kept_version_ids"] == [str(gone.id)] and page.details["events"] == 2
+    assert [earlier.details[k] for k in ("events", "earlier", "item_ids")] == [0, 1, [str(kept.id)]]
+
+
+def test_thousands_of_earlier_versions_are_read_a_page_at_a_time_and_a_part_may_end_between_them(
+        db, people, codes, monkeypatch):
+    """What a hold kept beside one event is read KEPT_AT_ONCE at a time, each page recorded and let go before the next,
+    and the calendar goes on in another part between two of them: every version and note once and in its order, and the
+    event counted once. Mutations: all of them read at once, the rest of the event left out of the next part, or the
+    event counted in each: caught."""
+    from test_case_calendar_kept import KEPT, _now, _version
+    event, last = _event(db, people.olga, people.otto), _event(db, people.olga, at=(AT + DAY,), title="After it")
+    case = _covers(db, people, people.olga)
+    for revision in range(1, 6):
+        _version(db, event, revision, kept_at=KEPT + revision * HOUR, title=f"Version {revision}", text="x" * 3000)
+    _now(db, event, 6, title="As it is")
+    note = db.get(m.CalendarAnswer, _answer(db, event, people.otto, text="Now"))
+    for n in range(3):
+        db.add(m.HeldCalendarAnswer(**{c.name: getattr(note, c.name) for c in m.CalendarAnswer.__table__.columns},
+                                    kept_at=KEPT + n * HOUR, kept_reason="replaced"))
+    db.commit()
+    monkeypatch.setattr(ce, "KEPT_AT_ONCE", 2)
+    monkeypatch.setattr(ce, "CALENDAR_PART_BYTES", 20_000)
+    asked, was = [], cca.kept_beside
+    monkeypatch.setattr(cca, "kept_beside", lambda *a, **kw: asked.append((kw["notes"], kw["offset"], a[5]))
+                        or was(*a, **kw))
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    assert asked == [(True, 0, 2), (True, 2, 1), (False, 0, 2), (False, 2, 2), (False, 4, 1)]
+    olga = f"calendars/olga {str(people.olga.id)[:8]}"
+    parts = [json.loads(archive.read(f"{olga}{part}.json"))["events"] for part in ("", " part 2")]
+    assert _names(archive) == [f"{olga}{part}.{end}" for part in (" part 2", "") for end in ("ics", "json", "txt")]
+    (first,), (rest, after) = parts
+    assert (first["id"], first["title"], first["earlier_count"], first["kept_notes"]) == (
+        str(event.id), "As it is", 5, 3)
+    assert [n["text"] for n in first["notes"]] == ["Now"] * 4 and [
+        bool(n.get("removed_why")) for n in first["notes"]] == [False, True, True, True]
+    assert {k: v for k, v in rest.items() if k != "earlier"} == {"id": str(event.id), "goes_on": True}
+    assert [v["title"] for v in first["earlier"] + rest["earlier"]] == [f"Version {n}" for n in range(1, 6)]
+    assert first["earlier"] and rest["earlier"] and (after["title"], after["earlier"]) == ("After it", [])
+    texts = [archive.read(f"{olga}{part}.txt").decode() for part in ("", " part 2")]
+    assert f"What a legal hold kept beside event {event.id} goes on from part 1:" in texts[1].splitlines()
+    told = [line for text in texts for line in text.splitlines() if "earlier version, revision" in line]
+    assert [line[-10:-1] for line in told] == [f"Version {n}" for n in range(1, 6)] and '"After it"' in texts[1]
+    (listed,) = _manifest(archive)["calendars"]
+    assert (listed["events"], len(listed["entries"])) == (2, 6)
+    rows = db.query(m.AuditLog).filter_by(action="case_calendar_exported").order_by(m.AuditLog.timestamp).all()
+    assert [(r.details["events"], r.details.get("notes"), r.details.get("earlier")) for r in rows] == [
+        (2, None, None), (0, 2, None), (0, 1, None), (0, None, 2), (0, None, 2), (0, None, 1)]
+    from app.core import case_events
+    (read,) = case_events.read_of(db, case, people.olga.id)
+    assert (read["events"], read["earlier"], read["exported"]) == (2, 5, True)
+
+
+def test_a_case_that_ends_between_two_pages_of_earlier_versions_stops_the_export(db, people, codes, monkeypatch):
+    """Each page asks again whether the case still gives its auditor access. Mutation: the case looked at only when the
+    event is read: caught."""
+    from test_case_calendar_kept import KEPT, _now, _version
+    event = _event(db, people.olga)
+    case = _covers(db, people, people.olga)
+    for revision in range(1, 6):
+        _version(db, event, revision, kept_at=KEPT + revision * HOUR)
+    _now(db, event, 6)
+    monkeypatch.setattr(ce, "KEPT_AT_ONCE", 2)
+    was = cca.kept_beside
+
+    def ended(*a, **kw):
+        page = was(*a, **kw)
+        if kw["offset"] == 2:
+            case.access_ends_at = ca.utcnow() - timedelta(seconds=1)
+            db.commit()
+        return page
+    monkeypatch.setattr(cca, "kept_beside", ended)
+    stream = _stream(db, people, case, people.olga)
+    with pytest.raises(ce.Stopped) as stopped:
+        list(stream)
+    stream.close()
+    assert stopped.value.reason == "access_ended"
+    rows = db.query(m.AuditLog).filter_by(action="case_calendar_exported").all()
+    assert sum(r.details.get("earlier") or 0 for r in rows) == 4, "the third page was never read"
 
 
 def test_an_event_deleted_under_a_hold_while_the_export_runs_comes_out_as_deleted(db, people, codes, monkeypatch):

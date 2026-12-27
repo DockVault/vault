@@ -401,12 +401,54 @@ def test_an_event_moved_out_after_the_hold_was_released_says_when_it_moved(db, p
 
 # --------------------------------------------------------------------------- pages, and the route
 
-def test_what_a_hold_kept_counts_towards_a_page(db, people, monkeypatch):  # noqa: F811
+def test_a_page_counts_the_version_it_shows_and_not_what_the_hold_kept_beside(db, people, monkeypatch):  # noqa: F811
+    """A page is as large as what it reads: of a kept version its times, people and text, and of thousands beside an
+    event nothing. Mutations: the version shown not counted, or every one the hold kept: caught."""
     one, two = _event(db, people.olga), _event(db, people.olga, at=(AT + HOUR,))
+    case = _case(db, people, people.olga, files_from=datetime(2027, 5, 1), files_to=datetime(2027, 5, 31))
     for revision in (1, 2, 3):
         _version(db, one, revision, kept_at=KEPT + revision * HOUR)
+    _now(db, one, 4)
     monkeypatch.setattr(cca, "ROWS_AT_ONCE", 4)
-    assert cca.fits(db, [one.id, two.id]) == [one.id], "its kept times and people count"
+    assert len(_month(db, case, people, people.olga)["events"]) == 2, "a time and a person of each"
+    _version(db, one, 4, at=(AT, AT + 2 * HOUR), kept_at=KEPT + 4 * HOUR)
+    _now(db, one, 5, at=(datetime(2027, 7, 6, 9),))
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert shown["id"] == str(one.id) and shown["kept_version"], "with it two times and a person more"
+    monkeypatch.setattr(cca, "ROWS_AT_ONCE", 1000)
+    monkeypatch.setattr(cca, "PAGE_BYTES", len(two.sealed_text) + 10)
+    assert len(_month(db, case, people, people.olga)["events"]) == 1, "its text counts"
+
+
+def test_the_notes_a_hold_kept_come_on_a_page_after_the_last_version(db, people, monkeypatch):  # noqa: F811
+    """What the hold kept beside an event is one list, its versions and then its notes, read a page at a time: each
+    once, whatever a page holds, and a page never of both, since the keys of one kind are opened at a time. Mutations:
+    the last page of versions filled with notes, the notes begun again on each page: caught."""
+    event = _event(db, people.olga, people.otto)
+    case = _case(db, people, people.olga)
+    for revision in (1, 2, 3):
+        _version(db, event, revision, kept_at=KEPT + revision * HOUR, title=f"Version {revision}")
+    _now(db, event, 4)
+    note = db.get(m.CalendarAnswer, _answer(db, event, people.otto, text="Late"))
+    for n in range(3):
+        db.add(m.HeldCalendarAnswer(**{c.name: getattr(note, c.name) for c in m.CalendarAnswer.__table__.columns},
+                                    kept_at=KEPT + n * HOUR, kept_reason="replaced"))
+    db.commit()
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["earlier_count"], shown["kept_notes"]) == (3, 3)
+
+    def paged():
+        versions, notes, offset, pages = [], [], 0, []
+        while offset is not None:
+            got = cca.earlier(db, case.id, people.uma, people.olga.id, event.id, offset=offset)
+            versions, notes, offset = versions + got["earlier"], notes + got["notes"], got["more"]
+            pages.append((len(got["earlier"]), len(got["notes"])))
+        assert [v["revision"] for v in versions] == [1, 2, 3] and [n["text"] for n in notes] == ["Late"] * 3
+        assert len({n["removed_at"] for n in notes}) == 3
+        return pages
+    assert paged() == [(3, 0), (0, 3)]
+    monkeypatch.setattr(cca, "EARLIER_PAGE", 2)
+    assert paged() == [(2, 0), (1, 0), (0, 2), (0, 1)]
 
 
 def test_the_route_answers_and_refuses(db, people):  # noqa: F811
