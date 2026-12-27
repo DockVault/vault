@@ -32,6 +32,12 @@ APP = """([name, id]) => {
         window.zkState.privateKey = window.has[name];
         window.Calendar.keyChanged();
     };
+    // The side menu, whose own rules are tested on the whole page (test_ui_side_menu_stands_still.py).
+    window.navShow = (section, on) => {
+        document.getElementById(`nav-${section}`).style.display = on ? 'flex' : 'none';
+    };
+    window.navDecided = () => {};
+    window.askAgainForSession = () => false;                // nothing here is answered "busy"
     window.showError = (text) => window.said.push(text);
     window.showToast = (text, type, stays) => {
         const box = document.createElement('div');

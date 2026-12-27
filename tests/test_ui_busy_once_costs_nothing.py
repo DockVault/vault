@@ -106,6 +106,7 @@ QUESTIONS = {
     RIGHTS: {"vaults"} if personal() else {"vaults", "temp-creds"},      # no temporary credentials there
     "/chat/config": {"chats", "the search box"},
     "/rooms/config": {"rooms"},
+    "/calendar/config": {"calendar"},
     "/auth/session": {"contacts-btn"},
     "/account/photo": {"my-photo-btn"},
 }

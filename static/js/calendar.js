@@ -111,6 +111,7 @@
     // ---- whether there is a calendar ----
 
     // No answer, or that there is no room for one now, does not say that there is none: it is asked again by itself.
+    // While the vault is busy the menu keeps a row for it, as for the chats and the rooms (askAgainForSession, app.js).
     async function start() {
         if (C.loading) return C.loading;
         const { generation } = C;
@@ -124,16 +125,17 @@
             }
             if (generation !== C.generation) return;            // signed out meanwhile
             clearTimeout(C.askAgain);
+            const again = failed && askAgainForSession('calendar', failed, start);
             C.asked = failed ? (C.asked || 0) + 1 : 0;
-            if (failed && C.asked < ASKED_AT_MOST) {
+            if (failed && !again && C.asked < ASKED_AT_MOST) {
                 C.askAgain = setTimeout(start, (failed.retryAfterMs || ASK_AGAIN) + Math.random() * 2 * SPREAD);
             }
             C.config = config;
             C.unanswered = failed;
-            const nav = document.getElementById('nav-calendar');
-            if (nav) nav.style.display = offered() ? 'flex' : 'none';
-            if (typeof reconcileNavGroupLabels === 'function') reconcileNavGroupLabels();
-            if (typeof navDecided === 'function') navDecided('calendar');
+            if (!again) {
+                navShow('calendar', offered());
+                navDecided('calendar');
+            }
             if (offered()) askWhatWaits();
             // Whoever came to the page meanwhile stands before the line that it did not answer.
             if (C.said && !failed) openPage();
@@ -152,8 +154,7 @@
         clearTimeout(C.soon);
         clearTimeout(C.askAgain);
         if (page()) page().replaceChildren();
-        const nav = document.getElementById('nav-calendar');
-        if (nav) nav.style.display = 'none';
+        navShow('calendar', false);
         for (const name of Object.keys(C)) if (name !== 'generation') delete C[name];
         C.config = C.loading = null;
     }

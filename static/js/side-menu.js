@@ -1,9 +1,9 @@
 /*
  * The side menu stands still: it appears once, complete, and no entry moves under a pointer.
  *
- * Which entries a person has is known from several answers of the vault (their rights, the upload links, the chats,
- * the rooms, compliance). Shown as they came, each pushed down what stood below it: a mouse went down on Settings, the
- * menu moved, the mouse came up on another entry, and the press was lost.
+ * Which entries a person has is known from several answers of the vault (their rights, the upload links, the chats, the
+ * rooms, the calendar, compliance). Shown as they came, each pushed down what stood below it: a mouse went down on
+ * Settings, the menu moved, the mouse came up on another entry, and the press was lost.
  *
  * So from a sign-in on the menu's place is held: its column stands there, empty, with nothing in it to press, to reach
  * with the keyboard or to hear with a screen reader. Once every entry is decided the menu appears. What is still being

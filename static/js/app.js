@@ -1768,13 +1768,13 @@ function apiRequest(endpoint, options = {}) {
 // What the side menu waits for is asked for as soon as a sign-in is accepted, beside the questions the page itself
 // waits for, and not only once the page shows: the menu is then complete when the page is there. Each is asked once:
 // the part of the page it belongs to asks for it later and is given this answer, unread (chat.js, rooms.js,
-// compliance.js, the upload links). One that nobody has taken after AHEAD_MS is too old to be used.
+// calendar.js, compliance.js, the upload links). One that nobody has taken after AHEAD_MS is too old to be used.
 const AHEAD_MS = 10 * 1000;
 const _askedAhead = new Map();      // endpoint -> { ended, at, answer }
 
 function askMenuAhead(temporary) {
     _askedAhead.clear();
-    const endpoints = ['/chat/config', '/rooms/config'];
+    const endpoints = ['/chat/config', '/rooms/config', '/calendar/config'];
     if (!isScopedTemp) endpoints.push('/receiver-policy');
     if (!isScopedTemp && !temporary && administrationOnThisPage()) endpoints.push('/compliance/me');
     endpoints.forEach((endpoint) => {

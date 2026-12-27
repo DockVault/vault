@@ -17,12 +17,14 @@ pytestmark = pytest.mark.ui
 ACTIVE = re.compile(r"\bactive\b")
 MENU = ".sidebar-nav:not(.sidebar-settings-nav)"
 
-# The four answers that come after a sign-in: the entry each decides, the question, and an answer for yes and for no.
+# The five answers that come after a sign-in: the entry each decides, the question, and an answer for yes and for no.
 LATE = {
     "uploadlinks": ("**/receiver-policy", {"enabled": True, "tags": [{"id": "t", "name": "T"}]},
                     {"enabled": False, "tags": []}),
     "chats": ("**/chat/config", {"available": True}, {"available": False}),
     "rooms": ("**/rooms/config", {"available": True}, {"available": False}),
+    "calendar": ("**/calendar/config", {"available": True, "saving": True},
+                 {"available": False, "reason": "There is no calendar here."}),
     "compliance": ("**/compliance/me", None, None),      # an administrator has it whatever the answer says
 }
 
@@ -175,6 +177,19 @@ def test_the_menu_appears_once_and_complete(page: Page, boss, look):
     assert entries[0] == "dashboard" and entries[-2:] == ["compliance", "settings"], entries
 
 
+@pytest.mark.parametrize("there", [True, False], ids=["a calendar", "none"])
+def test_the_menu_appears_once_with_a_calendar_and_without_one(page: Page, boss, there):
+    """Mutation: the calendar shows its entry past the menu, or does not say that it has answered: caught."""
+    held = _Held(page, "calendar")
+    held.said = LATE["calendar"][1 if there else 2]
+    _sign_in(page, boss, watch=True)
+    _all_decided(page)
+    page.wait_for_timeout(1500)
+    menus = _menus(page)
+    assert len(menus) == 1, "the menu changed: " + "\n".join(menus)
+    assert ("calendar@" in menus[0]) is there and _row(page, "calendar") is None
+
+
 def test_each_answer_is_asked_for_once(page: Page, boss):
     """They are asked for as the sign-in is accepted, and the parts of the page they belong to take that answer."""
     asked = []
@@ -182,7 +197,7 @@ def test_each_answer_is_asked_for_once(page: Page, boss):
     _sign_in(page, boss)
     _all_decided(page)
     page.wait_for_timeout(1500)
-    for path in ("/receiver-policy", "/chat/config", "/rooms/config", "/compliance/me"):
+    for path in ("/receiver-policy", "/chat/config", "/rooms/config", "/calendar/config", "/compliance/me"):
         assert sum(url.endswith(path) for url in asked) == 1, (path, [u for u in asked if u.endswith(path)])
 
 
@@ -232,13 +247,14 @@ def test_after_a_late_no_the_row_stays_until_nobody_can_be_pressing(page: Page, 
 
 
 def test_a_group_with_nothing_but_empty_rows_has_no_heading(page: Page, boss):
-    chats, rooms = _Held(page, "chats"), _Held(page, "rooms")
+    chats, rooms, calendar = _Held(page, "chats"), _Held(page, "rooms"), _Held(page, "calendar")
     _sign_in(page, boss, "v2")
     _menu_is_there(page)
     heading = page.locator(f"{MENU} .nav-group-label", has_text="Collaborate")
     expect(heading).to_be_hidden()
     before = _tops(page)
     chats.give(False)
+    calendar.give(False)
     rooms.give(True)
     expect(heading).to_be_visible()
     after = _tops(page)
