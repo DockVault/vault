@@ -540,9 +540,10 @@ HELPERS = {"_serve_public_link_download": {"download_public_link"},
 # (The code that confirms an account's own address: tests/test_email_confirmation_admin.py; a contact request's hour
 # and day: tests/test_contacts.py; tries at an address, kept per account or per invitation:
 # tests/test_email_change_answers.py; the proofs a passkey's registration and its switch ask for:
-# tests/test_passkey_routes.py and tests/test_passkey_offer.py.)
+# tests/test_passkey_routes.py and tests/test_passkey_offer.py; the look-ups before a note is sent:
+# tests/test_notes_sent_encrypted.py.)
 PER_ACCOUNT = {"search_users", "_count_a_try_at_a_passkey", "_email_confirmation_limit", "_charge_contact_request",
-               "_count_address_try"}
+               "_count_address_try", "note_public_keys"}
 
 
 def _route_keys(monkeypatch, fn, kwargs, address):
