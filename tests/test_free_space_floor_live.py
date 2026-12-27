@@ -8,8 +8,9 @@ less than the floor free.
 
 - the storage panel reports the floor, above the free space;
 - a direct upload is answered 507, saying the free space and the floor, and stores nothing;
-- a chunked upload is refused at its start, before a byte is sent;
-- an upload link's upload is refused at its start, and reserves nothing of the link's room;
+- a chunked upload is refused at its start, before a byte is sent, saying what it needs and what can be used;
+- an upload link's upload is refused at its start, reserves nothing of the link's room, and its sender is told nothing
+  of the server's disk;
 - a copy and a move into another vault are answered 507, and the file stays where it was;
 - a folder copy is answered 507 before it makes a folder: the destination gains nothing;
 - an SFTP write is refused at its open, with the reason as its status, and stores nothing.
@@ -120,7 +121,9 @@ def test_a_chunked_upload_is_refused_at_its_start(admin, temp_vault):
     r = admin.post(f"/vaults/{temp_vault['id']}/uploads", json={
         "file_name": unique("floor") + ".bin", "total_size": 1024, "total_chunks": 1, "chunk_size": 1024})
     assert r.status_code == 507, r.text
-    assert r.json()["detail"].startswith(NEARLY_FULL)
+    # Its pieces and the finished file lie on the disk together for a moment: twice its size.
+    assert r.json()["detail"] == ("The vault's storage is nearly full. This upload needs 2.00 KB until it is stored, "
+                                  "and 0 B can be used. An administrator has to make room.")
     sessions = admin.get(f"/vaults/{temp_vault['id']}/uploads")
     assert sessions.status_code == 200 and sessions.json() == [], sessions.text
 
@@ -140,7 +143,8 @@ def test_an_upload_links_upload_is_refused_at_its_start_and_reserves_nothing(adm
         r = anon.post(f"/receivers/{link['token']}/upload-session",
                       json={"filename": unique("floor") + ".txt", "total_size": 1000, "total_chunks": 1})
         assert r.status_code == 507, r.text
-        assert r.json()["detail"].startswith(NEARLY_FULL)
+        assert r.json()["detail"] == ("This vault cannot take a file of this size at the moment. "
+                                      "Please tell the person who sent you this link.")
         assert psql(f"SELECT reserved_bytes FROM receivers WHERE id = '{link['id']}'") == "0"
         assert psql(f"SELECT count(*) FROM receiver_upload_sessions WHERE receiver_id = '{link['id']}'") == "0"
     finally:
