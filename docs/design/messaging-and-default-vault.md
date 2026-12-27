@@ -249,8 +249,8 @@ new Settings tab, Chat.
 deployment key (AES-256-GCM, a key per row derived with HKDF, the field and row bound in the AAD), as a Standard vault's
 files are. The deployment can therefore keep them for audit, apply retention, and hold, read and export them for a
 compliance case (`chat-holds-and-export.md`). They are protected in transit by TLS and at rest by the seal, not end to end: whoever runs the
-server with its `ENCRYPTION_KEY` can read them. Calls are encrypted between the two browsers (DTLS-SRTP), with the
-limit `docs/design/calls.md` section 4 states.
+server with its `ENCRYPTION_KEY` can read them. Calls are encrypted by the browsers of the people in them, frame by
+frame, with the limit `docs/design/calls.md` section 4 states.
 
 **Built so that end-to-end conversations can be added beside these without converting anything:**
 

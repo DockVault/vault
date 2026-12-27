@@ -10,7 +10,7 @@
 # and when you stop using it, remove its container: docker rm -f vault-call-relay (dockvault.py does so by itself).
 #
 # What it sees: the two network addresses of a call and how much was sent. Never the sound, the picture or a shared
-# screen: the browsers encrypt those end to end (DTLS-SRTP) before the relay gets them.
+# screen: the browsers encrypt those, frame by frame and with keys of the call, before the relay gets them.
 #
 # Network: it uses the host's network (Linux), so the addresses it hands the browsers are the host's own and no port
 # range has to be published. Open in the firewall: 3478 UDP and TCP, and the UDP range CALL_RELAY_MIN_PORT to

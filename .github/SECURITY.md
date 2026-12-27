@@ -379,12 +379,16 @@ design is in [docs/design/calls.md](../docs/design/calls.md).
 
 - **What nobody between the people can hear or see:** the sound, the pictures and a shared screen. Neither the vault
   nor the call relay nor a media server has the keys, and the vault stores none.
-- **What the vault still knows:** who calls whom, when, for how long, with video or not, who waits outside a call, and
-  the network addresses the browsers tell each other.
+- **What the vault still knows:** who calls whom, when, for how long, with video or not, and the network addresses the
+  browsers tell each other. Of a group call also who waits outside, who comes and goes when, and who shows a screen
+  since when. In a call through a media server the messages between the pages and that server go through the vault, all
+  but the sound and the pictures. The vault reads in them only what it needs to pass them on and keeps none, but whoever
+  controls it could read in them most of what the media server knows, listed below.
 - **What the call relay and whoever runs the media server can still see:** the network addresses of the people in a
-  call, when each of them sends and how much; a media server also how loud each of them is. From that it can be told
-  who speaks. A media server gets no names, only random ones made for the call. It can be run on the vault's own host,
-  or elsewhere, and is off until the operator turns it on.
+  call, when each of them sends and how much; a media server also how many there are, whose microphone, camera or screen
+  is on, how loud each of them is, and which kind of browser it is. From that it can be told who speaks. A media server
+  gets no names, only random ones made for the call. It can be run on the vault's own host, or elsewhere, and is off
+  until the operator turns it on.
 - **Whether somebody is in the middle.** The browsers' public keys pass through the vault. Somebody who controls the
   server could put keys of their own there. Up to six people in a call can find out: **Check this call** shows each of
   them eight digits, they read them aloud, and the others compare. If a number differs, somebody may be listening.

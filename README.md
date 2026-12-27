@@ -1643,8 +1643,9 @@ The [hardening guide](docs/guides/hardening.md#sign-in-passkeys-and-single-sign-
   decides, and OpenSSH 9.9 and later list it first). That is `SFTP_KEX_POLICY=default`;
   `SFTP_KEX_POLICY=pq-required` refuses clients that do not offer it (see `.env.example`).
 - **Calls:** the browsers in a call encrypt sound, pictures and a shared screen themselves, a group call through a
-  media server too. Their keys combine ML-KEM-1024 with P-384, last for one call and never reach the vault, the call
-  relay or the media server. What these can still see is who calls whom, when and how much, and network addresses:
+  media server too. Their secret keys combine ML-KEM-1024 with P-384, last for one call and never leave the browsers.
+  The vault still sees who calls whom and when; the call relay and the media server see network addresses, and when and
+  how much is sent:
   [`.github/SECURITY.md`](.github/SECURITY.md), "Calls: who can see what".
 - **Container hardening:** runs as a non-root user on a read-only root filesystem with no
   new privileges; login throttling and account lockout are built in.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure what calls cost a running deployment: the vault, its database, its cache and the call relay.
 
-A call's sound and picture go from browser to browser, encrypted by the browsers (WebRTC, DTLS-SRTP). The vault only
+A call's sound and picture go from browser to browser, encrypted by the browsers. The vault only
 rings, passes the browsers' setup messages and keeps the call's state, over its live socket and a few HTTP requests.
 The call relay (TURN, deploy/docker-compose.call-relay.yml) forwards the encrypted packets when two browsers cannot
 reach each other, and every packet while "Hide network addresses in calls" is on. So the questions are what the
