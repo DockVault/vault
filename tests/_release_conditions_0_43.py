@@ -90,9 +90,9 @@ SUMMARY = {
     "suites-of-notes-and-events": (
         "Where CRYPTO_ALLOWED_SUITES in .env is a list, 0.43.0 writes a line into its log at each start until the list "
         "also names dv-wrap-note-p384-gcm-v4, dv-wrap-notelink-p384-gcm-v4, dv-wrap-event-p384-gcm-v4, "
-        "dv-wrap-answer-p384-gcm-v4, dv-wrap-book-p384-gcm-v4, dv-wrap-roster-p384-gcm-v4 and dv-seal-item-key-v1. "
-        "Notes and events work all the same. Add them after the update: 0.42.0 does not start with them. Without the "
-        "line, or with default, there is nothing to do."),
+        "dv-wrap-answer-p384-gcm-v4, dv-wrap-book-p384-gcm-v4, dv-wrap-roster-p384-gcm-v4, "
+        "dv-wrap-notecopy-p384-gcm-v4 and dv-seal-item-key-v1. Notes and events work all the same. Add them after "
+        "the update: 0.42.0 does not start with them. Without the line, or with default, there is nothing to do."),
 }
 
 # Every condition of 0.43.0, in the order the release commit writes them on the edge.

@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import secrets
+import uuid
 
 from cryptography.hazmat.primitives import serialization as _s
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -25,8 +26,8 @@ def b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
-def key() -> str:
-    return b64(ne.WRAP_HEADER + secrets.token_bytes(ne.WRAP_BYTES - len(ne.WRAP_HEADER)))
+def key(header: bytes = ne.WRAP_HEADER) -> str:
+    return b64(header + secrets.token_bytes(ne.WRAP_BYTES - len(header)))
 
 
 def text(block: int = ne.SMALL_BLOCKS[0]) -> bytes:
@@ -36,6 +37,12 @@ def text(block: int = ne.SMALL_BLOCKS[0]) -> bytes:
 def sealed(block: int = ne.SMALL_BLOCKS[0], key_sha384: str = KEY_SHA384) -> dict:
     """As a page sends it, another one each time."""
     return {"key": key(), "text": b64(text(block)), "key_sha384": key_sha384}
+
+
+def copy(for_key: str, from_key: str = KEY_SHA384, block: int = ne.SMALL_BLOCKS[0], revision: int = 1) -> dict:
+    """The copy of an encrypted note as its sender's page makes it for the person whose key is ``for_key``."""
+    return {"id": str(uuid.uuid4()), "revision": revision, "sender_key_sha384": from_key,
+            "sealed": {"key": key(ne.COPY_WRAP_HEADER), "text": b64(text(block)), "key_sha384": for_key}}
 
 
 def kept(block: int = ne.SMALL_BLOCKS[0], revision: int = 1) -> dict:

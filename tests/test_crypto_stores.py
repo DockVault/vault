@@ -210,10 +210,8 @@ def test_every_kind_named_is_a_registry_kind():
 def test_every_wrap_kind_has_a_store_and_every_store_holds_a_wrap():
     usable = {k for k in _KEY_KINDS if any(s.usable for s in REGISTRY.of_kind(k))}
     assert {"wrap-direct", "wrap-team", "wrap-teampriv", "wrap-index", "wrap-linktoken", "envelope"} <= usable
-    # The browser's library makes and opens the key of a copy sent to somebody else; no page does yet, and no column
-    # takes one. Whoever adds the column takes the kind out here.
     without = sorted(k for k in usable if not crypto_stores.stores_of_kind(k))
-    assert without == ["wrap-notecopy"], \
+    assert without == [], \
         f"registry kinds that protect a key with no store in app/core/crypto_stores.py: {without}"
     for s in STORES:
         assert set(s.kinds) <= _KEY_KINDS, f"{s.table}.{s.column} holds {s.kinds}, which protect no key"
@@ -256,13 +254,15 @@ def test_a_header_store_names_the_purpose_or_version_member_its_kind_has_in_the_
     for s in header_stores:
         assert s.label_column is None and s.label_member is None, (s.table, s.column)
         assert (s.purpose is None) != (s.version_member is None), (s.table, s.column)
-        for kind in s.kinds:
+        given = (s.purpose, *s.more_purposes) if len(s.kinds) > 1 and s.purpose is not None else [s.purpose] * len(s.kinds)
+        assert len(set(given)) == len(given) == len(s.kinds), "a column of two kinds has nothing else that tells them"
+        for kind, purpose in zip(s.kinds, given):
             suites = REGISTRY.of_kind(kind)
             assert all(x.label is None for x in suites), f"{kind} has labels; {s.table}.{s.column} should read one"
             usable = [x for x in suites if x.usable]
             if s.purpose is not None:
                 purposes = {x.params["purpose"] for x in usable if "purpose" in x.params}
-                assert purposes == {s.purpose}, (s.table, s.column, kind, purposes)
+                assert purposes == {purpose}, (s.table, s.column, kind, purposes)
             else:
                 assert any(isinstance(x.params.get("version"), int) for x in usable), (s.table, s.column, kind)
 

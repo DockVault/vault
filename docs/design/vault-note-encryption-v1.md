@@ -232,8 +232,8 @@ hybrid form is defined**, and a reader MUST NOT accept one.
 
 ### 4.3 Which key a wrap is for
 
-The server keeps beside each wrap which key of the person it was made for, and tells the reader. It does so for the
-sender's key where that is another person's. A reader checks its own key against what it is told. A wrong key of the
+The server keeps beside each wrap which key of the person it was made for, and tells the reader. Of a copy it keeps who
+sent it: an account's key is set up once and never replaced, so that says which key the sender's was. A reader checks its own key against what it is told. A wrong key of the
 sender is not told apart from a changed text: both are `WRAP_FAILED`. For a hybrid wrap the caller may leave out the
 stored public key: the reader works out its own, and the wrap is bound to it.
 
@@ -244,11 +244,11 @@ a wrap and never a new text. It takes nothing back from whoever had the old key 
 ### 4.4 A wrap for somebody else
 
 The construction is section 4.1's, with two people in it: `P` is the sender's public key, `R` the recipient's, and `S`
-what their pairs agree on. The browser's library makes and opens one (`wrapKeyFor`, `unwrapKeyFrom`). **No page writes
-one in this version, and the server takes none.** `wrap-notecopy` is the first kind that has it, for a copy of a note
-sent to a person: the sender makes the copy's id and a new `K`, seals the text as the recipient's note (section 5, with
-the recipient as its owner), and wraps `K` for the recipient. Other features have kinds of their own
-(`vault-crypto-suite-registry.md`, section 9). These hold for all of them:
+what their pairs agree on. The browser's library makes and opens one (`wrapKeyFor`, `unwrapKeyFrom`). `wrap-notecopy`
+is the first kind that has it, for a copy of a note sent to a person: the sender makes the copy's id and a new `K`,
+seals the text as the recipient's note (section 5, with the recipient as its owner), and wraps `K` for the recipient
+(`sealNoteCopy`, `openNoteCopy`; section 8.6 has what the pages and the server do with one). Other features have kinds
+of their own (`vault-crypto-suite-registry.md`, section 9). These hold for all of them:
 
 - **Both keys are always stated.** The recipient's to a writer and the sender's to a reader are arguments nobody may
   leave out, for oneself too: a key that was not found would else become one's own, and the wrap open for nobody.
@@ -506,6 +506,26 @@ That is short for whoever runs the server or reads its database, whom this forma
 
 The library overwrites `K`, `Z`, `S`, the pre-shared key, what goes into a derivation, and the block, when a call
 ends, well or not. `unwrapKeyFrom` hands `K` to its caller, who overwrites it. The words themselves, and copies the browser makes of its own, no page can overwrite.
+
+### 8.6 A copy sent to somebody
+
+A readable note is sent as before. An encrypted one goes only as a copy its owner's page makes for one person:
+
+- **One look at that person.** `POST /notes/public-keys` answers for the people the sender may send to, and for
+  whoever sent the reader an encrypted note they still have, the name and the public key together. Of anybody else it
+  says nothing, for every reason alike. Its answers are counted, since they say who has a key.
+- **What the server checks:** the form (section 4's header of a copy, and the sizes), that the copy is of the note's
+  present revision, that it names the key the recipient's account has and the sender's own, that the setting is on, and
+  who may send to whom. It takes no readable copy of an encrypted note, whoever asks. It cannot check that the wrap
+  opens: a sender who writes nonsense sends a note that shows as damaged.
+- **The recipient needs an encryption key** and nothing more: they need not keep their own notes to themselves.
+- **Until it is added, it stays a copy.** The page opens it with the key of the person it shows as the sender. Where it
+  does not open, or the sender's account is gone and their key with it, the page says that the note could not be checked
+  and shows nothing of it, not even whom it is from by the server's word.
+- **Added, it is a note of its new owner,** written anew by their browser: under a new `K` for themselves, or readable
+  where administrators can read the notes they write, after the page has asked. `POST /notes/{id}/adopt` takes one of
+  the two, with the revision and the hash of the text that was opened, and refuses to move the copy as it is.
+- An older release can move it all the same. At its next start this one puts such a copy back among the received.
 
 ## 9. Vectors
 

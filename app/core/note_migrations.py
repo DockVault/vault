@@ -143,3 +143,14 @@ def keep_what_was_written_over(db) -> int:
         db.flush()
         db.expunge_all()
     return made
+
+
+def put_back_among_the_received(db) -> int:
+    """At each start, the copies that an older release let people add to their notes without opening them stand under
+    "Sent to me" again. Adding one seals it anew as its owner's (POST /notes/{id}/adopt), which such a release cannot.
+    Returns how many. The caller commits."""
+    from app.core import note_encryption as ne
+    from app.core.models import Note
+    return db.query(Note).filter(Note.sealed_at.isnot(None), Note.adopted.is_(True),
+                                 Note.sealed_key.startswith(ne.COPY_KEY_START, autoescape=True)).update(
+        {Note.adopted: False, Note.updated_at: Note.updated_at}, synchronize_session=False)

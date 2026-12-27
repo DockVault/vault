@@ -634,7 +634,7 @@ def test_the_placeholder_is_never_sent_to_anybody(w, ann):
     """Mutations: the refusal left out of sending, or of making a link: caught."""
     ben, one = person(w, name="ben"), encrypted(w, ann)
     got = ask(w, ann, "POST", f"/notes/{one}/send", recipient_user_id=str(ben))
-    assert reason(got) == "note_encrypted" and "cannot be sent" in got[1]["detail"]
+    assert reason(got) == "note_encrypted" and "Reload the page" in got[1]["detail"]
     w.blob = {"public_note_links_enabled": True}
     got = ask(w, ann, "POST", "/note-links", note_id=one, tag_id=str(uuid.uuid4()))
     assert reason(got) == "note_encrypted" and "Reload the page" in got[1]["detail"]

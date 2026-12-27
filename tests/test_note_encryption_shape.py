@@ -45,6 +45,7 @@ SMALLEST = ne.SMALL_BLOCKS[0]
 def test_the_constants_are_the_formats():
     part = ref.PARTS["note"]
     assert ne.WRAP_HEADER == ref.header(part.p384_suite, part.purpose)
+    assert ne.COPY_WRAP_HEADER == ref.header(ref.COPY.p384_suite, ref.COPY.purpose)
     assert ne.WRAP_BYTES == ref.P384_WRAP_BYTES == REGISTRY.by_name(part.p384_name).params["length"]
     # The fixed bytes, who has a copy, when it was saved, and the lengths of title, text and message (section 3).
     assert ne.BLOCK_FIXED_BYTES == 32 + 1 + 8 + 3 * 4

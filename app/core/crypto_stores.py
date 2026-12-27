@@ -24,7 +24,7 @@ names every column that looks like a store and is not one, with the kind of what
 
 ``tests/test_crypto_stores.py`` holds the list whole: every column a written rule over the models marks as
 wrapped material is a store, a store's label column, or in ``NOT_STORES``; every kind named is a registry kind;
-every wrap kind and the envelope kind has a store, but for a kind no column takes yet; every label the code writes into
+every wrap kind and the envelope kind has a store; every label the code writes into
 a store is a registry label of one of its kinds; and every purpose byte is the one the registry gives the store's kind.
 
 Only the standard library is imported here, as in the registry reader, so anything can read the list.
@@ -50,11 +50,11 @@ class Store:
     """One column that holds a wrap or an envelope.
 
     ``kinds`` are the registry kinds of what the column holds; a column holds more than one only where a label
-    tells them apart. ``label_column`` (and ``label_member``, for a JSON column) is where a ``LABEL`` store's
-    label is. ``purpose`` is the purpose byte of a ``HEADER`` store's header, and ``version_member``
-    the member that names a JSON value's version; a ``HEADER`` store has one of the two. ``entry_member`` is,
-    for a column that holds a JSON object of entries, the member of each entry that holds the wrap. ``id_column``
-    is where a ``SUITE_ID`` store's suite id is, and ``min_version`` the least header version of the suites its
+    or the purpose byte tells them apart. ``label_column`` (and ``label_member``, for a JSON column) is where a
+    ``LABEL`` store's label is. ``purpose`` is the purpose byte of a ``HEADER`` store's header (of its first kind,
+    ``more_purposes`` those of the kinds after it, in their order), and ``version_member`` the member that names a
+    JSON value's version; a ``HEADER`` store has one of the two. ``entry_member`` is, for a column that holds a JSON
+    object of entries, the member of each entry that holds the wrap. ``id_column`` is where a ``SUITE_ID`` store's suite id is, and ``min_version`` the least header version of the suites its
     rows may name (``id_store_holds``).
     """
 
@@ -66,6 +66,7 @@ class Store:
     label_column: Optional[str] = None
     label_member: Optional[str] = None
     purpose: Optional[int] = None
+    more_purposes: Tuple[int, ...] = ()
     version_member: Optional[str] = None
     entry_member: Optional[str] = None
     id_column: Optional[str] = None
@@ -135,10 +136,11 @@ STORES: Tuple[Store, ...] = (
               "id, never by a label; its kind column says which of the five kinds it is.",
     ),
     Store(
-        "notes", "sealed_key", ("wrap-note",), HEADER, CLIENT,
-        purpose=0x08,
+        "notes", "sealed_key", ("wrap-note", "wrap-notecopy"), HEADER, CLIENT,
+        purpose=0x08, more_purposes=(0x0f,),
         about="The key of a note its owner's browser encrypted, wrapped to the owner's own key, for one revision of "
-              "the note. The server checks the header and never opens it.",
+              "the note; or, of a copy somebody sent them and they have not added to their notes, wrapped to that key "
+              "by the sender's browser. The server checks the header and never opens it.",
     ),
     # What the calendar seals (docs/design/vault-calendar-encryption-v1.md, section 4).
     *(Store(table, column, (kind,), HEADER, CLIENT, purpose=purpose,

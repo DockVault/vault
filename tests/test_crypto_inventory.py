@@ -665,10 +665,10 @@ def test_a_suite_added_to_the_registry_is_judged_with_no_change_to_the_code(data
 def test_a_value_counted_as_unknown_makes_the_verdict_cannot_tell_never_meets():
     registry = _with(DUMMY_CNSA)
     [index_store] = [s for s in st.STORES if s.table == "vault_member_index_keys"]
-    # Each store of more than one kind: the member keys' and the version-3 wraps'.
+    # Each store of more than one kind: the member keys', a note's own key or a copy's, and the version-3 wraps'.
     shared_stores = [s for s in st.STORES if len(s.kinds) > 1]
     assert {(s.table, s.column) for s in shared_stores} == {("vault_member_keys", "encrypted_dek"),
-                                                            ("key_wraps", "blob")}
+                                                            ("notes", "sealed_key"), ("key_wraps", "blob")}
     cases = [(index_store, "default", _in_use())]
     cases += [(shared, "default", _in_use()) for shared in shared_stores]
     cases += [(shared, "cnsa2", _in_use(registry, {DUMMY_CNSA["name"]})) for shared in shared_stores]
@@ -783,7 +783,7 @@ def test_where_each_algorithm_stands_is_pinned_row_by_row_and_every_registry_alg
 
 def test_a_use_whose_store_holds_other_kinds_cannot_tell_while_that_store_holds_unknown_values():
     shared_stores = [s for s in st.STORES if len(s.kinds) > 1]
-    assert len(shared_stores) == 2
+    assert len(shared_stores) == 3
     for shared in shared_stores:
         suite = next(x for x in REG.of_kind(shared.kinds[0]) if x.usable)
         observed = [(shared, suite.name, 5), (shared, inv.UNKNOWN, 3)]

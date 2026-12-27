@@ -325,6 +325,7 @@ ROUTES = {
     "GET /notes": USER,
     "POST /notes": USER,
     "PUT /notes/encryption-choice": USER,
+    "POST /notes/public-keys": USER,
     "GET /notes/received": USER,
     "DELETE /notes/{note_id}": USER,
     "GET /notes/{note_id}": USER,

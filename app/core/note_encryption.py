@@ -19,6 +19,10 @@ from app.core.upload_attempt_header import V2_CONTENT_PREFIX
 WRAP_HEADER = b"DVZ2" + bytes([0x04, 0x08, 0x02, 0x61])
 # The same of a link's key, wrapped for whoever made the link.
 LINK_WRAP_HEADER = b"DVZ2" + bytes([0x04, 0x09, 0x02, 0x71])
+# The same of a copy's key, wrapped by whoever sends the copy for the person who gets it (section 4.4).
+COPY_WRAP_HEADER = b"DVZ2" + bytes([0x04, 0x0f, 0x02, 0xc1])
+# How every such wrap begins as it is kept: its version and purpose, in base64.
+COPY_KEY_START = base64.b64encode(COPY_WRAP_HEADER[:6]).decode("ascii")
 WRAP_BYTES = 165
 
 # The block that is encrypted (section 3): what it holds beside its fields, and the sizes it has.
@@ -105,16 +109,21 @@ def _decoded(value, what: str) -> bytes:
 def checked(key, text, characters: int, header: bytes = WRAP_HEADER) -> Sealed:
     """``key`` and ``text`` as a page sent them, both base64, as they are kept; ShapeError when they are not what a page
     writes, TooLong when a note of ``characters`` characters could not be that long. ``header``: of the wrapped key,
-    LINK_WRAP_HEADER for a link's."""
+    LINK_WRAP_HEADER for a link's, COPY_WRAP_HEADER for a copy's."""
     wrap = _decoded(key, "key")
     if len(wrap) != WRAP_BYTES or not wrap.startswith(header):
-        raise ShapeError("the key is not a note's key wrapped for its owner")
+        raise ShapeError("the key is not a note's key, wrapped as it is to be")
     raw = _decoded(text, "text")
     if not raw.startswith(TEXT_HEADER) or block_of(len(raw)) is None:
         raise ShapeError("the text is not a note's sealed text")
     if len(raw) > most_sealed_bytes(characters):
         raise TooLong("the text is longer than a note may be")
     return Sealed(key, raw)
+
+
+def is_copy(key) -> bool:
+    """Whether a note's kept ``key`` is a copy's: somebody sent the note, and its owner has not added it to theirs."""
+    return isinstance(key, str) and key.startswith(COPY_KEY_START)
 
 
 def digest(text: bytes) -> str:

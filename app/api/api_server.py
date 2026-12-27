@@ -75,6 +75,7 @@ from app.core import not_found_page
 from app.core import lock_wait
 from app.core import long_lists
 from app.core import made_aside
+from app.core import note_copies
 from app.core import opened_note
 from app.core import one_at_a_time
 from app.core.link_attempts import LOCKED_DETAIL, LinkAttempts
@@ -26465,8 +26466,33 @@ class NotesEncryptionChoice(BaseModel):
     choice: Literal["on", "later"]
 
 
+class NoteCopy(_NoteBody):
+    """The copy of an encrypted note, as its sender's browser made it (app/core/note_copies.py): a note of its own
+    with an id of its own, encrypted for the person it is sent to (``sealed.key_sha384`` names their key), what the
+    sender's own key was, and which ``revision`` of their note its words are."""
+    id: uuid.UUID
+    revision: int = Field(strict=True, ge=1, le=_INT4_MAX)
+    sealed: NoteSealed
+    sender_key_sha384: str = Field(pattern=r"^[0-9a-f]{96}$")
+
+
 class NoteSend(BaseModel):
     recipient_user_id: uuid.UUID
+    copy_: Optional[NoteCopy] = Field(None, alias="copy")       # of an encrypted note, and only of one
+
+
+class NoteAdopt(_NoteBody):
+    """What a received note that was encrypted becomes: the recipient's own encrypted note of the revision after
+    ``revision``, or a readable one."""
+    revision: int = Field(strict=True, ge=1, le=_INT4_MAX)
+    was_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")          # of the encrypted text that was opened
+    sealed: Optional[NoteSealed] = None
+    title: Optional[str] = None
+    body: Optional[str] = None
+
+
+class NotePeople(_NoteBody):
+    people: List[uuid.UUID] = Field(min_length=1, max_length=note_copies.PEOPLE_AT_ONCE)
 
 
 def _notes_denied_for_temp(current_user) -> bool:
@@ -26742,6 +26768,32 @@ async def list_received_notes(
     return _answer_long(db, "notes", query, Note, (Note.title, Note.body), page,
                         lambda _session, rows: [_note_dict(*row) for row in rows], current_user.id, request,
                         **_notes_with_sealed())
+
+
+@app.post("/notes/public-keys")
+async def note_public_keys(
+    body: NotePeople,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """What my browser needs before it encrypts a copy of a note for somebody, or opens one somebody sent me, for each
+    of ``people``: ``{"people": [{"id", "may", "name", "public_key", "key_sha384", "registered_after_admin_change"}]}``.
+    ``may``: whether I may send them a note. ``public_key`` is the public half of their encryption key in base64, null
+    when they have none. Of somebody I neither may send to nor hold an encrypted note from, all of it is null."""
+    if _notes_denied_for_temp(current_user):
+        raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
+    from app.core.rate_limiter import rate_limiter as _rl, RateLimiterUnavailable
+    # Without its count it would say of a whole directory who has a key: closed, then, when nobody can count.
+    try:
+        allowed, _, reset = _rl.check_rate_limit(
+            identifier=str(current_user.id), limit=note_copies.LIMIT, window=note_copies.WINDOW,
+            prefix="note_public_keys", fail_open=False)
+    except RateLimiterUnavailable:
+        raise HTTPException(status_code=503, detail="Sending notes is temporarily unavailable.")
+    if not allowed:
+        raise HTTPException(status_code=429, detail="Too many requests; please slow down.",
+                            headers={"Retry-After": str(retry_after_seconds(reset, note_copies.WINDOW))})
+    return {"people": note_copies.people(db, current_user, body.people)}
 
 
 @app.post("/notes")
@@ -27046,13 +27098,41 @@ async def delete_note(
 @app.post("/notes/{note_id}/adopt")
 async def adopt_note(
     note_id: uuid.UUID,
+    body: Optional[NoteAdopt] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Add a received note to my own notes (it becomes a normal, editable note of mine)."""
+    """Add a received note to my own notes (it becomes a normal, editable note of mine).
+
+    One that its sender encrypted for me is mine only once my browser wrote it anew: ``revision`` and ``was_sha256``
+    (the SHA-256 of the encrypted text) of the note that was opened, with ``sealed`` for my own key and the revision
+    after that one, or with ``title`` and ``body`` for a note that is readable from here on. Without them 409
+    ``note_encrypted``; 409 ``note_changed`` or ``note_key_changed`` as for a change of a note."""
+    from app.core import note_encryption
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
+    if body is not None and [body.sealed is None] * 2 != [body.title is not None, body.body is not None]:
+        raise _note_refused("note_two_texts", _NOTE_TWO_TEXTS, status.HTTP_400_BAD_REQUEST)
     n = _get_owned_note(db, current_user, note_id, to_change=True)
+    if n.sealed_at is not None and note_encryption.is_copy(n.sealed_key):
+        if body is None:
+            raise _note_refused("note_encrypted", "Only you can read this note. Reload the page to add it to yours.")
+        if body.revision != n.revision or not _is_text_of(n, body.was_sha256):
+            raise _note_changed(n)
+        if body.sealed is None:
+            # As for a note of one's own that is made readable: a lower limit keeps no text from its owner.
+            n.title, n.body = _clean_note_fields(
+                body.title, body.body,
+                max(_note_max_chars(db), note_encryption.block_of(len(n.sealed_text)) or 0))
+            _drop_sealed(n)
+            n.revision += 1
+        else:
+            sealed = _checked_sealed(db, body.sealed, _most_note_characters(db, n, True))
+            _refuse_another_key(db, current_user, body.sealed.key_sha384, revision=n.revision)
+            n.revision += 1
+            _make_encrypted(n, *sealed)
+    elif body is not None:
+        raise _note_changed(n)                          # added by another page, which wrote it anew
     n.adopted = True
     db.flush()
     db.refresh(n)
@@ -27060,6 +27140,29 @@ async def adopt_note(
     db.commit()
     _audit_change(db, current_user, "note_adopted", "note", note_id)
     return out
+
+
+def _checked_copy(db, sender, src, recipient, copy: NoteCopy) -> tuple:
+    """What a sender's browser made of their encrypted note ``src`` for ``recipient``, as it is kept, or the refusal of
+    it: the form of a copy, of the note as it is now, from the sender's key for the recipient's."""
+    from app.core import note_encryption, note_encryption_settings
+    if not note_encryption_settings.offered():
+        raise _note_refused("notes_encryption_off", "Notes that only you can read are turned off here.",
+                            status.HTTP_403_FORBIDDEN)
+    if copy.revision != src.revision:
+        raise _note_refused("note_changed", "This note was changed meanwhile. Nothing was sent.", revision=src.revision)
+    theirs = note_copies.key_of(db, recipient.id)
+    if theirs is None:
+        raise _note_refused("recipient_no_key", f"{recipient.username} has not set up an encryption key yet, so only "
+                                                "notes that administrators can read can be sent to them.")
+    if theirs != copy.sealed.key_sha384:
+        raise _note_refused("recipient_key_changed", "This note was prepared for another person. Nothing was sent. "
+                                                     "Reload the page.")
+    if note_copies.key_of(db, sender.id) != copy.sender_key_sha384:
+        raise _note_refused("note_key_changed", "Your encryption key is another one by now. Nothing was sent. "
+                                                "Reload the page.")
+    return _checked_sealed(db, copy.sealed, _most_note_characters(db, src, True),
+                           header=note_encryption.COPY_WRAP_HEADER)
 
 
 @app.post("/notes/{note_id}/send")
@@ -27071,13 +27174,20 @@ async def send_note(
     db: Session = Depends(get_db),
 ):
     """Send a SNAPSHOT COPY of my note to another user. They get their own editable copy under
-    "sent to me" (no live link, no cascade) and an in-app notification."""
+    "sent to me" (no live link, no cascade) and an in-app notification.
+
+    An encrypted note goes only as ``copy``, encrypted for that person in my browser from the ``revision`` it names:
+    without one 409 ``note_encrypted``, and ``copy`` of a readable note 409 ``note_readable``. Refused with a
+    ``reason`` too: ``notes_encryption_off`` (403), ``recipient_no_key``, ``recipient_key_changed``,
+    ``note_key_changed``, ``note_changed``, ``note_id_taken`` (409), ``note_not_sealed`` and ``note_too_long`` (400)."""
     from app.core.models import Note
     if _notes_denied_for_temp(current_user):
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
-    src = _get_owned_note(db, current_user, note_id)
-    if src.sealed_at is not None:
-        raise _note_refused("note_encrypted", "Only you can read this note, so it cannot be sent.")
+    src, made = _get_owned_note(db, current_user, note_id), body.copy_
+    if src.sealed_at is not None and made is None:
+        raise _note_refused("note_encrypted", "Only you can read this note. Reload the page to send it.")
+    if src.sealed_at is None and made is not None:
+        raise _note_refused("note_readable", "Administrators can read this note by now. Reload the page to send it.")
     title, text = src.title, src.body           # as they were read with that: later they may be the words that stand in
     if str(body.recipient_user_id) == str(current_user.id):
         raise HTTPException(status_code=400, detail="You cannot send a note to yourself")
@@ -27087,21 +27197,32 @@ async def send_note(
                                            standing=True)
     if recipient is None:
         raise HTTPException(status_code=404, detail="Recipient not found")
+    recipient_id = recipient.id
     sender_name = current_user.username or (current_user.email or "Someone")
-    copy = Note(owner_id=recipient.id, title=title, body=text,
-                sent_from_user_id=current_user.id, sent_from_name=sender_name, adopted=False)
+    copy = Note(owner_id=recipient_id, sent_from_user_id=current_user.id, sent_from_name=sender_name, adopted=False)
+    if made is None:
+        copy.title, copy.body = title, text
+    else:
+        copy.id, copy.revision = made.id, 1
+        _make_encrypted(copy, *_checked_copy(db, current_user, src, recipient, made))
     db.add(copy)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if made is None or db.query(Note.id).filter(Note.id == made.id).first() is None:
+            raise
+        raise _note_refused("note_id_taken", "There is a note with this id already. Nothing was sent.")
     # Best-effort in-app notification (separate session; never fails the send). The note TITLE is
     # sealed at rest (nenc1: in Note.title), so it must NOT be copied into the plaintext
     # notifications.body — the recipient opens the note via the deep link instead.
-    _notify_users([str(recipient.id)], "note_received", f"{sender_name} sent you a note",
+    _notify_users([str(recipient_id)], "note_received", f"{sender_name} sent you a note",
                   body="Open your notes to read it.", target="#notes")
     try:
         AuditLogger(db).log_action(
             action='note_send', status='success', user=current_user, resource_type='note',
             resource_id=str(note_id),
-            details={'recipient_user_id': str(recipient.id)},
+            details={'recipient_user_id': str(recipient_id)},
             ip_address=get_client_ip(request))
     except Exception:
         pass
@@ -40546,14 +40667,16 @@ def _backfill_note_content():
 
 def _set_encrypted_notes_right():
     """After an older release ran on them: no encrypted version waits beside a text it may not be of, and what was
-    written over an encrypted note is a note of its own. Best-effort: never block boot. The logic lives in
+    written over an encrypted note is a note of its own, and what was added unopened waits again. Best-effort: never block boot. The logic lives in
     app.core.note_migrations."""
     try:
         from app.core.database import get_db_context
-        from app.core.note_migrations import drop_versions_kept_beside, keep_what_was_written_over
+        from app.core.note_migrations import (
+            drop_versions_kept_beside, keep_what_was_written_over, put_back_among_the_received)
         with get_db_context() as db:
             drop_versions_kept_beside(db)
             made = keep_what_was_written_over(db)
+            put_back_among_the_received(db)
             db.commit()
             if made:
                 print(f"[OK] {made} text(s) written over encrypted notes by an older release kept as notes")

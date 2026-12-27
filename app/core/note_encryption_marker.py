@@ -4,7 +4,8 @@
 that makes the first note encrypted, removed by itself when none is left, at each start, by the pruner's pass and before
 downgrade-blockers answers. This module is its question, its words and the names of what reads such a note.
 
-A note whose encrypted version only stands beside its readable text does not hold it: the text is still the note.
+A note whose encrypted version only stands beside its readable text does not hold it: the text is still the note. One
+that was sent to somebody does, from the moment it is sent.
 """
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ REASON = ("People here have notes that were encrypted in their browser. A releas
           "them: each one appears as two lines of placeholder text, and what somebody writes there goes to the server "
           "unencrypted.")
 UNDO = ("Only the people themselves can undo it: ask each of them to turn encryption off for their notes, on the page "
-        "of their encryption key, or delete them. Or restore a backup taken before the first note was encrypted. "
+        "of their encryption key, or delete them, and to add the encrypted notes that were sent to them to their own "
+        "notes or delete them. Or restore a backup taken before the first note was encrypted. "
         "Started anyway under ALLOW_START_ON_NEWER_DATA, the encrypted notes are kept unread; when DockVault "
         "{version} or later runs again they are there as before, and what was written over them is a note of its own.")
 

@@ -3,7 +3,7 @@
 ``tests/note_reference.py`` is that document written as code; it made the vectors in
 ``tests/fixtures/crypto/note-copy-v1/``. The browser's library (``static/js/ecc_crypto.js``, run by
 ``tests/js/wrap_for_others.js``) reads every case and gives every refusal its answer at its step, and each of the two
-opens what the other wraps now. No page wraps for somebody else yet and the server takes no such wrap: a test says so.
+opens what the other wraps now.
 """
 
 from __future__ import annotations
@@ -192,11 +192,9 @@ def test_the_callers_bytes_stay_the_callers(seen):
     assert seen["kept"] == {"untouched": [True, True], "twice": [True, True], "wiped": True, "opened": True}
 
 
-def test_no_page_wraps_a_note_for_somebody_else_and_the_server_takes_none():
-    """The calendar's file is the one page that wraps for other people, and it has no word for a note's copy."""
+def test_the_calendar_is_the_one_page_that_wraps_a_bare_key_for_somebody_else():
+    """A note's copy is made whole, text and key together, by sealNoteCopy (tests/test_note_copies_js.py)."""
     pages = {p.name: p.read_text(encoding="utf-8") for p in (ROOT / "static" / "js").glob("*.js")
              if p.name != "ecc_crypto.js"}
     calls = {name for name, text in pages.items() if re.search(r"\b(?:un)?wrapKey(?:For|From)\(", text)}
     assert calls == {"calendar_keys.js"} and "notecopy" not in pages["calendar_keys.js"]
-    from app.core import crypto_stores
-    assert not [s for s in crypto_stores.STORES if ref.COPY.kind in s.kinds]
