@@ -980,6 +980,28 @@ def test_an_answer_the_others_could_not_see_goes_along_unseen(w):
     assert _answers(w, w.bob, one)["cyd"] == [("maybe", -1, None, 1)]
 
 
+@pytest.mark.parametrize("visible", [True, False])
+def test_which_answers_count_says_nothing_of_an_answer_that_is_not_shown(w, visible):
+    """The first revision whose answers count is 0 where one went along unseen: whoever read that knew that somebody
+    has answered. Mutation: as it is, for everybody: caught."""
+    def asked(answered):
+        series = _create(w, w.ada, w.bob, w.cyd, w.dan, times=WEEKLY, people_visible=False).id
+        if answered:
+            _answer(w, w.bob, series, 1)
+        people = [w.bob, w.cyd, w.dan]
+        one = _move(w, w.ada, series, 1, *people, in_series=people, people_visible=visible).id
+        return one, {name: _one(w, getattr(w, name), one)["asked_revision"] for name in ("ada", "bob", "cyd", "dan")}
+    _, without = asked(False)
+    one, answered = asked(True)
+    assert without == {"ada": 1, "bob": 1, "cyd": 1, "dan": 1}
+    assert answered == {"ada": 0, "bob": 0, "cyd": 1, "dan": 1}, "the organiser and whose own it is, for whom it counts"
+    if not visible:
+        assert _one(w, w.cyd, one)["invited"] is None
+    # Whoever answers anew has none of before, and does not learn whether another one has.
+    _answer(w, w.bob, one, 1, "no")
+    assert _one(w, w.bob, one)["asked_revision"] == 1
+
+
 @pytest.mark.parametrize("before, after, opens", [("server", "server", True), ("server", "nobody", False)])
 def test_the_vault_opens_a_note_that_went_along_only_where_it_may_open_the_event(w, before, after, opens):
     w.rule("choose_server")

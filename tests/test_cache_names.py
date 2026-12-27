@@ -30,7 +30,8 @@ def test_the_reader_sees_every_command_and_the_names_known_to_be_there():
     assert source.commands() <= {*source.COMMANDS, *NO_KEY}, "a command the reader does not know: does it name a key?"
     known = {"rate_limit:", "rate_limit:vault:", "rate_limit:ws_connect:", "publiclink_redeem_ip:", "sso:state:",
              "room_invitation_ip:", "security:failed_login:", "otp:", "receiver:wrong:", "login_phantom:", "signup_ip:",
-             "admin_access_refused_outside:", "upload_marker:v=", "sign_in_finish:"}
+             "admin_access_refused_outside:", "upload_marker:v=", "sign_in_finish:",
+             "calendar_bring_in:"}                       # a constant, given to a function another one runs
     assert known <= set(source.found())
 
 

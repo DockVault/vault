@@ -49,15 +49,22 @@ def _modules():
 
 @lru_cache(maxsize=1)
 def _by_name():
-    """({function's name: [(module, def)]}, {called name: [(module, call)]})."""
-    defs, calls = {}, {}
+    """({function's name: [(module, def)]}, {called name: [(module, call)]}, {handed on name: [(module, call)]}).
+
+    A function handed on with what it is to be given, ``run_to_end(work, db, LIMIT)``, stands in the third as the call
+    that comes of it, ``work(db, LIMIT)``."""
+    defs, calls, handed = {}, {}, {}
     for m in _modules().values():
         for node in ast.walk(m.tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 defs.setdefault(node.name, []).append((m, node))
             elif isinstance(node, ast.Call):
                 calls.setdefault(_called(node), []).append((m, node))
-    return defs, calls
+                for n, arg in enumerate(node.args[:-1], start=1):
+                    if isinstance(arg, (ast.Name, ast.Attribute)):
+                        call = ast.Call(func=arg, args=node.args[n:], keywords=node.keywords)
+                        handed.setdefault(_called(call), []).append((m, call))
+    return defs, calls, handed
 
 
 def _called(call):
@@ -130,7 +137,8 @@ def _parameter(m, function, name, seen):
     called = m.parents[function].name if method and function.name == "__init__" else function.name
     out, default = set(), dict(zip(names[len(names) - len(args.defaults):], args.defaults))
     default.update({a.arg: d for a, d in zip(args.kwonlyargs, args.kw_defaults) if d is not None})
-    for where, call in _by_name()[1].get(called, []):
+    _, calls, handed = _by_name()
+    for where, call in calls.get(called, []) + handed.get(called, []):
         if not _means(where, call, m, function, method, called):
             continue
         given = next((k.value for k in call.keywords if k.arg == name), None)
