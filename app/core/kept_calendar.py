@@ -79,7 +79,7 @@ LEFT_BODY = (
 
 # The version that goes, its times not yet written anew: every write of the calendar saves the event's row before its
 # times (calendar._write). Which of its times count, and that one is over as its end begins, as
-# case_calendar_access.within has it. The months of an event whose times the vault was not told stand as one time.
+# case_event_dates._within has it. The months of an event whose times the vault was not told stand as one time.
 TIMES_BODY = (
     f"\nBEGIN\n    IF TG_OP = 'UPDATE' AND NEW.revision = OLD.revision THEN RETURN NEW; END IF;\n{_TAKE_TURN}"
     f"    INSERT INTO {EVENT_TIMES} (case_id, through_id, event_id, starts_at, ends_at, told, all_day, gone_at)\n"

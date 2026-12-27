@@ -274,7 +274,7 @@ def _cover_gone(db, case, whose: List[uuid.UUID], had: set) -> set:
     it to its end, and of who had left, what they last saw. Only where a version of theirs takes place within the case's
     dates: an event that is there may come to do so yet, one that is gone never does."""
     from sqlalchemy import and_, func
-    from app.core import case_calendar_access as access
+    from app.core import case_event_dates as dates
     from app.core.models import (ComplianceCaseEvent as C, HeldCalendarEvent as K, HeldCalendarPastPerson as KL,
                                  HeldCalendarPerson as KP)
     last = _last_kept(whose).subquery()
@@ -288,7 +288,7 @@ def _cover_gone(db, case, whose: List[uuid.UUID], had: set) -> set:
             KP.user_id.in_(whose)):
         rows[p.event_id, p.user_id] = C(
             case_id=case.id, event_id=p.event_id, through_id=p.user_id, since=p.added_at,
-            until=p.kept_at if p.kept_reason != access.REPLACED else max(p.kept_at, ends.get(p.event_id) or p.kept_at))
+            until=p.kept_at if p.kept_reason != dates.REPLACED else max(p.kept_at, ends.get(p.event_id) or p.kept_at))
     for p in db.query(KL.event_id, KL.user_id, KL.since, KL.left_with, KL.key_revision, K.revision, K.changed_at).join(
             K, and_(K.id == KL.event_id, K.kept_at == KL.kept_at)).join(last, kept).filter(KL.user_id.in_(whose)):
         rows[p.event_id, p.user_id] = C(case_id=case.id, event_id=p.event_id, through_id=p.user_id, since=p.since,
@@ -299,7 +299,7 @@ def _cover_gone(db, case, whose: List[uuid.UUID], had: set) -> set:
     db.flush()
     for person in whose:
         its = {event: row for (event, who), row in rows.items() if who == person}
-        shown = access.keep_times(db, case, person, its)
+        shown = dates.keep_times(db, case, person, its)
         for event, row in its.items():
             row.times_kept_at = shown.get(event)
             if event not in shown:

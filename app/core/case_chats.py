@@ -228,6 +228,16 @@ def cases_telling(db, user_id) -> list:
                                                              ComplianceCase.notice_written_at.isnot(None))]
 
 
+def in_parts(model, spans, case):
+    """The messages (``model``: the live ones, or those a legal hold kept) of the parts ``spans`` of a conversation, each
+    (after which, up to which or None), that were written within the case's dates."""
+    from sqlalchemy import and_, or_
+    clause = or_(*[and_(model.seq > first, *([] if last is None else [model.seq <= last])) for first, last in spans])
+    bounds = ([model.created_at >= case.files_from] if case.files_from is not None else []) + \
+             ([model.created_at <= case.files_to] if case.files_to is not None else [])
+    return and_(clause, *bounds)
+
+
 # --------------------------------------------------------------------------- the approval
 
 def _places(db, whose: dict, *, stints: Optional[dict] = None) -> list:
@@ -271,7 +281,6 @@ def _places_gone(db, case, whose: dict) -> list:
     Each time a person was in one is read from the place kept as they left it, or the conversation went with them in it,
     and from its lines for who had left before the hold. Only the parts with a message within the case's dates."""
     from sqlalchemy import exists, func
-    from app.core import case_chat_access as access
     from app.core import kept_chats
     from app.core.models import (ChatConversation, HeldChatConversation as K, HeldChatMember as P,
                                  HeldChatMessage as M)
@@ -292,7 +301,7 @@ def _places_gone(db, case, whose: dict) -> list:
             had = out.get((conv, PERSON, person, first), 0)
             out[conv, PERSON, person, first] = None if None in (had, last) else max(had, last)
     return [(*key, last) for key, last in out.items() if db.query(M.id).filter(
-        M.conversation_id == key[0], access._in_parts(M, [(key[3], last)], case)).first() is not None]
+        M.conversation_id == key[0], in_parts(M, [(key[3], last)], case)).first() is not None]
 
 
 def _group_seqs(db) -> dict:

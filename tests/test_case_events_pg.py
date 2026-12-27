@@ -321,7 +321,7 @@ def test_of_a_version_outside_the_dates_it_is_noted_that_it_was(w):  # noqa: F81
     (timedelta(hours=15), timedelta(days=1), False), (timedelta(hours=15, seconds=1), timedelta(days=1), True),
     (timedelta(0), timedelta(hours=9), True), (timedelta(0), timedelta(hours=9, seconds=1), False)])
 def test_a_time_is_over_as_its_end_begins(w, ends, first, counts):  # noqa: F811
-    """As the case reads it (case_calendar_access._within): until midnight is not in the next day, and what has no
+    """As the case reads it (case_event_dates._within): until midnight is not in the next day, and what has no
     length is in the moment it has."""
     from app.core import case_calendar_access as cca
     case, start = _case(w, w.bob), core.DAY + timedelta(hours=9)

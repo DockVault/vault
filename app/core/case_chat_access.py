@@ -47,19 +47,11 @@ def parts(db, case, conversation_id=None) -> dict:
     return out
 
 
-def _in_parts(model, spans, case):
-    from sqlalchemy import and_, or_
-    clause = or_(*[and_(model.seq > first, *([] if last is None else [model.seq <= last])) for first, last in spans])
-    bounds = ([model.created_at >= case.files_from] if case.files_from is not None else []) + \
-             ([model.created_at <= case.files_to] if case.files_to is not None else [])
-    return and_(clause, *bounds)
-
-
 def _messages(db, case, conversation_id, spans, now) -> list:
     """[live query, kept query] of the messages of one conversation the case reads. A message is in one of them."""
     from app.core.models import ChatMessage as L, HeldChatMessage as K
-    return [db.query(L).filter(L.conversation_id == conversation_id, _in_parts(L, spans, case)),
-            db.query(K).filter(K.conversation_id == conversation_id, _in_parts(K, spans, case),
+    return [db.query(L).filter(L.conversation_id == conversation_id, case_chats.in_parts(L, spans, case)),
+            db.query(K).filter(K.conversation_id == conversation_id, case_chats.in_parts(K, spans, case),
                                ~kept_chats.purgeable(K.conversation_id, now))]
 
 
