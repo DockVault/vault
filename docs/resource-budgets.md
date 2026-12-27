@@ -9,44 +9,46 @@ Produced by `scripts/measure_transfer_budget.py`. Re-run it after any change to 
 
 ## Which size for whom
 
-Measured with 0.41.0 on two processor cores. "Opens at once" is the first minute: so many pages open within three
-seconds, in a vault that holds the data of a hundred people, and the time is the longest that anything on one of them
-had to wait. When they all come back at once after a restart, it is up to ten seconds more. "Works for a while" is a
-size that held for the time in the row: nothing was restarted. "We advise" is what to give, with room for a busier
-day. The first number of a size is the limit of the vault's container (`mem_limit` in the compose file), the second the
-memory of everything together: the vault, its database and Redis. Each ran alone on the server, except the hundred at
-work: a second vault ran beside them.
+Measured with 0.41.0 on two processor cores, the business of 100 on four, each alone on the server. "Opens at once" is
+the first minute: so many pages open within three seconds, in a vault that holds the data of a hundred people and has
+the memory we advise, and the time is the longest that anything on one of them had to wait, in the slowest of six
+tries. When they all come back at once after a restart, it is up to ten seconds more: the vault needs about seven to
+start. "Works for a while" is a size that held for the time in the row: nothing was restarted. "We advise" is what to
+give, with room for a busier day. The first number of a size is the limit of the vault's container (`mem_limit` in the
+compose file), the second the memory of everything together: the vault, its database and Redis.
 
 | For | What went on | Opens at once | Works for a while | We advise | A server with |
 |---|---|---|---|---|---|
 | One person | the same as a family | as a family | as a family | 400 / 552 MiB | 1 GB |
-| A family | 5 people with a phone and a laptop each: photos, long videos, a public link; no SFTP | 10 pages: 3 s | 336 / 488 MiB, 15 minutes | 400 / 552 MiB | 1 GB |
-| A team of five | the same, and a program that copies files by SFTP | 10 pages: 3 s | 448 / 600 MiB, 15 minutes | 512 / 728 MiB | 1 GB |
-| An office of 25 | 25 people at work, 25 more open pages, a program that copies both ways by SFTP without a pause | 50 pages: 17 s | 512 / 810 MiB, 15 minutes | 512 MiB / 1 GiB | 2 GB |
-| An office with very busy hours | the hour described below | 100 pages: 42 s | 640 / 979 MiB, 18 minutes | 768 MiB / 1.3 GiB | 2 GB |
-| A business of 100 | 100 people who all work without a pause, 100 more open pages, copies both ways by SFTP | 100 pages: 37 s | 1 GiB / 1.4 GiB, 8 minutes, twice | 1 GiB / 2 GiB, four cores | 4 GB |
+| A family | 5 people with a phone and a laptop each: photos, long videos, a public link; no SFTP | 10 pages: 4 s | 336 / 488 MiB, 15 minutes | 400 / 552 MiB | 1 GB |
+| A team of five | the same, and a program that copies files by SFTP | 10 pages: 4 s | 448 / 600 MiB, 15 minutes | 512 / 728 MiB | 1 GB |
+| An office of 25 | 25 people at work, 25 more open pages, a program that copies both ways by SFTP without a pause | 50 pages: 22 s | 512 / 787 MiB, 15 minutes, twice | 512 MiB / 1 GiB | 2 GB |
+| An office with very busy hours | the hour described below | 100 pages: 55 s | 640 / 954 MiB, 21 minutes | 768 MiB / 1.3 GiB | 2 GB |
+| A business of 100 | 100 people who all work without a pause, 100 more open pages, copies both ways by SFTP | 100 pages: 49 s | 1 GiB / 1.3 GiB, 18 minutes, three times | 1 GiB / 2 GiB, four cores | 4 GB |
 | An enterprise | not measured | | | 4 GiB for the vault, as the shipped compose files give it | |
 
-- **A hundred people who are all busy at once** fit in this memory, but not well on two cores. Their two long lists,
-  the chats and "Shared with me", came half of the time only after 18 to 27 seconds, and about one chat list in five
-  was answered "busy", which the page asks again by itself. The rest took one and a half to three seconds half of the
-  time. A hundred people of whom a few work at a time are nearer to the office.
+- **A hundred people who are all busy at once** fit in this memory, but not well, on two cores or on four. What they
+  wait for is their two long lists. The chats came half of the time only after more than 30 seconds, "Shared with me"
+  after more than 50. About half of these lists were answered "busy", which the page asks again by itself, and of
+  "Shared with me" one in six to almost one in three had not come after a minute. The rest took one to three seconds
+  half of the time. A hundred people of whom a few work at a time are nearer to the office: there the chats took about
+  one second and "Shared with me" one to three.
 - **More cores help less than one would think.** The web server is one process, and its work on requests stays at about
-  one core however many there are. With four cores instead of two the hundred had their answers about a fifth sooner,
-  measured shortly before the last changes of this release. The compose files let the vault use two (`cpus: 2.0`), so
-  four take a change there. A server with one core needs `cpus: 1.0`: Docker does not start the vault otherwise.
+  one core however many there are. With four cores instead of two the hundred had about an eighth more answers in the
+  same time, and waited as long for their two long lists. The compose files let the vault use two (`cpus: 2.0`), so four
+  take a change there. A server with one core needs `cpus: 1.0`: Docker does not start the vault otherwise.
 - **The family and the team of five also work on one processor core**, with the database and Redis on that same core.
   Measured for ten minutes each, with the memory we advise: nothing was stopped or refused for want of room, and a
   sign-in took 0.19 seconds instead of 0.14. A page's own requests came within 0.6 seconds for the family and 1.5 for
   the team. What takes longer is several large transfers at once: while the team's program copied both ways by SFTP, a
   video of 700 MB went up in 163 seconds, on two cores in 51.
-- In the first three rows the database had 128 MiB and Redis 24. With SFTP the database came to 121 of its 128, so
+- In the first three rows the database had 128 MiB and Redis 24. With SFTP the database came to 122 of its 128, so
   there we advise 192. In the other rows the two were not held to a size, and what they needed at most is counted.
 - From 396 MiB on, or 510 with the SFTP server, the check of a password also waits until its own memory is free (Signing
   in, below). A smaller vault can meet a full moment without that room.
 - A vault takes ten sign-ins a minute from one address. Where 25 people or more come from one address, as from one
   office, raise `RATE_LIMIT_API_AUTH`. In the runs of the hundred, 25 signed in within a minute, from 11 addresses.
-- A folder with some hundred thousand files took 5 to 19 seconds to open in the office's run.
+- A folder with 34,000 files took about 20 seconds to open in the office's runs, and up to a minute at the worst moment.
 - For an enterprise, start with that and look at what your vault takes with your own work.
 - The relay for calls takes 24 MiB more, and the administration's own process about 140 MiB in the vault's container
   while it runs on demand.
@@ -489,13 +491,14 @@ of 10 such commands went through in 640 MiB; in 512 and in 448 MiB, 10 of 10 fou
 quiet vault of 512 MiB they go through. And 448 MiB have 64 places for connections where 512 have 137 (Connections,
 below), so a crowd that opens the page at once waits longer.
 
-What it does not yet do is count everything at once. An ordinary office stays far from the limit: 25 people at work, 25
-more open pages and a program that copied files both ways by SFTP held in 512 MiB, and 52 MiB were left at the worst
+What it does not yet do is count everything at once. An ordinary office stays within the limit: 25 people at work, 25
+more open pages and a program that copied files both ways by SFTP held in 512 MiB, and 39 MiB were left at the worst
 moment. A very busy hour is more: over a hundred people connected, some of them at work and three in a call, visitors who
 download large files from public links the whole time, a program that copies hundreds of files by SFTP, a large upload,
 the export of a folder and a sign-in every 15 seconds. For that 512 MiB are too little: the vault can restart in the
-middle of it, and is back within about ten seconds. In 640 MiB it passed, with 32 MiB left at the worst moment, and many
-of the visitors were told to try again a little later. So where hours like this are usual, give the vault 768 MiB.
+middle of it, and is back within about ten seconds. In 640 MiB it passed, with 31 MiB left at the worst moment, and many
+of the visitors were told to try again a little later. So where hours like this are usual, give the vault 768 MiB:
+there 96 were left.
 
 Every place the vault hashes or checks a password takes a turn (`app/core/hash_slots.py`): sign-ins on the web and
 over SFTP, a device's credential, temporary credentials and their passcodes, vault passwords, a file's own password,
