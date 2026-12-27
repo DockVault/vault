@@ -258,6 +258,8 @@ _BY_ARGUMENT = {("activity.js", "key"): r"storeSet\('([^']+)'", ("live.js", "key
                 ("call_dock.js", "key"): r"const \w+_KEY = '([^']+)'",
                 ("tab-store.js", "name"): r"'(dv_vault_receipts|dv_remembered)'",
                 ("quiet-sign-in.js", "key"): r"const \w+_KEY = '([^']+)'",
+                ("notes-encrypted.js", "key"): r"const \w+_KEY = '([^']+)'",    # written again, emptied
+                ("calendar.js", "place"): r"const SEEN = '([^']+)'",        # and the account's id behind it
                 ("app.js", "key"): None}                                    # storage.setItem, found as any other
 
 

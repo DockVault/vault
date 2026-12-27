@@ -191,7 +191,7 @@ for (const times of [0, 1, 2]) {
 }
 const closed = [];
 global.NotesPage = { dialogsClosed: () => closed.push('notes') };
-global.closeFilePreview = global.clearCredentialInputsOnClose = () => {};
+global.closeFilePreview = global.clearCredentialInputsOnClose = global.forgetNamesAskedAbout = () => {};
 global.window = {};
 document.getElementById = () => null;
 closeModal(); out.closed = closed;

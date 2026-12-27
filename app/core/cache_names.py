@@ -10,7 +10,9 @@ from __future__ import annotations
 
 BEGINNINGS = (
     # What is counted, each for a limit or a lock.
-    "address_try:", "admin_access_refused_outside:", "chat_call:", "chat_call_alive:", "chat_call_check:",
+    "address_try:", "admin_access_refused_outside:", "calendar_answer:", "calendar_busy:", "calendar_keys:",
+    "calendar_own:", "calendar_public_keys:", "calendar_read:", "calendar_save:",
+    "chat_call:", "chat_call_alive:", "chat_call_check:",
     "chat_call_config:", "chat_call_list:", "chat_call_secrets:",
     "chat_change:", "chat_create:", "chat_files:", "chat_presence:", "chat_read:", "chat_search:", "chat_send:",
     "chat_signal:", "chat_typing:", "contact_lookup:", "contact_lookup_ip:", "contact_request_day:",

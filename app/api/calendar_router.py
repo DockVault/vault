@@ -452,7 +452,7 @@ async def bring_events_in(body: BroughtEvents, request: Request, current_user: U
     as they were named. One such request is worked on at a time, whoever sends it."""
     account = str(current_user.id)
 
-    def save():
+    def bring_in():
         done = _run(db, current_user, None, lambda: cal.bring_in(
             db, current_user, [(one.id, one.save(), one.shows_as) for one in body.events], scope=_scope(db)))
         if not done.again:
@@ -461,7 +461,7 @@ async def bring_events_in(body: BroughtEvents, request: Request, current_user: U
         return {"ids": [str(id_) for id_ in done.ids]}
     await off_loop.run_to_end(_run, db, current_user, BRING_IN_LIMIT, db.rollback)     # who waits holds no connection
     async with calendar_lists.BROUGHT_IN.turn(account):
-        return await off_loop.run_to_end(save)
+        return await off_loop.run_to_end(bring_in)
 
 
 def _record(db, request, user, action: str, details: dict) -> None:

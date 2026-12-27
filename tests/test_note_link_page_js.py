@@ -168,6 +168,6 @@ def test_the_links_there_were_open_as_before(seen):
 def test_the_page_loads_the_whole_library_before_its_own_script():
     """What the library is made of too: without those files it opens nothing (the harness runs what the page names)."""
     html = (ROOT / "static" / "note-link.html").read_text(encoding="utf-8")
-    scripts = re.findall(r'<script src="/static/js/([\w-]+)\.js\?v=\w+" integrity="sha384-[^"]{64}" defer></script>',
+    scripts = re.findall(r'<script src="/static/js/([\w-]+)\.js\?h=\w+" integrity="sha384-[^"]{64}" defer></script>',
                          html)
     assert set(scripts[-4:-2]) == {"crypto_suites", "crypto_providers"} and scripts[-2:] == ["ecc_crypto", "note-link"]

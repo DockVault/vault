@@ -132,6 +132,7 @@ const did = [], _pageEnded = false, window = { dispatchEvent() {} };
 let _appShown, _signingIn;
 class CustomEvent {}
 const _signInHoldEnd = () => {}, EncryptedNotes = { nobodyHere: () => did.push('cleared') };
+const SideMenu = { pageShown() {} };
 const document = { querySelectorAll: () => [], getElementById: (id) => ({ classList: { add: () => did.push(id) } }) };
 %s
 showScreen('dashboard-screen'); showScreen('login-screen');

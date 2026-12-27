@@ -748,7 +748,7 @@ the person and the browser, which asks; with its question for a new vault's pass
 with their time. One may name a file or a person. They are kept in the page's memory only, never in the browser's
 storage and never sent to the server, and go at sign-out and when the page is closed or loaded again.
 
-**New in 0.43.0:** for a person with encrypted notes, `dv-note-revisions:<account id>` in local storage: the id of each
+**New in 0.43.0:** for a person with encrypted notes, `dv-note-revisions:` and the account's id, in local storage: the id of each
 encrypted note this browser opened or saved, the last revision it saw of it and the first 16 bytes of the SHA-256 of
 that revision's encrypted text, at most 5,000. By it the page tells when the vault sends an older version of a note, or
 another one under the same number. It stays after signing out, or it would tell nothing at the next sign-in.
@@ -756,7 +756,7 @@ Whoever uses the browser next can read from it that this account has encrypted n
 often each was changed; never a title, a text or a time. Deleting a note removes its line; clearing the site's data in
 the browser removes them all. The opened titles and texts are in the page's memory only and go when the encryption key
 is locked, at sign-out and when the page is closed.
-`dv-note-yes:<account id>`, also in local storage, says that this person chose in this browser to encrypt their notes.
+`dv-note-yes:` and the account's id, also in local storage, says that this person chose in this browser to encrypt their notes.
 While notes from before are still to be encrypted, it holds each one's id and the SHA-256 of its title and text, so that
 nothing else is encrypted as written by them. A hash goes once its note is encrypted or deleted, and all of them at
 sign-out and whenever the sign-in screen is shown, since a short text could be guessed from it; the choice itself stays

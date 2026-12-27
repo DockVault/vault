@@ -60,7 +60,7 @@
     }
     class Out extends Error {}                  // one event that is left out; its message is a word of WHY
 
-    // What Windows and Outlook call time zones, as the Unicode CLDR has them (docs/third-party/unicode).
+    // What Windows and Outlook call time zones, as the Unicode CLDR has them (docs/third-party/LICENSE-unicode).
     const WINDOWS = new Map([
         'Dateline Standard Time=Etc/GMT+12|UTC-11=Etc/GMT+11|Aleutian Standard Time=America/Adak|',
         'Hawaiian Standard Time=Pacific/Honolulu|Marquesas Standard Time=Pacific/Marquesas|',

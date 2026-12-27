@@ -161,7 +161,7 @@ class World:
                 self.gen.close()
         monkeypatch.setattr(case_export, "ExportStream", Exported)
         monkeypatch.setattr(case_export, "claim", lambda *a, **k: (
-            SimpleNamespace(number="7", id=1), SimpleNamespace(id=uuid.uuid4()), [], []))
+            SimpleNamespace(number="7", id=1), SimpleNamespace(id=uuid.uuid4()), [], [], []))
         monkeypatch.setattr(S, "_current_session_hash", lambda request: "h")
 
         def export(request):

@@ -1396,14 +1396,14 @@ async def _calendar_answer(db, case_id, user, size: int, make, *, person_id=None
     process, and in the memory they share (app/core/calendar_lists.py). A refusal is recorded in the same thread."""
     from app.core import calendar_lists, case_access
 
-    def made() -> dict:
+    def calendar_read_of_the_case() -> dict:
         limit_statements(db)
         try:
             return make()
         except case_access.Refused as refused:
             _read_refused(db, case_id, user, refused, **(
                 {"resource_type": "calendar", "resource_id": person_id} if person_id is not None else {}))
-    answer = await calendar_lists.answer(db, user.id, size, made)
+    answer = await calendar_lists.answer(db, user.id, size, calendar_read_of_the_case)
     answer.headers["Cache-Control"] = "no-store"
     return answer
 

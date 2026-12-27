@@ -6,13 +6,11 @@
     --cal-teal: #0f766e; --cal-blue: #3b5bdb; --cal-plum: #8a3ea8;
     --cal-amber: #b45309; --cal-rose: #be2a4b; --cal-grey: #5f6774;
     --cal-hour: 52px;
-    --cal-on: #fff;
     font-size: var(--text-sm);
 }
 [data-theme="dark"] .cal {
     --cal-teal: #2dd4bf; --cal-blue: #8ea2ff; --cal-plum: #d59bea;
     --cal-amber: #f5a524; --cal-rose: #fb8198; --cal-grey: #a9b1bc;
-    --cal-on: #0b1220;
 }
 .cal-k-teal { --k: var(--cal-teal); }
 .cal-k-blue { --k: var(--cal-blue); }
@@ -90,9 +88,9 @@
 .cal .cal-mini-days .is-out { color: var(--text-tertiary); }
 .cal .cal-mini-days .is-in { background: var(--brand-glow); color: var(--text-primary); }
 .cal .cal-mini-days .is-today {
-    border-radius: var(--radius-md); background: var(--brand-strong); color: #fff; font-weight: 600; opacity: 1;
+    border-radius: var(--radius-md); background: var(--brand-fill); color: var(--brand-fill-ink);
+    font-weight: 600; opacity: 1;
 }
-[data-theme="dark"] .cal .cal-mini-days .is-today { background: var(--brand-secondary); color: var(--cal-on); }
 .cal-mini-days .has::after {
     content: ""; position: absolute; bottom: 2px; left: 50%; width: 3px; height: 3px; margin-left: -1.5px;
     border-radius: 50%; background: currentColor; opacity: .7;
@@ -118,7 +116,7 @@
 .cal .cal-head:hover:not(:disabled) { background: var(--surface-1); }
 .cal .cal-head:disabled { opacity: 1; cursor: default; }
 .cal-head b { margin-right: .3rem; font-size: var(--text-xl); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-primary); }
-.cal .cal-head.is-today { box-shadow: inset 0 2px 0 var(--brand-secondary); color: var(--brand-secondary); }
+.cal .cal-head.is-today { box-shadow: inset 0 2px 0 var(--brand-secondary); color: var(--brand-words); }
 .cal-head.is-today b { color: inherit; }
 .cal-bands {
     grid-auto-rows: minmax(24px, auto); max-height: 132px; padding: 3px 0; overflow-y: auto; scrollbar-width: none;
@@ -197,9 +195,8 @@
 .cal .cal-ev:focus-visible, .cal .cal-band:focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: 0; }
 .cal .cal-join {
     display: inline-flex; align-items: center; min-height: 24px; padding: 0 .55rem; border: 0; border-radius: var(--radius-sm);
-    background: var(--brand-strong); color: #fff; font-size: 11px; font-weight: 600; cursor: pointer;
+    background: var(--brand-fill); color: var(--brand-fill-ink); font-size: 11px; font-weight: 600; cursor: pointer;
 }
-[data-theme="dark"] .cal .cal-join { background: var(--brand-secondary); color: var(--cal-on); }
 .cal-slot .cal-join { position: absolute; right: 6px; bottom: 4px; }
 
 /* moving: the lower edge makes it longer, and what is held is drawn where it would be */
@@ -228,8 +225,7 @@
 }
 .cal-date:hover { background: var(--surface-2); }
 .is-out .cal-date { color: var(--text-tertiary); }
-.is-today .cal-date { background: var(--brand-strong); color: #fff; font-weight: 600; }
-[data-theme="dark"] .is-today .cal-date { background: var(--brand-secondary); color: var(--cal-on); }
+.is-today .cal-date { background: var(--brand-fill); color: var(--brand-fill-ink); font-weight: 600; }
 .cal .cal-line {
     display: flex; align-items: center; gap: .35rem; width: 100%; height: 19px; margin: 0 0 1px; padding: 0 .3rem; overflow: hidden;
     border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-primary);
@@ -258,7 +254,7 @@
     background: color-mix(in srgb, var(--surface-1) 70%, var(--surface-0));
 }
 .cal-agenda h3:first-child { border-top: 0; }
-.cal-agenda h3.is-today { color: var(--brand-secondary); }
+.cal-agenda h3.is-today { color: var(--brand-words); }
 .cal-rows { margin: 0; padding: 0; list-style: none; }
 .cal-agenda-row {
     position: relative; display: grid; grid-template-columns: auto 3px minmax(0, 1fr) auto; gap: .75rem; align-items: center;
@@ -290,7 +286,7 @@
 }
 .cal-strip b { display: block; margin-top: .1rem; font-size: 17px; font-weight: 600; color: var(--text-primary); }
 .cal .cal-strip .is-in { background: var(--brand-glow); }
-.cal .cal-strip .is-today, .cal .cal-strip .is-today b { color: var(--brand-secondary); }
+.cal .cal-strip .is-today, .cal .cal-strip .is-today b { color: var(--brand-on-tint); }
 .cal-strip .has::after {
     content: ""; position: absolute; bottom: 4px; left: 50%; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: currentColor;
 }

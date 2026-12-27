@@ -28,6 +28,8 @@ WITHOUT = {
 MADE = (re.compile(r"^(?:const|let|var|class|function\*?|async function)\s+([A-Za-z_$][\w$]*)", re.M),
         re.compile(r"\b(?:window|globalThis|self|root|global)\.([A-Z][\w$]*)\s*=[^=]"))
 NOT_CODE = re.compile(r"/\*.*?\*/|(?<![:\\\"'`/])//[^\n]*|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"", re.S)
+# A method where it is written, `inTurn(one, step) {`: a name of its own object's, not one that another file makes.
+METHOD = re.compile(r"^(\s+(?:(?:async|static|get|set)\s+)*)[A-Za-z_$][\w$]*(?=\([^()\n]*\)\s*\{)", re.M)
 
 
 def _made_by():
@@ -48,7 +50,7 @@ def _missing(page, html, scripts=SCRIPTS):
     loaded, made = _loads(html), _made_by()
     found = set()
     for script in loaded:
-        code = NOT_CODE.sub(" ", scripts[script])
+        code = METHOD.sub(r"\1", NOT_CODE.sub(" ", scripts[script]))
         for word in set(re.findall(r"(?<![\w$.])(?:window\.|globalThis\.|self\.)?([A-Za-z_$][\w$]*)", code)):
             makers = made.get(word)
             if (not makers or makers & set(loaded) or (page, script, word) in WITHOUT
