@@ -1158,6 +1158,24 @@ it never replaces a published image with a local build. The `build:` path stays 
 files, so you can always build your own (modified) image, which the AGPL license requires you be
 able to do.
 
+### Upgrading to 0.43.0
+
+- **Move the checkout first:** `git fetch --tags && git checkout v0.43.0`, then `python dockvault.py update`.
+- **People get a calendar at the first start.** To leave it off, write `CALENDAR_ENABLED=false` into `.env` before the
+  update. As shipped, administrators can read an event unless whoever makes it chooses otherwise: **Who can open
+  events** under Settings, Chats and rooms sets it for everybody.
+- **If `.env` has a list in `CRYPTO_ALLOWED_SUITES`,** add these seven names after the update, not before:
+  `dv-wrap-note-p384-gcm-v4`, `dv-wrap-notelink-p384-gcm-v4`, `dv-wrap-event-p384-gcm-v4`,
+  `dv-wrap-answer-p384-gcm-v4`, `dv-wrap-book-p384-gcm-v4`, `dv-wrap-roster-p384-gcm-v4` and `dv-seal-item-key-v1`.
+  Until then notes and events work, and the log has a line about it at each start.
+- **To go back to 0.42.0, these have to go first:** every event in the calendar, every note that only its owner can
+  read, every open compliance case that asks for a calendar, and what a legal hold kept of one. Then start 0.43.0 once
+  more, take the seven names out of `CRYPTO_ALLOWED_SUITES`, and run `python dockvault.py update --tag v0.42.0`. It
+  names what is still there.
+
+How each of them goes, and what to do if you cannot wait, is under "Going back" in the [release
+notes](docs/release-notes/0.43.0.md).
+
 ### Upgrading to 0.42.1
 
 - **Move the checkout first:** `git fetch --tags && git checkout v0.42.1`, then `python dockvault.py update`.
