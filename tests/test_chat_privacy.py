@@ -9,6 +9,7 @@
     administrator's power does not pass it;
   * the audit row of an administrator who brings people together names them, and nobody else's row does.
 """
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -190,7 +191,8 @@ def _shown(db, viewer, ids, **where):
 
 def test_in_a_rooms_channel_the_reach_rule_is_not_asked_and_hiding_is(told):
     """A room's people were brought together by the room, people from outside among them. Mutations: the reach asked in
-    a room; hiding not asked there: caught."""
+    a room; hiding not asked there; the channel's own answer made as that of a chat outside a room (_people_in):
+    caught."""
     w = told
     cid = _group(w, w.ada, "Plans", [w.bob])
     _insert(w, "chat_members", conversation_id=cid, user_id=w.eve, place="member")
@@ -201,6 +203,12 @@ def test_in_a_rooms_channel_the_reach_rule_is_not_asked_and_hiding_is(told):
         assert chat_presence.activity_told(db, ada, cid) == []
         assert _shown(db, bob, [w.ada, w.eve], in_room=True) == {w.ada, w.eve}
         assert _shown(db, bob, [w.ada, w.eve]) == set()
+        conv, seat = chat.membership(db, cid, w.bob)
+        for room, theirs in ((uuid.uuid4(), {w.ada, w.eve}), (None, set())):
+            conv.room_id = room
+            answer = chat.conversation_dict(db, bob, conv, seat)
+            assert {p["id"] for p in answer["members"] if "last_read_seq" in p} == {str(i) for i in theirs | {w.bob}}
+        db.rollback()
     _set(w, w.ada, chat_show_online=False)
     with _db(w) as db:
         assert chat_presence.activity_told(db, _me(db, w.ada), cid, in_room=True) == []
