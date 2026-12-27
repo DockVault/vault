@@ -2,11 +2,9 @@
 PostgreSQL in test_note_encryption.py.
 """
 import asyncio
-import contextlib
 import inspect
 import json
 import re
-import time
 
 import pytest
 
@@ -237,36 +235,49 @@ def test_who_was_served_longest_ago_is_next_and_one_that_does_not_fit_keeps_nobo
 @pytest.mark.parametrize("who, room_kept", (("ada", True), (ll.Visitor("a link"), True), (ll.Visitor("late"), False)))
 def test_small_ones_do_not_pass_a_longer_one_for_ever(monkeypatch, who, room_kept):
     """There are always more of them, each takes what another gave back, and a longer one never had enough. (never the
-    room kept for the one that waits; kept for one more visitor where visitors have their half)"""
-    monkeypatch.setattr(ll, "KEPT_AFTER_SECONDS", 0.2)
+    room kept for the one that waits; kept from the start; kept for one more visitor where visitors have their half)"""
+    now, MiB = [1000.0], 1024 * KiB
+    monkeypatch.setattr(ll, "_clock", lambda: now[0])
     lists, _ = _lists()
-    MiB, over, together = 1024 * KiB, [], []
+    inside, leaves, small = [], {}, [f"s{at}" for at in range(24)]
 
-    async def small(at):
-        while not over:
-            async with lists.going_out(f"s{at}", MiB):
-                together.append(len(lists._out))
-                await asyncio.sleep(0.02 + 0.001 * at)               # never all of them at one moment
+    async def comes(account, size):
+        async with lists.going_out(account, size):
+            inside.append(account)
+            await leaves[account].wait()
+            inside.remove(account)
+
+    async def all_have_had_their_turn():
+        for _ in range(100):
+            await asyncio.sleep(0)
 
     async def go():
-        async with contextlib.AsyncExitStack() as has:
-            for at in range(0 if room_kept else 2):
-                await has.enter_async_context(lists.going_out(ll.Visitor(f"v{at}"), 4 * MiB))
-            others = [asyncio.ensure_future(small(at)) for at in range(24)]
-            late = []
-            try:
-                await asyncio.sleep(0.1)
-                began = time.monotonic()
-                assert await _tries(lists, who, 40 * MiB if who == "ada" else 4 * MiB, 1) == room_kept
-                assert not room_kept or time.monotonic() - began > 0.15
-                late += [] if room_kept else [asyncio.ensure_future(_tries(lists, who, 4 * MiB, 0.6))]
-                await asyncio.sleep(0.4)
-                together.clear()
-                await asyncio.sleep(0.1)
-                assert max(together) == (16 if room_kept else 10), "the small ones have all that is left"
-            finally:
-                over.append(True)
-                await asyncio.gather(*others, *late)
+        first = [] if room_kept else [(ll.Visitor(f"v{at}"), 4 * MiB) for at in range(2)]
+        at_once = 16 if room_kept else 8
+        leaves.update((account, asyncio.Event()) for account in [one for one, _ in first] + small + [who])
+        everybody = []
+        for some in (first + [(one, MiB) for one in small[:at_once]],
+                     [(who, 40 * MiB if who == "ada" else 4 * MiB)], [(one, MiB) for one in small[at_once:]]):
+            everybody += [asyncio.ensure_future(comes(*one)) for one in some]
+            await all_have_had_their_turn()
+            now[0] += ll.KEPT_AFTER_SECONDS / 4                # who came later has waited less
+        assert [one for one in inside if one in small] == small[:at_once] and who not in inside
+        leaves["s0"].set()
+        await all_have_had_their_turn()
+        assert small[at_once] in inside and who not in inside, "it has not waited long: who fits goes"
+        now[0] += ll.KEPT_AFTER_SECONDS / 2
+        for one in small[1:5]:
+            leaves[one].set()
+            await all_have_had_their_turn()
+        those = [one for one in inside if one in small]
+        assert (who in inside) == room_kept
+        assert those == (small[5:17] if room_kept else small[5:13])
+        leaves["s5"].set()
+        await all_have_had_their_turn()
+        assert small[17 if room_kept else 13] in inside, "the small ones have all that is left"
+        for one in leaves.values():
+            one.set()
+        await asyncio.wait_for(asyncio.gather(*everybody), 10)
     run_coroutine(go())
     assert not lists._out and not lists._line
 
