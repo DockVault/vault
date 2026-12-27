@@ -31,7 +31,8 @@ def _signs_in(username, password):
 
 
 def _mark(user_id):
-    """(who set the password, whether someone else did), as the database holds it."""
+    """(who set the password, whether it is still theirs), as the database holds it. Once the person sets their own,
+    who set the one before stays on record: they could have signed in as them (app/core/password_origin.py)."""
     by, other = psql(f"SELECT coalesce(password_set_by::text, '-'), password_set_by_other_at IS NOT NULL "
                      f"FROM users WHERE id = '{user_id}'").split("|")
     return (None if by == "-" else by), other == "t"
@@ -92,12 +93,15 @@ def test_a_password_a_delegate_set_is_taken_back_when_its_account_is_made_an_adm
     d_account, d_client = delegate
     # Invited from the host, the person chose it. An administrator's choice there is a recorded change, after
     # which the delegate's change below would need two administrators.
+    admins_id = psql("SELECT id FROM users WHERE username = 'admin'")
     if personal():
+        set_the_first = None
         assert _mark(uma["id"]) == (None, False)
     else:
-        assert _mark(uma["id"])[1] is True, "created by an administrator with a password"
+        set_the_first = admins_id
+        assert _mark(uma["id"]) == (admins_id, True), "created by an administrator with a password"
     _set_own_password(uma)
-    assert _mark(uma["id"]) == (None, False)
+    assert _mark(uma["id"]) == (set_the_first, False), "her own; who set the one before stays on record"
     _delegate_sets_the_password(d_client, uma)
     assert _mark(uma["id"]) == (d_account["id"], True)
     u_client = signed_in(uma)
@@ -124,7 +128,9 @@ def test_a_password_a_delegate_set_is_taken_back_when_its_account_is_made_an_adm
             token = taken["reset_link"].split("?reset=")[1]
     assert requests.post(f"{BASE_URL}/reset/{token}", json={"new_password": OWN}, timeout=20).status_code == 200
     assert _signs_in(uma["_username"], OWN)
-    assert _mark(uma["id"]) == ((None, False) if real else (psql("SELECT id FROM users WHERE username = 'admin'"), True))
+    # Through the link in her mail it is her own (who set the one before stays on record); through the link the
+    # administrator was handed, the administrator set it.
+    assert _mark(uma["id"]) == ((d_account["id"], False) if real else (admins_id, True))
 
 
 PROMOTE = {
