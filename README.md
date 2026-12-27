@@ -707,8 +707,8 @@ vault's container. If not, it does nothing, answers `{"ok": false, "reason": "no
 or add `--anyway`: then it runs all the same, and Linux may end it, or the vault itself may restart.
 `python dockvault.py` asks you instead, and takes `--anyway` too. A container without a memory limit is not looked at.
 
-When memory runs out while a command runs, Linux ends the command and the vault goes on. The command then prints no
-answer and exits with 137. If it was to change something, that may or may not have been done: look with `lookup`, or
+When memory runs out while a command runs, Linux ends the command first, and as a rule the vault goes on. Where that
+does not free enough, the vault restarts as well. The command then prints no answer and exits with 137. If it was to change something, that may or may not have been done: look with `lookup`, or
 in Activity, before you run it again. `python dockvault.py` says so in words.
 
 The commands:

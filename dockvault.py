@@ -7549,10 +7549,12 @@ ENDED_BY_THE_SYSTEM = 137
 
 def ended_by_the_system(tool, shows=None):
     """What is said when ``tool``, a program beside the vault, was ended before it answered. It offers itself first when
-    the container's memory runs out (app/core/host_process.py), so the vault is not what ended. ``shows``: where to
-    see how things stand, for a program that changes something."""
+    the container's memory runs out (app/core/host_process.py), so the vault goes on as a rule; where that did not free
+    enough, the system may have ended it as well. ``shows``: where to see how things stand, for a program that changes
+    something."""
     said = ("%s was ended by the system before it could answer (exit status %d). Most often the vault's container had "
-            "no memory left for it; the vault itself goes on then. " % (tool, ENDED_BY_THE_SYSTEM))
+            "no memory left for it. As a rule the vault itself goes on; where memory was very short, it may have "
+            "restarted too. " % (tool, ENDED_BY_THE_SYSTEM))
     if shows is not None:
         said += "If it was to change something, that may or may not have been done. To see: %s. " % shows
     return said + "Try again when less is going on, or give the container more memory."

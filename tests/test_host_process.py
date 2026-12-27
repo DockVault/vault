@@ -372,7 +372,7 @@ def test_whoever_ran_it_reads_what_happened_and_where_to_look(app, monkeypatch, 
         run(app)
     out = capsys.readouterr().out
     assert end.value.code == 1 and len(asked) == 1               # the other layout's service is not asked as well
-    assert "no memory left for it; the vault itself goes on then" in out
+    assert "no memory left for it. As a rule the vault itself goes on; where memory was very short, it may have restarted too." in out
     assert "may or may not have been done. To see: " in out and shows in out
     assert "Is the deployment running" not in out
 
