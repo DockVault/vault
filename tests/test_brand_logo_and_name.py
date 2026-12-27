@@ -361,7 +361,7 @@ def _function(code, head):
 
 
 def test_a_logo_falls_back_once_to_the_built_in_logo_then_hides():
-    assert "var FALLBACK_LOGO = '/static/assets/logo-small.png';" in BRAND_CODE
+    assert re.search(r"var FALLBACK_LOGO = '/static/assets/logo-small\.png%s';" % pf.QUERY, BRAND_CODE)
     on_error = _function(BRAND_CODE, "function onLogoError(img)")
     first = on_error.index("img.setAttribute('src', FALLBACK_LOGO);")
     hide = on_error.index("img.style.display = 'none';")

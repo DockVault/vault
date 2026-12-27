@@ -1,22 +1,28 @@
 """The form of a /static address the shipped pages carry, kept in one place.
 
-A test that checks a shipped page need not spell the cache query out, and the move from the dated ``?v=`` to the
-content ``?h=`` touches this file, not each test. During the move either form is accepted here; ``scripts/sri.py``
-and ``tests/test_sri.py`` alone say which form the pages are actually on.
+A test that checks a shipped page need not spell the query out. That the checksum in it is the file's own is checked by
+``tests/test_sri.py``.
 
-Use :func:`script` / :func:`stylesheet` for a whole tag, :func:`at` / :func:`count` for a locator, :func:`strip`
-to drop the query before a comparison, and :data:`QUERY` / :data:`INTEGRITY` to build a regex of your own when the
-path carries an alternation or a character class.
+Use :func:`script` / :func:`stylesheet` for a whole tag, :func:`address` for the one address a file has now,
+:func:`at` / :func:`count` for a locator, :func:`strip` to drop the query before a comparison, and :data:`QUERY` /
+:data:`INTEGRITY` to build a regex of your own when the path carries an alternation or a character class.
 """
+import hashlib
 import re
+from pathlib import Path
 
-#: One ``/static`` cache query: the dated buster (``?v=20261213a`` and the like) or the content checksum
-#: (``?h=`` + 16 hex). Permissive on the value on purpose -- the one test that pins which form the shipped pages
-#: actually carry lives in ``test_sri.py``, so no other test should.
-QUERY = r"\?(?:v=[0-9A-Za-z.]+|h=[0-9a-f]{16})"
+_ROOT = Path(__file__).resolve().parent.parent
+
+#: The query of a ``/static`` address: the file's checksum, ``?h=`` and 16 hex.
+QUERY = r"\?h=[0-9a-f]{16}"
 
 #: A script's or stylesheet's Subresource-Integrity attribute.
 INTEGRITY = r'integrity="sha384-[A-Za-z0-9+/]+={0,2}"'
+
+
+def address(path):
+    """The address a page gives the file at ``path`` (``/static/...``): with the checksum of what it holds."""
+    return f"{path}?h={hashlib.sha384((_ROOT / path.lstrip('/')).read_bytes()).hexdigest()[:16]}"
 
 
 def script(name, *, integrity=True, defer=False):
@@ -43,11 +49,7 @@ def stylesheet(name, *, integrity=True):
 
 
 def at(text, path):
-    """The offset in ``text`` of ``path`` carrying its cache query -- the ``?v=``/``?h=`` form either way.
-
-    Replaces ``text.index("/static/.../x.js?v=")`` in an ordering or locator check, and raises the same way when
-    the reference is absent, so a missing file still fails the test.
-    """
+    """The offset in ``text`` of ``path`` carrying its query. It raises where ``path`` is absent, as ``index`` does."""
     m = re.search(re.escape(path) + QUERY, text)
     if m is None:
         raise ValueError(f"{path} with a cache query is not in the text")

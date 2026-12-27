@@ -603,7 +603,7 @@ class People:
         for script in init:
             context.add_init_script(script)
         if worker is not None:
-            context.route("**/call_frames.worker.js", lambda route: route.fulfill(
+            context.route("**/call_frames.worker.js*", lambda route: route.fulfill(
                 body=worker, content_type="text/javascript", headers={"Content-Security-Policy": "default-src 'none'"}))
         if prepare:
             prepare(context)

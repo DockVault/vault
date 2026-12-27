@@ -66,8 +66,10 @@ def ready(page):
 
 
 def once(vault, files, way):
-    """The files go missing for the first load only: from the second request for the page on, everything comes."""
-    vault.leave_out(lambda path: loads(vault) < 2 and path.rsplit("/", 1)[-1] in files, way)
+    """The files go missing for the first load only: from the second request for the page on, everything comes. One that
+    comes broken does so once: the page asks for it anew before it loads again."""
+    vault.leave_out(lambda path: loads(vault) < 2 and path.rsplit("/", 1)[-1] in files
+                    and (way != "broken" or vault.asked.count(path) < 2), way)
 
 
 @pytest.mark.parametrize("way", ["closed", "cut", "broken", "refused"])
@@ -296,7 +298,8 @@ def test_a_stylesheet_the_browser_reports_too_late_is_noticed(vault, page, path,
     """Safari sends the error after the page has started, not each time. Here it never comes at all."""
     page.add_init_script("""addEventListener('error', (e) => {
         if (e.target.tagName === 'LINK') e.stopImmediatePropagation(); }, true);""")
-    vault.leave_out(lambda p: vault.asked.count(path) < 2 and p.endswith("/" + name), way)
+    vault.leave_out(lambda p: vault.asked.count(path) < 2 and p.endswith("/" + name)
+                    and (way != "broken" or vault.asked.count(p) < 2), way)
     page.goto(path)
     page.wait_for_function("() => performance.getEntriesByType('navigation')[0].type === 'reload'")
     page.wait_for_timeout(600)

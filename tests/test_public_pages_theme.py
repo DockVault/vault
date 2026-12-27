@@ -109,7 +109,7 @@ def test_each_card_page_has_the_brand_header_the_kind_and_powered_by(name):
     html = _page(name)
     assert '<body class="pp-card-page">' in html
     head = html[html.index('<header class="pp-head">'):html.index("</header>")]
-    assert re.search(r'<img src="/static/assets/logo-small\.png" alt="" data-brand-logo>', head)
+    assert f'<img src="{pf.address("/static/assets/logo-small.png")}" alt="" data-brand-logo>' in head
     assert head.count("data-brand-name>DockVault</span>") == 1 and 'class="pp-name"' in head
     assert f'<p class="pp-kind">{CARD_PAGES[name]}</p>' in head
     # The old line that held the name and the kind together is gone.

@@ -7,17 +7,17 @@
          response (app/api/api_server.py), including connect-src 'self' ws: wss: for the app
          WebSocket. A meta copy here was a stale, weaker duplicate (a maintenance hazard). -->
     <title>DockVault</title>
-    <link rel="icon" type="image/png" href="/static/assets/logo-small.png?v=20261228a">
-    <link rel="apple-touch-icon" href="/static/assets/logo.png?v=20261228a">
+    <link rel="icon" type="image/png" href="/static/assets/logo-small.png?h=3a6f13f3ee1dc5e1">
+    <link rel="apple-touch-icon" href="/static/assets/logo.png?h=20b409f57ad02039">
     <!-- What a phone shows when the vault is added to its Home Screen, with the brand's name (app/routers/info.py). -->
     <link rel="manifest" href="/manifest.webmanifest">
     <!-- First of all files, to notice when one of the others does not come. See static/js/page-files.js. -->
-    <script src="/static/js/page-files.js?v=20261225a" integrity="sha384-xya6HByUgyUKLwBxvSybIo2bVSTYnsq+g28icM8Ssfth+GwBwmmMS5bwlh4RVBEi"></script>
-    <link rel="stylesheet" href="/static/css/theme.css?v=20261228a" integrity="sha384-tTIrzr6HWpczT4Fl29rL3wvqvbkxIJcutyQ9C8mbFtGilcZlnSDbVzs5UXb4n1ic">
-    <link rel="stylesheet" href="/static/css/components.css?v=20261228a" integrity="sha384-eQvOUAdnxhJtze9tlLGtUjqqHi15op6+2Rak17zSncbvTnXUCtVkYEPjO+lEia31">
-    <link rel="stylesheet" href="/static/css/utilities.css?v=20261117a" integrity="sha384-uOCpenc1OP3xjPc7Fg4Do7iLqnBshrqa+OPMZLrECwmu0djIM2G5kfYNaRIAmNoZ">
-    <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2" crossorigin>
-    <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2" crossorigin>
+    <script src="/static/js/page-files.js?h=b779089882efec5d" integrity="sha384-t3kImILv7F3iMqIOY1mQQ4AJPvpU0aaw9kDew/Jl0TRFtIXyAsDkNNrZPd9SezUm"></script>
+    <link rel="stylesheet" href="/static/css/theme.css?h=b5322bcebe875a97" integrity="sha384-tTIrzr6HWpczT4Fl29rL3wvqvbkxIJcutyQ9C8mbFtGilcZlnSDbVzs5UXb4n1ic">
+    <link rel="stylesheet" href="/static/css/components.css?h=790bce500767c612" integrity="sha384-eQvOUAdnxhJtze9tlLGtUjqqHi15op6+2Rak17zSncbvTnXUCtVkYEPjO+lEia31">
+    <link rel="stylesheet" href="/static/css/utilities.css?h=b8e0a97a773538fd" integrity="sha384-uOCpenc1OP3xjPc7Fg4Do7iLqnBshrqa+OPMZLrECwmu0djIM2G5kfYNaRIAmNoZ">
+    <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2?h=98dda55c2ab18cc4" crossorigin>
+    <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2?h=2b0e8b21d593f6cd" crossorigin>
     <!-- UI skins: exactly one of the two links below is active, chosen by
          js/ui-boot.js from localStorage `ui` (v2 = Console is the default; only an
          explicit 'v1' opts back into Classic). The DEFAULT sheet (v2) ships enabled
@@ -26,52 +26,52 @@
          still blocks render, so there is no unstyled flash either way).
          To adopt v2 permanently: keep only ui-v2.css, delete redesign.css +
          ui-boot.js + the Interface switcher in the profile dropdown. -->
-    <link rel="stylesheet" href="/static/css/redesign.css?v=20261228a" integrity="sha384-HRbBejb2gohyDHDII83eNCKzyIi6v0N6juP50c2ZqQfpgCtJSAv7HuDMkWXjnlTE" id="skin-v1" disabled>
-    <link rel="stylesheet" href="/static/css/ui-v2.css?v=20261228a" integrity="sha384-oaPvVw8roYnU0UzdYAO7HL6uSmboCT06Go5sQ/rNnE9GrcIWRqon0aN4loxbe7vm" id="skin-v2">
-    <link rel="stylesheet" href="/static/css/activity.css?v=20261228a" integrity="sha384-GbmSNFUt5d7Dj8FUR4wEAzRwy/XIYJsMqn/36gyRMJOI2cEgycmad/YXMXh0rA3N">
-    <link rel="stylesheet" href="/static/css/compliance.css?v=20261228a" integrity="sha384-hXdAvKhBpQMFTpDh0LxFF3EHhJfASv68iaqV/A0kjG1KvsyudrXkF+UtVhqyiIuX">
-    <link rel="stylesheet" href="/static/css/settings-levels.css?v=20261228a" integrity="sha384-zhZS5pVn0l0w1copWDWfBA8YEozl79aS4v6M+dR7Dv98j+Mttv/RkjZSIYcJyYF8">
-    <link rel="stylesheet" href="/static/css/people.css?v=20261228a" integrity="sha384-27mUjpmMGXSv+d0WL+JFukMAB/Up9/Jw9sL/SwudWKI5PQXdyccBzanjWYiKH8W3">
-    <link rel="stylesheet" href="/static/css/tables.css?v=20261117a" integrity="sha384-gVXVPh73uV8nl/yYkedZsZo2C8BH7+DTm5CoelmeeCljlStrsGE0m7wPOyb19SlP">
+    <link rel="stylesheet" href="/static/css/redesign.css?h=0c51f8a3de0e4d92" integrity="sha384-DFH4o94OTZJotaWXIzXKXqcirAshWWtXfadR/BDB/KEjXaiNWwEUqlQcdrDuMtpE" id="skin-v1" disabled>
+    <link rel="stylesheet" href="/static/css/ui-v2.css?h=4194ac0cb7ddd3c0" integrity="sha384-QZSsDLfd08B+O1mCnqDVo20xfN7BTWL1IfR5DAZTKI4OHoQifUmG6iDOFjhZw/PC" id="skin-v2">
+    <link rel="stylesheet" href="/static/css/activity.css?h=19b99234552de5de" integrity="sha384-GbmSNFUt5d7Dj8FUR4wEAzRwy/XIYJsMqn/36gyRMJOI2cEgycmad/YXMXh0rA3N">
+    <link rel="stylesheet" href="/static/css/compliance.css?h=857740bca841a503" integrity="sha384-hXdAvKhBpQMFTpDh0LxFF3EHhJfASv68iaqV/A0kjG1KvsyudrXkF+UtVhqyiIuX">
+    <link rel="stylesheet" href="/static/css/settings-levels.css?h=ce1652e69567d25d" integrity="sha384-zhZS5pVn0l0w1copWDWfBA8YEozl79aS4v6M+dR7Dv98j+Mttv/RkjZSIYcJyYF8">
+    <link rel="stylesheet" href="/static/css/people.css?h=dbb9948e998c1974" integrity="sha384-27mUjpmMGXSv+d0WL+JFukMAB/Up9/Jw9sL/SwudWKI5PQXdyccBzanjWYiKH8W3">
+    <link rel="stylesheet" href="/static/css/tables.css?h=8155d53e1ef7b95f" integrity="sha384-gVXVPh73uV8nl/yYkedZsZo2C8BH7+DTm5CoelmeeCljlStrsGE0m7wPOyb19SlP">
     <!-- The welcome tour (static/js/welcome-tour.js), over both skins. -->
-    <link rel="stylesheet" href="/static/css/welcome-tour.css?v=20261228a" integrity="sha384-5XUe2a4HECjEHtX+E++tDp+xRWvKLvKHTYecVwua7yOK0xaVupKaShbL5eCZgD3W">
+    <link rel="stylesheet" href="/static/css/welcome-tour.css?h=e5751ed9ae071028" integrity="sha384-5XUe2a4HECjEHtX+E++tDp+xRWvKLvKHTYecVwua7yOK0xaVupKaShbL5eCZgD3W">
     <!-- The person's own pages from the account menu (static/js/account-pages.js). -->
-    <link rel="stylesheet" href="/static/css/account-pages.css?v=20261228a" integrity="sha384-3cRjEPCuCiQ2IAsH1x716KmjBBCRMOCOZ1Y9JGnlp0ZMAU2RxR8xwUFv7H+bKHUI">
+    <link rel="stylesheet" href="/static/css/account-pages.css?h=ddc46310f0ae0a24" integrity="sha384-3cRjEPCuCiQ2IAsH1x716KmjBBCRMOCOZ1Y9JGnlp0ZMAU2RxR8xwUFv7H+bKHUI">
     <!-- "Your account" (static/js/account-window.js). -->
-    <link rel="stylesheet" href="/static/css/account-window.css?v=20261228a" integrity="sha384-yYL4gCsD7TmQx1NUhhPLUODHNTfobMXtYAQb+yuIFHx1m6Xm8OsC2s+WBQEtA8kJ">
+    <link rel="stylesheet" href="/static/css/account-window.css?h=c982f8802b03ed39" integrity="sha384-yYL4gCsD7TmQx1NUhhPLUODHNTfobMXtYAQb+yuIFHx1m6Xm8OsC2s+WBQEtA8kJ">
     <!-- The changes the browser makes to the person's stored data (static/js/client_task_views.js). -->
-    <link rel="stylesheet" href="/static/css/client-tasks.css?v=20261213a" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
-    <link rel="stylesheet" href="/static/css/chat.css?v=20261228a" integrity="sha384-qxoayWzglHG04QKEDa/UooNPiuzMLWYOLCbJFkd1OO47vbyOIhayQXiCFAT59JZA">
-    <link rel="stylesheet" href="/static/css/rooms.css?v=20261228a" integrity="sha384-MNE8UKJik3dJkkWWkKayEbqdP++inE0Yk9f3EPgDwasnrGqkU1HV7SSMc/U09ct8">
-    <link rel="stylesheet" href="/static/css/calls.css?v=20261228a" integrity="sha384-o/Npx5p+KOS5UXdFNZJXxNYLR+eiwXUJQ9Jv/MacUGGxqQ9UEXDrtCfAsI2Q6v6f">
-    <link rel="stylesheet" href="/static/css/group_calls.css?v=20261228a" integrity="sha384-VE9RsTYBSgBCSTE10Q38/T/XgLSsZbEGfA0PZZnkDsrOnSI57kg9uz41rqzltiLD">
-    <link rel="stylesheet" href="/static/css/search.css?v=20261228a" integrity="sha384-0i64rZ7k6Rq/2S4COopEgUDatwL6vpDQ6/NSrbT5ruHfot6JAd0mihgxHbNfVtzL">
+    <link rel="stylesheet" href="/static/css/client-tasks.css?h=c1a40127b5b7a7b5" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
+    <link rel="stylesheet" href="/static/css/chat.css?h=ab1a1ac96ce09471" integrity="sha384-qxoayWzglHG04QKEDa/UooNPiuzMLWYOLCbJFkd1OO47vbyOIhayQXiCFAT59JZA">
+    <link rel="stylesheet" href="/static/css/rooms.css?h=30d13c50a2629377" integrity="sha384-MNE8UKJik3dJkkWWkKayEbqdP++inE0Yk9f3EPgDwasnrGqkU1HV7SSMc/U09ct8">
+    <link rel="stylesheet" href="/static/css/calls.css?h=a3f369c79a7e28e4" integrity="sha384-o/Npx5p+KOS5UXdFNZJXxNYLR+eiwXUJQ9Jv/MacUGGxqQ9UEXDrtCfAsI2Q6v6f">
+    <link rel="stylesheet" href="/static/css/group_calls.css?h=544f51b136014a00" integrity="sha384-VE9RsTYBSgBCSTE10Q38/T/XgLSsZbEGfA0PZZnkDsrOnSI57kg9uz41rqzltiLD">
+    <link rel="stylesheet" href="/static/css/search.css?h=d22eb8ad9ee4e91a" integrity="sha384-0i64rZ7k6Rq/2S4COopEgUDatwL6vpDQ6/NSrbT5ruHfot6JAd0mihgxHbNfVtzL">
     <!-- "Your encryption key is not set up yet" (static/js/key-reminder.js). -->
-    <link rel="stylesheet" href="/static/css/key-reminder.css?v=20261228a" integrity="sha384-5iJYG+7LJJMy8I/oGawvIGSWgIk4bYwHCPmn9nPY0EBLq+YPCG6VdWJGsHCsimkM">
+    <link rel="stylesheet" href="/static/css/key-reminder.css?h=e622581beecb2493" integrity="sha384-5iJYG+7LJJMy8I/oGawvIGSWgIk4bYwHCPmn9nPY0EBLq+YPCG6VdWJGsHCsimkM">
     <!-- "Set up your encryption key", a window with steps (static/js/key-window.js). -->
-    <link rel="stylesheet" href="/static/css/key-window.css?v=20261228a" integrity="sha384-VcsmdheOKDtQt5om26MS3s2fjkq2SlChh8acljdeO+Za3ljqgBTZLAN1V3AhKPlH">
+    <link rel="stylesheet" href="/static/css/key-window.css?h=55cb2676178e283b" integrity="sha384-VcsmdheOKDtQt5om26MS3s2fjkq2SlChh8acljdeO+Za3ljqgBTZLAN1V3AhKPlH">
     <!-- "Sign in with one touch next time" (static/js/passkey-offer.js). -->
-    <link rel="stylesheet" href="/static/css/passkey-offer.css?v=20261225a" integrity="sha384-/6L+tRBK4GARRjbn/u4UMQfaIgmeMFqvslFw6meOTFm1k0sJtTEKaiVGZ+TIKBF5">
+    <link rel="stylesheet" href="/static/css/passkey-offer.css?h=ffa2feb5104ae060" integrity="sha384-/6L+tRBK4GARRjbn/u4UMQfaIgmeMFqvslFw6meOTFm1k0sJtTEKaiVGZ+TIKBF5">
     <!-- The account menu (static/js/account-menu.js). -->
-    <link rel="stylesheet" href="/static/css/account-menu.css?v=20261228a" integrity="sha384-7wkUDaMwz8gWf26mxooQHaONpNLzMfaMwNesPozUULOdDqElcnr+HsnM2k6pNLkp">
+    <link rel="stylesheet" href="/static/css/account-menu.css?h=ef09140da330cfc8" integrity="sha384-7wkUDaMwz8gWf26mxooQHaONpNLzMfaMwNesPozUULOdDqElcnr+HsnM2k6pNLkp">
     <!-- A person's own groups on the Vaults page (static/js/vault-groups.js). -->
-    <link rel="stylesheet" href="/static/css/vault-groups.css?v=20261228a" integrity="sha384-LFiAHymi6Kq8bbzojyydYpGyznrDxnxpPkfHZg2dGnLhFZMQS92FTe0a3Y3O+DSX">
+    <link rel="stylesheet" href="/static/css/vault-groups.css?h=2c58801f29a2e8aa" integrity="sha384-LFiAHymi6Kq8bbzojyydYpGyznrDxnxpPkfHZg2dGnLhFZMQS92FTe0a3Y3O+DSX">
     <!-- What's new after an update (static/js/whats-new.js). -->
-    <link rel="stylesheet" href="/static/css/whats-new.css?v=20261228a" integrity="sha384-WFLjcVlwkmVjsh0hjS2bb5ytI8IK4UyNJ4oWO1jGxHKsV5CyiDsQNbrwsu46fA8H">
+    <link rel="stylesheet" href="/static/css/whats-new.css?h=5852e37159709265" integrity="sha384-WFLjcVlwkmVjsh0hjS2bb5ytI8IK4UyNJ4oWO1jGxHKsV5CyiDsQNbrwsu46fA8H">
     <!-- Phone-width layout shared by both skins; after them so it wins at the same specificity. -->
-    <link rel="stylesheet" href="/static/css/mobile.css?v=20261228a" integrity="sha384-IpQtoDqI0n8wCn7jEjp3iLgIj+M8bRk8dB7UxnbpcpbqDMIsPlvvccp5+KXiGwpm">
-    <script src="/static/js/ui-boot.js?v=20260703a" integrity="sha384-ZN1x31dIEuvoLZ7WsGuRpGi4QuyOE4Hgre2n88OKdtvq5NaIqAXnYwTAsZyoZz3U"></script>
+    <link rel="stylesheet" href="/static/css/mobile.css?h=22942da03a88d27f" integrity="sha384-IpQtoDqI0n8wCn7jEjp3iLgIj+M8bRk8dB7UxnbpcpbqDMIsPlvvccp5+KXiGwpm">
+    <script src="/static/js/ui-boot.js?h=64dd71df574812eb" integrity="sha384-ZN1x31dIEuvoLZ7WsGuRpGi4QuyOE4Hgre2n88OKdtvq5NaIqAXnYwTAsZyoZz3U"></script>
     <!-- What this tab kept from before belongs to one sign-in: seen to before any other script reads it, here and on
          every other page of the vault. See static/js/tab-store.js. -->
-    <script src="/static/js/tab-store.js?v=20261228a" integrity="sha384-0xWZ2JrdTs8+B2CQnAjlpSvH7K6BoL1AKAnwleHqnyYD3AlHKT/unrVPVBGNzYNK"></script>
+    <script src="/static/js/tab-store.js?h=d31599d89add4ecf" integrity="sha384-0xWZ2JrdTs8+B2CQnAjlpSvH7K6BoL1AKAnwleHqnyYD3AlHKT/unrVPVBGNzYNK"></script>
     <!-- Auth boot: picks the first-paint screen from whether a session token is
          cached, so an expired/logged-out load never flashes the app shell, and stops
          the browser sending any form itself before app.js has bound the handlers. It
          must stay in <head>, before the first form. See static/js/auth-boot.js. -->
-    <script src="/static/js/auth-boot.js?v=20261228a" integrity="sha384-MCmOnSe0bnS98kxuehJPP5B+UEdyDrMqTTn1fKWTL2Ej12sRwdjTz0lYFCTDAKRK"></script>
+    <script src="/static/js/auth-boot.js?h=30298e9d27b46e74" integrity="sha384-MCmOnSe0bnS98kxuehJPP5B+UEdyDrMqTTn1fKWTL2Ej12sRwdjTz0lYFCTDAKRK"></script>
     <!-- Branding boot: applies effective /branding (name, logo, favicon, theme colours)
          to the shell, pre-paint after the skin boot. See static/js/brand.js. -->
-    <script src="/static/js/brand.js?v=20261228a" integrity="sha384-aTGNeKe66wOD70WJG7vorgR4wO890ETbi1sTH8ISmWjE9ur6Nq8yeSBJjxtp6Sig"></script>
+    <script src="/static/js/brand.js?h=36a6a5b729506b18" integrity="sha384-NqaltylQaxjCQ3/y3+i1xrUwNJlZYu0l/va1TIirv77syCPbHbe+7dZMbN3rh4s+"></script>
     <meta name="theme-color" content="#0a0f18">
 </head>
 <body>
@@ -341,7 +341,7 @@
                     <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
                     <span class="menu-dot" hidden></span>
                 </button>
-                <img src="/static/assets/logo-small.png" data-brand-logo alt="" style="height: 32px; margin-right: var(--space-xs);">
+                <img src="/static/assets/logo-small.png?h=3a6f13f3ee1dc5e1" data-brand-logo alt="" style="height: 32px; margin-right: var(--space-xs);">
                 <span data-brand-name>DockVault</span>
             </div>
             <!-- The search box: people to message, the channels of one's rooms (static/js/search.js); shown once the
@@ -5014,102 +5014,102 @@
         </div>
     </div>
 
-    <script src="/static/js/theme.js?v=20261228a" integrity="sha384-DPKStIDwJ/qQASIp1ti2Bs5zH6RHT+tQK33mYUoyrGFDJJzbcmG58qRAdiaPFGbq"></script>
-    <script src="/static/js/ui-v2.js?v=20261221a" integrity="sha384-uszIbYuOlXPzHufHjugl54JSc+zTM89SmBRWyN6dv5/NeY8jC+s5Li5eETFX4GK7"></script>
-    <script src="/static/js/transfer_gate.js?v=20261108a" integrity="sha384-frk/amAzGo15ORBLKGkHrU545clVwFdawOWpEe/qBo/pq5ZXW+79YBOOuW7iNPMJ"></script>
-    <script src="/static/js/crypto_suites.js?v=20261228a" integrity="sha384-NBWShj9SpV/QzCu+cb/qhwp8CFhZxLr3d8QVbdvmqswCOq6qqE2YZYZKolhBBfbR"></script>
-    <script src="/static/js/crypto_providers.js?v=20261228a" integrity="sha384-J/0W6cSMT+F1fprKdsChbe4yVAU1w7RwNV443BsJ/3cWZwTc69AC5BfCuJlW64XL"></script>
-    <script src="/static/js/ecc_crypto.js?v=20261228a" integrity="sha384-zuJCgnJa0ojR8kOZJxoTS2M/HZQ1z043llGy6I/dBIjhDXwQ6eGF4ua+q5MoovsE"></script>
-    <template id="pq-library"><script src="/static/js/vendor/noble/noble-pq.js?v=20261228a" integrity="sha384-RNGevq2ZfYLggnzFlGi5r7XG0WpH+2Lpd1b2SYhySG9z5zt9Mb2V4PMLBW92z9W5"></script></template>
-    <template id="media-library"><script src="/static/js/vendor/livekit/livekit-client.js?v=20261223a" integrity="sha384-uJ5K+pA1pl84EytNWQLvwyxnOacolzrB49omXZhP04TzyQYqVrzhXekB5rq0lyfN"></script></template>
-    <script src="/static/js/zk-background.js?v=20261108a" integrity="sha384-Ictzj5/daPREz7/l0/QQuqjzqt8axlB9UWhdPOcvFUnMBtWVXv/q1dIZ5orjGO4D"></script>
-    <script src="/static/js/zk-hybrid-keys.js?v=20261228a" integrity="sha384-nugz2B1vUdLFm/En4bNyQ9RW61CBul4qKAVfZj0sxLxYPGYokmID5qxSzFhgfRdV"></script>
-    <script src="/static/js/zk-hybrid-page.js?v=20261228a" integrity="sha384-pIak4mVenZKkZEjHSabs5p34CzS24b5qX4LeFOHqICeVMujPZwfSwRSbFM06cyRK"></script>
-    <script src="/static/js/zk_key_checks.js?v=20261108a" integrity="sha384-7unShueE7/kI+70uCNjJQu9b2TJ3MsI69w3gFVDzvnV7CHqKihptI0F9n9umDdTG"></script>
-    <script src="/static/js/zk_passphrase.js?v=20261108a" integrity="sha384-KLJMS/DE24aA2kuCMVrH0586PIc5BQEQPU/xIw6dY7+ApXPod7erb355JlyhejUx"></script>
-    <script src="/static/js/password-policy.js?v=20261113a" integrity="sha384-2NdcmK0movt1+cW7Ka0FcxAUQHv1fuU2e7w6ZtjXIOvLEvO2PaSm/OXHBKSHlvma"></script>
-    <script src="/static/js/dialogs.js?v=20261228a" integrity="sha384-2lQAHQ+288U2kbqlNwfCcBxpGlOsficDSvG972ssrSPb9oJNDib1KeLVVrPUYmOi"></script>
-    <script src="/static/js/people.js?v=20261228a" integrity="sha384-XB9/BBTd4JRTaOe10QfwoZ6/KUgsQ4LDVm/EILbsueCGX3TrmKKbuwOdP8qnZhqf"></script>
-    <script src="/static/js/account-saves.js?v=20261228a" integrity="sha384-zXND+meHpwBIghhdIC537wWpmZGkKqs6dpzHIjsiIR1bkacwB431ETrk8YyOcisb"></script>
-    <script src="/static/js/person-details.js?v=20261228a" integrity="sha384-H3LPFSNEeZAjZoDbh8iXz9jmoQ/MYpzwUWar9P+3WaKlPIJQIRTZYuO9v/LNu2ot"></script>
-    <script src="/static/js/profile-photo.js?v=20261228a" integrity="sha384-2J7wGMOOdhWAPFi134E/vy0zWvRrkbcQoConeBpfAXLXGOFxGEonAFiKx5+EmC1M"></script>
-    <script src="/static/js/person-card.js?v=20261228a" integrity="sha384-ep5+J3EUxqXp1aMBS6X4KPgL8Kk0we9OnF3d1ZoSNllvj25UNuI6vs4AaSWKHtpu"></script>
-    <script src="/static/js/tables.js?v=20261207a" integrity="sha384-2swfawYPb6nzue5KBnhYxUWKtpYxZ1WOjbyCyYMF/UFzXF8RC3YUxjidlwzuEJJM"></script>
-    <script src="/static/js/passkeys.js?v=20261126c" integrity="sha384-VHrYiRXscwPyUrbiiNcfOi5vAbC05lyxyLwugyTFFLuhOaiS1Ip2Hiva9stSXggd"></script>
-    <script src="/static/js/sso.js?v=20261228a" integrity="sha384-Ruh+SbGK+Ph5oQzCYYLunAoO2n/QSBBAAlIoyZew08KpZZOVi6phP7mD1M6YTQO9"></script>
-    <script src="/static/js/client_tasks.js?v=20261228a" integrity="sha384-LgM22sz4yuq6VvxIk3e0iJqZKU4/bnEUbkob1oNNMke0Fbi/QW3KEVTAjTRJVL80"></script>
-    <script src="/static/js/client_task_views.js?v=20261228a" integrity="sha384-7wlufwVKWNAdmKAslkq55OHZG/vgUpxSHp6YuQbt/qfu/496H3aL2u2zDkXj7Km2"></script>
-    <script src="/static/js/client_task_admin.js?v=20261228a" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
-    <script src="/static/js/key-window.js?v=20261228a" integrity="sha384-f7JuMjYLPoGReIcnUIlFOPe98f5/oPs4hknxuZUtfvkyYXxZ4wfU9AarqRsGtW92"></script>
-    <script src="/static/js/key-set-up.js?v=20261228a" integrity="sha384-N49mj4F3vhx0LuzJs6g3jHRsj40uD8cgIXTK8m3gaecluMIbW/0XaWOlxBEXdwpw"></script>
-    <script src="/static/js/passkey-offer.js?v=20261225a" integrity="sha384-5DErb6DNjQ0n79jOSi8vAKuaAd6hztkgmB0P5ec5A/LO63YMZpQsVwfVMiBH1+fw"></script>
-    <script src="/static/js/key-reminder.js?v=20261228a" integrity="sha384-U01Midb3znP1xMTme2QRx1yGno2HGyTdTL9vow8gS5qEJbmHaSrfcsyPb/6VLxoT"></script>
+    <script src="/static/js/theme.js?h=0cf292b480f027fa" integrity="sha384-DPKStIDwJ/qQASIp1ti2Bs5zH6RHT+tQK33mYUoyrGFDJJzbcmG58qRAdiaPFGbq"></script>
+    <script src="/static/js/ui-v2.js?h=baccc86d8b8e9573" integrity="sha384-uszIbYuOlXPzHufHjugl54JSc+zTM89SmBRWyN6dv5/NeY8jC+s5Li5eETFX4GK7"></script>
+    <script src="/static/js/transfer_gate.js?h=7eb93f6a60331a8d" integrity="sha384-frk/amAzGo15ORBLKGkHrU545clVwFdawOWpEe/qBo/pq5ZXW+79YBOOuW7iNPMJ"></script>
+    <script src="/static/js/crypto_suites.js?h=341592863f52a55f" integrity="sha384-NBWShj9SpV/QzCu+cb/qhwp8CFhZxLr3d8QVbdvmqswCOq6qqE2YZYZKolhBBfbR"></script>
+    <script src="/static/js/crypto_providers.js?h=27fd16e9c48c4fe1" integrity="sha384-J/0W6cSMT+F1fprKdsChbe4yVAU1w7RwNV443BsJ/3cWZwTc69AC5BfCuJlW64XL"></script>
+    <script src="/static/js/ecc_crypto.js?h=cee24282725ad288" integrity="sha384-zuJCgnJa0ojR8kOZJxoTS2M/HZQ1z043llGy6I/dBIjhDXwQ6eGF4ua+q5MoovsE"></script>
+    <template id="pq-library"><script src="/static/js/vendor/noble/noble-pq.js?h=44d19ebead997d82" integrity="sha384-RNGevq2ZfYLggnzFlGi5r7XG0WpH+2Lpd1b2SYhySG9z5zt9Mb2V4PMLBW92z9W5"></script></template>
+    <template id="media-library"><script src="/static/js/vendor/livekit/livekit-client.js?h=b89e4afa9035a65f" integrity="sha384-uJ5K+pA1pl84EytNWQLvwyxnOacolzrB49omXZhP04TzyQYqVrzhXekB5rq0lyfN"></script></template>
+    <script src="/static/js/zk-background.js?h=21cb738f9fdd68f4" integrity="sha384-Ictzj5/daPREz7/l0/QQuqjzqt8axlB9UWhdPOcvFUnMBtWVXv/q1dIZ5orjGO4D"></script>
+    <script src="/static/js/zk-hybrid-keys.js?h=9ee833d81d6f51d2" integrity="sha384-nugz2B1vUdLFm/En4bNyQ9RW61CBul4qKAVfZj0sxLxYPGYokmID5qxSzFhgfRdV"></script>
+    <script src="/static/js/zk-hybrid-page.js?h=a486a4e2655e9d92" integrity="sha384-pIak4mVenZKkZEjHSabs5p34CzS24b5qX4LeFOHqICeVMujPZwfSwRSbFM06cyRK"></script>
+    <script src="/static/js/zk_key_checks.js?h=eee9d286e784eff9" integrity="sha384-7unShueE7/kI+70uCNjJQu9b2TJ3MsI69w3gFVDzvnV7CHqKihptI0F9n9umDdTG"></script>
+    <script src="/static/js/zk_passphrase.js?h=28b24c4bf0c4db86" integrity="sha384-KLJMS/DE24aA2kuCMVrH0586PIc5BQEQPU/xIw6dY7+ApXPod7erb355JlyhejUx"></script>
+    <script src="/static/js/password-policy.js?h=d8d75c98ad26a2fb" integrity="sha384-2NdcmK0movt1+cW7Ka0FcxAUQHv1fuU2e7w6ZtjXIOvLEvO2PaSm/OXHBKSHlvma"></script>
+    <script src="/static/js/dialogs.js?h=da54001d0fb6f3c5" integrity="sha384-2lQAHQ+288U2kbqlNwfCcBxpGlOsficDSvG972ssrSPb9oJNDib1KeLVVrPUYmOi"></script>
+    <script src="/static/js/people.js?h=5c1f7f0414dde094" integrity="sha384-XB9/BBTd4JRTaOe10QfwoZ6/KUgsQ4LDVm/EILbsueCGX3TrmKKbuwOdP8qnZhqf"></script>
+    <script src="/static/js/account-saves.js?h=cd7343fa6787a700" integrity="sha384-zXND+meHpwBIghhdIC537wWpmZGkKqs6dpzHIjsiIR1bkacwB431ETrk8YyOcisb"></script>
+    <script src="/static/js/person-details.js?h=1f72cf1523447990" integrity="sha384-H3LPFSNEeZAjZoDbh8iXz9jmoQ/MYpzwUWar9P+3WaKlPIJQIRTZYuO9v/LNu2ot"></script>
+    <script src="/static/js/profile-photo.js?h=d89ef018c38e7615" integrity="sha384-2J7wGMOOdhWAPFi134E/vy0zWvRrkbcQoConeBpfAXLXGOFxGEonAFiKx5+EmC1M"></script>
+    <script src="/static/js/person-card.js?h=7a9e7e277114c6a5" integrity="sha384-ep5+J3EUxqXp1aMBS6X4KPgL8Kk0we9OnF3d1ZoSNllvj25UNuI6vs4AaSWKHtpu"></script>
+    <script src="/static/js/tables.js?h=dacc1f6b060f6fa9" integrity="sha384-2swfawYPb6nzue5KBnhYxUWKtpYxZ1WOjbyCyYMF/UFzXF8RC3YUxjidlwzuEJJM"></script>
+    <script src="/static/js/passkeys.js?h=547ad88915ec7303" integrity="sha384-VHrYiRXscwPyUrbiiNcfOi5vAbC05lyxyLwugyTFFLuhOaiS1Ip2Hiva9stSXggd"></script>
+    <script src="/static/js/sso.js?h=46e87e49b18af8f8" integrity="sha384-Ruh+SbGK+Ph5oQzCYYLunAoO2n/QSBBAAlIoyZew08KpZZOVi6phP7mD1M6YTQO9"></script>
+    <script src="/static/js/client_tasks.js?h=2e0336daccf8caea" integrity="sha384-LgM22sz4yuq6VvxIk3e0iJqZKU4/bnEUbkob1oNNMke0Fbi/QW3KEVTAjTRJVL80"></script>
+    <script src="/static/js/client_task_views.js?h=ef096e7f054a58d0" integrity="sha384-7wlufwVKWNAdmKAslkq55OHZG/vgUpxSHp6YuQbt/qfu/496H3aL2u2zDkXj7Km2"></script>
+    <script src="/static/js/client_task_admin.js?h=6fbd05e62753a1ef" integrity="sha384-b70F5idToe/iekSH6TEFKE40OAItN53t8QZOH0kIv7JoQVXEvwkZl72L8tRzIgyg"></script>
+    <script src="/static/js/key-window.js?h=7fb26e32360b3e81" integrity="sha384-f7JuMjYLPoGReIcnUIlFOPe98f5/oPs4hknxuZUtfvkyYXxZ4wfU9AarqRsGtW92"></script>
+    <script src="/static/js/key-set-up.js?h=378f668f8177be1c" integrity="sha384-N49mj4F3vhx0LuzJs6g3jHRsj40uD8cgIXTK8m3gaecluMIbW/0XaWOlxBEXdwpw"></script>
+    <script src="/static/js/passkey-offer.js?h=e4312b6fa0cd8d0d" integrity="sha384-5DErb6DNjQ0n79jOSi8vAKuaAd6hztkgmB0P5ec5A/LO63YMZpQsVwfVMiBH1+fw"></script>
+    <script src="/static/js/key-reminder.js?h=534d4c89d6f7ce73" integrity="sha384-U01Midb3znP1xMTme2QRx1yGno2HGyTdTL9vow8gS5qEJbmHaSrfcsyPb/6VLxoT"></script>
     <!-- What the page has in place of a vault's password; app.js uses it as it loads. -->
-    <script src="/static/js/vault-receipts.js?v=20261226a" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
-    <script src="/static/js/long-folder.js?v=20261226a" integrity="sha384-qK3pEcYv97sLasIxPcH0Xq37UaSfmTVHvLaNy5EI23HD1NNVHEl9JkTk9zXhjanC"></script>
-    <script src="/static/js/side-menu.js?v=20261226a" integrity="sha384-IExISZ/ieeRPAOJDOFSxnbj1kFoKyBHmL5a4xVjbyUsfXHwctr6Gs2XRf/2zLSLp"></script>
-    <script src="/static/js/app.js?v=20261228a" integrity="sha384-z5DnLM5QHtX8kMQ6c7NRHH6MlnXMhIv99ZIpXXVHM7pwsHkZtPXUAQgBXRd/AWmT"></script>
-    <script src="/static/js/between-vaults.js?v=20261225a" integrity="sha384-iUH4QPOPCTI1DhWm1JfMkugsnq8wymCV0fNjTFF1sbF6mSZb4ib76PSErYzSvZfF"></script>
-    <script src="/static/js/follow.js?v=20261228a" integrity="sha384-+kDTGlmdGkDTeVJDfe2z+n2PDXw3f8tSJP53zNQyHsjVV/2Muh8OGSI2Y9vQNzoi"></script>
-    <script src="/static/js/dashboard-actions.js?v=20261228a" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
-    <script src="/static/js/session-watch.js?v=20261228a" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>
-    <script src="/static/js/kept-text.js?v=20261222a" integrity="sha384-bRg1jrfiRrvFt2hturrKUdSJt8++Adt2ieALfqxLgy04Pb2u53vLA2CBc2lHwY/I"></script>
-    <script src="/static/js/quiet-sign-in.js?v=20261222a" integrity="sha384-rIrWJDQEjAyjwbR+sZOEyWv9496/PdxEDBkDEIrkDK1vjAwPf0epJKWgzQyK6uNJ"></script>
-    <script src="/static/js/session-tabs.js?v=20261228a" integrity="sha384-aeh5zwh7l94LG05nY2awgAApCjEprMSl8BCatN/bINFJpUKqeae8AdBBfFvzzajh"></script>
-    <script src="/static/js/settings-help.js?v=20261207a" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
-    <script src="/static/js/activity.js?v=20261228a" integrity="sha384-JhNhdkzEWt89r5gtZfYawsWHwL6mmmNs7Bgzg3ZG2e23nOAA2mIsL4+5FdmuDdlv"></script>
-    <script src="/static/js/audit-integrity.js?v=20261217a" integrity="sha384-8HWOiXMdxcpLe0OCBRvonGhTkhjmV0JrxFgwRcSg7lZiSSU86zQyZVEjClnYE/EK"></script>
-    <script src="/static/js/activity-archive.js?v=20261108a" integrity="sha384-HPAY4ykY+X3lb7GG0JGubFxa0R/UViSsRms939g5JcLleB7+m23o6ZzTcL9Omt8D"></script>
-    <script src="/static/js/settings-records.js?v=20261228a" integrity="sha384-ugfwUaAAa2Ta0/i+dhAuplqkHHiXv8dO6/8/X/QlVWy8vwFKAFyEMAeDitLOZifu"></script>
-    <script src="/static/js/settings-retention.js?v=20261228a" integrity="sha384-OiPwPvZRL7B4nBB+r1KVGZlfkERs79egdMWgJ0IrISaEWvVrIQ6rpbQzLYumBvjT"></script>
-    <script src="/static/js/settings-media-server.js?v=20261222a" integrity="sha384-7PAnMfR+cmZZFyHsxi3NrTfAyH3vcxUvs+2/P9VJLBLa+MrGgLrewWAwSMRi3kBn"></script>
-    <script src="/static/js/settings-signin.js?v=20261228a" integrity="sha384-laLj9jX+dGNg688MHX4XrEy+/nYo5+08kMCzG+XLWVTOHauGnoMzVDdmZ1D5Z9Qv"></script>
-    <script src="/static/js/settings-sso.js?v=20261228a" integrity="sha384-IUBcuNnS7hwWvw16WFYC6/Q2S0N+gGg+Do6uvGd9D0fljSHF/GVl47Yoyjbn6iql"></script>
-    <script src="/static/js/settings-erase.js?v=20261228a" integrity="sha384-YWAN6sVpFSgq126oXQ+x4l66FOvU+nNUr69Wdkl21SniXPmNY8aj0mcbu+OtA/Vl"></script>
-    <script src="/static/js/settings-removal.js?v=20261228a" integrity="sha384-l2r8Mh3bxGJU8drWRJu/ruFHU6/DHO6dIY4ovyPu3yqTgjUvUZ7bLskOgA5RGLQI"></script>
-    <script src="/static/js/settings-integrity.js?v=20261108a" integrity="sha384-KwrR8zy6bbZKSkrYTIrTS/5gTSla5S+aOnStl0P49rczTgP4hMD2O5tF7obi0+YX"></script>
-    <script src="/static/js/settings-levels.js?v=20261228a" integrity="sha384-UjiL4JT13Memf1CIhQVbRiSyj7JcMO26c8OqIk/ltRKXwtS5UmitEMD2KgAwlAa9"></script>
-    <script src="/static/js/settings-menu.js?v=20261228a" integrity="sha384-ZMEiRbGYqDz467IynagW6m7MH+H4+qHdNMkmLAKLKxczCPaiivwasA8kZz8fYxU7"></script>
-    <script src="/static/js/notice-banner.js?v=20261228a" integrity="sha384-6CzWRbuCxyM8LRcyc3RzetfvGArrKXdDaQGQIYbMHWmpW20kyxOM2P2YjjvJuS+U"></script>
-    <script src="/static/js/welcome-tour.js?v=20261228a" integrity="sha384-KibtVhGdtEeGN6+CSXWh8/KYnD3yzLvXkDYvNIF5/cULmbN4pYc8BPLYkbly/Lru"></script>
-    <script src="/static/js/account-menu.js?v=20261228a" integrity="sha384-J+bVpU3AxdU3p+P219ARIRMiIyj+RgFAxd61k5Zo18zFyl5T/+x2ZRKDiWce35E2"></script>
-    <script src="/static/js/account-pages.js?v=20261228a" integrity="sha384-UPuK8goCylcjvzK4P0vHdB2fmpeSROU/75Q+uPQavAu/rku2tpdOd59PmB9PASht"></script>
+    <script src="/static/js/vault-receipts.js?h=e3d8bedf53152431" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
+    <script src="/static/js/long-folder.js?h=a8ade911c62ff7bb" integrity="sha384-qK3pEcYv97sLasIxPcH0Xq37UaSfmTVHvLaNy5EI23HD1NNVHEl9JkTk9zXhjanC"></script>
+    <script src="/static/js/side-menu.js?h=204c48499fe279e4" integrity="sha384-IExISZ/ieeRPAOJDOFSxnbj1kFoKyBHmL5a4xVjbyUsfXHwctr6Gs2XRf/2zLSLp"></script>
+    <script src="/static/js/app.js?h=cf90e72cce501ed5" integrity="sha384-z5DnLM5QHtX8kMQ6c7NRHH6MlnXMhIv99ZIpXXVHM7pwsHkZtPXUAQgBXRd/AWmT"></script>
+    <script src="/static/js/between-vaults.js?h=8941f840f38f0932" integrity="sha384-iUH4QPOPCTI1DhWm1JfMkugsnq8wymCV0fNjTFF1sbF6mSZb4ib76PSErYzSvZfF"></script>
+    <script src="/static/js/follow.js?h=fa40d31a599d1a40" integrity="sha384-+kDTGlmdGkDTeVJDfe2z+n2PDXw3f8tSJP53zNQyHsjVV/2Muh8OGSI2Y9vQNzoi"></script>
+    <script src="/static/js/dashboard-actions.js?h=9073ab568b2dc2d8" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
+    <script src="/static/js/session-watch.js?h=2f68673e66260c94" integrity="sha384-L2hnPmYmDJQTOdukGLd4AUXumhOXTJ0UlxNVrh5yPdDEh5R5NUyga5XTayB1pjuP"></script>
+    <script src="/static/js/kept-text.js?h=6d18358eb7e246bb" integrity="sha384-bRg1jrfiRrvFt2hturrKUdSJt8++Adt2ieALfqxLgy04Pb2u53vLA2CBc2lHwY/I"></script>
+    <script src="/static/js/quiet-sign-in.js?h=ac8ad62434048c0c" integrity="sha384-rIrWJDQEjAyjwbR+sZOEyWv9496/PdxEDBkDEIrkDK1vjAwPf0epJKWgzQyK6uNJ"></script>
+    <script src="/static/js/session-tabs.js?h=69e879cf087b97de" integrity="sha384-aeh5zwh7l94LG05nY2awgAApCjEprMSl8BCatN/bINFJpUKqeae8AdBBfFvzzajh"></script>
+    <script src="/static/js/settings-help.js?h=82fb6176b747ca25" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
+    <script src="/static/js/activity.js?h=261361764cc45adf" integrity="sha384-JhNhdkzEWt89r5gtZfYawsWHwL6mmmNs7Bgzg3ZG2e23nOAA2mIsL4+5FdmuDdlv"></script>
+    <script src="/static/js/audit-integrity.js?h=f0758e89731dc5ca" integrity="sha384-8HWOiXMdxcpLe0OCBRvonGhTkhjmV0JrxFgwRcSg7lZiSSU86zQyZVEjClnYE/EK"></script>
+    <script src="/static/js/activity-archive.js?h=1cf018e32918f97d" integrity="sha384-HPAY4ykY+X3lb7GG0JGubFxa0R/UViSsRms939g5JcLleB7+m23o6ZzTcL9Omt8D"></script>
+    <script src="/static/js/settings-records.js?h=ba07f051a0006b64" integrity="sha384-ugfwUaAAa2Ta0/i+dhAuplqkHHiXv8dO6/8/X/QlVWy8vwFKAFyEMAeDitLOZifu"></script>
+    <script src="/static/js/settings-retention.js?h=3a23f03ef6512fb0" integrity="sha384-OiPwPvZRL7B4nBB+r1KVGZlfkERs79egdMWgJ0IrISaEWvVrIQ6rpbQzLYumBvjT"></script>
+    <script src="/static/js/settings-media-server.js?h=ecf02731f47e7266" integrity="sha384-7PAnMfR+cmZZFyHsxi3NrTfAyH3vcxUvs+2/P9VJLBLa+MrGgLrewWAwSMRi3kBn"></script>
+    <script src="/static/js/settings-signin.js?h=95a2e3f635fe7463" integrity="sha384-laLj9jX+dGNg688MHX4XrEy+/nYo5+08kMCzG+XLWVTOHauGnoMzVDdmZ1D5Z9Qv"></script>
+    <script src="/static/js/settings-sso.js?h=21405cb8d9d2ee1c" integrity="sha384-IUBcuNnS7hwWvw16WFYC6/Q2S0N+gGg+Do6uvGd9D0fljSHF/GVl47Yoyjbn6iql"></script>
+    <script src="/static/js/settings-erase.js?h=61600deac5691528" integrity="sha384-YWAN6sVpFSgq126oXQ+x4l66FOvU+nNUr69Wdkl21SniXPmNY8aj0mcbu+OtA/Vl"></script>
+    <script src="/static/js/settings-removal.js?h=976afc321ddbc462" integrity="sha384-l2r8Mh3bxGJU8drWRJu/ruFHU6/DHO6dIY4ovyPu3yqTgjUvUZ7bLskOgA5RGLQI"></script>
+    <script src="/static/js/settings-integrity.js?h=2b0ad1f33cba6db6" integrity="sha384-KwrR8zy6bbZKSkrYTIrTS/5gTSla5S+aOnStl0P49rczTgP4hMD2O5tF7obi0+YX"></script>
+    <script src="/static/js/settings-levels.js?h=52388be094f5dcc7" integrity="sha384-UjiL4JT13Memf1CIhQVbRiSyj7JcMO26c8OqIk/ltRKXwtS5UmitEMD2KgAwlAa9"></script>
+    <script src="/static/js/settings-menu.js?h=64c12245b198a83c" integrity="sha384-ZMEiRbGYqDz467IynagW6m7MH+H4+qHdNMkmLAKLKxczCPaiivwasA8kZz8fYxU7"></script>
+    <script src="/static/js/notice-banner.js?h=e82cd645bb82c723" integrity="sha384-6CzWRbuCxyM8LRcyc3RzetfvGArrKXdDaQGQIYbMHWmpW20kyxOM2P2YjjvJuS+U"></script>
+    <script src="/static/js/welcome-tour.js?h=2a26ed56119db447" integrity="sha384-KibtVhGdtEeGN6+CSXWh8/KYnD3yzLvXkDYvNIF5/cULmbN4pYc8BPLYkbly/Lru"></script>
+    <script src="/static/js/account-menu.js?h=27e6d5a54dc0c5d5" integrity="sha384-J+bVpU3AxdU3p+P219ARIRMiIyj+RgFAxd61k5Zo18zFyl5T/+x2ZRKDiWce35E2"></script>
+    <script src="/static/js/account-pages.js?h=50fb8af20a02ca57" integrity="sha384-UPuK8goCylcjvzK4P0vHdB2fmpeSROU/75Q+uPQavAu/rku2tpdOd59PmB9PASht"></script>
     <!-- "Your account", its tabs and forms. -->
-    <script src="/static/js/account-window.js?v=20261228a" integrity="sha384-1AtRj+H8QdGqXJe7O+CISLnE5IIzSzzlBxa859VhC5utkLh+jsczwrkLCqlw7fQP"></script>
-    <script src="/static/js/compliance.js?v=20261228a" integrity="sha384-JmT3kIW8vYjO669Sj9LBRSPsX0uDq0bpKEYy6JaL0iTrOlIgJ9BbRm+4aySW8W/z"></script>
-    <script src="/static/js/settings-decoys.js?v=20261228a" integrity="sha384-bg1gVx4sxXqGO9FmXWiXbCWSW1rGdLeWtfsJghbWzG2RtDj0pWl56lapj6kcBnB8"></script>
-    <script src="/static/js/main-vault.js?v=20261228a" integrity="sha384-z/4Ru6xpjEDWwlc8idCg/8zrpmq6fxQ/rq7YVw9hhYPhsmZxUkv/1fo9Bmj98FW+"></script>
+    <script src="/static/js/account-window.js?h=d40b518fe1fc41d1" integrity="sha384-1AtRj+H8QdGqXJe7O+CISLnE5IIzSzzlBxa859VhC5utkLh+jsczwrkLCqlw7fQP"></script>
+    <script src="/static/js/compliance.js?h=2664f79085bcbd88" integrity="sha384-JmT3kIW8vYjO669Sj9LBRSPsX0uDq0bpKEYy6JaL0iTrOlIgJ9BbRm+4aySW8W/z"></script>
+    <script src="/static/js/settings-decoys.js?h=6e0d60571e2cc57a" integrity="sha384-bg1gVx4sxXqGO9FmXWiXbCWSW1rGdLeWtfsJghbWzG2RtDj0pWl56lapj6kcBnB8"></script>
+    <script src="/static/js/main-vault.js?h=cffe11bbac698c40" integrity="sha384-z/4Ru6xpjEDWwlc8idCg/8zrpmq6fxQ/rq7YVw9hhYPhsmZxUkv/1fo9Bmj98FW+"></script>
     <!-- The numbers of the side menu and the line for something new, for the pages below. -->
-    <script src="/static/js/live.js?v=20261228a" integrity="sha384-9YvAFy4Ynjkc8TT+A84QxpcUb7T7bHwGKFim08GTAT0vkX1p6iiH6a4KUCtSLqMi"></script>
-    <script src="/static/js/vault-groups.js?v=20261228a" integrity="sha384-mJb1XsgCt7RJDVhBGzJ+83k0Jus6cfDE89XMpBzmDhB7pqvF52rERSPWi9EsmF6G"></script>
-    <script src="/static/js/chat-picker.js?v=20261228a" integrity="sha384-6iG9Bb2e+K0MpS5uzpUQtZEf3F1zUK9qXK21lFIeDTxnhOeWRFZgYcbeJ6JxntKW"></script>
-    <script src="/static/js/chat-emoji.js?v=20261221a" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
-    <script src="/static/js/chat.js?v=20261228a" integrity="sha384-Oznd9XywawuwxF60Rm6VDYM6zchVeilltW7pltISD/VUfyd1RAclUwudVamIMugh"></script>
-    <script src="/static/js/rooms.js?v=20261228a" integrity="sha384-wDDF5l3uQznsjjGRJ1fAFR8O4mkKkvQ1NBn5/Zdc9jjrk36qAHs8hctsND7DuYwI"></script>
-    <script src="/static/js/call_quality.js?v=20261221a" integrity="sha384-kCqO2Pceq4ejXl7g185s8m2s0NR/HrqMtJSSAEP/fZWgYDyawwbPOAkZceI3x2aT"></script>
+    <script src="/static/js/live.js?h=f58bc0172e189e39" integrity="sha384-9YvAFy4Ynjkc8TT+A84QxpcUb7T7bHwGKFim08GTAT0vkX1p6iiH6a4KUCtSLqMi"></script>
+    <script src="/static/js/vault-groups.js?h=9896f55ec802b7b4" integrity="sha384-mJb1XsgCt7RJDVhBGzJ+83k0Jus6cfDE89XMpBzmDhB7pqvF52rERSPWi9EsmF6G"></script>
+    <script src="/static/js/chat-picker.js?h=ea21bd05bd9ef8ad" integrity="sha384-6iG9Bb2e+K0MpS5uzpUQtZEf3F1zUK9qXK21lFIeDTxnhOeWRFZgYcbeJ6JxntKW"></script>
+    <script src="/static/js/chat-emoji.js?h=8e9501ff5353b35e" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
+    <script src="/static/js/chat.js?h=3b39ddf57cb06b0b" integrity="sha384-Oznd9XywawuwxF60Rm6VDYM6zchVeilltW7pltISD/VUfyd1RAclUwudVamIMugh"></script>
+    <script src="/static/js/rooms.js?h=c030c5e65dee4339" integrity="sha384-wDDF5l3uQznsjjGRJ1fAFR8O4mkKkvQ1NBn5/Zdc9jjrk36qAHs8hctsND7DuYwI"></script>
+    <script src="/static/js/call_quality.js?h=902a8ed8f71eab87" integrity="sha384-kCqO2Pceq4ejXl7g185s8m2s0NR/HrqMtJSSAEP/fZWgYDyawwbPOAkZceI3x2aT"></script>
     <!-- The sets of call sounds (static/js/sounds.js), the first being the default. -->
-    <script src="/static/js/call-sounds/motif.js?v=20261228a" integrity="sha384-+kAENyvl4s/BnYStA2BNW47ZVlkn9jhr7aSM1apWhGoztbb0teMeBiCusHIzEGQw"></script>
-    <script src="/static/js/call-sounds/chime.js?v=20261228a" integrity="sha384-kCE2MK323cGyU0d8m2CQoyK43/nrZTO/svIa9w20MuZiVrhgjIpto3bUjCmeI86t"></script>
-    <script src="/static/js/call-sounds/bells.js?v=20261228a" integrity="sha384-p7myVzKkNlXYC1gikCvQHck1EQ7eGd52ZlTLL1L7x1K+BbriX5TCpTUmuWq+H1A5"></script>
-    <script src="/static/js/call-sounds/piano.js?v=20261228a" integrity="sha384-MLIe8DDL3HzOA97QBsEbab6Bjz0ar0NYWdRPUyFiX2wLKAQSqei7OEVudbBeCHtv"></script>
-    <script src="/static/js/sounds.js?v=20261228a" integrity="sha384-2YaSI8oPRwCy9QVp98ohQB4zyEnB4iBsCLt/tNpDfrFZReMySuu5sGQCDBIsut8v"></script>
-    <script src="/static/js/call_dock.js?v=20261228a" integrity="sha384-BsD8rAmN8faujHydCMQmHswZfJyTV5Ubi9tBloADrSUA9XX3G0SO0GFrEmLORhPf"></script>
-    <script src="/static/js/call_connection.js?v=20261228a" integrity="sha384-aouHn33N9hbGSgRLtoc+GUaQdavrxMNrKuUFD59nmKLahLouB2Mw8HS6L6gE4iIq"></script>
-    <script src="/static/js/call_keys.js?v=20261222a" integrity="sha384-QSwzdcoQkCahTOey6qOKGOT+r3VC7/53wKnbR4wTmERnBWNGb0vwgwZndDZr4a+q"></script>
-    <script src="/static/js/call_primitives.js?v=20261226a" integrity="sha384-f2upJKElwhpR2r7Ppn2KqqRiRQNlcbpiI+4y6svt0UCmc8rmyH+vZmgHB3re48tG"></script>
-    <script src="/static/js/call_crypto.js?v=20261222a" integrity="sha384-nnnUCcfMEK5kfEPCAXH+mI/t0amt4vWpAULow91g6rwass6GaixiXKkEGxl7I+2y"></script>
-    <script src="/static/js/call_sign.js?v=20261222a" integrity="sha384-cr6ROyReBt0hEplNf02858ROKV5vkTjgS1LCQb1rsIqRycGevjqUI5SC8HboEj2A"></script>
-    <script src="/static/js/calls.js?v=20261228a" integrity="sha384-RsgNthpToKNmbcKIxqwJ4LV3NiVFko1wOXh8FCwBrZSrrLBEcytO36QaO/iqquxz"></script>
-    <script src="/static/js/call_list.js?v=20261222a" integrity="sha384-3sww+P0V8jQ9cWWB7ww0EvFI4C5GxKA92wJmYSeE0vTcdxfdEov1lZ2ux9WYadGy"></script>
-    <script src="/static/js/call_secret.js?v=20261223a" integrity="sha384-RWZ2FgHeBiRm3S660Qucg8Z1bryi3uYM+Y5PNXbMhVexPYjr5TWs8Rn5rHs7HC3n"></script>
-    <script src="/static/js/media_room.js?v=20261223a" integrity="sha384-ISHOAfpXQlYj/fVoIXoFTP5qV+kMzyzpZfTT8r0wheEdTOqRrcvxrePgRqgwlhXM"></script>
-    <script src="/static/js/group_call_crypto.js?v=20261222a" integrity="sha384-mxn5ZR7x2l+D6Y10ka1Gc2VFmN+2wegeGCdXp+gBKM1zF0HGPV2rtzUUvHrBstKa"></script>
-    <script src="/static/js/group_call_sign.js?v=20261222a" integrity="sha384-oRmHWdnSxNGljJ4A70Naqm6fbuWPCDbohc/St6wcjPIJwuvjbmVXtknvVbux6n++"></script>
-    <script src="/static/js/call_waiting.js?v=20261225a" integrity="sha384-9XHmRXyy/cxgTglktr20l6DgQ007eH4DqrObBlFly5Lkr3QqTHS/3cDNV6sVR1iN"></script>
-    <script src="/static/js/group_calls.js?v=20261228a" integrity="sha384-u65uTSZpgZnfHlNOV2+utdDKIEDgNPDQmBxzG4nfytO6tRlvywm8/5iMY33pKfOf"></script>
-    <script src="/static/js/search.js?v=20261228a" integrity="sha384-xTCFsO5XcRj/gahGz1OZNi5ad8mCYPrsFh5N4OBTyoZqCE6Os13lqmCQs54GJAAm"></script>
-    <script src="/static/js/push.js?v=20261228a" integrity="sha384-gOAkBIjpKJyeA1yOM1aQ8fqHxWF2vaJRkmXUcREgsYtoXe5CIYUWtpM4XDNtRbvg"></script>
-    <script src="/static/js/whats-new.js?v=20261228a" integrity="sha384-YPmktKk5wiFZfEVQIy7R6MkK29l/ETgAQ/S/H3dAS2qkxn7y8iOKxmqOTi14YCsC"></script>
+    <script src="/static/js/call-sounds/motif.js?h=fa4004372be5e2cf" integrity="sha384-+kAENyvl4s/BnYStA2BNW47ZVlkn9jhr7aSM1apWhGoztbb0teMeBiCusHIzEGQw"></script>
+    <script src="/static/js/call-sounds/chime.js?h=90213630adf6ddc1" integrity="sha384-kCE2MK323cGyU0d8m2CQoyK43/nrZTO/svIa9w20MuZiVrhgjIpto3bUjCmeI86t"></script>
+    <script src="/static/js/call-sounds/bells.js?h=a7b9b25732a43655" integrity="sha384-p7myVzKkNlXYC1gikCvQHck1EQ7eGd52ZlTLL1L7x1K+BbriX5TCpTUmuWq+H1A5"></script>
+    <script src="/static/js/call-sounds/piano.js?h=30b21ef030cbdc7c" integrity="sha384-MLIe8DDL3HzOA97QBsEbab6Bjz0ar0NYWdRPUyFiX2wLKAQSqei7OEVudbBeCHtv"></script>
+    <script src="/static/js/sounds.js?h=d9869223ca0f4700" integrity="sha384-2YaSI8oPRwCy9QVp98ohQB4zyEnB4iBsCLt/tNpDfrFZReMySuu5sGQCDBIsut8v"></script>
+    <script src="/static/js/call_dock.js?h=06c0fcac098df1f6" integrity="sha384-BsD8rAmN8faujHydCMQmHswZfJyTV5Ubi9tBloADrSUA9XX3G0SO0GFrEmLORhPf"></script>
+    <script src="/static/js/call_connection.js?h=6a8b879f7dcdf616" integrity="sha384-aouHn33N9hbGSgRLtoc+GUaQdavrxMNrKuUFD59nmKLahLouB2Mw8HS6L6gE4iIq"></script>
+    <script src="/static/js/call_keys.js?h=412c3375ca109026" integrity="sha384-QSwzdcoQkCahTOey6qOKGOT+r3VC7/53wKnbR4wTmERnBWNGb0vwgwZndDZr4a+q"></script>
+    <script src="/static/js/call_primitives.js?h=7f6ba924a125c21a" integrity="sha384-f2upJKElwhpR2r7Ppn2KqqRiRQNlcbpiI+4y6svt0UCmc8rmyH+vZmgHB3re48tG"></script>
+    <script src="/static/js/call_crypto.js?h=b7cb06c696af78da" integrity="sha384-t8sGxpaveNpKv/lIL6Ko0WrQBPk+EAS8fCkOZCRnRgM2g2uYwvW5Ei3PmFWnsueO"></script>
+    <script src="/static/js/call_sign.js?h=72be913b245e06dd" integrity="sha384-cr6ROyReBt0hEplNf02858ROKV5vkTjgS1LCQb1rsIqRycGevjqUI5SC8HboEj2A"></script>
+    <script src="/static/js/calls.js?h=46c80db61a53a0a3" integrity="sha384-RsgNthpToKNmbcKIxqwJ4LV3NiVFko1wOXh8FCwBrZSrrLBEcytO36QaO/iqquxz"></script>
+    <script src="/static/js/call_list.js?h=decc30f8fd15f234" integrity="sha384-3sww+P0V8jQ9cWWB7ww0EvFI4C5GxKA92wJmYSeE0vTcdxfdEov1lZ2ux9WYadGy"></script>
+    <script src="/static/js/call_secret.js?h=4566761601de0624" integrity="sha384-RWZ2FgHeBiRm3S660Qucg8Z1bryi3uYM+Y5PNXbMhVexPYjr5TWs8Rn5rHs7HC3n"></script>
+    <script src="/static/js/media_room.js?h=2121ce01fa574256" integrity="sha384-ISHOAfpXQlYj/fVoIXoFTP5qV+kMzyzpZfTT8r0wheEdTOqRrcvxrePgRqgwlhXM"></script>
+    <script src="/static/js/group_call_crypto.js?h=9b19f9651ef1da5f" integrity="sha384-mxn5ZR7x2l+D6Y10ka1Gc2VFmN+2wegeGCdXp+gBKM1zF0HGPV2rtzUUvHrBstKa"></script>
+    <script src="/static/js/group_call_sign.js?h=a1198759d9d2c4d1" integrity="sha384-oRmHWdnSxNGljJ4A70Naqm6fbuWPCDbohc/St6wcjPIJwuvjbmVXtknvVbux6n++"></script>
+    <script src="/static/js/call_waiting.js?h=f571e6457cb2fdcc" integrity="sha384-9XHmRXyy/cxgTglktr20l6DgQ007eH4DqrObBlFly5Lkr3QqTHS/3cDNV6sVR1iN"></script>
+    <script src="/static/js/group_calls.js?h=bbae6e4d26698199" integrity="sha384-u65uTSZpgZnfHlNOV2+utdDKIEDgNPDQmBxzG4nfytO6tRlvywm8/5iMY33pKfOf"></script>
+    <script src="/static/js/search.js?h=c53085b0ee577118" integrity="sha384-xTCFsO5XcRj/gahGz1OZNi5ad8mCYPrsFh5N4OBTyoZqCE6Os13lqmCQs54GJAAm"></script>
+    <script src="/static/js/push.js?h=80e0240488e9289c" integrity="sha384-gOAkBIjpKJyeA1yOM1aQ8fqHxWF2vaJRkmXUcREgsYtoXe5CIYUWtpM4XDNtRbvg"></script>
+    <script src="/static/js/whats-new.js?h=60f9a4b4a939c221" integrity="sha384-YPmktKk5wiFZfEVQIy7R6MkK29l/ETgAQ/S/H3dAS2qkxn7y8iOKxmqOTi14YCsC"></script>
 </body>
 </html>
 

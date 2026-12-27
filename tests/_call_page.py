@@ -181,7 +181,7 @@ def open_page(browser, user, errors, *, functions=True, init=(), engine="chromiu
     for script in (TAPS, MEDDLE, *init):
         ctx.add_init_script(script)
     text = worker if worker is not None else WORKER.read_text(encoding="utf-8") + TAPPED
-    ctx.route("**/call_frames.worker.js", lambda route: route.fulfill(
+    ctx.route("**/call_frames.worker.js*", lambda route: route.fulfill(
         body=text, content_type="text/javascript", headers={"Content-Security-Policy": "default-src 'none'"}))
     if release:
         of_release(ctx, release)

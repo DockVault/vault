@@ -1,5 +1,5 @@
-"""LIVE: a reload loads no script again. The browser asks for each one and is told that it has it
-(app/core/page_files.py; the headers themselves: tests/test_page_files.py)."""
+"""LIVE: a reload loads no script again, and does not even ask for one: each stands under an address with its
+checksum (app/core/page_files.py; the headers themselves: tests/test_page_files.py)."""
 import http.client
 import threading
 from contextlib import contextmanager, suppress
@@ -51,7 +51,7 @@ def _counted(base_url):
         server.server_close()
 
 
-def test_a_reload_and_a_second_visit_load_no_script_or_style_again(page, base_url):
+def test_a_reload_and_a_second_visit_load_no_script_or_style_again(page, base_url, browser_name):
     if not base_url.startswith("http://"):
         pytest.skip("the page of a vault with an https address loads nothing over http, which is what is counted here")
     # A browser with a route keeps nothing. The suite's own finishes sign-ins on a personal deployment; nobody signs in.
@@ -82,6 +82,10 @@ def test_a_reload_and_a_second_visit_load_no_script_or_style_again(page, base_ur
         load(page.reload)                                   # what a first load that was tried twice had already
         for again in (page.reload, lambda **kw: page.goto(address + "/", **kw)):
             seen = load(again)
-            assert files(seen) == {path: (304, 0) for path in first}
+            asked = files(seen)
+            if browser_name == "webkit":            # Safari asks at a reload all the same, and is told that it has it
+                assert set(asked.values()) <= {(304, 0)}
+            else:
+                assert asked == {}
             # The page itself is kept nowhere.
             assert [status for path, status, size in seen if path == "/" and size] == [200]

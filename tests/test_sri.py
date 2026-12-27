@@ -2,7 +2,8 @@
 script or stylesheet, the file's integrity (scripts/sri.py). The browser runs a script, or applies a stylesheet, only
 when its bytes have that SHA-384, and the static mount may keep a file for a year under its true-checksum address.
 A checksum is written inside-out: a page's ``?h`` for a stylesheet is of the stylesheet after its own fonts carry
-theirs. An address or a hash goes stale with an edit; sri.py writes them again, and these tests fail naming the file.
+theirs, and a script's is of the script after the worker it starts carries its own. An address or a hash goes stale with
+an edit; sri.py writes them again, and these tests fail naming the file.
 """
 import base64
 import hashlib
@@ -34,20 +35,30 @@ def _h16(data: bytes) -> str:
 # --- the shipped tree -------------------------------------------------------------------------------------------
 
 def test_every_page_carries_the_integrity_and_address_of_each_file_it_loads():
-    """The single gate on the shipped pages: while sri._STRICT is off a page may still be on the dated ?v=, but an
-    integrity, and a ?h that is present, must be right. The commit that swaps the pages to ?h turns _STRICT on."""
+    """Of the stylesheets and the scripts that name a file too."""
     problems = sri.check()
     assert problems == [], "\n".join(problems)
 
 
-def test_the_shipped_pages_are_on_the_one_address_form():
-    """The one place that says which address form the pages carry. During the swap to ?h this is the file to change;
-    every other test reads the form through tests/_page_files.py, which takes either."""
-    index = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
-    if sri._STRICT:
-        assert re.search(r'<script src="/static/js/app\.js\?h=[0-9a-f]{16}" integrity="sha384-[^"]+"></script>', index)
-    else:
-        assert re.search(r'<script src="/static/js/app\.js\?v=\d{8}[a-z]" integrity="sha384-[^"]+"></script>', index)
+def test_no_shipped_file_names_another_without_its_checksum():
+    """Read without the tool: whatever names a file under /static, but for the two that are asked for as they are."""
+    bare = {}
+    for f in sorted((ROOT / "static").rglob("*")):
+        if f.suffix not in (".html", ".css", ".js") or "vendor" in f.parts:
+            continue
+        text = f.read_text(encoding="utf-8")
+        for named, query in re.findall(r"/static/([A-Za-z0-9_./-]+\.[a-z0-9]+)(\?h=[0-9a-f]{16}(?![0-9a-f]))?", text):
+            if not query and (ROOT / "static" / named).is_file():
+                bare.setdefault(f.relative_to(ROOT / "static").as_posix(), set()).add(named)
+    assert bare == {"js/whats-new.js": {"whats-new.json"}}
+
+
+def test_what_only_a_script_loads_is_the_worker_of_a_call():
+    """Nothing in a page names it, so the browser checks no integrity of it: a second one is thought about first."""
+    pages = "".join(p.read_text(encoding="utf-8") for p in sri.pages())
+    named = {m[1].partition("?")[0] for f in (ROOT / "static" / "js").glob("*.js")
+             for m in sri._JS_ADDRESS.findall(f.read_text(encoding="utf-8"))}
+    assert {n for n in named if n not in pages} == {"/static/js/call_frames.worker.js"}
 
 
 def test_every_own_script_and_stylesheet_tag_of_the_shipped_pages_has_an_integrity():
@@ -111,7 +122,7 @@ def test_the_tool_writes_address_and_integrity_and_changes_nothing_else(tree):
         + b'" defer></script>\r\n'
         b'<img src="/static/assets/logo.png?h=' + _h16(logo).encode() + b'">\r\n'
         b'<script src="https://elsewhere.example/x.js"></script>\r\n<script>inline()</script>\r\n')
-    assert sri.check(tree, strict=True) == [] and sri.write(tree) == []     # right, and a second run changes nothing
+    assert sri.check(tree) == [] and sri.write(tree) == []     # right, and a second run changes nothing
 
 
 def test_the_page_h_for_a_stylesheet_is_of_the_stylesheet_after_its_font_carries_one(tree):
@@ -130,10 +141,10 @@ def test_the_page_h_for_a_stylesheet_is_of_the_stylesheet_after_its_font_carries
     assert first == _h16(css).encode()
     assert _hash(css).encode() in styled                                    # the integrity is of the finished css too
     (tree / "assets" / "fonts" / "f.woff2").write_bytes(b"A-DIFFERENT-FONT-NOW")
-    assert any("f.woff2" in p for p in sri.check(tree, strict=True))        # the font's ?h in t.css is now stale
+    assert any("f.woff2" in p for p in sri.check(tree))        # the font's ?h in t.css is now stale
     sri.write(tree)
     second = re.search(rb'/static/css/t\.css\?h=([0-9a-f]{16})', (tree / "styled.html").read_bytes()).group(1)
-    assert second != first and sri.check(tree, strict=True) == []
+    assert second != first and sri.check(tree) == []
 
 
 def test_running_the_tool_twice_changes_nothing_and_a_mixed_page_is_put_right(tree):
@@ -143,28 +154,57 @@ def test_running_the_tool_twice_changes_nothing_and_a_mixed_page_is_put_right(tr
         b'<script src="/static/js/a.js?h=' + _h16(a).encode() + b'" integrity="' + _hash(a).encode()
         + b'"></script>\r\n<script src="/static/js/b.js?v=9"></script>\r\n')
     assert "mixed.html" in sri.write(tree)
-    assert sri.check(tree, strict=True) == []
+    assert sri.check(tree) == []
     assert sri.write(tree) == []
 
 
-def test_a_present_h_that_is_wrong_is_caught_even_while_lenient(tree):
-    """The leniency lets a page stay on ?v=; it never lets a wrong ?h stand, which would be kept for a year."""
-    (tree / "one.html").write_bytes(b'<script src="/static/js/a.js?h=0000000000000000"></script>\r\n')
-    lenient = sri.check(tree, strict=False)
-    assert "static/one.html: /static/js/a.js: the address is stale (run: python scripts/sri.py)" in lenient
+def test_a_worker_moves_the_script_that_starts_it_and_that_moves_the_page(tree):
+    """Mutation: the script's bytes hashed as they stood before the worker's address was written: caught, by the page's
+    integrity, and the browser would have refused the script."""
+    (tree / "js" / "w.worker.js").write_bytes(b"onmessage = 1;\n")
+    (tree / "js" / "a.js").write_bytes(b"const W = '/static/js/w.worker.js';\nnew Worker(W);\n")
+    assert sri.write(tree) == ["index.html", "js/a.js"]
+    a = (tree / "js" / "a.js").read_bytes()
+    assert a == b"const W = '/static/js/w.worker.js?h=" + _h16(b"onmessage = 1;\n").encode() + b"';\nnew Worker(W);\n"
+    page = (tree / "index.html").read_text(encoding="utf-8")
+    assert f'<script src="/static/js/a.js?h={_h16(a)}" integrity="{_hash(a)}">' in page
+    assert sri.check(tree) == [] and sri.write(tree) == []
+    (tree / "js" / "w.worker.js").write_bytes(b"onmessage = 2;\n")
+    assert sri.check(tree) == [
+        "static/index.html: /static/js/a.js: the address is stale (run: python scripts/sri.py)",
+        "static/index.html: /static/js/a.js: integrity is stale (run: python scripts/sri.py)",
+        "static/js/a.js: /static/js/w.worker.js: the address is stale (run: python scripts/sri.py)"]
+    sri.write(tree)
+    assert sri.check(tree) == []
 
 
-def test_while_lenient_a_page_still_on_the_dated_v_is_left_alone(tree):
-    """Only the integrity (missing or stale here) is named; the ?v= address is not yet a fault, the icon and picture
-    carry no integrity, and the leniency does not read the css inside-out, so no page ?h is called stale."""
-    assert sri.check(tree, strict=False) == [
-        "static/index.html: /static/css/s.css: integrity is missing (run: python scripts/sri.py)",
-        "static/index.html: /static/js/a.js: integrity is missing (run: python scripts/sri.py)",
-        "static/index.html: /static/js/b.js: integrity is stale (run: python scripts/sri.py)"]
+def test_only_a_whole_address_in_a_script_is_written_to_and_never_what_others_wrote(tree):
+    left = (b"// everything under '/static/js/' and /static/js/b.js\n"
+            b"fetch(`/static/js/b.js?v=${told}`); const at = '/static/' + name; say('see /static/js/b.js');\n")
+    (tree / "js" / "a.js").write_bytes(left)
+    (tree / "js" / "vendor").mkdir()
+    theirs = b"const L = '/static/js/b.js';\n"
+    (tree / "js" / "vendor" / "lib.js").write_bytes(theirs)
+    sri.write(tree)
+    assert (tree / "js" / "a.js").read_bytes() == left
+    assert (tree / "js" / "vendor" / "lib.js").read_bytes() == theirs
+    (tree / "js" / "a.js").write_bytes(b'load("/static/js/gone.js");\n')
+    with pytest.raises(FileNotFoundError, match="/static/js/gone.js"):
+        sri.check(tree)
 
 
-def test_while_strict_a_page_on_the_dated_v_is_named(tree):
-    strict = sri.check(tree, strict=True)
+def test_a_tag_that_waits_in_a_template_is_written_to_as_any_other(tree):
+    page = tree / "index.html"
+    page.write_bytes(b'<template id="later"><script src="/static/js/a.js?v=1" integrity="sha384-old"></script>'
+                     b'</template>\n')
+    sri.write(tree)
+    a = (tree / "js" / "a.js").read_bytes()
+    assert page.read_text(encoding="utf-8") == (f'<template id="later"><script src="/static/js/a.js?h={_h16(a)}" '
+                                                f'integrity="{_hash(a)}"></script></template>\n')
+
+
+def test_a_page_on_a_dated_address_is_named(tree):
+    strict = sri.check(tree)
     assert "static/index.html: /static/js/a.js: the address is missing a ?h (run: python scripts/sri.py)" in strict
     assert "static/index.html: /static/assets/logo.png: the address is missing a ?h (run: python scripts/sri.py)" in strict
 
@@ -172,18 +212,18 @@ def test_while_strict_a_page_on_the_dated_v_is_named(tree):
 def test_an_edit_of_a_file_makes_its_address_and_hash_stale_until_the_tool_runs_again(tree):
     sri.write(tree)
     (tree / "js" / "a.js").write_bytes(b"var a = 3;\n")
-    assert sri.check(tree, strict=True) == [
+    assert sri.check(tree) == [
         "static/index.html: /static/js/a.js: the address is stale (run: python scripts/sri.py)",
         "static/index.html: /static/js/a.js: integrity is stale (run: python scripts/sri.py)"]
     sri.write(tree)
-    assert sri.check(tree, strict=True) == []
+    assert sri.check(tree) == []
 
 
 def test_a_file_a_page_loads_that_is_not_there_stops_the_tool(tree):
     page = tree / "index.html"
     page.write_bytes(page.read_bytes() + b'<script src="/static/js/gone.js"></script>\n')
     with pytest.raises(FileNotFoundError, match="/static/js/gone.js"):
-        sri.check(tree, strict=True)
+        sri.check(tree)
 
 
 def test_the_command_checks_and_writes(tree):
@@ -227,7 +267,7 @@ def test_a_tag_is_seen_and_stamped_however_its_attributes_are_written(tree, tag,
     assert f"/static/{file}?h={_h16(data)}" in after
     assert f'integrity="{_hash(data)}"' in after
     assert after.startswith(start)
-    assert sri.check(tree, strict=True) == [] and sri.write(tree) == []     # idempotent
+    assert sri.check(tree) == [] and sri.write(tree) == []     # idempotent
 
 
 @pytest.mark.parametrize("stale", ["integrity='sha384-old'", "integrity=sha384-old", 'INTEGRITY = "sha384-old"',
@@ -237,7 +277,7 @@ def test_a_stale_integrity_is_replaced_however_it_is_written(tree, stale):
     a = (tree / "js" / "a.js").read_bytes()
     page.write_text(f"<script {stale} src='/static/js/a.js?h={_h16(a)}' defer></script>\n",
                     encoding="utf-8", newline="")
-    assert sri.check(tree, strict=True) == [
+    assert sri.check(tree) == [
         "static/index.html: /static/js/a.js: integrity is stale (run: python scripts/sri.py)"]
     sri.write(tree)
     assert page.read_text(encoding="utf-8") == (
@@ -249,7 +289,7 @@ def test_a_right_address_and_integrity_are_left_as_they_are_written(tree):
     a = (tree / "js" / "a.js").read_bytes()
     text = f"<script src='/static/js/a.js?h={_h16(a)}' integrity='{_hash(a)}'></script>\n"
     page.write_text(text, encoding="utf-8", newline="")
-    assert sri.check(tree, strict=True) == [] and sri.write(tree) == []
+    assert sri.check(tree) == [] and sri.write(tree) == []
     assert page.read_text(encoding="utf-8") == text
 
 
@@ -258,7 +298,7 @@ def test_the_browser_reads_the_first_integrity_of_a_tag_and_so_does_the_tool(tre
     a = (tree / "js" / "a.js").read_bytes()
     page.write_text(f'<script src="/static/js/a.js?h={_h16(a)}" integrity="sha384-old" '
                     f'integrity="{_hash(a)}"></script>\n', encoding="utf-8")
-    assert sri.check(tree, strict=True) == [
+    assert sri.check(tree) == [
         "static/index.html: /static/js/a.js: integrity is stale (run: python scripts/sri.py)"]
 
 
@@ -281,13 +321,13 @@ def test_a_loop_of_files_loading_one_another_is_refused(tree):
     (tree / "css" / "one.css").write_bytes(b"@import url('/static/css/two.css');\n")
     (tree / "css" / "two.css").write_bytes(b"@import url('/static/css/one.css');\n")
     with pytest.raises(ValueError, match="load one another in a loop"):
-        sri.check(tree, strict=True)
+        sri.check(tree)
 
 
-def test_every_page_and_stylesheet_in_the_static_tree_is_checked(tree):
+def test_every_page_in_the_static_tree_is_checked(tree):
     (tree / "more").mkdir()
     (tree / "more" / "deep.html").write_text("<script src='/static/js/a.js?h=bad0000000000000'></script>\n",
                                              encoding="utf-8")
-    lines = sri.check(tree, strict=True)
+    lines = sri.check(tree)
     assert "static/more/deep.html: /static/js/a.js: the address is stale (run: python scripts/sri.py)" in lines
-    assert "more/deep.html" in sri.write(tree) and sri.check(tree, strict=True) == []
+    assert "more/deep.html" in sri.write(tree) and sri.check(tree) == []

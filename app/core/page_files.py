@@ -13,8 +13,10 @@ from its source has no copies and sends the plain files.
 - A copy that is not of the plain file beside it is never sent. At start (load) each copy is unpacked and compared with
   its plain file byte for byte, about a tenth of a second for all of them. After that the size, the times and the
   inode of both must still be what they were: a file changed in a running container is sent as it is from then on.
-- Browsers keep the scripts and styles and ask at every load whether they are still the same (Cache-Control in
-  app/api/api_server.py), so "the same" rests on what a file holds and on nothing else. The ETag is the hash of the very
+- The pages name each file with its checksum in the address (?h=, scripts/sri.py). Asked for under the checksum of what
+  it holds now, a file is kept by the browser for a year without a question (Cache-Control in app/api/api_server.py).
+  Under any other address browsers ask at every load whether it is still the same, and "the same" rests on what the file
+  holds and on nothing else. The ETag is the hash of the very
   bytes that are sent, one for each form, and there is no Last-Modified: files of two releases can have the same time
   and size, and an old script under a new page does not run, for the page names the hash of each.
 - The hashes are taken at start, and again for a file that is no longer what it was.

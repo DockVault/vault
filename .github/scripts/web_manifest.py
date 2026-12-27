@@ -176,7 +176,7 @@ class _PageReader(HTMLParser):
 
 
 def _page_reference(page: str, ref: str) -> str:
-    """The URL path a page's script or stylesheet reference loads, its ?v= cache-buster dropped."""
+    """The URL path a page's script or stylesheet reference loads, the checksum in its query dropped."""
     parts = urlsplit(ref)
     if parts.scheme or parts.netloc or not parts.path.startswith("/"):
         raise ManifestError(f"{page}: {ref!r} is not a path on this site from its root")

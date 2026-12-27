@@ -11,6 +11,10 @@
  *     the page was reached by Back or Forward. That happens before the app, or the page of a public link,
  *     starts: there is no call yet to be lost, and a one-time link in the address is not used up;
  *   - if a file is still missing after that, a sentence says so, with a button to load the page again.
+ * The browser keeps a file for a year when its address carries its checksum (?h=), and one that came broken is kept
+ * like any other: every later load would be given the same broken copy. So each file that fails, whenever it does, is
+ * asked for anew, past the browser's copy, and the page waits for those before it is loaded again, ANEW ms at most.
+ *
  * A file that never answers is reported by nobody, and the page waits for it. After STILL ms in which no file came to
  * an end, that counts as missing too.
  *
@@ -22,10 +26,34 @@
     'use strict';
     var KEY = 'dockvault.page_files';       // 'again': loaded again by itself; 'quiet': the sentence was closed
     var STILL = 45000;
+    var ANEW = 10000;
     var missing = 0;
     var touched = false;
     var typed = false;
     var note = null;
+    var leaving = false;
+    var asked = [];                         // the files asked for anew: a promise each, kept whatever becomes of it
+
+    function askAnew(at) {
+        if (!/^[^?#]*\/static\/[^?#]*\?h=/.test(at || '') || !window.fetch) return;
+        asked.push(fetch(at, { cache: 'reload' }).then(function (r) { return r.arrayBuffer(); }).catch(function () {}));
+    }
+
+    // Loads the page again once those files are here. By itself it does not if the person has begun to type meanwhile.
+    function load(byItself) {
+        if (leaving) return;
+        leaving = true;
+        var gone = false;
+        function go() {
+            if (gone) return;
+            gone = true;
+            if (!byItself || !typed) return location.reload();
+            leaving = false;
+            say();
+        }
+        setTimeout(go, ANEW);
+        Promise.all(asked).then(go);
+    }
 
     function kept() {
         try { return sessionStorage.getItem(KEY); } catch (e) { return null; }
@@ -48,7 +76,7 @@
     // Loads the page again if that may be done without asking. True when it is on its way.
     function again() {
         if (kept() || typed || navigator.onLine === false || cameBack() || !keep('again')) return false;
-        location.reload();
+        load(true);
         return true;
     }
 
@@ -74,7 +102,7 @@
         var text = document.createElement('span');
         text.style.cssText = 'flex:1 1 240px';
         text.textContent = 'Part of this page did not load, so some of it may not work.';
-        note.append(text, button('Load again', function () { location.reload(); }), button('Close', function () {
+        note.append(text, button('Load again', function () { load(false); }), button('Close', function () {
             keep('quiet');
             note.remove();
         }));
@@ -83,8 +111,9 @@
 
     addEventListener('error', function (e) {
         var tag = e.target;
-        if (!tag || tag === window || tag.onerror) return;      // a tag with its own handler is looked after there
-        if (tag.tagName === 'SCRIPT' || (tag.tagName === 'LINK' && tag.rel === 'stylesheet')) missing += 1;
+        if (!tag || (tag.tagName !== 'SCRIPT' && (tag.tagName !== 'LINK' || tag.rel !== 'stylesheet'))) return;
+        askAnew(tag.src || tag.href);
+        if (!tag.onerror) missing += 1;                         // a tag with its own handler is looked after there
     }, true);
 
     ['keydown', 'pointerdown'].forEach(function (name) {
@@ -119,13 +148,19 @@
     // before the app's own listeners, which start it: a page that is about to be loaded again does not start.
     addEventListener('DOMContentLoaded', function (e) {
         clearInterval(watch);
-        if (!missing && Array.from(document.querySelectorAll('link[rel="stylesheet"]')).some(empty)) missing = 1;
-        if (missing && again()) e.stopImmediatePropagation();
+        if (!missing) {
+            Array.from(document.querySelectorAll('link[rel="stylesheet"]')).filter(empty).forEach(function (link) {
+                missing += 1;
+                askAnew(link.href);
+            });
+        }
+        if (leaving || (missing && again())) e.stopImmediatePropagation();
         else if (missing) say();
     }, true);
 
     // The other interface's stylesheet is asked for by a script and may end later.
     addEventListener('load', function () {
+        if (leaving) return;
         if (missing) return say();
         keep(null);
         if (note) note.remove();

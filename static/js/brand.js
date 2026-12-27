@@ -14,7 +14,7 @@
  *   [data-brand-tagline]  -> textContent := app_full_name
  *   [data-brand-template] -> textContent := attr value with {name} -> app_name
  *   [data-brand-logo]     -> src := logo_small. If the image cannot be loaded it switches once
- *                            to the built-in /static/assets/logo-small.png; if that fails too,
+ *                            to the built-in logo (FALLBACK_LOGO below); if that fails too,
  *                            the image is hidden, so its alt text never shows beside the name.
  *   #powered-by           -> persistent attribution: [data-powered-by-name] text + link;
  *                            hidden only when powered_by.show is false (a deploy-level flag,
@@ -40,7 +40,7 @@
 
     var CACHE_KEY = 'dv_branding';
     // The built-in logo every [data-brand-logo] falls back to, once, when its own image fails.
-    var FALLBACK_LOGO = '/static/assets/logo-small.png';
+    var FALLBACK_LOGO = '/static/assets/logo-small.png?h=3a6f13f3ee1dc5e1';
     // The last applied branding's name and name switch (default: the name shows).
     var brandName = '';
     var showName = true;
@@ -58,6 +58,13 @@
         if (s.charAt(0) === '/' && s.charAt(1) !== '/') return s;   // same-origin path
         if (/^https?:\/\//i.test(s)) return s;                       // absolute http(s)
         return null;
+    }
+
+    // A picture's address from the branding. The vault names the built-in logo without the checksum the page has for
+    // it; under two addresses the browser would fetch it twice, and the page would take it for the brand's own logo.
+    function pictureUrl(u) {
+        var s = safeUrl(u);
+        return s === FALLBACK_LOGO.split('?')[0] ? FALLBACK_LOGO : s;
     }
 
     var HEX = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
@@ -94,7 +101,7 @@
                 : b.app_name;
         }
         applyColors(b.colors);
-        var favUrl = b.assets && safeUrl(b.assets.favicon);
+        var favUrl = b.assets && pictureUrl(b.assets.favicon);
         if (favUrl) {
             var link = document.querySelector('link[rel="icon"]');
             if (link) link.setAttribute('href', favUrl);
@@ -208,7 +215,7 @@
                 el.textContent = b.app_full_name;
             });
         }
-        var logoUrl = b.assets && (safeUrl(b.assets.logo_small) || safeUrl(b.assets.logo));
+        var logoUrl = b.assets && (pictureUrl(b.assets.logo_small) || pictureUrl(b.assets.logo));
         document.querySelectorAll('[data-brand-logo]').forEach(function (img) {
             if (logoUrl) setLogoSrc(img, logoUrl);
             syncLogo(img);

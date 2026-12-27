@@ -10,6 +10,7 @@ import re
 
 import pytest
 
+import _page_files as pf
 from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
@@ -44,7 +45,7 @@ def test_the_only_workers_the_app_starts_are_its_own_service_worker_file_and_tha
     assert [path for path, _ in starts] == ["static/js/app.js", "static/js/call_crypto.js", "static/js/push.js"], starts
     crypto = (STATIC / "js" / "call_crypto.js").read_text(encoding="utf-8")
     assert starts.pop(1)[1] == "this.worker = new Worker(WORKER);"
-    assert re.findall(r"\bWORKER = (.*);", crypto) == ["'/static/js/call_frames.worker.js'"]
+    assert re.findall(r"\bWORKER = (.*);", crypto) == [f"'{pf.address('/static/js/call_frames.worker.js')}'"]
     assert not _STARTS.search((STATIC / "js" / "call_frames.worker.js").read_text(encoding="utf-8"))
     for _, line in starts:
         assert re.search(r"navigator\.serviceWorker\.register\('/download-sw\.js', \{ scope: '/' \}\)", line), line

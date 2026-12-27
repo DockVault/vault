@@ -181,7 +181,7 @@ self.addEventListener('fetch', event => {
  * how much the site is used; the vault sends one a day at most, only to such browsers and only once this worker has
  * said that it can (the page asks: dv-notices-close; app/core/push_notices.py after_read).
  */
-const NOTICE_ICON = '/static/assets/logo-small.png';
+const NOTICE_ICON = '/static/assets/logo-small.png?h=3a6f13f3ee1dc5e1';
 const NOTICE_KINDS = new Set(['message', 'ring', 'missed', 'group_started', 'group_missed', 'answered', 'declined']);
 const NOTICE_TAG = /^(?:(?:chat|call)-[0-9a-f-]{36}|room-(?:message|call)|ended-chat|ended-call-[0-9a-f]{16})$/;
 const NOTICE_URL = /^\/(?:#chat=[0-9a-f-]{36}|#rooms)?$/;

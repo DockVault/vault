@@ -19,6 +19,7 @@ import subprocess
 
 import pytest
 from playwright.sync_api import Page, expect
+import _page_files as pf
 from _page_wait import wait_until_true
 from _settings_ui import show_advanced
 
@@ -146,7 +147,7 @@ def test_a_lost_upload_with_the_name_switch_off_shows_the_name(page: Page):
         logo = page.locator("#login-screen [data-brand-logo]")
         expect(page.locator("#login-screen [data-brand-name]")).to_have_text("AcmeBrand", timeout=10000)
         expect(page.locator("#login-screen [data-brand-name]")).to_be_visible()
-        expect(logo).to_have_attribute("src", "/static/assets/logo-small.png")
+        expect(logo).to_have_attribute("src", pf.address("/static/assets/logo-small.png"))
         expect(logo).to_have_attribute("alt", "")
 
 
@@ -158,7 +159,7 @@ def test_a_logo_that_cannot_load_falls_back_and_the_name_shows(page: Page):
                          "logo_url": broken, "logo_small_url": broken}):
         page.goto("/")
         logo = page.locator("#login-screen [data-brand-logo]")
-        expect(logo).to_have_attribute("src", "/static/assets/logo-small.png", timeout=10000)
+        expect(logo).to_have_attribute("src", pf.address("/static/assets/logo-small.png"), timeout=10000)
         expect(page.locator("#login-screen [data-brand-name]")).to_have_text("AcmeBrand")
         expect(page.locator("#login-screen [data-brand-name]")).to_be_visible()
         expect(logo).to_have_attribute("alt", "")

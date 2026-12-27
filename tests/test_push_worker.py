@@ -28,6 +28,8 @@ from pathlib import Path
 
 import pytest
 
+import _page_files as pf
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -312,7 +314,7 @@ def test_a_message_is_shown_as_the_server_sent_it_and_replaces_the_last_quietly(
     assert _options(seen["message"]) == {"body": "New message", "tag": f"chat-{CID}",
                                          "data": {"url": f"/#chat={CID}", "ring": False, "two": False, "missed": False},
                                          "renotify": False, "requireInteraction": False, "silent": False}
-    assert seen["message"]["options"]["icon"] == "/static/assets/logo-small.png"
+    assert seen["message"]["options"]["icon"] == pf.address("/static/assets/logo-small.png")
 
 
 def test_a_call_asks_to_be_seen_and_rings_again_under_its_tag(seen):

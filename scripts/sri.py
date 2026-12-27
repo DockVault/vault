@@ -10,25 +10,32 @@ pictures from the vault's own ``/static/``. Two things on each load are kept her
   something else, does not run;
 * the **address** carries that same file's checksum as a ``?h=<16 hex of the SHA-384>`` query
   (``/static/js/app.js?h=1b2c...``), so the static mount may let the browser keep the file for a year under that
-  address and only that address. The query replaces the dated cache-buster ``?v=``; there is no date to bump.
+  address and only that address. There is no date to bump.
+
+An address stands in a page's tag (one that waits in a ``<template>`` too), in a stylesheet's ``url(...)``, or in a
+script as a quoted text that is nothing but the address of a file under ``static/`` (``'/static/js/x.worker.js'``).
+Third-party scripts under ``js/vendor/`` are never written to.
 
 The ``?h`` is written **inside-out**: a page's ``?h`` for a stylesheet is the checksum of the stylesheet *after* the
 stylesheet's own ``url(/static/.../x.woff2)`` fonts carry their ``?h``, so a font's edit moves the stylesheet's
-checksum, which moves the page's. Fonts and scripts carry nothing of anyone else, so they are the inner leaves.
+checksum, which moves the page's. In the same way a worker's edit moves the script that starts it, and that the page.
 
     python scripts/sri.py            write every stale or missing address and integrity in place
     python scripts/sri.py --check    change nothing; list what is stale or missing and exit 1 if anything is
 
 It touches only the ``?h`` query of a ``/static/`` address and the ``integrity`` next to it: it replaces the query
-with ``?h=...`` (any ``?v=`` or other query goes), and adds or replaces the integrity. The page is read as a browser
+with ``?h=...`` (any other query goes), and adds or replaces the integrity. The page is read as a browser
 reads it (Python's ``html.parser``), so a tag counts however its attributes are quoted, spaced or cased, and the text
 of a comment or a script does not. Everything else stays byte for byte as it was, and running it twice changes
 nothing. After a merge that added tags or changed files, run it once and commit what it changed; in a conflict on a
-``?h`` query **or** on an ``integrity`` value, take either side and run it. tests/test_sri.py fails, naming the page
-or stylesheet, the file and this command, while an address or a hash is stale.
+``?h`` query **or** on an ``integrity`` value, take either side and run it. tests/test_sri.py fails, naming the page,
+stylesheet or script, the file and this command, while an address or a hash is stale.
 
-Two files are addressed without ``?h`` and carry no integrity, as they do today, so an old page asking an old address
-gets the new bytes: the service worker ``download-sw.js`` (served ``no-store``), and ``whats-new.json`` (fetched at
+A page from before an update asks for addresses that no longer match: it gets the new bytes, not kept for longer than
+the next question, and refuses the scripts and styles by their integrity.
+
+Two files are addressed without ``?h`` and carry no integrity: the service worker ``download-sw.js`` (served
+``no-store``, at an address of its own), and ``whats-new.json`` (fetched at
 run time at ``?v=${version}`` by ``whats-new.js``, an address no tool can stamp).
 """
 from __future__ import annotations
@@ -47,14 +54,13 @@ ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "static"
 COMMAND = "python scripts/sri.py"
 
-# Files whose own /static references are rewritten; everything else (scripts, fonts, pictures) is an inner leaf,
-# carried by its bytes alone.
-_REWRITABLE = {".html", ".css"}
+# Files whose own /static references are rewritten; everything else (fonts, pictures, what others wrote) is an inner
+# leaf, carried by its bytes alone.
+_REWRITABLE = {".html", ".css", ".js"}
 
-# While the pages still carry the dated ?v=, a page of ours without a ?h is not yet a fault: check() reports only a
-# ?h that is present and wrong, and an integrity that is missing or wrong against the bytes on disk. The commit that
-# swaps the pages to ?h takes this switch out, and then a page left on ?v= is red.
-_STRICT = False
+
+def _rewritable(path: Path, static: Path) -> bool:
+    return path.suffix in _REWRITABLE and "vendor" not in path.relative_to(static).parts
 
 # One attribute in a tag's own text: its name and the value as written. The values come from the parser; this only
 # says where each attribute stands, and _Tags refuses a tag the two read differently.
@@ -62,6 +68,9 @@ _ATTRIBUTE = re.compile(r"""([^\s/>=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"'][^\s
 
 # A /static address inside a stylesheet's url(...), quoted or bare.
 _CSS_URL = re.compile(r"""url\(\s*(['"]?)(/static/[^'")\s]+)\1\s*\)""")
+
+# A quoted text in a script that is a file's address and nothing else. One put together at run time is not read.
+_JS_ADDRESS = re.compile(r"""(['"])(/static/[A-Za-z0-9_./-]+\.[a-z0-9]+(?:[?#][^'"\s]*)?)\1""")
 
 # base: the /static path, no query or fragment. frag: the fragment, "" if none. addr: the value's span in the text.
 # integ: None for a reference that carries no integrity (a font, a picture, an icon); ("insert", at) to add one at
@@ -84,8 +93,8 @@ def pages(static: Path = STATIC) -> List[Path]:
 
 
 def _files(static: Path) -> List[Path]:
-    """Every file that may load another of the vault's own: the pages and the stylesheets."""
-    return sorted(p for p in static.rglob("*") if p.is_file() and p.suffix in _REWRITABLE)
+    """Every file that may load another of the vault's own: the pages, the stylesheets and the scripts."""
+    return sorted(p for p in static.rglob("*") if p.is_file() and _rewritable(p, static))
 
 
 def _value_span(attr_text: str, offset: int) -> Tuple[int, int]:
@@ -145,9 +154,9 @@ class _Tags(HTMLParser):
         self.found.append(Ref(base, frag, addr_start, addr_end, integ))
 
 
-def _css_refs(text: str) -> List[Ref]:
+def _plain_refs(pattern, text: str) -> List[Ref]:
     out: List[Ref] = []
-    for m in _CSS_URL.finditer(text):
+    for m in pattern.finditer(text):
         nofrag, _hash, frag = m.group(2).partition("#")
         out.append(Ref(nofrag.split("?", 1)[0], frag, m.start(2), m.end(2), None))
     return out
@@ -156,31 +165,29 @@ def _css_refs(text: str) -> List[Ref]:
 def _refs(path: Path, text: str) -> List[Ref]:
     if path.suffix == ".html":
         return _Tags(text).found
-    if path.suffix == ".css":
-        return _css_refs(text)
-    return []
+    return _plain_refs(_CSS_URL if path.suffix == ".css" else _JS_ADDRESS, text)
 
 
-def _final(path: Path, static: Path, cache: Dict[str, bytes], stack: List[str], strict: bool) -> bytes:
-    """The file's bytes as they are served: with ``strict``, every ``/static`` reference it holds carrying the ``?h``
-    of what it loads (so the checksum is of the finished file); without it, the bytes as they are on disk."""
+def _final(path: Path, static: Path, cache: Dict[str, bytes], stack: List[str]) -> bytes:
+    """The file's bytes as they are served: every ``/static`` reference it holds carrying the ``?h`` of what it loads,
+    so the checksum is of the finished file."""
     key = str(path.resolve())
     if key in cache:
         return cache[key]
     raw = path.read_bytes()
-    if not strict or path.suffix not in _REWRITABLE:
+    if not _rewritable(path, static):
         cache[key] = raw
         return raw
     if key in stack:
         raise ValueError("these files load one another in a loop: " + " -> ".join(stack + [key]))
     stack.append(key)
-    out, _changed = _apply(path, raw.decode("utf-8"), static, cache, stack, strict)
+    out, _changed = _apply(path, raw.decode("utf-8"), static, cache, stack)
     stack.pop()
     cache[key] = out
     return out
 
 
-def _apply(path: Path, text: str, static: Path, cache: Dict[str, bytes], stack: List[str], strict: bool):
+def _apply(path: Path, text: str, static: Path, cache: Dict[str, bytes], stack: List[str]):
     """``text`` with each reference carrying the right ``?h`` (and, for a script or stylesheet, the right integrity),
     and the references that changed as ``(base, address_stale, had_h, integrity)`` where integrity is None, "missing"
     or "stale". Raises FileNotFoundError for a file that is not there."""
@@ -190,7 +197,7 @@ def _apply(path: Path, text: str, static: Path, cache: Dict[str, bytes], stack: 
         target = static / ref.base[len("/static/"):]
         if not target.is_file():
             raise FileNotFoundError(f"{ref.base} is loaded but not under static/")
-        final = _final(target, static, cache, stack, strict)
+        final = _final(target, static, cache, stack)
         current = text[ref.addr_start:ref.addr_end]
         query = current.partition("#")[0].partition("?")[2]
         had_h = any(part.startswith("h=") for part in query.split("&"))
@@ -220,10 +227,10 @@ def _apply(path: Path, text: str, static: Path, cache: Dict[str, bytes], stack: 
     return ("".join(parts) + text[done:]).encode("utf-8"), changed
 
 
-def _problems(name: str, changed, strict: bool) -> List[str]:
+def _problems(name: str, changed) -> List[str]:
     lines = []
     for base, address_stale, had_h, integrity in changed:
-        if address_stale and (strict or had_h):
+        if address_stale:
             lines.append(f"static/{name}: {base}: the address is {'stale' if had_h else 'missing a ?h'} "
                          f"(run: {COMMAND})")
         if integrity is not None:
@@ -231,24 +238,21 @@ def _problems(name: str, changed, strict: bool) -> List[str]:
     return lines
 
 
-def check(static: Path = STATIC, strict: Optional[bool] = None) -> List[str]:
+def check(static: Path = STATIC) -> List[str]:
     """One line for each reference whose address or integrity is stale or missing, naming the file and the command."""
-    strict = _STRICT if strict is None else strict
-    problems = []
+    problems, cache = [], {}
     for item in _files(static):
-        cache: Dict[str, bytes] = {}
-        _out, changed = _apply(item, item.read_bytes().decode("utf-8"), static, cache, [], strict)
-        problems += _problems(item.relative_to(static).as_posix(), changed, strict)
+        _out, changed = _apply(item, item.read_bytes().decode("utf-8"), static, cache, [str(item.resolve())])
+        problems += _problems(item.relative_to(static).as_posix(), changed)
     return problems
 
 
 def write(static: Path = STATIC) -> List[str]:
     """Write the right address and integrity through every file that needs it; the files changed, by name."""
-    written = []
+    written, cache = [], {}
     for item in _files(static):
-        cache: Dict[str, bytes] = {}
         before = item.read_bytes()
-        after, _changed = _apply(item, before.decode("utf-8"), static, cache, [], True)
+        after, _changed = _apply(item, before.decode("utf-8"), static, cache, [str(item.resolve())])
         if after != before:
             item.write_bytes(after)
             written.append(item.relative_to(static).as_posix())
