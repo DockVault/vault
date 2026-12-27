@@ -211,12 +211,13 @@ def test_a_name_index_key_read_across_a_sign_out_is_kept_in_the_cache_it_was_rea
 
 
 # The mint of a vault's name-index key (at its creation), every step held until the test answers it.
-MINT_STEPS = ["identity", "public key", "new key", "wrap", "vault key", "store"]
+MINT_STEPS = ["identity", "own key", "public key", "new key", "wrap", "vault key", "store"]
 MINT = _function("zkMintOwnIndexKey") + """
 const zkState = { vaultIndexKeys: {} };
 const waiting = {};
 const held = (name, value) => () => new Promise((resolve) => { waiting[name] = () => resolve(value); });
 const zkProofIdentity = held('identity', { pem: 'PEM', userId: 'u' });
+const zkIsPublicHalfOf = held('own key', true);
 const lib = {
   importPublicKeyPEM: held('public key', 'PUB'),
   generateVaultDEK: held('new key', 'MINTED'),

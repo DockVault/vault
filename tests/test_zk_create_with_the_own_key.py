@@ -53,6 +53,39 @@ def _run(steps):
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
+MORE = r"""
+const zkState = { privateKey: null, vaultIndexKeys: {} }, put = [], currentUser = { id: 'u' };
+Object.assign(lib, { generateVaultDEK: async () => 'K', wrapLinkTokenV2: async (token) => 'copy of ' + token,
+    wrapNameIndexKeyV2: async () => ({ wrappedKey: 'w', ephemeralPublicKey: 'e' }) });
+const askKnown = async () => ({ known: says });
+const zkProofIdentity = async () => ({ key: mine.privateKey, pem: says.public_key, userId: 'u' });
+const zkCurrentKeyMaterial = async () => ({ expect: {}, material: {} });
+const zkKeyProofRequest = async (vault) => { put.push(vault); };
+"""
+
+
+def test_the_key_for_a_vaults_names_is_only_stored_for_ones_own_key():
+    """Mutation: not compared: caught."""
+    got = _run(MORE + _function("zkMintOwnIndexKey") + """
+    named(other); out.other = [await zkMintOwnIndexKey('v'), put.length];
+    named(own); out.right = [await zkMintOwnIndexKey('v'), put.length];
+    """)
+    assert got["other"] == [None, 0] and got["right"] == ["K", 1]
+
+
+def test_the_copy_of_a_link_is_only_kept_for_ones_own_key():
+    """With the key open here. Locked it is kept as before, and nobody is asked for a passphrase. Mutation: not
+    compared: caught."""
+    got = _run(MORE + _function("_saveLinkReCopy") + """
+    const keep = async () => ({ ...await _saveLinkReCopy('public', { id: 'l', token: 't' }), sent: did.length });
+    named(own); out.locked = await keep();
+    zkState.privateKey = mine.privateKey; out.right = await keep();
+    named(other); out.other = await keep();
+    """)
+    assert got["locked"] == {"saved": True, "sent": 1} and got["right"] == {"saved": True, "sent": 2}
+    assert got["other"] == {"saved": False, "reason": "another-key", "sent": 2} and "asked" not in got["did"]
+
+
 def test_with_ones_own_key_the_vault_is_made():
     """Open already, nothing is asked; locked, the passphrase is asked for first. Mutation: not asked, so that nothing
     is compared: caught."""

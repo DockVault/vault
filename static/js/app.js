@@ -21552,6 +21552,7 @@ async function zkMintOwnIndexKey(vaultId) {
         // Minting proves the identity key and the vault's current key (the key is one every member
         // then uses for every name). Both are in hand right after a create, so this asks for nothing.
         const identity = await zkProofIdentity();
+        if (!await zkIsPublicHalfOf(identity.key, identity.pem)) return null;
         const lib = eccLib();
         const pub = await lib.importPublicKeyPEM(identity.pem);
         const K = await lib.generateVaultDEK();            // a fresh 32-byte AES key
@@ -31319,6 +31320,9 @@ async function _saveLinkReCopy(kind, link) {
     const pub = got.known;
     if (!pub.has_keypair || !pub.public_key) return { saved: false, reason: 'no-keypair' };
     try {
+        // With the key open here the copy is only made for its own public half. Nobody is asked for a passphrase.
+        const key = zkState.privateKey;
+        if (key && !await zkIsPublicHalfOf(key, pub.public_key)) return { saved: false, reason: 'another-key' };
         const ownerPub = await eccLib().importPublicKeyPEM(pub.public_key);
         const ownerId = link.owner_id || (currentUser && currentUser.id);
         const blob = await eccLib().wrapLinkTokenV2(link.token, ownerPub, { linkId: link.id, ownerId });
