@@ -1311,6 +1311,7 @@ def come_back(db, user, event_id, *, scope: str) -> Done:
     say how many are in it where that is hidden, nor what its organiser chose."""
     from app.core.models import CalendarEvent, CalendarPastPerson, CalendarPerson, User
     require(user)
+    _as_whom(db, user)
     id_ = as_id(event_id)
     left = db.query(CalendarPastPerson.event_id).filter(
         CalendarPastPerson.user_id == user.id, CalendarPastPerson.left_with == id_)

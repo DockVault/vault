@@ -201,17 +201,22 @@ def _event_body(columns: dict) -> str:
 
 
 def _person_body(columns: dict) -> str:
-    """A person's place, as it stood at the event's revision now, when it goes alone: they leave, the organiser takes
-    them out, their account goes. One the event's own trigger kept already as it is (taken out with a save, after the
-    revision changed) is not kept again under the new revision, which is not theirs."""
-    same = " AND ".join(f"k.{c} IS NOT DISTINCT FROM OLD.{c}" for c in ("key_sha384", "key_revision", "answer_no"))
+    """A person's place, as it stood at the event's revision now, when it goes alone: they leave, or their account
+    goes. Not where the event's own trigger kept that very place at that revision already, as it is; an earlier
+    revision does not count, and says nothing of what they were in last (somebody without an encryption key has no
+    key that would tell the two apart). Nor where they were taken out by a save (LEFT_BODY has how that is told): it
+    changed the revision first, the event's trigger kept them at the one before, and the new one is not theirs."""
+    same = " AND ".join(f"k.{c} IS NOT DISTINCT FROM OLD.{c}" for c in ("added_at", "key_sha384", "key_revision",
+                                                                       "answer_no"))
     return (_declare(columns, more="    revision_now integer;\n")
             + "    SELECT e.revision INTO revision_now FROM calendar_events e WHERE e.id = OLD.event_id\n"
             "    FOR KEY SHARE;\n"
             + _GONE
             + f"    IF EXISTS ({HELD_EVENT.format(event='OLD.event_id')})\n"
             f"       AND NOT EXISTS (SELECT 1 FROM {HELD[PLACES]} k WHERE k.event_id = OLD.event_id "
-            f"AND k.user_id = OLD.user_id AND {same}) THEN\n"
+            f"AND k.user_id = OLD.user_id AND k.revision = revision_now AND {same})\n"
+            "       AND NOT EXISTS (SELECT 1 FROM calendar_past_people p WHERE p.event_id = OLD.event_id "
+            "AND p.user_id = OLD.user_id AND p.left_with IS NULL) THEN\n"
             + _copy(HELD[PLACES], columns[PLACES], "OLD", extra=", revision", extra_value=", revision_now")
             + "    END IF;\n    RETURN OLD;\nEND\n")
 

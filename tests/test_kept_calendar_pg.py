@@ -267,6 +267,125 @@ def test_somebody_who_leaves_is_kept_at_the_revision_they_were_in_and_so_is_thei
         cal.come_back(db, core._me(db, w.bob), id_, scope=core.SCOPE)
     (kept_past,) = _rows(w, "held_calendar_past_people", id_)
     assert _without(kept_past, *_KEPT_COLUMNS[:4]) == past
+    assert kept_past["kept_by"] == str(w.bob), "who came back is not named"
+
+
+def _nobody(w):  # noqa: F811
+    """Somebody who has set up no encryption key."""
+    with w.factory() as db:
+        who = m.User(id=uuid.uuid4(), username=f"eve-{uuid.uuid4().hex[:6]}", password_hash="x", role=m.RoleEnum.USER)
+        db.add(who)
+        db.commit()
+        return who.id
+
+
+def _goes(w, who, id_):  # noqa: F811
+    with w.factory() as db:
+        cal.leave(db, core._me(db, who), id_)
+
+
+def _comes_back(w, who, id_):  # noqa: F811
+    with w.factory() as db:
+        cal.come_back(db, core._me(db, who), id_, scope=core.SCOPE)
+
+
+def _organiser_gone(w, who, id_):  # noqa: F811
+    """What is still to come is cancelled, which keeps the event with everybody in it, and is no new revision."""
+    with w.factory() as db:
+        calendar_gone.person_leaves(db, w.ada, w.cyd)
+        db.commit()
+
+
+def _account(w, who, id_):  # noqa: F811
+    with w.factory() as db:
+        calendar_gone.person_leaves(db, who, w.cyd)
+        db.commit()
+
+
+# What becomes of somebody at the event's second revision, and at which revisions the hold then has them, once for each
+# time they were in it.
+ENDS = {
+    "leaves": ((_goes,), {0: [1, 2]}),
+    "is taken out by a save": ((lambda w, who, id_: core._change(w, w.ada, id_, 2, words="Without"),), {0: [1, 2]}),
+    "the event is deleted": ((lambda w, who, id_: _drops(w, id_),), {0: [1, 2]}),
+    "their account goes": ((_account,), {0: [1, 2]}),
+    "leaves twice": ((_goes, _comes_back, _goes), {0: [1, 2], 1: [2]}),
+    "comes back to its end": ((_goes, _comes_back, lambda w, who, id_: _drops(w, id_)), {0: [1, 2], 1: [2]}),
+    "is taken out, invited again and leaves": ((
+        lambda w, who, id_: core._change(w, w.ada, id_, 2, words="Without"),
+        lambda w, who, id_: core._change(w, w.ada, id_, 3, who, words="Again"), _goes), {0: [1, 2], 1: [4]}),
+    "leaves what the vault cancelled": ((_organiser_gone, _goes), {0: [1, 2, 2]}),
+}
+
+
+@pytest.mark.parametrize("keyed", [True, False], ids=["with a key", "without a key"])
+@pytest.mark.parametrize("ends", ENDS)
+def test_the_last_version_somebody_was_in_is_kept_as_theirs_once(w, ends, keyed, monkeypatch):  # noqa: F811
+    """Without an encryption key every place of theirs looked like the one kept before it, and what they were in last
+    was not kept: a case opened later was told one version too few. Mutations: any revision counts, the time they
+    came into it does not, who was taken out is kept at the new one: each caught."""
+    monkeypatch.setattr(calendar_gone, "_now", lambda: core.DAY - timedelta(days=1))
+    who = w.bob if keyed else _nobody(w)
+    _case(w, who)
+    id_ = core._create(w, w.ada, who).id
+    core._change(w, w.ada, id_, 1, who, words="Dinner")
+    (steps, theirs), stays = ENDS[ends], []
+    for step in steps:
+        step(w, who, id_)
+    kept = [p for p in _rows(w, "held_calendar_people", id_, "kept_at, revision") if p["user_id"] == who]
+    for place in kept:
+        if place["added_at"] not in stays:
+            stays.append(place["added_at"])
+    assert {n: [p["revision"] for p in kept if p["added_at"] == since] for n, since in enumerate(stays)} == theirs
+
+
+@pytest.mark.parametrize("keyed", [True, False], ids=["with a key", "without a key"])
+def test_a_later_case_is_told_the_last_version_of_who_left(w, keyed):  # noqa: F811
+    who = w.bob if keyed else _nobody(w)
+    _case(w, who)
+    id_ = _event(w, who, w.cyd)
+    for n in (1, 2):
+        core._change(w, w.ada, id_, n, who, w.cyd, words=f"Dinner {n}")
+    _goes(w, who, id_)
+    core._change(w, w.ada, id_, 3, w.cyd, words="Never theirs")
+    later = _case(w, who, hold=False)
+    assert _approved(w, later) == 1
+    (theirs,) = _read(w, later, who)[0].values()
+    assert (theirs.version.revision, theirs.earlier) == (3, 2)
+    with w.factory() as db:
+        (row,) = db.query(m.ComplianceCaseEvent).filter_by(case_id=later).all()
+        assert (row.first_revision, row.last_revision) == (1, 3)
+
+
+def _without_them(w, id_):  # noqa: F811
+    seen, save = core._seen(w, id_, 1), core._save(w, w.ada, before="nobody", of=id_, words="Without",
+                                                   out=core._all_but(w, id_, w.ada))
+    return lambda db: cal.change(db, core._me(db, w.ada), id_, seen, save, scope=core.SCOPE)
+
+
+@pytest.mark.parametrize("keyed", [True, False], ids=["with a key", "without a key"])
+@pytest.mark.parametrize("order", ["leaves, then is taken out", "is taken out, then leaves", "leaves twice"])
+def test_somebody_who_goes_at_the_moment_another_write_takes_them_out_is_kept_once(w, order, keyed):  # noqa: F811
+    who = w.bob if keyed else _nobody(w)
+    _case(w, who)
+    id_ = _event(w, who)
+    goes, out = (lambda db: cal.leave(db, core._me(db, who), id_)), _without_them(w, id_)
+    first, second = {"leaves, then is taken out": (goes, out), "is taken out, then leaves": (out, goes),
+                     "leaves twice": (goes, goes)}[order]
+    done = _at_once(w, first, second, 0.3)
+    assert not any(isinstance(one, Exception) for one in done), done
+    assert [p["revision"] for p in _rows(w, "held_calendar_people", id_) if p["user_id"] == who] == [1], done
+
+
+@pytest.mark.parametrize("keyed", [True, False], ids=["with a key", "without a key"])
+def test_two_who_leave_at_the_same_moment_are_each_kept_once(w, keyed):  # noqa: F811
+    two = [w.bob, w.cyd] if keyed else [_nobody(w), _nobody(w)]
+    _case(w, *two)
+    id_ = _event(w, *two)
+    done = _at_once(w, *((lambda db, who=who: cal.leave(db, core._me(db, who), id_)) for who in two), 0.3)
+    assert not any(isinstance(one, (Exception, tuple)) for one in done), done
+    assert sorted((p["user_id"], p["revision"]) for p in _rows(w, "held_calendar_people", id_)) == sorted(
+        (who, 1) for who in two)
 
 
 def test_somebody_taken_out_with_a_save_is_kept_once_at_the_revision_before(w):  # noqa: F811
