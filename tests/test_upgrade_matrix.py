@@ -1629,8 +1629,8 @@ def test_the_gate_and_the_validator_read_not_published_the_same_way(tmp_path):
     assert um._first_published(["1.0.0", "1.0.1", "1.0.2"], versions) == "1.0.1"
 
 
-# Where the committed matrix's size is looked at again (below): four fifths of the validator's cap.
-WARNING_LINE = um.MAX_BYTES * 4 // 5
+# Where the committed matrix's size is looked at again (below): seven eighths of the validator's cap.
+WARNING_LINE = um.MAX_BYTES * 7 // 8
 
 
 def test_the_committed_matrix_stays_well_inside_what_its_readers_will_read():
@@ -1655,15 +1655,21 @@ def test_the_committed_matrix_stays_well_inside_what_its_readers_will_read():
     # is written with one space (matrix_sync.render), which took it from 343,103 bytes to 320,803
     # before 0.37.0, when the short form had nothing left to shorten. Every reader parses JSON.
     #
-    # The line was three quarters of the cap (344,064 bytes) until 0.39.1, and moved to four fifths
-    # (367,001). 0.39.0 was tagged but not published, and the edge from 0.38.2 into 0.39.1 skips it, so
+    # The line was three quarters of the cap (344,064 bytes) until 0.39.1, then four fifths
+    # (367,001) until 0.41.0. 0.39.0 was tagged but not published, and the edge from 0.38.2 into 0.39.1 skips it, so
     # it repeats the five conditions of the edge into 0.39.0: about 6 KB more, on a file 3 KB under the
     # old line. No lever was left that does not rewrite history while 0.33 to 0.35 are supported (until
     # 2026-12-27): the short form can rise only to 0.33.8 (about 0.6 KB), as the older host tools' list
-    # still reaches it. The new line stays almost 90 KiB under the smallest of those limits, the
-    # validator's. Once 0.33 to 0.35
-    # end, the short form can rise, or end-of-life lines can be archived, and the line goes back to
-    # three quarters.
+    # still reaches it. That line stayed almost 90 KiB under the smallest of those limits, the
+    # validator's.
+    #
+    # 0.41.0 moved it to seven eighths (401,408 bytes). Its edge carries six conditions (about 6 KB),
+    # and it fixes an advisory that reaches back to the first release (about 8 KB with every reference),
+    # which took the file 9 KB past four fifths. The short form, raised as far as it goes (to 0.40.0),
+    # would have saved under 4 KB, and it changes what the host tools of 0.30.0 to 0.32.x print for
+    # someone who upgrades from them late; so it stays where it is. Seven eighths still leaves 56 KiB
+    # under the validator's cap and 120 KiB under every other reader's limit. Once the end-of-life
+    # lines are archived, the line goes back to three quarters.
     size = MATRIX_PATH.stat().st_size
     assert size < WARNING_LINE, f"docs/upgrade-matrix.json is {size} bytes"
     # The cap itself stays below the smallest reader's limit, or the validator would pass a file a
@@ -1671,7 +1677,7 @@ def test_the_committed_matrix_stays_well_inside_what_its_readers_will_read():
     # inside the warning line, with room for a few more.
     assert um.MAX_BYTES <= 512 * 1024 - 64 * 1024
     assert 240_000 < WARNING_LINE < um.MAX_BYTES
-    assert um.MAX_BYTES - WARNING_LINE > 88 * 1024
+    assert um.MAX_BYTES - WARNING_LINE >= 56 * 1024
 
 
 def test_the_shapes_a_real_non_trivial_upgrade_will_need_are_accepted():

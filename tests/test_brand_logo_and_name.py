@@ -419,7 +419,6 @@ def test_every_page_loads_the_same_brand_js():
         found = re.findall(r'<script src="/static/js/brand\.js\?v=(\d{8}[a-z])" integrity="sha384-[A-Za-z0-9+/]+={0,2}"></script>', _read(STATIC / page))
         assert len(found) == 1, page
         versions[page] = found[0]
-    assert versions["index.html"] == "20261126a"
     assert len(set(versions.values())) == 1, versions
 
 

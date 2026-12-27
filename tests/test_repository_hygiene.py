@@ -226,7 +226,8 @@ def test_the_security_policy_states_the_lines_the_tags_and_the_support_rule():
     older = sorted((line for line in lines if line != newest), key=_line_key, reverse=True)
     table = policy[policy.index("| Release line | Supported |"):].split("\n\n", 1)[0].splitlines()
     # From 0.37 on (NEWEST_ONLY_FROM in .github/scripts/upgrade_matrix.py), a line ended the day the next line
-    # shipped, and its row says so; the lines 0.36.0 followed keep the day it gave them.
+    # shipped, and its row says so. The lines 0.36.0 followed keep the day it gave them: until a release ships after
+    # that day they are supported, and from then on the policy says that they ended.
     ordered = sorted(lines, key=_line_key)
 
     def first_shipped(line):
@@ -236,12 +237,15 @@ def test_the_security_policy_states_the_lines_the_tags_and_the_support_rule():
                     if version.startswith(line + ".") and not entry["notes"].startswith("Not published.")),
                    key=_line_key)
 
+    def ended(line):
+        return lines[line]["security_fixes_until"] < matrix["versions"][first_shipped(newest)]["released"]
+
     def row(line):
         until = lines[line]["security_fixes_until"]
         following = ordered[ordered.index(line) + 1]
         if _line_key(following) >= (0, 37):
             return f"| {line}.x | No. Ended on {until}, when {first_shipped(following)} shipped. |"
-        return f"| {line}.x | Yes, until {until} |"
+        return f"| {line}.x | No. Ended on {until}. |" if ended(line) else f"| {line}.x | Yes, until {until} |"
     assert table == (["| Release line | Supported |", "|---|---|", f"| {newest}.x, the latest line | Yes |"]
                      + [row(line) for line in older]
                      + ["| 0.32.x and earlier | No. Upgrade to the latest release. |"])
@@ -253,12 +257,13 @@ def test_the_security_policy_states_the_lines_the_tags_and_the_support_rule():
     assert "30 more days" not in flat
     assert "This replaces the six months of security fixes each line from 0.33 on was given before." in flat
     assert "until six months after the next minor release" not in flat
-    assert flat.count("reach their end") == 1
+    assert flat.count("reach their end") + flat.count("reached their end") == 1
     if _line_key(newest) >= (0, 36):       # ONE_LINE_FROM in .github/scripts/upgrade_matrix.py
         # From the release of 0.36.0, every line before it ends on one day, which the paragraph names as the table
         # does, and no fix is promised to an older line.
         (ends,) = {lines[line]["security_fixes_until"] for line in older if _line_key(line) < (0, 36)}
-        assert (f"0.33.x, 0.34.x and 0.35.x, which were supported side by side, all reach their end on {ends}, 30 "
+        reach = "reached" if ended("0.35") else "reach"
+        assert (f"0.33.x, 0.34.x and 0.35.x, which were supported side by side, all {reach} their end on {ends}, 30 "
                 "days after 0.36.0 shipped, instead of 2027-05-09 (0.33.x) and 2027-05-17 (0.34.x).") in flat
         assert "Low findings are fixed in the next regular release. We will keep you informed" in flat
         assert "release window" not in flat

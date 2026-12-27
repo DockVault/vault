@@ -453,7 +453,7 @@ def test_a_release_made_again_from_a_matrix_that_declares_0_41_0_passes():
 def test_the_release_stays_inside_what_the_readers_read():
     um = _script("upgrade_matrix")
     size = len(_script("matrix_sync").render(rc.with_the_release(_matrix())))
-    assert size < um.MAX_BYTES * 4 // 5, size
+    assert size < um.MAX_BYTES * 7 // 8, size       # the line of test_upgrade_matrix.py
 
 
 def test_the_matrix_carries_the_edge_into_0_41_0_once_it_declares_it():
@@ -574,3 +574,47 @@ def test_only_the_listed_rows_ask_for_0_41_0():
     for path in (ROOT / "app").rglob("*.py"):
         for version in re.findall(r'(?m)^INTRODUCED = "([0-9]+\.[0-9]+\.[0-9]+)"$', path.read_text(encoding="utf-8")):
             assert rc._version_key(version) <= rc._version_key(rc.SOURCE_FLOOR), (path, version)
+
+
+# --------------------------------------------------------------------------- the advisory 0.41.0 fixes
+
+ADVISORY = "visitor-without-an-account-could-stop-a-vault-answering"
+# The piece of the address's secret pattern whose cost grew far faster than the address (fixed in 0.41.0).
+SLOW = r"[^=&#\s]*(?:password|passcode|secret|token)[^=&#\s]*)="
+
+
+def _has_the_slow_pattern(ref=None):
+    """Whether the release tagged ``ref`` (or the files checked out here) has the slow piece anywhere in app/."""
+    found = subprocess.run(["git", "grep", "-q", "-F", SLOW, *([ref] if ref else []), "--", "app"], cwd=ROOT,
+                           timeout=60)
+    assert found.returncode in (0, 1), ref
+    return found.returncode == 0
+
+
+def test_the_advisory_fixed_here_lists_every_release_before_it():
+    """Every release before 0.41.0 lists it and is insecure, and from the short form's boundary on each reference
+    repeats its title and fix. Mutation: a release left out, or left secure: caught."""
+    um = _script("upgrade_matrix")
+    matrix = _matrix()
+    advisory = matrix["advisories"][ADVISORY]
+    assert advisory["fixed_in"] == rc.INTO and advisory["published"] == matrix["versions"][rc.INTO]["released"]
+    for version, entry in matrix["versions"].items():
+        refs = [ref for ref in entry.get("vulnerabilities", []) if ref["advisory"] == ADVISORY]
+        if rc._version_key(version) >= rc._version_key(rc.INTO):
+            assert not refs, version
+            continue
+        assert len(refs) == 1 and entry["support"]["secure"] is False, version
+        if rc._version_key(version) >= rc._version_key(um.ID_ONLY_REFERENCES_BELOW):
+            assert refs[0] == {"advisory": ADVISORY, "title": advisory["title"], "fixed_in": rc.INTO}, version
+
+
+def test_the_advisory_names_the_release_its_first_part_starts_in():
+    """The slow pattern came with 0.32.3 and stayed in every published release up to 0.40.0; 0.41.0 has it no more.
+    The connections part has no start: nothing bounded them before 0.41.0. Mutation: the text's 0.32.3 moved: caught."""
+    description = _matrix()["advisories"][ADVISORY]["description"]
+    assert "From 0.32.3 on, the address of every request" in description
+    assert "in every release before 0.41.0, nothing bounded" in description
+    assert not _has_the_slow_pattern("v0.32.2")
+    for version in _published_between("0.32.3", rc.SOURCE_FLOOR):
+        assert _has_the_slow_pattern(f"v{version}"), version
+    assert not _has_the_slow_pattern()
