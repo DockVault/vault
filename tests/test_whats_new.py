@@ -21,7 +21,8 @@ from _route_walk import served_routes
 from app.api import whats_new_router as routes
 from app.api.user_management_api import get_current_user
 from app.core import (account_limits, admin_power, chat, data_requirements, deployment_profile, group_calls,
-                      profile_photo_settings, push_settings, rooms, settings_store, sftp_versions, surfaces, webauthn_settings,
+                      profile_photo_settings, push_settings, rooms, settings_store, sftp_versions, surfaces,
+                      webauthn_settings,
                       whats_new)
 from app.core import endpoint_permissions, models as m
 from app.services import hybrid_keys
