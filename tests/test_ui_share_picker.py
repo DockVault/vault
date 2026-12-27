@@ -81,8 +81,15 @@ def test_somebody_ticked_while_the_typing_settles_stays_ticked(page: Page, admin
         # The page's timers stand still: what the typing waits for comes when this test says so.
         page.clock.install()
         page.clock.pause_at(page.evaluate("() => Date.now()") + 5000)
+        held = []                       # who has access already is answered once the name stands in the field
+        page.route(f"**/vaults/{v['id']}/permissions", lambda route: held.append(route))
         page.evaluate("() => { openVaultGrantModal(); }")
         page.fill("#vault-grant-search", "ticked-recipient")
+        for _ in range(50):
+            if held:
+                break
+            page.wait_for_timeout(100)
+        held[0].continue_()
         tick = page.locator(f'#vault-grant-list input[value="{target["id"]}"]')
         expect(tick).to_be_visible(timeout=8000)
         assert len(searches) == 1
