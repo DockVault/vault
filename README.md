@@ -17,7 +17,8 @@ Licensed under **AGPL-3.0** — self-host it freely.
   text are sealed too. A vault password decides who may open a vault; it does not change how its files are
   encrypted.
 - **Notes the server cannot read** (optional): a note is encrypted in its owner's browser before it is saved, and so
-  is the copy behind a public link to it. An administrator offers it (`NOTES_ENCRYPTION`), and each person chooses.
+  is the copy behind a public link to it, or one sent to somebody in the vault. An administrator offers it
+  (`NOTES_ENCRYPTION`), and each person chooses.
 - **Zero-knowledge vaults** (optional) — files are encrypted in the browser, so the server
   stores ciphertext it cannot decrypt. The encrypting code is sent by the server; what that means, and how to
   check it, is in the [hardening guide](docs/guides/hardening.md#what-zero-knowledge-covers-and-what-it-does-not).
@@ -1170,9 +1171,9 @@ able to do.
   `dv-wrap-notecopy-p384-gcm-v4` and `dv-seal-item-key-v1`. Until then notes and events work, and the log has a
   line about it at each start.
 - **To go back to 0.42.0, these have to go first:** every event in the calendar, every note that only its owner can
-  read, every open compliance case that asks for a calendar, and what a legal hold kept of one. Then start 0.43.0 once
-  more, take the eight names out of `CRYPTO_ALLOWED_SUITES`, and run `python dockvault.py update --tag v0.42.0`. It
-  names what is still there.
+  read, or only they and whoever they sent it to, every open compliance case that asks for a calendar, and what a
+  legal hold kept of one. Then start 0.43.0 once more, take the eight names out of `CRYPTO_ALLOWED_SUITES`, and run
+  `python dockvault.py update --tag v0.42.0`. It names what is still there.
 
 How each of them goes, and what to do if you cannot wait, is under "Going back" in the [release
 notes](docs/release-notes/0.43.0.md).

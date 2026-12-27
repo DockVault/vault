@@ -46,7 +46,7 @@
           "id": "own-notes",
           "short": "notes only you can read",
           "title": "Keep your notes for yourself",
-          "text": "Choose that only you can read your notes, and administrators no longer can. If you lose your passphrase and your recovery file, nobody can bring them back.",
+          "text": "Choose that only you can read your notes, and administrators no longer can. You can still send one to somebody here. If you lose your passphrase and your recovery file, nobody can bring them back.",
           "picture": "own-notes",
           "for": "everyone",
           "needs": ["notes-encryption"],

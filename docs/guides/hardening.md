@@ -42,14 +42,17 @@ them with a key it has itself (`ENCRYPTION_KEY` in `.env`): that protects a copy
 somebody who has `.env` too, so also not from whoever runs the server or holds a backup with `.env` in it.
 
 Notes that a person has encrypted in the browser (`NOTES_ENCRYPTION`) are protected in the same way, with the same
-key and passphrase: the server stores them and cannot read them. Five things to tell the people who use them:
+key and passphrase: the server stores them and cannot read them. Six things to tell the people who use them:
 
 - **What was there before stays for a while.** When a note from before is encrypted, its readable text leaves the note,
   but PostgreSQL's files and write-ahead log keep it until the space is used again, and every backup made before keeps
   it as long as you keep the backup. It protects a note from whoever reads the database later, not from somebody who
   has an earlier copy.
-- **Some copies stay readable:** a note that was sent to somebody, a public link made before, and a note from before
-  that has not been encrypted yet.
+- **Some copies stay readable:** a note that was sent to somebody while it was readable, a public link made before,
+  and a note from before that has not been encrypted yet. A copy of an encrypted note is encrypted for whoever gets it;
+  if that person does not keep their own notes encrypted, they are asked before they make it readable.
+- **Whose key a note is sent to comes from the server.** Whoever runs it could name a key of their own. The page shows
+  the person's security code before a note is sent: people who send what matters compare it by phone.
 - **What the server still sees:** that there is a note, whose it is, who sent it, its star, when it was changed, and
   roughly how long it is.
 - **A link is as private as its address.** The key of an encrypted note link stands in the address after the `#`. The

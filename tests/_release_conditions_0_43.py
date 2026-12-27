@@ -53,8 +53,9 @@ SUMMARY = {
         "(Encrypted notes in Settings, Accounts & Access, or NOTES_ENCRYPTION=offer in .env; off after an update). "
         "While an encrypted note exists, the table data_requirements records it: 0.42.0 refuses to start, as does "
         "every older release back to 0.33.1, since it cannot show the note. To go back, each person turns the "
-        "encryption of their notes off, on the page of their encryption key, or deletes them. The check lists the "
-        "record."),
+        "encryption of their notes off, on the page of their encryption key, or deletes them, and adds the encrypted "
+        "notes that were sent to them to their own so that administrators can read them, or deletes those. The check "
+        "lists the record."),
     "older-releases-refuse-cases-with-calendars": (
         "While a compliance case that is not closed asks for somebody's calendar, the table data_requirements records "
         "it: 0.42.0 refuses to start, as does every older release back to 0.33.1, because it would record none of the "

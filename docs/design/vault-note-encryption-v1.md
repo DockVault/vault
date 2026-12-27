@@ -463,9 +463,9 @@ standing, so what it may take is bound to a person's yes:
 - **A note that this browser remembers as encrypted is never taken over**, whatever the server now says of it. It is
   shown as section 8.2 says.
 - **Only what was there at the yes is taken over**, with the very words it had then. The question says how many notes
-  that is, names the first of them and on request all, says which copies stay readable (those sent to somebody, links
-  made before, backups), and lets the person look at the notes before they answer. A readable note found later,
-  or one whose words have changed, waits for a yes of its own, asked in the same way.
+  that is, names the first of them and on request all, says which copies stay readable (those sent to somebody
+  before, links made before, backups), and lets the person look at the notes before they answer. A readable note found
+  later, or one whose words have changed, waits for a yes of its own, asked in the same way.
 
 The page keeps the yes in the browser: the id of each readable note there was, and the SHA-256 of its title and text.
 It is **not** kept on the server, not even sealed: a server that holds the list can leave it out or send an older one,
