@@ -11,7 +11,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { randomUUID, createHash, createPublicKey } = require('crypto');
+const { randomUUID, createHash, createPublicKey, webcrypto } = require('crypto');
 const { Server, refusal, realLibrary, realChecks, USER } = require('./zk_hybrid_keys.js');
 
 const js = path.resolve(__dirname, '../../static/js');
@@ -44,6 +44,31 @@ process.on('beforeExit', () => {
         process.exit(1);
     }
 });
+
+/**
+ * One passphrase, one salt and one number of rounds give one key, so each is derived once: six of seven derivations
+ * here ask for one again, and with all of them a run took over three minutes of four processors on Windows. A key that
+ * was derived before comes in a later turn too, as an answer of the browser does.
+ */
+(function deriveOnce() {
+    const subtle = Object.getPrototypeOf(webcrypto.subtle);
+    const { importKey, deriveKey } = subtle;
+    const typed = new WeakMap();        // the passphrase of each key that was made of one
+    const made = new Map();
+    const hex = data => Buffer.from(data.buffer || data, data.byteOffset || 0, data.byteLength).toString('hex');
+    subtle.importKey = async function (form, data, algorithm, ...rest) {
+        const key = await importKey.call(this, form, data, algorithm, ...rest);
+        if ((algorithm.name || algorithm) === 'PBKDF2') typed.set(key, hex(data));
+        return key;
+    };
+    subtle.deriveKey = async function (algorithm, key, ...wanted) {
+        if (algorithm.name !== 'PBKDF2' || !typed.has(key)) return deriveKey.call(this, algorithm, key, ...wanted);
+        const name = JSON.stringify([typed.get(key), hex(algorithm.salt), algorithm.iterations, algorithm.hash, wanted]);
+        if (made.has(name)) await new Promise(setImmediate);
+        else made.set(name, deriveKey.call(this, algorithm, key, ...wanted));
+        return made.get(name);
+    };
+}());
 
 /** A function of app.js, as it is shipped. */
 function shipped(name) {
