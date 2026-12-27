@@ -133,7 +133,12 @@
             const events = [];
             let left = [...new Set(ids)];
             while (left.length) {
-                const got = await api('POST', '/calendar/read', { ids: left.slice(0, AT_ONCE) });
+                const asked = left.slice(0, AT_ONCE);
+                const got = await api('POST', '/calendar/read', { ids: asked });
+                // Another event than one of these would open too, and be changed or cancelled in its place.
+                if (![...got.events.map((event) => event.id), ...got.more].every((id) => asked.includes(id))) {
+                    throw problem('answer');
+                }
                 events.push(...got.events);
                 left = [...got.more, ...left.slice(AT_ONCE)];
             }

@@ -795,6 +795,26 @@ def test_an_id_the_server_writes_in_capitals_is_not_taken(people):  # noqa: F811
         assert _failed(people.read, "bob", id_).why == "answer", place
 
 
+def test_another_event_of_ones_own_does_not_stand_in_for_the_one_asked_for(people):  # noqa: F811
+    """It opens under its own id, and leaving a time out of a series would leave it out of that one. Mutation: what
+    came is not held against what was asked for: caught."""
+    asked, other = (people.save("ada", people.new("ada", "bob", when=[WEEKLY])) for _ in range(2))
+    came = []
+
+    def swap(answer):
+        if not isinstance(answer, dict) or "events" not in answer:
+            return answer
+        came.append(answer["events"])
+        return {**answer, "events": came[0]}
+    people.change = swap
+    assert people.read("ada", other)["words"]
+    assert _failed(people.read, "ada", asked).why == "answer"
+    assert _failed(people.do, "ada", "desk.readOne(a).then((s) => desk.setTime(s, b, 1, c))", asked,
+                   NINE + WEEK).why == "answer"
+    people.change = lambda answer: {**answer, "events": [], "more": [other]} if "more" in answer else answer
+    assert _failed(people.read, "ada", asked).why == "answer"
+
+
 def test_the_list_of_another_text_with_the_same_number_is_said(people):  # noqa: F811
     id_ = people.save("ada", people.new("ada", "bob"))
     people.lose = "before"

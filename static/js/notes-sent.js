@@ -165,7 +165,7 @@ const SentNotes = (() => {
         const made = await EncryptedNotes.seal(text, note.id, next, await NotesPage.key(FOR_ADDING));
         const answer = await adopt({ sealed: made.sealed });
         if (!answer) return 'already';
-        if ( answer.id !== note.id || answer.revision !== next) {
+        if (answer.id !== note.id || answer.revision !== next) {
             throw new Error('No clear answer came. Reload the page to see whether the note is among yours.');
         }
         EncryptedNotes.saved(note.id, next, made, text);
