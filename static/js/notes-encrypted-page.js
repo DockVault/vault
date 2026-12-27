@@ -24,8 +24,7 @@ const NotesPage = (() => {
     const FOR_SAVING = 'Enter your encryption passphrase to save this note.';
     const FIRST = 5;                // titles that a question shows at once
     const COUNTS = 'From then on, a note counts as written by you.';
-    const NOT_THESE = 'Administrators can still read copies you sent to somebody, public links you made before, '
-        + 'and backups made before.';
+    const NOT_THESE = 'Administrators can still read copies and public links you made before, and backups made before.';
     // What is typed for a link, and its address.
     const LINK_FIELDS = ['note-public-message', 'note-public-pin', 'note-public-password', 'note-public-link-value'];
     const NOTHING = Object.freeze({ offered: false, choice: null, max_chars: 0, readable: 0, encrypted: 0 });
@@ -38,6 +37,7 @@ const NotesPage = (() => {
     let opening = false;
     let again = false;              // rows came while others were being opened
     let trouble = false;            // the browser itself could not: not tried again by a mere drawing
+    let unasked = false;            // who sent some of them could not be looked up: tried at the next visit to Notes
 
     const byId = (id) => document.getElementById(id);
     const unlocked = () => typeof zkKeyUnlocked === 'function' && zkKeyUnlocked();
@@ -63,6 +63,12 @@ const NotesPage = (() => {
     async function readPolicy() {
         const answer = await apiRequest('/zk-enabled', { silent: true });
         policyIs(answer && answer.notes_encryption);
+    }
+
+    // Whether the vault takes encrypted notes now; where it cannot be asked, as it was last known.
+    async function offersNow() {
+        try { await readPolicy(); } catch (_) { /* as it was */ }
+        return policy.offered;
     }
 
     // Before anything readable goes out: what the person chose holds from their answer on, not from the moment the
@@ -116,7 +122,7 @@ const NotesPage = (() => {
     }
 
     function keyOpened() {
-        trouble = false;
+        trouble = unasked = false;
         if (Array.isArray(state.notes)) drawn();        // the cards fill in one by one: the keyboard stays where it is
         askWhetherToEncrypt().catch(() => { /* asked again at the next visit */ });
         encryptOld().catch(() => { /* asked again at the next visit */ });
@@ -245,7 +251,7 @@ const NotesPage = (() => {
         clearTimeout(soon);
         policy = NOTHING;
         choosing = null;
-        askedForKey = askedToEncrypt = askedForOld = again = trouble = false;
+        askedForKey = askedToEncrypt = askedForOld = again = trouble = unasked = false;
         if (byId('notes-go-on')) byId('notes-go-on').hidden = true;
         ['notes-state', 'notes-readable-again'].forEach((id) => {
             const said = byId(id);
@@ -285,7 +291,7 @@ const NotesPage = (() => {
     function drawn() {
         followWork();
         drawLock();
-        const may = unlocked() && EncryptedNotes.canSeal() && !trouble;
+        const may = unlocked() && EncryptedNotes.canSeal() && !trouble && !unasked;
         if (may && (rows().some(EncryptedNotes.isClosed) || links().some(EncryptedLinks.isClosed))) openAll();
         else if (!opening) sayState();
     }
@@ -308,11 +314,13 @@ const NotesPage = (() => {
             return button;
         };
         const it = count(many, 'it', 'them');
+        const own = () => these().filter((n) => (state.notes || []).includes(n));
+        const mine = own().length;
         box.replaceChildren(paragraph(`Administrators can read ${count(many, '1 note', `${many} notes`)} that only you `
             + 'could read before. That is right if you changed this on another device, or if the vault was put back to '
             + `an older backup. If neither is so, do not trust what is in ${it}.`),
-        ...(policy.offered ? [press(count(many, 'I looked at it, keep it for myself again',
-            `I looked at them, keep these ${many} for myself again`), () => encryptAgain(these())), ' '] : []),
+        ...(policy.offered && mine ? [press(count(mine, 'I looked at it, keep it for myself again',
+            `I looked at them, keep these ${mine} for myself again`), () => encryptAgain(own())), ' '] : []),
         press(count(many, 'Leave it as it is', 'Leave them as they are'), () => {
             these().forEach(EncryptedNotes.accept);
             renderNotes();
@@ -382,6 +390,7 @@ const NotesPage = (() => {
         const closed = rows().filter(EncryptedNotes.isClosed).length;
         // A search looks at the titles there are: one that is not open yet is not found.
         const text = !closed ? '' : opening ? 'Opening your notes\u2026'
+            : unlocked() && unasked ? 'The vault could not say who sent you some notes. Open Notes again to try again.'
             : unlocked() ? 'Some notes could not be opened in this browser.'
                 : closed === 1 ? '1 note is locked. Unlock it to read and search it.'
                     : `${closed} notes are locked. Unlock them to read and search them.`;
@@ -429,8 +438,11 @@ const NotesPage = (() => {
                 await EncryptedLinks.open(links(), zkState.privateKey, () => renderNotes());
             } while (again && unlocked());
         } catch (error) {
-            trouble = true;
-            told(error, 'Your notes could not be opened.');
+            if (error && error.lookUp) unasked = true;          // the line above the lists says it
+            else {
+                trouble = true;
+                told(error, 'Your notes could not be opened.');
+            }
         } finally {
             opening = false;
             sayState();
@@ -502,6 +514,10 @@ const NotesPage = (() => {
     // Whether a link to `note` is made encrypted: where the note is, and where the person wants their notes to be.
     const sealsLink = (note) => !!(note && note.encrypted) || sealsNew();
 
+    // Under the name of who is sent a copy: who can read it.
+    const whoReadsCopy = (encrypted) => (encrypted ? 'Only you and the person you choose can read this copy.'
+        : whoReads(false) ? 'Administrators can read this copy.' : '');
+
     // Under the form for a link, and on the card of one: who can read the copy. '' where nobody was ever offered
     // anything else.
     const whoReadsLink = (encrypted) => (encrypted
@@ -531,6 +547,7 @@ const NotesPage = (() => {
             return 'This note was saved by a newer version of DockVault than this page. Reload the page or update the '
                 + 'DockVault desktop app.';
         }
+        if (shown.sent) return 'This note could not be checked, so it is not shown.';
         // Damage shows at the note's key first. Which key it was made for only the server says.
         if (shown.otherKey) {
             return 'This note does not open. The vault says that it was saved before you set up your passphrase anew.';
@@ -826,6 +843,10 @@ const NotesPage = (() => {
     // The person came to Notes and the lists are there.
     async function came() {
         if (!onPage()) return;
+        if (unasked) {
+            unasked = false;
+            drawn();
+        }
         if (!unlocked() && !askedForKey && rows().some((n) => n.encrypted)) {
             askedForKey = true;
             await unlock();
@@ -1013,7 +1034,8 @@ const NotesPage = (() => {
 
     return Object.freeze({
         policyIs, sealsNew, keyIs, keyOpened, keyLocked, signedOut, drawn, came, readable, wordsFor, wordsForOlder,
-        wordsBeforeEdit, readableLink, wordsForLink, sealsLink, whoReadsLink, sealLink, whatHolds, heardWhy,
+        wordsBeforeEdit, readableLink, wordsForLink, sealsLink, whoReadsLink, sealLink, whoReadsCopy, offersNow,
+        key, unsaid, whatHolds, heardWhy,
         sayWhoReads, mayWrite, kept,
         send, drawChoice, accept, tookOne, tookOver, asListed, dialogsClosed, forgetLate,
     });

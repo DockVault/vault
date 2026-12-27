@@ -299,6 +299,26 @@ def test_a_name_written_from_right_to_left_leaves_the_address_beside_it_as_it_is
     assert line.evaluate(SEEN) == f"{name[::-1]} \u00b7 12hana@example.com"
 
 
+def test_somebody_who_cannot_be_chosen_stays_in_the_list_with_the_reason(page: Page):
+    """Mutation: the press, or Enter, chooses them all the same: each caught."""
+    _built(page, start="""() => { People.search(document.getElementById('who'), document.getElementById('found'),
+        { ask, pick: (p) => picked.push(p.username), say: () => 'Contact',
+          whyNot: (p) => (p.id === 'p2' ? 'adam has no key yet.' : '') }); }""")
+    page.fill(FIELD, "ada")
+    row = page.locator(ROW, has_text="adam")
+    expect(row).to_have_attribute("aria-disabled", "true")
+    expect(row.locator(".person-row-sub")).to_have_text("Adam West \u00b7 adam has no key yet.")
+    row.click(force=True)
+    page.press(FIELD, "ArrowDown")
+    page.press(FIELD, "ArrowDown")
+    expect(page.locator(FIELD)).to_have_attribute("aria-activedescendant", "found-1")     # it is read out
+    page.press(FIELD, "Enter")
+    assert page.evaluate("picked") == []
+    page.press(FIELD, "ArrowUp")
+    page.press(FIELD, "Enter")
+    assert page.evaluate("picked") == ["ada.lovelace"]
+
+
 def test_fifty_people_are_one_question_and_the_list_scrolls_with_the_keys(page: Page):
     _built(page)
     page.evaluate("""() => { window.answer = () => Array.from({ length: 60 }, (_, n) =>

@@ -35,11 +35,12 @@
 //                                     Down move through them, Enter chooses, Escape puts the list away, Alt+Enter
 //                                     opens the card. options: {ask(text) -> the people, pick(person), chosen(id):
 //                                     given, several may be chosen and the list stays, skip(person), say(person),
-//                                     least: letters before it asks (2), open: it asks with nothing typed too (for
-//                                     the contacts), hint: said until then, none: said when nobody is found, skipped:
-//                                     said when all of them were left out, most: how many are drawn, enter(text):
-//                                     Enter with no row chosen}. Gives {clear, look, marks}: clear puts the list away,
-//                                     look asks at once, marks draws anew who is chosen.
+//                                     whyNot(person): why this one cannot be chosen, said in place of say ('': they
+//                                     can), least: letters before it asks (2), open: it asks with nothing typed too
+//                                     (for the contacts), hint: said until then, none: said when nobody is found,
+//                                     skipped: said when all of them were left out, most: how many are drawn,
+//                                     enter(text): Enter with no row chosen}. Gives {clear, look, marks}: clear puts
+//                                     the list away, look asks at once, marks draws anew who is chosen.
 //   People.choice(id, options)     -> several people chosen in a dialog that a script builds: the chips of those
 //                                     chosen, the search and its list. ``id`` is the field's. options: those of search,
 //                                     {label, placeholder, room: how many at most (1: another one takes the place),
@@ -336,7 +337,7 @@
         const o = Object.assign({ least: 2, wait: 250, most: 50, none: 'Nobody found.',
                                   skipped: 'Everybody found is chosen already.' }, options);
         const several = typeof o.chosen === 'function';
-        let found = [];                       // [{person, node}] in the list now
+        let found = [];                       // [{person, node, not}] in the list now
         let at = -1;                          // the row the keys are on
         let turn = 0, timer = null;
 
@@ -384,11 +385,13 @@
             found = people.map((person, n) => {
                 const mark = several ? el('span', 'person-row-mark') : null;
                 if (mark) mark.appendChild(icon('check'));
-                const node = row(person, { say: o.say && o.say(person), end: mark });
+                const not = o.whyNot ? o.whyNot(person) : '';
+                const node = row(person, { say: not || (o.say && o.say(person)), end: mark });
                 node.id = list.id + '-' + n;
                 node.setAttribute('role', 'option');
+                if (not) node.setAttribute('aria-disabled', 'true');  // the keys still reach it, so the reason is heard
                 node.addEventListener('click', () => choose(n));
-                return { person, node };
+                return { person, node, not };
             });
             at = -1;
             list.replaceChildren(...found.map((one) => one.node));
@@ -438,7 +441,8 @@
         }
 
         function choose(n) {
-            const { person } = found[n];
+            const { person, not } = found[n];
+            if (not) return;
             if (!several) {
                 input.value = '';
                 clear();

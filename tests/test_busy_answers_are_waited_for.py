@@ -146,7 +146,8 @@ const _noteShown = (n) => n;
 const _linkShown = (l) => l;
 let orderly = true, late = 0, meanwhile = 0;
 const notesLog = [];
-const EncryptedNotes = { orderly: () => orderly, known: () => { notesLog.push('known'); return new Set(['a']); },
+const EncryptedNotes = { orderly: () => orderly, sentToMe: () => { notesLog.push('sent to me'); },
+    known: () => { notesLog.push('known'); return new Set(['a']); },
     stillOld: (ids) => notesLog.push(['readable', ...ids]),
     cameLate: (rows, before) => { late--; return late >= 0 && before.has('a') && rows.length === 2; },
     late: (rows) => (meanwhile-- > 0 ? rows.slice(0, 1) : []),
@@ -222,7 +223,7 @@ def test_the_lists_of_notes_wait_too_and_links_that_could_not_be_read_are_never_
     # What was known is asked before the request; what is readable is said of the whole list of one's own alone.
     came = ["came", 2, "a"]
     assert out["log"] == {"/notes": ["known", "/notes", ["readable", "a"], came],
-                          "/notes/received": ["known", "/notes/received", came], "/other": ["/other"]}
+                          "/notes/received": ["known", "/notes/received", "sent to me", came], "/other": ["/other"]}
     # One that was on its way while a note in it became encrypted is asked for once more, and once only.
     assert out["late"] == [["known", "/notes", *out["log"]["/notes"]]] * 2
     # One that became encrypted while the other lists were on their way, too, and then it is shown without its words.

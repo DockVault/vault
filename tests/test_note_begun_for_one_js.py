@@ -26,8 +26,8 @@ const wait = () => new Promise((done) => held.push(done));
 currentUser = { id: 'me' };
 // What app.js asks of static/js/notes-encrypted-page.js, for readable notes; a test makes one of them wait.
 const NotesPage = global.NotesPage = { sealsNew: () => false, mayWrite: async () => true, sealsLink: () => false,
-    whoReadsLink: () => '', whatHolds: async () => {}, heardWhy() {}, sayWhoReads() {}, readable: async (n) => n,
-    wordsBeforeEdit: () => '', accept() {}, drawn() {} };
+    whoReadsLink: () => '', whoReadsCopy: () => '', whatHolds: async () => {}, heardWhy() {}, sayWhoReads() {},
+    readable: async (n) => n, wordsBeforeEdit: () => '', accept() {}, drawn() {} };
 global.EncryptedNotes = { view: (n) => ({ ...n, sealedState: '', older: '' }),
     deleted: (...who) => deleted.push(who) };
 global.apiRequest = async (path, options) => {
@@ -46,6 +46,7 @@ global.showSuccess = (m) => { said.push('ok: ' + m); };
 global.showToast = (m, kind) => { said.push(kind + ': ' + m); };
 global.showError = (m) => { said.push('error: ' + m); };
 global.showConfirm = async () => true;
+global.Dialogs = { unsaved() {} };                    // held by tests/test_ui_a_click_beside_keeps_what_was_typed.py
 global.openModal = (id) => { global.closeModal(); $(id).classList.add('active'); };
 global.closeModal = () => { DIALOGS.forEach((id) => $(id).classList.remove('active')); };
 const DIALOGS = ['note-public-link-modal', 'note-editor-modal', 'note-view-modal', 'note-send-modal'];
@@ -197,3 +198,31 @@ def test_a_deletion_is_remembered_for_the_person_who_asked_for_it():
     deleteNoteItem('one', 'one'); await rest(); currentUser = null; await go(); out.deleted = deleted;
     """)
     assert got["deleted"] == [["one", "me"]] and got["said"] == ["ok: Note deleted"]
+
+
+def test_who_cannot_get_an_encrypted_copy_is_shown_with_the_reason_and_not_chosen():
+    """Mutations: whoever has no key can be chosen, the name of the search shown beside the key of the look, a note
+    that administrators can read held back too: each caught."""
+    got = _page(r"""
+    state.notes = [{ ...one, encrypted: true }, two];
+    const looks = [];
+    global.searchPeopleToShareWith = async () => [{ id: 'a', username: 'ann' }, { id: 'b', username: 'ben' }];
+    global.SentNotes = {
+        look: async (ids) => { looks.push(ids); return new Map([['a', { id: 'a', name: 'ann', point: null }],
+            ['b', { id: 'b', name: 'Benedict', point: 'key' }]]); },
+        whyNot: (person, name) => (person.point ? '' : name + ' has no key'),
+        drawPerson: async (box, person) => box.append('code of ' + person.name) };
+    const rows = () => $('note-send-results').children;
+    const find = async (id) => { openSendNote(id); await _noteRecipientSearch.look(); };
+    const chosen = () => [state.noteSendForm.to, state.noteSendForm.name, (state.noteSendForm.person || {}).point,
+        !$('note-send-confirm').disabled];
+    await find('one'); out.closed = Array.from(rows(), (row) => row.getAttribute('aria-disabled'));
+    out.said = rows()[0].textContent;
+    rows()[0].click(); out.first = chosen(); rows()[1].click(); out.second = chosen();
+    out.drawn = $('note-send-chosen').textContent;
+    await find('two'); rows()[0].click(); out.readable = chosen(); out.looks = looks;
+    """)
+    assert got["closed"] == ["true", None] and "ann has no key" in got["said"]
+    assert got["first"] == [None, "", None, False] and got["second"] == ["b", "Benedict", "key", True]
+    assert "Benedict" in got["drawn"] and "code of Benedict" in got["drawn"]
+    assert got["readable"] == ["a", "ann", None, True] and got["looks"] == [["a", "b"]]

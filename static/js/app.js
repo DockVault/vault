@@ -30845,6 +30845,7 @@ function _inOrder(path, rows, before) {
     }
     // The whole list of one's own: no hash stays of a note that is encrypted by now, or gone.
     if (path === '/notes') EncryptedNotes.stillOld(new Set(rows.filter((n) => !n.encrypted).map((n) => n.id)));
+    if (path === '/notes/received') EncryptedNotes.sentToMe(rows);
     return EncryptedNotes.came(rows, before);
 }
 
@@ -31064,7 +31065,7 @@ function _noteCard(n, received) {
     const titleH = _el('h3', 'text-lg font-bold note-title');
     if (n.encrypted) {
         const mark = _el('span', 'note-encrypted-mark');
-        mark.title = 'Only you can read this note';
+        mark.title = !received ? 'Only you can read this note' : 'Only you and whoever sent it can read this note';
         mark.setAttribute('role', 'img');
         mark.setAttribute('aria-label', mark.title);
         mark.appendChild(_svgIcon('lock', 'icon-sm'));
@@ -31540,15 +31541,14 @@ function renderNoteView() {
     if (actions) {
         actions.replaceChildren();
         if (!cur) return;
-        if (state.noteViewSource === 'received') {
+        if (state.noteViewSource === 'received' && !cur.sealedState) {
             const adopt = _el('button', 'btn btn-primary', 'Add to my notes');
             adopt.type = 'button';
             adopt.addEventListener('click', async () => {
-                await adoptNote(cur.id);
-                if (state.noteViewId === cur.id) _closeNoteDialog('note-view-modal');
+                if (await adoptNote(cur.id) && state.noteViewId === cur.id) _closeNoteDialog('note-view-modal');
             });
             actions.appendChild(adopt);
-        } else if (!cur.sealedState) {
+        } else if (state.noteViewSource !== 'received' && !cur.sealedState) {
             const edit = _el('button', 'btn btn-secondary', 'Edit');
             edit.type = 'button';
             edit.addEventListener('click', () => { closeModal(); editNote(cur); });
@@ -31768,18 +31768,43 @@ async function deleteNoteItem(id, title) {
     catch (e) { showError((e && e.message) || 'Could not delete the note'); }
 }
 
+// Whether the note went among one's own.
 async function adoptNote(id) {
-    try { await apiRequest('/notes/' + id + '/adopt', { method: 'POST' }); showSuccess('Added to your notes'); await loadNotes(); }
-    catch (e) { showError((e && e.message) || 'Could not add the note'); }
+    const note = (state.notesReceived || []).find((n) => n.id === id);
+    try {
+        // An encrypted copy is written anew in this browser (static/js/notes-sent.js).
+        if (note && note.encrypted) {
+            if (!await SentNotes.add(note)) return false;
+        } else {
+            await apiRequest('/notes/' + id + '/adopt', { method: 'POST' });
+        }
+        showSuccess('Added to your notes');
+        await loadNotes();
+        return true;
+    } catch (e) {
+        showError(isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock')
+            : (e && e.message) || 'Could not add the note');
+        return false;
+    }
 }
 
 function openSendNote(id) {
-    state.noteSendForm = { id, to: null, name: '' };       // one for each opening, for its answer (confirmSendNote)
+    const note = (state.notes || []).find((n) => n.id === id);
+    const sealed = !!(note && note.encrypted);
+    // One for each opening, for its answer (confirmSendNote). `sealed`: the copy is encrypted for `person`.
+    state.noteSendForm = { id, to: null, name: '', sealed, person: null };
+    const who = document.getElementById('note-send-who');
+    if (who) {
+        who.textContent = typeof NotesPage === 'undefined' ? '' : NotesPage.whoReadsCopy(sealed);
+        who.hidden = !who.textContent;
+    }
     const search = document.getElementById('note-send-search');
     if (search) search.value = '';
     if (search && !_noteRecipientSearch) {
-        _noteRecipientSearch = People.search(search, document.getElementById('note-send-results'),
-            { ask: searchPeopleToShareWith, pick: _noteRecipient });
+        _noteRecipientSearch = People.search(search, document.getElementById('note-send-results'), {
+            ask: _noteRecipientsFound, pick: _noteRecipient,
+            whyNot: u => (state.noteSendForm.sealed ? SentNotes.whyNot(u.look, u.username) : ''),
+        });
     }
     if (_noteRecipientSearch) _noteRecipientSearch.clear();
     _noteRecipient(null);
@@ -31789,16 +31814,31 @@ function openSendNote(id) {
 
 let _noteRecipientSearch = null;       // the search for who gets the copy (People.search)
 
+// The people found for the note in the form. An encrypted copy is for the name and the key of one look at whoever gets it
+// (static/js/notes-sent.js): they are shown by the name that look has, and it stays with them.
+async function _noteRecipientsFound(text) {
+    const { sealed } = state.noteSendForm;
+    const found = await searchPeopleToShareWith(text);
+    if (!sealed || !found || !found.length) return found;
+    const looks = await SentNotes.look(found.map(u => u.id));
+    return found.map(u => {
+        const look = looks.get(u.id) || null;
+        return { ...u, username: look ? look.name : u.username, look };
+    });
+}
+
 // Who gets the copy, or nobody yet.
 function _noteRecipient(person) {
     const form = state.noteSendForm;
     form.to = person ? person.id : null;
     form.name = person ? person.username : '';
+    form.person = (person && person.look) || null;
     const chosen = document.getElementById('note-send-chosen');
     chosen.replaceChildren(...(person ? ['Sending to: ', People.picked(person, () => {
         _noteRecipient(null);
         document.getElementById('note-send-search').focus();
     })] : []));
+    if (form.person) SentNotes.drawPerson(chosen.appendChild(_el('div')), form.person).catch(() => {});
     chosen.hidden = !person;
     document.getElementById('note-send-confirm').disabled = !person;
     Dialogs.unsaved(document.getElementById('note-send-modal'), !!person);
@@ -31812,12 +31852,20 @@ async function confirmSendNote() {
     const btn = document.getElementById('note-send-confirm');
     if (btn) btn.disabled = true;
     try {
-        await apiRequest('/notes/' + form.id + '/send',
-            { method: 'POST', body: JSON.stringify({ recipient_user_id: to }) });
+        if (form.sealed) {
+            if (!await SentNotes.send(form)) {
+                if (here() && btn) btn.disabled = false;
+                return;
+            }
+        } else {
+            await apiRequest('/notes/' + form.id + '/send',
+                { method: 'POST', body: JSON.stringify({ recipient_user_id: to }) });
+        }
         // Another dialog may stand there by now, also this one for somebody else: it is not closed.
         if (here()) { closeModal(); showSuccess('Note sent'); } else showSuccess(`The note was sent to ${name}.`);
     } catch (e) {
-        const why = (e && e.message) || 'Could not send the note';
+        const why = isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock')
+            : (e && e.message) || 'Could not send the note';
         if (!here()) { showError(`The note was not sent to ${name}: ${why}`); return; }
         showError(why);
         if (btn) btn.disabled = false;
@@ -31830,6 +31878,7 @@ function openNoteShare(id) {
     const pubTile = document.getElementById('note-share-public');
     const disabledNote = document.getElementById('note-share-public-disabled');
     openModal('note-share-modal');
+    if (typeof SentNotes !== 'undefined') SentNotes.drawWay((state.notes || []).find((n) => n.id === id));
     // The markup's own sentence (the deployment's switch off), kept to say again when the server gives no reason.
     if (disabledNote && disabledNote.dataset.switchedOff === undefined) {
         disabledNote.dataset.switchedOff = disabledNote.textContent;

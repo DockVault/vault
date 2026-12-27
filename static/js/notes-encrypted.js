@@ -34,9 +34,17 @@ const EncryptedNotes = (() => {
     let keyHash = '';               // the SHA-384 of their public key in hex, by which the server says which key a
                                     // note is for; '' until the first unlock
     let turn = 0;                   // raised by every forget(): work begun before it drops what it finds
-    // note id -> {revision, wrap, hash, title, body, savedAt} or {revision, wrap, failed: code}. `wrap`, the note's
-    // wrapped key, is another one at each save; `hash` is of the encrypted text.
+    // note id -> {revision, wrap, from, hash, title, body, savedAt} or {revision, wrap, from, failed: code}. `wrap`,
+    // the note's wrapped key, is another one at each save; `hash` is of the encrypted text; `from` is the id of who
+    // sent it, '' for one's own.
     const opened = new Map();
+
+    // The rows of the list of what others sent: by the list they came in, not by a word of the server's in them. A
+    // copy somebody made is never shown as one's own words, nor one's own as somebody else's.
+    const received = new WeakSet();
+    const sentToMe = (rows) => rows.forEach((row) => received.add(row));
+    const isSent = (note) => received.has(note);
+    const senderOf = (note) => (isSent(note) ? note.sent_from_user_id || 'nobody' : '');
 
     // Whose notes these are, also before the first unlock.
     let person = '';
@@ -214,8 +222,10 @@ const EncryptedNotes = (() => {
     // How the server names the key that a wrap was made for (`key_sha384`): by the public half of the private key that
     // made it, whatever key the page holds by then.
     async function nameOf(privateKey) {
-        return digest('SHA-384', await crypto.subtle.exportKey('raw', eccLib().ownPublicKey(privateKey)));
+        return nameOfPoint(await crypto.subtle.exportKey('raw', eccLib().ownPublicKey(privateKey)));
     }
+
+    const nameOfPoint = (point) => digest('SHA-384', point);
 
     // The key was locked: nothing that was opened stays.
     function forget() {
@@ -237,7 +247,8 @@ const EncryptedNotes = (() => {
 
     function heldFor(note) {
         const one = opened.get(note.id);
-        return one && one.revision === note.revision && one.wrap === wrapOf(note) ? one : null;
+        return one && one.revision === note.revision && one.wrap === wrapOf(note) && one.from === senderOf(note)
+            ? one : null;
     }
 
     const wrapOf = (note) => (note.sealed && note.sealed.key) || '';
@@ -248,21 +259,25 @@ const EncryptedNotes = (() => {
     // `older`: 'older' where this browser has seen a later revision than the one the server sent, 'other' where it has
     // seen another text under the same number, 'readable' where it has seen the note encrypted and the server sent it
     // without, '' where all is well.
+    // `sent`: somebody sent it, and `sent_from` is their name from the same look at them as the key that opened it.
+    // One that does not open names nobody.
     function view(note) {
         if (!note) return { sealedState: '', older: '' };
         if (!note.encrypted) return { ...note, sealedState: '', older: lostIt(note) ? 'readable' : '' };
         const one = heldFor(note);
-        const nothing = { ...note, title: '', body: '', older: '' };
+        const nothing = { ...note, title: '', body: '', older: '', ...(isSent(note) ? { sent: true } : {}) };
         if (!one) return { ...nothing, sealedState: 'closed' };
         if (one.failed) {
-            return { ...nothing, sealedState: 'failed', failed: one.failed, otherKey: isForAnother(note),
+            return { ...nothing, ...(nothing.sent ? { sent_from: null, sent_from_user_id: null } : {}),
+                sealedState: 'failed', failed: one.failed, otherKey: isForAnother(note),
                 keyNamed: !!note.sealed && !!note.sealed.key_sha384 };
         }
         const last = seenNow().get(note.id);
         const older = !last || last.revision < note.revision ? '' : last.revision > note.revision ? 'older'
             : one.hash.startsWith(last.mark) ? '' : 'other';
         const { title, body, savedAt, hash } = one;
-        return { ...note, title, body, savedAt, hash, sealedState: '', older };
+        return { ...nothing, ...(nothing.sent ? { sent_from: one.name } : {}), title, body, savedAt, hash,
+            sealedState: '', older };
     }
 
     // One reading for all the rows of a drawing.
@@ -314,8 +329,9 @@ const EncryptedNotes = (() => {
     }
 
     // What the library makes of the note's sealed parts, or its error, with the hash of the encrypted text. Bytes that
-    // are no base64 are no note.
-    async function openParts(sealed, id, revision, privateKey) {
+    // are no base64 are no note. `sender`: the public key of whoever sent it, null where they have none, and left out
+    // for one's own.
+    async function openParts(sealed, id, revision, privateKey, sender) {
         let sealedText;
         try {
             sealedText = bytesOf(sealed.text);
@@ -324,8 +340,10 @@ const EncryptedNotes = (() => {
         }
         // The suite the wrap names: one this page has no key for is a later page's, and is said to be that.
         const suiteId = eccLib().noteWrapSuite(sealed.key) || undefined;
-        const read = await eccLib().openNote({ sealedKey: sealed.key, sealedText },
-            { noteId: id, ownerId: account, revision }, { privateKey, suiteId });
+        const parts = { sealedKey: sealed.key, sealedText };
+        const place = { noteId: id, ownerId: account, revision };
+        const read = sender === undefined ? await eccLib().openNote(parts, place, { privateKey, suiteId })
+            : await eccLib().openNoteCopy(parts, place, { privateKey, suiteId }, sender);
         const hash = await digest('SHA-256', sealedText);
         return { title: read.title, body: read.text, savedAt: read.savedAt, hash };
     }
@@ -336,7 +354,8 @@ const EncryptedNotes = (() => {
 
     // Open the closed ones of `notes`, in their order, some at a time. `each(ids)` is told of what was opened (or found
     // not to open) a few at a time, so that a list fills in as it goes. Ends at once when the key is locked meanwhile.
-    // Rejects where the browser itself could not: then nothing is said of the notes.
+    // Rejects where the browser itself could not: then nothing is said of the notes. So it does where the senders of
+    // copies could not be looked up (`error.lookUp`): those stay closed, and one's own notes open all the same.
     async function open(notes, privateKey, each) {
         const mine = turn;
         const todo = notes.filter(isClosed);
@@ -345,6 +364,10 @@ const EncryptedNotes = (() => {
         let next = 0;
         let trouble = null;
         let told = Date.now();
+        const from = todo.filter((note) => isSent(note) && note.sent_from_user_id);
+        let missing = null;
+        const senders = !from.length ? new Map() : SentNotes.look(from.map((note) => note.sent_from_user_id))
+            .catch((error) => { missing = Object.assign(error, { lookUp: true }); return null; });
         const tell = () => {
             if (fresh.length && turn === mine && each) each(fresh);
             fresh = [];
@@ -355,16 +378,21 @@ const EncryptedNotes = (() => {
                 const place = next++;
                 const note = todo[place];
                 const { id, revision } = note;
-                const wrap = wrapOf(note);
+                const its = { revision, wrap: wrapOf(note), from: senderOf(note) };
+                const people = isSent(note) ? await senders : null;
+                if (isSent(note) && !people) continue;
+                // Without the sender's key there is nothing to check it with: the library refuses it.
+                const { point = null, name = null } = (people && people.get(note.sent_from_user_id)) || {};
                 let one;
                 try {
-                    one = { revision, wrap, ...await openParts(note.sealed || {}, id, revision, privateKey) };
+                    one = { ...its, name, ...await openParts(note.sealed || {}, id, revision, privateKey,
+                        people ? point : undefined) };
                 } catch (error) {
                     if (!error || !ABOUT_THE_NOTE.includes(error.code)) {
                         trouble = trouble || error;
                         return;
                     }
-                    one = { revision, wrap, failed: error.code };
+                    one = { ...its, failed: error.code };
                 }
                 if (turn !== mine) return;
                 opened.set(id, one);
@@ -377,7 +405,7 @@ const EncryptedNotes = (() => {
         if (turn !== mine) return;
         sawAll(saw.filter(Boolean).reverse());          // the first of the list are the last to be forgotten
         tell();
-        if (trouble) throw trouble;
+        if (trouble || missing) throw trouble || missing;
     }
 
     // ---- writing ------------------------------------------------------------------------------------------------
@@ -426,7 +454,7 @@ const EncryptedNotes = (() => {
         const { hash, sealed } = made;
         if (made.turn === turn) {
             const savedAt = made.savedAt || Date.now();
-            opened.set(id, { revision, wrap: sealed.key, hash, title, body, savedAt });
+            opened.set(id, { revision, wrap: sealed.key, from: '', hash, title, body, savedAt });
         } else {
             opened.delete(id);
         }
@@ -445,8 +473,9 @@ const EncryptedNotes = (() => {
     return Object.freeze({
         orderly,
         holdKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted, accept,
-        hashOf, bytesOf, base64Of, wholeCharacters, nameOf, account: () => account, wasEncrypted, known, came, cameLate,
-        late, seenKey, lostIt, wordsOf, toDo, nobodyHere, sayYes, sayNo, saidYes, agreed, stillOld, putOff, wasPutOff,
+        hashOf, bytesOf, base64Of, wholeCharacters, nameOf, nameOfPoint, sentToMe, account: () => account,
+        wasEncrypted, known, came, cameLate, late, seenKey, lostIt, wordsOf, toDo, nobodyHere, sayYes, sayNo, saidYes,
+        agreed, stillOld, putOff, wasPutOff,
     });
 })();
 
