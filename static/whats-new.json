@@ -2,6 +2,87 @@
   "about": "What each version brought, for What's new (static/js/whats-new.js draws it, app/core/whats_new.py decides who is shown which highlight). Newest first. tests/test_whats_new_file.py holds what an entry may be.",
   "versions": [
     {
+      "version": "0.43.0",
+      "name": "A calendar and notes of your own",
+      "highlights": [
+        {
+          "id": "calendar",
+          "short": "a calendar with invitations",
+          "title": "A calendar you share with people here",
+          "text": "Plan an event, invite people and see who comes. Everybody is reminded before it begins, on their phone too if they turned notices on there.",
+          "picture": "calendar",
+          "for": "everyone",
+          "needs": ["calendar"],
+          "target": "calendar"
+        },
+        {
+          "id": "event-readers",
+          "short": "your say in who reads an event",
+          "title": "Choose who can read an event",
+          "text": "Each event says who can read it. Choose that only the people you invite can, and administrators cannot. The vault still knows when it is and who is invited.",
+          "picture": "event-readers",
+          "for": "everyone",
+          "needs": ["calendar-choice"]
+        },
+        {
+          "id": "free-time",
+          "short": "a time that suits everybody",
+          "title": "Find a time that suits everybody",
+          "text": "Choose the people and see when all of them are free. You see that somebody is busy, never with what. Or let them vote on a few times.",
+          "picture": "free-time",
+          "for": "everyone",
+          "needs": ["calendar"]
+        },
+        {
+          "id": "calendar-file",
+          "short": "events from another calendar",
+          "title": "Bring your events with you",
+          "text": "Save the events of your other calendar as a file (.ics) and bring it in here. You see what is in it first, and nobody named in it is invited.",
+          "picture": "calendar-file",
+          "for": "everyone",
+          "needs": ["calendar"]
+        },
+        {
+          "id": "own-notes",
+          "short": "notes only you can read",
+          "title": "Keep your notes for yourself",
+          "text": "Choose that only you can read your notes, and administrators no longer can. If you lose your passphrase and your recovery file, nobody can bring them back.",
+          "picture": "own-notes",
+          "for": "everyone",
+          "needs": ["notes-encryption"],
+          "target": "encryption-key"
+        },
+        {
+          "id": "calendar-rule",
+          "short": "your rules for the calendar",
+          "title": "Decide who can read events",
+          "text": "Let people choose for each event, or choose for everybody. You can also turn the calendar off, or have past events deleted after a while.",
+          "picture": "calendar-rule",
+          "for": "administrators",
+          "needs": ["calendar"],
+          "target": "setting-calendar"
+        },
+        {
+          "id": "notes-rule",
+          "short": "notes only their owners can read",
+          "title": "Offer notes that only their owner can read",
+          "text": "Turn on Encrypted notes, and each person can choose it for their own. You can no longer read those notes then, and neither can a compliance case.",
+          "picture": "notes-rule",
+          "for": "administrators",
+          "target": "setting-notes"
+        },
+        {
+          "id": "calendar-case",
+          "short": "calendars in compliance cases",
+          "title": "A compliance case can cover a calendar",
+          "text": "Only when somebody asks for it and somebody else approves, and the person is told. What only the people invited can read stays closed. Older cases cover none.",
+          "picture": "calendar-case",
+          "for": "administrators",
+          "needs": ["calendar"]
+        }
+      ]
+    },
+    {
       "version": "0.42.1",
       "name": "Calls, files and fewer questions",
       "date": "2026-12-30",

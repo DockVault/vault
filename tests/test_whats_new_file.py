@@ -89,6 +89,10 @@ def test_no_highlight_is_named_twice():
 # told of what they cannot find. A new highlight gets its line here.
 EVERYONE, ADMINISTRATORS = whats_new.EVERYONE, whats_new.ADMINISTRATORS
 MEANT = {
+    "calendar": (EVERYONE, ["calendar"]), "event-readers": (EVERYONE, ["calendar-choice"]),
+    "free-time": (EVERYONE, ["calendar"]), "calendar-file": (EVERYONE, ["calendar"]),
+    "own-notes": (EVERYONE, ["notes-encryption"]), "calendar-rule": (ADMINISTRATORS, ["calendar"]),
+    "notes-rule": (ADMINISTRATORS, []), "calendar-case": (ADMINISTRATORS, ["calendar"]),
     "calls-encrypted": (EVERYONE, ["calls"]), "files-between-vaults": (EVERYONE, ["zero-knowledge", "vault-groups"]),
     "one-touch": (EVERYONE, ["passkey-offer"]), "large-folders": (EVERYONE, []), "stay-signed-in": (EVERYONE, []),
     "page-stands-still": (EVERYONE, []),

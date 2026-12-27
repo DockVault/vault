@@ -252,6 +252,28 @@ def _passkey_offer(db, user, blob):
     return _on(ws.enabled() and ws.offers() and ws.passkeys_can_be_made())
 
 
+def _calendar(db, user, blob):
+    """The calendar, for somebody whose account has one."""
+    from app.core import calendar, calendar_settings
+    if calendar.refusal(user) is None:
+        return ON
+    return ABSENT if calendar_settings.enabled() else OFF
+
+
+def _calendar_choice(db, user, blob):
+    """Choosing for each event who can open it, for somebody with a calendar, where the vault leaves it to people."""
+    from app.core import calendar_settings, readers
+    if len(readers.for_page(calendar_settings.EVENT, user)["choices"]) < 2:
+        return ABSENT
+    return _calendar(db, user, blob)
+
+
+def _notes_encryption(db, user, blob):
+    """Notes that only their owner can read, where people may choose them (Settings, Accounts & Access)."""
+    from app.core import note_encryption_settings
+    return _on(note_encryption_settings.offered())
+
+
 def _on_demand(db, user, blob):
     from app.core import surfaces
     return _on(surfaces.deployment_mode() == surfaces.ON_DEMAND)
@@ -263,6 +285,7 @@ FEATURES: dict[str, Callable] = {
     "rooms": _rooms, "push": _push, "links": _links, "vault-groups": _vault_groups, "sftp": _sftp,
     "administration-on-demand": _on_demand, "post-quantum-key": _post_quantum_key,
     "zero-knowledge": _zero_knowledge, "passkey-offer": _passkey_offer,
+    "calendar": _calendar, "calendar-choice": _calendar_choice, "notes-encryption": _notes_encryption,
 }
 
 

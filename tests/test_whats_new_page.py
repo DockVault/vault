@@ -1476,7 +1476,7 @@ def test_every_place_the_file_names_is_known_and_still_in_the_app():
         assert f'data-section="{section}"' in INDEX and f'id="{section}-section"' in INDEX, section
     known_settings = {registry.entry_key(e) for e in registry.all_entries()}
     asked = re.findall(r"inSettings\('([a-z_]+)'\)", places)
-    assert len(asked) == 3 and set(asked) <= known_settings, asked
+    assert len(asked) == 5 and set(asked) <= known_settings, asked
     assert re.search(r'class="tab-btn[^"]*" data-tab="records"', INDEX)
     action = re.findall(r'data-mfa-key="([a-z.]+)"', places)
     assert len(action) == 1 and action[0] in second_factor_actions.ACTION_KEYS, action

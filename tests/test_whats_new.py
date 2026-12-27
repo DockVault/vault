@@ -20,10 +20,9 @@ from _async_run import run_coroutine
 from _route_walk import served_routes
 from app.api import whats_new_router as routes
 from app.api.user_management_api import get_current_user
-from app.core import (account_limits, admin_power, chat, data_requirements, deployment_profile, group_calls,
-                      profile_photo_settings, push_settings, rooms, settings_store, sftp_versions, surfaces,
-                      webauthn_settings,
-                      whats_new)
+from app.core import (account_limits, admin_power, calendar, calendar_settings, chat, data_requirements,
+                      deployment_profile, group_calls, note_encryption_settings, profile_photo_settings, push_settings,
+                      readers, rooms, settings_store, sftp_versions, surfaces, webauthn_settings, whats_new)
 from app.core import endpoint_permissions, models as m
 from app.services import hybrid_keys
 from test_host_accounts import _insert, _person, _rows, _vault, api, world  # noqa: F401 -- the fixture is used below
@@ -443,6 +442,14 @@ PASSKEY_OFFER = ("enabled", "offers", "passkeys_can_be_made")
     ("zero-knowledge", [(api, "_zk_enabled", lambda db: False)], {}, OFF),
     ("zero-knowledge", [(api, "_zk_enabled", lambda db: True), (api, "_allowed_vault_types", lambda: {"standard"})], {},
      OFF),
+    ("calendar", [(calendar, "refusal", lambda u: None)], {}, ON),
+    ("calendar", [(calendar, "refusal", lambda u: NO), (calendar_settings, "enabled", lambda: True)], {}, ABSENT),
+    ("calendar", [(calendar, "refusal", lambda u: NO), (calendar_settings, "enabled", lambda: False)], {}, OFF),
+    *[("calendar-choice", [(calendar, "refusal", lambda u, no=no: no), (calendar_settings, "enabled", lambda: False),
+                           (readers, "for_page", lambda kind, who, n=n: {"choices": ["one"] * n})], {}, state)
+      for no, n, state in ((None, 2, ON), (None, 1, ABSENT), (NO, 2, OFF))],
+    ("notes-encryption", [(note_encryption_settings, "offered", lambda: True)], {}, ON),
+    ("notes-encryption", [(note_encryption_settings, "offered", lambda: False)], {}, OFF),
     *[("passkey-offer", [(webauthn_settings, name, lambda on=name != missing: on) for name in PASSKEY_OFFER], {},
        OFF if missing else ON) for missing in (None, *PASSKEY_OFFER)],
 ])
