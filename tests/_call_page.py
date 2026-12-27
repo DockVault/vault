@@ -32,8 +32,14 @@ WORKER = ROOT / "static" / "js" / "call_frames.worker.js"
 FIREFOX = {"media.navigator.streams.fake": True, "media.navigator.permission.disabled": True,
            "media.autoplay.default": 0, "media.autoplay.blocking_policy": 0,
            "media.peerconnection.ice.loopback": True, "media.peerconnection.ice.obfuscate_host_addresses": False}
+# Chromium takes part over the machine's own network alone, as Firefox does and as on a person's computer. Else it also
+# calls over the bridges that Docker made for the vault, and what goes from there to the other browser has its address
+# translated or not, whichever side spoke first. Where a call goes from an address of its own to a translated one,
+# Chromium keeps to the way of before for two and a half seconds (docs/design/calls.md): that would be the test
+# machine's silence, not the vault's.
 CHROMIUM = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
-            "--autoplay-policy=no-user-gesture-required"]
+            "--autoplay-policy=no-user-gesture-required",
+            "--force-webrtc-ip-handling-policy=default_public_and_private_interfaces"]
 
 
 def launch(playwright, engine: str, launch_args=None):
@@ -292,6 +298,38 @@ def call(a, b, cid, kind="audio", key="accept"):
 
 def posts(page: Page, what: str) -> list:
     return [body for kind, body in page.evaluate("() => window.__posts") if kind == what]
+
+
+# The page is told that it is on another network; then the longest time, in ms, in which no packet of sound came to it.
+SILENCE = """async (ms) => {
+    const came = async () => {
+        let n = 0;
+        for (const pc of window.__pcs.filter((one) => one.signalingState !== 'closed')) {
+            (await pc.getStats()).forEach((one) => {
+                if (one.type === 'inbound-rtp' && one.kind === 'audio') n += one.packetsReceived;
+            });
+        }
+        return n;
+    };
+    let last = await came();
+    const from = performance.now();
+    let [heard, longest] = [from, 0];
+    window.dispatchEvent(new Event('online'));
+    for (;;) {
+        await new Promise((go) => { setTimeout(go, 50); });
+        const [n, now] = [await came(), performance.now()];
+        longest = Math.max(longest, now - heard);
+        if (n !== last) [last, heard] = [n, now];
+        if (now - from >= ms) return Math.round(longest);
+    }
+}"""
+
+# An address said by itself, beside an offer or an answer, in a call between two and in a group.
+ADDRESSES_ALONE = "(e) => !(e.signal && ['candidate', 'candidates'].includes(e.signal.type))"
+
+
+def silence_on_another_network(page: Page, ms: int = 5000) -> int:
+    return page.evaluate(SILENCE, ms)
 
 
 def meddle(page: Page, body: str, arg=None):

@@ -4,6 +4,7 @@
   after one second of silence the other side is asked, once, for a sign of life.
 - A device going offline, coming back or changing networks is told at once; a new guess of the network's speed is not.
 - An answered sign of life counts for a person without a microphone; a connection that carries no sound is noticed.
+- An offer for another network names the addresses this device has there, and waits a moment for them at most.
 - A connection is made anew at once the first time, then ever later, and not without end.
 - The panel says the connection is lost, for how long, and is read out once, not every second.
 The two kinds of calls act on it in real browsers in tests/test_ui_calls_reconnect.py.
@@ -205,6 +206,54 @@ out({ mine: mine.at, over: mine.after === Infinity, theirs: theirs.at, button, r
     assert got["theirs"][:6] == [0, 0.5, 1.5, 3.5, 7.5, 11.5] and 140 < len(got["theirs"]) < 160
     assert got["button"] == 0 and got["refused"] == 0 and got["short"] == 2000
     assert got["two"] == 0          # a call between two waits, and is given up as a whole
+
+
+def test_the_offer_for_another_network_names_the_addresses_there():
+    """As browsers do it: the search begins after the text is taken, Firefox says "complete" of the one before until
+    then, and an empty address is the end for one line only. An offer that goes before the first address is found lets
+    a packet from there come first."""
+    got = _node("""
+const browser = (found, ends) => {
+    const all = new Set();
+    const pc = {
+        iceGatheringState: 'complete', localDescription: { sdp: 'old' }, asked: [], heard: all,
+        addEventListener: (t, fn) => { if (t === 'icecandidate') all.add(fn); },
+        removeEventListener: (t, fn) => { all.delete(fn); },
+        createOffer: async (how) => { pc.asked.push(how); return { sdp: 'new' }; },
+        setLocalDescription: async (d) => {
+            pc.localDescription = d;
+            const tell = (candidate) => all.forEach((fn) => fn({ candidate }));
+            found.forEach(([ms, one]) => setTimeout(() => {
+                pc.iceGatheringState = 'gathering';
+                pc.localDescription = { sdp: `${pc.localDescription.sdp} ${one}`.trim() };
+                tell({ candidate: one });
+            }, ms));
+            if (ends) setTimeout(() => { pc.iceGatheringState = 'complete'; tell(null); }, ends);
+        },
+    };
+    return pc;
+};
+(async () => {
+    const went = [];
+    for (const pc of [browser([[5, 'a'], [10, ''], [30, 'b']], 40), browser([[5, 'a'], [2000, 'far']], 0),
+                      browser([], 5)]) {
+        const at = performance.now();
+        await N.newAddresses(pc);
+        went.push([pc.localDescription.sdp, performance.now() - at, pc.asked, pc.heard.size]);
+    }
+    const broken = browser([], 0);
+    broken.setLocalDescription = async () => { throw new Error('closed'); };
+    const said = await N.newAddresses(broken).then(() => 'made', (e) => e.message);
+    out({ went, broken: [said, broken.heard.size] });
+    process.exit(0);
+})();
+""")
+    whole, held_up, none = got["went"]
+    assert whole[0] == "new a b" and whole[1] < 290, got
+    assert held_up[0] == "new a" and 290 <= held_up[1] < 1500, got
+    assert none[0] == "new" and none[1] < 290, got
+    assert all(asked == [{"iceRestart": True}] and left == 0 for _text, _ms, asked, left in got["went"])
+    assert got["broken"] == ["closed", 0]
 
 
 def test_the_wait_for_a_connection_ends_as_soon_as_this_page_closes_it():

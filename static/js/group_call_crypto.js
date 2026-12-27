@@ -459,13 +459,15 @@
                 const half = one.pair.again();
                 if (!half || half.number !== peer.gen) return;
                 peer.tried = n;
-                await peer.pc.setLocalDescription(await peer.pc.createOffer({ iceRestart: true }));
+                peer.waits = true;              // what is found meanwhile goes after the offer (said)
+                await window.CallConnection.newAddresses(peer.pc);
                 if (!this.on(one, peer)) return;
                 peer.spokeAt = performance.now();
                 peer.asks += 1;
                 this.page.send(peer, {
                     type: 'offer', sdp: this.ownText(peer), key: this.tab.publicKey, half: half.half, try: n,
                 });
+                this.said(peer);
             });
         }
 

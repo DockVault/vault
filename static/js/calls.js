@@ -1205,7 +1205,9 @@
         if (anew) {
             call.tries += 1;
             wire.tried = said.try = call.tries;
-            await wire.pc.setLocalDescription(await wire.pc.createOffer({ iceRestart: true }));
+            wire.numbered = false;              // what is found meanwhile goes after the offer (saidNumber)
+            await window.CallConnection.newAddresses(wire.pc);
+            if (C.call !== call) return;
         }
         const half = call.pair.again();
         if (!half || half.number !== wire.mine) return;

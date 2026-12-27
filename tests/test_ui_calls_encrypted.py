@@ -710,6 +710,22 @@ def test_another_network_keeps_the_keys_and_the_counters_go_on(two):  # noqa: F8
     assert _of_the_page(two.errors) == [], two.errors
 
 
+@pytest.mark.parametrize("engine", [one for one in cp.PAIRS if one != "chromium-calls-firefox"], indirect=True)
+def test_the_sound_does_not_stop_while_the_caller_changes_networks(two):  # noqa: F811
+    """The addresses of the other network are in the offer itself. Said beside it, they can come after the first packet
+    from there: Chromium then goes on sending to the old network for two and a half seconds, and the caller hears
+    nothing. Here those said beside it never come."""
+    a, b, cid = two()
+    _call(a, b, cid)
+    a.wait_for_timeout(1500)
+    cp.meddle(b, cp.ADDRESSES_ALONE)
+    silent = cp.silence_on_another_network(a)
+    assert silent < 1500, f"no sound for {silent} ms"
+    # One, or a second one where the page's own line to the vault opened before the answer to the first had come.
+    _first, *others = [m["data"] for m in cp.posts(a, "signal") if m["data"]["type"] == "offer"]
+    assert others and all("\na=candidate:" in one["sdp"] for one in others), others
+
+
 # The headers that this browser puts on its packets of sound, and those it reads from the other side's. Where it does
 # not say (Firefox, for one of the two), those the other side's text allows: no browser uses one that is not there.
 HEADERS = """() => {

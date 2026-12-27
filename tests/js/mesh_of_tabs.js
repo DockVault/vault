@@ -23,6 +23,7 @@ globalThis.window = globalThis;
 globalThis.CallPrimitives = require('./call_page_functions.js').pageFunctions().functions;
 globalThis.CallKeys = require(path.join(ROOT, 'static/js/call_keys.js'));
 globalThis.CallList = require(path.join(ROOT, 'static/js/call_list.js'));
+run('static/js/call_connection.js');
 run('static/js/call_crypto.js');
 run('static/js/group_call_crypto.js');
 require('./mini_dom.js').install();
@@ -48,6 +49,7 @@ class Connection {
             fingerprint: certificate.fingerprint, signalingState: 'stable', localDescription: null,
             remoteDescription: null, lines: [], candidates: [], restarts: 0, connectionState: 'new',
             says: certificate.fingerprint,          // the certificate its own text names
+            listen: new Set(),
         });
         open.add(this);
     }
@@ -64,7 +66,20 @@ class Connection {
         this.localDescription = d;
         this.signalingState = d.type === 'offer' ? 'have-local-offer' : 'stable';
         this.meets();
+        this.looks();
     }
+    // The browser looks for this device's addresses with each text of its own: over at once here, unless a test says
+    // otherwise. One it finds is in the text from then on; null is the end.
+    looks() { this.finds(null); }
+    finds(candidate) {
+        if (candidate) {
+            const { type, sdp } = this.localDescription;
+            this.localDescription = { type, sdp: `${sdp}a=candidate:${candidate}\r\n` };
+        }
+        this.listen.forEach((fn) => fn({ candidate }));
+    }
+    addEventListener(type, fn) { if (type === 'icecandidate') this.listen.add(fn); }
+    removeEventListener(type, fn) { this.listen.delete(fn); }
     async setRemoteDescription(d) {
         if (this.signalingState === 'closed') throw new Error('closed');
         // The lines of an offer are there once the browser has read it, not at once.

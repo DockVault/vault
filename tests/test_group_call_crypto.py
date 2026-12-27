@@ -476,6 +476,38 @@ out([two.pc.restarts, tried, vault.complete, one.link.secret === before, one.lin
     assert got == [1, 1, True, True, 1, 1, 1, True, 2]
 
 
+def test_an_offer_on_another_network_names_the_addresses_there_and_later_ones_go_after_it():
+    """One named after the offer only can come after the first packet from it, and the other browser may then leave the
+    new way alone for seconds. So the offer waits for the search, and for no longer than a moment."""
+    got = run("""
+const [ada, ben] = await join('ada', 'ben');
+const two = ben.to('ada');
+const went = [];
+vault.change = (tab, ev) => { if (tab === ada && ev.signal) went.push(ev.signal); return ev; };
+const tries = [];
+for (const [ms, ends] of [[20, 40], [20, 1500]]) {
+    went.length = 0;
+    two.pc.looks = () => {
+        setTimeout(() => two.pc.finds(`at ${ms}`), ms);
+        setTimeout(() => two.pc.finds(null), ends);
+    };
+    two.tries += 1;
+    const at = performance.now();
+    const over = ben.mesh.offersAgain(two, two.tries);
+    await rest(30);
+    const early = [went.length, two.waits];
+    await over;
+    const took = performance.now() - at;
+    await vault.quiet();
+    tries.push([early, went.map((s) => s.type), went[0].sdp.includes(`a=candidate:at ${ms}`), two.waits, took]);
+}
+out([tries, vault.complete]);""")
+    for early, went, named, waits, took in got[0]:
+        assert early == [0, True] and went == ["offer", "candidates"] and named and not waits, got
+        assert took < 1000, got
+    assert got[1] is True
+
+
 def test_an_answer_to_an_offer_replaced_since_is_left():
     got = run("""
 const [ada, ben] = await join('ada', 'ben');

@@ -14,6 +14,7 @@
  * - line() is this device's way to the vault, which the call is set up anew through. On a network that swallows
  *   everything without a word (a lift, a tunnel), requests hang, and those begun meanwhile hang on long after it is
  *   back. So a lost call asks nothing of the vault until the app's socket, opened anew again and again, opens.
+ * - newAddresses() makes the offer of a connection that goes on over another network, with the addresses there.
  * - renewals() bounds how often one person's connection is made anew, of() ends the wait for a connection that was
  *   closed, insist() repeats the end of a call until the vault has heard it, and within() gives up a request that
  *   hangs, so that a person who pressed Accept or Join is told and can press again.
@@ -47,6 +48,9 @@
     const WHOLE_MS = 3000;
     const RENEW_MOST = 10;
     const RENEW_WAIT_MS = 8000;
+    // An offer with new addresses waits this long at most for the browser to find them: its own at once, those that a
+    // relay or a server on the internet tells it after a round trip. One that does not answer would take seconds.
+    const ADDRESSES_MS = 300;
     // How long of() waits for a browser that says nothing.
     const ANSWER_MS = 10000;
     // The end of a call is repeated for this long: by then the vault has ended it itself (STALE_SECONDS).
@@ -135,6 +139,28 @@
             try { channel.send(JSON.stringify({ t: 'pong' })); } catch (_) { /* closed */ }
         }
         return msg;
+    }
+
+    // The connection offered with new addresses (an ICE restart): when this ends, the offer is the connection's own
+    // text and names the addresses this device was found to have within ADDRESSES_MS. What is found later goes after
+    // the offer by itself. Named after it only, an address can be heard of later than the first packet from it. For
+    // Chromium that is a way nobody spoke of: it lets go of it, and goes on sending to the network of before until
+    // nothing has come from there for two and a half seconds. The person who changed networks hears nothing for so
+    // long. The end of the search is what the browser says of this one: iceGatheringState still says "complete" of the
+    // search before.
+    async function newAddresses(pc) {
+        let over = null;
+        const found = new Promise((go) => { over = go; });
+        const heard = (e) => { if (!e.candidate) over(); };
+        pc.addEventListener('icecandidate', heard);
+        try {
+            await pc.setLocalDescription(await pc.createOffer({ iceRestart: true }));
+            const timer = setTimeout(over, ADDRESSES_MS);
+            await found;
+            clearTimeout(timer);
+        } finally {
+            pc.removeEventListener('icecandidate', heard);
+        }
     }
 
     // How often one person's connection may be made anew: at once the first time, then after 1, 2, 4 ... s, at most
@@ -438,6 +464,6 @@
     window.CallConnection = {
         POLL_MS, PROBE_MS, STALL_MS, DOUBT_MS, DOUBT_FOR_MS, GIVE_UP_MS, UNANSWERED_MS, UNCONNECTED_MS, SOUND_MS,
         RENEW_MOST, ASK_MS, PRESS_MS,
-        received, flow, word, renewals, of, shut, insist, within, online, watch, line, lostPanel,
+        received, flow, word, newAddresses, renewals, of, shut, insist, within, online, watch, line, lostPanel,
     };
 })();

@@ -125,7 +125,14 @@ const makePc = () => {
             if (net.up && net.media && !pc.mute) bytes += 100;
             return new Map([[1, { type: 'transport', bytesReceived: bytes }]]);
         },
-        createOffer: async () => ({}), setLocalDescription: async () => { pc.signalingState = 'have-local-offer'; },
+        createOffer: async () => ({}),
+        // With each text of its own the browser looks for this device's addresses: found at once here, unless a test
+        // says otherwise. ``finds`` tells of one, and of the end (null).
+        listen: new Set(), addEventListener: (t, fn) => { if (t === 'icecandidate') pc.listen.add(fn); },
+        removeEventListener: (t, fn) => { pc.listen.delete(fn); },
+        finds: (candidate) => { Array.from(pc.listen).forEach((fn) => fn({ candidate })); },
+        looks: () => { pc.finds(null); },
+        setLocalDescription: async () => { pc.signalingState = 'have-local-offer'; pc.looks(); },
         setRemoteDescription: async (d) => { pc.taken.push(d.sdp); pc.signalingState = 'stable'; },
     };
     if (onMade) onMade(pc);
@@ -184,7 +191,7 @@ const pair = (role) => {
         + part(src, '    // Sound comes, and none of it opens', '    const WHY_ENDED = {')
         + part(src, '    async function sayHere(call) {', '    const LOST_FOR_GOOD');
     page = run(names, code + '\nreturn { watchLink, keepAlive, onSignal, lose, relayGiven, offerAnew, onConnection, '
-        + 'hearsNothing, offerSealed };');
+        + 'hearsNothing, offerSealed, sendCandidate };');
     const call = { id: 'c', role, timers: [], state: 'connected', sendChain: Promise.resolve(), tries: 0,
         offeredAt: 0, asked: false, reconnecting: false, lostAt: 0, line: N.line(api), offerSent: true, replaced: 0,
         turns: Promise.resolve(), relay: null, unheard: false, pendingRemote: [], heard: 0, voice: null,
@@ -503,6 +510,30 @@ await settle();
 out({ offers: said('signal offer', at).length, sockets: said('socket', at).length, going: !!C.call });
 """)
     assert got == {"offers": 1, "sockets": 1, "going": True}
+
+
+def test_an_offer_with_new_addresses_goes_once_they_are_found_and_those_found_later_after_it():
+    """An address named after the offer only can come after the first packet from it, and the other browser may then
+    leave the new way alone for seconds. The second search does not end: the offer waits a moment for it, not longer."""
+    got = _node("""
+const { call, page, offer } = pair('caller');
+await pass(16000);
+const { pc } = call;
+pc.listen.add(({ candidate }) => { if (candidate) page.sendCandidate(call, { type: 'candidate', candidate }); });
+const tries = [];
+for (const found of [[['one', 50], ['two', 100], [null, 150]], [['three', 50], ['four', 1000]]]) {
+    pc.looks = () => found.forEach(([one, ms]) => clock.setTimeout(() => pc.finds(one), ms));
+    const [from, at] = [sent.length, (now - T0) / 1000];
+    offer(call);
+    await pass(1500);
+    tries.push({ went: sent.slice(from).map((d) => d.candidate || d.type), after: said('signal offer', at)[0] - at });
+}
+out({ tries, listen: pc.listen.size });
+""")
+    ended, held_up = got["tries"]
+    assert ended["went"] == ["offer", "one", "two"] and 0.15 <= ended["after"] <= 0.2, got
+    assert held_up["went"] == ["offer", "three", "four"] and 0.3 <= held_up["after"] <= 0.4, got
+    assert got["listen"] == 1
 
 
 @pytest.mark.parametrize("kind", ["pair", "group"])

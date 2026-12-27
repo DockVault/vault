@@ -199,6 +199,19 @@ def test_the_sound_comes_back_on_another_network(crew):  # noqa: F811
     assert call.own_errors() == [], call.errors
 
 
+def test_the_sound_does_not_stop_while_the_one_who_offered_changes_networks(crew):  # noqa: F811
+    """As in a call between two (tests/test_ui_calls_encrypted.py): the addresses of the other network are in the offer
+    itself. Those said beside it never come here."""
+    call = crew("chromium", "firefox")
+    call.calls(0, 1)
+    call.sound_goes_on(0, 1)
+    cp.meddle(call.pages[0], cp.ADDRESSES_ALONE)
+    silent = cp.silence_on_another_network(call.pages[1])
+    assert silent < 1500, f"no sound for {silent} ms"
+    said = [one["try"] for one in call.pages[1].evaluate("() => window.__setup") if one["type"] == "offer"]
+    assert said[:2] == [0, 1], "new addresses for the connection there is"
+
+
 # The connection to one person as Firefox leaves it when its own encryption has ended, and whether the browser says so.
 ENDED = """([id, says]) => {
     const { pc } = window.GroupCalls._state.call.people.get(id);
