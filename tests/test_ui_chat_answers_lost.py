@@ -8,7 +8,7 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
-from test_ui_half_written_message import BOX, CHATS_BOX, _said
+from test_ui_half_written_message import BOX, CHATS_BOX, _said, _with_a_file
 from test_ui_room_changes import _open
 from test_ui_room_own_page import _admin_of, _held, _wait_for
 from test_ui_rooms import (_login, _ok, _signed_in_and_listening, _write,
@@ -213,3 +213,51 @@ def test_a_conversation_is_read_by_itself_once_the_connection_stands(page: Page,
     page.evaluate("() => window.dispatchEvent(new Event('dockvault:catch-up'))")
     expect(page.locator(".chat-main .chat-text")).to_have_text(["hello bob"], timeout=8000)
     expect(page.locator(".chat-main .chat-scroll")).not_to_contain_text(NO_MESSAGES)
+
+
+@pytest.mark.parametrize("skin", ["v1", "v2"])
+@pytest.mark.parametrize("where", ["chats", "rooms", "a file in a room"])
+def test_what_is_sent_while_the_vault_is_away_says_so_and_goes_out_again(page: Page, people, errors,  # noqa: F811
+                                                                         where, skin):
+    """The vault is being updated, or the network is gone. The message stands there with why, in words a person knows,
+    and goes out once by "Try again"; a change of a message says the same. It said the browser's own "Failed to
+    fetch". Mutations: that shown, or "Resume" named on a message's file, which has "Try again": caught."""
+    page.add_init_script(f"localStorage.setItem('ui', '{skin}')")
+    in_chats, with_file = where == "chats", where == "a file in a room"
+    if in_chats:
+        ada, bob_u, cid = _chat(page, people, ())
+        _signed_in_and_listening(page, bob_u)
+        page.click("#nav-chats")
+        page.locator(f'.chat-item[data-conversation-id="{cid}"]').click()
+    else:
+        ada, bob_u, room = _admin_of(people, "Plover deal")
+        cid = room["general_id"]
+        _signed_in_and_listening(page, bob_u)
+        _open(page, "Plover deal")
+    at, box = ("#chats-section .chat-main", CHATS_BOX) if in_chats else ("#rooms-section", BOX)
+    away = re.compile(r"/vaults/[0-9a-f-]{36}/uploads$" if with_file
+                      else r"/chat/(conversations|messages)/[0-9a-f-]{36}")
+    page.route(away, lambda route: route.fallback() if route.request.method == "GET" else route.abort())
+    if with_file:
+        _with_a_file(page, "are you there")
+    else:
+        page.locator(box).fill("are you there")
+    page.locator(box).press("Enter")
+    row = page.locator(f"{at} .chat-row", has_text="are you there")
+    said = row.locator(".chat-failed")
+    expect(said.locator("span").first).to_have_text("The vault could not be reached.", timeout=15000)
+    expect(row).not_to_contain_text("Resume")
+    assert _said(ada, cid) == []
+    _back(page, away)
+    said.get_by_role("button", name="Try again").press("Enter")
+    expect(page.locator(f"{at} .chat-row[data-message-id]", has_text="are you there")).to_have_count(1, timeout=15000)
+    assert _said(ada, cid) == [("are you there", ["terms.txt"] if with_file else [])]
+    if with_file:
+        return
+    page.route(away, lambda route: route.abort() if route.request.method == "PATCH" else route.fallback())
+    page.locator(box).press("ArrowUp")
+    page.locator(box).fill("are you there now")
+    page.locator(box).press("Enter")
+    toast = page.locator("#toast-container .toast", has_text="could not be reached")
+    expect(toast).to_have_text(re.compile(r"The vault could not be reached\."), timeout=8000)
+    assert _said(ada, cid) == [("are you there", [])]

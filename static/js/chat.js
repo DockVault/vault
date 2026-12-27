@@ -169,8 +169,15 @@
     }
     const PEOPLE_LOST = 'The people could not be loaded.';
 
+    // An error without an answer says so in words a person knows: the vault is away (being updated), or the network is.
+    // The browser's own ("Failed to fetch") stood on a message that was not sent.
+    const NOT_REACHED = 'The vault could not be reached.';
+
     function api(path, options) {
-        return apiRequest(path, Object.assign({ silent: true }, options || {}));
+        return apiRequest(path, Object.assign({ silent: true }, options || {})).catch((e) => {
+            if (e && e.name === 'TypeError' && e.unanswered) e.message = NOT_REACHED;
+            throw e;
+        });
     }
 
     function avatar(person, small) {
@@ -3461,7 +3468,9 @@
                             namesIn(vaultId).then((names) => { names.forEach((n) => taken.add(n)); go(); });
                             return;
                         }
-                        resolve({ why: why || 'The file could not be uploaded.' });
+                        // Here "Try again" sends it, not the "Resume" of the upload's own row.
+                        resolve({ why: why === VAULT_NOT_REACHED ? NOT_REACHED
+                            : why || 'The file could not be uploaded.' });
                     },
                 } }], { vaultId, folderId: null });
             };
