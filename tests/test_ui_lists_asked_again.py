@@ -46,6 +46,7 @@ def _go(page, section):
     expect(page.locator(f"#{section}-section")).to_be_visible()
 
 
+@pytest.mark.skip_browser("webkit")      # it tells the page 200 where the vault answered 304, so nothing shows here
 def test_a_list_is_sent_again_only_when_something_in_it_is_new(page: Page, pair, answers):  # noqa: F811
     ada, bob = pair
     ada_c, bob_c = _client(ada), _client(bob)

@@ -794,7 +794,6 @@
     "tests/test_value_removal_live.py": 213.8,
     "tests/test_vault_groups_pg.py": 16.4,
     "tests/test_vault_id_minting.py": 1.2,
-    "tests/test_vault_last_access_live.py": 13.8,
     "tests/test_vault_lifecycle_isolation.py": 1.6,
     "tests/test_vault_name_encryption.py": 6.7,
     "tests/test_vault_owner_not_revocable_live.py": 2.8,
