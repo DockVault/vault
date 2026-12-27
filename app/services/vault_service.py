@@ -351,8 +351,9 @@ _FOLDER_GONE = "The folder you chose was deleted meanwhile. Nothing was moved."
 def said_when_its_vault_went(db, vault_id):
     """Decorates a step of an upload that writes the file, or its row, or reads either back: when it fails and the
     vault is no longer there, that is why, and it is refused as finalize refuses it (DestinationGoneError). A vault's
-    deletion removes its directory, and the file being written in it, while nothing holds the vault: the step then
-    fails on a file or a row that is gone, wherever it stands, and the sender was told of an internal error."""
+    deletion removes its directory while nothing holds the vault, and the file being written has no place to go to: the
+    step then fails on a directory, a file or a row that is gone, wherever it stands, and the sender was told of an
+    internal error."""
     def decorated(step):
         @functools.wraps(step)
         def run(*args, **kwargs):

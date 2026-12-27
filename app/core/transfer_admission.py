@@ -19,7 +19,7 @@ The rules this implements:
 - **One account leaves room for another.** Someone alone uses every slot that is free. Where others are signed in or
   transfer too, the last quarter of the slots goes only to an account that holds none, or fewer than its even part of
   them, and a slot that comes free goes to the one of those waiting that holds the fewest. Public links have no
-  account: each counts by itself, and all of them together stay out of the last quarter.
+  account: the address counts instead, and all of them together stay out of the last quarter.
 """
 
 import asyncio
