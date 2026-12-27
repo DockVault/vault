@@ -339,6 +339,26 @@ def test_the_last_version_somebody_was_in_is_kept_as_theirs_once(w, ends, keyed,
     assert {n: [p["revision"] for p in kept if p["added_at"] == since] for n, since in enumerate(stays)} == theirs
 
 
+@pytest.mark.parametrize("column, value", [
+    ("key_sha384", "f" * 96), ("key_revision", 7), ("answer_no", 7), (None, None)])
+def test_a_place_that_became_another_one_since_is_kept_as_it_was_last(w, column, value, monkeypatch):  # noqa: F811
+    """The vault cancelled the event at the revision it has, and kept bob's place then. His key is wrapped anew, or his
+    answers are counted on, and he leaves. Mutations: each of the three is not looked at: each caught."""
+    monkeypatch.setattr(calendar_gone, "_now", lambda: core.DAY - timedelta(days=1))
+    _case(w, w.bob)
+    id_ = _event(w, w.bob)
+    _organiser_gone(w, w.bob, id_)
+    if column:
+        with w.engine.begin() as c:
+            c.execute(text(f"UPDATE calendar_people SET {column} = :v WHERE event_id = :e"), {"v": value, "e": id_})
+    was = len(_rows(w, "held_calendar_people", id_))
+    [last] = [place for place in _live(w, "calendar_people", id_) if place["user_id"] == w.bob]
+    _goes(w, w.bob, id_)
+    kept = _rows(w, "held_calendar_people", id_)
+    assert len(kept) == was + bool(column)
+    assert {name: kept[-1][name] for name in last} == last
+
+
 @pytest.mark.parametrize("keyed", [True, False], ids=["with a key", "without a key"])
 def test_a_later_case_is_told_the_last_version_of_who_left(w, keyed):  # noqa: F811
     who = w.bob if keyed else _nobody(w)

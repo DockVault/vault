@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_calendar_core import (  # noqa: F401
-    DAY, NINE, SCOPE, WEEKLY, _answer, _change, _create, _listed, _me, _move, _one, _refused, _row, _save,
+    _insert, DAY, NINE, SCOPE, WEEKLY, _answer, _change, _create, _listed, _me, _move, _one, _refused, _row, _save,
     _seen, _times, _wraps, w)
 from test_calendar_reminders import _browsers_host, _phone, _saved, told  # noqa: F401
 from test_host_accounts import _rows, world  # noqa: F401
@@ -246,6 +246,36 @@ def test_who_suggests_another_time_is_named_as_the_event_s_page_names_them(told,
     # Whoever invites somebody shows themselves.
     assert _bell(told, told.bob) == [("calendar_invited", "ada invited you to an event")]
     assert [n["title"] for n in _to(told, phones[1])] == ["ada"]
+
+
+@pytest.mark.parametrize("why", ["another department", "the rule cannot be read", "the organiser is gone"])
+def test_a_name_is_told_only_where_it_is_known_that_it_may_be(told, monkeypatch, why):
+    """A vault can hold the search within one's departments, and then the names too. Mutations: that rule is not
+    asked, a rule that cannot be read lets the name through, whoever is not there any more reads it: each caught."""
+    from app.core import contacts
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "directory_discovery", "prefix")
+    phone = _phone(told, told.ada, lives=True)
+    told.now = DAY
+    id_ = _send(told, _create(told, told.ada, told.bob)).id
+    done = _answer(told, told.bob, id_, 1, "no", suggests=True)
+    if why == "another department":
+        group = _insert(told, "groups", name="Sales")
+        _insert(told, "user_groups", user_id=told.ada, group_id=group)
+        _insert(told, "system_settings", key="global", value={"directory_search_scope": "same_department"})
+    elif why == "the rule cannot be read":
+        def away(*_a, **_k):
+            raise RuntimeError("away")
+        monkeypatch.setattr(contacts, "names_shown", away)
+    else:
+        with told.factory() as db:
+            assert calendar_notices.shown_to(db, uuid.uuid4(), told.bob, "bob") == "Somebody"
+        return
+    _send(told, done, told.bob)
+    assert _bell(told, told.ada) == [("calendar_suggested", "Somebody suggests another time for an event")]
+    if why == "another department":             # where it cannot be read, no device is told at all
+        told.deliver()
+        assert [n["title"] for n in _to(told, phone)] == ["Somebody"]
 
 
 def _keep(told, id_, person, number, who=None):  # noqa: F811

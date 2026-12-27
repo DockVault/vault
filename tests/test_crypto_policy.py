@@ -317,6 +317,15 @@ def test_a_list_from_before_notes_and_events_were_encrypted_names_all_that_is_mi
     assert reg.notices(env) == []
 
 
+def test_two_missing_suites_for_one_thing_name_that_thing_once(env):
+    """Mutation: it is named for each of them: caught."""
+    gone = ("dv-proof-key-change-v1", "dv-proof-registration-v1")
+    env.crypto_allowed_suites = ",".join(name for name in ALL_ALLOWED.split(",") if name not in gone)
+    [said] = reg.notices(env)
+    assert said.startswith("crypto_allowed_suites leaves out ")
+    assert all(name in said for name in gone) and "which this build writes for proof: a writer" in said
+
+
 def test_names_that_do_not_belong_and_names_that_are_missing_are_said_together(env):
     env.crypto_allowed_suites = ("dv-envelope-v1," + ALL_ALLOWED.replace("dv-jwt-hs256,", "")
                                  + ",dv-wrap-direct-p384-aeskw-v1")

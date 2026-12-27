@@ -209,6 +209,22 @@ def test_the_category_goes_with_an_event_whose_passphrase_locked_meanwhile(peopl
     expect(page.event("Dentist")).to_have_attribute("aria-label", re.compile("Interviews"))
 
 
+def test_a_second_category_made_in_one_form_is_offered_another_colour(people):  # noqa: F811
+    """Mutation: the form goes by the categories there were when it was opened: caught."""
+    page = Page(people, "ada").open()
+    page.root.get_by_role("button", name="New event").click()
+    page.window.get_by_role("button", name="More options").click()
+    colours = []
+    for name in ("Interviews", "Home"):
+        page.window.get_by_label("Category", exact=True).select_option("+")
+        page.titled("New category")
+        colours.append(page.window.get_by_label("Colour").input_value())
+        page.window.get_by_label("Name of the category").fill(name)
+        page.window.get_by_role("button", name="Add", exact=True).click()
+        page.titled("New event")
+    assert len(set(colours)) == 2
+
+
 def test_one_time_of_a_series_goes_by_the_series(people):  # noqa: F811
     people.run("ada", ADD, [WORK, HOME])
     id_ = _series(people)

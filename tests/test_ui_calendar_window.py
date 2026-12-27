@@ -746,6 +746,16 @@ def test_an_answer_without_a_note_is_named_as_the_vaults_word(win, people):
     expect(win.box.locator(".cal-person", has_text="eve")).to_contain_text("Says the vault.")
 
 
+def test_the_ring_around_somebody_shows_their_answer(win, people):
+    """Mutation: every face has none: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    win.open("ada", id_)
+    face = [win.box.locator(".cal-person", has_text=name).locator(".cal-face") for name in ("bob", "cyd")]
+    expect(face[0]).to_have_class("cal-face is-yes")
+    expect(face[1]).not_to_have_class(re.compile("is-"))
+
+
 def test_another_time_is_suggested_and_taken(win, people):
     id_ = people.save("ada", people.new("ada", "bob"))
     win.open("bob", id_)
@@ -1203,6 +1213,27 @@ def test_that_an_event_was_changed_elsewhere_is_seen_before_a_press_writes_over_
     win.press("Save")
     win.closed()
     assert people.read("ada", id_)["words"]["title"] == "Mine"
+
+
+def test_that_somebody_came_into_an_event_meanwhile_is_read_before_the_next_save(win, people):
+    """They would get what was written without them. Mutation: the next press is taken at once here: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    people.run("bob", "desk.leave(a)", id_)
+    win.open("ada", id_)
+    win.press("Edit")
+    win.box.get_by_label("Title").fill("Without bob")
+    people.run("bob", "desk.comeBack(a)", id_)
+    win.press("Save")
+    win.says("bob is in this event since you opened it")
+    save = win.box.get_by_role("button", name="Save", exact=True)
+    expect(save).to_have_attribute("aria-disabled", "true", timeout=500)
+    save.evaluate("(node) => node.click()")
+    expect(win.box).not_to_have_attribute("aria-busy", "true")
+    assert people.read("bob", id_)["words"]["title"] == "Lunch"
+    expect(save).not_to_have_attribute("aria-disabled", "true")
+    win.press("Save")
+    win.closed()
+    assert people.read("bob", id_)["words"]["title"] == "Without bob"
 
 
 def test_an_answer_to_an_event_that_became_another_one_is_not_given_by_a_second_press(win, people):
@@ -2272,6 +2303,24 @@ def test_what_changed_while_the_question_stood_there_is_asked_about_anew(win, pe
     win.press("Move")
     win.title("Dinner")
     win.says("This event was changed on another page of yours meanwhile.")
+
+
+def test_an_event_that_changed_is_not_moved_by_a_press_before_that_was_read(win, people):
+    """Mutation: the next press is taken at once here: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.move("ada", id_, at(DAY, "09:00") // 1000, day="2027-03-02", clock="10:00", minutes=60)
+    people.save("ada", people.draft("ada", id_, title="Dinner"))
+    before = people.read("ada", id_)["words"]["times"]
+    win.press("Move")
+    win.says("This event was changed on another page of yours meanwhile.")
+    move = win.box.get_by_role("button", name="Move", exact=True)
+    expect(move).to_have_attribute("aria-disabled", "true", timeout=500)
+    move.evaluate("(node) => node.click()")
+    expect(win.box).not_to_have_attribute("aria-busy", "true")
+    assert people.read("ada", id_)["words"]["times"] == before
+    win.press("Move")
+    win.closed()
+    assert people.read("ada", id_)["words"]["times"] != before
 
 
 def test_one_s_own_event_is_moved_without_a_question(win, people):

@@ -506,6 +506,33 @@ def test_a_save_without_an_answer_and_a_passphrase_that_locked_make_one_event(pe
     assert len(_events(people)) == 1
 
 
+@pytest.mark.parametrize("ended", ["before it is asked for", "while it is asked for"])
+def test_a_window_that_ended_does_not_ask_and_does_not_save_any_more(people, ended):  # noqa: F811
+    """A sign-out ends the window while its save is under way. The next person at this computer is asked for nothing,
+    and nothing is written as either of them. Mutations: only the one or only the other is looked at: each caught."""
+    page = Page(people, "ada").open()
+    page.root.get_by_role("button", name="New event").click()
+    page.window.get_by_label("Title").fill("Dentist")
+    page.window.get_by_label("People", exact=True).fill("bob")
+    page.window.locator(".cal-found-one", has_text="bob").click()
+    if ended == "before it is asked for":
+        people.page.evaluate("""() => { const real = window.apiRequest; window.apiRequest = (path, options) =>
+            (path !== '/calendar/public-keys' ? real(path, options)
+                : new Promise((go) => { window.go = () => go(real(path, options)); })); }""")
+    else:
+        people.page.evaluate("""() => { window.lock(); const real = window.zkEnsureUnlocked;
+            window.zkEnsureUnlocked = (why) => new Promise((go) => { window.go = () => go(real(why)); }); }""")
+    _press(page, "Send invitations")
+    people.page.wait_for_function("() => window.go")
+    people.page.evaluate("""async () => { if (window.zkState.privateKey) window.lock();
+        [window.why, window.asked] = [[], []]; Calendar.reset(); window.go();
+        await new Promise((go) => setTimeout(go, 500)); }""")
+    expect(page.window).to_have_count(0)
+    assert len(people.page.evaluate("() => window.why")) == (ended == "while it is asked for"), "what was asked before"
+    assert _events(people) == [] and people.page.evaluate(
+        "() => window.asked.filter(([, , path]) => path.startsWith('/calendar/events'))") == []
+
+
 def test_what_was_said_yes_to_before_the_passphrase_locked_is_not_asked_again(people):  # noqa: F811
     """Whoever compares a number by telephone comes back to a locked page. Mutation: the questions begin anew:
     caught."""
@@ -544,6 +571,26 @@ def test_an_event_changed_while_the_passphrase_was_locked_is_not_written_over_un
     _press(page, "Save")
     expect(page.window).to_have_count(0)
     assert people.read("ada", id_)["words"]["title"] == "Dinner"
+
+
+def test_a_suggested_day_is_taken_with_an_event_that_was_read_while_it_was_locked(people):  # noqa: F811
+    """What bob suggested could not be read then either. Mutation: it is not read again: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    _suggests(people, "bob", id_, "2027-03-04")
+    draft = people.draft("ada", id_, place="Room 9")
+    page = Page(people, "ada").open()
+    page.event("Lunch").click()
+    _press(page, "Edit")
+    page.window.locator("input[type=date]").first.fill("2027-03-04")
+    people.save("ada", draft)
+    people.page.evaluate("""() => { const real = window.apiRequest; window.apiRequest = (path, options) =>
+        real(path, options).catch((error) => { if (options.method === 'PUT') window.lock(); throw error; }); }""")
+    _press(page, "Save")
+    expect(page.window.get_by_role("alert")).to_contain_text("changed on another page of yours meanwhile")
+    _press(page, "Save")
+    expect(page.window).to_have_count(0)
+    [bob] = [one for one in people.read("ada", id_)["event"]["people"] if one["id"] == people.id["bob"]]
+    assert [one["suggestion"] for one in bob["answers"]] == ["taken"]
 
 
 def test_whoever_has_no_key_yet_is_taken_to_its_set_up_and_a_new_event_needs_one(people):  # noqa: F811
@@ -1236,6 +1283,16 @@ def test_the_organiser_reads_of_nobody_as_deleted_who_has_an_account(people, sho
     page.window.get_by_role("button", name=f"Take {bob} out").click()
     expect(page.window.get_by_text(f"{bob} is not invited any more.")).to_be_visible()
     assert "deleted account" not in page.page.locator("body").inner_text().lower()
+
+
+def test_the_sentences_of_the_window_call_nobody_deleted_who_has_an_account(people, shown):
+    """The list of the people has words of its own. Mutation: only that list knows whose name is not shown: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", title="Budget meeting", **MARCH))
+    people.run("bob", "desk.leave(a)", id_)
+    page = Page(people, "ada").open()
+    page.event("Budget meeting").click()
+    expect(page.window).to_contain_text(f"{shown('bob')} has left this event.")
+    expect(page.window).not_to_contain_text("deleted account")
 
 
 def test_a_vote_names_people_as_the_event_does(people, shown):
