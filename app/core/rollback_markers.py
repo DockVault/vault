@@ -68,6 +68,8 @@ The rows (ROWS), each with the question that says whether its state holds now (h
   knows no calendar: it never purges them, so they outlive the date their hold's release set. The cases' row above
   holds while their case is open; this one holds from its close until the purge, whose deletion of the last kept
   rows the session's listener notes.
+- ``events-in-the-calendar``: an event stands in the calendar. A release before 0.43.0 knows no calendar: nobody sees
+  their events there, nobody is reminded, and past events are not deleted on time. Nothing of them is lost.
 - ``older-releases-refuse-pq-wraps``: a person's hybrid key, or a private-key envelope of version 2 or later
   exists (app/core/pq_wrap_marker.py). A release before 0.41.0 reads neither.
 - ``older-releases-refuse-pq-only-vaults``: a zero-knowledge vault keeps a file or a name under a key epoch with no
@@ -81,7 +83,7 @@ The rows (ROWS), each with the question that says whether its state holds now (h
 Each row asks for the release that introduced it (Row.introduced): 0.37.0 for the first rows, 0.39.0 for
 ``run-administrators``, 0.40.0 for the two of the rooms and ``cases-asking-for-chats``, 0.41.0 for
 ``people-group-choices`` and the hybrid keys, 0.42.0 for the two of addresses, 0.43.0 for the encrypted notes and
-the two of the calendar. A build made before that release asks for its own version instead, so it starts on its
+the three of the calendar. A build made before that release asks for its own version instead, so it starts on its
 own data (required_version). A row about records no release up to 0.43 reads (the version-3 wraps and the vaults that
 only they open) asks for 0.44.0, so that none of them starts on data a later release wrote; a release without the reader
 raises it, the one that brings the reader makes it its own version (see ROWS). A build older than the version a row
@@ -143,6 +145,7 @@ FROM_OUTSIDE = "people-from-outside-narrowed"
 CASE_CHATS = "cases-asking-for-chats"
 CASE_EVENTS = "cases-asking-for-calendars"
 KEPT_EVENTS = "calendars-kept-by-legal-holds"
+EVENTS = "events-in-the-calendar"
 GROUP_CHOICES = "people-group-choices"
 NO_ADDRESSES = "keeps-no-addresses"
 ADDRESSES_REMOVED = "addresses-taken-out-of-the-audit-log"
@@ -355,6 +358,10 @@ def _kept_events(db, now) -> bool:
         return False
     db.execute(text(f"LOCK TABLE {', '.join(KEPT_EVENT_TABLES)} IN SHARE MODE"))
     return kept()
+
+
+def _events(db, now) -> bool:
+    return db.execute(text("SELECT 1 FROM calendar_events LIMIT 1")).first() is not None
 
 
 def _case_asks_for(db, kinds) -> bool:
@@ -590,6 +597,13 @@ ROWS = (
         "that the earlier release keeps them past their purge (this version purges them at its next pass): "
         "ALLOW_START_ON_NEWER_DATA=true starts it.",
         _kept_events, KEPT_EVENT_TABLES, "0.43.0"),
+    Row(EVENTS,
+        "There are events in the calendar. A release before {introduced} knows no calendar: nobody sees their events "
+        "or is reminded of them there, and past events are not deleted on time.",
+        "Ask everybody to delete the events they made; " + _THEN_START + " Or accept that there is no calendar until "
+        "DockVault {version} or later runs again: ALLOW_START_ON_NEWER_DATA=true starts this version, the events are "
+        "kept, and they are there as before once a release that knows them runs.",
+        _events, ("calendar_events",), "0.43.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}
 KEYS = tuple(row.key for row in ROWS)
@@ -823,6 +837,9 @@ _CHANGES = {
                "admin_run_id": (RUN_ADMINISTRATORS,), "room_guest": (SECURE_ROOMS,)}),
     "rooms": ((SECURE_ROOMS,), (SECURE_ROOMS,), {"state": (SECURE_ROOMS,)}),
     "notes": ((ENCRYPTED_NOTES,), (ENCRYPTED_NOTES,), {"sealed_at": (ENCRYPTED_NOTES,)}),
+    # Whoever deletes an event, its organiser, the pruner or the deletion of an account, does it with a statement here;
+    # what the database's ON DELETE CASCADE takes along with a series was not the last one.
+    "calendar_events": ((EVENTS,), (EVENTS,), {}),
     # A case's close or narrowing ends the cases' row and may start the kept calendars' (_kept_events).
     "compliance_cases": ((), _CASE_ROWS, {"status": _CASE_ROWS}),
     "compliance_case_scopes": (_CASE_ROWS, _CASE_ROWS, {column: _CASE_ROWS for column in ("kind", "case_id")}),
