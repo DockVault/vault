@@ -65,8 +65,31 @@ def test_a_statement_belongs_to_the_process_that_failed_not_to_the_line_before_i
     assert "SELECT 2" in found
 
 
-def test_an_error_whose_statement_is_missing_is_not_excused():
-    assert len(check.problems(READY + FIRST_START.splitlines(keepends=True)[0])) == 1
+ASKED = FIRST_START.splitlines(keepends=True)[0]       # as the shipped compose files let the database say it
+
+
+def test_the_first_starts_question_is_known_without_its_statement_too():
+    """The shipped compose files leave every statement out of the log (log_min_error_statement=panic)."""
+    assert check.problems(READY + ASKED) == []
+
+
+def _bare(message, pid=90):
+    return _error(message, "", pid=pid).splitlines(keepends=True)[0]
+
+
+@pytest.mark.parametrize("log", [
+    ASKED + ASKED.replace("[77]", "[78]"),                              # asked again, which no first start does
+    _bare("canceling statement due to lock timeout") + ASKED,           # not the first thing that failed
+    ASKED + _error("division by zero", "SELECT 1/0", pid=78),           # a log that does have statements, without its own
+], ids=["twice", "later", "statements"])
+def test_without_its_statement_only_the_first_thing_that_failed_is_excused(log):
+    (found,) = check.problems(READY + log)
+    assert found.startswith("1 x ") and "system_settings" in found
+
+
+def test_what_is_not_there_is_a_problem_without_its_statement():
+    (found,) = check.problems(READY + ASKED + _bare('relation "held_files" does not exist at character 66'))
+    assert found == '1 x relation "held_files" does not exist -- no statement logged'
 
 
 def test_other_errors_and_notices_are_not_its_business():
@@ -93,6 +116,7 @@ def test_a_log_without_the_databases_start_proves_nothing(log):
 
 @pytest.mark.parametrize("log, code", [
     (READY + FIRST_START, 0),
+    (READY + ASKED, 0),
     (READY + _error('relation "held_files" does not exist', "SELECT 1 FROM held_files"), 1),
     ("", 1)])
 def test_the_command_reads_the_log_from_its_input_and_fails_on_a_problem(log, code):
