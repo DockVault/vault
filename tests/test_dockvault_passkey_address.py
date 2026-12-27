@@ -452,11 +452,64 @@ def test_the_deployment_that_cannot_be_asked_about_its_passkeys_answers_nothing(
     monkeypatch.setattr(tool, "_run_dc", gone)
     assert tool._passkey_addresses() is None
     # An answer that says it failed is no answer; one that is whole is handed on.
-    said = ['{"ok": false, "error": "x"}']
-    monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: types.SimpleNamespace(stdout=said[0], returncode=0))
+    said = ['{"ok": false, "error": "x"}', 0]
+    monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: types.SimpleNamespace(stdout=said[0], returncode=said[1]))
     assert tool._passkey_addresses() is None
     said[0] = '{"ok": true, "here": "vault.example.com", "made_at": []}'
     assert tool._passkey_addresses() == {"ok": True, "here": "vault.example.com", "made_at": []}
+    # Too little memory for the question is not "nothing to say": before it began, and where the system ended it.
+    said[:] = ['{"ok": false, "reason": "not_enough_memory", "needs_mib": 165, "free_mib": 150}', 3]
+    assert tool._passkey_addresses()["reason"] == dv.NOT_ENOUGH_MEMORY
+    said[:] = ["", dv.ENDED_BY_THE_SYSTEM]
+    assert tool._passkey_addresses() == {"ok": False, "reason": dv.NOT_ENOUGH_MEMORY}
+    said[:] = ["", 1]
+    assert tool._passkey_addresses() is None
+
+
+@pytest.mark.parametrize("command", ["setup", "restart"])
+def test_a_vault_too_full_to_be_asked_does_not_let_a_changed_address_pass_in_silence(tmp_path, monkeypatch, command):
+    import argparse
+    full = {"ok": False, "reason": dv.NOT_ENOUGH_MEMORY, "error": "x"}
+
+    def run(tool, interactive=True):
+        if command == "setup":
+            tool.setup(argparse.Namespace(no_start=False, non_interactive=not interactive))
+        else:
+            tool.restart(argparse.Namespace())
+
+    events = []
+    tool = _moved_tool(tmp_path, monkeypatch, full, events)
+    real = tool._running_passkey_host
+    monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: types.SimpleNamespace(stdout="old.example.com\n", returncode=0))
+    assert real() == "old.example.com"
+    # Another address than the vault runs at: said and asked before anything is taken down.
+    asked = _answering(monkeypatch, "n")
+    with pytest.raises(SystemExit):
+        run(tool)
+    assert [p for p in asked if "Start the vault at this address anyway?" in p], asked
+    _said_at(events, "Passkeys: the address changes, and the vault has too little memory free just now to say whether")
+    assert ("start",) not in events and ("down",) not in events, events
+    events.clear()
+    _answering(monkeypatch, "y")
+    run(tool)
+    assert ("start",) in events, events
+    # Not known at which address it runs: the same as a changed one.
+    monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: types.SimpleNamespace(stdout="", returncode=1))
+    assert real() is None
+    events.clear()
+    _answering(monkeypatch, "n")
+    with pytest.raises(SystemExit):
+        run(tool)
+    assert ("start",) not in events, events
+    # The address it runs at, also written with its port and in capitals: nothing changes for a passkey, so nothing
+    # is asked.
+    for same in ("new.example.com", "NEW.example.com:443"):
+        monkeypatch.setattr(tool, "_run_dc", lambda *a, **k: types.SimpleNamespace(stdout=same + "\n", returncode=0))
+        events.clear()
+        asked = _answering(monkeypatch, "n")
+        run(tool)
+        assert asked == [] and ("start",) in events, (same, asked, events)
+        assert not [e for e in events if e[0] == "said" and "Passkeys:" in e[1]], events
 
 
 def test_the_example_file_says_every_part_of_the_rule_for_the_sign_in_address():

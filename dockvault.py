@@ -7564,6 +7564,11 @@ def ended_by_the_system(tool, shows=None):
 # and its exit status, which is this tool's as well.
 NOT_ENOUGH_MEMORY = "not_enough_memory"
 NOT_ENOUGH_MEMORY_EXIT = 3
+# Said before a restart at another address, when the vault could not be asked who holds a passkey made at this one.
+PASSKEYS_NOT_LOOKED_AT = ("the address changes, and the vault has too little memory free just now to say whether people "
+                          "here use passkeys. A passkey works only at the address it was made at, so somebody whose "
+                          "only second factor is a passkey could not sign in at the new one. Run this again when less "
+                          "is going on, and it says how many they are.")
 ANYWAY_HELP = ("run it also where the vault's container may not have the memory for it (the system may then end it "
                "before it answers, or the vault itself may restart); otherwise you are asked")
 
@@ -7639,6 +7644,8 @@ def second_factor_text(account):
 # new one does (no module has to be in it), and the image needs no shell, `cat` or `df` for it. Each takes the path
 # it reads as its one argument.
 FILE_READ = ("python", "-B", "-c", "import sys;sys.stdout.buffer.write(open(sys.argv[1],'rb').read())")
+# The one setting named, as the container was started with it. Nothing else of its environment is read.
+SETTING_READ = ("python", "-B", "-c", "import os,sys;print(os.environ.get(sys.argv[1],''))")
 # The 1024-blocks, Used and Available counts `df -kP` prints, from os.statvfs the way the image's df (busybox)
 # computes them: a count of fragments times the fragment size, rounded to the nearest KiB.
 VOLUME_SPACE_READ = ("python", "-B", "-c",
@@ -13839,7 +13846,8 @@ class DockVault:
         were made at another one (passkeys_elsewhere_note), which the running deployment, still the one before the
         change, is asked about. When ``interactive`` and an account would be left with no second factor at the new
         address while passkeys are on, the operator confirms first: No stops the command, with nothing taken down.
-        ``kept`` is a sentence on what the command already wrote, said when it stops."""
+        The same question comes when the vault has too little memory free to be asked and the address is another one
+        than it runs at. ``kept`` is a sentence on what the command already wrote, said when it stops."""
         pal = self.pal
         note = sign_in_address_note(allowed_hosts)
         if note:
@@ -13849,13 +13857,16 @@ class DockVault:
             return
         answer = self._passkey_addresses()
         host = passkey_host(allowed_hosts)
-        elsewhere = passkeys_elsewhere_note(answer, host)
+        unknown = isinstance(answer, dict) and answer.get("reason") == NOT_ENOUGH_MEMORY
+        if unknown and self._running_passkey_host() == host:
+            return                                              # whatever works now works after the restart as well
+        elsewhere = PASSKEYS_NOT_LOOKED_AT if unknown else passkeys_elsewhere_note(answer, host)
         if not elsewhere:
             return
         print(pal.paint("  Passkeys: %s" % elsewhere, "yellow"))
-        counted = _holders_of_passkeys_elsewhere(answer.get("holders"), host)
+        counted = None if unknown else _holders_of_passkeys_elsewhere(answer.get("holders"), host)
         without = counted[1] if counted else 0
-        if interactive and without > 0 and answer.get("on") is not False:
+        if interactive and (unknown or (without > 0 and answer.get("on") is not False)):
             if not confirm("Start the vault at this address anyway? Those passkeys cannot be used until the address "
                            "goes back.", pal, default=False):
                 print(pal.paint("  The deployment was not restarted. Change ALLOWED_HOSTS back in .env, or run this "
@@ -13865,7 +13876,8 @@ class DockVault:
     def _passkey_addresses(self):
         """Where the passkeys in use were made, as the running deployment says (python -m app.core.host_operator
         passkey-addresses), or None when it cannot be asked: no Docker, nothing running, an image from before
-        passkeys. Asked for a warning only, so nothing here fails the command that asks."""
+        passkeys. With too little memory free for the question, also where the system ended it, an answer with the
+        reason NOT_ENOUGH_MEMORY. Asked for a warning only, so nothing here fails the command that asks."""
         try:
             ok, _why = docker_available()
             if not ok:
@@ -13875,7 +13887,21 @@ class DockVault:
                                  "passkey-addresses", timeout=60)
                 answer = parse_operator_answer(getattr(r, "stdout", ""))
                 if answer is not None:
-                    return answer if answer.get("ok") else None
+                    return answer if answer.get("ok") or answer.get("reason") == NOT_ENOUGH_MEMORY else None
+                if getattr(r, "returncode", None) == ENDED_BY_THE_SYSTEM:
+                    return {"ok": False, "reason": NOT_ENOUGH_MEMORY}
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return None
+
+    def _running_passkey_host(self):
+        """The host name passkeys are made for at the address the running deployment was started with ("" for an
+        address none can be made at), or None when that cannot be read. .env may name another one by now."""
+        try:
+            for service in ("vault", "vault-api"):
+                r = self._run_dc("exec", "-T", service, *SETTING_READ, "ALLOWED_HOSTS", timeout=20)
+                if getattr(r, "returncode", 1) == 0:
+                    return passkey_host((getattr(r, "stdout", "") or "").strip())
         except (OSError, subprocess.SubprocessError):
             return None
         return None
