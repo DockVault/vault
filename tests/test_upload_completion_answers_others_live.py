@@ -144,6 +144,16 @@ def _blobs_on_disk(vault_id):
     return int(out.stdout.strip())
 
 
+def _being_written(vault_id) -> set:
+    """The files that are not whole yet: one is ``<name>.part`` until then, in the storage's one folder for them, or
+    beside its place where the vault's directory is on another file system (app/core/part_files.py)."""
+    out = subprocess.run(["docker", "exec", _container(), "sh", "-c",
+                          f"find /app/storage/.writing /app/storage/{vault_id} -name '*.part' -type f 2>/dev/null;:"],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return set(out.stdout.split())
+
+
 @pytest.fixture
 def vault(admin):
     v = admin.create_vault(name="completion-" + uuid.uuid4().hex[:8])
@@ -287,14 +297,15 @@ def test_a_folder_deleted_while_an_upload_into_it_completes_is_said_so(admin, va
         answers["ended"] = time.monotonic()
 
     assert _blobs_on_disk(vault["id"]) == 0
+    others = _being_written(vault["id"])
     # A daemon, so a failure below does not leave the run waiting for its request to time out.
     thread = threading.Thread(target=complete, daemon=True)
     thread.start()
-    # The folder is deleted once the completion is writing the file: the vault's directory holds nothing else
-    # (staged chunks live outside it), so its first file is the one being assembled. Waiting on that, not on a
-    # fixed pause, means a slow machine cannot send the delete before the completion has begun.
+    # The folder is deleted once the completion is writing the file: it comes into the vault's directory only when it is
+    # whole. Waiting on what is being written, not on a fixed pause, means a slow machine cannot send the delete before
+    # the completion has begun.
     deadline = time.monotonic() + 120
-    while _blobs_on_disk(vault["id"]) == 0:
+    while not (written := _being_written(vault["id"]) - others):
         early = answers.get("error") or getattr(answers.get("complete"), "text", None)
         assert thread.is_alive(), f"the completion ended before its file was seen on the disk: {early}"
         assert time.monotonic() < deadline, "the completion wrote nothing within 120 s"
@@ -312,7 +323,7 @@ def test_a_folder_deleted_while_an_upload_into_it_completes_is_said_so(admin, va
                                   "stored. Nothing has been stored."), r.text
     assert admin.get(f"/vaults/{vault['id']}/files").json()["items"] == []
     assert all(s["session_id"] != sid for s in admin.get(f"/vaults/{vault['id']}/uploads").json())
-    assert _blobs_on_disk(vault["id"]) == 0
+    assert _blobs_on_disk(vault["id"]) == 0 and not _being_written(vault["id"]) & written
 
 
 @pytest.fixture
