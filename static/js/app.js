@@ -31320,9 +31320,15 @@ async function _saveLinkReCopy(kind, link) {
     const pub = got.known;
     if (!pub.has_keypair || !pub.public_key) return { saved: false, reason: 'no-keypair' };
     try {
-        // With the key open here the copy is only made for its own public half. Nobody is asked for a passphrase.
+        // The copy is only made for the public half of the key opened here since the sign-in, also while it is locked.
+        // Nobody is asked for a passphrase: before the first unlock there is nothing to compare with. What such a
+        // link leads to the server can read then. A link to an encrypted note takes an unlock (sealLink in
+        // static/js/notes-encrypted-page.js), and an encrypted vault has no public links and no upload links.
         const key = zkState.privateKey;
-        if (key && !await zkIsPublicHalfOf(key, pub.public_key)) return { saved: false, reason: 'another-key' };
+        const own = key ? await zkIsPublicHalfOf(key, pub.public_key)
+            : typeof EncryptedNotes !== 'undefined' && currentUser
+                ? await EncryptedNotes.isOwnKey(pub.public_key, currentUser.id) : null;
+        if (own === false) return { saved: false, reason: 'another-key' };
         const ownerPub = await eccLib().importPublicKeyPEM(pub.public_key);
         const ownerId = link.owner_id || (currentUser && currentUser.id);
         const blob = await eccLib().wrapLinkTokenV2(link.token, ownerPub, { linkId: link.id, ownerId });

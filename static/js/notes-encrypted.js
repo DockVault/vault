@@ -219,6 +219,14 @@ const EncryptedNotes = (() => {
         keyHash = hash;
     }
 
+    // Whether a public key is that of the account key last opened here since the sign-in, also while it is locked. Null
+    // where none was opened. It asks nobody for anything.
+    async function isOwnKey(pem, accountId) {
+        const own = account === String(accountId) ? keyHash : '';
+        if (!own) return null;
+        return await nameOfPoint(await crypto.subtle.exportKey('raw', await eccLib().importPublicKeyPEM(pem))) === own;
+    }
+
     // How the server names the key that a wrap was made for (`key_sha384`): by the public half of the private key that
     // made it, whatever key the page holds by then.
     async function nameOf(privateKey) {
@@ -472,7 +480,8 @@ const EncryptedNotes = (() => {
 
     return Object.freeze({
         orderly,
-        holdKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted, accept,
+        holdKey, isOwnKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted,
+        accept,
         hashOf, bytesOf, base64Of, wholeCharacters, nameOf, nameOfPoint, sentToMe, account: () => account,
         wasEncrypted, known, came, cameLate, late, seenKey, lostIt, wordsOf, toDo, nobodyHere, sayYes, sayNo, saidYes,
         agreed, stillOld, putOff, wasPutOff,

@@ -74,16 +74,41 @@ def test_the_key_for_a_vaults_names_is_only_stored_for_ones_own_key():
 
 
 def test_the_copy_of_a_link_is_only_kept_for_ones_own_key():
-    """With the key open here. Locked it is kept as before, and nobody is asked for a passphrase. Mutation: not
-    compared: caught."""
-    got = _run(MORE + _function("_saveLinkReCopy") + """
+    """With the key open here, and locked again until the sign-out. Nobody is asked for a passphrase: before the first
+    unlock it is kept as before. Mutations: not compared; compared only while the key is open; what was opened for
+    another account taken for this one's: caught."""
+    notes = (ROOT / "static" / "js" / "notes-encrypted.js").read_text(encoding="utf-8")
+    got = _run(MORE + notes + _function("_saveLinkReCopy") + """
     const keep = async () => ({ ...await _saveLinkReCopy('public', { id: 'l', token: 't' }), sent: did.length });
-    named(own); out.locked = await keep();
-    zkState.privateKey = mine.privateKey; out.right = await keep();
-    named(other); out.other = await keep();
+    named(other); out.before = await keep();
+    zkState.privateKey = mine.privateKey; await EncryptedNotes.holdKey(own, 'u');
+    named(own); out.right = await keep(); named(other); out.open = await keep();
+    zkState.privateKey = null; EncryptedNotes.forget();
+    out.locked = await keep(); named(own); out.lockedRight = await keep();
+    named(other); currentUser.id = 'w'; out.another = await keep(); currentUser.id = 'u';
+    EncryptedNotes.signedOut(); out.signedOut = await keep();
     """)
-    assert got["locked"] == {"saved": True, "sent": 1} and got["right"] == {"saved": True, "sent": 2}
-    assert got["other"] == {"saved": False, "reason": "another-key", "sent": 2} and "asked" not in got["did"]
+    refused = {"saved": False, "reason": "another-key"}
+    assert got["before"] == {"saved": True, "sent": 1} and got["right"] == {"saved": True, "sent": 2}
+    assert got["open"] == got["locked"] == {**refused, "sent": 2} and got["lockedRight"] == {"saved": True, "sent": 3}
+    assert got["another"] == {"saved": True, "sent": 4} and got["signedOut"] == {"saved": True, "sent": 5}
+    assert "asked" not in got["did"]
+
+
+def test_a_link_to_encrypted_content_takes_an_unlock_or_is_refused():
+    """So before the first unlock no link leads to anything encrypted, and there is nothing to compare its copy with. An
+    upload link's vault is a standard one: tests/test_upload_link_needs_a_standard_vault.py."""
+    notes = (ROOT / "static" / "js" / "notes-encrypted-page.js").read_text(encoding="utf-8")
+    seal = notes[notes.index("    async function sealLink("):]
+    assert seal.splitlines()[1].strip() == "const mine = await key(FOR_LINK);"
+    ask = notes[notes.index("    async function key(why) {"):]
+    assert ask.splitlines()[1].strip() == "const mine = await zkEnsureUnlocked(why);"
+    server = (ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
+    make = server[server.index("def create_public_link("):]
+    make = make[:make.index("\n@app.")]
+    refused = make.index("Zero-knowledge vaults can't be exposed with a public link.")
+    assert 'getattr(vault, "type", "standard") == "zero_knowledge"' in make[:refused]
+    assert refused < make.index("db.add(")
 
 
 def test_with_ones_own_key_the_vault_is_made():
