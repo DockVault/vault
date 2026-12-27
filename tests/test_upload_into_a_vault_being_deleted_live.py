@@ -1,9 +1,10 @@
 """Live: a vault deleted while the last step of an upload into it runs: the sender reads that, not an internal error.
 
-Nothing holds the vault while the file is put together (seconds per GiB), and its deletion takes its directory, and
-the file being written, along. The step then failed on whatever it met next, a missing file or a missing row, and the
-sender was told of an internal error, or on an upload link's page nothing they could use. A folder deleted in between
-was already said so (tests/test_upload_completion_answers_others_live.py).
+Nothing holds the vault while the file is put together (seconds per GiB), and its deletion takes its directory along.
+The file is written elsewhere until it is whole (app/core/part_files.py), so it then has no place to go to, and the step
+removes what it wrote. The step failed on whatever it met next, a missing directory, file or row, and the sender was
+told of an internal error, or on an upload link's page nothing they could use. A folder deleted in between was already
+said so (tests/test_upload_completion_answers_others_live.py).
 """
 import os
 import subprocess
@@ -24,12 +25,24 @@ SAID = "The vault this file was going into was deleted before the file was store
 SIZE, PIECE = 240 * _MB, 8 * _MB
 
 
-def _on_disk(vault_id, session) -> int:
-    """The files of the vault and of the upload session's pieces on the vault's disk."""
-    out = subprocess.run(["docker", "exec", API, "sh", "-c",
-                          f"find /app/storage/{vault_id} /app/storage/_uploads/{session} -type f 2>/dev/null | wc -l"],
+def _found(where) -> set:
+    """What ``find`` finds in the API container; a directory that is not there holds nothing."""
+    out = subprocess.run(["docker", "exec", API, "sh", "-c", f"find {where} 2>/dev/null; true"],
                          capture_output=True, text=True, timeout=60)
-    return int(out.stdout.strip())
+    assert out.returncode == 0, out.stderr
+    return set(out.stdout.split())
+
+
+def _being_written(vault_id) -> set:
+    """The files that are not whole yet: one is ``<name>.part`` until then, in the storage's one folder for them, or
+    beside its place where the vault's directory is on another file system (app/core/part_files.py)."""
+    return _found(f"/app/storage/.writing /app/storage/{vault_id} -type f -name '*.part'")
+
+
+def _on_disk(vault_id, session, written) -> set:
+    """The files of the vault and of the upload session's pieces on the vault's disk, and of ``written`` those that
+    are still there."""
+    return _found(f"/app/storage/{vault_id} /app/storage/_uploads/{session} {' '.join(written)} -type f")
 
 
 def _signed_in(admin):
@@ -52,7 +65,8 @@ def _through_a_link(admin):
 
 @pytest.mark.parametrize("way", [_signed_in, _through_a_link], ids=["signed in", "an upload link"])
 def test_the_vault_deleted_while_an_upload_into_it_completes_is_said_so(admin, receivers_enabled, way):  # noqa: F811
-    """Mutation: the steps not asked whether the vault went: 500, caught."""
+    """Mutations: the steps not asked whether the vault went: 500, caught; what was written of the file left on the
+    disk: caught."""
     vault, at, session, headers = way(admin)
     piece = os.urandom(PIECE)
     for i in range(SIZE // PIECE):
@@ -66,12 +80,12 @@ def test_the_vault_deleted_while_an_upload_into_it_completes_is_said_so(admin, r
             answers["got"] = requests.post(f"{BASE}{at}/{session}/complete", headers=headers, json={}, timeout=600)
         except requests.RequestException as failed:
             answers["error"] = type(failed).__name__
+    others = _being_written(vault)
     finish = threading.Thread(target=complete, daemon=True)
     finish.start()
-    # Deleted once the file is being written: the vault's directory held nothing before it.
+    # Deleted once the file is being written.
     ends = time.monotonic() + 120
-    while int(subprocess.run(["docker", "exec", API, "sh", "-c", f"find /app/storage/{vault} -type f | wc -l"],
-                             capture_output=True, text=True, timeout=60).stdout.strip() or 0) == 0:
+    while not (written := _being_written(vault) - others):
         assert finish.is_alive() and time.monotonic() < ends, answers
     deleted = admin.delete_vault(vault)
     raced = finish.is_alive()
@@ -82,6 +96,6 @@ def test_the_vault_deleted_while_an_upload_into_it_completes_is_said_so(admin, r
     assert deleted is None or deleted.status_code == 200, deleted.text
     assert _psql(f"SELECT count(*) FROM chunked_upload_sessions WHERE id = '{session}'") == "0"
     ends = time.monotonic() + 30                    # no answer waits for the removal of an upload's pieces
-    while (left := _on_disk(vault, session)) and time.monotonic() < ends:
+    while (left := _on_disk(vault, session, written)) and time.monotonic() < ends:
         time.sleep(0.2)
-    assert left == 0
+    assert not left
