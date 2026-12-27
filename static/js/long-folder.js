@@ -342,6 +342,7 @@
             if (Math.abs(width - list.width) < 0.5) return;
             list.width = width;
             look(list, list.stood);
+            settle(list);               // no scrolling follows that would do it, and the scroll bar would be wrong
         });
         list.watch.observe(isTable(place) ? place.closest('table').parentElement : place);
         return list;
