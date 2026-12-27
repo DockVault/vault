@@ -1,8 +1,8 @@
 """Requests waiting for a transfer slot hold no database connection, and everyone else is answered meanwhile, on a
 running stack.
 
-Every slot is held by a download whose client reads nothing, and as many downloads, rendered previews and public
-link downloads as the queue takes are sent: they wait for a slot. They waited holding their read transaction, so
+Every slot is held by a download whose client reads nothing, and as many public link downloads, downloads and rendered
+previews as the queue takes are sent: they wait for a slot. They waited holding their read transaction, so
 a connection each, and 16 downloads streaming with 32 waiting held the whole pool (38 connections at the default
 ceiling): every request after them waited for a connection on the event loop, and the server stopped answering
 anyone, for minutes. They now end their read transaction before they wait. So while they wait the database shows
@@ -318,17 +318,23 @@ def test_downloads_previews_and_link_downloads_wait_holding_no_connection_and_ev
     with _EverySlotHeld(admin, vault, held, limit), _Asker(asker_client, asker_vault) as asker:
         before = int(_psql(IN_TRANSACTION))
         start = time.monotonic()
+        for i, grant in enumerate(grants):
+            sent.append(threading.Thread(target=send, args=(
+                f"link download {i}", f"{BASE}/public-links/{token}/download/{small}",
+                {"X-Download-Grant": grant})))
         for i in range(downloads):
             sent.append(threading.Thread(target=send, args=(
                 f"download {i}", f"{BASE}/vaults/{vault}/files/{small}/download", None, _session(admin))))
         for i in range(previews):
             sent.append(threading.Thread(target=send, args=(
                 f"preview {i}", f"{BASE}/vaults/{vault}/files/{text}/preview-render", None, _session(admin))))
-        for i, grant in enumerate(grants):
-            sent.append(threading.Thread(target=send, args=(
-                f"link download {i}", f"{BASE}/public-links/{token}/download/{small}",
-                {"X-Download-Grant": grant})))
-        for t in sent:
+        # Those of the link first, and the others once they wait: they all come from this one address, and an address
+        # that waits already is given no place in the last quarter of the queue (app/core/transfer_admission.py).
+        for t in sent[:links]:
+            t.daemon = True
+            t.start()
+        _until(admin, lambda flying, waiting: waiting == links, f"the link's {links} downloads waiting", 15)
+        for t in sent[links:]:
             t.daemon = True
             t.start()
         _until(admin, lambda flying, waiting: waiting == queue, f"all {queue} requests waiting", 15)
