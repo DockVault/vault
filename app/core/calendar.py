@@ -980,6 +980,8 @@ def add_people(db, user, event_id, seen: Seen, shown: Shown, people: Mapping[uui
     book = _turn(db, user)
     standing = {row.user_id: row for row in db.query(CalendarPerson).populate_existing().filter(
         CalendarPerson.event_id == event.id)}
+    if any(wrap is None and id_ in standing for id_, wrap in people.items()):
+        raise CalendarError(422, NOT_A_TEXT, "not_sealed")      # it would take the key they have from them
     new = [id_ for id_ in people if id_ not in standing]
     if len(standing) + len(new) > MOST_PEOPLE:
         raise CalendarError(422, f"An event can have at most {MOST_PEOPLE} people.", "too_many_people")

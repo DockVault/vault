@@ -411,6 +411,18 @@ def test_somebody_who_has_a_key_by_now_gets_the_present_one_and_nobody_is_asked_
     assert bob[0]["answers"][0]["answer"] == "yes" and _window(w, w.bob) != before
 
 
+def test_adding_somebody_already_in_the_event_without_a_key_takes_none_from_them(w):
+    """Mutation: add_people() takes it, and they have no key to the event any more."""
+    done = _create(w, w.ada, w.bob)
+    kept = _rows(w, "calendar_people")
+    for who in (w.bob, w.ada):
+        with w.factory() as db:
+            assert _refused(cal.add_people, db, _me(db, w.ada), done.id, _seen(w, done.id, 1), cal.Shown("nobody"),
+                            {**_wraps(w, w.cyd), who: None}, w.key[w.ada], _listed(w, w.ada, done.id),
+                            scope=SCOPE) == (422, "not_sealed")
+    assert _rows(w, "calendar_people") == kept
+
+
 @pytest.mark.parametrize("times,code", [
     (((NINE[1], NINE[0], 0),), "not_a_time"),
     ((NINE, NINE), "not_sealed"),
