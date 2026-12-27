@@ -438,8 +438,9 @@ def _ask_for(sock, base_url, token, file_id, grant):
 
 def test_a_client_that_gives_up_while_it_waits_for_a_slot_keeps_its_use_spent(admin, base_url,
                                                                                 files_enabled, vault):
-    """Every transfer slot that links may hold (the last quarter is not theirs) is held by a download whose
-    client reads nothing, and two more people wait for a slot. One gives up and closes its connection while
+    """Every transfer slot that links may hold from one address (the last quarter is not theirs, and of the others
+    the last quarter is for addresses that hold none) is held by a download whose client reads nothing, and two more
+    people wait for a slot. One gives up and closes its connection while
     it waits; the other stays. When the wait runs out, the one that stayed is told to come back (503) and its
     use is given back. The one that left keeps its use spent, and its download is recorded as ended with its
     client gone, nothing sent. The server must see that departure through the middleware the application
@@ -449,7 +450,8 @@ def test_a_client_that_gives_up_while_it_waits_for_a_slot_keeps_its_use_spent(ad
     assert limit and limit <= 64, f"a transfer ceiling this test cannot fill: {limit}"
     content = os.urandom(48 * MB)
     file_id = _upload(admin, vault["id"], unique("hold") + ".bin", content, chunk_size=MB)
-    theirs = limit - max(1, limit // 4)
+    links = limit - max(1, limit // 4)
+    theirs = links - (max(1, links // 4) if links > 1 else 0)
     holding = _link(admin, vault["id"], theirs, file_id=file_id)
     waiting = _link(admin, vault["id"], 2, file_id=file_id)
     socks = []
