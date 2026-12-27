@@ -103,15 +103,15 @@ def test_the_configuration_scenarios_run_in_their_own_job_on_the_same_stack():
     import yaml
 
     jobs = yaml.safe_load(_WORKFLOW)["jobs"]
-    suite, scenarios = jobs["integration"], jobs["scenarios"]
+    suite, scenarios, firefox = jobs["integration"], jobs["scenarios"], jobs["firefox"]
 
-    for job in (suite, scenarios):
+    for job in (suite, scenarios, firefox):
         # A skipped job counts as passed for publication; this one is false on a pull request only.
         assert job["if"] == NOT_DEPENDABOTS
         assert job["runs-on"] == "ubuntu-latest"
-    assert "needs" not in suite and scenarios["needs"] == "preflight"
+    assert "needs" not in suite and scenarios["needs"] == firefox["needs"] == "preflight"
     assert suite["timeout-minutes"] == 60
-    assert 15 <= scenarios["timeout-minutes"] <= 60
+    assert 15 <= scenarios["timeout-minutes"] <= 60 and firefox["timeout-minutes"] <= 60
 
     def names(job):
         return [step.get("name", step.get("uses", "")) for step in job["steps"]]
@@ -121,7 +121,7 @@ def test_the_configuration_scenarios_run_in_their_own_job_on_the_same_stack():
     cut_scenarios = scenario_names.index(_LAST_SETUP_STEP) + 1
     # The same setup, compared as parsed steps: names, commands, pins, masks and all.
     assert cut_suite == cut_scenarios == 9
-    assert suite["steps"][:cut_suite] == scenarios["steps"][:cut_scenarios]
+    assert suite["steps"][:cut_suite] == scenarios["steps"][:cut_scenarios] == firefox["steps"][:cut_suite]
 
     # The scenarios, all of them, in their old order, straight after the setup.
     assert scenario_names[cut_scenarios:cut_scenarios + len(_SCENARIO_STEPS)] == list(_SCENARIO_STEPS)
@@ -151,7 +151,7 @@ def test_the_configuration_scenarios_run_in_their_own_job_on_the_same_stack():
 
     # Each job ends by keeping its failure picture and logs, then tearing its own stack down.
     artifacts = []
-    for job in (suite, scenarios):
+    for job in (suite, scenarios, firefox):
         tail = job["steps"][-3:]
         assert [s["name"] for s in tail] == [
             "Keep the picture of a failed browser test",
@@ -172,7 +172,21 @@ def test_the_configuration_scenarios_run_in_their_own_job_on_the_same_stack():
         "lane-results-shard-${{ matrix.shard }}",
         "ui-failure-screenshots-shard-${{ matrix.shard }}",
         "ui-failure-screenshots-scenarios",
+        "ui-failure-screenshots-firefox-${{ matrix.calls }}",
     ]
+
+
+def test_each_half_of_the_job_with_firefox_runs_its_tests():
+    """The two halves are one job run twice, and each step asks which half this is: a word that is in the one place and
+    not in the other would leave a step out of both, and the job green."""
+    job = yaml.safe_load(_WORKFLOW)["jobs"]["firefox"]
+    assert job["strategy"] == {"fail-fast": False, "matrix": {"calls": ["direct", "group"]}}
+    steps = job["steps"][9:-3]
+    assert steps[0] == {"name": "Install Firefox", "timeout-minutes": 10,
+                        "run": "python -m playwright install firefox"}
+    assert [step["if"] for step in steps[1:]] == [f"matrix.calls == '{half}'" for half in ("direct", "group")]
+    for step in steps[1:]:
+        assert step["shell"] == "bash" and step["run"].startswith("set -euo pipefail\n") and "||" not in step["run"]
 
 
 def _size_step_run() -> str:
@@ -194,8 +208,8 @@ def test_the_size_accounting_runs_once_more_without_the_storage_ceiling():
     shipped default has no ceiling, and then the vault's row lock alone holds a vault's size limit. One scenario
     removes the line, recreates the API, refuses to go on while the deployment still has a maximum or a live
     limit, runs tests/test_vault_size_accounting.py with a report, and puts the ceiling back after it."""
-    for job in ("integration", "scenarios"):
-        assert 'echo "MAX_STORAGE_GB=64"' in _job_text(job, "scenarios" if job == "integration" else "suite-report")
+    for job, after in (("integration", "scenarios"), ("scenarios", "firefox")):
+        assert 'echo "MAX_STORAGE_GB=64"' in _job_text(job, after)
     run = _size_step_run()
     removed = run.index("sed -i '/^MAX_STORAGE_GB=/d' .env\n")
     recreated = run.index("docker compose up -d --force-recreate vault-api\n", removed)
@@ -346,8 +360,12 @@ def test_fast_host_pytest_job_installs_the_cross_platform_locked_environment():
             "python -m pytest @shard-files.txt",
         ),
         (
-            _job_text("scenarios", "suite-report"),
+            _job_text("scenarios", "firefox"),
             "python -m pytest tests/test_transfer_admission_live.py",
+        ),
+        (
+            _job_text("firefox", "suite-report"),
+            "python -m pytest tests/test_ui_calls_encrypted.py",
         ),
         # The report job runs no test, but it collects the names the lanes' reports are compared
         # with, so it collects them with the packages those lanes have.
@@ -356,7 +374,7 @@ def test_fast_host_pytest_job_installs_the_cross_platform_locked_environment():
             "python -m pytest --collect-only -q",
         ),
     ],
-    ids=["preflight", "integration", "scenarios", "suite-report"],
+    ids=["preflight", "integration", "scenarios", "firefox", "suite-report"],
 )
 def test_linux_host_pytest_jobs_layer_the_hash_locked_production_environment(
     workflow: str, first_pytest_command: str

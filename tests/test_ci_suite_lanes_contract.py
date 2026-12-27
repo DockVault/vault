@@ -289,12 +289,13 @@ def test_the_suite_report_reads_every_lane_and_cannot_be_skipped():
     # Of everything a Tests run keeps, the pattern takes the lanes' reports and nothing else: not the
     # joined report of an earlier attempt, not a failure's pictures.
     lanes = {"lane-results-shard-${{ matrix.shard }}", "lane-results-fast-${{ matrix.os }}", "lane-results-offline"}
-    artifacts = {step["with"]["name"] for job in (_SHARD, _JOBS["scenarios"], _REPORT, _FAST_LANE)
+    artifacts = {step["with"]["name"] for job in (_SHARD, _JOBS["scenarios"], _JOBS["firefox"], _REPORT, _FAST_LANE)
                  for step in job["steps"] if step.get("uses") == _UPLOAD}
     artifacts.add(_JOBS["preflight"]["with"]["offline_report_artifact"])
     assert {name for name in artifacts if fnmatch.fnmatchcase(name, fetch["with"]["pattern"])} == lanes
     assert artifacts - lanes == {
-        "pytest-results", "ui-failure-screenshots-shard-${{ matrix.shard }}", "ui-failure-screenshots-scenarios"}
+        "pytest-results", "ui-failure-screenshots-shard-${{ matrix.shard }}", "ui-failure-screenshots-scenarios",
+        "ui-failure-screenshots-firefox-${{ matrix.calls }}"}
 
     # What the split does not know is in the run's summary, on every run.
     balance = _step(_REPORT, "Show the shards' recorded balance")

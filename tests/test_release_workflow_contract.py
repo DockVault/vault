@@ -259,11 +259,11 @@ def test_publication_needs_the_suite_and_the_configuration_scenarios():
         name for name, job in jobs.items()
         if any("docker compose up -d --build" in step.get("run", "") for step in job.get("steps", []))
     }
-    assert stack_jobs == {"integration", "scenarios"}
+    assert stack_jobs == {"integration", "scenarios", "firefox"}
     for name in stack_jobs:
         assert jobs[name]["if"] == NOT_DEPENDABOTS, name       # false on a pull request only
     assert "needs" not in jobs["integration"]
-    assert jobs["scenarios"]["needs"] == "preflight"
+    assert jobs["scenarios"]["needs"] == jobs["firefox"]["needs"] == "preflight"
     assert set(jobs["suite-report"]["needs"]) >= {"preflight", "integration"}
     # Nothing a release's call would skip but the pinned images' scan: the other conditions are ones a
     # tag satisfies (tests/test_dependabot_runs.py works each of them out for a tag).
@@ -273,6 +273,7 @@ def test_publication_needs_the_suite_and_the_configuration_scenarios():
         "fast": "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')",
         "proxy-matrix": "github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')",
         "browser-engines": NOT_DEPENDABOTS, "integration": NOT_DEPENDABOTS, "scenarios": NOT_DEPENDABOTS,
+        "firefox": NOT_DEPENDABOTS,
         "suite-report": "${{ always() && (%s) }}" % NOT_DEPENDABOTS,
     }
     scenario_runs = " ".join(step.get("run", "") for step in jobs["scenarios"]["steps"])
@@ -296,7 +297,7 @@ def test_the_full_suite_runs_with_encrypted_database_and_cache_connections():
 
     jobs = yaml.safe_load(_TESTS)["jobs"]
 
-    for job in ("integration", "scenarios"):
+    for job in ("integration", "scenarios", "firefox"):
         runs = [step.get("run", "") for step in jobs[job]["steps"]]
         written = next(run for run in runs if "} > .env" in run)
         lines = [line.strip() for line in written.splitlines()]

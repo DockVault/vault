@@ -88,7 +88,7 @@ def test_every_other_run_leaves_out_nothing_for_it(kind):
     """What ran before runs still, on a release's tag above all."""
     run = RUNS[kind]
     by_hand_or_released = run[0] == "workflow_dispatch" or run[2].startswith("refs/tags/")
-    expected = {"browser-engines", "preflight", "integration", "scenarios", "suite-report"}
+    expected = {"browser-engines", "preflight", "integration", "scenarios", "firefox", "suite-report"}
     if run[0] != "pull_request":
         expected.add("image-scan")
         if not run[2].startswith("refs/tags/"):
@@ -114,7 +114,7 @@ def test_no_other_workflow_asks_who_started_it():
         if named:
             found[path.stem] = named
         assert "pull_request_target" not in workflow[True], path.name
-    assert found == {"tests": {"browser-engines", "integration", "scenarios", "suite-report"},
+    assert found == {"tests": {"browser-engines", "integration", "scenarios", "firefox", "suite-report"},
                      "fast-tests": {"fast"}, "proxy-matrix": {"proxy-matrix"},
                      "setup-matrix": {"preflight", "scenarios"}}
 
