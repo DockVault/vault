@@ -31,8 +31,10 @@ USE = """async () => {
 
 
 def test_the_library_is_fetched_once_and_only_when_a_hybrid_key_is_used(page: Page):
+    """One that failed is asked for anew at once, past the browser's copy, which may be a broken one it would keep for a
+    year (static/js/page-files.js); what a key waits for is the library's tag."""
     asked, errors = [], []
-    page.on("request", lambda r: asked.append(r.url) if LIBRARY.search(r.url) else None)
+    page.on("request", lambda r: asked.append(r.resource_type) if LIBRARY.search(r.url) else None)
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto("/")
     page.wait_for_load_state("networkidle")
@@ -40,12 +42,14 @@ def test_the_library_is_fetched_once_and_only_when_a_hybrid_key_is_used(page: Pa
 
     page.route(LIBRARY, lambda route: route.abort())
     assert page.evaluate(USE) == "CRYPTO_NOT_LOADED @ provider.load"
+    page.wait_for_timeout(300)
     page.unroute(LIBRARY)
-    assert len(asked) == 1
+    assert asked == ["script", "fetch"]
 
     assert page.evaluate(USE) == [32, 256]
     assert page.evaluate(USE) == [32, 256]
-    assert len(asked) == 2 and errors == []
+    page.wait_for_timeout(300)
+    assert asked == ["script", "fetch", "script"] and errors == []
 
 
 def test_a_fetch_that_never_ends_is_given_up_after_twenty_seconds_and_asked_for_again(page: Page):
