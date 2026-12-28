@@ -31884,10 +31884,22 @@ function _noteRecipient(person) {
         _noteRecipient(null);
         document.getElementById('note-send-search').focus();
     })] : []));
-    if (form.person) SentNotes.drawPerson(chosen.appendChild(_el('div')), form.person);
+    if (form.person) _noteSendOnceShown(form, chosen.appendChild(_el('div')));
     chosen.hidden = !person;
-    document.getElementById('note-send-confirm').disabled = !person;
+    document.getElementById('note-send-confirm').disabled = !person || !!form.person;
     Dialogs.unsaved(document.getElementById('note-send-modal'), !!person);
+}
+
+// An encrypted copy goes to a key whose code stands in the dialog, and was there to be looked at (GRANT_LOOK_MS), as a
+// vault is shared: Send stays off until then, and where the code could not be shown.
+async function _noteSendOnceShown(form, box) {
+    const shown = await SentNotes.drawPerson(box, form.person);
+    if (!shown) return;
+    await new Promise((go) => setTimeout(go, GRANT_LOOK_MS));
+    // Somebody else was chosen, or the dialog was opened again, meanwhile: its own code is waited for.
+    if (state.noteSendForm === form && box.parentNode === document.getElementById('note-send-chosen')) {
+        document.getElementById('note-send-confirm').disabled = false;
+    }
 }
 
 async function confirmSendNote() {

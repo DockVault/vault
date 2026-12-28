@@ -162,8 +162,8 @@ const SCENARIOS = {
         const drawn = async more => {
             t.answer = () => ({ people: [answerFor(BOB, more)] });
             const box = _el('div');
-            await S.drawPerson(box, (await S.look([BOB])).get(BOB));
-            return box.children.map(c => c.textContent);
+            const stands = await S.drawPerson(box, (await S.look([BOB])).get(BOB));
+            return [stands, ...box.children.map(c => c.textContent)];
         };
         const plain = await drawn({}), flagged = await drawn({ registered_after_admin_change: true });
         const works = global.zkKeyFingerprint;

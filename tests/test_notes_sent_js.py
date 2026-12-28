@@ -57,11 +57,11 @@ def test_the_person_is_shown_with_their_code_and_a_warning_where_one_is_due(did)
     code = ("Security code: ABCD 1234. To be sure it is really them, compare this code with them by phone. They find "
             'it in their menu, under "Encryption key".')
     shown = did["the_person_is_shown_with_their_code_and_a_warning"]
-    assert shown["plain"] == [code]
-    assert shown["flagged"][0] == code
-    assert shown["flagged"][1].startswith("This code was made within 14 days after an administrator changed this ")
-    assert shown["without"] == ["The security code of this person could not be shown. Choose them again before you "
-                                "send.", shown["flagged"][1]]
+    assert shown["plain"] == [True, code]
+    assert shown["flagged"][:2] == [True, code]
+    assert shown["flagged"][2].startswith("This code was made within 14 days after an administrator changed this ")
+    assert shown["without"] == [False, "The security code of this person could not be shown. Choose them again before "
+                                "you send.", shown["flagged"][2]]
 
 
 def test_the_way_is_closed_where_the_vault_takes_none(did):

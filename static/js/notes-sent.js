@@ -50,7 +50,7 @@ const SentNotes = (() => {
     }
 
     // Under the name of the person who was chosen: how to be sure of them, in the words of the dialog that shares a
-    // vault (showGrantRecipientKey).
+    // vault (showGrantRecipientKey). Says whether the code stands there: without it nothing is sent.
     async function drawPerson(box, person) {
         const code = _el('p', 'text-tertiary text-sm', 'Security code: ...');
         box.append(code);
@@ -66,8 +66,10 @@ const SentNotes = (() => {
             code.textContent = `Security code: ${await zkKeyFingerprint(await eccLib().exportPublicKeyPEM(key))}. `
                 + 'To be sure it is really them, compare this code with them by phone. They find it in their menu, '
                 + 'under "Encryption key".';
+            return true;
         } catch (_error) {
             code.textContent = 'The security code of this person could not be shown. Choose them again before you send.';
+            return false;
         }
     }
 

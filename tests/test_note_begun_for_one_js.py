@@ -22,6 +22,7 @@ const sent = [], said = [], held = [], deleted = [];
 let hold = () => false, refuse = null;
 const rest = () => new Promise((done) => setTimeout(done, 20));
 const go = async (n = 0) => { held.splice(n, 1)[0](); await rest(); };
+const looked = () => new Promise((done) => setTimeout(done, GRANT_LOOK_MS + 100));      // at a code just put up
 const wait = () => new Promise((done) => held.push(done));
 currentUser = { id: 'me' };
 // What app.js asks of static/js/notes-encrypted-page.js, for readable notes; a test makes one of them wait.
@@ -211,14 +212,14 @@ def test_who_cannot_get_an_encrypted_copy_is_shown_with_the_reason_and_not_chose
         look: async (ids) => { looks.push(ids); return new Map([['a', { id: 'a', name: 'ann', point: null }],
             ['b', { id: 'b', name: 'Benedict', point: 'key' }]]); },
         whyNot: (person, name) => (person.point ? '' : name + ' has no key'),
-        drawPerson: async (box, person) => box.append('code of ' + person.name) };
+        drawPerson: async (box, person) => { box.append('code of ' + person.name); return true; } };
     const rows = () => $('note-send-results').children;
     const find = async (id) => { openSendNote(id); await _noteRecipientSearch.look(); };
     const chosen = () => [state.noteSendForm.to, state.noteSendForm.name, (state.noteSendForm.person || {}).point,
         !$('note-send-confirm').disabled];
     await find('one'); out.closed = Array.from(rows(), (row) => row.getAttribute('aria-disabled'));
     out.reason = rows()[0].textContent;
-    rows()[0].click(); out.first = chosen(); rows()[1].click(); out.second = chosen();
+    rows()[0].click(); out.first = chosen(); rows()[1].click(); await looked(); out.second = chosen();
     out.drawn = $('note-send-chosen').textContent;
     await find('two'); rows()[0].click(); out.readable = chosen(); out.looks = looks;
     """)
@@ -226,6 +227,29 @@ def test_who_cannot_get_an_encrypted_copy_is_shown_with_the_reason_and_not_chose
     assert got["first"] == [None, "", None, False] and got["second"] == ["b", "Benedict", "key", True]
     assert "Benedict" in got["drawn"] and "code of Benedict" in got["drawn"]
     assert got["readable"] == ["a", "ann", None, True] and got["looks"] == [["a", "b"]]
+
+
+def test_an_encrypted_copy_is_sent_once_the_code_of_whoever_gets_it_was_there_to_be_seen():
+    """As a vault is shared. Mutations: Send on as soon as somebody is chosen; on without the code; on with the code,
+    with no time to look at it; the code of somebody who was chosen before counts for the next: each caught."""
+    got = _page(r"""
+    state.notes = [{ ...one, encrypted: true }, two];
+    const codes = {}, can = () => !$('note-send-confirm').disabled, a = { id: 'a', name: 'ann', point: 'A' };
+    const b = { id: 'b', name: 'ben', point: 'B' };
+    global.SentNotes = { look: async () => new Map(), whyNot: () => '',
+        drawPerson: (box, person) => new Promise((done) => { codes[person.id] = done; }) };
+    const choose = (look) => _noteRecipient({ id: look.id, username: look.name, look });
+    openSendNote('one');
+    choose(a); out.chosen = can(); codes.a(true); await rest(); out.there = can(); await looked(); out.seen = can();
+    choose(a); codes.a(false); await looked(); out.without = can();
+    choose(a); codes.a(true); choose(b); await looked(); out.another = can(); codes.b(true); await looked();
+    out.its = can(); choose(a); codes.a(true); openSendNote('one'); choose(b); await looked(); out.anew = can();
+    openSendNote('two'); _noteRecipient({ id: 'a', username: 'ann' }); out.readable = can();
+    """)
+    assert {name: got[name] for name in ("chosen", "there", "seen", "without", "another", "its", "anew",
+                                         "readable")} == {
+        "chosen": False, "there": False, "seen": True, "without": False, "another": False, "its": True, "anew": False,
+        "readable": True}
 
 
 def test_a_note_only_its_owner_can_read_goes_and_comes_through_the_browser_alone():
