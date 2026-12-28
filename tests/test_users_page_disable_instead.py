@@ -204,8 +204,9 @@ out([confirms.map((c) => c.message), counted]);
             ("cy organises 3 coming events with others. They are cancelled and stay in the others\u2019 calendars, "
              "crossed out.", "cy organises 3 coming events with others. They stay as planned."), (unread, unread)]
     for (first, _typed, offer), (deleted, disabled) in zip((messages[n:n + 3] for n in (0, 3, 6)), ends):
-        assert first == ("What is theirs is deleted too: notes, messages and, where they have one, their main vault "
-                         "with its files. Files they put in the vaults of others stay. This cannot be undone. " + deleted)
+        assert first == ("What is theirs is deleted too: notes, messages, calendar events nobody else is in and, "
+                         "where they have one, their main vault with its files. Files they put in the vaults of others "
+                         "stay. This cannot be undone. " + deleted)
         assert offer.endswith(KEYS_LOST + " " + disabled)
 
 

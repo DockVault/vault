@@ -12572,8 +12572,8 @@ const EVENTS_CANCELLED = (one) => (one ? 'It is' : 'They are')
 // Delete user
 async function deleteUser(userId, username) {
     const confirmed = await showConfirm(
-        'What is theirs is deleted too: notes, messages and, where they have one, their main vault with its files. '
-            + 'Files they put in the vaults of others stay. This cannot be undone.'
+        'What is theirs is deleted too: notes, messages, calendar events nobody else is in and, where they have one, '
+            + 'their main vault with its files. Files they put in the vaults of others stay. This cannot be undone.'
             + await comingEventsLine(userId, username, EVENTS_CANCELLED),
         `Delete the user "${username}"?`, null, 'Delete');
     if (!confirmed) return;
