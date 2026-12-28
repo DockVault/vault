@@ -2,9 +2,8 @@
 
 It used to open a text prompt and write the new URL to the clipboard on its own. Two things wrong
 with that: the person was never asked before their clipboard was overwritten, and the prompt did
-not carry the warning the create dialog does — that the link is shown once and cannot be retrieved.
-Now both flows use the create dialog's result pane: the warning, the URL, and a Copy button the
-person clicks.
+not say what the create dialog does: whether the link can be seen again, or is shown only this once.
+Now both flows use the create dialog's result pane: the URL, a Copy button the person clicks, and that.
 
 The clipboard is observed, not trusted: a stand-in records every write, so the test can say nothing
 was written until Copy was pressed, and exactly the shown URL when it was.
@@ -57,6 +56,8 @@ def test_replace_shows_the_new_link_once_and_copies_only_on_request(page: Page, 
         """window.__clipboardWrites = [];
            Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
                writeText: (t) => { window.__clipboardWrites.push(t); return Promise.resolve(); } } });""")
+    page.route("**/ecc/keys/public", lambda r: r.fulfill(
+        status=200, body='{"has_keypair": false}', headers={"Content-Type": "application/json"}))
     try:
         page.goto("/")
         _login(page, admin_creds["username"], admin_creds["password"])
@@ -72,8 +73,9 @@ def test_replace_shows_the_new_link_once_and_copies_only_on_request(page: Page, 
         expect(result).to_be_visible(timeout=15000)
         shown = page.evaluate("() => document.getElementById('rc-link-value').value")
         assert "/u/" in shown, f"the new link should be on screen: {shown!r}"
-        assert "only once" in result.inner_text() and "If you lose it, replace it" in result.inner_text(), (
-            "the replacement must carry the same warning as creation")
+        expect(result.locator(".link-recopy-note")).to_have_text(
+            "Copy this link now: it is shown only once. If you lose it, replace it with a new one. The old link then "
+            "stops working. Set up your encryption key to be able to see links again.", timeout=15000)
         assert page.evaluate("() => window.__clipboardWrites") == [], (
             "the new link was written to the clipboard without anyone asking")
 

@@ -1,6 +1,8 @@
 """UI — upload links (receivers): the Settings 'Upload Links' tab exposes the master toggle + per-user
 cap + a receiver-tag editor (with MB->bytes size caps) + admin oversight, and the owner 'Upload links'
 nav appears (with a working create modal) once the feature is enabled."""
+import json
+
 import pytest
 from playwright.sync_api import Page, expect
 
@@ -173,19 +175,15 @@ def test_create_requires_total_budget(page: Page, admin, admin_creds, restore_re
         admin.put("/settings", json={"public_receivers_enabled": False})
 
 
-def test_a_created_upload_link_says_it_cannot_be_retrieved(page: Page, admin_creds, admin,
-                                                           restore_receivers):
+@pytest.mark.parametrize("a_key", [True, False], ids=["with a key", "without a key"])
+def test_a_created_upload_link_says_whether_it_can_be_seen_again(page: Page, admin_creds, admin, restore_receivers,
+                                                                 a_key):
     """The owner accepted showing the link once, on the condition that the interface says so.
 
-    Read off the SCREEN, not out of the markup: the point is what a person is told at the moment they
-    are handed a credential they cannot get back. A grep of index.html would also pass if the
-    sentence sat in a container that never renders — a failure this codebase has had repeatedly.
-
-    Note which dialogs this covers and which it deliberately does not. An upload link and a public
-    FILE link are stored hashed and genuinely cannot be shown again. A NOTE link is not: its token is
-    stored in plaintext and comes back from /note-links, so its owner can re-read it whenever they
-    like. Telling them otherwise would be a false warning, and a false warning on a security notice
-    is worse than no warning — so #note-public-result is left alone on purpose.
+    Read off the SCREEN, not out of the markup: the point is what a person is told at the moment they are handed a
+    credential. The link is kept as a hash. Whoever has an encryption key keeps a copy that only they can open, and
+    finds the link again; without one it is gone. The window says the one that is true here and never both: a warning
+    "shown only once" stood over "You can show this link again", which named the wrong page besides.
     """
     admin.put("/settings", json={"public_receivers_enabled": True})
     tag_name = unique("OnceOnly")
@@ -194,6 +192,13 @@ def test_a_created_upload_link_says_it_cannot_be_retrieved(page: Page, admin_cre
     try:
         _login(page, admin_creds["username"], admin_creds["password"])
         expect(page.locator("#nav-uploadlinks")).to_be_visible(timeout=10000)
+        page.route("**/ecc/keys/public", lambda r: r.fulfill(
+            status=200, body=json.dumps({"has_keypair": a_key, "public_key": "stand-in"}),
+            headers={"Content-Type": "application/json"}))
+        page.route("**/receivers/*/token-copy", lambda r: r.fulfill(
+            status=200, body='{"stored": true}', headers={"Content-Type": "application/json"}))
+        page.evaluate("() => { window.eccLib = () => ({ importPublicKeyPEM: async () => ({}), "
+                      "wrapLinkTokenV2: async () => 'copy' }); }")
         page.locator("#nav-uploadlinks").click()
         page.click("#receiver-new-btn")
         expect(page.locator("#receiver-create-modal")).to_be_visible()
@@ -203,15 +208,16 @@ def test_a_created_upload_link_says_it_cannot_be_retrieved(page: Page, admin_cre
 
         result = page.locator("#rc-result")
         expect(result).to_be_visible(timeout=15000)
-        # The anchor: a link really was created, so the notice below is being read on the screen that
-        # hands it over rather than on an empty dialog.
+        # The anchor: a link really was created, so what follows is read on the screen that hands it over rather than
+        # on an empty dialog.
         expect(page.locator("#rc-link-value")).not_to_have_value("")
-
+        note = result.locator(".link-recopy-note")
+        expect(note).to_have_text(
+            "You can see this link again under Upload links." if a_key else
+            "Copy this link now: it is shown only once. If you lose it, replace it with a new one. The old link then "
+            "stops working. Set up your encryption key to be able to see links again.", timeout=15000)
         shown = result.inner_text()
-        assert "only once" in shown, f"the dialog must say the link is shown once: {shown!r}"
-        # And it should point at the way out, since there is one, and say what that does to the old link.
-        assert "If you lose it, replace it with a new one. The old link then stops working." in shown, (
-            f"the dialog should say a lost link can be replaced: {shown!r}")
+        assert ("only once" in shown) is not a_key and ("again under" in shown) is a_key, shown
     finally:
         admin.put("/settings", json={"public_receivers_enabled": False})
 

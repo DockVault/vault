@@ -16,6 +16,9 @@
 
   var CHUNK = 8 * 1024 * 1024;   // 8 MiB per chunk (well under the server's per-chunk ceiling)
   var MAX_FILES = 50;
+  // What a link that takes nothing is told, whatever the reason: the server does not say which it is.
+  var NOT_NOW = "This upload link is not available at the moment. It may be paused, ended or full. "
+    + "Ask the person who sent it to you.";
 
   function $(id) { return document.getElementById(id); }
   function show(id) { $(id).classList.remove("hidden"); }
@@ -308,7 +311,7 @@
     if (stopped) {
       if (delivered.length) { showReceipt("This link took no more files after these."); return; }
       notice(stopped === "ended" ? "This upload link ended while your file was sent. Nothing was stored."
-                                 : "This upload link is not available."); return;
+                                 : NOT_NOW); return;
     }
     if (needSecret) { renderQueue(); return; }
     var sent = waiting.filter(function (q) { return q.state === "sent"; }).length;
@@ -370,7 +373,7 @@
 
   // ---- wiring -----------------------------------------------------------------------------------------------------
   function start() {
-    if (!token) { notice("This upload link is not available."); return; }
+    if (!token) { notice(NOT_NOW); return; }
     $("upload-btn").addEventListener("click", function () {
       var v = $("secret-input").value;
       if (v) { secret = v; }
@@ -394,7 +397,7 @@
     $("print-btn").addEventListener("click", function () { window.print(); });
 
     pageInfo().then(function (resp) {
-      if (resp.status === 404) { notice("This upload link is not available."); return; }
+      if (resp.status === 404) { notice(NOT_NOW); return; }
       if (resp.status === 429) { notice("Too many attempts. Please wait and try again."); return; }
       return resp.ok ? resp.json().then(applyPageInfo) : null;
     }).catch(function () { /* the page still works without its name and message */ })

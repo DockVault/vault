@@ -324,7 +324,7 @@ def test_a_link_whose_copy_was_not_saved_is_offered_to_be_saved_once_more(page: 
     expect(note).not_to_contain_text("Set up your encryption key")
     assert page.evaluate("() => window.__saved") == 0
     note.get_by_role("button", name="Save it once more").click()
-    expect(note).to_have_text("You can show this link again later from the Shared tab.", timeout=15000)
+    expect(note).to_have_text("You can see this link again in its vault, under Public links.", timeout=15000)
     assert copies["sent"][-1] == {"token_enc": "copy"} and page.evaluate("() => window.__saved") == 1
 
 
@@ -332,7 +332,7 @@ def test_a_busy_vault_is_waited_for_before_a_links_copy_is_given_up(page: Page, 
     asked = _answers(page, "/ecc/keys/public", 503, 503, KEY)
     page.evaluate(MADE)
     note = page.locator("#pfl-result .link-recopy-note")
-    expect(note).to_have_text("You can show this link again later from the Shared tab.", timeout=20000)
+    expect(note).to_have_text("You can see this link again in its vault, under Public links.", timeout=20000)
     assert len(asked) == 3 and len(copies["sent"]) == 1
 
 
@@ -340,7 +340,8 @@ def test_without_a_key_the_note_says_so(page: Page, in_a_vault, copies):
     _answers(page, "/ecc/keys/public", {"has_keypair": False})
     page.evaluate(MADE)
     note = page.locator("#pfl-result .link-recopy-note")
-    expect(note).to_have_text("Set up your encryption key to be able to see links again.", timeout=15000)
+    expect(note).to_have_text("Copy this link now: it is shown only once. Set up your encryption key to be able to see "
+                              "links again.", timeout=15000)
     assert not copies["sent"]
 
 

@@ -171,7 +171,8 @@ def test_the_copy_of_one_link_saved_late_says_nothing_in_the_form_of_the_next(wh
     await go(); out.first = note(); await go(); out.second = note();
     """)
     assert got["cancel"] is True and got["first"].startswith("Saving a copy")
-    assert got["second"] == "You can show this link again later from the Shared tab."
+    assert got["second"] == ("You can see this link again " + ("on the Notes page, under Shared." if which == "note"
+                             else "in its vault, under Public links." if which == "file" else "under Upload links."))
 
 
 def test_the_copy_of_an_upload_link_that_was_left_says_nothing_under_the_next():
@@ -181,7 +182,7 @@ def test_the_copy_of_an_upload_link_that_was_left_says_nothing_under_the_next():
     hold = () => false; await KIND.open('two'); await make(); await rest(); out.own = note();
     saved = false; await go(); out.then = note(); out.link = shown().link;
     """)
-    assert got["own"] == got["then"] == "You can show this link again later from the Shared tab."
+    assert got["own"] == got["then"] == "You can see this link again under Upload links."
     assert got["link"].endswith("/of-two")
 
 

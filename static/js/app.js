@@ -29015,9 +29015,12 @@ async function loadVaultInfo() {
         // Security card
         const hasPwEl = document.getElementById('info-has-password');
         if (hasPwEl) {
-            hasPwEl.innerHTML = vault.has_password
-                ? `<span class="badge badge-success">${iconSvg('lock', 'icon-sm')} Password protected</span>`
-                : `<span class="badge badge-secondary">${iconSvg('unlock', 'icon-sm')} Open access</span>`;
+            // Not "open": without a password too, nobody comes in who has no access to the vault.
+            hasPwEl.innerHTML = vault.type === 'zero_knowledge'
+                ? `<span class="badge badge-success">${iconSvg('lock', 'icon-sm')} Only its members can open it</span>`
+                : vault.has_password
+                    ? `<span class="badge badge-success">${iconSvg('lock', 'icon-sm')} Password protected</span>`
+                    : `<span class="badge badge-secondary">${iconSvg('unlock', 'icon-sm')} No password</span>`;
         }
         setText('info-file-expiration', describeFileExpiry(vault));
 
@@ -31239,9 +31242,15 @@ async function _saveLinkReCopy(kind, link) {
     }
 }
 
+// Where a link whose copy is saved is shown again, and what is left for one that is shown only once.
+const LINK_SEEN_AGAIN = { note: 'on the Notes page, under Shared', public: 'in its vault, under Public links',
+    receiver: 'under Upload links' };
+const LINK_LOST = { receiver: 'If you lose it, replace it with a new one. The old link then stops working. ' };
+
 // Save the copy of a link just made, and say under the link how it went: saved, no key (set up yours), or not saved,
-// while the link is still on the screen to be copied and with a way to save it once more. Nobody waits for it:
-// ``saved`` is called when it is saved, for the list that then offers "Show link".
+// while the link is still on the screen to be copied and with a way to save it once more. Nothing else in the window
+// says whether the link is seen again: it depends on this. Nobody waits for it: ``saved`` is called when it is saved,
+// for the list that then offers "Show link".
 async function _keepLinkReCopy(resultElId, kind, link, saved) {
     const host = document.getElementById(resultElId);
     let note = host.querySelector('.link-recopy-note');
@@ -31252,14 +31261,19 @@ async function _keepLinkReCopy(resultElId, kind, link, saved) {
     }
     const held = note.contains(document.activeElement);
     const mine = askedFor(note);
+    const say = (warning) => { note.className = 'mt-sm link-recopy-note '
+        + (warning ? 'alert alert-warning' : 'text-secondary text-sm'); };
+    say(false);
     note.textContent = 'Saving a copy, so that you can see this link again…';
     const rc = await _saveLinkReCopy(kind, link);
     if (rc.saved && saved) saved();
     if (!mine()) return;                        // another link stands there now
+    say(!rc.saved);
     if (rc.saved) {
-        note.textContent = 'You can show this link again later from the Shared tab.';
+        note.textContent = `You can see this link again ${LINK_SEEN_AGAIN[kind]}.`;
     } else if (rc.reason === 'no-keypair') {
-        note.textContent = 'Set up your encryption key to be able to see links again.';
+        note.textContent = 'Copy this link now: it is shown only once. ' + (LINK_LOST[kind] || '')
+            + 'Set up your encryption key to be able to see links again.';
     } else {
         note.replaceChildren(_el('p', null, 'Copy it now, it could not be saved to be shown again.'));
         const again = _el('button', 'btn btn-secondary btn-sm mt-sm', 'Save it once more');
@@ -31872,7 +31886,7 @@ async function submitNotePublicLink() {
     try {
         const link = await apiRequest('/note-links', { method: 'POST', body: JSON.stringify(_notePublicPayload()) });
         if (!here()) {
-            _sayLinkMadeLate(which, 'on the Notes page, under Shared', (await _saveLinkReCopy('note', link)).saved);
+            _sayLinkMadeLate(which, LINK_SEEN_AGAIN.note, (await _saveLinkReCopy('note', link)).saved);
             loadNotes();
             return;
         }
@@ -32074,7 +32088,7 @@ async function submitPublicFileLink() {
     try {
         const link = await apiRequest('/public-links', { method: 'POST', body: JSON.stringify(_pflPayload()) });
         if (!here()) {
-            _sayLinkMadeLate(which, 'in its vault, under Public links', (await _saveLinkReCopy('public', link)).saved);
+            _sayLinkMadeLate(which, LINK_SEEN_AGAIN.public, (await _saveLinkReCopy('public', link)).saved);
             return;
         }
         const url = window.location.origin + (link.url_path || ('/p/' + link.token));
@@ -33044,7 +33058,7 @@ async function submitReceiver() {
         rcSessionUrls[rec.id] = url;
         // Left meanwhile: its card has Copy link for as long as this page is open.
         if (here()) _rcShowLinkOnce(url, 'Create an upload link');
-        else _sayLinkMadeLate(which, 'under Upload links', true);
+        else _sayLinkMadeLate(which, LINK_SEEN_AGAIN.receiver, true);
         // Wrapped to the owner's own key when there is one, so the link can be copied again later.
         _keepReceiverReCopy(rec.id, rec.token, url);
         loadMyReceivers();
