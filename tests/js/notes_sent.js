@@ -398,6 +398,13 @@ const SCENARIOS = {
             remembered: N.known().has(COPY) };
     },
 
+    async whoever_chose_otherwise_here_is_told_so() {
+        await N.sayYes([]);
+        P.policyIs({ offered: false, choice: null });
+        t.policy = { offered: false, choice: null };
+        return [await S.add(await received(BOB)), sends().length, t.asked];
+    },
+
     async what_the_vault_has_been_told_since_decides() {
         P.policyIs({ offered: true, choice: 'later' });         // this page's last word of it
         t.policy = { offered: true, choice: 'on' };             // chosen on another device since

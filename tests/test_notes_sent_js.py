@@ -185,6 +185,14 @@ def test_added_readable_only_after_a_yes(did):
         "remembered": False}
 
 
+def test_whoever_chose_to_keep_their_notes_to_themselves_is_told_before_one_is_added_readable(did):
+    """The vault says that it is not possible; the choice was made in this browser. Mutation: the plain question:
+    caught."""
+    assert did["whoever_chose_otherwise_here_is_told_so"] == [False, 0, [[
+        "You chose here that only you can read your notes. The vault says otherwise now. " + READABLE,
+        "Add it to your notes?"]]]
+
+
 def test_what_was_chosen_on_another_device_since_decides(did):
     assert did["what_the_vault_has_been_told_since_decides"] == [True, ["revision", "sealed", "was_sha256"], []]
 

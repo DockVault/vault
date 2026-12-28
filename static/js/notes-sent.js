@@ -152,8 +152,11 @@ const SentNotes = (() => {
             }
         };
         if (!NotesPage.sealsNew()) {
-            if (!await _confirmOfNote('Administrators will be able to read this note.', 'Add it to your notes?', null,
-                'Add it')) return false;
+            // Somebody who chose otherwise in this browser is told so, as when they save a note (NotesPage.sendOnce).
+            const chose = EncryptedNotes.saidYes() ? 'You chose here that only you can read your notes. The vault says '
+                + 'otherwise now. ' : '';
+            if (!await _confirmOfNote(`${chose}Administrators will be able to read this note.`, 'Add it to your notes?',
+                null, 'Add it')) return false;
             // Readable is what they wanted it to be, also where no answer says whether it is.
             const wanted = () => EncryptedNotes.deleted(note.id, whose);
             let answer;

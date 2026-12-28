@@ -52,7 +52,9 @@ key and passphrase: the server stores them and cannot read them. Six things to t
   and a note from before that has not been encrypted yet. A copy of an encrypted note is encrypted for whoever gets it;
   if that person does not keep their own notes encrypted, they are asked before they make it readable.
 - **Whose key a note is sent to comes from the server.** Whoever runs it could name a key of their own. The page shows
-  the person's security code before a note is sent: people who send what matters compare it by phone.
+  the person's security code before a note is sent: people who send what matters compare it by phone. The name on a
+  note under "Sent to me" goes with a key from the server in the same way, so whoever runs it could write one in
+  somebody's name: ask the person before you act on what matters.
 - **What the server still sees:** that there is a note, whose it is, who sent it, its star, when it was changed, and
   roughly how long it is.
 - **A link is as private as its address.** The key of an encrypted note link stands in the address after the `#`. The
