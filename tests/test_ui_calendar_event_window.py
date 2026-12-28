@@ -12,6 +12,8 @@ from _calendar_people import plain, r, w, world  # noqa: F401
 from playwright.sync_api import expect
 from test_ui_calendar_window import ANSWER, DAY, _dress, people, win  # noqa: F401
 
+from app.core.models import CalendarAnswer, User
+
 pytestmark = [pytest.mark.ui]
 
 TEXT = "Please bring the figures of your team."
@@ -168,6 +170,33 @@ def test_of_many_people_the_first_eight_are_shown_and_all_with_one_press(win, pe
     win.page.evaluate(CROWD, ["cyd", 7])
     win.open("cyd", other)
     expect(rows).to_have_count(9)
+
+
+def test_of_many_people_whoever_wrote_something_or_is_in_doubt_is_shown_at_once(win, people):  # noqa: F811
+    """Behind the press nobody would look for a note, or for a warning. Mutations: only the first eight are shown, the
+    rows of a note or of a warning alone: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", "dan"))
+    win.page.evaluate(CROWD, ["ada", 20])
+    with people.w.factory() as db:                              # they stand at the end of the list now
+        for name in ("bob", "cyd", "dan"):
+            db.get(User, getattr(people.w, name)).username = f"z-{name}"
+        db.commit()
+    people.do("bob", ANSWER, id_, {"answer": "yes", "text": "Ten minutes late"})
+    people.do("cyd", ANSWER, id_, {"answer": "no"})
+    people.do("dan", ANSWER, id_, {"answer": "yes"})
+    with people.w.factory() as db:
+        db.query(CalendarAnswer).filter(CalendarAnswer.user_id == people.w.cyd).update({"answer": "yes"})
+        db.commit()
+    win.open("ada", id_)
+    rows = win.box.get_by_role("list", name="People").get_by_role("listitem")
+    expect(rows.filter(has_text="z-bob")).to_contain_text("Ten minutes late")
+    expect(rows.filter(has_text="z-cyd")).to_contain_text("The note with it says something else.")
+    expect(rows.filter(has_text="z-dan")).to_have_count(0)
+    expect(rows).to_have_count(10)
+    win.press("Show all 24")
+    expect(rows).to_have_count(24)
+    expect(rows.nth(8)).to_be_focused()                         # the first that was not there
+    assert [name[:5] for name in rows.locator(".person-name").all_inner_texts()[-3:]] == ["z-bob", "z-cyd", "z-dan"]
 
 
 def test_a_hidden_list_says_so_and_counts_nobody(win, people):  # noqa: F811

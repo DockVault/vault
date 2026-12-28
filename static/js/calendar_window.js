@@ -965,15 +965,13 @@
             }
             const count = { yes: 0, maybe: 0, no: 0, open: 0 };
             const waiting = [];
+            const speaking = new Set();             // the rows with a note, or something to know of that person
             const rows = invited.map((person) => {
                 const its = isVote ? null : answerOf(event, person, time ? time[0] : null);
                 count[its ? its.answer : 'open'] += 1;
                 const note = notes && its && notes.find((one) => one.person === person.id && one.time === its.time);
                 const about = [];
                 const canSee = event.own || person.id === me.id;
-                if (event.readers === 'nobody' && sheet.list && sheet.list[person.id] === null && !person.stale) {
-                    about.push(el('small', null, 'Cannot read it until they set up their passphrase.'));
-                }
                 if (person.missing) {
                     about.push(el('small', null,
                         `Not invited to ${some(person.missing, 'time', 'times')} that you changed.`));
@@ -1004,22 +1002,30 @@
                                 () => does.take(note.proposes, person.id, note.number), 'Take this time')) : '');
                     }
                 }
+                const speaks = about.some(Boolean);
+                if (event.readers === 'nobody' && sheet.list && sheet.list[person.id] === null && !person.stale) {
+                    about.unshift(el('small', null, 'Cannot read it until they set up their passphrase.'));
+                }
                 const state = !isVote ? stateOf(its && its.answer) : canSee || event.people_visible
                     ? el('small', 'cal-state', hasAnswered(event, person) ? 'Voted' : 'Not voted yet') : null;
                 const li = row(person, { below: about.filter(Boolean), state });
                 if (its) li.classList.add(`is-${its.answer}`);
+                if (speaks) speaking.add(li);
                 return li;
             });
             const all = [organiser, ...rows];
-            // Of many the first ones, and the others with one press. Not where that would hide one alone.
-            const cut = all.length > AT_ONCE + 1 && !W.unfolded.has(event.id);
-            at_.list.replaceChildren(...(cut ? all.slice(0, AT_ONCE) : all));
+            // Of many the first ones and whoever wrote something or is to be asked, and the others with one press. Not
+            // where that would hide one alone.
+            const first = all.filter((li, i) => i < AT_ONCE || speaking.has(li));
+            const cut = all.length > first.length + 1 && !W.unfolded.has(event.id);
+            at_.list.replaceChildren(...(cut ? first : all));
             at_.more.replaceChildren(...(cut ? [button('cal-quiet', () => {
                 W.unfolded.add(event.id);
-                at_.list.append(...all.slice(AT_ONCE));
+                at_.list.replaceChildren(...all);
                 at_.more.replaceChildren();
-                all[AT_ONCE].tabIndex = -1;
-                all[AT_ONCE].focus();
+                const next = all.find((li) => !first.includes(li));
+                next.tabIndex = -1;
+                next.focus();
             }, `Show all ${all.length}`)] : []));
             at_.turn.replaceChildren(...(waiting.length ? [el('ul', 'cal-suggested', ...waiting)] : []));
             W.rested();                                 // they may have come within the second
