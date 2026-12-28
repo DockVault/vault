@@ -49,6 +49,15 @@ out([row.querySelectorAll('img').length, chip.querySelectorAll('img').length,
     assert "innerHTML" not in part and "insertAdjacentHTML" not in part
 
 
+def test_a_full_name_stands_in_a_direction_of_its_own_wherever_words_follow_it():
+    """What it does in a browser: tests/test_ui_people_search.py."""
+    row = _code("people.js")
+    row = row[row.index("    function row("):row.index("    function picked(")]
+    assert "const part = el('bdi');" in row
+    for script in ("chat.js", "search.js"):
+        assert "el('bdi', null, full)" in _code(script), script
+
+
 # The scripts of the places where somebody is looked for or chosen.
 PLACES = {
     "app.js": "sharing, a vault's access, departments, share tags, notes, a test email and an email to people",

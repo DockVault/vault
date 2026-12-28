@@ -3965,7 +3965,10 @@
         // The full name tells two people apart, so it takes the line where there is one.
         const full = p.full_name && p.full_name !== p.username ? p.full_name : '';
         const start = p.contact ? 'Contact · start a conversation' : 'Start a conversation';
-        l2.appendChild(el('span', 'chat-item-preview', full ? full + (p.contact ? ' · Contact' : '') : start));
+        const line = el('span', 'chat-item-preview', full ? null : start);
+        // In its own direction: a name written from right to left leaves the word after it where it is.
+        if (full) line.append(el('bdi', null, full), p.contact ? ' · Contact' : '');
+        l2.appendChild(line);
         text.append(l1, l2);
         item.append(av, text);
         const go = () => startDirect(p);

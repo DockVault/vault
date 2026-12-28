@@ -291,13 +291,19 @@
         const text = el('span', 'person-row-text');
         text.appendChild(card(el('span', 'person-row-name', p.username || 'Unknown'), p));
         const full = p.full_name && p.full_name !== p.username ? p.full_name : '';
-        const sub = [full, o.say].filter(Boolean).join(' · ');
-        if (sub) {
+        const sub = [full, o.say].filter(Boolean);
+        if (sub.length) {
             const line = el('span', 'person-row-sub');
-            // An address too long for the line goes on after its @, not inside a word.
-            sub.split('@').forEach((part, n, all) => {
-                if (n) line.appendChild(el('wbr'));
-                line.append(n < all.length - 1 ? part + '@' : part);
+            sub.forEach((words, nth) => {
+                if (nth) line.append(' · ');
+                // Each in its own direction: a name written from right to left leaves the address beside it as it is.
+                const part = el('bdi');
+                // An address too long for the line goes on after its @, not inside a word.
+                words.split('@').forEach((piece, n, all) => {
+                    if (n) part.appendChild(el('wbr'));
+                    part.append(n < all.length - 1 ? piece + '@' : piece);
+                });
+                line.appendChild(part);
             });
             text.appendChild(line);
         }

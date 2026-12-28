@@ -252,6 +252,34 @@ def test_what_somebody_wrote_is_never_markup(page: Page):
     assert page.evaluate("() => picked") == []
 
 
+# The letters of a line as the eye meets them, from the left.
+SEEN = """(line) => {
+    const letters = [];
+    const walk = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+        for (let i = 0; i < node.data.length; i += 1) {
+            const range = document.createRange();
+            range.setStart(node, i);
+            range.setEnd(node, i + 1);
+            letters.push([node.data[i], range.getBoundingClientRect().left]);
+        }
+    }
+    return letters.sort((a, b) => a[1] - b[1]).map((one) => one[0]).join('');
+}"""
+
+
+def test_a_name_written_from_right_to_left_leaves_the_address_beside_it_as_it_is(page: Page):
+    """Mutation: the name and the address in one run of text, where the first figures of the address go to the left of
+    the name: caught."""
+    _built(page)
+    name = "\u05d7\u05e0\u05d4 \u05dc\u05d5\u05d9"
+    page.evaluate("""(name) => { const list = document.getElementById('found'); list.hidden = false;
+        list.append(People.row({ id: 'h', username: 'hana', full_name: name }, { say: '12hana@example.com' })); }""", name)
+    line = page.locator(f"{ROW} .person-row-sub")
+    expect(line).to_have_text(f"{name} \u00b7 12hana@example.com")
+    assert line.evaluate(SEEN) == f"{name[::-1]} \u00b7 12hana@example.com"
+
+
 def test_fifty_people_are_one_question_and_the_list_scrolls_with_the_keys(page: Page):
     _built(page)
     page.evaluate("""() => { window.answer = () => Array.from({ length: 60 }, (_, n) =>

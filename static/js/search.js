@@ -263,8 +263,14 @@
         const text = el('span', 'topsearch-item-text');
         text.appendChild(el('span', 'topsearch-item-title', p.username));
         const full = p.full_name && p.full_name !== p.username ? p.full_name : '';
-        const sub = [full, presenceWords(p) || (p.contact ? 'Contact' : '')].filter(Boolean).join(' · ');
-        if (sub) text.appendChild(el('span', 'topsearch-item-sub', sub));
+        const said = presenceWords(p) || (p.contact ? 'Contact' : '');
+        if (full || said) {
+            const sub = el('span', 'topsearch-item-sub');
+            // In its own direction: a name written from right to left leaves the words after it where they are.
+            if (full) sub.append(el('bdi', null, full), said ? ' · ' : '');
+            sub.append(said);
+            text.appendChild(sub);
+        }
         row.append(av, text);
         return row;
     }
