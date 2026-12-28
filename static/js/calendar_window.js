@@ -67,9 +67,13 @@
         const until = words().clockText(b.clock);
         return `${day(a.day)}, ${words().clockText(a.clock)} to ${a.day === b.day ? until : `${day(b.day)}, ${until}`}`;
     }
-    // What tells a button or a field from the others in its window: what it is, and its name.
-    const signOf = (node) => `${node.tagName} ${node.getAttribute('aria-label')
-        || (node.labels && node.labels[0] ? node.labels[0].textContent : node.textContent)}`;
+    // What tells a button, a field, a person's name or their row from the others in its window: what it is, the list it
+    // is in, and its name.
+    const signOf = (node) => {
+        const its = (node.matches('li') && node.querySelector('.person-chip')) || node;
+        return [node.tagName, (node.closest('ul') || {}).className, its.getAttribute('aria-label')
+            || (its.labels && its.labels[0] ? its.labels[0].textContent : its.textContent)].join(' ');
+    };
     const placeOf = (zone) => zone.split('/').pop().replace(/_/g, ' ');
     const READ = 1000;                          // the least time anybody needs for a sentence, in ms
     const FAILED = {
@@ -514,25 +518,35 @@
             // For the page: the id of the event, and that it may be another one now. Its `tag`, where the page has it.
             made.about = () => current && current.event.id;
             made.heard = (tag = null) => { if (current && !(tag && tag === current.event.tag)) follow(); };
-            // `next` stands where `step` stood. What had the focus has it again, by its name, and a field its cursor.
-            function swap(step, next) {
-                const shown = step === top();
-                const node = shown && made.modal.contains(document.activeElement) ? document.activeElement : null;
-                steps[steps.indexOf(step)] = next;
-                if (!shown) return;
+            // `work` draws something anew. What had the focus has it again, by its name, and a field its cursor.
+            function holding(work, other = null) {
+                const node = made.modal.contains(document.activeElement) ? document.activeElement : null;
                 const held = node && [signOf(node), node.selectionStart, node.selectionEnd];
-                const [{ scrollTop }, ...said] = [paper, status.textContent, news.textContent];
-                draw(next);
-                paper.scrollTop = scrollTop;
-                [status.textContent, news.textContent] = said;
+                work();
                 if (!held || node.isConnected) return;
-                const again = [...made.modal.querySelectorAll('button, input, select, [data-card-name][tabindex]')]
+                if (window.PersonCard) window.PersonCard.ready(place);          // a new name takes no focus before that
+                const again = [...made.modal.querySelectorAll('button, input, select, li, [data-card-name][tabindex]')]
                     .find((one) => signOf(one) === held[0]);
-                (again || next.focus || next.foot[0]).focus({ preventScroll: true });
+                const to = again || (other && other());
+                if (!to) return;
+                if (to.matches('li')) to.tabIndex = -1;
+                to.focus({ preventScroll: true });
                 if (again && again.type === 'text') again.setSelectionRange(held[1], held[2]);
             }
-            return { made, go, show, back, close, run, ask, nameOf, personOf, learn, meet, names, photos, swap, away,
-                again, sheet: () => current, say, rest, rested, unfolded,
+            // `next` stands where `step` stood.
+            function swap(step, next) {
+                const shown = step === top();
+                steps[steps.indexOf(step)] = next;
+                if (!shown) return;
+                holding(() => {
+                    const [{ scrollTop }, ...said] = [paper, status.textContent, news.textContent];
+                    draw(next);
+                    paper.scrollTop = scrollTop;
+                    [status.textContent, news.textContent] = said;
+                }, () => next.focus || next.foot[0]);
+            }
+            return { made, go, show, back, close, run, ask, nameOf, personOf, learn, meet, names, photos, swap, holding,
+                away, again, sheet: () => current, say, rest, rested, unfolded,
                 news: (text) => { news.textContent = text; },
                 edited: () => { top().edited = true; window.Dialogs.unsaved(made.modal, true); },
                 step: top, isClosed: () => closed };
@@ -888,7 +902,7 @@
             } else foot.push(button('btn btn-secondary', () => W.go(leaveStep(W, sheet, at)), 'Leave this event'));
             if (others.length) {
                 desk.notes(sheet).then((notes) => {
-                    draw(notes);
+                    W.holding(() => draw(notes));
                     // Somebody answered since the event was read: it is read again, once.
                     if (notes.some((note) => note.why === 'other')) W.again();
                 }, () => {

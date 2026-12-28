@@ -64,6 +64,13 @@ def cards(people):  # noqa: F811
     return start
 
 
+# The first notes of an event come only once `window.goOn()` is called.
+HOLDS_NOTES = """() => { const was = window.apiRequest;
+    window.apiRequest = async (path, how) => {
+        if (path.includes('/notes') && !window.goOn) await new Promise((done) => { window.goOn = done; });
+        return was(path, how); }; }"""
+
+
 def _name(place, who):
     return place.locator(".person-chip", has_text=who).first
 
@@ -128,6 +135,28 @@ def test_in_the_window_of_an_event_every_name_opens_a_card(people, cards):  # no
         page.titled("Budget meeting")                       # Escape closed the card and not the window
     assert page.page.evaluate("() => window.cards") == [people.id[who] for who in ("ada", "bob", "dan")]
     assert sorted(set(page.photos)) == sorted(page.photos) == sorted([PHOTO["ada"], PHOTO["bob"]]), "each once"
+
+
+def test_a_name_that_has_the_focus_keeps_it_when_the_list_is_drawn_anew(people, cards):  # noqa: F811
+    """With the notes, which come a moment after the names, and with an answer of somebody else. bob is named in the box
+    above too, and not looked for there. Mutations: the list is drawn without a look at the focus, the name is looked
+    for before it can take one, and in any list: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", title="Budget meeting", **MARCH))
+    _suggests(people, "bob", id_, "2027-03-02")
+    page = cards("ada")
+    page.page.evaluate(HOLDS_NOTES)
+    page.event("Budget meeting").click()
+    name = _name(page.window.get_by_role("list", name="People"), "bob")
+    name.focus()
+    page.page.wait_for_function("() => window.goOn")
+    page.page.evaluate("() => window.goOn()")
+    expect(page.window.get_by_role("button", name="Take this time")).to_be_visible()        # the notes are there
+    expect(name).to_be_focused()
+    people.do("cyd", ANSWER, id_, {"answer": "yes"})
+    page.page.evaluate("() => Calendar.onEvent()")
+    expect(page.window.locator(".cal-news")).to_have_text("cyd says Yes.")
+    expect(page.window.get_by_role("button", name="Take this time")).to_be_visible()
+    expect(name).to_be_focused()
 
 
 def test_in_the_form_those_invited_and_those_found_show_who_they_are(people, cards):  # noqa: F811

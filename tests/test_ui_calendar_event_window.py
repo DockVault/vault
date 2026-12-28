@@ -165,6 +165,7 @@ def test_of_many_people_the_first_eight_are_shown_and_all_with_one_press(win, pe
     people.do("bob", ANSWER, id_, {"answer": "yes"})
     win.hears("bob says Yes.")
     expect(rows).to_have_count(12)
+    expect(rows.nth(8)).to_be_focused()                         # the list was drawn anew
     # One alone is not put behind a press.
     other = people.save("cyd", people.new("cyd", "bob"))
     win.page.evaluate(CROWD, ["cyd", 7])
