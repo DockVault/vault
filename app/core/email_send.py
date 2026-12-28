@@ -17,7 +17,7 @@ import unicodedata
 from email.errors import NonASCIILocalPartDefect
 from email.headerregistry import Address, HeaderRegistry
 from email.message import EmailMessage
-from typing import Optional
+from typing import Iterable, Optional
 
 from sqlalchemy.orm import Session
 
@@ -371,9 +371,10 @@ def smtp_send(cfg: dict, msg: Optional[EmailMessage]) -> None:
             "mail server's hostname (e.g. host.docker.internal or the service name).")
 
 
-def smtp_send_batch(cfg: dict, messages: list) -> list:
-    """Send several pre-built messages over ONE connection. Returns a list of
-    ``{"ok": bool, "error": str|None}`` aligned with ``messages``.
+def smtp_send_batch(cfg: dict, messages: Iterable[EmailMessage]) -> list:
+    """Send several messages over ONE connection. Returns a list of
+    ``{"ok": bool, "error": str|None}`` aligned with ``messages``. Each is taken when the one before it is gone, and
+    let go of before the next: where ``messages`` makes them as they are asked for, only one is there at a time.
 
     A connect/login/STARTTLS-strip failure raises EmailSendError (the whole batch cannot start). Once
     connected, a per-message failure marks only that message failed (with a GENERIC 'delivery failed'
@@ -389,7 +390,7 @@ def smtp_send_batch(cfg: dict, messages: list) -> list:
         port = 587
     username = (cfg.get("smtp_username") or "").strip()
     password = cfg.get("smtp_password") or ""
-    results = [{"ok": False, "error": "not attempted"} for _ in messages]
+    results = []
     try:
         # Verify the server's TLS certificate on both implicit-TLS (465) and STARTTLS (see smtp_send);
         # a profile may opt out via smtp_allow_insecure_tls.
@@ -409,13 +410,14 @@ def smtp_send_batch(cfg: dict, messages: list) -> list:
                     "The SMTP server does not offer STARTTLS; refusing to send credentials over an unencrypted connection.")
             if username:
                 server.login(username, password)
-            for i, msg in enumerate(messages):
+            for msg in messages:
                 try:
                     server.send_message(msg)
-                    results[i] = {"ok": True, "error": None}
+                    results.append({"ok": True, "error": None})
                 except (smtplib.SMTPException, OSError, ValueError, UnicodeError) as e:
                     log_send_failure("per-recipient send failed", e)
-                    results[i] = {"ok": False, "error": "delivery failed"}
+                    results.append({"ok": False, "error": "delivery failed"})
+                msg = None
     except EmailSendError:
         raise
     except smtplib.SMTPAuthenticationError:

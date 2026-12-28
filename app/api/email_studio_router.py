@@ -986,7 +986,7 @@ async def test_action(key: str, payload: ActionTestIn, request: Request,
 
 _MAX_RESOURCE_BYTES = 5 * 1024 * 1024   # 5 MB per image
 _MAX_RESOURCE_COUNT = 1000              # ceiling on stored images, so the folder can't grow unbounded
-# Per-preview cap on total inlined image bytes (base64 data: URIs) — bounds one preview's memory.
+# Cap on the image bytes, as base64 text, that one preview shows and one message carries: bounds the memory of each.
 _PREVIEW_INLINE_BUDGET = 16 * 1024 * 1024
 
 # Content type is decided by SNIFFING the bytes, never by trusting the client's Content-Type. Only
@@ -1152,6 +1152,45 @@ def _profile_cfg(p: EmailProfile) -> dict:
             "smtp_allow_insecure_tls": bool(p.smtp_allow_insecure_tls)}
 
 
+def _pictures_of(db: Session, body_html: str) -> dict:
+    """The pictures the template ``body_html`` shows, by id, each read once however many people it is sent to. Refused
+    (400) when one message would carry more than _PREVIEW_INLINE_BUDGET of them; none is read after that."""
+    found, size = {}, 0
+    for rid in email_sanitize.extract_resource_ids(email_sanitize.sanitize_email_html(body_html)):
+        picture = _load_resource(db, rid)
+        if picture is None:
+            continue
+        size += 4 * -(-len(picture[1]) // 3)
+        if size > _PREVIEW_INLINE_BUDGET:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"The pictures in this template are larger than {_PREVIEW_INLINE_BUDGET // (1024 * 1024)} MB "
+                       "together. Take some out or make them smaller, then send it.")
+        found[rid] = picture
+    return found
+
+
+def _messages_for(cfg: dict, subject: str, body_html: str, pictures: dict, recipients: list, about: dict,
+                  prepared: list, errors: list):
+    """The message of each of ``recipients``, made when it is asked for and not kept here: with its pictures it can be
+    tens of megabytes. Whoever gets one is put into ``prepared``, whoever's cannot be made into ``errors``."""
+    for rec in recipients:
+        try:
+            ctx = email_sanitize.token_context(recipient=rec, **about)
+            html, inline = email_sanitize.render_for_send(body_html, context=ctx, load_resource=pictures.get)
+            msg = email_send.build_message(
+                cfg, to_addr=rec["email"], subject=email_sanitize.render_subject(subject, ctx),
+                text_body=email_sanitize.render_plaintext_fallback(html), html_body=html, inline_images=inline)
+        except Exception as e:  # noqa: BLE001 -- one person's message, whatever it is: the others get theirs
+            if not isinstance(e, email_send.EmailSendError):        # that one is logged where it is raised
+                email_send.log_send_failure("message build failed", e)
+            errors.append({"recipient": rec["email"], "ok": False, "error": "message build failed"})
+            continue
+        prepared.append(rec)
+        yield msg
+        msg = None
+
+
 @router.post("/templates/{template_id}/send")
 async def send_template(template_id: uuid.UUID, payload: SendIn, request: Request,
                         admin: User = Depends(require_interactive_admin),
@@ -1223,37 +1262,17 @@ async def send_template(template_id: uuid.UUID, payload: SendIn, request: Reques
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Too many recipients (max {_MAX_RECIPIENTS} per send).")
 
-    # Memoized resource loader so a shared image loads from the DB once, not once per recipient.
-    _rc: dict = {}
-
-    def load_resource(rid: str):
-        if rid not in _rc:
-            _rc[rid] = _load_resource(db, rid)
-        return _rc[rid]
-
-    brand = _brand_name(db)
-    vault_url = _vault_url()
-    sender = {"from_name": cfg.get("from_name") or "", "from_email": cfg.get("from_email") or ""}
-    messages, prepared = [], []
-    for rec in recipients:
-        ctx = email_sanitize.token_context(recipient=rec, brand_name=brand,
-                                           vault_url=vault_url, sender=sender)
-        subject = email_sanitize.render_subject(t.subject, ctx)
-        html, inline = email_sanitize.render_for_send(t.body_html, context=ctx, load_resource=load_resource)
-        text = email_sanitize.render_plaintext_fallback(html)
-        try:
-            msg = email_send.build_message(cfg, to_addr=rec["email"], subject=subject,
-                                           text_body=text, html_body=html, inline_images=inline)
-        except email_send.EmailSendError:
-            errors.append({"recipient": rec["email"], "ok": False, "error": "message build failed"})
-            continue
-        messages.append(msg)
-        prepared.append(rec)
-
+    pictures = _pictures_of(db, t.body_html or "")
+    prepared: list = []
+    messages = _messages_for(
+        cfg, t.subject, t.body_html, pictures, recipients,
+        {"brand_name": _brand_name(db), "vault_url": _vault_url(),
+         "sender": {"from_name": cfg.get("from_name") or "", "from_email": cfg.get("from_email") or ""}},
+        prepared, errors)
     try:
-        # Offload the BLOCKING smtplib conversation to a worker thread so a bulk send doesn't stall
-        # the async event loop for the whole worker.
-        outcomes = await run_in_threadpool(email_send.smtp_send_batch, cfg, messages) if messages else []
+        # In a worker thread: the talk with the mail server blocks, and so does making the messages, which are made one
+        # at a time while they are sent. A hundred of them with their pictures would be gigabytes.
+        outcomes = await run_in_threadpool(email_send.smtp_send_batch, cfg, messages)
     except email_send.EmailSendError as e:
         code = status.HTTP_400_BAD_REQUEST if e.category == "config" else status.HTTP_502_BAD_GATEWAY
         raise HTTPException(status_code=code, detail=e.message)
@@ -1264,7 +1283,7 @@ async def send_template(template_id: uuid.UUID, payload: SendIn, request: Reques
         results.append({"recipient": rec["email"], "ok": out["ok"], "error": out["error"]})
         sent += 1 if out["ok"] else 0
     _audit(db, request, admin, "email_template_sent", template_id=str(t.id),
-           sent=sent, failed=len(messages) - sent, errors=len(errors),
-           attempted=len(messages), recipients=len(recipients))
-    return {"template_id": str(t.id), "sent": sent, "attempted": len(messages),
+           sent=sent, failed=len(prepared) - sent, errors=len(errors),
+           attempted=len(prepared), recipients=len(recipients))
+    return {"template_id": str(t.id), "sent": sent, "attempted": len(prepared),
             "recipients": len(recipients), "results": results}
