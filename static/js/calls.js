@@ -491,11 +491,7 @@
         const N = window.CallConnection;
         if (!N || call.link) return;
         call.link = {
-            flow: N.flow(() => {
-                if (call.dc && call.dc.readyState === 'open') {
-                    try { call.dc.send(JSON.stringify({ t: 'ping' })); } catch (_) { /* closed */ }
-                }
-            }),
+            flow: N.flow(() => N.asks(call.pc, call.dc, waitsForAnswer(call))),
             doubtUntil: 0, reading: null,
         };
         call.unwatch = N.watch({

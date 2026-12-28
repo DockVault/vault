@@ -120,7 +120,8 @@ const makePc = () => {
         dtls: 'connected', closed: false, close() { pc.closed = true; pc.signalingState = 'closed'; },
         getTransceivers: () => pc.lines,
         getSenders: () => [{ transport: null }, { transport: { state: pc.dtls } }], createAnswer: async () => ({}),
-        connectionState: 'connected', signalingState: 'stable', localDescription: { sdp: 'x' }, taken: [],
+        connectionState: 'connected', iceConnectionState: 'connected', signalingState: 'stable',
+        localDescription: { sdp: 'x' }, taken: [],
         getStats: async () => {
             if (net.up && net.media && !pc.mute) bytes += 100;
             return new Map([[1, { type: 'transport', bytesReceived: bytes }]]);
@@ -553,6 +554,42 @@ out(made);
 """)
     first, first_late, second, second_late = [ranks[0] for ranks in _ranks(got)]
     assert len(got) == 4 and first_late < first < second_late < second, got
+
+
+@pytest.mark.parametrize("kind", ["pair", "group"])
+@pytest.mark.parametrize("offers", [True, False])
+def test_no_sign_of_life_is_asked_for_while_new_addresses_are_on_their_way_or_being_tried(kind, offers):
+    # Firefox ends the connection's own encryption when it has to send while no way stands.
+    got = _node(f"const kind = {json.dumps(kind)}, offers = {json.dumps(offers)};" + """
+(async () => {
+    const pings = {};
+    for (const moved of [false, true]) {
+        const it = kind === 'pair' ? pair(offers ? 'caller' : 'callee') : group([{ offerer: offers }]);
+        const one = kind === 'pair' ? it.call : it.call.people.get('u0');
+        let n = 0;
+        one.dc.send = (text) => { if (JSON.parse(text).t === 'ping') n += 1; };
+        await pass(3000);
+        const seen = [n];
+        net.media = false;                          // nothing comes any more, though the vault is reached
+        if (moved) tell('online');
+        await pass(1200);
+        seen.push(n);
+        one.pc.signalingState = 'stable';           // their addresses are here, and are tried
+        one.asked = false;
+        one.pc.iceConnectionState = 'checking';
+        await pass(400);
+        seen.push(n);
+        one.pc.iceConnectionState = 'connected';    // a way stands, and still no sound: a microphone unplugged, say
+        await pass(500);
+        pings[moved] = [...seen, n];
+        net.media = true;
+        (kind === 'pair' ? it.C : it.G).call = null;
+        it.call.timers.forEach(clock.clearTimeout);
+    }
+    out(pings);
+})();
+""")
+    assert got == {"false": [0, 1, 1, 1], "true": [0, 0, 0, 1]}, got
 
 
 def test_an_offer_with_new_addresses_goes_once_they_are_found_and_those_found_later_after_it():

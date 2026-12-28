@@ -320,6 +320,28 @@ out({ most: Math.max(...all.flat()), least: Math.min(...all.flat()), falls });
     assert 6 * 2 ** 24 < got["least"] and got["most"] < 110 * 2 ** 24 and got["falls"] == 3, got
 
 
+def test_a_sign_of_life_that_could_not_be_asked_for_yet_is_asked_for_at_the_next_reading_and_once():
+    got = _node("""
+const said = [];
+let may = false;
+const f = N.flow(() => { said.push(may); return may; });
+const still = new Map([[1, { type: 'transport', bytesReceived: 5 }]]);
+f.note(still, 0);
+for (let t = 500; t <= 2000; t += 500) f.note(still, t);
+may = true;
+for (let t = 2500; t <= 4000; t += 500) f.note(still, t);
+const sent = [];
+const channel = (readyState) => ({ readyState, send: (t) => sent.push(JSON.parse(t).t) });
+const ask = (state, waits, open) => [N.asks({ iceConnectionState: state }, channel(open), waits), sent.splice(0)];
+out({ said, up: ask('connected', false, 'open'), done: ask('completed', false, 'open'),
+    waits: ask('connected', true, 'open'), tries: ask('checking', false, 'open'),
+    closed: ask('connected', false, 'closed') });
+""")
+    assert got["said"] == [False, False, False, True], got
+    assert got["up"] == got["done"] == [True, ["ping"]], got
+    assert got["waits"] == got["tries"] == [False, []] and got["closed"] == [True, []], got
+
+
 def test_the_wait_for_a_connection_ends_as_soon_as_this_page_closes_it():
     got = _node("""
 (async () => {

@@ -2016,11 +2016,7 @@
                     continue;
                 }
                 if (!peer.flow) {
-                    peer.flow = N.flow(() => {
-                        if (peer.dc && peer.dc.readyState === 'open') {
-                            try { peer.dc.send(JSON.stringify({ t: 'ping' })); } catch (_) { /* closed */ }
-                        }
-                    });
+                    peer.flow = N.flow(() => N.asks(peer.pc, peer.dc, waitsForAnswer(peer)));
                 }
                 let report = null;
                 // One closed while it is read may never answer.

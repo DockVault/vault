@@ -100,9 +100,10 @@
     // says how long nothing came, counted from the first reading while nothing has: a connection can be lost before a
     // second one. cameSince(at) says whether something came after a moment. A browser that counts nothing of what
     // arrives is not judged by it: never silent, and only the connection's own state speaks. ``probe`` is called
-    // once per silence, to ask the other side for a sign of life; came(now) says that one came, or any other word of
-    // the other page. unheard(now, due) says how long no sound came while some was due (``due`` at each reading: the
-    // connection is up, and the other side's microphone on). Times are of one steady clock (performance.now).
+    // once per silence, to ask the other side for a sign of life (one that returns false could not ask yet, and is
+    // called again at the next reading); came(now) says that one came, or any other word of the other page.
+    // unheard(now, due) says how long no sound came while some was due (``due`` at each reading: the connection is
+    // up, and the other side's microphone on). Times are of one steady clock (performance.now).
     function flow(probe) {
         let last = null;
         let from = null;      // the first reading
@@ -122,8 +123,7 @@
                 if (from === null) from = now;
                 if (more) { at = now; probed = false; }
                 else if (!probed && this.silent(now) >= PROBE_MS) {
-                    probed = true;
-                    if (probe) probe();
+                    probed = !probe || probe() !== false;
                 }
                 return more;
             },
@@ -135,6 +135,18 @@
             silent: (now) => (blind || from === null ? 0 : now - (at === null ? from : at)),
             cameSince: (moment) => blind || (at !== null && at > moment),
         };
+    }
+
+    // Asks the other page for a sign of life. Not while new addresses are on their way (``waits``: an offer, or a
+    // request for one, is without an answer) or being tried: there may be no way that stands, and Firefox ends the
+    // connection's own encryption when it has to send over none. The call would then need another connection. False:
+    // not asked.
+    function asks(pc, channel, waits) {
+        if (waits || !['connected', 'completed'].includes(pc.iceConnectionState)) return false;
+        if (channel && channel.readyState === 'open') {
+            try { channel.send(JSON.stringify({ t: 'ping' })); } catch (_) { /* closed */ }
+        }
+        return true;
     }
 
     // The other page's word on the call's data channel, or null: a sign of life is answered here.
@@ -494,6 +506,7 @@
     window.CallConnection = {
         POLL_MS, PROBE_MS, STALL_MS, DOUBT_MS, DOUBT_FOR_MS, GIVE_UP_MS, UNANSWERED_MS, UNCONNECTED_MS, SOUND_MS,
         RENEW_MOST, ASK_MS, PRESS_MS,
-        received, flow, word, newAddresses, ranked, renewals, of, shut, insist, within, online, watch, line, lostPanel,
+        received, flow, asks, word, newAddresses, ranked, renewals, of, shut, insist, within, online, watch, line,
+        lostPanel,
     };
 })();
