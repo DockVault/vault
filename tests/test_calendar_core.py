@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+import sqlalchemy as sa
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -27,7 +28,7 @@ from app.core import calendar_format as cf  # noqa: E402
 from app.core import calendar_gone as gone  # noqa: E402
 from app.core import calendar_read as look  # noqa: E402
 from app.core import models as m  # noqa: E402
-from app.core import readers, settings_registry  # noqa: E402
+from app.core import profile_photo_settings, readers, settings_registry  # noqa: E402
 from app.core.config import settings  # noqa: E402
 from app.services import zk_key_proof  # noqa: E402
 
@@ -1301,6 +1302,35 @@ def test_a_name_the_people_search_keeps_from_somebody_is_kept_here_too_but_for_w
     assert named(w.cyd, hers, his) == [["ada", "cyd"], ["bob", "cyd"]]
     monkeypatch.setattr(settings, "directory_discovery", "prefix")
     assert named(w.cyd, hers) == [["ada", "bob", "cyd"]]
+
+
+def test_a_photo_stands_beside_the_names_that_are_shown_and_beside_no_other(w, monkeypatch):
+    """The version that opens a photo follows the name, as in the chats, for those who left too, and is asked for once
+    however many events and people there are. Mutations: it stands beside every row, those who left have none: each
+    caught."""
+    photo = {who: f"{n:032x}" for n, who in enumerate((w.ada, w.bob, w.cyd, w.dan), 1)}
+    for who, version in photo.items():
+        _insert(w, "person_photos", user_id=who, version=version, png=b"p", updated_at=DAY)
+    hers, his = _create(w, w.ada, w.bob, w.cyd, w.dan, w.eve).id, _create(w, w.bob, w.ada, w.cyd).id
+    with w.factory() as db:
+        cal.leave(db, _me(db, w.dan), hers)
+    asked = []
+
+    def shown(who, *ids):
+        asked.clear()
+        with w.factory() as db:
+            me = _me(db, who)
+            listen = sa.event.listens_for(db.get_bind(), "before_cursor_execute")
+            listen(lambda c, cu, statement, *rest: asked.append(statement) if "person_photos" in statement else None)
+            events = look.read(db, me, list(ids), scope=SCOPE)["events"]
+        return [{(p["name"], p.get("photo")) for p in (*event["people"], *event.get("left", ()))} for event in events]
+    ada, bob, cyd, dan = zip(("ada", "bob", "cyd", "dan"), photo.values())
+    assert shown(w.ada, hers, his) == [{ada, bob, cyd, dan, ("eve", None)}, {ada, bob, cyd}]
+    assert len(asked) == 1
+    monkeypatch.setattr(settings, "directory_discovery", "exact_username")
+    assert shown(w.bob, hers) == [{ada, bob, (None, None)}]
+    monkeypatch.setattr(profile_photo_settings, "enabled", lambda: False)
+    assert {version for _name, version in shown(w.ada, hers)[0]} == {None}
 
 
 def test_an_answer_and_a_place_in_an_event_go_with_the_account(w, monkeypatch):

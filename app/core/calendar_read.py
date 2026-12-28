@@ -31,7 +31,7 @@ LEFT_SHOWN = 100
 WAITING_SHOWN = 20
 READ_BYTES = 1024 * 1024            # of one answer; one event always fits
 # What an event takes of an answer, about: itself with its key, and each person, time, answer and note beside its text.
-AN_EVENT, A_PERSON, A_TIME, AN_ANSWER, A_NOTE = 4096, 192, 32, 80, 7168
+AN_EVENT, A_PERSON, A_TIME, AN_ANSWER, A_NOTE = 4096, 240, 32, 80, 7168
 A_TAG = 128
 AN_ID = 40
 TOO_MANY = "Ask for at most {} at once."
@@ -210,7 +210,7 @@ def _sizes(db, user, ids) -> Dict[uuid.UUID, int]:
 
 def _whole(db, user, ids, scope: str) -> List[dict]:
     from sqlalchemy import or_
-    from app.core import contacts
+    from app.core import contacts, profile_photos
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPastPerson, CalendarPerson, CalendarTime, User
     events = {e.id: e for e in db.query(CalendarEvent).filter(CalendarEvent.id.in_(ids))}
     own = [id_ for id_, event in events.items() if event.organiser_id == user.id]
@@ -253,8 +253,12 @@ def _whole(db, user, ids, scope: str) -> List[dict]:
     keys = {id_: key for id_, key in keys.items() if id_ not in new or id_ == user.id or str(id_) in may}
     # Whoever invites somebody shows themselves to them, here as in the bell. Of the others in the event those are named
     # whom the member list of a vault would name.
-    return [_event(user, events[id_], mine[id_], people[id_], times[id_], answers[id_], left[id_], moved[id_],
-                   {**names, events[id_].made_by: every.get(events[id_].made_by)}, keys, there) for id_ in ids]
+    whole = [_event(user, events[id_], mine[id_], people[id_], times[id_], answers[id_], left[id_], moved[id_],
+                    {**names, events[id_].made_by: every.get(events[id_].made_by)}, keys, there) for id_ in ids]
+    # A photo follows a name that is shown, as in the chats, and is asked for once for all of them.
+    profile_photos.add_to(db, user, [row for event in whole for row in (*event["people"], *event.get("left", ()))
+                                     if row["name"]])
+    return whole
 
 
 def _in_its_moved(db, series) -> Dict[tuple, int]:
