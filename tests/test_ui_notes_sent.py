@@ -189,7 +189,8 @@ def test_who_has_no_key_is_shown_with_the_reason_before_the_press(admin, ann, de
     expect(row).to_have_count(1, timeout=10000)
     expect(row.locator(".person-row-name")).to_have_text(carol)
     expect(row.locator(".person-row-sub")).to_have_text(
-        f"{carol} has not set up an encryption key yet, so only notes that administrators can read can be sent to them.")
+        f'{carol} has not set up an encryption key yet. Ask them to do it in their menu, under "Encryption key". '
+        "Until then, you can only send them notes that administrators can read.")
     expect(row).to_have_attribute("aria-disabled", "true")
     row.click(force=True)
     expect(one.page.locator("#note-send-chosen")).to_be_hidden()

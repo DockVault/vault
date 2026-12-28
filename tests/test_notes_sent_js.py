@@ -43,8 +43,8 @@ def test_who_cannot_get_one_is_told_before_the_press(did):
     """Mutations: the missing key not said; somebody out of reach told apart from somebody without a key."""
     assert did["who_cannot_get_one_is_told_before_the_press"] == {
         "asked": {"people": [BOB, CAROL]}, "known": [BOB], "ann": "",
-        "bob": "Bob has not set up an encryption key yet, so only notes that administrators can read can be sent to "
-               "them.",
+        "bob": 'Bob has not set up an encryption key yet. Ask them to do it in their menu, under "Encryption key". '
+               'Until then, you can only send them notes that administrators can read.',
         "carol": "You cannot send a note to carol."}
 
 
@@ -54,7 +54,8 @@ def test_only_who_was_asked_for_is_in_the_answer(did):
 
 
 def test_the_person_is_shown_with_their_code_and_a_warning_where_one_is_due(did):
-    code = "Security code: ABCD 1234. To be sure it is really them, compare this code with them by phone."
+    code = ("Security code: ABCD 1234. To be sure it is really them, compare this code with them by phone. They find "
+            'it in their menu, under "Encryption key".')
     shown = did["the_person_is_shown_with_their_code_and_a_warning"]
     assert shown["plain"] == [code]
     assert shown["flagged"][0] == code

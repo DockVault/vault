@@ -45,8 +45,8 @@ const SentNotes = (() => {
     // Why the copy cannot go to `person`, as look() found them; '' where it can.
     function whyNot(person, name) {
         if (!person || !person.may) return `You cannot send a note to ${(person && person.name) || name}.`;
-        return person.point ? '' : `${person.name} has not set up an encryption key yet, so only notes that `
-            + 'administrators can read can be sent to them.';
+        return person.point ? '' : `${person.name} has not set up an encryption key yet. Ask them to do it in their `
+            + 'menu, under "Encryption key". Until then, you can only send them notes that administrators can read.';
     }
 
     // Under the name of the person who was chosen: how to be sure of them, in the words of the dialog that shares a
@@ -64,7 +64,8 @@ const SentNotes = (() => {
         try {
             const key = await eccLib()._crypto().kem('key').publicFromRaw(person.point);
             code.textContent = `Security code: ${await zkKeyFingerprint(await eccLib().exportPublicKeyPEM(key))}. `
-                + 'To be sure it is really them, compare this code with them by phone.';
+                + 'To be sure it is really them, compare this code with them by phone. They find it in their menu, '
+                + 'under "Encryption key".';
         } catch (_error) {
             code.textContent = 'The security code of this person could not be shown. Choose them again before you send.';
         }

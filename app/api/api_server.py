@@ -27160,8 +27160,9 @@ def _checked_copy(db, sender, src, recipient, copy: NoteCopy) -> tuple:
         raise _note_refused("note_changed", "This note was changed meanwhile. Nothing was sent.", revision=src.revision)
     theirs = note_copies.key_of(db, recipient.id)
     if theirs is None:
-        raise _note_refused("recipient_no_key", f"{recipient.username} has not set up an encryption key yet, so only "
-                                                "notes that administrators can read can be sent to them.")
+        raise _note_refused("recipient_no_key", f"{recipient.username} has not set up an encryption key yet. Ask them "
+                                                'to do it in their menu, under "Encryption key". Until then, you can '
+                                                "only send them notes that administrators can read.")
     if theirs != copy.sealed.key_sha384:
         raise _note_refused("recipient_key_changed", "This note was prepared for another person. Nothing was sent. "
                                                      "Reload the page.")

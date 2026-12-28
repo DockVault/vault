@@ -127,8 +127,9 @@ def test_only_somebody_with_an_encryption_key_can_get_one(town):
     """Mutations: a person without a key taken; the sentence without their name: caught."""
     got = send(town, sn.copy(town.keys[town.ben], town.keys[town.ann]), who=town.cy)
     assert reason(got) == "recipient_no_key"
-    assert got[1]["detail"] == ("cy has not set up an encryption key yet, so only notes that administrators can read "
-                                "can be sent to them.")
+    assert got[1]["detail"] == ('cy has not set up an encryption key yet. Ask them to do it in their menu, under '
+                                '"Encryption key". Until then, you can only send them notes that administrators can '
+                                'read.')
     assert held_by(town, town.cy) == 0
 
 
