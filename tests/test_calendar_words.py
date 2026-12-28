@@ -9,8 +9,9 @@ pytestmark = pytest.mark.unit
 
 SCRIPTS = sorted((Path(__file__).resolve().parents[1] / "static/js").glob("calendar*.js"))
 INSIDES = re.compile(r"\b(servers?|encrypt\w*|decrypt\w*|plaintext|ciphertext|keys?|revision|sealed|wrapped)\b", re.I)
-# The recovery key and the arrow keys are something a person has in their hands; the fingerprint is named as the account page names it.
-KNOWN = re.compile(r"recovery key|Key fingerprint|arrow keys", re.I)
+# The arrow keys are something a person has in their hands; "Encryption key" is how the account menu names the place
+# where one's own security code stands.
+KNOWN = re.compile(r"\"Encryption key\"|arrow keys", re.I)
 A_TEXT = re.compile(r"'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`")
 
 
@@ -28,6 +29,18 @@ def _texts(source):
 def test_nobody_reads_of_servers_keys_and_encryption(path):
     said = [text for text in _texts(path.read_text(encoding="utf-8")) if INSIDES.search(KNOWN.sub("", text))]
     assert not said
+
+
+def test_what_is_named_has_one_name_and_a_place_that_exists():
+    """The window that makes it says "recovery file". One's own security code stands under "Encryption key" in the
+    account menu, and nowhere under "Your account"."""
+    said = " ".join(text for path in SCRIPTS for text in _texts(path.read_text(encoding="utf-8")))
+    assert not re.findall(r"recovery key|fingerprint|Your account\b|\b[Nn]umber (?:is|than|of each|it came)", said)
+    assert "recovery file" in said and "Security code: " in said
+    page = (SCRIPTS[0].parents[1] / "index.html").read_text(encoding="utf-8")
+    menu = page[page.index('id="encryption-key-btn"'):]
+    assert "<span>Encryption key</span>" in menu[:menu.index("</button>")]
+    assert "label.textContent = 'Security code: ';" in (SCRIPTS[0].parent / "app.js").read_text(encoding="utf-8")
 
 
 def test_the_look_finds_such_words():

@@ -187,15 +187,15 @@ def test_an_event_is_written_and_the_invited_are_asked_about_by_their_key(win, p
     win.invite("bob")
     win.press("Send invitations")
     win.title("Is this bob?")
-    win.says("bob gets one of your events for the first time. The number is theirs alone, says the vault. "
-             "If it matters, ask bob for it first. It stands under \"Your account\", as \"Key fingerprint\".")
+    win.says("bob gets one of your events for the first time. To be sure it is really them, compare this code with "
+             "them by phone. They find theirs under \"Encryption key\" in their account menu.")
     expect(win.box).not_to_have_attribute("aria-busy", "true")
     expect(win.box.get_by_role("button", name="Save", exact=True)).to_have_css("opacity", "1")
     with people.w.factory() as db:
         from app.core import models as m
         assert db.query(m.CalendarEvent).count() == 0, "saved before the question was answered"
-    shown = win.box.locator(".cal-print span").inner_text()
-    assert re.fullmatch(r"Number ([0-9A-F]{4} ){7}[0-9A-F]{4}", shown)
+    expect(win.box.locator(".cal-print")).to_have_text(
+        re.compile(r"^Security code: ([0-9A-F]{4} ){7}[0-9A-F]{4}, since \w+ \d+, \d{4}$"))
     win.press("Save")
     id_ = win.closed()
     assert win.said() == "Invitations sent to 1 person."
@@ -211,8 +211,8 @@ def test_whoever_is_left_out_of_the_keys_is_invited_and_cannot_read_it(win, peop
     win.invite("bob", "cyd")
     win.press("Send invitations")
     win.title("Are these the right people?")
-    win.says("bob and cyd get one of your events for the first time. The number of each is theirs alone, "
-             "says the vault.")
+    win.says("bob and cyd get one of your events for the first time. To be sure it is really them, compare these "
+             "codes with them by phone.")
     win.box.get_by_label("cyd can read it").uncheck()
     win.press("Save")
     id_ = win.closed()
@@ -699,7 +699,8 @@ def test_a_step_says_what_it_is_to_whoever_hears_it(win, people):
     win.press("Send invitations")
     back = win.box.get_by_role("button", name="Go back")
     expect(back).to_be_focused()
-    expect(back).to_have_accessible_description(re.compile("^Is this bob[?] bob gets one of your events .* Number "))
+    expect(back).to_have_accessible_description(
+        re.compile("^Is this bob[?] bob gets one of your events .* Security code: "))
     win.page.keyboard.press("Tab")
     expect(back).to_have_accessible_description("")             # once, and not at each way past it
     back.press("Enter")
@@ -869,7 +870,7 @@ def test_the_organisers_other_key_is_asked_about_before_anything_is_written_to_i
     win.open("bob", id_)
     win.press("Yes")
     win.title("Is this still ada?")
-    win.says("Number ")
+    win.says("Security code: ")
     win.press("It is them, send it")
     expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
 
@@ -882,13 +883,31 @@ def test_the_organisers_key_set_up_after_somebody_else_changed_the_account_says_
     win.open("bob", id_)
     win.press("Yes")
     win.title("Is this still ada?")
-    win.says("Made within 14 days after an administrator changed")
+    win.says("This code was made within 14 days after an administrator changed")
 
 
 NOT_SURE = "It is not certain that this event comes from ada."
 
 
-def _number(people, name):
+def test_the_code_shown_is_the_one_its_owner_sees(win, people):
+    """Where they look it up it is worked out by zkKeyFingerprint, from what the server has. Mutations: it is worked out
+    from the text with its line end, a digit fewer is shown: caught."""
+    source = (ROOT / "static/js/app.js").read_text(encoding="utf-8")
+    theirs = re.search(r"^async function zkKeyFingerprint\(.*?^}$", source, re.S | re.M)[0]
+    from app.core import models as m
+    with people.w.factory() as db:
+        pem = db.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == people.w.bob).one().public_key
+    people.w.rule("choose_nobody")
+    win.open("ada")
+    win.box.get_by_label("Title").fill("Release plan")
+    win.invite("bob")
+    win.press("Send invitations")
+    shown = win.box.locator(".cal-print span").inner_text()
+    assert shown == win.page.evaluate(f"(pem) => {{ {theirs}; return zkKeyFingerprint(pem); }}", pem)
+    assert len(shown.replace(" ", "")) == 32
+
+
+def _code(people, name):
     return people.run(name, """window.parts[a].keys.own().then((own) => window.parts[a].keys.look(
         btoa(String.fromCharCode(...own.point)))).then((its) => its.fingerprint)""", name)
 
@@ -913,26 +932,27 @@ def test_an_event_under_another_key_than_the_ones_before_is_said_and_asked_about
     id_ = people.save("ada", people.new("ada", "bob"))
     win.open("bob", id_)
     win.says(f"{NOT_SURE} This happens when somebody has set up their passphrase anew. Ask them whether it is theirs")
-    win.says(f"To compare, the number it came with: {_number(people, 'ada')}")
+    win.says(f"To compare, the code it came with: {_code(people, 'ada')}")
     win.press("Yes")
     win.title("Is this still ada?")
     win.says(f"{NOT_SURE} If it was not them, somebody else can read what")
-    win.says(f"Number {_number(people, 'ada')}")
+    win.says("compare this code with them by phone. They find theirs under \"Encryption key\" in their account menu.")
+    win.says(f"Security code: {_code(people, 'ada')}")
     win.press("It is them, send it")
     expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
     expect(win.box.locator(".modal-body")).not_to_contain_text(NOT_SURE)
 
 
-def test_a_first_event_with_another_number_than_its_organisers_is_closed_until_somebody_opens_it(win, people):
-    """What it means is said first, and the number below it. Mutation: it is the number the vault has now: caught."""
+def test_a_first_event_with_another_code_than_its_organisers_is_closed_until_somebody_opens_it(win, people):
+    """What it means is said first, and the code below it. Mutation: it is the code the vault has now: caught."""
     id_ = people.save("ada", people.new("ada", "bob"))
-    before = _number(people, "ada")
+    before = _code(people, "ada")
     people.new_key("ada")
     win.open("bob", id_)
     win.title("Event")
     win.says(f"{NOT_SURE} This happens when somebody has set up their passphrase anew.")
-    win.says(f"To compare, the number it came with: {before}")
-    assert before != _number(people, "ada")
+    win.says(f"To compare, the code it came with: {before}")
+    assert before != _code(people, "ada")
     win.press("Show it all the same")
     win.title(people.new("ada", "bob")["title"])
     expect(win.box.get_by_role("button", name="Show it all the same")).to_have_count(0)
@@ -1634,7 +1654,7 @@ def test_somebody_who_has_a_key_by_now_is_let_in(win, people):
     win.open("ada", id_)
     win.says("bob cannot read this event yet.")
     win.press("Let them read it")
-    win.says("Number ")
+    win.says("Security code: ")
     win.box.get_by_label("bob can read it").check()
     win.press("Save")
     win.title("Lunch")
@@ -2502,11 +2522,11 @@ def test_a_key_that_changed_or_is_flagged_is_not_ticked(win, people):
     win.closed()
     people.new_key("bob")
     [bob] = asked("bob")
-    win.says("Another number than when you said yes to bob. This happens when somebody has set up their passphrase")
+    win.says("Another code than when you said yes to bob. This happens when somebody has set up their passphrase")
     expect(bob).not_to_be_checked()
     people.change = _flagged
     [cyd] = asked("cyd")
-    win.says("Made within 14 days after an administrator changed")
+    win.says("This code was made within 14 days after an administrator changed")
     expect(cyd).not_to_be_checked()
 
 

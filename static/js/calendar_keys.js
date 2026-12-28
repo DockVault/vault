@@ -10,8 +10,8 @@
  *     await keys.fromLater(kind, item, place)   whether a wrap that is not for the reader's key is a newer page's
  *
  * `lib` is the vault's own library (ecc_crypto.js), `privateKey()` gives the reader's private key while it is open,
- * `fingerprint(pem)` is what "Your account" shows of a key. `place` says what a text is bound to: { owner, subject,
- * number }, for sealing also { copies, savedAt, people }, each { id, point }.
+ * `fingerprint(pem)` is the security code of a key, as "Encryption key" shows it. `place` says what a text is bound
+ * to: { owner, subject, number }, for sealing also { copies, savedAt, people }, each { id, point }.
  *
  * The public half of the reader's own key is worked out from the private one and never taken from the server. What is
  * sealed is opened again before it is handed over: a save takes the place of what was there.
@@ -181,8 +181,8 @@
             }
         }
 
-        // Somebody's public key as the server gave it, looked at: its hash, and the fingerprint its owner sees under
-        // "Your account", worked out from the very key that will be used.
+        // Somebody's public key as the server gave it, looked at: its hash, and the security code its owner sees under
+        // "Encryption key", worked out from the very key that will be used.
         async function look(point64) {
             try {
                 const point = fromBase64(point64);

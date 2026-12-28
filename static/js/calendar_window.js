@@ -85,7 +85,7 @@
         damaged: 'This cannot be opened: it is not what was saved, or not for this event.',
         vault: 'The vault cannot open this for you.',
     };
-    // What it means for whoever reads it. The number is below, for those who want to compare.
+    // What it means for whoever reads it. The code is below, for those who want to compare.
     const notSure = (who, has = true) => `It is not certain that this event comes from ${who}. `
         + (has ? 'This happens when somebody has set up their passphrase anew. ' : '')
         + 'Ask them whether it is theirs before you rely on it.';
@@ -1609,11 +1609,11 @@
         });
     }
     function keyText({ fingerprint, set_up: setUp }) {
-        const since = setUp ? `, set up ${words().dayText(setUp.slice(0, 10), DATE)}` : '';
-        return el('p', 'cal-print', el('span', null, `Number ${fingerprint}`), since);
+        const since = setUp ? `, since ${words().dayText(setUp.slice(0, 10), DATE)}` : '';
+        return el('p', 'cal-print', 'Security code: ', el('span', null, fingerprint), since);
     }
     const cameWith = ({ sender }) => (!sender.fingerprint ? '' : el('p', 'cal-print cal-soft',
-        'To compare, the number it came with: ', el('span', null, sender.fingerprint)));
+        'To compare, the code it came with: ', el('span', null, sender.fingerprint)));
     const QUESTIONS = {
         votes: ({ people }, nameOf) => ({
             title: 'Ask them first?',
@@ -1661,8 +1661,8 @@
             box: [line((came ? `It is not certain that this event comes from ${nameOf(person)}. `
                 : `${nameOf(person)} seems to have set up their passphrase anew since they made this event. That it `
                     + 'was them is only the vault\'s word. ')
-                + 'If it was not them, somebody else can read what you send. If it matters, ask them first.'),
-            line('To compare with theirs, which they find under "Your account", as "Key fingerprint":', 'cal-soft'),
+                + 'If it was not them, somebody else can read what you send.'),
+            line(compare('this code')),
             keyText(key),
             key.flagged ? el('p', 'is-warning', FLAGGED) : null].filter(Boolean),
             yes: 'It is them, send it', take: (said) => { said.organiser = key.sha384; },
@@ -1685,7 +1685,7 @@
                 tick.checked = one.is === 'new' && !one.flagged && !one.unlisted;
                 ticks.set(one.id, tick);
                 return el('li', 'cal-key', el('b', null, name), keyText(one), unlisted,
-                    one.is === 'changed' ? el('p', 'is-warning', 'Another number than when you said yes to '
+                    one.is === 'changed' ? el('p', 'is-warning', 'Another code than when you said yes to '
                         + `${name}. This happens when somebody has set up their passphrase anew. Ask them whether it `
                         + 'was them.')
                         : null,
@@ -1701,8 +1701,7 @@
                 box: [some_.length ? line([
                     fresh.length && `${listed(fresh)} ${fresh.length === 1 ? 'gets' : 'get'} one of your events `
                         + 'for the first time.',
-                    `The number ${one ? 'is' : 'of each is'} theirs alone, says the vault. If it matters, ask `
-                        + `${one ? some_[0] : 'them'} for it first. ${WHERE}`,
+                    compare(one ? 'this code' : 'these codes'),
                 ].filter(Boolean).join(' ')) : null,
                 el('ul', 'cal-keys', ...rows),
                 some_.length ? line('Whoever you leave out sees when it is, and not what is written.', 'cal-soft')
@@ -1718,10 +1717,12 @@
         },
     };
     const HALF = 'The new series is saved. The old one still has these times too: press again to end it there.';
-    const FLAGGED = 'Made within 14 days after an administrator changed how this person signs in, or while their '
-        + 'password was one an administrator chose. Somebody else may have made it: ask the person for their number '
-        + 'before they can read this.';
-    const WHERE = 'It stands under "Your account", as "Key fingerprint".';
+    const FLAGGED = 'This code was made within 14 days after an administrator changed how this person signs in, or '
+        + 'while their password was one an administrator chose. Somebody else may be behind it. Compare the code with '
+        + 'them first.';
+    // The words of the page where a vault is shared, and the place where the person themself finds their code.
+    const compare = (what) => `To be sure it is really them, compare ${what} with them by phone. They find theirs `
+        + 'under "Encryption key" in their account menu.';
 
     window.CalendarWindow = Object.freeze({ make, answerOf, failure });
 }());
