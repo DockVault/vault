@@ -72,7 +72,7 @@ def test_replace_shows_the_new_link_once_and_copies_only_on_request(page: Page, 
         expect(result).to_be_visible(timeout=15000)
         shown = page.evaluate("() => document.getElementById('rc-link-value').value")
         assert "/u/" in shown, f"the new link should be on screen: {shown!r}"
-        assert "only once" in result.inner_text() and "cannot be retrieved" in result.inner_text(), (
+        assert "only once" in result.inner_text() and "If you lose it, replace it" in result.inner_text(), (
             "the replacement must carry the same warning as creation")
         assert page.evaluate("() => window.__clipboardWrites") == [], (
             "the new link was written to the clipboard without anyone asking")

@@ -75,8 +75,8 @@ def test_every_refusal_aborts_the_connection_by_construction():
     # REACHED -- `false &&` in front of all three identical conditions leaves this count exactly as
     # it is. Whether each site refuses is shown by running it: test_download_refusal_sites.py.
     assert body.count("_refuseTooLarge();") == 4
-    # The refusal names the administrator action (LOW: not just "open over https").
-    assert "ask an administrator to serve the site over https" in body
+    # The refusal says what the person can do, and who else can help.
+    assert "Try another browser or SFTP, or ask an administrator." in body
 
 
 def _sinkworker_src():
@@ -117,13 +117,13 @@ def test_the_worker_is_not_cached_on_a_failure():
 
 
 def test_the_refusal_wording_is_reason_driven():
-    # A first-visit worker still installing at the backstop -> "try again in a moment" (a retry
-    # works), NOT "this browser can't stream". Every other reason keeps the can't-stream/admin text.
+    # A first-visit worker still installing at the backstop -> "Try again in a moment" (a retry
+    # works), NOT "too large to download in this browser", which every other reason keeps.
     # (mutation: collapse the branch -> the installing case shows the wrong message -> red.)
     body = _download_fn()
     assert "_sinkUnavailableReason === 'timeout-installing'" in body
     branch = body[body.index("_sinkUnavailableReason === 'timeout-installing'"):]
-    assert "try again in a moment" in branch[:700]
+    assert "Try again in a moment." in branch[:700]
     # the reason is reset per download so a pre-fetch refusal never reads a stale value
     assert "_sinkUnavailableReason = null;" in body
 

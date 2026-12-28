@@ -494,9 +494,8 @@ out({ atStart, third, last, stillLast, wrapped, wrappedBack, done,
     assert got["atStart"] == 0
     assert got["third"]["at"] == 2 and got["third"]["words"]["eyebrow"] == "3 of 6"
     assert got["third"]["words"]["title"] == "Zero-knowledge vaults"
-    assert got["third"]["live"] == ("Slide 3 of 6: Zero-knowledge vaults. A zero-knowledge vault is encrypted in "
-                                    "your browser, so the server never sees its files or their names. Only you and "
-                                    "the people you add hold its key.")
+    assert got["third"]["live"] == ("Slide 3 of 6: Zero-knowledge vaults. Only you and the people you add can open "
+                                    "the files of a zero-knowledge vault, or read their names.")
     assert got["third"]["current"] == [None, None, "step", None, None, None]
     assert got["third"]["back"] == "Back"
     assert got["last"]["at"] == 5 and got["last"]["next"] == "Open my vaults"

@@ -126,7 +126,9 @@ def test_a_direct_vault_is_created_shared_and_rotated_with_proofs(browser, zk):
         assert page.evaluate(SHARE, [vid, member["id"]]) is True
         co.post(f"/vaults/{vid}/permissions", json={"user_id": member["id"], "level": "read"}).raise_for_status()
         _revoke_in_ui(page, vid, member["id"])
-        expect(page.locator("#confirm-modal-message")).to_contain_text("The vault key will be rotated")
+        expect(page.locator("#confirm-modal-message")).to_have_text(
+            "Revoke access? This person will no longer be able to open the vault. They may have kept copies of files "
+            "they could open until now.")
         page.click("#confirm-modal-confirm-btn")
         _wait_for(lambda: co.get(f"/ecc/vaults/{vid}/keys").json()["current_dek_version"] == 2, "the rotation")
         assert cm.get(f"/ecc/vaults/{vid}/keys").json()["has_access"] is False

@@ -323,7 +323,7 @@ def test_a_removal_whose_key_check_fails_removes_nobody(browser, admin):
             body='{"detail": "No access to this vault\'s keys"}'))
         page.click(f'button[data-action="revoke-permission"][data-user-id="{other["id"]}"]')
         expect(page.locator("#confirm-modal-message")).to_contain_text(
-            "You don't hold this vault's key", timeout=10000)
+            "Somebody who can open this vault will be asked to change its key.", timeout=10000)
         page.click("#confirm-modal-confirm-btn")
         for _ in range(40):
             if other["id"] not in _listed(co, vid):
@@ -339,8 +339,9 @@ def test_a_removal_whose_key_check_fails_removes_nobody(browser, admin):
 
         # The control: with the check answering, the owner (who holds the key) rotates and removes.
         revoke.click()
-        expect(page.locator("#confirm-modal-message")).to_contain_text(
-            "The vault key will be rotated", timeout=10000)
+        expect(page.locator("#confirm-modal-message")).to_have_text(
+            "Revoke access? This person will no longer be able to open the vault. They may have kept copies of files "
+            "they could open until now.", timeout=10000)
         page.click("#confirm-modal-confirm-btn")
         for _ in range(60):
             if member["id"] not in _listed(co, vid):

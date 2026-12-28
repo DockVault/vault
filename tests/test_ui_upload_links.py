@@ -209,10 +209,8 @@ def test_a_created_upload_link_says_it_cannot_be_retrieved(page: Page, admin_cre
 
         shown = result.inner_text()
         assert "only once" in shown, f"the dialog must say the link is shown once: {shown!r}"
-        assert "cannot be retrieved" in shown, (
-            f"the dialog must say it cannot be recovered later: {shown!r}")
-        # And it should point at the way out, since there is one.
-        assert "replace" in shown.lower(), (
+        # And it should point at the way out, since there is one, and say what that does to the old link.
+        assert "If you lose it, replace it with a new one. The old link then stops working." in shown, (
             f"the dialog should say a lost link can be replaced: {shown!r}")
     finally:
         admin.put("/settings", json={"public_receivers_enabled": False})

@@ -113,7 +113,7 @@ def test_a_vault_is_put_into_a_new_group_and_the_list_shows_it(page: Page, perso
     expect(dialog).to_be_visible()
     name = dialog.get_by_label("Name")
     expect(name).to_be_focused()
-    expect(name).to_have_accessible_description(re.compile("administrators of the server could read it"))
+    expect(name).to_have_accessible_description(re.compile(r"Administrators could read its name\."))
     asked = []
     page.on("request", lambda r: asked.append((r.method, r.url.split("/", 3)[-1])) if "/vault" in r.url else None)
     dialog.get_by_role("button", name="Create group").click()
