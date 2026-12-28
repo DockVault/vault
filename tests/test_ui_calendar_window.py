@@ -2423,15 +2423,47 @@ def test_title_and_x_stay_in_sight_when_a_window_is_scrolled(win, people):
                 return top === n || n.contains(top); }"""), f"{what} is not in sight"
 
 
+def _dress(win, skin):
+    win.page.evaluate("""(skin) => { for (const one of ['v1', 'v2'])
+        document.getElementById(`skin-${one}`).disabled = one !== skin;
+        document.documentElement.toggleAttribute('data-ui', skin === 'v2');
+        if (skin === 'v2') document.documentElement.dataset.ui = 'v2'; }""", skin)
+    win.page.wait_for_function("""(skin) => { const { sheet } = document.getElementById(`skin-${skin}`);
+        return sheet && sheet.cssRules.length; }""", arg=skin)
+
+
+@pytest.mark.parametrize("skin", ["v2", "v1"], ids=["the look of today", "the classic look"])
+def test_no_button_of_a_window_wears_the_frame_of_the_browser(win, people, skin):
+    """The x that takes a person out had a black one. Mutation: the small buttons with a sign on them have no frame of
+    their own: caught."""
+    _dress(win, skin)
+
+    def framed():
+        assert win.box.locator("button").count() > 3
+        return win.box.locator("button").evaluate_all("(all) => all.filter((n) => n.checkVisibility()"
+            " && getComputedStyle(n).borderTopStyle === 'outset').map((n) => n.outerHTML)")
+    win.open("ada")
+    win.invite("bob", "eve")
+    expect(win.box.get_by_role("button", name="Take bob out")).to_be_visible()
+    win.more()
+    assert framed() == []
+    vote = people.save("ada", people.new("ada", "bob", state="vote", when=[
+        {"day": DAY, "clock": clock, "minutes": 60, "zone": "Europe/Athens"} for clock in ("09:00", "11:00")]))
+    win.open("ada", vote)
+    assert framed() == []
+    win.press("Edit")
+    expect(win.box.get_by_role("button", name=re.compile("out of the vote$"))).to_have_count(2)
+    assert framed() == []
+    win.settings("ada")
+    assert framed() == []
+
+
 @pytest.mark.parametrize("skin", ["v2", "v1"], ids=["the look of today", "the classic look"])
 def test_a_window_stands_where_it_stays_from_its_first_moment(win, people, skin):
     """A press in its first tenths of a second missed the button, or met the page behind it at the edge.
     Mutations: the window slides in, the shade around it does: each caught."""
     win.page.set_viewport_size({"width": 390, "height": 844})
-    win.page.evaluate("""(skin) => { for (const one of ['v1', 'v2'])
-        document.getElementById(`skin-${one}`).disabled = one !== skin; }""", skin)
-    win.page.wait_for_function("""(skin) => { const { sheet } = document.getElementById(`skin-${skin}`);
-        return sheet && sheet.cssRules.length; }""", arg=skin)
+    _dress(win, skin)
     win.open("ada", people.save("ada", people.new("ada", "bob")))
     first, later = win.box.evaluate("""(box) => {
         const where = () => [box, ...box.querySelectorAll('.modal-content, button')].map((one) => {

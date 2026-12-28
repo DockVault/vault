@@ -601,6 +601,18 @@ def test_nothing_runs_off_the_side_or_is_cut(opened, skin, width, height):
         assert page.evaluate(LOOK) == {"sideways": 0, "over": [], "hours": 0}, view
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("skin", ["v2", "v1"])
+def test_no_button_wears_the_frame_of_the_browser(opened, skin, theme):
+    """Mutation: the days of the small month have no rule of their own for it: caught."""
+    page = opened(1440)
+    for view in ("day", "work", "week", "month", "agenda"):
+        show(page, skin=skin, theme=theme, view=view)
+        assert page.locator(".cal button").count() > 10
+        assert page.locator(".cal button").evaluate_all(
+            "(all) => all.filter((n) => getComputedStyle(n).borderTopStyle === 'outset').map((n) => n.outerHTML)") == []
+
+
 def test_a_twelve_hour_clock_has_room(opened):
     page = opened(locale="en-US")
     show(page)

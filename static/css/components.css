@@ -143,12 +143,17 @@
 
 /* Icon Button - Square */
 .btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: var(--space-sm);
     width: 2.5rem;
     height: 2.5rem;
+    border: 1px solid transparent;
     border-radius: var(--radius-md);
     background: transparent;
     color: var(--text-secondary);
+    cursor: pointer;
 }
 
 .btn-icon:hover:not(:disabled) {
