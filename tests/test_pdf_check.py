@@ -298,3 +298,19 @@ def test_a_predictor_is_taken_back(columns):
 def test_the_worker_answers_each_file_with_one_word():
     fine, bad = run({"do": "work", "file": b64(ORDINARY["Word"])}, {"do": "work", "file": b64(ACTING["packed"][0])})
     assert (fine["said"], bad["said"]) == ([""], ["acts"])
+
+
+# ---- Shapes no existing test pinned (found by a second reader) ------------------------------------------------------
+
+def test_a_screen_annotation_is_not_shown():
+    """A /Subtype /Screen annotation can carry media or an action. PLAYS lists it, but no test held it there.
+    (mutation: drop 'Screen' from PLAYS -> this file is shown.)"""
+    screen = shapes.written(shapes.page(notes=b"<< /Type /Annot /Subtype /Screen /Rect [0 0 9 9] >>"))
+    assert said(screen) == ["acts"]
+
+
+def test_odd_white_space_in_an_object_stream_file_is_a_doubt():
+    """0x80 read as white space in a parsed object is a byte two viewers may take differently; with an object stream
+    in the file that is a doubt. (mutation: drop 0x80 from `oddly` -> this file is shown.)"""
+    odd = shapes.packed(shapes.page(), {5: b"<< /Title (x) >>"}).replace(b"/Type /Catalog", b"/Type\x80/Catalog", 1)
+    assert said(odd) == ["unsure"]
