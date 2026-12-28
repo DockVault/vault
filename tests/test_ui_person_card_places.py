@@ -110,9 +110,12 @@ def _rests(page: Page, name, full_name):
 
 @pytest.fixture
 def errors(page: Page):
+    """What the page reports as an error. Not Safari's engine saying that a size changed while sizes were told of (the
+    browser's own notice, at a layout that settles a frame later): that text alone."""
+    quiet = "ResizeObserver loop completed with undelivered notifications."
     seen = []
     page.on("console", lambda m: seen.append(m.text) if m.type == "error" else None)
-    page.on("pageerror", lambda e: seen.append(str(e)))
+    page.on("pageerror", lambda e: None if str(e) == quiet else seen.append(str(e)))
     return seen
 
 
