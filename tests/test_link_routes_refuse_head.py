@@ -57,14 +57,14 @@ def _sample(path):
     return path
 
 
-def _call(method, path):
+def _call(method, path, **headers):
     """One request to the app in raw ASGI (the suite has no HTTP test client): (status, headers, body)."""
     sent = []
 
     async def drive():
         scope = {"type": "http", "http_version": "1.1", "method": method, "path": path,
                  "raw_path": path.encode(), "query_string": b"", "root_path": "",
-                 "headers": [(b"host", b"testserver")],
+                 "headers": [(b"host", b"testserver"), *((k.encode(), v.encode()) for k, v in headers.items())],
                  "client": ("192.0.2.10", 1234), "server": ("testserver", 80), "scheme": "http"}
         answered = asyncio.Event()
         handed = False

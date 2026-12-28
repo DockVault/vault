@@ -71,10 +71,11 @@ def test_no_route_makes_a_page_of_its_own():
     ("GET", "/vaults", (401, 403)),
 ])
 def test_an_error_is_never_a_page(method, path, status):
-    got, headers, body = _call(method, path)
-    assert got in (status if isinstance(status, tuple) else (status,)), (path, got)
-    assert not any(t in _type(headers) for t in DOCUMENT_TYPES), (path, headers)
-    assert b"<html" not in body.lower()
+    for asked in ({}, {"accept": "text/html,application/xhtml+xml,*/*;q=0.8"}):         # and not for a browser either
+        got, headers, body = _call(method, path, **asked)
+        assert got in (status if isinstance(status, tuple) else (status,)), (path, got)
+        assert not any(t in _type(headers) for t in DOCUMENT_TYPES), (path, headers)
+        assert b"<html" not in body.lower()
 
 
 @pytest.mark.parametrize("name, data, kind, saved", [
@@ -104,7 +105,7 @@ def test_the_api_reference_pages_are_made_only_in_development():
 @pytest.mark.parametrize("method", ["GET", "HEAD", "POST"])
 def test_the_server_answers_nothing_under_the_download_sink(method):
     for path in ("/__dv_sink__/", "/__dv_sink__/0b6c", "/__dv_sink__/0b6c/more", "/__dv_sink__"):
-        status, headers, body = _call(method, path)
+        status, headers, body = _call(method, path, accept="text/html")
         assert status == 404 and not any(t in _type(headers) for t in DOCUMENT_TYPES), (method, path, status)
         assert b"<" not in body
     assert not [p for p, _route in served_routes(S.app.routes) if p.startswith(("/{", "/__dv_sink__"))]

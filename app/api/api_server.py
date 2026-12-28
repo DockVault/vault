@@ -70,6 +70,7 @@ from app.core import addresses
 from app.core import vault_attempt_throttle
 from app.core import link_terminal
 from app.core import page_files
+from app.core import not_found_page
 from app.core import lock_wait
 from app.core import long_lists
 from app.core import made_aside
@@ -354,7 +355,8 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
     detail can embed SQL text, DB schema, or storage paths. Those responses are produced inside
     the ASGI exception layer and flow back out already-serialized, so the header middleware can't
     rewrite them. Intercept here: for a 500, emit a generic message + a server-side-logged
-    correlation id and never the raw detail. Every other status renders exactly as before.
+    correlation id and never the raw detail. Every other status renders exactly as before, except that a person who
+    opens an address where nothing is gets a few sentences that say so (app/core/not_found_page.py).
 
     The log has the id, and the class and place of the 500 and of the error that led to it
     (app/core/safe_log.py, log_failure), never the detail: the same text the answer leaves out.
@@ -385,6 +387,8 @@ async def _http_exception_handler(request: StarletteRequest, exc: StarletteHTTPE
     if isinstance(exc, (RefusedWithMore, long_lists.TooLong)):
         return JSONResponse(status_code=exc.status_code, content={**exc.more, "detail": exc.detail},
                             headers=getattr(exc, "headers", None))
+    if exc.status_code == 404 and not_found_page.wanted(request, exc.detail):
+        return not_found_page.answer()
     return await fastapi_http_exception_handler(request, exc)
 
 

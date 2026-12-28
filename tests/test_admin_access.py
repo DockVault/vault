@@ -222,6 +222,17 @@ def test_the_answer_from_outside_carries_what_a_missing_paths_answer_carries(rul
     assert {k: v for k, v in headers.items() if k not in drop} == {k: v for k, v in missing[2].items() if k not in drop}
 
 
+def test_a_browser_from_outside_gets_the_answer_of_an_address_that_does_not_exist(rule):
+    rule(networks="192.0.2.0/24")
+    browser = [(b"accept", b"text/html,application/xhtml+xml,*/*;q=0.8")]
+    hidden = _call("GET", "/settings", client=OUTSIDE, headers=browser)
+    missing = _call("GET", "/settings-" + uuid.uuid4().hex[:8], client=OUTSIDE, headers=browser)
+    assert hidden[:2] == missing[:2] and hidden[0] == 404 and "Page not found" in hidden[1]
+    drop = {"x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset", "date"}
+    assert {k: v for k, v in hidden[2].items() if k not in drop} == {
+        k: v for k, v in missing[2].items() if k not in drop}
+
+
 def test_no_redirect_or_method_answer_names_an_administration_route_from_outside(rule):
     rule(networks="192.0.2.0/24")
     assert _call("GET", "/settings/", client=INSIDE)[0] == 307                  # inside: the router's redirect
