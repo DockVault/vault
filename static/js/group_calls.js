@@ -616,7 +616,13 @@
             me: me(), device: DEVICE,
             readList: () => call.line.ask(`/chat/group-calls/${encodeURIComponent(call.id)}/keys?device=${DEVICE}`),
             make: (person, device, offers, certificate) => addPeer(call, person, device, offers, certificate),
-            drop: (person, peer) => { if (own(peer)) releasePeer(call, person); else closePeer(peer); },
+            // Mostly to make the pair anew: what is known of them stays, so one who is muted is not shown speaking until
+            // their page says so again. It goes when they do (onLeft), or come from another tab (onJoined).
+            drop: (person, peer) => {
+                const known = call.known.get(person);
+                if (own(peer)) releasePeer(call, person); else closePeer(peer);
+                if (known) call.known.set(person, known);
+            },
             // A closed connection frees what the relay held for it before the next one asks for its own.
             rests: (person) => RELEASE_MS - (Date.now() - (call.released.get(person) || 0)),
             send: (peer, data) => send(call, peer, data),
@@ -1874,6 +1880,7 @@
         if (call && ev.call_id === call.id && String(ev.actor_id) !== me() && ev.device) {
             // The newcomer offers; this side waits for that offer. A reload moved their place: the old connection goes.
             const old = call.people.get(String(ev.actor_id));
+            if (!old || old.device !== ev.device) call.known.delete(String(ev.actor_id));
             if (call.mesh) call.mesh.joined(String(ev.actor_id), ev.device);
             else if (old && old.device !== ev.device) releasePeer(call, String(ev.actor_id));
         }
@@ -1891,6 +1898,7 @@
             const peer = call.people.get(uid);
             if (call.mesh) call.mesh.left(uid, ev.device);
             else if (peer && (!ev.device || peer.device === ev.device)) releasePeer(call, uid);
+            if (!call.people.has(uid)) call.known.delete(uid);
         }
         refreshCard(String(ev.conversation_id));
     }

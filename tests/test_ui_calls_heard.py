@@ -91,6 +91,11 @@ CAME = """async (id) => { const out = { packets: 0, energy: 0, picture: 0 };
     });
     return out; }""" % PC
 
+# From now on, a hundred times a second: whether this page shows the person's microphone as on.
+MIC_SHOWN = """(id) => { window.__shown = [];
+    setInterval(() => { const one = window.GroupCalls._state.call.people.get(id);
+        if (one) window.__shown.push(one.state.mic); }, 10); }"""
+
 HEARD = "async (id) => { const c = await (%s)(id); return c.packets > 50 && c.energy > 0.0005; }" % CAME
 ANOTHER = """(id) => { const pc = (%s)(id);           // none for a moment, as the other takes its place
     return !!pc && pc !== window.__ended && pc.connectionState === 'connected'; }""" % PC
@@ -279,10 +284,12 @@ def test_a_pair_of_a_group_whose_connection_ended_is_heard_again_and_the_others_
         page.evaluate(theirs, cyd["id"])
     mine, other = ((a, bob), (b, ada)) if ends == "ada" else ((b, ada), (a, bob))
     other[0].evaluate("(id) => { window.__ended = (%s)(id); }" % PC, other[1]["id"])
+    b.evaluate(MIC_SHOWN, ada["id"])
     mine[0].evaluate(ENDED, [mine[1]["id"], True])
     _made_anew((a, bob), (b, ada))
-    # As soon as it is there, and not shown as speaking before their page has said so again.
-    assert not b.evaluate("(id) => window.GroupCalls._state.call.people.get(id).state.mic", ada["id"])
+    # At no moment shown as speaking, though their page says so again only once the new connection is there.
+    shown = b.evaluate("() => window.__shown")
+    assert shown and True not in shown, f"{shown.count(True)} of {len(shown)} looks"
     _heard(a, bob)
     b.wait_for_timeout(1500)
     came = b.evaluate(CAME, ada["id"])
