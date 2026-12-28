@@ -28,6 +28,7 @@ from _account_change_helpers import psql
 from _auditor_helpers import compliance_receipt, forget_grants, grant_right, new_auditor_account, two_admins
 from _owner_notice_helpers import CASE_TEXT, approved_case, forget_cases, owner_with_vault
 from _pdf_files import PRETENDERS, RAN as RAN_IN_A_PDF, browser_with_a_pdf_viewer, pdf, share_of_red
+from _pdf_shapes import acting
 from conftest import BASE_URL
 
 pytestmark = pytest.mark.ui
@@ -709,13 +710,14 @@ def test_a_page_stored_as_a_picture_or_a_video_never_runs_from_the_viewers_addre
 
 @pytest.fixture(scope="module")
 def pdf_world(admin):
-    """A case on a vault that holds a PDF, and a page behind a PDF's first bytes."""
+    """A case on a vault that holds a PDF, a page behind a PDF's first bytes, and a PDF with a script of its own."""
     with two_admins(admin) as admins:
         uma, uma_c, codes = new_auditor_account(admin)
         grant_right(admins, uma["id"])
         olga, olga_c, vid = owner_with_vault(admin)
         _upload(olga_c, vid, "a-report.pdf", pdf(), "application/pdf")
         _upload(olga_c, vid, "b-page.pdf", PRETENDERS["both.pdf"], "application/pdf")
+        _upload(olga_c, vid, "c-script.pdf", acting()["packed"][0], "application/pdf")
         case = approved_case(admins, (uma, uma_c, codes), [vid])
         try:
             yield {"uma": uma, "codes": codes, "case": case}
@@ -730,13 +732,15 @@ def test_a_pdf_is_seen_in_the_auditors_viewer_and_a_page_that_calls_itself_one_r
     page = _page(browser, "v2")
     asked = []
     page.on("request", lambda r: asked.append(r.url))
+    boxes = []
+    page.on("dialog", lambda box: (boxes.append(box.message), box.dismiss()))
     try:
         _login(page, pdf_world["uma"], pdf_world["codes"])
         _compliance(page)
         page.locator(f'.cmp-case-row[data-case-id="{pdf_world["case"]["id"]}"]').click()
         page.locator(".cmp-open-ws").click()
         rows, stage = page.locator(".cmp-file-row"), page.locator(".cmp-ws-viewer .cmp-viewer-stage")
-        expect(rows).to_have_count(2, timeout=15000)
+        expect(rows).to_have_count(3, timeout=15000)
         frame = stage.locator("iframe.cmp-viewer-frame")
         for index in (0, 1):
             rows.nth(index).click()
@@ -759,6 +763,17 @@ def test_a_pdf_is_seen_in_the_auditors_viewer_and_a_page_that_calls_itself_one_r
                 assert _errors(page) == [], _errors(page)       # Firefox's viewer tells of a broken PDF, the next one
         page.wait_for_timeout(1000)
         assert page.title() != RAN_IN_A_PDF and not [url for url in asked if RAN_IN_A_PDF in url]
+        # One that acts by itself: Chrome's viewer, which no sandbox holds, does not get it.
+        rows.nth(2).click()
+        if browser_name == "chromium":
+            expect(stage).to_contain_text("This PDF can run a program, send data or open something else, so it is not "
+                                          "shown here.", timeout=15000)
+            expect(stage).to_contain_text("Export it to keep a copy.")
+            expect(stage.locator("iframe, a, button")).to_have_count(0)
+        elif browser_name == "firefox":
+            expect(frame).to_have_attribute("sandbox", "allow-same-origin allow-scripts", timeout=15000)
+        page.wait_for_timeout(1000)
+        assert not boxes, boxes
     finally:
         _close(page)
         browser.close()

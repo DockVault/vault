@@ -43,12 +43,21 @@ def browser_with_a_pdf_viewer(playwright, name: str):
     return kind.launch(firefox_user_prefs={"pdfjs.disabled": False}) if name == "firefox" else kind.launch()
 
 
+# Firefox draws a link under the pointer a little yellow.
+RED = ((231, 255), (0, 89), (0, 39))
+
+
 def share_of_red(page, picture: bytes) -> float:
-    """How much of a picture is the red of the page of pdf(). Counted in a tab of its own, which no rule of the vault's
-    pages reaches."""
+    """How much of a picture is the red of the page of pdf()."""
+    return share_of(page, picture, RED)
+
+
+def share_of(page, picture: bytes, colour) -> float:
+    """How much of a picture is of a colour, said as the least and the most of its red, green and blue. Counted in a
+    tab of its own, which no rule of the vault's pages reaches."""
     tab = page.context.browser.new_page()
     try:
-        return tab.evaluate("""async (b64) => {
+        return tab.evaluate("""async ([b64, colour]) => {
             const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
             const picture = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
             const canvas = document.createElement('canvas');
@@ -56,12 +65,11 @@ def share_of_red(page, picture: bytes) -> float:
             const ctx = canvas.getContext('2d');
             ctx.drawImage(picture, 0, 0);
             const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
-            let red = 0;
-            // Firefox draws a link under the pointer a little yellow.
+            let like = 0;
             for (let i = 0; i < data.length; i += 4) {
-                if (data[i] > 230 && data[i + 1] < 90 && data[i + 2] < 40) red += 1;
+                if (colour.every(([least, most], k) => data[i + k] >= least && data[i + k] <= most)) like += 1;
             }
-            return red * 4 / data.length;
-        }""", base64.b64encode(picture).decode("ascii"))
+            return like * 4 / data.length;
+        }""", [base64.b64encode(picture).decode("ascii"), colour])
     finally:
         tab.close()

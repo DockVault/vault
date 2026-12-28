@@ -5,13 +5,17 @@ in Safari, which refuses the frame. Files that call themselves a PDF and hold a 
 nothing, in the preview or opened on their own. Which frame each browser gets is the unit lane's
 (test_preview_object_url_types.py). The same for the auditor's viewer: test_ui_compliance.py.
 
+Chrome's viewer runs in no sandbox, so there a PDF that could do something is not shown at all (test_pdf_check.py has
+what is looked for). Its files are made in _pdf_shapes.py.
+
 With `--browser webkit` the tests ask WebKit in place of the engine they name.
 """
 import pytest
 from playwright.sync_api import Error, Page, expect
 
 from _browsers import needs
-from _pdf_files import HTML, PRETENDERS, RAN, browser_with_a_pdf_viewer, pdf, share_of_red
+from _pdf_files import HTML, PRETENDERS, RAN, browser_with_a_pdf_viewer, pdf, share_of, share_of_red
+from _pdf_shapes import acting, ordinary
 from conftest import BASE_URL, ApiClient, unique
 
 pytestmark = pytest.mark.ui
@@ -19,6 +23,13 @@ pytestmark = pytest.mark.ui
 BODY = "#file-preview-body"
 FRAME = f"{BODY} iframe.preview-frame"
 OPEN = f"{BODY} .preview-open-pdf"
+NOT_SHOWN = {"acts": "This PDF can run a program, send data or open something else, so it is not shown here.",
+             "locked": "This PDF is protected, so it could not be checked and is not shown here.",
+             "unsure": "This PDF could not be checked, so it is not shown here."}
+# The colour the pages of _pdf_shapes.py are painted in.
+PAINTED = ((200, 208), (226, 234), (251, 255))
+# Their pictures are bytes that are no picture, and the viewer shows an empty page for them.
+NO_PICTURE = {"a scanner's pictures", "a scanner's black and white", "a fax"}
 
 
 @pytest.fixture(scope="module")
@@ -35,6 +46,35 @@ def shelf(admin):
     yield {"person": person, "vault": vault["id"]}
     client.delete_vault(vault["id"])
     admin.delete_user(person["id"])
+
+
+@pytest.fixture(scope="module")
+def shapes(playwright, shelf):
+    """A second vault of the same person, with every PDF of _pdf_shapes.py and one that Chrome itself has just printed:
+    name -> (the file's id, what is said of it; '' for one that is shown)."""
+    browser = playwright.chromium.launch()
+    try:
+        page = browser.new_page()
+        page.set_content('<html lang="en"><title>Printed</title><body style="background:rgb(204,230,255)"><h1 id="a">'
+                         'Printed</h1><p><a href="https://example.org/">out</a> <a href="#a">up</a></p>'
+                         '<form><input value="typed"><button>Go</button></form>')
+        printed = page.pdf(print_background=True, tagged=True, outline=True)
+    finally:
+        browser.close()
+    files = {**acting(), **{name: (data, "") for name, data in ordinary().items()}, "printed by Chrome": (printed, "")}
+    client = ApiClient()
+    client.login(shelf["person"]["_username"], shelf["person"]["_password"])
+    vault = client.create_vault(name=unique("shapes"))["id"]
+    for start in range(0, len(files), 20):
+        r = client.post(f"/vaults/{vault}/files", files=[
+            ("files", (f"{i}.pdf", data, "application/pdf"))
+            for i, (data, _) in list(enumerate(files.values()))[start:start + 20]])
+        assert r.status_code in (200, 201), r.text
+    listed = client.get(f"/vaults/{vault}/files").json()
+    ids = {f["name"]: f["id"] for f in listed["items"]}
+    yield {"vault": vault, "files": {name: (ids[f"{i}.pdf"], word)
+                                     for i, (name, (_, word)) in enumerate(files.items())}}
+    client.delete_vault(vault)
 
 
 @pytest.fixture
@@ -70,6 +110,13 @@ def _look_at(page: Page, name: str):
     page.get_by_role("button", name=name, exact=True).first.click(timeout=15000)
     expect(page.locator("#file-preview-modal")).to_be_visible(timeout=8000)
     expect(page.locator(f"{BODY} .spinner")).to_have_count(0, timeout=15000)
+
+
+def _open_vault(page: Page, vault: str):
+    page.click('.sidebar-item[data-section="vaults"]')
+    page.click(f'.open-vault-btn[data-vault-id="{vault}"]')
+    expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
+    page.wait_for_function("(id) => state.currentVault && state.currentVault.id === id", arg=vault, timeout=10000)
 
 
 def _open_alone(page: Page, engine: str, address: str):
@@ -192,3 +239,117 @@ def test_a_link_in_a_pdf_does_not_take_the_vault_away(page: Page, engine):
     page.wait_for_timeout(1500)
     assert page.locator("#file-preview-modal").is_visible(), page.url
     assert "example.com" not in page.url and not left, (page.url, left)
+
+
+# ---- PDFs that could do something -----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("engine", ["chromium"], indirect=True)
+def test_chrome_shows_every_ordinary_pdf_and_none_that_could_do_something(page: Page, engine, shapes):
+    """Nothing of a PDF that acts reaches the viewer: no box opens, there is no frame, and one line stands there with a
+    button that downloads the file. (mutation: pass over the check in pdfPreview -> the box opens.)
+
+    With `--browser webkit`, which opens a PDF in a tab, the same is said before "Open in a new tab"."""
+    boxes = []
+    page.on("dialog", lambda box: (boxes.append(box.message), box.dismiss()))
+    if engine == "chromium":
+        # Control: given to the viewer as they are, these do open the box in this browser.
+        script = acting()
+        for name in ("script", "packed", "script, a wrong table"):
+            page.evaluate("""(bytes) => { const f = document.createElement('iframe'); f.id = 'control';
+                f.src = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }));
+                document.body.append(f); }""", list(script[name][0]))
+            for _ in range(40):
+                if boxes:
+                    break
+                page.wait_for_timeout(250)
+            assert boxes == ["BOX"], f"control: this browser no longer runs {name!r}"
+            page.evaluate("() => document.getElementById('control').remove()")
+            boxes.clear()
+
+    _open_vault(page, shapes["vault"])
+    held, wrong = page.locator(f"{FRAME}, {OPEN}"), []
+    for name, (file, word) in shapes["files"].items():
+        page.evaluate("([id, name]) => openFilePreview(id, name, 'application/pdf')", [file, "a.pdf"])
+        text = page.locator(BODY).inner_text()
+        if word:
+            page.wait_for_timeout(150)
+            if held.count() or boxes or NOT_SHOWN[word] not in text or "Download it if you trust" not in text:
+                wrong.append((name, held.count(), boxes[:], text))
+        elif held.count() != 1:
+            wrong.append((name, text))
+        elif engine == "chromium" and name not in NO_PICTURE:
+            for _ in range(40):
+                seen = share_of(page, page.locator(BODY).screenshot(), PAINTED)
+                if seen >= 0.05:
+                    break
+                page.wait_for_timeout(250)
+            if seen < 0.05:
+                wrong.append((name, f"{seen:.2f} of it painted"))
+        page.keyboard.press("Escape")
+        page.evaluate("() => { const m = document.getElementById('file-preview-modal');"
+                      " if (m.classList.contains('active')) { m.classList.remove('active'); closeFilePreview(); } }")
+        boxes.clear()
+        if len(wrong) > 2:          # one of the others ends the page of a browser without a window
+            break
+    assert not wrong, wrong
+    assert len(shapes["files"]) > 85
+
+    file, _ = shapes["files"]["sends"]
+    page.evaluate("([id, name]) => openFilePreview(id, name, 'application/pdf')", [file, "form.pdf"])
+    with page.expect_download(timeout=15000) as taken:
+        page.locator(f"{BODY} .preview-download").click()
+    assert taken.value.suggested_filename.endswith(".pdf")
+
+
+@pytest.mark.parametrize("engine", ["firefox"], indirect=True)
+def test_firefoxs_sandbox_holds_what_a_pdf_would_do(page: Page, engine, shapes):
+    """Firefox shows them all: in the frame's sandbox no script of a PDF opens a box. (mutation: a frame without the
+    sandbox -> the boxes open.)"""
+    if engine == "webkit":
+        pytest.skip("Safari has no frame")
+    boxes = []
+    page.on("dialog", lambda box: (boxes.append(box.message), box.dismiss()))
+    _open_vault(page, shapes["vault"])
+    for name in ("script", "packed", "script of the document", "script in a later version"):
+        page.evaluate("([id, name]) => openFilePreview(id, name, 'application/pdf')",
+                      [shapes["files"][name][0], "a.pdf"])
+        for _ in range(40):
+            seen = share_of(page, page.locator(BODY).screenshot(), PAINTED)
+            if seen >= 0.05:
+                break
+            page.wait_for_timeout(250)
+        assert seen >= 0.05, f"{name!r} is not on the screen"
+        page.wait_for_timeout(500)
+        assert not boxes, (name, boxes)
+
+
+@pytest.mark.parametrize("engine", ["chromium"], indirect=True)
+def test_chrome_asks_before_a_link_in_a_pdf_takes_the_vault_away(page: Page, engine):
+    """Its viewer opens a pressed link in place of the whole vault. The browser asks first, only for a person who is in
+    the PDF: not on a reload or a sign-out from the page. (mutation: leave out the question in app.js -> the vault is
+    gone.)"""
+    if engine == "webkit":
+        pytest.skip("Safari has no frame")
+    asked, away = [], []
+    page.context.route("https://example.com/**", lambda route: (away.append(route.request.url),
+                                                                route.fulfill(status=200, body="away")))
+    page.on("dialog", lambda box: (asked.append(box.type), box.dismiss()))
+
+    def press():
+        box = page.locator(FRAME).bounding_box()
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] * 0.6)
+        page.wait_for_timeout(1500)
+
+    _look_at(page, "link.pdf")
+    assert _red_seen(page, 0.05) >= 0.05, "the PDF is not on the screen"
+    press()
+    assert asked == ["beforeunload"] and not away, (asked, away)
+    expect(page.locator("#file-preview-modal")).to_be_visible()
+    assert "example.com" not in page.url
+
+    # From the page itself nothing is asked.
+    page.locator("#file-preview-title").click()
+    asked.clear()
+    page.reload()
+    expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
+    assert not asked, asked

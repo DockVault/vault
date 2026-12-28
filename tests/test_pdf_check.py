@@ -2,8 +2,8 @@
 
 Chrome and Edge run their PDF viewer in no sandbox, so the preview shows no PDF there that acts by itself or on a press,
 and none that cannot be looked into. The files are made in ``_pdf_shapes.py``; that the bad ones do open a box in the
-real viewer, and that the ordinary ones are seen there, is the page's lane (``test_ui_pdf_check.py``). Here the shipped
-file runs under Node.
+real viewer, and that the ordinary ones are seen there, is the page's lane (``test_ui_pdf_preview.py``). Here the
+shipped file runs under Node.
 """
 from __future__ import annotations
 
