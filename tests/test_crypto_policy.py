@@ -486,6 +486,8 @@ def _imports_of_the_policy(path: Path):
 # is refused unless CRYPTO_REWRAP sets first keys up (rewrap design, section 5); and nobody calls where the list of
 # suites leaves out one a call is encrypted with.
 READERS = {"app/services/hybrid_keys.py", "app/core/calls.py"}
+# The one that only passes on what the policy says: to the host, before it goes back to an older release.
+SAYS = {"app/core/host_compliance.py"}
 
 
 def test_only_the_listed_modules_read_the_policy_to_choose_what_to_write():
@@ -493,7 +495,9 @@ def test_only_the_listed_modules_read_the_policy_to_choose_what_to_write():
     reads it belongs to the release that makes its setting take effect."""
     found = {p.relative_to(ROOT).as_posix() for p in sorted((ROOT / "app").rglob("*.py"))
              if "__pycache__" not in p.parts and list(_imports_of_the_policy(p))}
-    assert found == READERS, found
+    assert found == READERS | SAYS, found
+    said = (ROOT / "app/core/host_compliance.py").read_text(encoding="utf-8")
+    assert said.count("crypto_policy.") == said.count("crypto_policy.stops_going_back(target)") == 1
     reads = (ROOT / "app/services/hybrid_keys.py").read_text(encoding="utf-8")
     assert "crypto_policy.REWRAP" in reads and reads.count("crypto_policy.") == 1
     calls = (ROOT / "app/core/calls.py").read_text(encoding="utf-8")

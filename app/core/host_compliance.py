@@ -140,14 +140,15 @@ def _case_summary(db, case):
 
 def downgrade_blockers(db, target) -> list:
     """What stops this deployment going back to ``target``: each record of data a release older than it cannot
-    read (app/core/data_requirements.py), as {key, requires_at_least, reason, undo}. Empty: nothing does.
+    read (app/core/data_requirements.py), and a list of suites in .env it does not start on
+    (the crypto policy's stops_going_back), as {key, requires_at_least, reason, undo}. Empty: nothing does.
 
     The compliance records' marker is brought in line first, in a transaction of its own (compliance_marker.sync):
     a step of compliance access writes it in its own transaction, and a write that gave up (its lock held past the
     connection's lock_timeout) left a counted row with no marker until the pruner's next pass, up to hours later,
     while this answer, which dockvault.py update reads before a rollback, said nothing stopped it. When the marker
     cannot be written now either, what it would say is named all the same while the records must be kept."""
-    from app.core import compliance_marker, rollback_markers
+    from app.core import compliance_marker, crypto_policy, rollback_markers
     from app.core import data_requirements as dr
     kept = _compliance_marker_in_line(db)
     # The rows of state this release holds and an earlier one would open again, brought in line the same way: one
@@ -165,8 +166,9 @@ def downgrade_blockers(db, target) -> list:
             reason, undo = rollback_markers.texts(key)
             rows += dr.unmet([dr.Requirement(key=key, requires_at_least=rollback_markers.required_version(key),
                                              reason=reason, undo=undo, since=None)], target)
+    listed = crypto_policy.stops_going_back(target)
     return [{"key": r.key, "requires_at_least": r.requires_at_least, "reason": r.reason, "undo": r.undo}
-            for r in rows]
+            for r in rows] + ([listed] if listed else [])
 
 
 def going_back_hints(db, target) -> list:

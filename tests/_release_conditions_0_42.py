@@ -73,7 +73,10 @@ SUMMARY = {
         "again. On a server with one processor core, write cpus: 1.0 for the vault in the compose file of 0.41.0 "
         "before you start it: Docker refuses the two it asks for otherwise. With a media server for group calls, "
         "take CALL_MEDIA=on out of .env and run python dockvault.py start once before going back: 0.41.0 does not "
-        "know it and would leave it running."),
+        "know it and would leave it running. Where CRYPTO_ALLOWED_SUITES in .env is a list, take the names 0.42.0 "
+        "brought out of it before going back (dv-call-half-mlkem1024-p384-v1, dv-call-secret-sha384-gcm-v1, "
+        "dv-call-frame-sframe-gcm-v1, dv-call-check-sha384-v1, dv-mac-vault-receipt-v1): 0.41.0 does not start on a "
+        "name it does not know."),
     "who-works-stays-signed-in": (
         "From 0.42.0 a page somebody works in extends its sign-in by itself, up to 'Stay signed in for at most' (24 "
         "hours by default), and the question whether to stay signed in comes only when nobody has used the page. "

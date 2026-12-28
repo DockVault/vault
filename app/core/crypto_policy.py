@@ -287,6 +287,43 @@ def calls_problem(value) -> Optional[str]:
             f"{ALLOWED_SUITES.upper()} in .env, or set it to {DEFAULT}")
 
 
+# The suites the registry got after SINCE, by their ids, under the release that brought them. A release that reads a list
+# (from SINCE on) does not start on one that names a suite it does not know.
+NEW_SUITES = {
+    # A call's half, its secret, its frames and its check, and the receipt of an opened vault.
+    "0.42.0": ("0x02d1", "0x02d2", "0x0341", "0x0724", "0x0909"),
+}
+
+
+def new_suites(release: str) -> Tuple[str, ...]:
+    """The names of the suites the registry got with ``release``."""
+    return tuple(_registry().by_id(suite).name for suite in NEW_SUITES[release])
+
+
+def stops_going_back(target) -> Optional[dict]:
+    """What the list in CRYPTO_ALLOWED_SUITES does to a way back to ``target``, as one of the host's blockers
+    (app/core/host_compliance.py, downgrade_blockers): it names suites that release does not know, and that release
+    does not start on them. None where the list names none of them, or that release does not read the setting.
+
+    Not a row of the data (rollback_markers.py): the older release stops at the list itself, whatever the data says, and
+    with the names taken out nothing of it is left to undo."""
+    from app.core import data_requirements
+    parse = data_requirements._parse
+    version = parse(target)
+    if version is None or version < parse(SINCE):
+        return None
+    since = {name: release for release in NEW_SUITES if version < parse(release) for name in new_suites(release)}
+    unknown = [name for name in _named(registry.resolve(ALLOWED_SUITES)) if name in since]
+    if not unknown:
+        return None
+    setting, them = ALLOWED_SUITES.upper(), "it" if len(unknown) == 1 else "them"
+    return {"key": "crypto-allowed-suites", "requires_at_least": max((since[name] for name in unknown), key=parse),
+            "reason": f"{setting} in .env names {', '.join(unknown)}. {target} does not know {them}, and does not "
+                      f"start on a list that names {them}.",
+            "undo": f"Take {them} out of that line in .env, or set it to {DEFAULT}, then run python dockvault.py start "
+                    "once. Without them nobody can make a call."}
+
+
 def calls_allowed() -> bool:
     """Whether the policy in force allows every suite a call is encrypted with. A call never goes on with less."""
     return calls_problem(registry.resolve(ALLOWED_SUITES)) is None

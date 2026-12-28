@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -219,6 +220,40 @@ def test_the_way_back_says_what_the_release_before_does_not_read():
     assert "CALL_MEDIA" not in _before(".env.example") and "CALL_MEDIA=" in _text(".env.example")
     assert "take CALL_MEDIA=on out of .env and run python dockvault.py start once before going back" in text
     assert "(`CALL_MEDIA=on`), take the line out and run `python dockvault.py start` once" in notes
+
+
+def test_the_way_back_stops_at_the_suites_the_release_before_does_not_start_on(monkeypatch):
+    """0.41.0 stops its start at a name in CRYPTO_ALLOWED_SUITES that its registry does not have, and the names calls
+    need are such names: the host's answer stops the way back and names them, and the notes and the condition say it
+    before. Mutation: a suite of this release left out of NEW_SUITES, of the condition or of the notes: caught."""
+    from app.core import crypto_policy, data_requirements, host_compliance, rollback_markers
+    here, there = (json.loads(text) for text in (_text("docs/crypto-suites.json"), _before("docs/crypto-suites.json")))
+    known = {suite["name"] for suite in there["suites"]}
+    new = {suite["name"] for suite in here["suites"]} - known
+    assert new == set(crypto_policy.new_suites(rc.INTO)) and set(crypto_policy.call_suites()) & new
+    assert 'return f"{ALLOWED_SUITES}: {name} is not a suite of the registry"' in _before("app/core/crypto_policy.py")
+    back = _text(f"docs/release-notes/{rc.INTO}.md").split("### Going back", 1)[1]
+    for text in (rc.SUMMARY["going-back-to-0-41-0"], back):
+        assert new <= set(re.findall(r"dv-[a-z0-9-]+", text))
+    # Nothing in the data stops it: what is left is the list.
+    monkeypatch.setattr(host_compliance, "_compliance_marker_in_line", lambda db: None)
+    monkeypatch.setattr(rollback_markers, "in_line", lambda db: None)
+    monkeypatch.setattr(data_requirements, "read_requirements", lambda connection: [])
+    vault = types.SimpleNamespace(connection=lambda: None)
+    listed = [suite["name"] for suite in here["suites"] if suite["status"] == "preferred"]
+    monkeypatch.setattr(crypto_policy.registry, "resolve", lambda key: listed)
+    (stop,) = host_compliance.downgrade_blockers(vault, "0.41.0")
+    assert new == set(re.findall(r"dv-[a-z0-9-]+", stop["reason"])) and stop["requires_at_least"] == rc.INTO
+    assert stop["reason"].startswith("CRYPTO_ALLOWED_SUITES in .env names ")
+    assert "0.41.0 does not know them, and does not start on a list that names them." in stop["reason"]
+    assert stop["undo"].startswith("Take them out of that line in .env, or set it to default, then run ")
+    import dockvault
+    assert dockvault.parse_downgrade_blockers({"ok": True, "blockers": [stop]}) == [stop]
+    assert dockvault.undo_advice(stop["undo"], rc.INTO).startswith(f"undo it first, with {rc.INTO} running: Take them")
+    # A release that knows them, one that has no such setting, and a list without them: nothing in the way.
+    assert [host_compliance.downgrade_blockers(vault, v) for v in ("0.42.0", "0.38.0")] == [[], []]
+    monkeypatch.setattr(crypto_policy.registry, "resolve", lambda key: sorted(known))
+    assert host_compliance.downgrade_blockers(vault, "0.41.0") == []
 
 
 def test_what_to_look_at_before_the_update_is_what_the_release_does():
