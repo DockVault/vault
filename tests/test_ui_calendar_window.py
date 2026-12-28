@@ -1754,6 +1754,26 @@ def test_somebody_who_left_is_named_and_can_come_back_until_the_window_closes(wi
     win.says("Can come back")
 
 
+def test_an_event_of_a_deleted_account_is_left_for_good_and_says_so(win, people):
+    """Nobody can let them in again, and it is in no list of the settings. Mutations: the sentence promises a way back,
+    the button stands there and is refused: each caught."""
+    from app.core.models import User
+    id_ = people.save("ada", people.new("ada", "bob", when=[
+        {"day": "2026-12-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}]))
+    with people.w.factory() as db:
+        calendar_gone.person_leaves(db, people.w.ada)           # it is over, so it stays in their calendars
+        db.delete(db.get(User, people.w.ada))
+        db.commit()
+    win.open("bob", id_)
+    win.press("Leave this event")
+    win.says("It goes out of your calendar for good.")
+    expect(win.box.locator(".modal-body")).not_to_contain_text("You can come back")
+    win.press("Leave")
+    win.says("You left this event.")
+    expect(win.box.get_by_role("button", name="Come back")).to_have_count(0)
+    assert people.run("bob", "desk.left()")["events"] == []
+
+
 def test_who_came_back_while_it_was_written_stays_in_it_unless_taken_out_by_hand(win, people):
     id_ = people.save("ada", people.new("ada", "bob", "cyd"))
     people.run("bob", "desk.leave(a)", id_)

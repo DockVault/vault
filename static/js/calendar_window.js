@@ -1292,12 +1292,15 @@
                 + 'come.');
             about.hidden = true;
             all.addEventListener('change', () => { about.hidden = !all.checked; });
+            // With the organiser's account the way back is gone: nobody can be let in any more.
+            const forGood = event.organiser_deleted;
             const more = event.series ? 'You leave the whole series.'
                 : sheet.event.times.length > 1 ? 'You leave all its times.' : null;
             return {
                 title: 'Leave this event?',
-                box: el('div', 'cal-ask', line('It goes out of your calendar, and the organiser sees that you left. '
-                    + 'You can come back in the calendar settings.'),
+                box: el('div', 'cal-ask', line(forGood ? 'It goes out of your calendar for good.'
+                    : 'It goes out of your calendar, and the organiser sees that you left. You can come back in the '
+                        + 'calendar settings.'),
                 more && line(more), el('label', 'checkbox-label', all, el('span', null,
                     `Also remove all other events from ${who}`)), about),
                 foot: [button('btn btn-secondary', () => W.back(), 'Stay'),
@@ -1317,11 +1320,11 @@
                     W.show({
                         title: (sheet.words && sheet.words.title) || 'Event',
                         box: el('div', 'cal-ask', line('You left this event.')),
-                        foot: [button('btn btn-secondary', () => W.run(async () => {
+                        foot: [...(forGood ? [] : [button('btn btn-secondary', () => W.run(async () => {
                             await desk.comeBack(event.id);
                             saved(event.id);
                             await reload(W, event.id, at);
-                        }), 'Come back'), button('btn btn-primary', () => W.close(), 'Close')],
+                        }), 'Come back')]), button('btn btn-primary', () => W.close(), 'Close')],
                     });
                 }), 'Leave')],
             };
