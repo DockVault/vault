@@ -62,7 +62,7 @@ class Tagged(NamedTuple):
 
 
 def _tag(event, mine, own: bool) -> str:
-    """Another value after any change that ``mine``'s person can see, but for another username."""
+    """Another value after any change that ``mine``'s person can see, but for another username or photo."""
     return _words_of_tag(event, mine.mark, own)
 
 

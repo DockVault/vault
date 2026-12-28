@@ -77,11 +77,12 @@ For those who want to know:
 
 - "Cancelled by" and a name stands where the organiser's own text says it. "Cancelled" alone is the server's word: the
   organiser had not unlocked their calendar, or their account was deleted.
-- The answers of people without a passphrase are the server's word, and so are the counts of a vote, that somebody left,
-  that the organiser kept a time, and the time an event had before. Everybody else's answer comes with something that
-  person's key wrote. In an event that only its people can open, the organiser's page says so where that is missing.
-- An event that administrators can read is opened by the server for people who have no passphrase yet. Nothing then
-  proves to them who wrote it.
+- The answers of people without a passphrase are the server's word, also those they gave before they chose one, and so
+  are the counts of a vote, that somebody left, that the organiser kept a time, and the time an event had before. Every
+  other answer comes with something that person's key wrote. In an event that only its people can open, the organiser's
+  page says so where that is missing. In one that administrators can read it says nothing of it.
+- An event that administrators can read is opened by the server for people who have no passphrase yet, or chose it after
+  they were invited. Nothing then proves to them who wrote it.
 - "Show everybody who is invited" hides names and numbers when it is off. Somebody who looks for a time with one of the
   people can still guess from when that person is busy, and who saw the list before may remember it.
 - Until a vote is over, each of its times counts as "maybe" for whoever said yes to it when others look for a time.

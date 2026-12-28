@@ -64,6 +64,8 @@ def test_the_guide_says_what_the_calendar_takes_from_the_server_as_the_pages_do_
     assert '"Cancelled by" and a name stands where the organiser' in section and "`Cancelled by ${" in window
     assert '"Show everybody who is invited" hides names' in section and "'Show everybody who is invited'" in form
     for said in ("The answers of people without a passphrase are the server's word",
+                 "also those they gave before they chose one",
+                 "In one that administrators can read it says nothing of it",
                  "guess from when that person is busy", 'each of its times counts as "maybe"'):
         assert said in section, said
     for page in (ROOT / "static" / "js").glob("calendar*.js"):
