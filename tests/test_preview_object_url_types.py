@@ -137,6 +137,10 @@ LIFTED = "\n".join([
     _block("async function previewInMemory(response,", "\n}\n"),
     _block("function zkPlainSize(stored) {", "\n}\n"),
     _block("function _renderNoInlinePreview(bodyEl) {", "\n}\n"),
+    # Where a PDF is shown, and what holds it.
+    _block("function _previewNote(said, hint, action) {", "\n}\n"),
+    _block("function _pdfPlace(mayKeep) {", "\n}\n"),
+    _block("async function pdfPreview(blob, name, hint, mayKeep) {", "\n}\n"),
     # The headers the preview sends its request with.
     _block("function authHeaders(token) {", "\n}\n"),
     # What it takes of the page when it is opened.
@@ -168,7 +172,7 @@ global.FileReader = class { readAsDataURL(b) { b.arrayBuffer().then((buf) => {
   this.result = 'data:' + b.type + ';base64,' + Buffer.from(buf).toString('base64'); this.onload(); }); } };
 URL.createObjectURL = (b) => { minted.push(b.type); return 'blob:https://vault/' + minted.length; };
 URL.revokeObjectURL = () => {};
-global.navigator = { pdfViewerEnabled: true };
+global.navigator = { pdfViewerEnabled: true, vendor: 'Google Inc.' };
 global.window = {};
 const API_BASE = 'https://vault', authToken = 't';
 const state = { currentVault: { id: 'v1', has_password: false, type: 'standard' }, currentFiles: [] };
@@ -219,7 +223,8 @@ MIMES = ["", "image/png", "IMAGE/PNG", "image/svg+xml", "image/svg", "IMAGE/SVG+
          "application/vnd.ms-excel", "application/webbundle"]
 EXTS = ["png", "svg", "html", "xhtml", "xml", "mp4", "mp3", "pdf", "txt", "bin", "avif", "webm", "sql", "php", "go",
         "toml", None]
-PAGE = '<html xmlns="http://www.w3.org/1999/xhtml"><script>document.title="ran"</script></html>'
+# A page that is a PDF by its first bytes too, so that no file of the walk is told apart by them.
+PAGE = '%PDF-1.4 <html xmlns="http://www.w3.org/1999/xhtml"><script>document.title="ran"</script></html>'
 
 
 WALK = (
@@ -230,6 +235,7 @@ WALK = (
     "for (const mime of MIMES) for (const ext of EXTS) {\n"
     "  const size = big ? 3 * 1024 * 1024 : PAGE.length;\n"
     "  const bytes = big ? Buffer.alloc(size, 'a') : Buffer.from(PAGE);\n"
+    "  if (big) bytes.write('%PDF-');\n"
     "  const r = await run(ext ? 'file.' + ext : 'file', mime, size, zk, bytes, download);\n"
     "  delete r.urls; r.previewOnly = fetched.every((u) => String(u).endsWith('/preview'));\n"
     "  r.none = bodyEl.children.some((c) => String(c.className || '').split(' ').includes('preview-none'));\n"
@@ -374,7 +380,7 @@ def test_each_kind_still_shows_and_is_minted_under_its_own_type():
         "o.zkSvg = await run('a.svg', '', 1, true, b);\n"
         "o.mp4 = await run('a.mp4', 'application/xhtml+xml', 1, false, b);\n"
         "o.mp3 = await run('a.mp3', 'audio/mpeg', 1, false, b);\n"
-        "o.pdf = await run('a.pdf', 'application/x-pdf+xml', 1, false, b);\n"
+        "o.pdf = await run('a.pdf', 'application/x-pdf+xml', 1, false, Buffer.from('%PDF-1.4'));\n"
         "o.text = await run('a.txt', 'text/html', 1, false, b);\n"
         "o.none = await run('a.bin', 'application/xhtml+xml', 1, false, b);\n"
         "process.stdout.write(JSON.stringify(o));")
@@ -422,12 +428,58 @@ def test_closing_the_preview_drops_what_it_drew():
 
 def test_every_object_url_in_the_preview_takes_a_type_of_its_own():
     """A new mint added to the preview must take one of the two typed forms, never the bytes' own."""
-    args = re.findall(r"URL\.createObjectURL\((.*?)\);", PREVIEW, flags=re.S)
+    pdf = _block("async function pdfPreview(blob, name, hint, mayKeep) {", "\n}\n")
+    args = re.findall(r"URL\.createObjectURL\((.*?)\);", PREVIEW + pdf, flags=re.S)
     allowed = {
         "new Blob([blob], { type: _previewBlobType('image', type, ext) })",
-        "new Blob([blob], {\n                type: isPdf ? 'application/pdf' : _previewBlobType(tag, type, ext) })",
+        "new Blob([blob], { type: _previewBlobType(tag, type, ext) })",
+        "new Blob([blob], { type: 'application/pdf' })",
     }
-    assert len(args) == 2 and set(args) == allowed, args
+    assert len(args) == 3 and set(args) == allowed, args
+
+
+def test_a_pdf_is_held_as_each_browser_can_hold_it_and_by_nobody_who_may_not_keep_it():
+    """Chrome does not start its PDF viewer in a sandboxed frame, so there alone the frame has no sandbox; elsewhere it
+    keeps it. Safari refuses the frame: a link opens the PDF in a tab, only for a person who may download it."""
+    out = _walk("""
+        const pdf = Buffer.from('%PDF-1.4'), o = {};
+        const texts = (el) => [el.textContent, ...(el.children || []).flatMap(texts)].filter(Boolean);
+        const show = async (vendor, download, bytes = pdf, name = 'a.pdf', type = 'application/pdf') => {
+            Object.assign(navigator, { vendor });
+            const r = await run(name, type, 8, false, bytes, download);
+            const node = bodyEl.children[0], held = node && node.tagName === 'iframe' ? node
+                : ((node && node.children) || []).find((c) => c.tagName === 'a') || null;
+            return { fetched: r.fetched, minted: r.minted, branch: r.branch, failures: r.failures,
+                held: held && [held.tagName, held.tagName === 'a' ? held.href : held.src, held.attrs.sandbox || null,
+                               held.target || null, held.rel || null], text: texts(bodyEl) };
+        };
+        const APPLE = 'Apple Computer, Inc.', CHROME = 'Google Inc.';
+        for (const [who, vendor] of [['chrome', CHROME], ['firefox', ''], ['safari', APPLE]]) {
+            o[who] = await show(vendor, true); o[who + 'Look'] = await show(vendor, false);
+        }
+        // A page or a drawing that only calls itself a PDF, by its name or by its type.
+        o.page = await show(CHROME, true, Buffer.from('<html><script>1</script></html>'));
+        o.typed = await show(CHROME, false, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), 'drawing');
+        // The PDF's first bytes may stand a little into the file.
+        o.later = await show(CHROME, true, Buffer.from('x'.repeat(900) + '%PDF-1.4'));
+        o.tooLate = await show(CHROME, true, Buffer.from('x'.repeat(1024) + '%PDF-1.4'));
+        process.stdout.write(JSON.stringify(o));""")
+    assert not [r for r in out.values() if r["failures"]], out
+    url, sandbox = "blob:https://vault/1", "allow-same-origin allow-scripts"
+    assert out["chrome"]["held"] == ["iframe", url, None, None, None], out
+    # Without its bar, Chrome's viewer has no Save and no Print.
+    assert out["chromeLook"]["held"] == ["iframe", url + "#toolbar=0", None, None, None], out
+    assert out["firefox"]["held"] == out["firefoxLook"]["held"] == ["iframe", url, sandbox, None, None], out
+    assert out["safari"]["held"] == ["a", url, None, "_blank", "noopener"], out
+    assert out["safari"]["text"] == ["This browser opens PDF files in a tab of their own.", "Open in a new tab"], out
+    looked = out["safariLook"]
+    assert (looked["held"], looked["branch"], looked["fetched"], looked["minted"]) == (None, "pdf-not-inline", 0, [])
+    for name in ("chrome", "chromeLook", "firefox", "firefoxLook", "safari", "later"):
+        assert out[name]["minted"] == ["application/pdf"], (name, out[name])
+    for name, hint in (("page", "Use Download to save it."), ("typed", "This sign-in cannot download files."),
+                       ("tooLate", "Use Download to save it.")):
+        assert out[name]["held"] is None and out[name]["minted"] == [], (name, out[name])
+        assert out[name]["text"] == ["This file calls itself a PDF, but it is not one.", hint], (name, out[name])
 
 
 def test_without_the_download_a_document_is_shown_as_its_text_and_read_from_the_preview_route():
@@ -537,6 +589,7 @@ global.fetch = async () => ({ ok: false, status: 206, body: null,
         _block("function _previewSaveHint(withDownload) {", "\n}\n"),
         _block("function _renderNoInlinePreview(bodyEl) {", "\n}\n"),
         _block("function _renderPreviewTooLarge(bodyEl, fsize) {", "\n}\n"),
+        _block("function _previewNote(said, hint, action) {", "\n}\n"),
         _block("function _renderPdfNotInline(bodyEl) {", "\n}\n"),
         _block("const TEXT_WINDOW_FETCH_BYTES", ";"),
         _block("async function _renderTextWindow(", "\n}\n"),

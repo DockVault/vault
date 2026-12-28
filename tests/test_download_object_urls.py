@@ -161,8 +161,9 @@ OBJECT_ADDRESSES = {
     "app.js": [
         "await resp.blob()",
         "new Blob([blob], { type: 'application/octet-stream' })",
+        "new Blob([blob], { type: 'application/pdf' })",       # pdfPreview, for compliance.js's viewer too
         "new Blob([blob], { type: _previewBlobType('image', type, ext) })",
-        "new Blob([blob], {\n                type: isPdf ? 'application/pdf' : _previewBlobType(tag, type, ext) })",
+        "new Blob([blob], { type: _previewBlobType(tag, type, ext) })",
     ],
     "chat.js": [
         "new Blob([blob], { type: raster })",
@@ -170,7 +171,6 @@ OBJECT_ADDRESSES = {
     ],
     "compliance.js": [
         "new Blob([blob], { type: viewerBlobType('image', type) })",
-        "new Blob([blob], { type: 'application/pdf' })",
         "new Blob([blob], { type: viewerBlobType(type.startsWith('video/') ? 'video' : 'audio', type) })",
         "new Blob([blob], { type: 'application/zip' })",
     ],

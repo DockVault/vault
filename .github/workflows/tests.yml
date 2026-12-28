@@ -1506,12 +1506,13 @@ jobs:
           set -euo pipefail
           python -m pytest tests/test_ui_group_calls_encrypted.py tests/test_ui_calls_check.py \
             tests/test_ui_calls_page_of_before.py tests/test_ui_messages_under_the_account_menu.py \
-            tests/test_ui_notices_outlast_the_session.py -k "firefox or test_ui_group_calls_encrypted" \
+            tests/test_ui_notices_outlast_the_session.py tests/test_ui_pdf_preview.py \
+            -k "firefox or test_ui_group_calls_encrypted" \
             --maxfail=5 --durations=10 --junitxml=firefox-junit.xml
           python .github/scripts/tests_ran.py firefox-junit.xml \
             tests/test_ui_group_calls_encrypted.py tests/test_ui_calls_check.py \
             tests/test_ui_calls_page_of_before.py tests/test_ui_messages_under_the_account_menu.py \
-            tests/test_ui_notices_outlast_the_session.py
+            tests/test_ui_notices_outlast_the_session.py tests/test_ui_pdf_preview.py
 
       - name: Keep the picture of a failed browser test
         if: failure()

@@ -2251,12 +2251,16 @@
             img.src = WS.url;
             stage.appendChild(img);
         } else if (isPdf) {
-            WS.url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
-            const frame = el('iframe', 'cmp-viewer-frame');
-            frame.title = fileLabel(f);
-            frame.setAttribute('sandbox', 'allow-same-origin allow-scripts');
-            frame.src = WS.url;
-            stage.appendChild(frame);
+            const ws = WS;
+            // Not to keep: a copy leaves the case through an export, which is recorded.
+            const pdf = await pdfPreview(blob, fileLabel(f), 'Export it to keep a copy.', false);
+            if (WS !== ws || seq !== WS.seq) {
+                if (pdf.url) URL.revokeObjectURL(pdf.url);
+                return;
+            }
+            WS.url = pdf.url;
+            pdf.node.classList.add(pdf.node.tagName === 'IFRAME' ? 'cmp-viewer-frame' : 'cmp-viewer-why');
+            stage.appendChild(pdf.node);
         } else if (type.startsWith('video/') || type.startsWith('audio/')) {
             WS.url = URL.createObjectURL(new Blob([blob], { type: viewerBlobType(type.startsWith('video/') ? 'video' : 'audio', type) }));
             const media = el(type.startsWith('video/') ? 'video' : 'audio', 'cmp-viewer-media');

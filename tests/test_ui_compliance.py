@@ -27,6 +27,7 @@ from playwright.sync_api import Browser, Page, expect
 from _account_change_helpers import psql
 from _auditor_helpers import compliance_receipt, forget_grants, grant_right, new_auditor_account, two_admins
 from _owner_notice_helpers import CASE_TEXT, approved_case, forget_cases, owner_with_vault
+from _pdf_files import PRETENDERS, RAN as RAN_IN_A_PDF, browser_with_a_pdf_viewer, pdf, share_of_red
 from conftest import BASE_URL
 
 pytestmark = pytest.mark.ui
@@ -704,3 +705,60 @@ def test_a_page_stored_as_a_picture_or_a_video_never_runs_from_the_viewers_addre
         assert _errors(page) == [], _errors(page)
     finally:
         _close(page)
+
+
+@pytest.fixture(scope="module")
+def pdf_world(admin):
+    """A case on a vault that holds a PDF, and a page behind a PDF's first bytes."""
+    with two_admins(admin) as admins:
+        uma, uma_c, codes = new_auditor_account(admin)
+        grant_right(admins, uma["id"])
+        olga, olga_c, vid = owner_with_vault(admin)
+        _upload(olga_c, vid, "a-report.pdf", pdf(), "application/pdf")
+        _upload(olga_c, vid, "b-page.pdf", PRETENDERS["both.pdf"], "application/pdf")
+        case = approved_case(admins, (uma, uma_c, codes), [vid])
+        try:
+            yield {"uma": uma, "codes": codes, "case": case}
+        finally:
+            forget_cases([case["id"]], [vid])
+            forget_grants(uma["id"])
+
+
+def test_a_pdf_is_seen_in_the_auditors_viewer_and_a_page_that_calls_itself_one_runs_nothing(
+        playwright, browser_name, pdf_world):
+    browser = browser_with_a_pdf_viewer(playwright, browser_name)
+    page = _page(browser, "v2")
+    asked = []
+    page.on("request", lambda r: asked.append(r.url))
+    try:
+        _login(page, pdf_world["uma"], pdf_world["codes"])
+        _compliance(page)
+        page.locator(f'.cmp-case-row[data-case-id="{pdf_world["case"]["id"]}"]').click()
+        page.locator(".cmp-open-ws").click()
+        rows, stage = page.locator(".cmp-file-row"), page.locator(".cmp-ws-viewer .cmp-viewer-stage")
+        expect(rows).to_have_count(2, timeout=15000)
+        frame = stage.locator("iframe.cmp-viewer-frame")
+        for index in (0, 1):
+            rows.nth(index).click()
+            expect(stage.locator(".cmp-watermark")).to_be_visible(timeout=15000)
+            if browser_name == "webkit":                        # it refuses the frame, and a tab has no watermark
+                expect(stage).to_contain_text("This browser can't show PDFs inside the page.")
+                expect(stage).to_contain_text("Export it to keep a copy.")
+                assert stage.locator("iframe, a").count() == 0
+                continue
+            expect(frame).to_have_count(1)
+            # Chrome's viewer without its bar, so without its Save; the others know no such word and show it.
+            assert (frame.get_attribute("src") or "").endswith("#toolbar=0") is (browser_name == "chromium")
+            if index == 0:
+                for _ in range(40):
+                    seen = share_of_red(page, stage.screenshot())
+                    if seen >= 0.05:
+                        break
+                    page.wait_for_timeout(250)
+                assert seen >= 0.05, "the PDF is not on the screen"
+                assert _errors(page) == [], _errors(page)       # Firefox's viewer tells of a broken PDF, the next one
+        page.wait_for_timeout(1000)
+        assert page.title() != RAN_IN_A_PDF and not [url for url in asked if RAN_IN_A_PDF in url]
+    finally:
+        _close(page)
+        browser.close()

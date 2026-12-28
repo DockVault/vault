@@ -102,7 +102,7 @@ def test_the_viewer_makes_each_address_under_a_type_of_its_kind_that_is_never_a_
 
 def test_every_address_the_compliance_page_makes_has_a_type_it_chose():
     """No object address is made from an answer's blob as it came: each is re-made under the viewer's checked type,
-    or under the one fixed type that route always answers with."""
+    or under the one fixed type that route always answers with. A PDF's is made by the file preview's own function."""
     js = COMPLIANCE_JS.read_text(encoding="utf-8")
     calls = re.findall(r"URL\.createObjectURL\((.*?)\);", js)
     assert calls, "the viewer no longer makes object addresses: update this test"
@@ -110,9 +110,12 @@ def test_every_address_the_compliance_page_makes_has_a_type_it_chose():
         re.compile(r"^new Blob\(\[blob\], \{ type: viewerBlobType\('image', type\) \}\)$"),
         re.compile(r"^new Blob\(\[blob\], \{ type: viewerBlobType\(type\.startsWith\('video/'\) \? 'video' : "
                    r"'audio', type\) \}\)$"),
-        re.compile(r"^new Blob\(\[blob\], \{ type: 'application/pdf' \}\)$"),
         re.compile(r"^new Blob\(\[blob\], \{ type: 'application/zip' \}\)$"),
     )
     for call in calls:
         assert any(p.match(call) for p in allowed), call
-    assert len(calls) == 4, calls
+    assert len(calls) == 3, calls
+    # Nor does it draw a frame of its own: what may stand in a PDF's frame is decided in one place
+    # (tests/test_preview_object_url_types.py). Nobody keeps a copy from there: that is what a recorded export is for.
+    assert "iframe'" not in js and re.findall(r"pdfPreview\((.*)\);", js) == [
+        "blob, fileLabel(f), 'Export it to keep a copy.', false"], js.count("pdfPreview")

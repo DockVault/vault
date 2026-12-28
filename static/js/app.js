@@ -24109,18 +24109,75 @@ function _renderPreviewTooLarge(bodyEl, fsize) {
     bodyEl.replaceChildren(wrap);
 }
 
-// A browser with no inline PDF viewer (Chrome on Android, for one) paints an empty frame for a PDF.
-// Say so, and point at Download where there is one, instead of fetching a file the page cannot show.
-function _renderPdfNotInline(bodyEl) {
+// What a preview says in place of a file, with a button below it where there is one to press.
+function _previewNote(said, hint, action) {
     const wrap = document.createElement('div');
     wrap.className = 'preview-none text-center text-secondary p-xl';
     const p1 = document.createElement('p');
-    p1.textContent = "This browser can't show PDFs inside the page.";
-    const p2 = document.createElement('p');
-    p2.className = 'text-sm';
-    p2.textContent = _previewSaveHint('Use Download to open it in your PDF app.');
-    wrap.append(p1, p2);
-    bodyEl.replaceChildren(wrap);
+    p1.textContent = said;
+    wrap.append(p1);
+    if (hint) {
+        const p2 = document.createElement('p');
+        p2.className = 'text-sm';
+        p2.textContent = hint;
+        wrap.append(p2);
+    }
+    if (action) wrap.append(action);
+    return wrap;
+}
+
+// A browser with no inline PDF viewer (Chrome on Android, for one) paints an empty frame for a PDF.
+// Say so, and point at Download where there is one, instead of fetching a file the page cannot show.
+function _renderPdfNotInline(bodyEl) {
+    bodyEl.replaceChildren(_previewNote("This browser can't show PDFs inside the page.",
+        _previewSaveHint('Use Download to open it in your PDF app.')));
+}
+
+// Where this browser can show a PDF: in a frame of the page, in a tab of its own, or nowhere (null).
+// Safari, and every browser on an iPhone, refuses the frame: a PDF made here takes over the page's own rule that nobody
+// may put the vault in a frame (frame-ancestors), and there it counts for our own frame too. In a tab the PDF can be
+// saved, so a person who may not keep the file (`mayKeep`) is not given one.
+function _pdfPlace(mayKeep) {
+    if (navigator.pdfViewerEnabled === false) return null;
+    if (navigator.vendor !== 'Apple Computer, Inc.') return 'frame';
+    return mayKeep ? 'tab' : null;
+}
+
+// A PDF as the page shows it: {url, node}, the address made for it (null: none was) and what to draw. The auditor's
+// viewer (compliance.js) shows its PDFs with it too.
+// The address is made here under the one type application/pdf, never under a type the file was stored with or the
+// server answered with, so it can only ever be read as a PDF: a page or a script in a file that calls itself one is
+// not run. A file without a PDF's first bytes gets no address at all.
+async function pdfPreview(blob, name, hint, mayKeep) {
+    const start = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
+    if (!String.fromCharCode(...start).includes('%PDF-')) {
+        return { url: null, node: _previewNote('This file calls itself a PDF, but it is not one.', hint) };
+    }
+    const place = _pdfPlace(mayKeep);
+    if (!place) return { url: null, node: _previewNote("This browser can't show PDFs inside the page.", hint) };
+    const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+    if (place === 'tab') {
+        const open = document.createElement('a');
+        open.className = 'btn btn-primary preview-open-pdf';
+        open.href = url;
+        open.target = '_blank';
+        open.rel = 'noopener';
+        open.textContent = 'Open in a new tab';
+        return { url, node: _previewNote('This browser opens PDF files in a tab of their own.', '', open) };
+    }
+    const frame = document.createElement('iframe');
+    frame.className = 'preview-frame';
+    frame.title = name;
+    if (navigator.vendor === 'Google Inc.') {
+        // Chrome, Edge and their kin do not start their PDF viewer in a sandboxed frame, whatever the sandbox allows:
+        // it stayed a grey box. So this frame has none there. Without its bar the viewer offers no Save and no Print.
+        frame.src = mayKeep ? url : url + '#toolbar=0';
+    } else {
+        // Elsewhere the viewer works in a sandbox, which keeps a link in the PDF from taking the whole page with it.
+        frame.setAttribute('sandbox', 'allow-same-origin allow-scripts');
+        frame.src = url;
+    }
+    return { url, node: frame };
 }
 
 // Preview a big Standard-vault text file from just its first window: fetch the leading bytes with a
@@ -24311,7 +24368,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
             _renderPreviewTooLarge(bodyEl, _fsize);
             return;
         }
-        if ((_mt0.includes('pdf') || _ext0 === 'pdf') && navigator.pdfViewerEnabled === false) {
+        if ((_mt0.includes('pdf') || _ext0 === 'pdf') && !_pdfPlace(mayDownload)) {
             _renderPdfNotInline(bodyEl);
             return;
         }
@@ -24416,25 +24473,22 @@ async function openFilePreview(fileId, fileName, mime, src) {
             bodyEl.classList.add('preview-has-image');
             bodyEl.replaceChildren(wrap);
             setupImageZoom(img, wrap, controls);
-        } else if (isPdf || isVideo || isAudio) {
-            const tag = isPdf ? 'iframe' : isVideo ? 'video' : 'audio';
-            const el = document.createElement(tag);
-            // A PDF goes only to the browser's isolated PDF viewer under a fixed application/pdf;
-            // a stored HTML, XHTML or SVG type would otherwise make the frame a scriptable page.
-            _previewUrl = URL.createObjectURL(new Blob([blob], {
-                type: isPdf ? 'application/pdf' : _previewBlobType(tag, type, ext) }));
-            el.src = _previewUrl;
-            if (isPdf) {
-                el.className = 'preview-frame'; el.title = fileName;
-                // Sandbox the PDF frame. A blob: URL is origin-scoped, so an
-                // opaque-origin sandbox would break it; allow-same-origin + allow-scripts keep the
-                // browser's own PDF viewer working while still dropping forms / popups / top-navigation.
-                // The fixed application/pdf blob type above is what actually closes the script-execution
-                // vector; this is defence in depth.
-                el.setAttribute('sandbox', 'allow-same-origin allow-scripts');
+        } else if (isPdf) {
+            const pdf = await pdfPreview(blob, fileName, _previewSaveHint('Use Download to save it.'), mayDownload);
+            if (!shown()) {
+                if (pdf.url) URL.revokeObjectURL(pdf.url);
+                return;
             }
-            else if (isVideo) { el.className = 'preview-media'; el.controls = true; }
-            else { el.controls = true; el.style.width = '100%'; }
+            _previewUrl = pdf.url;
+            bodyEl.replaceChildren(pdf.node);
+        } else if (isVideo || isAudio) {
+            const tag = isVideo ? 'video' : 'audio';
+            const el = document.createElement(tag);
+            _previewUrl = URL.createObjectURL(new Blob([blob], { type: _previewBlobType(tag, type, ext) }));
+            el.src = _previewUrl;
+            el.controls = true;
+            if (isVideo) el.className = 'preview-media';
+            else el.style.width = '100%';
             bodyEl.replaceChildren(el);
         } else if (_previewTextAlone(kinds)) {
             _renderPreviewTooLarge(bodyEl, blob.size);      // the answer did not say its size
