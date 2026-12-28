@@ -512,6 +512,49 @@ out({ offers: said('signal offer', at).length, sockets: said('socket', at).lengt
     assert got == {"offers": 1, "sockets": 1, "going": True}
 
 
+def _ranks(texts):
+    return [[int(rank) for rank in re.findall(r"candidate:\S+ \d+ \S+ (\d+)", text)] for text in texts]
+
+
+@pytest.mark.parametrize("kind", ["pair", "group"])
+def test_what_a_page_says_of_its_addresses_carries_the_ranks_for_the_other_side(kind):
+    """In its texts and one by one: those of the second network, which Firefox ranks lower, stand above the first."""
+    got = _node(f"const kind = '{kind}';" + """
+const src = text(kind === 'pair' ? 'calls.js' : 'group_calls.js');
+const made = [];
+const names = Object.assign({ window: win, C: { config: {} }, G: { config: {} }, CallKeys: { fingerprintIn: () => 'F' },
+    sendState() {}, render() {}, onConnection() {}, connections: 0, closePeer() {},
+    RTCPeerConnection: function () { return { createDataChannel: () => ({}) }; },
+    MediaStream: function () {},
+    sendCandidate: (call, data) => made.push(data.candidate.candidate),
+    send: (call, peer, data) => (data.candidates || [{ candidate: data.sdp }]).forEach((c) => made.push(c.candidate)),
+}, clock);
+const own = '    function ownText(';
+const code = kind === 'pair'
+    ? part(src, '    function makePeer(call, certificate) {', '    function shownTrack(call) {')
+        + part(src, own, '    // The call goes over this connection from') + 'return { makePeer, ownText };'
+    : part(src, '    function addPeer(call, userId, device, offerer, certificate) {',
+           '    function releasePeer(call, userId) {')
+        + part(src, own, '    // The side that answers: a pair not connected') + 'return { addPeer, ownText };';
+const page = run(names, code);
+const call = { people: new Map(), known: new Map(), early: new Map() };
+if (kind === 'group') page.addPeer(call, 'u', 'd', false, {});
+const peer = kind === 'group' ? call.people.get('u') : page.makePeer(call, {});
+const { pc } = peer;
+Object.assign(call, { pc });
+const one = (rank) => `candidate:1 1 udp ${rank} 192.0.2.1 5000 typ host`;
+for (const [name, first, later] of [['a', 2122252543, 1686052863], ['b', 2122187007, 1685987327]]) {
+    pc.localDescription = { sdp: `a=ice-ufrag:${name}\\r\\na=${one(first)}\\r\\n` };
+    made.push(page.ownText(kind === 'pair' ? { pc, fingerprint: 'F' } : peer));
+    pc.onicecandidate({ candidate: { toJSON: () => ({ candidate: one(later), usernameFragment: name }) } });
+    await pass(300);
+}
+out(made);
+""")
+    first, first_late, second, second_late = [ranks[0] for ranks in _ranks(got)]
+    assert len(got) == 4 and first_late < first < second_late < second, got
+
+
 def test_an_offer_with_new_addresses_goes_once_they_are_found_and_those_found_later_after_it():
     """An address named after the offer only can come after the first packet from it, and the other browser may then
     leave the new way alone for seconds. The second search does not end: the offer waits a moment for it, not longer."""

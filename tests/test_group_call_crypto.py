@@ -508,6 +508,40 @@ out([tries, vault.complete]);""")
     assert got[1] is True
 
 
+def test_the_addresses_of_another_network_rank_above_the_old_ones_in_an_offer_and_in_its_answer():
+    """As both browsers do, each search has a name of its own, and Firefox gives a new network a lower rank."""
+    got = run("""
+const ranks = [];
+let search = 0;
+const look = (one) => {
+    const { createOffer, createAnswer } = one.pc;
+    const named = (make) => async (...how) => {
+        const text = await make.apply(one.pc, how);
+        search += 1;
+        const rank = 2122252543 - (search - 1) * 65536;
+        const lines = [`a=ice-ufrag:s${search}`, `a=candidate:1 1 udp ${rank} 192.0.2.1 9 typ host`, ''];
+        return { ...text, sdp: text.sdp + lines.join('\\r\\n') };
+    };
+    Object.assign(one.pc, { createOffer: named(createOffer), createAnswer: named(createAnswer) });
+};
+const [ada, ben] = await join('ada', 'ben');
+const [two, one] = [ben.to('ada'), ada.to('ben')];
+[one, two].forEach(look);
+vault.change = (tab, ev) => {
+    if (ev.signal && ev.signal.sdp) ranks.push([ev.signal.type, Number(/ udp (\\d+) /.exec(ev.signal.sdp)[1])]);
+    return ev;
+};
+for (let k = 0; k < 3; k += 1) {
+    two.tries += 1;
+    await ben.mesh.offersAgain(two, two.tries);
+    await vault.quiet();
+}
+out([ranks, vault.complete]);""")
+    offers, answers = ([rank for kind, rank in got[0] if kind == one] for one in ("offer", "answer"))
+    assert len(offers) == len(answers) == 3 and got[1] is True, got
+    assert offers == sorted(set(offers)) and answers == sorted(set(answers)), got
+
+
 def test_an_answer_to_an_offer_replaced_since_is_left():
     got = run("""
 const [ada, ben] = await join('ada', 'ben');

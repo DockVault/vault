@@ -4,7 +4,8 @@
   after one second of silence the other side is asked, once, for a sign of life.
 - A device going offline, coming back or changing networks is told at once; a new guess of the network's speed is not.
 - An answered sign of life counts for a person without a microphone; a connection that carries no sound is noticed.
-- An offer for another network names the addresses this device has there, and waits a moment for them at most.
+- An offer for another network names the addresses this device has there, and waits a moment for them at most. They
+  rank above those of the network before, as the other browser tries no way below the one it uses for a while.
 - A connection is made anew at once the first time, then ever later, and not without end.
 - The panel says the connection is lost, for how long, and is read out once, not every second.
 The two kinds of calls act on it in real browsers in tests/test_ui_calls_reconnect.py.
@@ -254,6 +255,69 @@ const browser = (found, ends) => {
     assert none[0] == "new" and none[1] < 290, got
     assert all(asked == [{"iceRestart": True}] and left == 0 for _text, _ms, asked, left in got["went"])
     assert got["broken"] == ["closed", 0]
+
+
+RANKS = """
+const text = (name, ranks) => ['v=0', `a=ice-ufrag:${name}`, 'a=remote-candidates:1 192.0.2.9 2122252543',
+    ...ranks.map((r, i) => `a=candidate:${i} 1 udp ${r} 192.0.2.${i} 5000 typ host generation 0 ufrag ${name}`),
+    ''].join('\\r\\n');
+const alone = (r, i = 0) => `candidate:${i} 1 UDP ${r} 192.0.2.${i} 5000 typ host`;
+const of = (said) => Array.from(said.matchAll(/candidate:\\S+ \\d+ \\S+ (\\d+) /g), (m) => Number(m[1]));
+"""
+
+
+# What browsers say, the best first: this device's address on two adapters, over TCP, behind a router, of a relay.
+@pytest.mark.parametrize("before, after", [
+    pytest.param([2122252543, 2105524479, 1686052863, 92217343], [2122187007, 2105458943, 1685987327, 92216831],
+                 id="firefox"),
+    pytest.param([2122262783, 2122260223, 1518283007, 1686052607, 41885695], [2122194687, 1518217471, 41885439],
+                 id="chromium"),
+    pytest.param([2122260223], [1686052607, 41885439, 8331263], id="to a network that translates"),
+])
+def test_the_addresses_of_another_network_rank_above_those_before_in_the_order_of_the_browser(before, after):
+    got = _node(RANKS + f"const [before, after] = [{before}, {after}];" + """
+const pc = {};
+const first = N.ranked(pc, text('one', before));
+const later = N.ranked(pc, text('two', after));
+out({ first: of(first), later: of(later), again: N.ranked(pc, text('two', after)) === later,
+    late: of(N.ranked(pc, alone(before[0]), 'one')), alone: after.map((r) => of(N.ranked(pc, alone(r), 'two'))[0]),
+    other: of(N.ranked({}, text('two', after))),
+    // Nothing but the ranks is another one: put back, the text is what the browser said.
+    same: after.reduce((t, r, i) => t.replace(` ${of(later)[i]} `, ` ${r} `), later) === text('two', after) });
+""")
+    assert min(got["later"]) > max(got["first"]), got
+    order = [sorted(range(len(ranks)), key=ranks.__getitem__) for ranks in (before, after)]
+    assert [sorted(range(len(r)), key=r.__getitem__) for r in (got["first"], got["later"])] == order, got
+    assert len(set(got["first"])) == len(before) and len(set(got["later"])) == len(after), got
+    # Said again, or by itself, an address has the rank it had; and each connection counts its own searches.
+    assert got["again"] and got["late"] == got["first"][:1] and got["alone"] == got["later"] and got["same"], got
+    assert max(got["other"]) < min(got["later"]), got
+    # A way nobody named, learned from a packet, stands above all of them: Firefox and Chromium give it these. One that
+    # goes by the other browser's own relay stands below all of them (Firefox, Chromium).
+    assert max(92217343, 58662911) < min(got["first"]) and max(got["later"]) < min(1853751551, 1845501695), got
+
+
+def test_an_address_said_without_the_name_of_its_search_belongs_to_the_text_of_now():
+    got = _node(RANKS + """
+const pc = { localDescription: { sdp: text('one', []) } };
+const first = of(N.ranked(pc, alone(2122252543)))[0];
+pc.localDescription = { sdp: text('two', []) };
+out([first, of(N.ranked(pc, alone(2122187007)))[0], of(N.ranked(pc, text('two', [2122187007])))[0],
+    N.ranked(pc, '', 'two'), N.ranked({}, alone(5)).length > 0]);
+""")
+    assert got[0] < got[1] == got[2] and got[3:] == ["", True], got
+
+
+def test_ranks_stay_valid_however_often_a_device_changes_networks():
+    got = _node(RANKS + """
+const pc = {};
+const all = [];
+for (let i = 0; i < 3000; i += 1) all.push(of(N.ranked(pc, text(`s${i}`, [2147483647, 1]))));
+let falls = 0;
+all.forEach((ranks, i) => { if (i && ranks[1] <= all[i - 1][0]) falls += 1; });
+out({ most: Math.max(...all.flat()), least: Math.min(...all.flat()), falls });
+""")
+    assert 6 * 2 ** 24 < got["least"] and got["most"] < 110 * 2 ** 24 and got["falls"] == 3, got
 
 
 def test_the_wait_for_a_connection_ends_as_soon_as_this_page_closes_it():
