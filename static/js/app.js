@@ -21300,9 +21300,8 @@ async function zkEnsurePublicKeyForCreate() {
     // is account-level, the only key to every ZK vault, and irrecoverable — it must be set up
     // deliberately, once, via the profile "Set up encryption key" flow. Refuse here and route them
     // there; they re-create the vault afterward. (The server also refuses create for a keyless user.)
-    const err = new Error('Set up your encryption key before creating a zero-knowledge vault. Use '
-        + '"Set up encryption key" in your profile menu (top-right), create your key, then create the '
-        + 'vault. Your encryption-key passphrase is NOT the vault password.');
+    const err = new Error('Set up your encryption key first: in the account menu at the top right, under '
+        + 'Encryption key. Then create the vault.');
     err.code = 'zk_no_encryption_key';
     throw err;
 }
@@ -23221,8 +23220,8 @@ async function zkMaybePromptPendingInvites() {
     const n = data.count;
     const ok = await showConfirm(
         `${inviter} wants to share ${n === 1 ? 'a zero-knowledge vault' : n + ' zero-knowledge vaults'} with you. ` +
-        `Set up your encryption key now to receive ${n === 1 ? 'it' : 'them'}? Your passphrase never leaves your ` +
-        `browser and cannot be recovered if lost.`,
+        `Set up your encryption key now to receive ${n === 1 ? 'it' : 'them'}? Choose a passphrase you will ` +
+        `not forget: it cannot be recovered.`,
         'Set up encryption key'
     );
     if (ok) openKeySetUp();
@@ -23608,7 +23607,7 @@ async function _downloadFile(fileId, fileName, of = fileAsked(fileId)) {
         // Zero-knowledge: if we couldn't decrypt this item's NAME we also lack the DEK for
         // its content epoch, so a download can't be decrypted here — say so plainly.
         if (_finfo.zkLocked) {
-            showError("This file is encrypted under a key version you don't have, so it can't be downloaded here.");
+            showError("You do not have the key for this file, so it can't be downloaded here.");
             return;
         }
         // Immediate feedback, because nothing reports progress between here and the save. That
@@ -23632,25 +23631,21 @@ async function _downloadFile(fileId, fileName, of = fileAsked(fileId)) {
             if (_sinkUnavailableReason === 'timeout-installing') {
                 // A first-visit worker was still installing at the backstop -- a retry after it
                 // finishes will stream, so say so rather than "this browser can't stream".
-                showError(`"${fileName}" (${_sz}) is too large to download until streaming is ready. `
-                    + `The streaming helper is still starting up on this first visit -- try again in a moment.`);
+                showError(`"${fileName}" (${_sz}) is too large to download just yet. Try again in a moment.`);
                 return;
             }
             if (state.downloadSink === undefined) {
                 // The boot policy read failed or has not landed -- not a browser limit; ask for a
                 // retry rather than blaming the context, the same way the installing case does.
-                showError(`"${fileName}" (${_sz}) is too large to download until the download policy is `
-                    + `known -- it could not be read; reload and try again.`);
+                showError(`"${fileName}" (${_sz}) could not be downloaded. Reload the page and try again.`);
                 return;
             }
             // The closing clause is the only part that differs by vault kind: SFTP can serve a
             // Standard vault but never a zero-knowledge one, so the ZK ending must not name it.
             const _tail = isZkVault(vault)
-                ? `open the vault from a context that can stream downloads, or ask an administrator to enable streaming downloads`
-                : `ask an administrator to serve the site over https and enable streaming downloads, or use the SFTP sync path for very large files`;
-            showError(`"${fileName}" is ${_sz} and this browser/context can't stream it to disk, so it is `
-                + `too large to download here. Streaming needs a secure https context with a service worker; `
-                + `${_tail}.`);
+                ? `Try another browser, or ask an administrator.`
+                : `Try another browser or SFTP, or ask an administrator.`;
+            showError(`"${fileName}" (${_sz}) is too large to download in this browser. ${_tail}`);
         };
         if (state.downloadSink !== 'streaming' && _fsize > MAX_BUFFERED_DOWNLOAD_BYTES) {
             _refuseTooLarge();
@@ -26494,8 +26489,7 @@ const uploadManager = {
         if (!res || res.ok) { it.resumePersisted = true; it.resumeWarning = null; return; }
         it.resumePersisted = false;
         if (res.tooLarge) {
-            it.resumeWarning = "This file is too large to be saved for resuming — it will still finish "
-                + "uploading, but can't be continued after a reload.";
+            it.resumeWarning = 'Keep this page open until this file is uploaded.';
             try { showWarning(it.resumeWarning); } catch (_) { /* toast optional */ }
             try { this.render(); } catch (_) { /* a render hiccup must not fail the upload */ }
             return;
@@ -26506,17 +26500,15 @@ const uploadManager = {
             // upgrade that removes plaintext filenames from disk cannot run while it is there,
             // so the user is the only one who can resolve it and has to be told.
             if (zkUploadStore.versionTooOld()) {
-                it.resumeWarning = 'DockVault was updated in another tab. Reload this page: until '
-                    + 'you do, uploads here cannot be saved for resuming.';
+                it.resumeWarning = 'DockVault was updated in another tab. Keep this page open until this '
+                    + 'upload is finished, then reload it.';
                 try { showWarning(it.resumeWarning); } catch (_) { /* toast optional */ }
                 try { this.render(); } catch (_) { /* a render hiccup must not fail the upload */ }
                 return;
             }
             if (zkUploadStore.upgradeBlocked()) {
-                it.resumeWarning = 'Another DockVault tab is open and is holding browser storage '
-                    + 'on an older format. Close the other tabs and reload: until then this '
-                    + 'upload cannot be saved for resuming, and older saved uploads keep their '
-                    + 'file names in browser storage.';
+                it.resumeWarning = 'Close your other DockVault tabs. Keep this page open until this '
+                    + 'upload is finished, then reload it.';
                 try { showWarning(it.resumeWarning); } catch (_) { /* toast optional */ }
                 try { this.render(); } catch (_) { /* a render hiccup must not fail the upload */ }
                 return;
@@ -26525,8 +26517,8 @@ const uploadManager = {
             return;
         }
         it.resumeWarning = res.quota
-            ? "Not enough browser storage to save this upload for resuming — it will still finish uploading, but can't be resumed if you reload or close the tab."
-            : "Couldn't save this upload for resuming in browser storage — it will still finish uploading, but can't be resumed after a reload.";
+            ? 'This browser is short of space. Keep this page open until this file is uploaded.'
+            : 'Keep this page open until this file is uploaded.';
         try { showWarning(it.resumeWarning); } catch (_) { /* toast optional */ }
         try { this.render(); } catch (_) { /* a render hiccup must not fail the upload */ }
     },
@@ -26811,8 +26803,7 @@ const uploadManager = {
             // state is reachable -- a queued upload stored before this field existed comes
             // back without it -- so stop rather than finish it into something unopenable.
             if (it.isZk && !it.clientFileId) {
-                throw new Error('This upload was prepared by an older version and cannot be '
-                              + 'completed. Nothing was lost -- please add the file again.');
+                throw new Error('This upload cannot be finished. Add the file again.');
             }
             const zkComplete = it.isZk && it.clientFileId;
             let takenBack = false;                         // cancelled or paused while the server was busy
@@ -26884,7 +26875,7 @@ const uploadManager = {
                     it.status = 'error';
                     it.error = it.sealedAgain
                         ? 'The people of the vault it goes to changed while it was being copied. Copy it again.'
-                        : 'The vault key changed during upload — please upload this file again.';
+                        : 'The people of this vault changed while the file was being uploaded. Upload it again.';
                     this.render();
                     return;
                 }
@@ -26955,10 +26946,8 @@ const uploadManager = {
             it.error = unread ? FILE_NOT_READ : coded && !unanswered ? zkWriteFailureMessage(err)
                 : !unanswered ? (err.unreached ? VAULT_NOT_REACHED : err.message || String(err))
                 : unsure ? unsure + ' Resume asks again, and nothing is stored twice.'
-                : from && from.remote ? 'The connection was lost, so it is not known whether the copy is there. Look '
-                    + 'for it in the folder. Resume asks again, and nothing is copied twice.'
-                : "The server's answer did not arrive, so it is not known whether the file was stored. Look for it "
-                    + 'in the folder. Resume asks again, and nothing is stored twice.';
+                : from && from.remote ? 'The connection was lost. Press Resume: nothing is copied twice.'
+                : 'The connection was lost. Press Resume: nothing is stored twice.';
             if (from && from.remote && !unanswered) it.error = from.said(it.error);
             if (err.reason === 'folder_gone' || err.reason === 'vault_gone') await this._placeIsGone(it, err.reason);
             // Refused for the vault's password, which is asked for again: it goes on once that is given.
@@ -27336,8 +27325,7 @@ const uploadManager = {
     // into it, so that state is refused here rather than papered over.
     async _openZkStream(it) {
         if (it.sessionId) {
-            throw new Error('This upload lost its encryption session. Resume it and pick the file '
-                          + 'again to continue.');
+            throw new Error('This upload stopped. Press Resume and pick the file again to go on.');
         }
         const lib = eccLib();
         const dek = await zkGetWriteDek(it.vaultId, it.zkKeyVersion, 'uploaded');
@@ -27355,8 +27343,7 @@ const uploadManager = {
     // Nothing is kept past the return -- the memory held is this one chunk.
     async _sealUploadChunk(it, index) {
         if (!it.zkStream) {
-            throw new Error('This upload lost its encryption session and cannot send anything. '
-                          + 'Resume it to continue.');
+            throw new Error('This upload stopped. Press Resume to go on.');
         }
         const [first, last] = zkUploadChunkFrames(index, it.zkStream.totalChunks, ZK_FRAMES_PER_UPLOAD_CHUNK);
         const parts = index === 0 ? [it.zkStream.header()] : [];
@@ -27757,7 +27744,7 @@ const uploadManager = {
             // Sealed as it uploaded is the other case: nothing but the file can continue it, and
             // the pick below is checked frame by frame before the old token is reused.
             if (it.isZk && !it.zkPipelined) {
-                showError("This zero-knowledge upload can't be resumed here — the encrypted data isn't available on this device or browser. Cancel it and upload the file again.");
+                showError('This upload cannot be resumed in this browser. Cancel it and upload the file again.');
                 return;
             }
             this._reselect(id);  // standard vault: re-pick the source file
@@ -28098,7 +28085,7 @@ const uploadManager = {
             // upload that CAN be continued, since following it throws the upload away.
             sub.replaceChildren(document.createTextNode(
                 !this._canRepick(it)
-                    ? 'Encrypted data isn\'t on this device — cancel and upload again'
+                    ? 'This upload cannot be resumed in this browser. Cancel it and upload the file again.'
                     : it.isZk
                         ? 'Paused — click Resume and pick the file again to continue this encrypted upload'
                         : 'Paused — click Resume and re-select the file'));
@@ -28700,17 +28687,14 @@ async function prepareUploads(arr, _place, epoch, held) {
                         if (state.downloadSink === undefined) {
                             // The boot policy read failed or has not landed -- not a browser
                             // limit; ask for a retry rather than blaming the context.
-                            showError(`"${entry.name}" (${_sz}) can't be uploaded until the download `
-                                + `policy is known -- it could not be read; reload and try again.`);
+                            showError(`"${entry.name}" (${_sz}) could not be uploaded. Reload the page and `
+                                + 'try again.');
                         } else if (entry.file.remote) {
-                            showError(`"${entry.name}" (${_sz}) was not copied: it is so large that this browser could `
-                                + 'not open it again from there. An administrator can tell you more.');
+                            showError(`"${entry.name}" (${_sz}) is too large for this browser to open in that `
+                                + 'vault, so it was not copied.');
                         } else {
-                            showError(`"${entry.name}" (${_sz}) is too large to download in this `
-                                + `context, so it cannot be uploaded here: a download this large needs a `
-                                + `streaming sink (a secure https context with a service worker). Open the `
-                                + `vault from a context that can stream downloads, or ask an administrator `
-                                + `to enable streaming downloads.`);
+                            showError(`"${entry.name}" (${_sz}) was not uploaded: it is too large to download `
+                                + 'again in this browser. Try another browser, or ask an administrator.');
                         }
                         // Per-entry refusal: RECORD this file and skip it -- the guard never
                         // touches toUpload itself (splicing the array this for-of walks would
@@ -29219,17 +29203,15 @@ async function revokeVaultPermission(userId, vault) {
     }
     let message = 'Are you sure you want to revoke access for this user?';
     if (rotate) {
-        message = 'Revoke access? The vault key will be rotated so this user can no longer open '
-            + 'NEW files. Files they could already open should be treated as already seen '
-            + '(their key cannot be un-shown).';
+        message = 'Revoke access? This person will no longer be able to open the vault. They may have kept '
+            + 'copies of files they could open until now.';
     } else if (zk && self) {
-        message = "Remove your own access? It is removed now. Someone who holds this vault's key "
-            + "will be asked to rotate it, so that you can't open files added after that.";
+        message = 'Remove your own access? You will not be able to open this vault until somebody gives you '
+            + 'access again.';
     } else if (zk) {
-        message = "Revoke access? It is removed now. You don't hold this vault's key, so it can't "
-            + 'be rotated from here: someone who holds the key will be asked to rotate it, so that '
-            + "this user can't open files added after that. Files they could already open should "
-            + 'be treated as already seen.';
+        message = 'Revoke access? This person will no longer be able to open the vault. They may have kept '
+            + 'copies of files they could open until now. Somebody who can open this vault will be asked to '
+            + 'change its key.';
     }
     const confirmed = await showConfirm(message, 'Revoke Permission');
     if (!confirmed || !mayChangeAccessOf(vault)) return;
@@ -29298,9 +29280,7 @@ async function loadVaultGroupAccess() {
         el.replaceChildren();
         const note = document.createElement('div');
         note.className = 'text-tertiary text-sm p-sm';
-        note.textContent = 'Department access isn’t available on zero-knowledge vaults — '
-            + 'each member needs the encryption key shared to them directly. '
-            + 'Add individual users above to share securely.';
+        note.textContent = 'A zero-knowledge vault is shared with people one by one. Add them above.';
         el.appendChild(note);
         return;
     }
@@ -29546,8 +29526,8 @@ async function openVaultGrantModal(options) {
     const sharing = (options && options.sharing) || null;     // the file this vault was made for, a moment ago
     const about = document.getElementById('vault-grant-about');
     about.hidden = !sharing;
-    about.textContent = sharing ? `Choose who can open "${sharing}". It goes into this new vault, which `
-        + 'holds nothing else. You can add more people later, or take somebody out again.' : '';
+    about.textContent = sharing ? `Choose who can open "${sharing}". You can add people or take somebody out `
+        + 'again later.' : '';
     document.getElementById('vault-grant-search').value = '';
     vaultGrantSearchSeq++;   // invalidate any in-flight search from a previous open
     vaultGrantState.excluded = null;   // not known yet who has access: nobody is offered before it is

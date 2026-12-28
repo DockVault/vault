@@ -122,7 +122,7 @@ def test_a_manager_without_the_key_removes_and_the_owner_rotates(browser, admin)
         page_m.click(f'button[data-action="revoke-permission"][data-user-id="{member["id"]}"]')
         expect(page_m.locator("#confirm-modal")).to_be_visible(timeout=5000)
         expect(page_m.locator("#confirm-modal-message")).to_contain_text(
-            "someone who holds the key will be asked to rotate it")
+            "Somebody who can open this vault will be asked to change its key.")
         page_m.click("#confirm-modal-confirm-btn")
 
         for _ in range(40):

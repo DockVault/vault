@@ -51,7 +51,7 @@ def _node(harness: str) -> dict:
 
 
 CONTINUE = "Paused — click Resume and pick the file again to continue this encrypted upload"
-NOT_HERE = "Encrypted data isn't on this device — cancel and upload again"
+NOT_HERE = "This upload cannot be resumed in this browser. Cancel it and upload the file again."
 RESELECT = "Paused — click Resume and re-select the file"
 
 
@@ -93,7 +93,7 @@ process.stdout.write(JSON.stringify({
     p = out["pipelined"]
     assert p["actions"] == ["resume:Resume…", "cancel"], p
     assert p["sig"] == "resume-text,cancel"
-    assert p["text"] == CONTINUE and "cancel and upload again" not in p["text"]
+    assert p["text"] == CONTINUE and "Cancel it and upload the file again" not in p["text"]
     assert p["clickResumes"] is True
     # Sealed up front, ciphertext not on this device: Cancel only, and the old sentence -- which is
     # true of THIS case and only this one. (mutation: swap the sentences -> red.)
@@ -886,7 +886,7 @@ def test_a_finish_whose_answer_never_came_is_not_said_to_have_stored_nothing():
     fresh(ours({ replaces: null })); server.completes = [says(502)]; await um._run('o'); log.length = 0;
     um.resume('o'); await um.lastRun; out.again = { log: log.slice(), row: row('o').status };
     """.replace("UNSURE", json.dumps(UNSURE)))
-    unknown, stored = "it is not known whether the file was stored", "It may have stored the file"
+    unknown, stored = "The connection was lost. Press Resume: nothing is stored twice.", "It may have stored the file"
     nothing = "Nothing was stored"
     assert len(out["lost"]) == 6
     for first, last in out["lost"]:

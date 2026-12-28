@@ -128,13 +128,14 @@ def test_a_file_the_uploaders_context_could_never_download_is_refused_before_any
     # by frame, and this round's first medium is back -> red.)
     assert [e["name"] for e in b["enqueued"]] == ["small.bin"], b
     assert b["enqueued"][0]["sealedFrameByFrame"] is True
-    assert len(b["said"]) == 1 and "too large to download in this context" in b["said"][0], b
+    assert len(b["said"]) == 1 and "too large to download again in this browser" in b["said"][0], b
     # Nothing of the refused file was sealed: not its name, and it never reached the uploader.
     assert b["sealed"] == ["small.bin"], b
     s = out["streaming"]
     assert [e["name"] for e in s["enqueued"]] == ["big.bin", "small.bin"] and s["said"] == [], s
     u = out["unknown"]
-    assert u["enqueued"] == [] and len(u["said"]) == 1 and "download policy is known" in u["said"][0], u
+    assert u["enqueued"] == [] and len(u["said"]) == 1, u
+    assert "could not be uploaded. Reload the page and try again." in u["said"][0], u
 
 
 def test_a_refused_entry_leaves_the_batch_with_the_destructive_step_it_carried():

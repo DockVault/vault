@@ -66,7 +66,7 @@ def test_the_other_person_opens_the_file_and_nothing_else(w, zk, browser):  # no
         w.vaults.append(new)
         about = page.locator("#vault-grant-about")
         # True while it is on its way and once it is there: the window may stand open longer than the copy takes.
-        expect(about).to_contain_text(f'Choose who can open "{name}". It goes into this new vault')
+        expect(about).to_contain_text(f'Choose who can open "{name}". You can add people or')
         assert not PROGRAM.search(about.inner_text())
         page.fill("#vault-grant-search", other["_username"])
         page.check(f'#vault-grant-list input[value="{other["id"]}"]')

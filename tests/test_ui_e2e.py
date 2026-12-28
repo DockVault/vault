@@ -1521,7 +1521,8 @@ def test_zero_knowledge_upload_not_resumable_without_local_ciphertext(page: Page
         expect(page.locator("#vault-view-section")).to_be_visible(timeout=10000)
 
         # The tray surfaces it as not-resumable here (no auto-resume, honest message).
-        expect(page.locator("#upload-tray")).to_contain_text("isn't on this device", timeout=8000)
+        expect(page.locator("#upload-tray")).to_contain_text("This upload cannot be resumed in this browser. "
+                                                            "Cancel it and upload the file again.", timeout=8000)
 
         # It must NOT have auto-completed (no plaintext upload, no spurious finish): the
         # file never appears and the server still has only chunk 0.
