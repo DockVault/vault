@@ -452,7 +452,21 @@ def test_names_in_env_that_the_older_version_does_not_know_are_not_forced_past(t
     assert "undo it first, with 0.34.0 running: Take it out of that line." in out
     assert "v0.33.1 would not start with that line in .env, and --force-downgrade does not change that." in out
     assert "ALLOW_START_ON_NEWER_DATA" not in out and "goes back anyway" not in out
+    assert "0.34.0 has changed this deployment's data in a way v0.33.1 cannot read" in out, "the hold is of the data"
     assert deployment.image() == deployment.dv.LOCAL_IMAGE, "the downgrade went ahead"
+
+
+def test_names_in_env_alone_are_not_called_a_change_of_the_data(tmp_path, monkeypatch, capsys):
+    names = {"key": "crypto-allowed-suites", "requires_at_least": "0.42.0",
+             "reason": "CRYPTO_ALLOWED_SUITES in .env names dv-call-secret-v1.", "undo": "Take it out of that line."}
+    deployment = _Deployment(tmp_path, monkeypatch, ask=_answers([names]))
+
+    with pytest.raises(SystemExit):
+        deployment.update("v0.33.1")
+
+    out = capsys.readouterr().out
+    assert "v0.33.1 does not start with this deployment's .env:" in out
+    assert "has changed this deployment's data" not in out
 
 
 @pytest.mark.parametrize("forced", [False, True])

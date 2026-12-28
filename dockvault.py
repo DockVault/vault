@@ -14271,8 +14271,10 @@ class DockVault:
             for hint in hints:
                 print(pal.paint("\n  Before you go back: " + server_text(hint), "yellow"))
             if blockers:
-                print(pal.paint("\n  %s has changed this deployment's data in a way %s cannot read:"
-                                % (current, tag), "red"))
+                in_env = all(blocker.get("key") == NAMES_IN_ENV for blocker in blockers)   # nothing of the data then
+                print(pal.paint("\n  " + ("%s does not start with this deployment's .env:" % tag if in_env else
+                                          "%s has changed this deployment's data in a way %s cannot read:"
+                                          % (current, tag)), "red"))
                 for blocker in blockers:
                     needs = server_text(blocker.get("requires_at_least"))
                     print(pal.paint("    - %s%s" % (server_text(blocker.get("reason"), "no reason given"),
