@@ -60,7 +60,14 @@ const document = { getElementById(id) { if (!els[id]) els[id] = new El(id, SELEC
 function _el(tag, cls, text) { const e = new El(null, tag); if (text != null) e.textContent = text; return e; }
 function _svgIcon() { return new El(null, 'svg'); }
 let deptPickerDrawn = null;   // the departments the picker was last drawn with
-function _renderGroupPickerInto(hostId, get) { deptPickerDrawn = get().slice(); }
+let offered = null;           // those it offered, and what it says where there are none
+const NO_DEPARTMENTS_YET = 'none exist';
+function _renderGroupPickerInto(hostId, get, set, empty, again, add, remove, from) {
+    deptPickerDrawn = get().slice();
+    offered = { names: from.groups.map(g => g.name), none: from.none };
+}
+let notLoaded = null;         // what is said where the departments could not be read, and how it is asked again
+function listNotLoaded(text, error, again) { notLoaded = { text, again }; return _el('div', '', text); }
 // The search for people and the chips of those chosen have tests of their own (tests/test_ui_people_search.py).
 const People = { search: () => ({ clear() {}, look() {}, marks() {} }),
                  picked: (p) => _el('span', '', (p && p.username) || '') };
@@ -68,11 +75,16 @@ function openModal() {}
 const Dialogs = { hasEdits: () => false, retake() {}, unsaved() {} };
 const toasts = [];            // each toast shown: [sentence, kind]
 function showToast(m, k) { toasts.push([m, k]); }
+let currentUser = { id: 'me', role: 'user' };
+let own = [];                 // the departments of whoever shares, or null where they could not be read
+let every = [];               // what GET /groups answers (an Error to fail)
+let everyAsked = 0;
 let groupsGate = null;        // a promise the next department-list read waits on
 let groupsAsked = null;       // resolved when the department list is asked for
-async function loadSftpPolicyGroups() {
+async function callerDepartments() {
     if (groupsAsked) { const a = groupsAsked; groupsAsked = null; a(); }
     if (groupsGate) { const g = groupsGate; groupsGate = null; await g; }
+    return own;
 }
 const state = { currentVault: { id: 'v1', name: 'V', type: 'standard' } };
 const navigator = { clipboard: { writeText: async () => {} } };
@@ -85,6 +97,11 @@ let shareGate = null;         // a promise the next POST /shares waits on
 let shareAsked = null;        // resolved when POST /shares is asked for
 const posted = [];
 async function apiRequest(path, opts) {
+    if (path === '/groups') {
+        everyAsked += 1;
+        if (every instanceof Error) throw every;
+        return every;
+    }
     if (path === '/share-policy') {
         policyReads += 1;
         if (policyAsked) { const a = policyAsked; policyAsked = null; a(); }
@@ -362,6 +379,37 @@ function people() {
     const afterGroups = shown();
     newer3.release(); await newerOpen3;
     out.groups_superseded = { pending: pending3, after: afterGroups, landed: shown() };
+    // Which departments are offered, and what is said where there are none or where they could not be read.
+    async function departmentsOf(role, answers) {
+        currentUser = { id: 'me', role };
+        everyAsked = 0; offered = notLoaded = null; toasts.length = 0;
+        const got = [];
+        const look = () => {
+            got.push({ offered, notLoaded: notLoaded && notLoaded.text });
+            offered = null;
+        };
+        [own, every] = answers.shift();
+        await open([tag('Normal')]);
+        pick('Normal', 'departments');
+        look();
+        while (answers.length) {
+            [own, every] = answers.shift();
+            const { again } = notLoaded;
+            notLoaded = null;
+            await again();
+            look();
+        }
+        return { got, everyAsked, toasts: toasts.slice() };
+    }
+    const [north, south] = [{ id: 'd1', name: 'North' }, { id: 'd2', name: 'South' }];
+    const refusedList = Object.assign(new Error('Admin privileges required'), { status: 403 });
+    out.departments = {
+        person: await departmentsOf('user', [[[north], refusedList]]),
+        inNone: await departmentsOf('user', [[[], refusedList]]),
+        unread: await departmentsOf('user', [[null, refusedList], [[north], refusedList]]),
+        administrator: await departmentsOf('admin', [[[north], [north, south]]]),
+        busy: await departmentsOf('admin', [[[north], new Error('busy')], [[north], [north, south]]]),
+    };
     process.stdout.write(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -379,6 +427,24 @@ def _run(section: str):
 @pytest.fixture(scope="module")
 def out():
     return _run(_section())
+
+
+def test_whoever_shares_is_offered_their_own_departments_and_an_administrator_every_one(out):
+    """Only administrators may read the list of all, so nobody else's page asks for it, and no warning comes. What
+    could not be read is said in its place, and asked again there. Mutations: everybody asks for the list of all; a
+    failed answer is taken for no departments: each caught."""
+    own, none = "You are in no department.", "none exist"
+    failed = {"offered": None, "notLoaded": "The departments could not be loaded."}
+
+    def offers(names, where_none):
+        return {"offered": {"names": names, "none": where_none}, "notLoaded": None}
+    assert out["departments"] == {
+        "person": {"got": [offers(["North"], own)], "everyAsked": 0, "toasts": []},
+        "inNone": {"got": [offers([], own)], "everyAsked": 0, "toasts": []},
+        "unread": {"got": [failed, offers(["North"], own)], "everyAsked": 0, "toasts": []},
+        "administrator": {"got": [offers(["North", "South"], none)], "everyAsked": 1, "toasts": []},
+        "busy": {"got": [failed, offers(["North", "South"], none)], "everyAsked": 2, "toasts": []},
+    }
 
 
 def test_people_picked_stay_picked_and_the_maker_is_told_the_share_can_be_downloaded(out):

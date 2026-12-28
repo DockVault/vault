@@ -165,10 +165,8 @@ def errors(page: Page):
     seen = []
 
     def said(message):
-        # Sharing asks for the departments, which only an administrator is told; the page goes on without them.
-        url = (message.location or {}).get("url", "")
-        if message.type == "error" and not ("403" in message.text and url.endswith("/groups")):
-            seen.append(f"{message.text} {url}")
+        if message.type == "error":
+            seen.append(f"{message.text} {(message.location or {}).get('url', '')}")
     page.on("console", said)
     # WebKit says so whenever a watched size changes again in the same frame; nothing went wrong
     page.on("pageerror", lambda e: None if "ResizeObserver loop" in str(e) else seen.append(str(e)))

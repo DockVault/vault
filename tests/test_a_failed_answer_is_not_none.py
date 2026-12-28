@@ -23,7 +23,6 @@ KNOWN = {
     ("activity.js", "vaultList"): "the vault filter is not drawn",
     ("app.js", "_askReceiverPolicy"): "the entry is not offered; a busy vault is asked again",
     ("app.js", "_saveLinkReCopy"): "its reason says why, and the note under the link says that it was not saved",
-    ("app.js", "callerDepartments"): "the department filter is not drawn",
     ("app.js", "loadSettings"): "answers false, and the page says that the settings could not be read",
     ("app.js", "loadSftpPolicyGroups"): "says so in a message, and nothing is changed on save",
     ("app.js", "loadTempCreds"): "the list says that it could not be loaded",

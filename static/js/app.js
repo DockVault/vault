@@ -7486,10 +7486,11 @@ async function kickShareRecipient(shareId, userId, username, wrap) {
 // ---- Create-share modal (creator) ----
 // DOM-built (no innerHTML). Reuses the existing openModal/closeModal, copyToClipboard, and the
 // department chip picker (_renderGroupPickerInto); the user picker is a small /users/search wrapper.
+// `departments`: those offered to whoever shares, or null where they could not be read.
 // `seq` counts the dialog's opens. Whatever an open, or a share it started making, finds out after the dialog
 // was opened again belongs to a dialog that is gone: it is dropped, so it never writes into the newer one.
 const _shareCreate = { targetType: null, targetId: null, vaultId: null, targetName: null,
-                       policy: null, userIds: [], usersById: {}, deptIds: [], lastLink: '', seq: 0 };
+                       policy: null, userIds: [], usersById: {}, deptIds: [], departments: [], lastLink: '', seq: 0 };
 
 // A share requires a Standard, non-password vault (the backend refuses zero-knowledge + password-
 // protected). Hide the Share affordances for those so they aren't a dead-end.
@@ -7541,18 +7542,36 @@ async function askSharePolicy(seq) {
         document.getElementById('share-create-submit'), '/share-policy', { sharing_enabled: false, tags: [] },
         'What you can share here could not be loaded.', () => askSharePolicy(seq));
     if (!policy) return;
-    await loadSftpPolicyGroups().catch(() => {});  // for the department picker (idempotent)
+    const departments = await shareDepartments();
     // Whether only contacts may be shared with here, known before the audiences are offered.
     if (typeof AccountPages !== 'undefined') await AccountPages.discoveryPolicy();
     // The tags are this dialog's only if it was not opened again meanwhile; then they are kept and shown in one
     // step, with nothing awaited between.
     if (seq !== _shareCreate.seq) return;
     _shareCreate.policy = policy;
+    _shareCreate.departments = departments;
     // The tag the list starts with, and what comes with it, was not chosen by anybody.
     const modal = document.getElementById('create-share-modal');
     const touched = Dialogs.hasEdits(modal);
     populateShareTags();
     if (!touched) Dialogs.retake(modal);
+}
+
+// The departments somebody may choose for a share: every one for an administrator, for anybody else those they are in.
+// Only administrators may read the list of all, and each time another person asks for it is recorded as refused.
+async function shareDepartments() {
+    if (!currentUser || currentUser.role !== 'admin') return callerDepartments();
+    try {
+        return await apiRequest('/groups', { silent: true });
+    } catch (_) { return null; }
+}
+
+async function readShareDepartmentsAgain() {
+    const { seq } = _shareCreate;
+    const departments = await shareDepartments();
+    if (seq !== _shareCreate.seq) return;
+    _shareCreate.departments = departments;
+    renderShareDeptPicker();
 }
 
 function populateShareTags() {
@@ -7694,9 +7713,18 @@ let _shareUserSearch = null;           // the search for recipients (People.sear
 
 function renderShareDeptPicker() {
     _shareNotePicks();
+    const { departments } = _shareCreate;
+    if (!departments) {
+        document.getElementById('share-dept-picker').replaceChildren(
+            listNotLoaded('The departments could not be loaded.', null, readShareDepartmentsAgain));
+        return;
+    }
     _renderGroupPickerInto('share-dept-picker',
         () => _shareCreate.deptIds, v => { _shareCreate.deptIds = v; },
-        'No departments selected', renderShareDeptPicker, 'share-dept-add', 'share-dept-remove');
+        'No departments selected', renderShareDeptPicker, 'share-dept-add', 'share-dept-remove', {
+            groups: departments,
+            none: currentUser && currentUser.role === 'admin' ? NO_DEPARTMENTS_YET : 'You are in no department.',
+        });
 }
 
 function _shareSetError(msg) {
@@ -16611,7 +16639,7 @@ function svgUseIcon(name, extraClass = '') {
     return svg;
 }
 
-// Load the department list backing the SFTP temp-cred policy picker.
+// Load the department list backing the pickers of the settings.
 async function loadSftpPolicyGroups() {
     try {
         const groups = await apiRequest('/groups', { silent: true });
@@ -16632,15 +16660,19 @@ async function loadSftpPolicyGroups() {
     renderStandardWhitelistPicker();
 }
 
-// Generic chip multi-select group picker used by the Settings confidentiality
-// policies. getArr/setArr read+write the backing id array; `rerender` is the
+const NO_DEPARTMENTS_YET = 'No departments yet. Create one on the Groups page first.';
+
+// Generic chip multi-select group picker, for the Settings confidentiality policies and
+// the share dialog. getArr/setArr read+write the backing id array; `rerender` is the
 // caller's own render fn (so add/remove refresh in place); addClass/removeClass
 // keep stable hooks per picker. Mutations stay local until the card or page is saved.
-function _renderGroupPickerInto(hostId, getArr, setArr, emptyText, rerender, addClass, removeClass) {
+// `from`: the departments to choose from and what is said where there are none; without it, the settings' own.
+function _renderGroupPickerInto(hostId, getArr, setArr, emptyText, rerender, addClass, removeClass, from = null) {
     const host = document.getElementById(hostId);
     if (!host) return;
+    const groups = from ? from.groups : settingsAllGroups;
     const byId = {};
-    settingsAllGroups.forEach(g => { byId[String(g.id)] = g; });
+    groups.forEach(g => { byId[String(g.id)] = g; });
     host.replaceChildren();
     // Drawn again after a choice, with the keyboard's place kept: on the list, or on what is left when all are chosen.
     const choose = (ids) => {
@@ -16653,7 +16685,7 @@ function _renderGroupPickerInto(hostId, getArr, setArr, emptyText, rerender, add
     // Department list unavailable: show the persisted policy READ-ONLY and don't
     // touch the selection. saveAllSettings omits the key in this state, so a
     // transient /groups failure can't overwrite a good policy with [].
-    if (!settingsGroupsLoaded) {
+    if (!from && !settingsGroupsLoaded) {
         const roRow = document.createElement('div');
         roRow.className = 'chip-row';
         const sel = getArr();
@@ -16707,14 +16739,14 @@ function _renderGroupPickerInto(hostId, getArr, setArr, emptyText, rerender, add
     }
     host.appendChild(chipRow);
 
-    if (!settingsAllGroups.length) {
+    if (!groups.length) {
         const note = document.createElement('div');
         note.className = 'text-tertiary text-sm mt-sm';
-        note.textContent = 'No departments yet — create one on the Groups page first.';
+        note.textContent = from ? from.none : NO_DEPARTMENTS_YET;
         host.appendChild(note);
         return;
     }
-    const addable = settingsAllGroups
+    const addable = groups
         .filter(g => !selected.includes(String(g.id)))
         .slice()
         .sort((a, b) => a.name.localeCompare(b.name));
@@ -29445,13 +29477,14 @@ async function loadVaultGroupAccess() {
     }
 }
 
-// The departments the signed-in account belongs to: from the account as signed in, else from /users/me.
+// The departments the signed-in account belongs to: from the account as signed in, else from /users/me. null: they
+// could not be read.
 async function callerDepartments() {
     if (Array.isArray(currentUser && currentUser.groups) && currentUser.groups.length) return currentUser.groups;
     try {
         const me = await apiRequest('/users/me', { silent: true });
         return Array.isArray(me && me.groups) ? me.groups : [];
-    } catch (_) { return []; }
+    } catch (_) { return null; }
 }
 
 async function addVaultGroupAccess(groupId, permission, vault) {
