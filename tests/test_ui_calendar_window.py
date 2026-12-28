@@ -1797,7 +1797,7 @@ def test_somebody_without_a_passphrase_is_told_to_choose_one_first(win, people):
     win.press("Let them read it")
     win.box.get_by_label("eve can read it").check()
     win.press("Save")
-    win.title("Lunch")
+    expect(win.box.get_by_role("button", name="Let them read it")).to_have_count(0)     # the title is there before that
     win.open("eve", id_)
     win.title("Lunch")
 

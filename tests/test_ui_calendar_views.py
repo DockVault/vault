@@ -636,9 +636,9 @@ def test_new_event_stands_beside_the_heading(opened, skin):
         expect(heading).to_contain_text(re.compile(r"28 Dec(ember)? 2026 ?– ?3 Jan(uary)? 2027"))
     # Too narrow for one: the heading, all of it, and the button first, then what goes through the days.
     page.set_viewport_size({"width": 1024, "height": 860})
-    page.wait_for_function(f"() => ({ROWS})().length === 2")
+    expect(page.locator(".cal-bar")).to_have_class("cal-bar is-two")     # until then its old words break as they can
     rows = page.evaluate(ROWS)
-    assert len(rows[0]) == 2 and rows[0][1] == "New event" and "Today" in rows[1], rows
+    assert len(rows) == 2 and len(rows[0]) == 2 and rows[0][1] == "New event" and "Today" in rows[1], rows
     expect(heading).to_have_text(long)
     page.set_viewport_size({"width": 1920, "height": 860})
     page.wait_for_function(f"() => ({ROWS})().length === 1")
