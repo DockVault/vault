@@ -199,15 +199,20 @@ def test_the_sound_comes_back_on_another_network(crew):  # noqa: F811
     assert call.own_errors() == [], call.errors
 
 
-def test_the_sound_does_not_stop_while_the_one_who_offered_changes_networks(crew):  # noqa: F811
+@pytest.mark.parametrize("who", ["who offered", "who answered"])
+@pytest.mark.parametrize("engines", [("chromium", "firefox"), ("firefox", "chromium")], ids="-".join)
+def test_the_sound_does_not_stop_for_either_while_one_changes_networks(crew, engines, who):  # noqa: F811
     """As in a call between two (tests/test_ui_calls_encrypted.py): the addresses of the other network are in the offer
-    itself. Those said beside it never come here."""
-    call = crew("chromium", "firefox")
+    itself, ranked above those before. Those said beside it never come here."""
+    call = crew(*engines)
     call.calls(0, 1)
-    call.sound_goes_on(0, 1)
+    before = call.sound_goes_on(0, 1)
     cp.meddle(call.pages[0], cp.ADDRESSES_ALONE)
-    silent = cp.silence_on_another_network(call.pages[1])
-    assert silent < 1500, f"no sound for {silent} ms"
+    pages = call.pages[1], call.pages[0]
+    silent = cp.silence_on_another_network(*(pages if who == "who offered" else reversed(pages)))
+    assert max(silent.values()) < 1500, f"no sound for so many ms: {silent}"
+    after = call.sound_goes_on(0, 1)
+    assert [after[n][1 - n]["line"] for n in (0, 1)] == [before[n][1 - n]["line"] for n in (0, 1)], "a new connection"
     said = [one["try"] for one in call.pages[1].evaluate("() => window.__setup") if one["type"] == "offer"]
     assert said[:2] == [0, 1], "new addresses for the connection there is"
 

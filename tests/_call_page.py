@@ -15,6 +15,7 @@ changes what it passes on.
 """
 import base64
 import mimetypes
+import re
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -315,8 +316,9 @@ def posts(page: Page, what: str) -> list:
     return [body for kind, body in page.evaluate("() => window.__posts") if kind == what]
 
 
-# The page is told that it is on another network; then the longest time, in ms, in which no packet of sound came to it.
-SILENCE = """async (ms) => {
+# The longest time, in ms, in which no packet of sound came to the page, once it was told that it is on another network
+# (``told``), or while somebody else's page was.
+SILENCE = """async ([ms, told]) => {
     const came = async () => {
         let n = 0;
         for (const pc of window.__pcs.filter((one) => one.signalingState !== 'closed')) {
@@ -329,7 +331,7 @@ SILENCE = """async (ms) => {
     let last = await came();
     const from = performance.now();
     let [heard, longest] = [from, 0];
-    window.dispatchEvent(new Event('online'));
+    if (told) window.dispatchEvent(new Event('online'));
     for (;;) {
         await new Promise((go) => { setTimeout(go, 50); });
         const [n, now] = [await came(), performance.now()];
@@ -343,8 +345,18 @@ SILENCE = """async (ms) => {
 ADDRESSES_ALONE = "(e) => !(e.signal && ['candidate', 'candidates'].includes(e.signal.type))"
 
 
-def silence_on_another_network(page: Page, ms: int = 5000) -> int:
-    return page.evaluate(SILENCE, ms)
+def silence_on_another_network(page: Page, other: Page, ms: int = 5000) -> dict:
+    """How long the one who changes networks heard nothing, and how long the other one did."""
+    other.evaluate(f"(ms) => {{ window.__silence = ({SILENCE})([ms, false]); }}", ms)
+    mine = page.evaluate(SILENCE, [ms, True])
+    return {"who changes": mine, "the other": other.evaluate("() => window.__silence")}
+
+
+def ranks(page: Page) -> list:
+    """Of the addresses this page has named so far, in its texts and one by one."""
+    said = [one["data"] for one in posts(page, "signal")]
+    texts = [one.get("sdp") or (one.get("candidate") or {}).get("candidate") or "" for one in said]
+    return [int(rank) for text in texts for rank in re.findall(r"candidate:\S+ \d+ \S+ (\d+) ", text)]
 
 
 def meddle(page: Page, body: str, arg=None):

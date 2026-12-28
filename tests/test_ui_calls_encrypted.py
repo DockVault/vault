@@ -682,7 +682,7 @@ def test_who_is_muted_with_the_camera_off_sends_nothing_on_a_new_connection(two,
     assert call == [True, False, None]
 
 
-@pytest.mark.parametrize("engine", [one for one in cp.PAIRS if one != "chromium-calls-firefox"], indirect=True)
+@every_pair
 def test_another_network_keeps_the_keys_and_the_counters_go_on(two):  # noqa: F811
     a, b, cid = two({"init": [SIGN]}, {"init": [SIGN]})
     _call(a, b, cid)
@@ -710,21 +710,28 @@ def test_another_network_keeps_the_keys_and_the_counters_go_on(two):  # noqa: F8
     assert _of_the_page(two.errors) == [], two.errors
 
 
-@pytest.mark.parametrize("engine", [one for one in cp.PAIRS if one != "chromium-calls-firefox"], indirect=True)
-def test_the_sound_does_not_stop_while_the_caller_changes_networks(two):  # noqa: F811
-    """The addresses of the other network are in the offer itself. Said beside it, they can come after the first packet
-    from there: Chromium then goes on sending to the old network for two and a half seconds, and the caller hears
-    nothing. Here those said beside it never come. Not asked where Chromium calls Firefox: that pause is still there,
-    and docs/design/calls.md says so."""
+@every_pair
+@pytest.mark.parametrize("who", ["caller", "callee"])
+def test_the_sound_does_not_stop_for_either_while_one_changes_networks(two, who):  # noqa: F811
+    """The addresses are in the offer itself. Said beside it, they can come after the first packet from there: Chromium
+    then goes on sending to the old network for two and a half seconds. Here those said beside it never come. And each
+    is ranked above those before it: Chromium lets go of a new way that ranks lower, and a Firefox that was called gives
+    its connection up for that (static/js/call_connection.js)."""
     a, b, cid = two()
     _call(a, b, cid)
     a.wait_for_timeout(1500)
     cp.meddle(b, cp.ADDRESSES_ALONE)
-    silent = cp.silence_on_another_network(a)
-    assert silent < 1500, f"no sound for {silent} ms"
+    before = [page.evaluate(WIRE)["line"] for page in (a, b)]
+    named = [cp.ranks(page) for page in (a, b)]
+    silent = cp.silence_on_another_network(*((a, b) if who == "caller" else (b, a)))
+    assert max(silent.values()) < 1500, f"no sound for so many ms: {silent}"
+    assert [page.evaluate(WIRE)["line"] for page in (a, b)] == before, "a new connection"
     # One, or a second one where the page's own line to the vault opened before the answer to the first had come.
-    _first, *others = [m["data"] for m in cp.posts(a, "signal") if m["data"]["type"] == "offer"]
-    assert others and all("\na=candidate:" in one["sdp"] for one in others), others
+    _first, *others = [m["data"]["sdp"] for m in cp.posts(a, "signal") if m["data"]["type"] == "offer"]
+    assert others and all("\na=candidate:" in one for one in others), others
+    for page, was in zip((a, b), named):
+        now = cp.ranks(page)[len(was):]
+        assert was and now and min(now) > max(was), (was, now)
 
 
 # The headers that this browser puts on its packets of sound, and those it reads from the other side's. Where it does
