@@ -217,12 +217,12 @@ def test_who_cannot_get_an_encrypted_copy_is_shown_with_the_reason_and_not_chose
     const chosen = () => [state.noteSendForm.to, state.noteSendForm.name, (state.noteSendForm.person || {}).point,
         !$('note-send-confirm').disabled];
     await find('one'); out.closed = Array.from(rows(), (row) => row.getAttribute('aria-disabled'));
-    out.said = rows()[0].textContent;
+    out.reason = rows()[0].textContent;
     rows()[0].click(); out.first = chosen(); rows()[1].click(); out.second = chosen();
     out.drawn = $('note-send-chosen').textContent;
     await find('two'); rows()[0].click(); out.readable = chosen(); out.looks = looks;
     """)
-    assert got["closed"] == ["true", None] and "ann has no key" in got["said"]
+    assert got["closed"] == ["true", None] and "ann has no key" in got["reason"]
     assert got["first"] == [None, "", None, False] and got["second"] == ["b", "Benedict", "key", True]
     assert "Benedict" in got["drawn"] and "code of Benedict" in got["drawn"]
     assert got["readable"] == ["a", "ann", None, True] and got["looks"] == [["a", "b"]]

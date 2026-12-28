@@ -877,7 +877,10 @@ def test_every_people_picker_and_the_share_audiences_follow_the_contacts_rule():
     assert APP.count("pickablePeople(") == 3, "one helper, used by both searches of the people who may be reached"
     assert ("return pickablePeople(await apiRequest('/users/search?q=' + encodeURIComponent(text), { silent: true }));"
             in APP)
-    assert APP.count("ask: searchPeopleToShareWith,") == 2                      # the share dialog, sending a note
+    assert APP.count("ask: searchPeopleToShareWith,") == 1                      # the share dialog
+    found = APP[APP.index("async function _noteRecipientsFound("):]             # sending a note
+    assert "const found = await searchPeopleToShareWith(text);" in found[:found.index("\n}\n")]
+    assert APP.count("ask: _noteRecipientsFound,") == 1
     assert "const users = await pickablePeople(await apiRequest(url, { silent: true }));" in APP  # vault access
     # Who to share with, run as shipped in each policy shape: under a deployment default of contacts (one by one, but
     # people who allow anyone may still be picked) the people are not called "Your contacts".

@@ -1099,7 +1099,8 @@ def test_the_code_shown_is_the_one_its_owner_sees(win, people):
     """Where they look it up it is worked out by zkKeyFingerprint, from what the server has. Mutations: it is worked out
     from the text with its line end, a digit fewer is shown: caught."""
     source = (ROOT / "static/js/app.js").read_text(encoding="utf-8")
-    theirs = re.search(r"^async function zkKeyFingerprint\(.*?^}$", source, re.S | re.M)[0]
+    theirs = "\n".join(re.search(rf"^async function {name}\(.*?^}}$", source, re.S | re.M)[0]
+                       for name in ("zkPublicKeyText", "zkKeyFingerprint"))
     from app.core import models as m
     with people.w.factory() as db:
         pem = db.query(m.UserKeyPair).filter(m.UserKeyPair.user_id == people.w.bob).one().public_key
@@ -1109,7 +1110,8 @@ def test_the_code_shown_is_the_one_its_owner_sees(win, people):
     win.invite("bob")
     win.press("Send invitations")
     shown = win.box.locator(".cal-print span").inner_text()
-    assert shown == win.page.evaluate(f"(pem) => {{ {theirs}; return zkKeyFingerprint(pem); }}", pem)
+    assert shown == win.page.evaluate(
+        f"(pem) => {{ const eccLib = () => window.lib; {theirs}; return zkKeyFingerprint(pem); }}", pem)
     assert len(shown.replace(" ", "")) == 32
 
 

@@ -1,7 +1,6 @@
 """What people are told of the events they are in (app/core/calendar_notices.py), offline on a real database: what a
 save has to say and to whom, what stands in the bell, and what goes to their devices (app/core/push_notices.py).
 """
-import asyncio
 import json
 import uuid
 from datetime import datetime, timedelta
@@ -9,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from _async_run import run_coroutine
 from test_calendar_core import (  # noqa: F401
     _insert, DAY, NINE, SCOPE, WEEKLY, _answer, _change, _create, _listed, _me, _move, _one, _refused, _row, _save,
     _seen, _times, _wraps, w)
@@ -253,7 +253,8 @@ def _named(told, who):  # noqa: F811
     """What the bell's own route gives ``who`` beside each title: {title: the person in it}."""
     from app.api import api_server
     with told.factory() as db:
-        got = asyncio.run(api_server.list_notifications(limit=30, unread_only=False, current_user=_me(db, who), db=db))
+        got = run_coroutine(api_server.list_notifications(limit=30, unread_only=False, current_user=_me(db, who),
+                                                          db=db))
     return {row["title"]: row.get("person") for row in got["notifications"]}
 
 

@@ -164,7 +164,7 @@ def test_a_passphrase_that_was_not_given_makes_nothing():
 
 def test_whoever_has_no_key_yet_is_asked_for_no_passphrase():
     got = _run("says = { has_keypair: false }; out.said = await make();")
-    assert got["said"].startswith("Set up your encryption key before") and got["did"] == ["/ecc/keys/public"]
+    assert got["said"].startswith("Set up your encryption key first") and got["did"] == ["/ecc/keys/public"]
 
 
 def test_the_form_shows_what_was_said():
