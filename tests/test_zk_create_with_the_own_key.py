@@ -73,6 +73,32 @@ def test_the_key_for_a_vaults_names_is_only_stored_for_ones_own_key():
     assert got["other"] == [None, 0] and got["right"] == ["K", 1]
 
 
+ROTATION = r"""
+Object.assign(lib, { generateKeypair: pair, exportPublicKeyPEM: async () => 'pem', keyLineageTag: async () => 'tag',
+    sealKeyProofKey: async () => ({ publicKeyPem: 'p', sealedKey: 's', dekCheck: 'c', privateKey: null }) });
+const zkGetVaultDek = async () => 'K';
+const wrap = async () => ({ wrappedDEK: 'w', wrappedKey: 'w', ephemeralPublicKey: 'e' });
+const zkWrapDekForRecipient = wrap, zkWrapTeamDek = wrap, zkWrapTeamPrivateKey = wrap;
+Object.assign(zkState, { keyProofKeys: {} });
+const turn = async (rotate, people) => {
+    const before = put.length;
+    const said = await rotate('v', 'gone', { members: [...people, 'gone'] }, 1, false).then(() => '', (e) => e.message);
+    return [said.slice(0, 75), put.length - before];
+};
+"""
+
+
+@pytest.mark.parametrize("rotate", ["zkRotateDirectForRevoke", "zkRotateTeamForRevoke"])
+def test_a_new_key_of_a_vault_goes_to_oneself_only_under_ones_own_key(rotate):
+    """When somebody is removed. For the others the vault says whose key it is. Mutation: not compared: caught."""
+    got = _run(MORE + ROTATION + _function("zkOwnKeyIsTheOneOpened") + _function(rotate) + f"""
+    named(other); out.other = await turn({rotate}, ['U']); out.others = await turn({rotate}, ['w']);
+    named(own); out.right = await turn({rotate}, ['U', 'w']);
+    """)
+    assert got["other"] == ["Your account is registered with another encryption key than the one you ope", 0]
+    assert got["others"] == ["", 1] and got["right"] == ["", 1]
+
+
 def test_the_copy_of_a_link_is_only_kept_for_ones_own_key():
     """With the key open here, and locked again until the sign-out. Nobody is asked for a passphrase: before the first
     unlock it is kept as before. Mutations: not compared; compared only while the key is open; what was opened for

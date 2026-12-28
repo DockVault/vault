@@ -23282,6 +23282,15 @@ async function zkRekeyForRevoke(vaultId, revokedUserId, options = {}) {
     throw new Error('Key rotation kept colliding with concurrent changes — please retry.');
 }
 
+// A rotation gives the new key to everybody who stays, oneself among them. For oneself only the public half of the key
+// opened here is taken, whatever key the vault names.
+async function zkOwnKeyIsTheOneOpened(memberId, pem) {
+    if (!currentUser || String(memberId).toLowerCase() !== String(currentUser.id).toLowerCase()) return;
+    if (await zkIsPublicHalfOf(await zkEnsureUnlocked(), pem)) return;
+    throw new Error('Your account is registered with another encryption key than the one you opened. Nothing was '
+        + 'changed. Sign out and in again, and if this comes back, ask your administrator.');
+}
+
 // A direct vault's rotation: mint a new DEK and its epoch's proof key in the browser, wrap the DEK for
 // every remaining member, tag the new epoch with the previous DEK (so members can tell a holder made
 // it), and prove the identity key, the current epoch's proof key and the new one. Opening the current
@@ -23311,6 +23320,7 @@ async function zkRotateDirectForRevoke(vaultId, revokedUserId, info, fromVersion
         if (!pk || !pk.has_keypair || !pk.public_key) {
             throw new Error('A remaining member has no encryption key; cannot rotate. Resolve their key setup and retry.');
         }
+        await zkOwnKeyIsTheOneOpened(uid, pk.public_key);
         const recipientPub = await lib.importPublicKeyPEM(pk.public_key);
         // Every remaining member is re-wrapped here, so a rotation is where a vault
         // converts wholesale to v2, the owner's own wrap included. That is what keeps the
@@ -23382,6 +23392,7 @@ async function zkRotateTeamForRevoke(vaultId, revokedUserId, info, fromVersion, 
         if (!pk || !pk.has_keypair || !pk.public_key) {
             throw new Error('A remaining member has no encryption key; cannot rotate the team key.');
         }
+        await zkOwnKeyIsTheOneOpened(uid, pk.public_key);
         const recipientPub = await ecc.importPublicKeyPEM(pk.public_key);
         const { wrappedKey, ephemeralPublicKey } = await zkWrapTeamPrivateKey(
             teamKp.privateKey, recipientPub, { vaultId, recipientUserId: uid });
