@@ -218,6 +218,19 @@ def test_nothing_in_a_dialog_touches_its_edge(page: Page, room, errors, skin):  
     assert errors == []
 
 
+# Activity moves its toolbar as the charts above it arrive. A mouse that goes down before that and up after it presses
+# nothing, so the press waits until the button has stood in one place for half a second.
+STANDS_STILL = """(id) => new Promise((done) => {
+    const button = document.getElementById(id);
+    let top = null, since = 0;
+    (function look() {
+        const now = button.getBoundingClientRect().top;
+        if (now !== top) { top = now; since = performance.now(); }
+        if (performance.now() - since > 500) done(); else requestAnimationFrame(look);
+    })();
+})"""
+
+
 @pytest.mark.parametrize("skin", ["v1", "v2"])
 @pytest.mark.parametrize("width, height", SIZES)
 def test_nothing_touches_the_edge_of_the_other_dialogs(page: Page, admin, errors, skin, width, height):  # noqa: F811
@@ -254,6 +267,7 @@ def test_nothing_touches_the_edge_of_the_other_dialogs(page: Page, admin, errors
         expect(page.locator(DIALOG)).to_have_count(0)
     if width < 768:                                                     # the filters of Activity, a sheet on a phone
         page.evaluate("() => navigateToSection('activity')")
+        page.evaluate(STANDS_STILL, "act-filter-btn")
         page.click("#act-filter-btn")
         measure("filters")
     assert {what: near for what, near in close.items() if near} == {}
