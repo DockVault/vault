@@ -487,7 +487,8 @@ async def _pass_on(websocket: WebSocket, upstream, held: Open) -> None:
             if verdict.what == media_passage.DROP:
                 WATCH.note_dropped("up", verdict.kind)
             else:
-                await asyncio.wait_for(upstream.send(data), STUCK_SECONDS)
+                out = verdict.data if verdict.data is not None else data
+                await asyncio.wait_for(upstream.send(out), STUCK_SECONDS)
 
     async def down():
         inner = media_server.inner()

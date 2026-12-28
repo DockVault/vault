@@ -69,7 +69,11 @@ def test_the_lists_were_made_for_the_version_the_vault_runs():
 @pytest.mark.parametrize("number", range(1, 40))
 def test_only_the_kinds_the_page_needs_go_through(number):
     body = field(number, field(14, 1))
-    assert mp.up(body) == mp.Verdict(mp.PASS if number in mp.UP else mp.DROP, number)
+    if number == mp.TRICKLE:
+        # A trickle needs a readable candidate (its own test covers the rewrite); the bare body above has none.
+        assert mp.up(up_trickle("candidate:1 1 udp 1 1.2.3.4 1 typ host")).what == mp.PASS
+    else:
+        assert mp.up(body) == mp.Verdict(mp.PASS if number in mp.UP else mp.DROP, number)
     assert mp.down(body) == mp.Verdict(mp.PASS if number in mp.DOWN else mp.DROP, number)
 
 
@@ -95,10 +99,59 @@ def test_a_track_goes_out_only_marked_as_encrypted():
 
 
 def test_each_kind_has_its_largest_message():
-    for number in mp.UP - {mp.ADD_TRACK}:
+    for number in mp.UP - {mp.ADD_TRACK, mp.TRICKLE}:  # a trickle must be a readable candidate, not filler; see below
         limit = 256 * 1024 if REQUEST[number] in ("offer", "answer", "sync_state") else 16 * 1024
         assert mp.up(field(number, b"x" * (limit - 8))).what == mp.PASS
         assert mp.up(field(number, b"x" * limit)).what == mp.CLOSE
+
+
+def up_trickle(candidate="candidate:1 1 udp 1 1.2.3.4 1 typ host", target=1, final=0, keep=("sdpMid", "sdpMLineIndex"),
+               **more):
+    said = {"candidate": candidate}
+    for name, value in (("sdpMid", "0"), ("sdpMLineIndex", 0), ("usernameFragment", "abc")):
+        if name in keep:
+            said[name] = value
+    said.update(more)
+    out = field(1, json.dumps(said).encode()) + bytes([2 << 3, target]) + (bytes([3 << 3, final]) if final else b"")
+    return field(mp.TRICKLE, out)
+
+
+def trickle_sent(verdict):
+    """The candidate and the whole numbers the media server would receive for a passed trickle."""
+    inner = dict(mp.fields(bytes(dict(mp.fields(verdict.data))[mp.TRICKLE])))
+    return json.loads(bytes(inner[1])), {n: inner[n] for n in (2, 3) if n in inner}
+
+
+def test_a_trickle_candidate_is_written_anew_from_its_known_fields():
+    # A normal candidate passes; what goes on carries exactly the known fields, each of the right type, and the two
+    # whole numbers beside it, written anew by the vault (not the browser's own bytes).
+    verdict = mp.up(up_trickle(final=1, keep=("sdpMid", "sdpMLineIndex", "usernameFragment")))
+    assert verdict.what == mp.PASS and verdict.data is not None
+    said, whole = trickle_sent(verdict)
+    assert said == {"candidate": "candidate:1 1 udp 1 1.2.3.4 1 typ host", "sdpMid": "0", "sdpMLineIndex": 0,
+                    "usernameFragment": "abc"}
+    assert whole == {2: 1, 3: 1}
+    assert isinstance(said["sdpMLineIndex"], int) and isinstance(said["sdpMid"], str)
+
+    # Anything else in the object is left behind, however deep or often it is named.
+    said, _ = trickle_sent(mp.up(up_trickle(extra={"a": [1, 2, {"b": 3}]}, candidate="")))
+    assert said == {"candidate": "", "sdpMid": "0", "sdpMLineIndex": 0}
+
+    # A field of the wrong type, a number that is not a line index, or text that is not an object, closes the passage.
+    for said in ({"candidate": 7}, {"candidate": "c", "sdpMid": 0}, {"candidate": "c", "sdpMLineIndex": "0"},
+                 {"candidate": "c", "sdpMLineIndex": True}, {"candidate": "c", "sdpMLineIndex": 70000}):
+        body = field(mp.TRICKLE, field(1, json.dumps(said).encode()) + bytes([2 << 3, 0]))
+        assert mp.up(body).what == mp.CLOSE, said
+    assert mp.up(field(mp.TRICKLE, field(1, b"[]") + bytes([2 << 3, 0]))).what == mp.CLOSE
+    assert mp.up(field(mp.TRICKLE, field(1, b"{") + bytes([2 << 3, 0]))).what == mp.CLOSE
+    # Text so deeply nested it cannot be read closes it too, rather than being read.
+    assert mp.up(field(mp.TRICKLE, field(1, b"[" * 4000))).what == mp.CLOSE
+    # A trickle with no candidate at all closes it: a browser always sends one.
+    assert mp.up(field(mp.TRICKLE, bytes([2 << 3, 0]))).what == mp.CLOSE
+
+    # The size limit is on the message as it arrives.
+    assert mp.up(up_trickle(candidate="c" * (16 * 1024))).what == mp.CLOSE
+    assert mp.up(up_trickle(candidate="c" * 1024)).what == mp.PASS
 
 
 def test_a_browser_keeps_to_its_pace():

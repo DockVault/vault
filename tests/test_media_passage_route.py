@@ -18,6 +18,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from _async_run import run_coroutine
 from app.api import media_passage_router as r
 from app.core import group_calls
+from app.core import media_passage as mp
 from app.core import media_server as ms
 from app.core import websocket_guard as guard
 from test_media_passage import SECRET, field
@@ -185,6 +186,30 @@ def test_a_flood_ends_the_passage(world):
             assert await closed_with(ws) == r.CLOSE_REFUSED
         await until(lambda: media.got and media.got[-1] == "gone")
         assert 100 <= len(media.got) - 1 <= 125
+    world(test)
+
+
+def test_a_trickle_reaches_the_media_server_written_anew(world):
+    async def test(media, open_passage, state):
+        async with open_passage() as ws:
+            said = {"candidate": "candidate:1 1 udp 1 1.2.3.4 1 typ host", "sdpMid": "0", "sdpMLineIndex": 0,
+                    "usernameFragment": "abc", "unknown": {"deep": [1, 2, 3]}}
+            await ws.send(field(3, field(1, json.dumps(said).encode()) + bytes([2 << 3, 1])))
+            await until(lambda: len(media.got) == 1)
+            seen = dict(mp.fields(bytes(dict(mp.fields(media.got[0]))[3])))
+            assert json.loads(bytes(seen[1])) == {"candidate": "candidate:1 1 udp 1 1.2.3.4 1 typ host",
+                                                  "sdpMid": "0", "sdpMLineIndex": 0, "usernameFragment": "abc"}
+            assert seen[2] == 1
+        await until(lambda: media.got[-1] == "gone")
+    world(test)
+
+
+def test_a_trickle_no_browser_could_send_ends_the_passage(world):
+    async def test(media, open_passage, state):
+        async with open_passage() as ws:
+            await ws.send(field(3, field(1, json.dumps({"candidate": "c", "sdpMLineIndex": "0"}).encode())))
+            assert await closed_with(ws) == r.CLOSE_REFUSED
+        await until(lambda: media.got == ["gone"])
     world(test)
 
 

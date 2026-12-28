@@ -708,17 +708,30 @@ def test_the_same_package_and_path_twice_in_the_allow_list_is_refused(tmp_path):
 # (one for each finding in coturn's 4.19.2 Alpine build): once its pin moves, 10 for everything again.
 ALLOW_LIST_CAP = 10
 RELAY_CAP = 25
+MEDIA_CAP = 10
 RELAY_REVIEWED_DIGEST = "974824bdefa8759b7aa4508daf5066fdd9f5411e925055b6132fb2904aecca01"
+MEDIA_REVIEWED_DIGEST = "d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c"
+# Third-party images from a build that is not the newest can each carry many findings at once; each keeps its own
+# count apart, so the general list stays tight.
+_BUCKETS = (("coturn/coturn", RELAY_CAP, RELAY_REVIEWED_DIGEST), ("livekit/livekit-server", MEDIA_CAP,
+                                                                  MEDIA_REVIEWED_DIGEST))
 
 
 def _over_the_cap(entries, pins):
-    """What is wrong with the length of the list, for the images as they are pinned; None when it is short."""
-    relay = [e for e in entries if e.image == "coturn/coturn"]
-    if not any(p.repository == "coturn/coturn" and p.digest == RELAY_REVIEWED_DIGEST for p in pins):
-        return f"{len(entries)} entries" if len(entries) > ALLOW_LIST_CAP else None
-    if len(relay) > RELAY_CAP or len(entries) - len(relay) > ALLOW_LIST_CAP:
-        return f"{len(relay)} for the relay, {len(entries) - len(relay)} others"
-    return None
+    """What is wrong with the length of the list, for the images as they are pinned; None when it is short. An image
+    with its own bucket (the relay, the media server) keeps its count apart only while pinned at the reviewed build;
+    everything else shares the general cap."""
+    rest = list(entries)
+    problems = []
+    for image, cap, digest in _BUCKETS:
+        if any(p.repository == image and p.digest == digest for p in pins):
+            own = [e for e in rest if e.image == image]
+            rest = [e for e in rest if e.image != image]
+            if len(own) > cap:
+                problems.append(f"{len(own)} for {image}")
+    if len(rest) > ALLOW_LIST_CAP:
+        problems.append(f"{len(rest)} others")
+    return ", ".join(problems) or None
 
 
 def test_the_relays_longer_list_ends_with_the_build_it_was_reviewed_for():
@@ -745,7 +758,7 @@ def test_the_committed_allow_list_is_short_narrow_and_names_pinned_images():
 
 # The committed list is judged on the day its newest entries were written: the loader refuses an entry dated
 # after the day it judges by.
-COMMITTED_DAY = datetime.date(2026, 12, 21)
+COMMITTED_DAY = datetime.date(2026, 12, 28)
 
 
 def test_the_committed_allow_list_lets_gosu_pass_in_the_database_image_and_no_other_file():
@@ -848,6 +861,58 @@ def test_the_committed_allow_list_lets_the_call_relay_s_reviewed_findings_pass_u
     assert pi.decide(unreviewed, entries, COMMITTED_DAY).failed
     elsewhere = [_finding("High", "fixed", ("1.0-r1",), "CVE-2026-107493", "redis", REDIS, "libcrypto3")]
     assert pi.decide(elsewhere, entries, COMMITTED_DAY).failed
+
+
+MEDIA = "livekit/livekit-server:v1.14.1@sha256:" + MEDIA_REVIEWED_DIGEST
+# The media server's image (LiveKit's newest build) carries findings fixed after it was built: four in the image's
+# BusyBox and four in the Go the program is built with. Each is reviewed as out of reach of a person in a call. The
+# Go findings the scanner reports twice, once under a GO- id with the CVE as an alias and once under the CVE id; an
+# id-only entry on the CVE covers both. The packages each is found in:
+MEDIA_REVIEWED = {
+    "CVE-2026-124747": ("busybox", "busybox-binsh", "ssl_client"),
+    "CVE-2026-38753": ("busybox", "busybox-binsh", "ssl_client"),
+    "CVE-2026-38754": ("busybox", "busybox-binsh", "ssl_client"),
+    "CVE-2026-38755": ("busybox", "busybox-binsh", "ssl_client"),
+    "CVE-2026-97048": ("stdlib",),
+    "CVE-2026-97050": ("stdlib",),
+    "CVE-2026-97044": ("stdlib", "golang.org/x/net"),
+    "CVE-2026-97047": ("stdlib", "golang.org/x/net"),
+}
+# How the scanner names the Go findings' second row: the GO- id, with the CVE as a related vulnerability.
+MEDIA_GO_ALIAS = {"CVE-2026-97048": "GO-2026-7037", "CVE-2026-97050": "GO-2026-7038",
+                  "CVE-2026-97044": "GO-2026-7051", "CVE-2026-97047": "GO-2026-7052"}
+
+
+def test_the_committed_allow_list_lets_the_media_servers_reviewed_findings_pass_until_january():
+    """The media server's image carries findings fixed after it was built, each reviewed as out of reach of a person
+    in a call. Each passes on both platforms, in every package it is in and under either id the scanner gives it,
+    through 31 January; a finding of the image nobody reviewed still fails, and on 1 February every entry fails."""
+    entries = pi.load_allowlist(_ALLOWLIST, COMMITTED_DAY)
+    media = [e for e in entries if e.image == "livekit/livekit-server"]
+    assert sorted(e.id for e in media) == sorted(MEDIA_REVIEWED)
+    for entry in media:
+        assert (entry.added, entry.expires) == (datetime.date(2026, 12, 28), datetime.date(2027, 1, 31)), entry
+        assert entry.path is None and entry.package is None, entry
+        assert entry.reason.endswith("Move the pin when a release carries the fix."), entry
+    findings = []
+    for vid, packages in MEDIA_REVIEWED.items():
+        for package in packages:
+            for platform in ("linux/amd64", "linux/arm64"):
+                findings.append(_finding("High", "fixed", ("1.0-r1",), vid, "livekit/livekit-server", MEDIA, package,
+                                         platform=platform, locations=("/livekit-server",)))
+                if vid in MEDIA_GO_ALIAS:                        # the same finding under its GO- id, CVE as alias
+                    findings.append(_finding("High", "fixed", ("1.0-r1",), MEDIA_GO_ALIAS[vid],
+                                             "livekit/livekit-server", MEDIA, package, aliases=(vid,),
+                                             platform=platform, locations=("/livekit-server",)))
+    assert not pi.decide(findings, media, datetime.date(2027, 1, 31)).failed
+    ended = pi.decide(findings, media, datetime.date(2027, 2, 1))
+    assert sorted(set(e.id for e in ended.expired)) == sorted(MEDIA_REVIEWED)
+    assert ended.failed
+    # Nobody reviewed it: it fails; and a reviewed id in another image is not covered here.
+    assert pi.decide([_finding("High", "fixed", ("1.0-r1",), "CVE-2026-1000", "livekit/livekit-server", MEDIA,
+                               "busybox")], media, COMMITTED_DAY).failed
+    assert pi.decide([_finding("High", "fixed", ("1.0-r1",), "CVE-2026-97048", "redis", REDIS, "stdlib")],
+                     media, COMMITTED_DAY).failed
 
 
 # --------------------------------------------------------------------------- the whole run, scanner stand-in

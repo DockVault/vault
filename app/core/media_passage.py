@@ -5,7 +5,8 @@ server checks its session and its place in the call, opens the connection for it
 the messages on. Only sound and pictures go straight to the media server, encrypted by the browsers.
 
 It is not a pipe. LiveKit's messages are protobuf envelopes with exactly one field, whose number says what the message
-is. That number is read here, never the content (but for one mark, below), and only what the page needs goes through:
+is. That number is read here, never the content (but for one mark and the trickle candidate, below), and only what the
+page needs goes through:
 
 - Towards the media server (``UP``): the two descriptions of a connection, addresses, a new track, mute, which tracks to
   receive and how large, leave, the state after a reconnect, and the pulse. Not: names and metadata, who may receive
@@ -13,6 +14,9 @@ is. That number is read here, never the content (but for one mark, below), and o
   or slow it.
 - A new track must carry the mark that its frames are encrypted, or the passage closes: a page that would send plain
   sound is wrong, whatever made it so.
+- A trickle message carries one address as a short piece of text (JSON). That text is read here and written anew from
+  its known fields, so only a small, well-formed object of the right shape reaches the media server; one that cannot be
+  read, or whose fields have the wrong type, closes the passage.
 - Back to the page (``DOWN``): all it sends but a renewed ticket and a move to another room, which holds one.
 - A kind that is not known, either way, is dropped and counted by its number. The media server and the page's library
   are pinned together, so that happens only with a media server elsewhere of another version.
@@ -64,6 +68,7 @@ PASS, DROP, CLOSE = "pass", "drop", "close"
 class Verdict(NamedTuple):
     what: str                    # PASS, DROP or CLOSE
     kind: Optional[int] = None   # the message's number, for the count of what was dropped
+    data: Optional[bytes] = None  # what to send on in place of the message, when it was written anew (else the message)
 
 
 class Unreadable(ValueError):
@@ -131,6 +136,59 @@ def _marked_encrypted(track) -> bool:
     return bool(marks) and marks[-1] in _ENCRYPTED
 
 
+def _varint_field(number: int, value: int) -> bytes:
+    """A protobuf field of a whole number (wire type 0)."""
+    out = bytearray([number << 3])
+    value &= (1 << 64) - 1
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def _clean_trickle(value) -> Optional[bytes]:
+    """A trickle message written anew from its known fields: its candidate (text) kept as it is but with only the four
+    fields the shape has, each of the right type, and the two whole numbers beside it. None when it cannot be read or a
+    field has the wrong type; then the passage closes, for a browser does not send such a thing."""
+    try:
+        raw = {number: val for number, val in fields(bytes(value))}
+    except (Unreadable, TypeError):
+        return None
+    init = raw.get(1)
+    if not isinstance(init, memoryview):
+        return None
+    try:
+        given = json.loads(bytes(init))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    if not isinstance(given, dict):
+        return None
+    candidate = given.get("candidate", "")
+    if not isinstance(candidate, str):
+        return None
+    clean = {"candidate": candidate}
+    for name in ("sdpMid", "usernameFragment"):
+        if name in given:
+            if given[name] is not None and not isinstance(given[name], str):
+                return None
+            clean[name] = given[name]
+    if "sdpMLineIndex" in given:
+        index = given["sdpMLineIndex"]
+        if index is not None and (isinstance(index, bool) or not isinstance(index, int) or not 0 <= index <= 65535):
+            return None
+        clean["sdpMLineIndex"] = index
+    out = _field(1, json.dumps(clean, separators=(",", ":")).encode())
+    for number in (2, 3):                       # which connection the candidate is for, and whether it is the last
+        got = raw.get(number)
+        if isinstance(got, int) and not isinstance(got, bool):
+            out += _varint_field(number, got)
+    return out
+
+
 def up(data: Optional[bytes]) -> Verdict:
     """What to do with a message from the browser (None: it was text)."""
     one = _one(data) if data is not None and len(data) <= LARGE else None
@@ -141,6 +199,11 @@ def up(data: Optional[bytes]) -> Verdict:
         return Verdict(DROP, kind)
     if len(data) > largest(kind) or (kind == ADD_TRACK and not _marked_encrypted(value)):
         return Verdict(CLOSE, kind)
+    if kind == TRICKLE:
+        cleaned = _clean_trickle(value)
+        if cleaned is None:
+            return Verdict(CLOSE, kind)
+        return Verdict(PASS, kind, _field(TRICKLE, cleaned))
     return Verdict(PASS, kind)
 
 

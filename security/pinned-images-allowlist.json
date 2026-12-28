@@ -248,6 +248,62 @@
       "reason": "Fixed in krb5-libs 1.22.5-r0 of Alpine 3.25, but the newest postgres:15-alpine build carries 1.22.4-r0, as the pinned one does, so there is no build to move to yet. The finding is in kadmind, the Kerberos administration server: the upstream fix (commit 7481bbaa, release 1.22.5) changes src/kadmin/server/schpw.c only, which is built into kadmind and into no library. Checked file by file in this image for linux/amd64 and linux/arm64: it has no kadmind and no Kerberos server program, and the administration library (libkadm5srv) is loaded by nothing but the Kerberos database plugin beside it, which only such a server loads. PostgreSQL and libpq do load the Kerberos client library (libgssapi_krb5), which does not hold the code at fault, and the setup configures no Kerberos sign-in. Move the pin when a build carries the fix.",
       "added": "2026-12-21",
       "expires": "2027-01-12"
+    },
+    {
+      "image": "livekit/livekit-server",
+      "id": "CVE-2026-124747",
+      "reason": "Fixed in busybox 1.37.0-r35 of Alpine, but the newest livekit/livekit-server release (v1.14.1, released 2026-12-16) carries 1.37.0-r32 in busybox, busybox-binsh and ssl_client, so there is no build to move to yet. The finding is a heap overflow in BusyBox wget when it resumes a download over FTP. The container runs /livekit-server. Its only shell is the setup file's own entrypoint script, which writes the configuration from the operator's .env settings (checked to hold letters, digits and a few marks) and the host's own route table, then execs the server. No input from a person in a call reaches a shell, and wget runs only in the health check, against the server's own address over HTTP, never FTP. The server itself runs no shell, awk or wget. The control port is on the vault's own internal network, reached by nothing but the vault, and the published media ports carry sound and pictures, never a shell. Move the pin when a release carries the fix.",
+      "added": "2026-12-28",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "livekit/livekit-server",
+      "id": "CVE-2026-38753",
+      "reason": "Fixed in busybox 1.37.0-r34 of Alpine, but the newest livekit/livekit-server release (v1.14.1, released 2026-12-16) carries 1.37.0-r32 in busybox, busybox-binsh and ssl_client, so there is no build to move to yet. The finding is a use-after-free in BusyBox awk's sub() and gsub(). The container runs /livekit-server. Its only shell is the setup file's own entrypoint script, which writes the configuration from the operator's .env settings (checked to hold letters, digits and a few marks) and the host's own route table, then execs the server. No input from a person in a call reaches a shell, and the only awk is the entrypoint's, over the host's route table, and it uses neither. The server itself runs no shell, awk or wget. The control port is on the vault's own internal network, reached by nothing but the vault, and the published media ports carry sound and pictures, never a shell. Move the pin when a release carries the fix.",
+      "added": "2026-12-28",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "livekit/livekit-server",
+      "id": "CVE-2026-38754",
+      "reason": "Fixed in busybox 1.37.0-r33 of Alpine, but the newest livekit/livekit-server release (v1.14.1, released 2026-12-16) carries 1.37.0-r32 in busybox, busybox-binsh and ssl_client, so there is no build to move to yet. The finding is a heap overflow in the field splitting of BusyBox's shell, ash. The container runs /livekit-server. Its only shell is the setup file's own entrypoint script, which writes the configuration from the operator's .env settings (checked to hold letters, digits and a few marks) and the host's own route table, then execs the server. No input from a person in a call reaches a shell, and the entrypoint shell splits only the operator's own settings and the host's route table. The server itself runs no shell, awk or wget. The control port is on the vault's own internal network, reached by nothing but the vault, and the published media ports carry sound and pictures, never a shell. Move the pin when a release carries the fix.",
+      "added": "2026-12-28",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "livekit/livekit-server",
+      "id": "CVE-2026-38755",
+      "reason": "Fixed in busybox 1.37.0-r35 of Alpine, but the newest livekit/livekit-server release (v1.14.1, released 2026-12-16) carries 1.37.0-r32 in busybox, busybox-binsh and ssl_client, so there is no build to move to yet. The finding is a heap overflow in the command evaluation of BusyBox's shell, ash. The container runs /livekit-server. Its only shell is the setup file's own entrypoint script, which writes the configuration from the operator's .env settings (checked to hold letters, digits and a few marks) and the host's own route table, then execs the server. No input from a person in a call reaches a shell, and the entrypoint shell runs only its own fixed commands. The server itself runs no shell, awk or wget. The control port is on the vault's own internal network, reached by nothing but the vault, and the published media ports carry sound and pictures, never a shell. Move the pin when a release carries the fix.",
+      "added": "2026-12-28",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "livekit/livekit-server",
+      "id": "CVE-2026-97048",
+      "reason": "Fixed in the Go standard library 1.27.5, but the newest livekit/livekit-server release (v1.14.1, released 2026-12-16) is built with Go 1.27.4 and golang.org/x/net 0.63.0, so there is no build to move to yet. The finding is excessive allocation while parsing a Content-Type or Content-Disposition header during HTTP form reading. A person in a call reaches the media server only through the vault's passage (app/api/media_passage_router.py), which opens one WebSocket to the control port and forwards only the bounded signalling a call needs: the vault sends no HTTP form, so the form-and-content-type reader is never reached, and in the server that code sits behind the profiling handlers this deployment does not turn on. The control port is on the vault's own internal network, reached by nothing but the vault; the published media ports carry sound and pictures, not these handlers. Move the pin when a release carries the fix.",
+      "added": "2026-12-28",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "livekit/livekit-server",
+      "id": "CVE-2026-97050",
+      "reason": "Fixed in the Go standard library 1.27.5, but the newest livekit/livekit-server release (v1.14.1, released 2026-12-16) is built with Go 1.27.4 and golang.org/x/net 0.63.0, so there is no build to move to yet. The finding is excessive memory while decoding JSON in encoding/json. A person in a call reaches the media server only through the vault's passage (app/api/media_passage_router.py), which opens one WebSocket to the control port and forwards only the bounded signalling a call needs: the vault forwards bounded protobuf only -- a text message closes the passage before it could be read as JSON -- and never asks the server's upload (WHIP) path, where that decoder is used. The control port is on the vault's own internal network, reached by nothing but the vault; the published media ports carry sound and pictures, not these handlers. Move the pin when a release carries the fix.",
+      "added": "2026-12-28",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "livekit/livekit-server",
+      "id": "CVE-2026-97044",
+      "reason": "Fixed in the Go standard library 1.27.5 and golang.org/x/net 0.64.0, but the newest livekit/livekit-server release (v1.14.1, released 2026-12-16) is built with Go 1.27.4 and golang.org/x/net 0.63.0, so there is no build to move to yet. The finding is excessive CPU while converting a hostname to ASCII (IDNA) in net/http. A person in a call reaches the media server only through the vault's passage (app/api/media_passage_router.py), which opens one WebSocket to the control port and forwards only the bounded signalling a call needs: that cost falls while the server makes an outbound request of its own (its webhooks, its tracing), which this deployment configures none of and the vault's signalling never triggers; it is on no inbound path a call member reaches. The control port is on the vault's own internal network, reached by nothing but the vault; the published media ports carry sound and pictures, not these handlers. Move the pin when a release carries the fix.",
+      "added": "2026-12-28",
+      "expires": "2027-01-31"
+    },
+    {
+      "image": "livekit/livekit-server",
+      "id": "CVE-2026-97047",
+      "reason": "Fixed in the Go standard library 1.27.5 and golang.org/x/net 0.64.0, but the newest livekit/livekit-server release (v1.14.1, released 2026-12-16) is built with Go 1.27.4 and golang.org/x/net 0.63.0, so there is no build to move to yet. The finding is excessive CPU handling trailers in net/http/httputil.ReverseProxy and the HTTP/2 server. A person in a call reaches the media server only through the vault's passage (app/api/media_passage_router.py), which opens one WebSocket to the control port and forwards only the bounded signalling a call needs: the vault connects as a WebSocket over HTTP/1.1 and forwards only bounded signalling, and the server mounts no reverse proxy on its public handler. The control port is on the vault's own internal network, reached by nothing but the vault; the published media ports carry sound and pictures, not these handlers. Move the pin when a release carries the fix.",
+      "added": "2026-12-28",
+      "expires": "2027-01-31"
     }
   ]
 }

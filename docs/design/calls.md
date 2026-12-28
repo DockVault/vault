@@ -832,7 +832,9 @@ opens what five people send.
 A media server (LiveKit) takes each person's sound and picture once and passes it on, so a call can hold more than six
 people and costs each of them one upload. What the page does is section 5f. It is off by default. It runs beside
 the vault (`CALL_MEDIA=on`, `deploy/docker-compose.media-server.yml`), or elsewhere: named in `.env`
-(`CALL_MEDIA_URL`), or entered by an administrator under Settings, Chats and rooms.
+(`CALL_MEDIA_URL`), or entered by an administrator under Settings, Chats and rooms. Where it runs elsewhere, keep
+LiveKit current and let only the vault reach its control port; browsers speak to it only through the vault (below), so
+people need the media ports, never the control port.
 
 **What it can and cannot see.** The browsers encrypt every frame (section 5b), so it passes on sound and pictures it
 cannot open. Whoever runs it can see that a call takes place, how many people are in it and when each comes and goes;
