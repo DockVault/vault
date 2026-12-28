@@ -318,7 +318,8 @@ def _copies(f: Facts) -> str:
 
 
 def contact(db) -> Optional[str]:
-    """The privacy contact the operator states for the recording notice (or the brand's contact address)."""
+    """The privacy contact the operator states for the recording notice, or the brand's contact address where the
+    operator set one."""
     try:
         from app.core import recording_notice
         return recording_notice._stated(db)["recording_notice_contact"] or recording_notice._contact_fallback(db)

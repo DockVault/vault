@@ -93,6 +93,25 @@ def test_the_notice_states_the_operators_legal_basis_and_contact(factory, monkey
     assert out["legal_basis"] == "Our legitimate interest" and out["contact"] == "privacy@example.com"
 
 
+def test_with_no_address_of_the_operators_the_notice_states_none(factory, monkeypatch):
+    """The brand's addresses are the maker's of this software until the operator sets their own. People asked the
+    maker about a vault it cannot see into."""
+    from app.config import effective
+    from app.config.branding import BrandingConfig
+    db = factory()
+    said = {}
+    monkeypatch.setattr(effective, "get_effective_branding", lambda db_: BrandingConfig(**said))
+    for name in ("BRAND_CONTACT_EMAIL", "BRAND_SUPPORT_EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+    assert rn.build_notice(db)["contact"] is None
+    said["support_email"] = "help@example.com"
+    assert rn.build_notice(db)["contact"] == "help@example.com"
+    said["contact_email"] = "privacy@example.com"
+    assert rn.build_notice(db)["contact"] == "privacy@example.com"
+    page = (ROOT / "static" / "js" / "recording.js").read_text(encoding="utf-8")
+    assert "Ask the administrators of this vault." in page
+
+
 def test_the_notice_never_trails_what_is_in_force(factory, monkeypatch):
     """What people are told is read for each request: a save of the stated contact by another process (another
     engine on the same database, writing as the settings store writes) and a new version of the levels are in the

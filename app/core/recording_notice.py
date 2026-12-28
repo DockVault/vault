@@ -294,10 +294,17 @@ def _stated(db) -> dict:
 
 
 def _contact_fallback(db) -> Optional[str]:
+    """The brand's contact address, or its support address, where the operator set one. The address each has from the
+    start is the maker's of this software, who can answer no question about this vault: with no other, none is
+    stated, and the notice names the vault's administrators."""
     try:
-        from app.config.effective import get_effective_branding
+        from app.config.effective import _field_default, get_effective_branding
         cfg = get_effective_branding(db)
-        return cfg.contact_email or cfg.support_email
+        for name in ("contact_email", "support_email"):
+            address = getattr(cfg, name)
+            if address and address != _field_default(name):
+                return address
+        return None
     except Exception:  # noqa: BLE001 -- the notice says none was stated
         return None
 

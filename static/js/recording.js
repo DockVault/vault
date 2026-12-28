@@ -129,7 +129,7 @@
             ? `Legal basis, as the operator states it: ${data.legal_basis}`
             : 'The operator of this vault has not stated a legal basis here.';
         byId('contact').textContent = data.contact
-            ? `Questions about this: ${data.contact}` : 'Ask the operator of this vault.';
+            ? `Questions about this: ${data.contact}` : 'Questions about this? Ask the administrators of this vault.';
         show('basis-section');
         byId('changes').textContent = data.changes;
     }
