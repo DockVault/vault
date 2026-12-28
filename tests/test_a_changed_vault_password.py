@@ -8,6 +8,7 @@ password is asked for in its place.
 The stand-in server below counts as the real one does (app/services/vault_service.py get_vault). The same thing in a
 browser, against a running vault: test_ui_a_changed_vault_password.py.
 """
+import ast
 import json
 import re
 import shutil
@@ -497,3 +498,20 @@ def test_the_server_names_the_vault_that_refused_and_only_a_vault():
         ROOT / "app/api/api_server.py").read_text(encoding="utf-8")
     for words in page:
         assert f'"{words}' in source, words
+
+
+def test_the_page_knows_every_sentence_the_server_has_for_a_changed_password():
+    """The page reads the refusal's sentence: what it does not know is no refused password to it, and an upload the
+    change stopped is then told to start over in place of waiting for the new password."""
+    known = re.compile(re.search(r"\nconst VAULT_PASSWORD_REFUSED = /(.+)/;\n", APP).group(1))
+    server = ast.parse((ROOT / "app" / "api" / "api_server.py").read_text(encoding="utf-8"))
+    said = {}
+    for made in ast.walk(server):
+        if isinstance(made, (ast.FunctionDef, ast.AsyncFunctionDef)) and made.name in (
+                "_reauthorize_after_body", "_vault_again"):
+            said[made.name] = [text.value for refusal in ast.walk(made) if isinstance(refusal, ast.Raise)
+                               for text in ast.walk(refusal)
+                               if isinstance(text, ast.Constant) and "password" in str(text.value)]
+    assert sorted(said) == ["_reauthorize_after_body", "_vault_again"]
+    for name, sentences in said.items():
+        assert len(sentences) == 1 and known.search(sentences[0]), (name, sentences)

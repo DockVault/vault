@@ -446,7 +446,8 @@ def test_a_password_changed_while_the_door_checked_it_refuses_the_transfer_after
 def test_a_password_changed_while_the_door_checked_it_refuses_the_chunk_sent_after(monkeypatch, tmp_path, changed):
     """The same for a chunk of a chunked upload, which waits for no slot but for its body, sent at the client's pace:
     the vault's password hash is read before the door checks the request's password and compared once the body has
-    arrived. A change committed while the door checked it refuses the chunk (409, start again) and stages nothing.
+    arrived. A change committed while the door checked it refuses the chunk (409, the password is asked for again)
+    and stages nothing.
     Read after the door, the new hash was the one compared with, and the chunk was staged. Unchanged, it is staged."""
     from _chunk_endpoints import ChunkWorld, send_chunk
     monkeypatch.setattr(S, "_enforce_free_space", lambda additional: None)     # the volume's floor is not asked here
@@ -455,7 +456,7 @@ def test_a_password_changed_while_the_door_checked_it_refuses_the_chunk_sent_aft
     assert body.read and world.doors == 2, "the door and the check after the body were not both asked"
     if changed:
         assert isinstance(answer, HTTPException) and answer.status_code == 409, answer
-        assert "password was changed during the upload. Start the upload again." in answer.detail, answer.detail
+        assert "password changed during the upload. Enter the password again." in answer.detail, answer.detail
         assert world.staged() == []
     else:
         assert not isinstance(answer, HTTPException), answer

@@ -31839,7 +31839,7 @@ async def _reauthorize_after_body(db: Session, request: Request, vault_id, folde
     vault_service.get_vault(vault_id, user, None, require_password=False)
     if _vault_credential_fingerprint(db, vault_id) != password_hash_before:
         raise HTTPException(status_code=409, detail=(
-            "This vault's password was changed during the upload. Start the upload again."))
+            "This vault's password changed during the upload. Enter the password again."))
     require_folder_scope(db, user, vault_id, folder_id)
     return user
 
