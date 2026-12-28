@@ -166,6 +166,24 @@ const said = async (run) => {
     N.deleted(idOf(60), ME);
     out.deleted = seen().some(r => r[0] === idOf(60));
 
+    // Made readable by the person, and opened once more from a list that is from before: it comes readable to nobody's
+    // surprise. Encrypted again later, by whichever device, it is one of those that are.
+    const told62 = { id: idOf(62), encrypted: false, revision: 4, title: 'mine', body: '' };
+    const from62 = await noteOf(62, 3, 'mine', '');
+    await N.open([from62], pair.privateKey);
+    const state62 = () => [N.known().has(idOf(62)), N.wasEncrypted(told62), N.view(told62).older];
+    out.madeReadable = [state62()];
+    N.madeReadable(N.view(from62), ME);
+    out.madeReadable.push(state62());
+    await N.open([from62], pair.privateKey);
+    out.madeReadable.push(state62(), N.view(from62).older);
+    const twin62 = await noteOf(62, 3, 'another', '');
+    await N.open([twin62], pair.privateKey);
+    out.madeReadable.push(N.view(twin62).older);
+    await N.open([await noteOf(62, 5, 'mine again', '')], pair.privateKey);
+    out.madeReadable.push(state62());
+    N.deleted(idOf(62), ME);
+
     // What may be written.
     out.cleaned = [
         await said(() => N.cleaned('  a\u0007b\udd12 ', 'x\ud83d', 10)), await said(() => N.cleaned(' ', '', 10)),

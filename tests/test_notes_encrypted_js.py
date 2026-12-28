@@ -87,6 +87,13 @@ def test_what_was_saved_is_open_under_its_own_revision_alone(seen):
     assert seen["deleted"] is False and seen["deletedLocked"] is False
 
 
+def test_a_note_made_readable_is_known_as_encrypted_again_by_a_later_number_alone(seen):
+    """A list from before still has it encrypted, and it is opened from there once more. Another text under its number
+    is told as ever. Mutations: only forgotten, never known again: each caught."""
+    encrypted, readable = [True, True, "readable"], [False, False, ""]
+    assert seen["madeReadable"] == [encrypted, readable, readable, "", "other", encrypted]
+
+
 def test_nothing_is_written_without_a_key_the_unlock_checked(seen):
     refused = {"refused": "Unlock your encryption key first."}
     assert seen["before"] == {"can": False, "seal": refused} and seen["locked"] == refused

@@ -160,12 +160,14 @@ const SentNotes = (() => {
                 + 'otherwise now. ' : '';
             if (!await _confirmOfNote(`${chose}Administrators will be able to read this note.`, 'Add it to your notes?',
                 null, 'Add it')) return false;
-            // Readable is what they wanted it to be, also where no answer says whether it is.
-            const wanted = () => EncryptedNotes.deleted(note.id, whose);
             let answer;
             try { answer = await adopt(text); }
-            catch (error) { if (NotesPage.unsaid(error)) wanted(); throw error; }
-            wanted();
+            catch (error) {
+                // Readable is what they wanted it to be, also where no answer says whether it is.
+                if (NotesPage.unsaid(error)) EncryptedNotes.deleted(note.id, whose);
+                throw error;
+            }
+            EncryptedNotes.madeReadable(shown, whose);
             return answer ? true : 'already';
         }
         const made = await EncryptedNotes.seal(text, note.id, next, await NotesPage.key(FOR_ADDING));

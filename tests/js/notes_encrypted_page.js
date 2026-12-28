@@ -1103,6 +1103,34 @@ const SCENARIOS = {
         return { cards: cards(), hidden: by('notes-readable-again').hidden, asked: t.asked, yes: agreed() };
     },
 
+    // The page is drawn while the work goes on, from the list it had, and that list comes once more after it. The
+    // answer for the second note is lost.
+    async a_list_from_before_the_notes_were_readable_is_no_alarm() {
+        await elsewhere('one', 'x');
+        await elsewhere('two', 'y');
+        await loadNotes();
+        const before = state.notes;
+        const box = await keyPage();
+        t.answers['Let administrators read your notes?'] = true;
+        let patched = 0;
+        t.slow = async (method) => {
+            if (method !== 'PATCH') return;
+            renderNotes();
+            await rest();
+            patched += 1;
+            if (patched === 2) server.lost = 1;
+        };
+        button(box, 'Let administrators read my notes').click();
+        await until(() => t.said.length);
+        state.notes = before.slice(0, 1);
+        renderNotes();
+        await rest();
+        box.remove();
+        await loadNotes();
+        return { readable: [...server.notes.values()].map(n => !n.sealed), hidden: by('notes-readable-again').hidden,
+            cards: cards(), said: t.said.map(([kind]) => kind) };
+    },
+
     // The person's yes, and then the server says that they thought better of it, or offers it no more.
     async a_note_goes_out_readable_only_with_their_word() {
         const out = {};

@@ -394,6 +394,7 @@ const SCENARIOS = {
         t.yes = true;
         const yes = await S.add(row);
         const [body] = sends();
+        await opened(row);          // drawn once more from a list from before
         return { no, yes, asked: t.asked, body: { ...body, was_sha256: body.was_sha256 === await N.hashOf(row) },
             remembered: N.known().has(COPY) };
     },

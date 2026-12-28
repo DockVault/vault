@@ -362,6 +362,14 @@ def test_what_was_made_readable_here_is_no_surprise(did):
         "cards": ["open: one|x"], "hidden": True, "asked": ["Let administrators read your notes?"], "yes": None}
 
 
+def test_a_list_from_before_the_notes_were_readable_is_no_alarm(did):
+    """What is drawn is opened, and what was opened is known as encrypted. Mutations: a note only forgotten when it was
+    made readable, one whose answer was lost still known: each caught."""
+    got = did["a_list_from_before_the_notes_were_readable_is_no_alarm"]
+    assert got["readable"] == [True, True] and got["hidden"] is True
+    assert got["cards"] == ["open: one|x", "open: two|y"] and got["said"] == ["error"]
+
+
 def test_a_note_goes_out_readable_only_with_the_persons_word(did):
     """Whatever the server says of their choice. Asked once. Mutation: the server's word taken: caught."""
     for name, why in (("later", "This was turned off, which is right if you did so on another device."),

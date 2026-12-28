@@ -67,7 +67,7 @@ const EncryptedNotes = (() => {
             const kept = JSON.parse(localStorage.getItem(SEEN_KEY + who));
             return new Map((Array.isArray(kept) ? kept : []).filter((one) => Array.isArray(one)
                 && typeof one[0] === 'string' && Number.isInteger(one[1]) && typeof one[2] === 'string')
-                .map(([id, revision, mark]) => [id, { revision, mark }]));
+                .map(([id, revision, mark, readable]) => [id, { revision, mark, readable: !!readable }]));
         } catch (_) {
             return new Map();       // no storage, or not ours: nothing is remembered
         }
@@ -80,13 +80,15 @@ const EncryptedNotes = (() => {
         const seen = readSeen(who);
         change(seen);
         try {
-            const rows = Array.from(seen, ([id, one]) => [id, one.revision, one.mark]).slice(-SEEN_MOST);
+            const rows = Array.from(seen, ([id, one]) => [id, one.revision, one.mark, ...(one.readable ? [1] : [])])
+                .slice(-SEEN_MOST);
             if (rows.length) localStorage.setItem(SEEN_KEY + who, JSON.stringify(rows));
             else localStorage.removeItem(SEEN_KEY + who);
         } catch (_) { /* full or refused: the next one may fit */ }
     }
 
-    // `anyway`: also a lower number, or another text under the same one.
+    // `anyway`: also a lower number, or another text under the same one. A note the person made readable is known as
+    // encrypted again by a later number alone: a list from before still has it encrypted, and it is opened from there.
     function sawAll(rows, anyway = false) {
         if (rows.length) {
             changeSeen((seen) => rows.forEach(([id, revision, hash]) => {
@@ -99,12 +101,13 @@ const EncryptedNotes = (() => {
     }
 
     // A note that the server sends readable, and that this browser opened encrypted or saved so.
-    const wasEncrypted = (note) => !note.encrypted && seenNow().has(note.id);
+    const staysEncrypted = (one) => !!one && !one.readable;
+    const wasEncrypted = (note) => !note.encrypted && staysEncrypted(seenNow().get(note.id));
 
     // What this browser knows as encrypted, to be asked for before a request; came() is then given it with the rows of
     // the answer. A readable row that this browser did not know as encrypted when it was asked for was sent rightly:
     // the note became encrypted since, here or in another tab.
-    const known = () => new Set(readSeen(me()).keys());
+    const known = () => new Set([...readSeen(me())].filter(([, one]) => staysEncrypted(one)).map(([id]) => id));
     const sentBefore = new WeakSet();
     function came(rows, before) {
         rows.forEach((row) => { if (!row.encrypted && !before.has(row.id)) sentBefore.add(row); });
@@ -472,16 +475,26 @@ const EncryptedNotes = (() => {
     // The hash of a note's encrypted text as the server sent it.
     const hashOf = async (note) => digest('SHA-256', bytesOf(note.sealed.text));
 
-    // Deleted, or made readable by the person: said with the account, as the key can be locked.
+    // Deleted by the person, or perhaps made readable: said with the account, as the key can be locked.
     function deleted(id, accountId) {
         opened.delete(id);
         changeSeen((seen) => seen.delete(id), String(accountId));
     }
 
+    // Made readable by the person, from the note as view() showed it: that it comes readable now is no surprise, also
+    // where a list from before still has it encrypted and it is opened once more.
+    function madeReadable({ id, revision, hash }, accountId) {
+        opened.delete(id);
+        changeSeen((seen) => {
+            seen.delete(id);
+            seen.set(id, { revision, mark: hash.slice(0, MARK_DIGITS), readable: true });
+        }, String(accountId));
+    }
+
     return Object.freeze({
         orderly,
         holdKey, isOwnKey, forget, signedOut, view, isClosed, open, openParts, cleaned, canSeal, seal, saved, deleted,
-        accept,
+        madeReadable, accept,
         hashOf, bytesOf, base64Of, wholeCharacters, nameOf, nameOfPoint, sentToMe, account: () => account,
         wasEncrypted, known, came, cameLate, late, seenKey, lostIt, wordsOf, toDo, nobodyHere, sayYes, sayNo, saidYes,
         agreed, stillOld, putOff, wasPutOff,

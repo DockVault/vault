@@ -751,7 +751,8 @@ storage and never sent to the server, and go at sign-out and when the page is cl
 **New in 0.43.0:** for a person with encrypted notes, `dv-note-revisions:` and the account's id, in local storage: the id of each
 encrypted note this browser opened or saved, the last revision it saw of it and the first 16 bytes of the SHA-256 of
 that revision's encrypted text, at most 5,000. By it the page tells when the vault sends an older version of a note, or
-another one under the same number. It stays after signing out, or it would tell nothing at the next sign-in.
+another one under the same number. Beside a note that the person made readable again it says that they did. It stays
+after signing out, or it would tell nothing at the next sign-in.
 Whoever uses the browser next can read from it that this account has encrypted notes, how many were opened here and how
 often each was changed; never a title, a text or a time. Deleting a note removes its line; clearing the site's data in
 the browser removes them all. The opened titles and texts are in the page's memory only and go when the encryption key
@@ -1938,9 +1939,10 @@ Notes encrypted in the browser, off unless an administrator offers them (`NOTES_
   `notes.encrypt`, by which a person's browser encrypts the notes they had before they chose it. A row holds how many
   notes are done and how many there are, never which.
 - In the browser: `dv-note-revisions:<account id>`, by the id of each encrypted note the last revision number this
-  browser has seen and the first bytes of a hash of its encrypted text. No title, no text. `dv-note-yes:<account id>`:
-  that this person chose to encrypt their notes, and until a note from before is encrypted, a hash of its title and
-  text. `dv-client-task-turns`, for the tab alone: the id of its turn at encrypting them.
+  browser has seen and the first bytes of a hash of its encrypted text, and whether the person made it readable again.
+  No title, no text. `dv-note-yes:<account id>`: that this person chose to encrypt their notes, and until a note from
+  before is encrypted, a hash of its title and text. `dv-client-task-turns`, for the tab alone: the id of its turn at
+  encrypting them.
 
 Who can open an item that is encrypted in the browser:
 

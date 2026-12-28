@@ -1022,6 +1022,7 @@ const NotesPage = (() => {
     }
 
     async function oneReadable(note, mine) {
+        const whose = currentUser.id;
         await EncryptedNotes.open([note], mine);
         const shown = EncryptedNotes.view(note);
         if (shown.sealedState === 'closed') throw new Error('Your notes were locked. Unlock them to go on.');
@@ -1029,9 +1030,11 @@ const NotesPage = (() => {
         try {
             await apiRequest(`/notes/${note.id}`, { method: 'PATCH', silent: true, body: JSON.stringify(
                 { title: shown.title, body: shown.body, revision: note.revision, readable: true }) });
-            EncryptedNotes.deleted(note.id, currentUser.id);        // readable is what they wanted it to be
+            EncryptedNotes.madeReadable(shown, whose);
             return true;
         } catch (error) {
+            // Readable is what they wanted it to be, also where no answer says whether it is.
+            if (unsaid(error)) EncryptedNotes.deleted(note.id, whose);
             if (error && error.status === 404) return true;         // deleted meanwhile: nothing is left of it
             if (error && error.status === 409) return false;
             throw error;
