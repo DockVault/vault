@@ -317,6 +317,9 @@ def calls_problem(value) -> Optional[str]:
 NEW_SUITES = {
     # A call's half, its secret, its frames and its check, and the receipt of an opened vault.
     "0.42.0": ("0x02d1", "0x02d2", "0x0341", "0x0724", "0x0909"),
+    # The wraps of encrypted notes, of their links and copies and of what the calendar seals, and the server's copy of an
+    # item's key. Nothing writes the two hybrid ones yet (0x0262, 0x0272), but a list may name them.
+    "0.43.0": ("0x0261", "0x0262", "0x0271", "0x0272", "0x0281", "0x0291", "0x02a1", "0x02b1", "0x02c1", "0x0807"),
 }
 
 

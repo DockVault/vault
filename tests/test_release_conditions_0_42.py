@@ -244,9 +244,14 @@ def test_the_way_back_stops_at_the_suites_the_release_before_does_not_start_on(m
     need are such names: the host's answer stops the way back and names them, and the notes and the condition say it
     before. Mutation: a suite of this release left out of NEW_SUITES, of the condition or of the notes: caught."""
     from app.core import crypto_policy, data_requirements, host_compliance, rollback_markers
-    here, there = (json.loads(text) for text in (_text("docs/crypto-suites.json"), _before("docs/crypto-suites.json")))
-    known = {suite["name"] for suite in there["suites"]}
-    new = {suite["name"] for suite in here["suites"]} - known
+    here, there = (json.loads(text)["suites"]
+                   for text in (_text("docs/crypto-suites.json"), _before("docs/crypto-suites.json")))
+    # What a release after 0.42.0 brought is that release's to say.
+    later = {name for release in crypto_policy.NEW_SUITES if release not in ("0.41.0", rc.INTO)
+             for name in crypto_policy.new_suites(release)}
+    here = [suite for suite in here if suite["name"] not in later]
+    known = {suite["name"] for suite in there}
+    new = {suite["name"] for suite in here} - known
     assert new == set(crypto_policy.new_suites(rc.INTO)) and set(crypto_policy.call_suites()) & new
     assert 'return f"{ALLOWED_SUITES}: {name} is not a suite of the registry"' in _before("app/core/crypto_policy.py")
     back = _text(f"docs/release-notes/{rc.PUBLISHED_AS}.md").split("### Going back", 1)[1]
@@ -257,7 +262,7 @@ def test_the_way_back_stops_at_the_suites_the_release_before_does_not_start_on(m
     monkeypatch.setattr(rollback_markers, "in_line", lambda db: None)
     monkeypatch.setattr(data_requirements, "read_requirements", lambda connection: [])
     vault = types.SimpleNamespace(connection=lambda: None)
-    listed = [suite["name"] for suite in here["suites"] if suite["status"] == "preferred"]
+    listed = [suite["name"] for suite in here if suite["status"] == "preferred"]
     monkeypatch.setattr(crypto_policy.registry, "resolve", lambda key: listed)
     (stop,) = host_compliance.downgrade_blockers(vault, "0.41.0")
     assert new == set(re.findall(r"dv-[a-z0-9-]+", stop["reason"])) and stop["requires_at_least"] == rc.INTO

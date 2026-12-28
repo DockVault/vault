@@ -297,11 +297,12 @@ def test_an_explicit_list_that_leaves_out_a_suite_this_build_writes_names_the_su
 
 NOTE_AND_EVENT_SUITES = (
     "dv-wrap-note-p384-gcm-v4", "dv-wrap-notelink-p384-gcm-v4", "dv-wrap-event-p384-gcm-v4",
-    "dv-wrap-answer-p384-gcm-v4", "dv-wrap-book-p384-gcm-v4", "dv-wrap-roster-p384-gcm-v4", "dv-seal-item-key-v1")
+    "dv-wrap-answer-p384-gcm-v4", "dv-wrap-book-p384-gcm-v4", "dv-wrap-roster-p384-gcm-v4",
+    "dv-wrap-notecopy-p384-gcm-v4", "dv-seal-item-key-v1")
 
 
 def test_a_list_from_before_notes_and_events_were_encrypted_names_all_that_is_missing_at_once(env):
-    """One start, one change of .env. It said one name a start, seven starts after an update to this release.
+    """One start, one change of .env. It said one name a start, eight starts after an update to this release.
     Mutation: only the first name: caught."""
     new = NOTE_AND_EVENT_SUITES
     before = [name for name in ALL_ALLOWED.split(",") if name not in new]
@@ -309,8 +310,8 @@ def test_a_list_from_before_notes_and_events_were_encrypted_names_all_that_is_mi
     assert _crypto_problems() == []
     assert reg.notices(env) == [
         f"crypto_allowed_suites leaves out {', '.join(new)}, which this build writes for wrap-note, wrap-notelink, "
-        "wrap-event, wrap-answer, wrap-book, wrap-roster, field-seal: a writer would have no suite of its own to "
-        "choose. Add them to CRYPTO_ALLOWED_SUITES in .env, or set it to default (reported only in this release: "
+        "wrap-event, wrap-answer, wrap-book, wrap-roster, wrap-notecopy, field-seal: a writer would have no suite of its "
+        "own to choose. Add them to CRYPTO_ALLOWED_SUITES in .env, or set it to default (reported only in this release: "
         "beside calls, nothing reads it yet)"]
     env.crypto_allowed_suites = ",".join([*before, *new])
     assert reg.notices(env) == []

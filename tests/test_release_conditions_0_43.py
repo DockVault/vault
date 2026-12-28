@@ -9,6 +9,7 @@ import json
 import re
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -210,6 +211,48 @@ def test_the_suites_named_are_those_a_list_from_before_leaves_out():
     assert 'return f"{ALLOWED_SUITES}: {name} is not a suite of the registry"' in _before("app/core/crypto_policy.py")
     assert "0.42.0 does not start with them" in text
     assert "take the names 0.43.0 brought out of it first" in rc.SUMMARY["going-back-to-0-42-0"]
+    places = {".env.example": ("A list written before 0.43.0", "=default"),
+              "README.md": ("### Upgrading to 0.43.0", "### Upgrading to"),
+              "docs/release-notes/0.43.0.md": ("### Before you upgrade", "###")}
+    for path, (begins, ends) in places.items():
+        said = _text(path).split(begins, 1)[1].split(ends, 1)[0]
+        assert sorted(re.findall(r"dv-[a-z0-9-]+", said)) == sorted(named) and "seven" not in said, path
+
+
+def test_the_way_back_stops_at_the_suites_the_release_before_does_not_start_on(monkeypatch):
+    """0.42.0 stops its start at a name in CRYPTO_ALLOWED_SUITES that its registry does not have: the host's answer
+    stops the way back and names them, those of a list that has every suite 0.43.0 writes and those nothing writes yet.
+    Mutation: a suite of this release left out of NEW_SUITES: caught."""
+    from app.core import crypto_policy, data_requirements, host_compliance, rollback_markers
+    here, there = (json.loads(text)["suites"]
+                   for text in (_text("docs/crypto-suites.json"), _before("docs/crypto-suites.json")))
+    known = {suite["name"] for suite in there} | set(crypto_policy.new_suites(rc.SOURCE_FLOOR))
+    later = {name for release in crypto_policy.NEW_SUITES if release not in (rc.SOURCE_FLOOR, rc.INTO)
+             for name in crypto_policy.new_suites(release)}
+    new = {suite["name"] for suite in here} - known - later
+    assert new == set(crypto_policy.new_suites(rc.INTO))
+    written = {suite["name"] for suite in here if suite["status"] == "preferred"} & new
+    assert written == set(re.findall(r"dv-[a-z0-9-]+", rc.SUMMARY["suites-of-notes-and-events"]))
+    # Nothing in the data stops it: what is left is the list.
+    monkeypatch.setattr(host_compliance, "_compliance_marker_in_line", lambda db: None)
+    monkeypatch.setattr(rollback_markers, "in_line", lambda db: None)
+    monkeypatch.setattr(data_requirements, "read_requirements", lambda connection: [])
+    vault = types.SimpleNamespace(connection=lambda: None)
+    for more in (written, new):
+        monkeypatch.setattr(crypto_policy.registry, "resolve", lambda key, more=more: sorted(known | more))
+        (stop,) = host_compliance.downgrade_blockers(vault, "0.42.0")
+        assert more == set(re.findall(r"dv-[a-z0-9-]+", stop["reason"])) and stop["requires_at_least"] == rc.INTO
+        assert "0.42.0 does not know them, and does not start on a list that names them." in stop["reason"]
+        assert stop["undo"].startswith("Take them out of that line in .env, or set it to default, then run ")
+        assert "call" not in stop["undo"], "calls need none of them"
+        # A release that knows them, and one that has no such setting: nothing in the way.
+        assert [host_compliance.downgrade_blockers(vault, v) for v in (rc.INTO, "0.38.0")] == [[], []]
+    # 0.41.0 knows those of 0.42.0 as little: all of them are named.
+    (stop,) = host_compliance.downgrade_blockers(vault, "0.41.0")
+    assert new | set(crypto_policy.new_suites(rc.SOURCE_FLOOR)) == set(re.findall(r"dv-[a-z0-9-]+", stop["reason"]))
+    assert stop["requires_at_least"] == rc.INTO
+    monkeypatch.setattr(crypto_policy.registry, "resolve", lambda key: sorted(known))
+    assert host_compliance.downgrade_blockers(vault, "0.42.0") == []
 
 
 # --------------------------------------------------------------------------- the tool, the conditions and the matrix
