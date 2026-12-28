@@ -46,6 +46,8 @@ def open_page(browser, admin):
         expect(page.locator("#dashboard-screen")).to_be_visible(timeout=15000)
         assert page.evaluate("() => document.documentElement.getAttribute('data-theme')") == scheme
         page.wait_for_function("() => window.dockvaultSocketState === 'open'", timeout=15000)
+        # The first sign-in makes the person's main vault. A Vaults page opened before that is there is read once more.
+        page.evaluate("() => window.MainVault.main()")
         page.evaluate(WATCH)
         return page, person
 
