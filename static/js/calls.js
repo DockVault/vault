@@ -248,6 +248,11 @@
         return Object.assign(size, more || {});
     }
 
+    // Whether this browser can show a screen: phones have no getDisplayMedia (they watch one shown).
+    function canShowScreen() {
+        return !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+    }
+
     // A phone: a touch screen, and a small one (less than 600 points on its short side, where a tablet has more).
     function phoneDevice() {
         const s = window.screen;
@@ -1698,7 +1703,7 @@
     async function switchScreen(call) {
         if (call.sharing) { await stopScreen(call); return; }
         if (C.config && C.config.screen_share === false) { toast('Showing a screen is turned off on this vault.', 'info'); return; }
-        if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) { toast('This browser cannot show a screen.', 'info'); return; }
+        if (!canShowScreen()) { toast('This browser cannot show a screen.', 'info'); return; }
         if (!pictureLineSends(call)) {
             toast('Showing a screen was turned on after this call began: end the call and call again to show one.', 'info');
             return;
@@ -2029,7 +2034,7 @@
                 cam.disabled = !call.pc;
                 controls.appendChild(keyed(cam, 'cam'));
             }
-            if (!C.config || C.config.screen_share !== false) {
+            if (canShowScreen() && (!C.config || C.config.screen_share !== false)) {
                 const scr = roundButton(call.sharing ? 'is-active' : '', 'monitor', call.sharing ? 'Stop showing your screen' : 'Show your screen', toggleScreen);
                 scr.setAttribute('aria-pressed', String(call.sharing));
                 scr.disabled = call.state !== 'connected';

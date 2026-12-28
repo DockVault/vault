@@ -536,6 +536,34 @@ def test_showing_a_screen_turned_on_after_a_call_began_with_no_picture_is_refuse
     assert errors == [], errors
 
 
+# A phone: the browser cannot show a screen.
+CANNOT_SHOW = """(() => {
+    Object.defineProperty(MediaDevices.prototype, 'getDisplayMedia', { value: undefined, configurable: true });
+})();"""
+
+
+def test_a_phone_that_cannot_show_a_screen_is_not_offered_to(media_browser, pair):
+    """bob's browser cannot show a screen, as no phone's can: his call has no Show your screen, which could only tell
+    him so. ada's, on a computer, has it, and bob still has every other button."""
+    ada, bob = pair
+    _conversation(bob, ada)
+    errors = []
+    a = _page(media_browser, ada, errors)
+    b = _page(media_browser, bob, errors, init=(CANNOT_SHOW,))
+    _open_conversation(a, bob["_username"])
+    a.locator("#chat-main-head .chat-call-btn[data-call=audio]").click()
+    card = b.locator(".call-incoming")
+    expect(card).to_be_visible(timeout=10000)
+    card.get_by_role("button", name="Accept", exact=True).click()
+    _connected(a)
+    _connected(b)
+    expect(a.locator(".call-stage").get_by_role("button", name="Show your screen")).to_be_visible(timeout=5000)
+    for name in ("Mute", "Turn camera on", "Microphone, camera and speaker"):
+        expect(b.locator(".call-stage").get_by_role("button", name=name, exact=True)).to_be_visible(timeout=5000)
+    expect(b.locator(".call-stage").get_by_role("button", name="Show your screen")).to_have_count(0)
+    assert _of_the_page(errors) == [], errors
+
+
 def _until(page: Page, fn, what, timeout=15):
     """Waits, in real time, until ``fn()`` holds; the page's route handlers run meanwhile."""
     end = time.monotonic() + timeout
