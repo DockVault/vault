@@ -251,7 +251,14 @@
         unsaved(dialog, false);
         const made = built.get(dialog);
         if (made) made.close(null);         // closed by its class alone: answered and taken off the page too
-        focusBack(dialog);
+        // Another dialog that opened as this one closed, and has the focus, keeps it. What opened this one gets it back
+        // when that one closes.
+        const active = document.activeElement;
+        const next = active && active.closest && active.closest('.modal');
+        if (next && next !== dialog && isOpen(next)) {
+            if (!openers.has(next) && openers.has(dialog)) openers.set(next, openers.get(dialog));
+            openers.delete(dialog);
+        } else focusBack(dialog);
         snapshots.delete(dialog);           // what its fields held does not wait for the next time
     }
 
