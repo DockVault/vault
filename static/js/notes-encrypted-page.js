@@ -225,7 +225,7 @@ const NotesPage = (() => {
     function forgetQuestion() {
         if (state.noteQuestion) settleConfirmModal();
         const dialog = byId('confirm-modal');
-        if (dialog && !dialog.classList.contains('active')) writeConfirmModal('Confirm Action', '');
+        if (dialog && !dialog.classList.contains('active')) writeConfirmModal('', '');
     }
 
     // The text of a copy and the address of a link, where the page last showed them. A link that is still being made
