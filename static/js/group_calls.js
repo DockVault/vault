@@ -2024,7 +2024,7 @@
                 try { report = await Promise.race([peer.pc.getStats(), late]); } catch (_) { /* closed */ }
                 if (G.call !== call) return;
                 const read = performance.now();
-                if (report) peer.flow.note(report, read);
+                if (report) peer.flow.note(report, read, peer.pc);
                 if (call.people.get(peer.userId) !== peer) continue;
                 met.push(peer);
                 renewalsOf(call, peer.userId).stands(read, heard(peer));

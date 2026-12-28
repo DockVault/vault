@@ -592,6 +592,52 @@ def test_no_sign_of_life_is_asked_for_while_new_addresses_are_on_their_way_or_be
     assert got == {"false": [0, 1, 1, 1], "true": [0, 0, 0, 1]}, got
 
 
+@pytest.mark.parametrize("kind", ["pair", "group"])
+def test_a_page_in_a_call_sees_that_the_way_in_use_goes_to_an_address_nobody_named(kind):
+    """Read with what arrives, of the connection there is now."""
+    got = _node(f"const kind = '{kind}';" + """
+const it = kind === 'pair' ? pair('callee') : group([{ offerer: false }]);
+const one = kind === 'pair' ? it.call : it.call.people.get('u0');
+const said = (name) => `a=ice-ufrag:${name}\\r\\na=candidate:1 1 udp ${64 * 2 ** 21 + 5} x`;
+const raised = (name) => N.raised(one.pc, said(name)) !== said(name);
+await pass(600);
+const before = raised('a');
+const real = one.pc.getStats;
+one.pc.getStats = async () => new Map([...await real(),
+    ['P', { id: 'P', type: 'candidate-pair', selected: true, remoteCandidateId: 'R' }],
+    ['R', { id: 'R', type: 'remote-candidate', candidateType: 'prflx' }]]);
+await pass(600);
+out([before, raised('b')]);
+""")
+    assert got == [False, True], got
+
+
+@pytest.mark.parametrize("role", ["caller", "callee"])
+def test_what_the_other_side_says_of_its_addresses_reaches_the_browser_raised(role):
+    """In its text and one by one, once the way in use goes to an address nobody named."""
+    got = _node(f"const role = '{role}';" + """
+const it = pair(role);
+const low = 64 * 2 ** 21 + 5;
+const one = (name) => `candidate:1 1 udp ${low} 192.0.2.1 9 typ host ufrag ${name}`;
+const taken = [];
+it.call.pc.addIceCandidate = async (c) => { taken.push(c.candidate); };
+it.call.pc.remoteDescription = { sdp: 'a=ice-ufrag:t' };
+N.flow().note(new Map([['P', { id: 'P', type: 'candidate-pair', selected: true, remoteCandidateId: 'R' }],
+    ['R', { id: 'R', type: 'remote-candidate', candidateType: 'prflx' }]]), 0, it.call.pc);
+const sdp = `v=0\\r\\na=ice-ufrag:t\\r\\na=${one('t')}\\r\\n`;
+const gen = it.call.wire.theirs;                 // new addresses for the connection there is
+// One came before the text it belongs to.
+it.call.pendingRemote.push({ gen, candidate: { candidate: one('t'), usernameFragment: 't' } });
+if (role === 'caller') { tell('online'); await settle(); await it.answers({ sdp, gen }); }
+else await it.offers({ sdp, gen, try: 1 });
+await settle();
+it.get({ type: 'candidate', gen: it.call.wire.theirs, candidate: { candidate: one('t'), usernameFragment: 't' } });
+await settle();
+out([...it.call.pc.taken, ...taken].map((t) => Number(/udp (\\d+)/.exec(t)[1]) >= 111 * 2 ** 24));
+""")
+    assert got == [True] * 3, got
+
+
 def test_an_offer_with_new_addresses_goes_once_they_are_found_and_those_found_later_after_it():
     """An address named after the offer only can come after the first packet from it, and the other browser may then
     leave the new way alone for seconds. The second search does not end: the offer waits a moment for it, not longer."""

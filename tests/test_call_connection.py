@@ -308,6 +308,73 @@ out([first, of(N.ranked(pc, alone(2122187007)))[0], of(N.ranked(pc, text('two', 
     assert got[0] < got[1] == got[2] and got[3:] == ["", True], got
 
 
+# What a browser counts of a connection: the way in use goes to an address of this kind. Chromium names the way at the
+# connection, Firefox at the pair.
+READING = """
+const reading = (kind, firefox) => new Map([
+    ['T', { id: 'T', type: 'transport', bytesReceived: 5, ...(firefox ? {} : { selectedCandidatePairId: 'P' }) }],
+    ['Q', { id: 'Q', type: 'candidate-pair', remoteCandidateId: 'M', ...(firefox ? { selected: false } : {}) }],
+    ['P', { id: 'P', type: 'candidate-pair', remoteCandidateId: 'R', ...(firefox ? { selected: true } : {}) }],
+    ['R', { id: 'R', type: 'remote-candidate', candidateType: kind }],
+    ['M', { id: 'M', type: 'remote-candidate', candidateType: kind === 'prflx' ? 'host' : 'prflx' }],
+].filter(([id]) => kind || id === 'T' || id === 'M'));
+"""
+
+
+@pytest.mark.parametrize("firefox", [False, True], ids=["chromium", "firefox"])
+def test_from_a_way_nobody_named_the_next_addresses_are_raised_above_it(firefox):
+    """Behind a router that translates, or with a packet that came before the name, the way in use has a rank that no
+    page wrote. Named addresses of the next network that rank below it would be left alone for two and a half seconds."""
+    got = _node(RANKS + READING + f"const firefox = {json.dumps(firefox)};" + """
+const [theirs, pc] = [{}, {}];
+const flow = N.flow();
+const says = (name) => N.ranked(theirs, text(name, [2122252543, 1686052863]));
+const hears = (name) => { const said = says(name); return [of(said), of(N.raised(pc, said))]; };
+const first = hears('a');
+flow.note(reading('host', firefox), 0, pc);
+const plain = hears('b');
+flow.note(reading('prflx', firefox), 500, pc);
+const again = hears('b');                           // a search heard before stays where it was
+flow.note(reading(null, firefox), 1000, pc);        // no way in use for a moment: what was last seen still counts
+const away = hears('c');
+const one = { candidate: N.ranked(theirs, alone(1686052863), 'c'), usernameFragment: 'c', sdpMid: '0' };
+const late = N.raisedOne(pc, one);
+flow.note(reading('host', firefox), 1500, pc);
+const later = hears('d');
+// Not raised: a connection whose way goes to an address with a name; and what no page of ours wrote.
+const others = ['host', 'srflx', 'relay'].map((kind) => {
+    const it = {};
+    flow.note(reading(kind, firefox), 2000, it);
+    return N.raised(it, says('a')) === says('a');
+});
+const old = text('old', [2122252543, 92217343]);
+out({ first, plain, again, away, later, others, late: of(late.candidate)[0] === away[1][1], rest: late.sdpMid,
+    old: N.raised(pc, old) === old, none: [null, { candidate: '' }, { candidate: 5 }].map((c) => N.raisedOne(pc, c)),
+    same: N.raised(pc, says('c')).replace(/ \\d{9,10} /g, ' ') === says('c').replace(/ \\d{9,10} /g, ' ') });
+""")
+    for heard in ("first", "plain", "again"):
+        assert got[heard][0] == got[heard][1], got
+    # Above what Firefox and Chromium give an address that nobody named, in the order they came, and valid.
+    assert min(got["away"][1]) > max(1853751551, 1853824767) and got["away"][1][0] > got["away"][1][1], got
+    assert max(got["away"][1]) < min(got["later"][1]) <= max(got["later"][1]) < 2 ** 31, got
+    assert got["others"] == [True] * 3 and got["old"], got
+    assert got["none"] == [None, {"candidate": ""}, {"candidate": 5}], got
+    assert got["late"] and got["rest"] == "0" and got["same"], got
+
+
+def test_raised_ranks_stay_valid_however_often_a_device_changes_networks():
+    got = _node(RANKS + READING + """
+const [theirs, pc] = [{}, {}];
+N.flow().note(reading('prflx', false), 0, pc);
+const all = [];
+for (let i = 0; i < 3000; i += 1) all.push(of(N.raised(pc, N.ranked(theirs, text(`s${i}`, [2147483647, 1])))));
+let falls = 0;
+all.forEach((ranks, i) => { if (i && ranks[1] <= all[i - 1][0]) falls += 1; });
+out({ most: Math.max(...all.flat()), least: Math.min(...all.flat()), falls });
+""")
+    assert 111 * 2 ** 24 <= got["least"] and got["most"] < 2 ** 31 and got["falls"] < 30, got
+
+
 def test_ranks_stay_valid_however_often_a_device_changes_networks():
     got = _node(RANKS + """
 const pc = {};

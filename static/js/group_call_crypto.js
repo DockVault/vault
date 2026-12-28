@@ -424,6 +424,9 @@
             return window.CallConnection.ranked(peer.pc, sdp);
         }
 
+        /** The other side's text, as the browser is to get it. */
+        theirText(pc, sdp) { return window.CallConnection.raised(pc, window.CallCrypto.taken(sdp)); }
+
         /** A new connection, offered: new certificate, new number, new half. */
         async offers(one) {
             if (this.room) return;
@@ -630,7 +633,7 @@
             const { pc, link } = peer;
             peer.asked = false;
             if (other) this.calms(one, 'anew');         // theirs is the new one
-            await pc.setRemoteDescription({ type: 'offer', sdp: window.CallCrypto.taken(data.sdp) });
+            await pc.setRemoteDescription({ type: 'offer', sdp: this.theirText(pc, data.sdp) });
             if (!await link.carry()) { this.unfit(one, peer); return; }
             await this.page.open(peer, data.sdp);
             if (!this.on(one, peer)) return;
@@ -673,7 +676,7 @@
             }
             // An answer to an offer replaced since is left: its addresses do not fit the one that stands.
             if (peer.pc.signalingState !== 'have-local-offer' || (data.try || 0) !== peer.tried) return;
-            await peer.pc.setRemoteDescription({ type: 'answer', sdp: window.CallCrypto.taken(data.sdp) });
+            await peer.pc.setRemoteDescription({ type: 'answer', sdp: this.theirText(peer.pc, data.sdp) });
             await this.flows(one, peer);
         }
 
@@ -711,7 +714,8 @@
             }
             const list = data.type === 'candidates' ? data.candidates || [] : [data.candidate];
             for (const c of list) {
-                if (c) await peer.pc.addIceCandidate(c).catch(() => { /* stale */ });
+                const it = window.CallConnection.raisedOne(peer.pc, c);
+                if (it) await peer.pc.addIceCandidate(it).catch(() => { /* stale */ });
             }
         }
 

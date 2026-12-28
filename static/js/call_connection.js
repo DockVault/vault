@@ -15,7 +15,8 @@
  *   everything without a word (a lift, a tunnel), requests hang, and those begun meanwhile hang on long after it is
  *   back. So a lost call asks nothing of the vault until the app's socket, opened anew again and again, opens.
  * - newAddresses() makes the offer of a connection that goes on over another network, with the addresses there, and
- *   ranked() puts these no lower than the ones before, so that the other browser goes there at once.
+ *   ranked() puts these no lower than the ones before, so that the other browser goes there at once. raised() does the
+ *   rest on the side that hears of them.
  * - renewals() bounds how often one person's connection is made anew, of() ends the wait for a connection that was
  *   closed, insist() repeats the end of a call until the vault has heard it, and within() gives up a request that
  *   hangs, so that a person who pressed Accept or Join is told and can press again.
@@ -54,10 +55,13 @@
     const ADDRESSES_MS = 300;
     // The ranks of addresses (ranked): a browser's own go up to 2 ** 31, and a 1024th of one has room in each search.
     // They begin above those that browsers give their relay's addresses (6 * 2 ** 24 at most) and end below those of an
-    // address nobody named (110 * 2 ** 24 at least). After so many searches it begins again.
+    // address nobody named (110 * 2 ** 24 at least). After so many searches it begins again. The ones above the rank of
+    // an address nobody named (raised) are the last there are.
     const RANKS = 2 ** 21;
     const LEAST = 64;
     const SEARCHES = 815;
+    const ABOVE = 888;
+    const PLACES_ABOVE = 136;
     // How long of() waits for a browser that says nothing.
     const ANSWER_MS = 10000;
     // The end of a call is repeated for this long: by then the vault has ended it itself (STALE_SECONDS).
@@ -96,6 +100,21 @@
         return { path: transport === null ? pairs : transport, media, sound, counted };
     }
 
+    // Whether the way in use goes to an address that nobody named: learned from a packet that came before the name
+    // did, or from one of a network that translates addresses ("prflx"). Null while no way is in use.
+    function unnamed(report) {
+        if (!report || typeof report.forEach !== 'function') return null;
+        const by = new Map();
+        report.forEach((s) => { if (s && s.id) by.set(s.id, s); });
+        let used = null;
+        by.forEach((s) => {
+            if (s.type === 'transport' && by.has(s.selectedCandidatePairId)) used = by.get(s.selectedCandidatePairId);
+            else if (!used && s.type === 'candidate-pair' && s.selected) used = s;
+        });
+        const theirs = used && by.get(used.remoteCandidateId);
+        return theirs ? theirs.candidateType === 'prflx' : null;
+    }
+
     // Follows what arrives on one connection, from when it connected. note(report, now) takes a reading; silent(now)
     // says how long nothing came, counted from the first reading while nothing has: a connection can be lost before a
     // second one. cameSince(at) says whether something came after a moment. A browser that counts nothing of what
@@ -103,7 +122,8 @@
     // once per silence, to ask the other side for a sign of life (one that returns false could not ask yet, and is
     // called again at the next reading); came(now) says that one came, or any other word of the other page.
     // unheard(now, due) says how long no sound came while some was due (``due`` at each reading: the connection is
-    // up, and the other side's microphone on). Times are of one steady clock (performance.now).
+    // up, and the other side's microphone on). Times are of one steady clock (performance.now). note()'s ``pc``: the
+    // connection read, so that raised() knows what kind of address is in use.
     function flow(probe) {
         let last = null;
         let from = null;      // the first reading
@@ -112,8 +132,10 @@
         let blind = false;    // nothing has been counted so far
         let soundAt = null;   // when sound last arrived, or was not due
         return {
-            note(report, now) {
+            note(report, now, pc) {
                 const seen = received(report);
+                const hidden = pc ? unnamed(report) : null;
+                if (hidden !== null) toUnnamed.set(pc, hidden);
                 blind = !seen.counted && (blind || last === null);
                 if (blind) return false;
                 const more = last !== null && (seen.path > last.path || seen.media > last.media);
@@ -194,15 +216,44 @@
     // all else in the text stays. This browser goes by its own ranks.
     // ``name``: the search that an address said by itself belongs to (its usernameFragment). A text names its own.
     const searches = new WeakMap();      // a connection -> the names of its searches, the first one first
+    const named = (sdp) => (/^a=ice-ufrag:(\S+)/m.exec(sdp) || [])[1];
+    const RANK = /(candidate:\S+ \d+ \S+ )(\d+)/g;
 
     function ranked(pc, text, name) {
-        const named = (sdp) => (/^a=ice-ufrag:(\S+)/m.exec(sdp) || [])[1];
         const all = searches.get(pc) || [];
         searches.set(pc, all);
         const search = named(text) || name || named((pc.localDescription || {}).sdp);
         if (!all.includes(search)) all.push(search);
         const from = (LEAST + (all.indexOf(search) % SEARCHES)) * RANKS;
-        return text.replace(/(candidate:\S+ \d+ \S+ )(\d+)/g, (_, one, rank) => one + (from + Math.floor(rank / 1024)));
+        return text.replace(RANK, (_, one, rank) => one + (from + Math.floor(rank / 1024)));
+    }
+
+    // What the other side says of its addresses, as this browser is to get it. While the way in use goes to an address
+    // that nobody named, those of their next search rank below it, and Chromium would leave them alone for two and a
+    // half seconds. The other page cannot know, so they are raised above it here, and so are those of every search
+    // after that. An address on a network that translates then ranks below the way in use, as it would by the browsers'
+    // own ranks. Nothing else in the text changes, and ranks that no page of ours wrote stay too.
+    const raisedOf = new WeakMap();      // a connection -> whether raising began, and their searches from before that
+    const toUnnamed = new WeakMap();     // a connection -> whether the way in use goes to an address nobody named
+
+    function raised(pc, text, name) {
+        const it = raisedOf.get(pc) || { before: new Set(), began: false };
+        raisedOf.set(pc, it);
+        const search = named(text) || name || named((pc.remoteDescription || {}).sdp);
+        if (it.before.has(search)) return text;
+        it.began = it.began || !!toUnnamed.get(pc);
+        if (!it.began) { it.before.add(search); return text; }
+        return text.replace(RANK, (said, one, rank) => {
+            const place = Math.floor(rank / RANKS) - LEAST;
+            if (place < 0 || place >= SEARCHES) return said;
+            return one + ((ABOVE + (place % PLACES_ABOVE)) * RANKS + (rank % RANKS));
+        });
+    }
+
+    // The same of an address said by itself.
+    function raisedOne(pc, c) {
+        if (!c || typeof c.candidate !== 'string') return c;
+        return { ...c, candidate: raised(pc, c.candidate, c.usernameFragment) };
     }
 
     // How often one person's connection may be made anew: at once the first time, then after 1, 2, 4 ... s, at most
@@ -506,7 +557,7 @@
     window.CallConnection = {
         POLL_MS, PROBE_MS, STALL_MS, DOUBT_MS, DOUBT_FOR_MS, GIVE_UP_MS, UNANSWERED_MS, UNCONNECTED_MS, SOUND_MS,
         RENEW_MOST, ASK_MS, PRESS_MS,
-        received, flow, asks, word, newAddresses, ranked, renewals, of, shut, insist, within, online, watch, line,
-        lostPanel,
+        received, flow, asks, word, newAddresses, ranked, raised, raisedOne, renewals, of, shut, insist, within, online,
+        watch, line, lostPanel,
     };
 })();

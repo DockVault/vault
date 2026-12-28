@@ -201,10 +201,18 @@ offer, in every answer and for every address said by itself, between two and in 
 out. A page of an earlier release takes these ranks as it takes any other. Its own addresses keep the ranks of its
 browser, so with such a page on one side some of the silences below last as long as they did before.
 
+One kind of way in use has a rank that no page wrote: one to an address that nobody named, learned from a packet. It
+comes about on a network that translates addresses, where no server says which address is seen from outside (none is
+set by default), and where the first packet came before the name, as it can between two Chromium. The addresses of the
+next network would rank below it, and the silence would last longer than without all this. So the page that hears of
+them raises them above that rank before its browser gets them (`raised` in static/js/call_connection.js), and those of
+every later search too. An address nobody named then ranks below the way in use again: after that, moving to a network
+that translates takes about as long as it did before.
+
 **How long it is silent** when the old network is gone at once. Measured on Linux with Chromium 160 and Firefox 162, on
 the vault's own pages, whose requests went over the network that changed. Two people with a router between them, to
-another adapter, to another address and to a network that translates addresses, ten times for each case. Both hear
-nothing for about the same time:
+another adapter, to another address and to or from a network that translates addresses, five to twelve times for each
+case. Both hear nothing for about the same time, except where two times are given:
 
 | Who changes networks | Usual silence | The longest |
 |---|---|---|
@@ -212,7 +220,11 @@ nothing for about the same time:
 | Firefox, who was called | 1.4 to 1.6 s | 3.1 s |
 | Chromium, with another address on the same adapter | 0.5 to 0.8 s | 2.1 s |
 | Chromium, to another adapter | 2.0 to 2.2 s | 2.4 s |
-| Chromium, to a network that translates addresses | up to 2.3 s | 2.6 s |
+| Chromium, to a network that translates addresses | up to 2.3 s | 3.8 s |
+| Firefox, who had called, from such a network to one that does not translate | 0.7 to 1.0 s | 1.7 s |
+| Firefox, who was called, the same | 2.7 s | 4.8 s |
+| Chromium, the same | 0.8 to 2.2 s | 2.4 s |
+| Either, from such a network to another one, or to one again later in the call | 1.6 to 3.6 s, the other person from 0.5 s | 4.9 s |
 
 Two things keep it from being shorter. Chromium tells nobody of another network before two seconds have passed on
 Linux, neither the page nor its own connections. And somebody who was called asks for new addresses instead of

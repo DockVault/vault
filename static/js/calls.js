@@ -532,7 +532,7 @@
         if (link.reading === pc) link.reading = null;
         if (C.call !== call || call.pc !== pc) return;
         const now = performance.now();
-        if (report) link.flow.note(report, now);
+        if (report) link.flow.note(report, now, pc);
         standsSealed(call, now);
         // A connection can be up and carry no sound: said, or two people sit before a call that looks whole.
         const unheard = link.flow.unheard(now, !call.reconnecting && call.peerState.mic) >= N.SOUND_MS;
@@ -1312,13 +1312,18 @@
         }, 500);
     }
 
+    // The other side's text, as the browser is to get it.
+    function theirText(pc, sdp) {
+        return window.CallConnection.raised(pc, window.CallCrypto.taken(sdp));
+    }
+
     // The other side's setup messages.
     async function hearSealed(call, data) {
         if (data.type === 'restart') { await askedAnew(call, data.ended); return; }
         if (data.type === 'candidate' && data.candidate) {
             const { wire } = call;
             if (data.gen === wire.theirs && wire.pc.remoteDescription) {
-                await wire.pc.addIceCandidate(data.candidate).catch(() => {});
+                await wire.pc.addIceCandidate(window.CallConnection.raisedOne(wire.pc, data.candidate)).catch(() => {});
             } else if (data.gen >= wire.theirs && call.pendingRemote.length < 200) call.pendingRemote.push(data);
             return;
         }
@@ -1363,7 +1368,7 @@
         call.asked = false;
         if (other) useWire(call, wire);
         const { pc } = wire;
-        await pc.setRemoteDescription({ type: 'offer', sdp: window.CallCrypto.taken(data.sdp) });
+        await pc.setRemoteDescription({ type: 'offer', sdp: theirText(pc, data.sdp) });
         if (!await wire.carry()) { stopFor(call, 'changed'); return; }
         for (const t of pc.getTransceivers()) {
             const picture = t.receiver.track.kind === 'video';
@@ -1407,7 +1412,7 @@
         if (heard.secret && !await wire.unlock(heard.secret, call.pair.name)) { stopFor(call, 'worker'); return; }
         // An answer to an offer replaced since is left: its addresses do not fit the one that stands.
         if (wire.pc.signalingState !== 'have-local-offer' || (data.try || 0) !== wire.tried) return;
-        await wire.pc.setRemoteDescription({ type: 'answer', sdp: window.CallCrypto.taken(data.sdp) });
+        await wire.pc.setRemoteDescription({ type: 'answer', sdp: theirText(wire.pc, data.sdp) });
         await flows(call, wire);
     }
 
@@ -1416,8 +1421,9 @@
         if (!await wire.carry() || !wire.agreed()) { stopFor(call, 'changed'); return; }
         const held = call.pendingRemote.splice(0);
         for (const one of held) {
-            if (one.gen === wire.theirs) wire.pc.addIceCandidate(one.candidate).catch(() => {});
-            else if (one.gen > wire.theirs) call.pendingRemote.push(one);
+            if (one.gen === wire.theirs) {
+                wire.pc.addIceCandidate(window.CallConnection.raisedOne(wire.pc, one.candidate)).catch(() => {});
+            } else if (one.gen > wire.theirs) call.pendingRemote.push(one);
         }
         await wire.flow();
         showSign(call);

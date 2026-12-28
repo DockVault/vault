@@ -542,6 +542,42 @@ out([ranks, vault.complete]);""")
     assert offers == sorted(set(offers)) and answers == sorted(set(answers)), got
 
 
+def test_what_the_other_side_says_of_its_addresses_reaches_the_browser_raised():
+    """In an offer, in its answer and one by one, once the way in use goes to an address nobody named."""
+    got = run("""
+const heard = [];
+const rank = (text) => Number(/ udp (\\d+) /.exec(text)[1]) >= 111 * 2 ** 24;
+const [ada, ben] = await join('ada', 'ben');
+const [two, one] = [ben.to('ada'), ada.to('ben')];
+let search = 0;
+const line = (name) => `candidate:1 1 udp 2122252543 192.0.2.1 9 typ host ufrag ${name}`;
+for (const { pc } of [one, two]) {
+    const { createOffer, createAnswer, setRemoteDescription } = pc;
+    const with1 = (make) => async (...how) => {
+        const text = await make.apply(pc, how);
+        search += 1;
+        return { ...text, sdp: `${text.sdp}a=ice-ufrag:s${search}\\r\\na=${line(`s${search}`)}\\r\\n` };
+    };
+    Object.assign(pc, { createOffer: with1(createOffer), createAnswer: with1(createAnswer),
+        setRemoteDescription: async (d) => {
+            heard.push([d.type, rank(d.sdp)]);
+            await setRemoteDescription.call(pc, d);
+        },
+        addIceCandidate: async (c) => { heard.push(['one', rank(c.candidate)]); } });
+    window.CallConnection.flow().note(new Map([
+        ['P', { id: 'P', type: 'candidate-pair', selected: true, remoteCandidateId: 'R' }],
+        ['R', { id: 'R', type: 'remote-candidate', candidateType: 'prflx' }]]), 0, pc);
+}
+two.tries += 1;
+await ben.mesh.offersAgain(two, two.tries);
+await vault.quiet();
+const low = window.CallConnection.ranked({}, line('s1'), 's1');
+await ada.mesh.candidates(ada.mesh.with(ben.id), { type: 'candidate', gen: one.theirs,
+    candidate: { candidate: low, usernameFragment: 's1' } });
+out([heard, vault.complete]);""")
+    assert got == [[["offer", True], ["answer", True], ["one", True]], True], got
+
+
 def test_an_answer_to_an_offer_replaced_since_is_left():
     got = run("""
 const [ada, ben] = await join('ada', 'ben');
