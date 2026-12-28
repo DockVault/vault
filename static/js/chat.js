@@ -2396,7 +2396,8 @@
                 row.addEventListener('contextmenu', (e) => {
                     if (e.target.closest('a, input, textarea') || String(window.getSelection() || '')) return;
                     e.preventDefault();
-                    popMenu(this.messageMenu(m, mine), { x: e.clientX, y: e.clientY, opener: row.querySelector('.chat-act') });
+                    popMenu(this.messageMenu(m, mine), { x: e.clientX, y: e.clientY,
+                        opener: row.querySelector('.chat-act[aria-haspopup]') });
                 });
             }
             return row;
@@ -2473,7 +2474,7 @@
         }
 
         // Beside a message, on hover or focus: Reply, Edit (one's own), Delete, and More (everything, also on a right
-        // click or the context-menu key).
+        // click or the context-menu key). On a phone only More, always there (chat.css).
         actions(m, mine) {
             const bar = el('div', 'chat-actions');
             bar.setAttribute('role', 'toolbar');

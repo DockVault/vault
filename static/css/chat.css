@@ -377,7 +377,8 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 .chat-quote-who { font-weight: 600; font-size: 12px; color: var(--brand-words); }
 .chat-quote-text { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* The actions of a message: a floating toolbar on hover and on focus, at the bubble's top corner. */
+/* The actions of a message: a floating toolbar on hover and on focus, at the bubble's top corner; one button on a
+   phone. */
 .chat-actions {
     display: flex; gap: 2px; align-self: flex-start; margin-top: -10px;
     padding: 3px; border: 1px solid var(--chat-line); border-radius: 10px;
@@ -396,6 +397,17 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 .chat-act[title="Reply"]:hover { color: var(--brand-secondary); }
 .chat-act[title="Delete"]:hover { color: var(--error-strong, var(--error)); }
 .chat-act:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+/* Where nothing hovers, and where there is no room for the bar: its last button alone, in sight beside every message.
+   It opens the menu with all that can be done with the message. On an iPhone there was no other way to it. */
+@media (max-width: 760px), (hover: none) {
+    .chat-row .chat-actions {
+        flex: none; margin: 0 -4px; padding: 0; border: 0; background: none; box-shadow: none;
+        opacity: 1; transform: none; pointer-events: auto; transition: none;
+    }
+    .chat-row:not(.is-grouped) .chat-actions { margin-top: 22px; }      /* below the line that says who and when */
+    .chat-row .chat-act { width: 36px; height: 38px; color: var(--chat-label); }
+    .chat-row .chat-act:not([aria-haspopup]) { display: none; }
+}
 
 /* Files in a message */
 .chat-files { display: flex; flex-direction: column; gap: 6px; margin: 2px 0; }
@@ -794,13 +806,14 @@ body:has(.upload-tray.open) .chat-float, body:has(#upload-tray[style*="block"]) 
     .chat-head-sep, .chat-hint { display: none; }
     .chat-scroll { padding: 0 10px 6px; }
     .chat-composer { padding: 4px 8px 8px; }
-    .chat-col { max-width: 84%; }
+    /* As wide with the button beside it as before the vault has answered, when there is none yet. */
+    .chat-col { max-width: min(84%, calc(100% - 76px)); }
+    .chat-row.is-mine .chat-col { max-width: min(84%, calc(100% - 56px)); }
     .chat-avatar { width: 28px; }
     .chat-row.is-mine .chat-avatar { width: 8px; }
     .chat-row.is-mine .chat-stamp { display: none; }
     .chat-file { min-width: 0; }
     .chat-float { left: .5rem; right: .5rem; width: auto; bottom: .5rem; }
-    .chat-actions { display: none; }
     .chat-tool.chat-back { display: inline-flex; }
     .chat-emoji { right: 8px; left: 8px; width: auto; }
 }
