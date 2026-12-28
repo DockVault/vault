@@ -1526,7 +1526,7 @@
             const body = el('div', 'modal-body');
             body.appendChild(el('p', 'chat-delete-which', which));
             body.appendChild(el('p', 'text-secondary',
-                'For everyone: the others see only that a message was deleted. For you: only you no longer see it.'));
+                'For everyone: the others see only that a message was deleted. For me: the others can still read it.'));
             const foot = el('div', 'modal-footer');
             const cancel = button('btn btn-outline', 'Cancel');
             const me = button('btn btn-outline', 'Delete for me');

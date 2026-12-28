@@ -56,6 +56,12 @@ def test_the_seeded_confidential_tag_says_what_a_recipient_can_do():
     assert "recipients can view the files in the browser, with no Download button." in src
 
 
+def test_deleting_a_message_for_oneself_says_that_the_others_still_read_it():
+    js = _read("static/js/chat.js")
+    assert "For me: the others can still read it." in js
+    assert "'Delete for me'" in js and "'Delete for everyone'" in js
+
+
 def test_the_view_only_test_describes_the_behaviour_it_tests():
     doc = _read("tests/test_api_share_viewonly.py").split('"""')[1]
     assert "preview route" in doc and "cannot download" in doc
