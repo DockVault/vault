@@ -79,6 +79,7 @@ const readResponseWithProgress = async () => ({ bytes: true });
 const window = { URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} } };
 const document = { createElement: () => ({ click() { saved++; } }), body: { appendChild() {}, removeChild() {} } };
 %s
+let last = '';
 const leg = async (setup) => {
     said.length = 0; fetched.length = 0; order.length = 0; controller = null;
     cancelled = 0; saved = 0; duringFetch = null; streamAnswer = false;
@@ -88,6 +89,7 @@ const leg = async (setup) => {
     // A refusal is the HONEST message, not any toast: a refusal that threw on entry would land
     // in the catch below as 'Failed to download file', and that must not count.
     const honest = said.filter(m => m.indexOf('too large to download') >= 0).length;
+    if (honest) last = said[0];
     return { refused: honest, otherToasts: said.length - honest, fetches: fetched.length, cancelled, saved,
              aborted: !!(controller && controller.signal.aborted), abortFirst: order[0] === 'abort' };
 };
@@ -107,6 +109,15 @@ const both = async (setup) => ({
         // so neither streaming branch is taken and nothing above has refused.
         backstop: await both(() => { duringFetch = () => { state.downloadSink = 'buffered'; }; }),
     };
+    // What each of them tells the person to do.
+    out.says = {};
+    for (const sink of ['streaming', 'buffered']) {
+        for (const sealed of [false, true]) {
+            await leg(() => {
+                state.currentFiles = [{ id: 'f', size: 1000 }]; state.downloadSink = sink; zk = sealed; });
+            out.says[`${sink} ${sealed ? 'zero-knowledge' : 'standard'}`] = last.split('in this browser. ')[1];
+        }
+    }
     process.stdout.write(JSON.stringify(out));
 })().catch(e => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });
 """
@@ -121,6 +132,13 @@ def test_each_of_the_four_refusals_refuses_a_file_over_the_ceiling_and_lets_a_sm
     assert done.returncode == 0, done.stdout + done.stderr
     assert done.stdout.strip(), "the harness ended without writing its result"
     out = json.loads(done.stdout)
+
+    # Another browser is named only where this one could not do it: a rule of the vault, or plain http, holds for all.
+    assert out["says"] == {
+        "streaming standard": "Try another browser or SFTP, or ask an administrator.",
+        "streaming zero-knowledge": "Try another browser, or ask an administrator.",
+        "buffered standard": "Try SFTP, or ask an administrator.",
+        "buffered zero-knowledge": "Ask an administrator."}
 
     # (mutation: `false &&` in front of the first guard -> the file is fetched and saved -> red.)
     OVER_NO_FETCH = {"refused": 1, "otherToasts": 0, "fetches": 0, "cancelled": 0, "saved": 0, "aborted": True, "abortFirst": True}

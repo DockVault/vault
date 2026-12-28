@@ -3254,7 +3254,7 @@
                                                 <div><label class="text-sm text-secondary" for="rt-tag-retention-max">Maximum</label><input type="number" id="rt-tag-retention-max" class="form-control" min="1" style="max-width:140px;"></div>
                                                 <div><label class="text-sm text-secondary" for="rt-tag-retention-default">Default</label><input type="number" id="rt-tag-retention-default" class="form-control" min="1" style="max-width:140px;"></div>
                                             </div>
-                                            <p class="text-sm text-warning mt-sm" id="rt-tag-retention-not-enforced" style="display:none;">File expiry is switched off on this server (ENFORCE_FILE_EXPIRY=false), so uploads are not deleted when their retention runs out. Deadlines are still recorded, and uploads past theirs will be deleted if it is switched back on.</p>
+                                            <p class="text-sm text-warning mt-sm" id="rt-tag-retention-not-enforced" style="display:none;">File expiry is switched off on this server (ENFORCE_FILE_EXPIRY=false), so uploads are not deleted when their retention runs out. If it is switched on again, uploads past their date are deleted.</p>
                                         </div>
                                         <div class="form-group mt-md">
                                             <label class="flex items-center gap-sm"><input type="checkbox" id="rt-tag-auto-enroll"><span>Everyone may create links with this tag</span></label>
@@ -5047,7 +5047,7 @@
     <script src="/static/js/vault-receipts.js?h=e3d8bedf53152431" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/long-folder.js?h=aa0f1f6ff86e4819" integrity="sha384-qg8fb/huSBkjzmJgSQBtEZagH42J9sbtJaGnHq5tudDF/msuwt5Sibqdy55IY+LT"></script>
     <script src="/static/js/side-menu.js?h=204c48499fe279e4" integrity="sha384-IExISZ/ieeRPAOJDOFSxnbj1kFoKyBHmL5a4xVjbyUsfXHwctr6Gs2XRf/2zLSLp"></script>
-    <script src="/static/js/app.js?h=9e2badf6065c6f24" integrity="sha384-niut9gZcbyQX4CAFMf1b+yaWI12Ajmt6dgXVms4jBzlTmMLIGZK2dU3aLHmPzJVL"></script>
+    <script src="/static/js/app.js?h=1a716ac1f8c6c6e8" integrity="sha384-GnFqwfjGxujy/S4+f87CUNtSN3AEJsAC9VAh6S//HTTnUxePOnGZ1WBCGGLVAQ6a"></script>
     <script src="/static/js/between-vaults.js?h=646989e55487c019" integrity="sha384-ZGmJ5VSHwBkOWm3kEsqYqqzOEtdMp77oNPrs30LD7jX9ONvVm7//aT3lRoJHvwZw"></script>
     <script src="/static/js/follow.js?h=fa40d31a599d1a40" integrity="sha384-+kDTGlmdGkDTeVJDfe2z+n2PDXw3f8tSJP53zNQyHsjVV/2Muh8OGSI2Y9vQNzoi"></script>
     <script src="/static/js/dashboard-actions.js?h=9073ab568b2dc2d8" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>

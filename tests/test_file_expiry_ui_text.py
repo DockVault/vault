@@ -123,6 +123,7 @@ def test_the_notes_exist_hidden_and_each_is_shown_where_it_is_needed():
         assert m, f"{note_id} is missing"
         assert 'style="display:none;"' in m.group(0), f"{note_id} must start hidden"
         assert "no files are being deleted" in m.group(1) or "uploads are not deleted" in m.group(1)
+        assert re.search(r"If it is switched on again, (files|uploads) past their date are deleted\.", m.group(1))
         assert APP_JS.count(opener) == 1, f"{note_id} is not shown when its dialog opens"
 
 

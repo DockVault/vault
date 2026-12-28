@@ -23641,11 +23641,13 @@ async function _downloadFile(fileId, fileName, of = fileAsked(fileId)) {
                 showError(`"${fileName}" (${_sz}) could not be downloaded. Reload the page and try again.`);
                 return;
             }
-            // The closing clause is the only part that differs by vault kind: SFTP can serve a
-            // Standard vault but never a zero-knowledge one, so the ZK ending must not name it.
-            const _tail = isZkVault(vault)
-                ? `Try another browser, or ask an administrator.`
-                : `Try another browser or SFTP, or ask an administrator.`;
+            // What helps: another browser only where this one could not do it. Where the vault's rules or plain http
+            // decided it, every browser gets the same answer. SFTP serves a Standard vault, never a zero-knowledge one.
+            const _browser = state.downloadSink === 'streaming' ? 'another browser' : '';
+            const _ways = isZkVault(vault)
+                ? _browser
+                : [_browser, 'SFTP'].filter(Boolean).join(' or ');
+            const _tail = _ways ? `Try ${_ways}, or ask an administrator.` : 'Ask an administrator.';
             showError(`"${fileName}" (${_sz}) is too large to download in this browser. ${_tail}`);
         };
         if (state.downloadSink !== 'streaming' && _fsize > MAX_BUFFERED_DOWNLOAD_BYTES) {
@@ -24621,7 +24623,7 @@ async function renameVaultItem(itemId, currentName, type) {
     // be renamed here — we'd have to encrypt under a key we don't hold.
     const lockedItem = (state.currentFiles || []).find(i => i.id === itemId && i.zkLocked);
     if (lockedItem) {
-        showError("This item's name is encrypted under a key version you don't have, so it can't be renamed here.");
+        showError('You cannot open this item, so you cannot rename it.');
         return;
     }
     const vault = state.currentVault;
@@ -28694,7 +28696,7 @@ async function prepareUploads(arr, _place, epoch, held) {
                                 + 'vault, so it was not copied.');
                         } else {
                             showError(`"${entry.name}" (${_sz}) was not uploaded: it is too large to download `
-                                + 'again in this browser. Try another browser, or ask an administrator.');
+                                + 'again in this browser. Ask an administrator.');
                         }
                         // Per-entry refusal: RECORD this file and skip it -- the guard never
                         // touches toUpload itself (splicing the array this for-of walks would
@@ -29236,12 +29238,13 @@ async function revokeVaultPermission(userId, vault) {
                 // proved, offer to remove the access alone -- their keys are switched off at once, and
                 // the vault asks its key holders to rotate.
                 const alone = zkIsKeyProofRefusal(e) && await showConfirm(
-                    'The vault key could not be rotated (' + why + '). Remove this access now without '
-                    + "rotating? It is removed at once, and someone who holds this vault's key will be "
-                    + "asked to rotate it, so that this user can't open files added after that.",
-                    'Remove access without rotating', null, 'Remove access now without rotating');
+                    "The vault's key could not be changed (" + why + '). Remove this access anyway? This person '
+                    + 'will no longer be able to open the vault. Somebody who can open it will be asked to change '
+                    + 'its key.',
+                    'Remove access anyway?', null, 'Remove access');
                 if (!alone) {
-                    showError('Access was NOT revoked: the vault key could not be rotated. Please retry. ('
+                    showError("The access was not removed, because the vault's key could not be changed. "
+                        + 'Please try again. ('
                         + why + ')');
                     return;
                 }
@@ -29255,7 +29258,7 @@ async function revokeVaultPermission(userId, vault) {
         });
 
         showSuccess(zk && !rotate
-            ? "Access removed. Someone who holds this vault's key will be asked to rotate it."
+            ? 'Access removed. Somebody who can open this vault will be asked to change its key.'
             : 'Permission revoked successfully');
 
         // Reload permissions, and the rotation notice (a rotation above clears an owed one).

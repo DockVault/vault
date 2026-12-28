@@ -76,7 +76,7 @@ def test_every_refusal_aborts_the_connection_by_construction():
     # it is. Whether each site refuses is shown by running it: test_download_refusal_sites.py.
     assert body.count("_refuseTooLarge();") == 4
     # The refusal says what the person can do, and who else can help.
-    assert "Try another browser or SFTP, or ask an administrator." in body
+    assert "`Try ${_ways}, or ask an administrator.` : 'Ask an administrator.'" in body
 
 
 def _sinkworker_src():

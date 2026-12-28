@@ -131,8 +131,11 @@ def test_removing_someone_is_never_held_up_by_the_proof():
     fallback = revoke[revoke.index("await zkRekeyForRevoke(vault.id, userId);"):]
     fallback = fallback[:fallback.index("await apiRequest(`/vaults/${vault.id}/permissions/${userId}`")]
     assert "zkIsKeyProofRefusal(e) && await showConfirm(" in fallback
-    assert "'Remove access now without rotating'" in fallback
-    assert "rotate = false;" in fallback and "Access was NOT revoked" in fallback
+    # What happens to the person, and what is left to do, in the words of the question before it.
+    assert "'will no longer be able to open the vault. Somebody who can open it will be asked to change '" in fallback
+    assert "'Remove access anyway?', null, 'Remove access')" in fallback
+    assert "rotate = false;" in fallback
+    assert "The access was not removed, because the vault's key could not be changed." in fallback
 
 
 def test_the_owner_is_offered_a_reset_when_the_key_check_will_not_open():

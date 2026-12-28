@@ -291,7 +291,9 @@ def test_a_damaged_key_check_falls_back_to_removal_for_a_manager_and_to_a_reset_
         # The manager removes the member: the rotation cannot be proved, so the removal goes alone.
         _revoke_in_ui(page_g, vid, member["id"])
         page_g.click("#confirm-modal-confirm-btn")
-        expect(page_g.locator("#confirm-modal-message")).to_contain_text("without rotating", timeout=20000)
+        expect(page_g.locator("#confirm-modal-message")).to_contain_text(
+            "Remove this access anyway? This person will no longer be able to open the vault. Somebody who can open it "
+            "will be asked to change its key.", timeout=20000)
         page_g.click("#confirm-modal-confirm-btn")
         _wait_for(lambda: member["id"] not in {p["user_id"] for p in co.get(f"/vaults/{vid}/permissions").json()},
                   "the removal")
