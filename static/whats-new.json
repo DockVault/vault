@@ -47,7 +47,7 @@
           "id": "stay-signed-in",
           "short": "no question while you work",
           "title": "You stay signed in while you work",
-          "text": "The vault no longer asks you while you are at work, and work in one tab counts for all your tabs.",
+          "text": "The vault no longer asks whether to stay while you work, and work in one tab counts for all your tabs.",
           "picture": "working",
           "for": "everyone",
           "by_itself": true
