@@ -18,8 +18,9 @@ JS = Path(__file__).resolve().parents[1] / "static" / "js"
 
 
 def _asked(text):
-    """What stands between the brackets of each showConfirm(...) call."""
-    for found in re.finditer(r"\bshowConfirm\(", text):
+    """What stands between the brackets of each showConfirm(...) call, and of _confirmOfNote(...), which hands its own on
+    to it."""
+    for found in re.finditer(r"\b(?:showConfirm|_confirmOfNote)\(", text):
         deep, at = 1, found.end()
         while deep:
             deep += {"(": 1, ")": -1}.get(text[at], 0)
@@ -35,6 +36,7 @@ def test_each_question_names_what_goes_and_its_button_says_delete():
                 deletes.append((script.name, asked))
             others += re.findall(r"'Confirm (?:Delet\w+|Action)'", asked)
     assert len(deletes) >= 14 and others == []
+    assert any("Delete the note" in asked for _name, asked in deletes)
     for name, asked in deletes:
         assert re.search(r"['`]Delete [^\n]*\?['`]", asked), (name, asked)
         assert re.search(r"'Delete(?: for me)?'$", asked.strip()), (name, asked)

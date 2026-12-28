@@ -98,10 +98,11 @@ def test_who_deletes_a_note_is_told_that_its_links_stay(status, told):
     unread = str(status == "unread").lower()
     got = _run(f"state.noteLinks = [{{ id: 'l', status: '{status}' }}]; state.noteLinksMissing = {unread};"
                "out.asked = [];"
-               "global.showConfirm = async (text) => { out.asked.push(text); return false; };"
+               "global.showConfirm = async (...said) => { out.asked.push(said); return false; };"
                "await deleteNoteItem('one', 'one');")
-    assert got["asked"] == ['Delete note "one"? This cannot be undone.' + (
-        " If you shared it by a public link, that link stays open until you revoke it under Shared." if told else "")]
+    assert got["asked"] == [["This cannot be undone." + (
+        " If you shared it by a public link, that link stays open until you revoke it under Shared." if told else ""),
+        'Delete the note "one"?', None, "Delete"]]
 
 
 def test_a_second_question_of_a_note_is_not_taken_for_answered_by_the_first():
