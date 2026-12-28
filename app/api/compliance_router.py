@@ -1800,6 +1800,9 @@ def fetch_case_export(case_id: uuid.UUID, export_id: uuid.UUID, request: Request
     asked_in = live_session.DownloadSession(_bearer_credentials(request).credentials)
     parts = case_export.ExportStream(_stream_sessions(db), case.id, export.id, current_user.id, entries,
                                      chats=chats, calendars=calendars, session=asked_in)
+    # What the archive needs of the database it reads in sessions of its own, each given back before what it read goes
+    # out. This request's ends here, however slowly the archive is taken: nothing below may use it.
+    db.rollback()
 
     async def body():
         try:
