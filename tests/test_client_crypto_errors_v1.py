@@ -705,7 +705,7 @@ def test_the_listing_swallow_all_still_reports_an_unusable_platform() -> None:
     fn = app[app.index("async function zkDecryptListingNames("):]
     fn = fn[: fn.index("\n// ")]
     assert "CRYPTO_UNAVAILABLE" in fn
-    assert "🔒 Encrypted name" in fn, "anchored on the wrong function"
+    assert "Encrypted name" in fn, "anchored on the wrong function"
 
 
 def test_authentication_is_raised_where_observed_never_defaulted_to() -> None:

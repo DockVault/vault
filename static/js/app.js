@@ -2098,7 +2098,7 @@ function failedTo(what, error) {
 
 // Show permission denied message with special styling
 function showPermissionDenied(message) {
-    showToast(`⛔ ${message}`, 'warning', 8000);
+    showToast(message, 'warning', 8000);
 }
 
 // Show/Hide Screens
@@ -15247,7 +15247,8 @@ async function renderLoginIdentifierWarning() {
         panel.appendChild(_el('div', 'text-sm mt-sm', admins.join(', ')));
         if (data.current_user_without_email) {
             const self = _el('div', 'text-sm mt-sm');
-            self.appendChild(_el('strong', null, '⚠️ This includes your account — you will lose the ability to sign in. '));
+            self.appendChild(_el('strong', null,
+                'This includes your account: you will lose the ability to sign in. '));
             self.appendChild(document.createTextNode('Add your email before saving.'));
             panel.appendChild(self);
         }
@@ -17394,7 +17395,7 @@ function buildActionRow(a, templates) {
     }
 
     const test = document.createElement('button'); test.type = 'button';
-    test.className = 'btn btn-secondary btn-sm ear-test'; test.textContent = '📧 Send test';
+    test.className = 'btn btn-secondary btn-sm ear-test'; test.textContent = 'Send test';
     test.addEventListener('click', () => openTestModal(a.key, a.name));
     controls.appendChild(test);
 
@@ -19572,7 +19573,7 @@ function _ciHideNames() {
     for (const e of _moveCopyClip()) {
         if (!isZkVault(e.sourceVault)) continue;
         zkRelockVaultNames([e.sourceVault]);
-        Object.assign(e, { name: '🔒 Encrypted name', sourcePath: null,
+        Object.assign(e, { name: 'Encrypted name', sourcePath: null,
                            sourceVaultName: vaultDisplayName(e.sourceVault) });
     }
     renderCopiedItems();                    // closed or open: its rows stay in the page
@@ -22810,7 +22811,7 @@ async function zkDecryptListingNames(items, vault) {
         await zkEnsureUnlocked();
     } catch (e) {
         for (const it of items) {
-            if (it.enc_name) { it.name = '🔒 Encrypted name'; it.zkLocked = true; }
+            if (it.enc_name) { it.name = 'Encrypted name'; it.zkLocked = true; }
         }
         if (isCodedCryptoError(e)) {
             showError(safeMessageForCode(e.code, 'unlock'));
@@ -22835,7 +22836,7 @@ async function zkDecryptListingNames(items, vault) {
             }
             it.zkLocked = false;
         } catch (e) {
-            it.name = '🔒 Encrypted name';
+            it.name = 'Encrypted name';
             it.zkLocked = true;  // can't decrypt this epoch — block preview/rename/download
             if (e && (e.code === 'CRYPTO_UNAVAILABLE' || e.code === 'CRYPTO_NOT_LOADED')) unavailable = e.code;
         }

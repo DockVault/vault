@@ -1726,7 +1726,7 @@ body.settings-mode .sidebar.menu-held::after { content: none; }
 }
 
 #files-tab.drag-over::after {
-    content: '📤 Drop files here to upload';
+    content: 'Drop files here to upload';
     position: absolute;
     top: 50%;
     left: 50%;
