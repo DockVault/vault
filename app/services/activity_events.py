@@ -662,7 +662,7 @@ def typeahead_prefix(text: Optional[str]) -> Optional[str]:
 
 def username_suggestions(db, text: Optional[str], limit: int = 10) -> List[dict]:
     """Accounts whose username starts with `text`, in name order, at most `limit` (MAX_SUGGESTIONS), each
-    saying whether it is active. Never a name from the log alone: a name typed at a failed sign-in or a
+    with its id and whether it is active. Never a name from the log alone: a name typed at a failed sign-in or a
     deleted account's (see above)."""
     from sqlalchemy import func
     from app.core.models import User
@@ -671,10 +671,10 @@ def username_suggestions(db, text: Optional[str], limit: int = 10) -> List[dict]
     if prefix is None:
         return []
     like = like_escape(prefix) + "%"
-    accounts = db.query(User.username, User.is_active).filter(
+    accounts = db.query(User.id, User.username, User.is_active).filter(
         func.lower(User.username).like(like, escape="\\")).order_by(
         func.lower(User.username).collate("C")).limit(limit).all()
-    return [{"username": u, "account": True, "active": bool(a)} for u, a in accounts if u]
+    return [{"id": str(uid), "username": u, "account": True, "active": bool(a)} for uid, u, a in accounts if u]
 
 
 def temp_credential_suggestions(db, text: Optional[str], limit: int = 8) -> List[dict]:

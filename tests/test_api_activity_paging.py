@@ -194,7 +194,7 @@ def test_the_typeahead_offers_accounts_and_never_a_name_typed_at_a_sign_in(admin
     user = admin.create_user(username=f"{stem}-account")
     try:
         _wait_for(admin, 1, user=typed, user_match="exact")          # the typed name is in the log
-        account = [{"username": f"{stem}-account", "account": True, "active": True}]
+        account = [{"id": user["id"], "username": f"{stem}-account", "account": True, "active": True}]
         got = admin.get("/activity/usernames", params={"q": stem}).json()["usernames"]
         assert got == account
         assert admin.get("/activity/usernames", params={"q": typed}).json()["usernames"] == []

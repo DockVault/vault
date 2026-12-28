@@ -688,16 +688,20 @@ def _using(*names):
 
 
 def test_the_lists_that_give_out_a_photo_are_these_and_each_names_its_people():
-    """A new place joins this list only with rows that name their person to that viewer. Not here, and never to be:
-    a notice sent through a push service (app/core/push_notices.py), what a compliance case shows, a vault's members
-    where a name may be withheld, the audit log and its search."""
+    """A new place joins this list only with rows that name their person to that viewer; a vault's member whose name is
+    withheld has no photo either (tests/test_people_found.py). Not here, and never to be: a notice sent through a push
+    service (app/core/push_notices.py), what a compliance case shows, the audit log. The search for a name beside the
+    log gives one to an administrator, never to an auditor."""
     assert _using("holders") == {("app/api/api_server.py", "list_users")}, "who has one, without a version"
-    assert _using("add_to", "versions_for", "version_beside", "own", "picture") == {
+    server = "app/api/api_server.py"
+    assert _using("add_to", "versions_for", "versions_given", "version_beside", "own", "picture") == {
         ("app/core/chat.py", "search_people"), ("app/core/chat.py", "_people_in"),
         ("app/core/rooms.py", "members"), ("app/core/rooms.py", "people_to_add"),
         ("app/core/rooms.py", "hand_over_people"), ("app/core/person_card.py", "_answer"),
-        ("app/api/api_server.py", "search_users"),
-        ("app/api/api_server.py", "_search_exact_username"), ("app/api/api_server.py", "list_users"),
+        (server, "_found_people"), (server, "list_users"), (server, "activity_usernames"), (server, "get_group"),
+        (server, "_claims_shown"), (server, "_vault_people"), ("app/api/user_management_api.py", "list_users"),
+        ("app/core/contacts.py", "contacts_shown"), ("app/core/contacts.py", "requests_of"),
+        ("app/core/group_invites.py", "people_invited"),
         ("app/api/profile_photos_router.py", "_state"), ("app/api/profile_photos_router.py", "person_photo")}
 
 

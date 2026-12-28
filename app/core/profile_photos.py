@@ -55,6 +55,12 @@ def versions_for(db, ids: Iterable) -> dict:
             db.query(PersonPhoto.user_id, PersonPhoto.version).filter(PersonPhoto.user_id.in_(_uuids(wanted))).all()}
 
 
+def versions_given(db, viewer, ids: Iterable) -> dict:
+    """versions_for, as ``viewer`` is given them: a temporary credential none. ``ids``: people the same answer names,
+    as add_to."""
+    return {} if temporary(viewer) else versions_for(db, ids)
+
+
 def version_beside(viewer):
     """versions_for as a column beside ``users``, for a statement that reads the names of many: the version of each
     one's photo, NULL for one who has none. NULL for all while photos are turned off, and for a temporary credential.
@@ -84,9 +90,7 @@ def _uuids(ids) -> list:
 def add_to(db, viewer, people: list) -> list:
     """``people`` (rows with an ``id`` and the person's name), each with ``photo`` where the person has one. Give it
     only rows that name their person: the photo follows the name. A temporary credential is given none."""
-    if temporary(viewer):
-        return people
-    versions = versions_for(db, [p["id"] for p in people])
+    versions = versions_given(db, viewer, [p["id"] for p in people])
     for person in people:
         version = versions.get(str(person["id"]))
         if version:

@@ -113,20 +113,25 @@ def invite(db, me, conversation_id, ids) -> None:
 
 
 def people_invited(db, me, conversation_ids) -> dict:
-    """{group: [{"id", "username"}, ...]} of those ``me``, the groups' owner, invited to each of ``conversation_ids``
-    and who have not answered. Not those an earlier owner invited: ``me`` may not know them, and they have not agreed
-    to be known here."""
+    """{group: [{"id", "username", "photo"}, ...]} of those ``me``, the groups' owner, invited to each of
+    ``conversation_ids`` and who have not answered. Not those an earlier owner invited: ``me`` may not know them, and
+    they have not agreed to be known here."""
+    from app.core import profile_photos
     from app.core.models import ChatGroupInvite, User
     ids = list(conversation_ids)
     if not ids:
         return {}
     out: dict = {}
+    people = []
     for conv, uid, username in (db.query(ChatGroupInvite.conversation_id, User.id, User.username)
                                 .join(User, User.id == ChatGroupInvite.user_id)
                                 .filter(ChatGroupInvite.conversation_id.in_(ids), ChatGroupInvite.invited_by == me.id,
                                         _answerable())
                                 .order_by(User.username).all()):
-        out.setdefault(conv, []).append({"id": str(uid), "username": username})
+        people.append({"id": str(uid), "username": username})
+        out.setdefault(conv, []).append(people[-1])
+    if people:
+        profile_photos.add_to(db, me, people)
     return out
 
 

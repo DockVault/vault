@@ -1030,15 +1030,19 @@ def active_contacts(db, me_id):
             .order_by(User.username, User.id))
 
 
-def contacts_shown(rows) -> list:
-    """What ``active_contacts`` gives, as the page reads it: [{"id", "username", "since"}]."""
-    return [{"id": str(uid), "username": name, "since": _iso(since)} for uid, name, since in rows]
+def contacts_shown(db, me, rows) -> list:
+    """What ``active_contacts`` gives, as the page of ``me`` reads it: [{"id", "username", "since", "photo"}]."""
+    from app.core import profile_photos
+    return profile_photos.add_to(db, me, [{"id": str(uid), "username": name, "since": _iso(since)}
+                                          for uid, name, since in rows])
 
 
-def requests_of(db, me_id) -> dict:
-    """``me_id``'s requests: ``incoming`` (pending, from active accounts) and ``outgoing`` (to active accounts, each
-    shown as waiting, declined or not)."""
+def requests_of(db, me) -> dict:
+    """The requests of ``me``: ``incoming`` (pending, from active accounts, whose card and photo ``me`` may see) and
+    ``outgoing`` (to active accounts, each shown as waiting, declined or not; nothing of the person but the name)."""
+    from app.core import profile_photos
     from app.core.models import ContactRequest, User
+    me_id = me.id
     incoming = (db.query(ContactRequest.id, User.id, User.username, ContactRequest.created_at)
                 .join(User, User.id == ContactRequest.from_user_id)
                 .filter(ContactRequest.to_user_id == me_id, ContactRequest.state == PENDING,
@@ -1049,8 +1053,9 @@ def requests_of(db, me_id) -> dict:
                 .filter(ContactRequest.from_user_id == me_id, ContactRequest.state.in_((PENDING, DECLINED)),
                         User.is_active == True)  # noqa: E712
                 .order_by(ContactRequest.created_at.desc()).all())
-    return {"incoming": [{"id": str(rid), "from": {"id": str(uid), "username": name}, "created_at": _iso(at)}
-                         for rid, uid, name, at in incoming],
+    asking = profile_photos.add_to(db, me, [{"id": str(uid), "username": name} for _rid, uid, name, _at in incoming])
+    return {"incoming": [{"id": str(rid), "from": person, "created_at": _iso(at)}
+                         for (rid, _uid, _name, at), person in zip(incoming, asking)],
             "outgoing": [{"id": str(rid), "to": {"id": str(uid), "username": name}, "created_at": _iso(at),
                           "state": PENDING} for rid, uid, name, at in outgoing]}
 

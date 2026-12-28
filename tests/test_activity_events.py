@@ -269,7 +269,7 @@ class _SuggestionDb:
         self.log_reads = 0
 
     def query(self, *_cols):
-        rows = [("ana-account", True)]
+        rows = [("1b4e28ba-2fa1-11d2-883f-0016d3cca427", "ana-account", True)]
 
         class _Q:
             def filter(self, *_a):
@@ -294,7 +294,8 @@ def test_the_username_typeahead_suggests_accounts_and_never_reads_the_log():
     """A name typed at a failed sign-in can hold a password: it is never suggested, and the log is not
     even read for suggestions."""
     db = _SuggestionDb()
-    assert ev.username_suggestions(db, "ana", 10) == [{"username": "ana-account", "account": True, "active": True}]
+    assert ev.username_suggestions(db, "ana", 10) == [{
+        "id": "1b4e28ba-2fa1-11d2-883f-0016d3cca427", "username": "ana-account", "account": True, "active": True}]
     assert db.log_reads == 0
     assert ev.username_suggestions(db, "", 10) == []
 

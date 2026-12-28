@@ -21,7 +21,7 @@ from app.api.route import api_router
 from app.core.admin_power import acts_as_admin, holds_admin_role, is_admin_role
 from app.core.database import get_db
 from app.core.auth_offload import auth_offload_slot, run_offloaded
-from app.core import addresses, hash_slots, one_at_a_time
+from app.core import addresses, hash_slots, one_at_a_time, profile_photos
 from app.core.email_identity import email_in_use, normalize_email
 from app.core.last_admin import removes_last_admin, why_kept
 from app.core.models import User, TemporaryCredential, RoleEnum, AuditLog, ActiveSession
@@ -178,7 +178,9 @@ class UserListItem(BaseModel):
     active_sessions_count: int
     last_login: Optional[datetime]
     created_at: datetime
-    
+    # The version of the person's photo, or None (app/core/profile_photos.py).
+    photo: Optional[str] = None
+
     class Config:
         from_attributes = True
 
@@ -404,6 +406,7 @@ async def list_users(
         sessions_counts = dict(db.query(ActiveSession.user_id, func.count(ActiveSession.id)).filter(
             and_(ActiveSession.user_id.in_(page_ids), ActiveSession.is_active == True)  # noqa: E712
         ).group_by(ActiveSession.user_id).all())
+    photos = profile_photos.versions_given(db, current_user, page_ids)
 
     # Build response with counts
     result = []
@@ -420,7 +423,8 @@ async def list_users(
             temp_credentials_count=temp_creds_count or 0,
             active_sessions_count=sessions_count or 0,
             last_login=user.last_login,
-            created_at=user.created_at
+            created_at=user.created_at,
+            photo=photos.get(str(user.id))
         ))
     
     # Compute hash of response data

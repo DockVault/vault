@@ -2004,6 +2004,8 @@ class GroupMemberRef(BaseModel):
     email: Optional[str] = None
     role: RoleEnum
     group_role: str = 'member'
+    # The version of the person's photo, or None (app/core/profile_photos.py).
+    photo: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -4082,11 +4084,14 @@ def activity_usernames(
     db: Session = Depends(get_db),
 ):
     """Accounts whose username starts with `q`, for the Events filter's typeahead (admin only), each
-    saying whether it is active; at most 20. Never a name the audit log holds without an account, such
-    as one typed at a failed sign-in: it can be a password typed into the username box (see
-    activity_events.username_suggestions)."""
+    saying whether it is active, and for an administrator its id and photo too (an auditor reads names here, not the
+    directory); at most 20. Never a name the audit log holds without an account, such as one typed at a failed
+    sign-in: it can be a password typed into the username box (see activity_events.username_suggestions)."""
     from app.services import activity_events as ev
-    return {"usernames": ev.username_suggestions(db, q, limit)}
+    found = ev.username_suggestions(db, q, limit)
+    if not acts_as_admin(current_user):
+        return {"usernames": [{k: v for k, v in account.items() if k != "id"} for account in found]}
+    return {"usernames": profile_photos.add_to(db, current_user, found)}
 
 
 # --- Saved searches (the Activity page) ------------------------------------------------------------
@@ -18062,7 +18067,12 @@ async def search_users(
         # can't be used to enumerate a department the caller isn't in.
         query = query.filter(contacts.in_my_department(current_user.id, gid))
     rows = query.order_by(User.username).limit(contacts.SEARCH_LIMIT).all()
-    return profile_photos.add_to(db, current_user, [{"id": str(uid), "username": uname} for uid, uname in rows])
+    return _found_people(db, current_user, rows)
+
+
+def _found_people(db, viewer, rows) -> list:
+    """What /users/search answers of the accounts it found, (id, username): each with the photo ``viewer`` may have."""
+    return profile_photos.add_to(db, viewer, [{"id": str(uid), "username": name} for uid, name in rows])
 
 
 def _charge_lookup(current_user, request) -> None:
@@ -18124,8 +18134,7 @@ async def _search_exact_username(request, q, group_id, current_user, db, pol):
         rows = [found] if found is not None else []
         rows += [s for s in contacts.contact_suggestions(db, current_user.id, text_.strip(), pol, narrow=narrow)
                  if found is None or s[0] != found[0]]
-        return profile_photos.add_to(db, current_user, [{"id": str(uid), "username": uname}
-                                                        for uid, uname in rows[:contacts.SEARCH_LIMIT]])
+        return _found_people(db, current_user, rows[:contacts.SEARCH_LIMIT])
     finally:
         await contacts.answer_no_sooner(started)
 
@@ -19539,8 +19548,10 @@ async def get_group(
     query = db.query(User, user_groups.c.group_role).join(user_groups, User.id == user_groups.c.user_id).filter(
         user_groups.c.group_id == group_id).order_by(User.username, User.id)
     rows, total = paging.take(query, page) if page is not None else (query.all(), None)
+    photos = profile_photos.versions_given(db, current_user, [u.id for (u, _gr) in rows])
     members = [
-        GroupMemberRef(id=u.id, username=u.username, email=u.email, role=u.role, group_role=gr or 'member')
+        GroupMemberRef(id=u.id, username=u.username, email=u.email, role=u.role, group_role=gr or 'member',
+                       photo=photos.get(str(u.id)))
         for (u, gr) in rows
     ]
     children = [
@@ -25748,9 +25759,11 @@ def _claims_shown(db: Session, current_user: User, share: Share, rows) -> list:
     named = (contacts.names_shown(db, current_user, sent_to, contacts.policy(db), scope=_directory_search_scope(db))
              if sent_to else None)
     held = sent_to - named if named is not None else set()
+    photos = profile_photos.versions_given(db, current_user, {str(c.user_id) for c, _name in rows} - held)
     return [{
         "user_id": str(c.user_id),
         "username": None if str(c.user_id) in held else username,
+        "photo": photos.get(str(c.user_id)),
         "download_count": c.download_count,
         "preview_count": c.preview_count or 0,
         "revoked": bool(c.revoked),
@@ -27368,7 +27381,7 @@ async def list_contacts(
     page: Optional[Page] = Depends(page_of),
     request: Request = None,
 ):
-    """The caller's contacts that are active, by username: ``{"contacts": [{"id", "username", "since"}]}``. A
+    """The caller's contacts that are active, by username: ``{"contacts": [{"id", "username", "since", "photo"}]}``. A
     suspended contact is left out until it is active again. With ``limit`` a page of them (app/core/paging.py):
     ``{"contacts": [...], "total", "skip", "limit"}``."""
     page = paging.asked(page)
@@ -27376,7 +27389,7 @@ async def list_contacts(
     who = current_user.id
     rows, total = made_aside.few(contacts.active_contacts(db, who), page)
     if rows is not None:
-        listed = contacts.contacts_shown(rows)
+        listed = contacts.contacts_shown(db, current_user, rows)
         return {"contacts": listed} if page is None else paging.envelope("contacts", listed, total, page)
     let_in = _let_in_again(request)
     db.close()
@@ -27386,7 +27399,8 @@ async def list_contacts(
         query = contacts.active_contacts(session, user.id)
         shape = {"contacts": [ITEMS]} if page is None else paging.envelope(
             "contacts", [ITEMS], query.order_by(None).count(), page)
-        return JsonList(shape), map(contacts.contacts_shown, made_aside.handfuls(query, page))
+        return JsonList(shape), (contacts.contacts_shown(session, user, some)
+                                 for some in made_aside.handfuls(query, page))
     return made_aside.InOneGo(who, let_in, lambda session, user: made_aside.text_of(
         contacts.active_contacts(session, user.id), page=page), make)
 
@@ -27422,7 +27436,7 @@ async def list_contact_requests(
     (the caller's, to active accounts, each shown as waiting until it is answered by an acceptance: a declined one
     too)."""
     _contacts_refusal(current_user)
-    return contacts.requests_of(db, current_user.id)
+    return contacts.requests_of(db, current_user)
 
 
 @app.post("/contacts/requests", status_code=202)
@@ -29579,12 +29593,16 @@ def _vault_people(db: Session, current_user: User, vault: Vault):
     named = contacts.names_shown(db, current_user, people + list(granter_ids), pol, scope=scope)
     if named is not None:
         named.add(str(vault.owner_id))
+    # A photo goes with the name: none beside one that is not shown.
+    photos = profile_photos.versions_given(db, current_user, [
+        uid for uid in {*people, *granter_ids} if named is None or str(uid) in named])
 
     def shown_as(row) -> dict:
         has_key = row.user_id in keyed_user_ids
         return {
             "user_id": row.user_id,
             "username": row.username if named is None or str(row.user_id) in named else None,
+            "photo": photos.get(str(row.user_id)),
             "email": row.email if shown is None or str(row.user_id) in shown else None,
             "read_permission": row.read_permission,
             "write_permission": row.write_permission,
@@ -29594,6 +29612,7 @@ def _vault_people(db: Session, current_user: User, vault: Vault):
             "added_by": str(row.added_by) if row.added_by else None,
             "added_by_username": granter_names.get(row.added_by)
             if row.added_by and (named is None or str(row.added_by) in named) else None,
+            "added_by_photo": photos.get(str(row.added_by)),
             # ZK encryption-key status: null for a standard vault; for a ZK vault, whether the
             # member has set up their key, and whether they're still pending it.
             "has_encryption_key": (has_key if is_zk else None),

@@ -100,14 +100,15 @@ def _row(name, email, manage=False, username=True):
     level = "true" if manage else "false"
     address = f'"{email}"' if email else "null"
     shown = f'"{name}"' if username else "null"
-    return (f'{{"user_id": "{name}", "username": {shown}, "email": {address}, "read_permission": true, '
-            f'"write_permission": {level}, "delete_permission": {level}, "manage_permission": {level}, '
-            f'"added_at": "T", "added_by": null, "added_by_username": null, "has_encryption_key": null, '
-            f'"pending_key_setup": false}}')
+    return (f'{{"user_id": "{name}", "username": {shown}, "photo": null, "email": {address}, '
+            f'"read_permission": true, "write_permission": {level}, "delete_permission": {level}, '
+            f'"manage_permission": {level}, "added_at": "T", "added_by": null, "added_by_username": null, '
+            f'"added_by_photo": null, "has_encryption_key": null, "pending_key_setup": false}}')
 
 
 # Captured from 0.37.0 (the code before this change), max viewing: nothing set (every address), and exact_username,
-# off and share_with_contacts_only (his own and his contact ann's; each the same bytes).
+# off and share_with_contacts_only (his own and his contact ann's; each the same bytes). Since 0.42.0 the version of a
+# photo stands beside each name (tests/test_profile_photos.py): none here, for nobody here has one.
 FROZEN_MAX = [_row("ann", "ann@example.com"), _row("ben", "ben@example.com"), _row("cat", "cat@example.com"),
               _row("dan", None), _row("max", "max@example.com", True), _row("root", "root@example.com", True)]
 FROZEN_MAX_CONTACTS = [_row("ann", "ann@example.com"), _row("ben", None), _row("cat", None), _row("dan", None),
@@ -116,7 +117,7 @@ FROZEN_MAX_CONTACTS = [_row("ann", "ann@example.com"), _row("ben", None), _row("
 
 def test_where_nobody_is_held_back_the_member_list_is_byte_for_byte_as_it_was(members):
     """max's member list with nothing set and with the deployment scope named (every address), and under off and with
-    share_with_contacts_only, where only contacts may be reached: the rows 0.37.0 answered, byte for byte."""
+    share_with_contacts_only, where only contacts may be reached: the rows 0.37.0 answered, byte for byte, the photos aside."""
     w = members
     assert _plain(w, _list(w, w.max)) == FROZEN_MAX
     _settings(w, directory_search_scope="deployment")
@@ -262,9 +263,10 @@ def test_granting_an_id_and_reading_the_member_list_does_not_name_whom_the_searc
     own = ("user_id", "added_at")
     assert {k: v for k, v in rows["cat"].items() if k not in own} == \
         {k: v for k, v in rows["dan"].items() if k not in own} == {
-            "username": None, "email": None, "read_permission": True, "write_permission": False,
+            "username": None, "photo": None, "email": None, "read_permission": True, "write_permission": False,
             "delete_permission": False, "manage_permission": False, "added_by": str(w.max),
-            "added_by_username": "max", "has_encryption_key": None, "pending_key_setup": False}
+            "added_by_username": "max", "added_by_photo": None, "has_encryption_key": None,
+            "pending_key_setup": False}
     found = {"ann", "ben"} if "directory_search_scope" in values else {"ann"}
     assert {name for name in ("ann", "ben") if rows[name]["username"] == name} == found, "the control"
     _forget_grants(w, w.cat, w.dan, w.ann, w.ben)
