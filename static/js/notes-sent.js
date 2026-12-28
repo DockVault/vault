@@ -113,7 +113,7 @@ const SentNotes = (() => {
                 key_sha384: person.sha384 } };
         try {
             await apiRequest(`/notes/${id}/send`,
-                { method: 'POST', body: JSON.stringify({ recipient_user_id: person.id, copy }) });
+                { method: 'POST', silent: true, body: JSON.stringify({ recipient_user_id: person.id, copy }) });
         } catch (error) {
             if (error && error.reason === 'note_id_taken') {
                 if (tried.unsaid) return true;          // it went before, and only the answer was lost
@@ -145,7 +145,7 @@ const SentNotes = (() => {
         const adopt = async (body) => {
             try {
                 return await apiRequest(`/notes/${note.id}/adopt`,
-                    { method: 'POST', body: JSON.stringify({ ...from, ...body }) });
+                    { method: 'POST', silent: true, body: JSON.stringify({ ...from, ...body }) });
             } catch (error) {
                 if (error && error.reason === 'note_added') return null;
                 throw error;

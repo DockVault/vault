@@ -31910,13 +31910,25 @@ async function confirmSendNote() {
             }
         } else {
             await apiRequest('/notes/' + form.id + '/send',
-                { method: 'POST', body: JSON.stringify({ recipient_user_id: to }) });
+                { method: 'POST', silent: true, body: JSON.stringify({ recipient_user_id: to }) });
         }
         // Another dialog may stand there by now, also this one for somebody else: it is not closed.
         if (here()) { closeModal(); showSuccess('Note sent'); } else showSuccess(`The note was sent to ${name}.`);
     } catch (e) {
+        // No answer: the browser has words of its own for it, and they do not say whether the note went.
+        const silence = !!(e && e.unanswered && !e.unsure);
+        const mayHaveGone = silence && (!form.sealed || !!(form.tried && form.tried.unsaid));
         const why = isCodedCryptoError(e) ? safeMessageForCode(e.code, 'unlock')
-            : (e && e.message) || 'Could not send the note';
+            : silence && !mayHaveGone ? 'The vault did not answer. Try again.'
+                : (e && !silence && e.message) || 'Could not send the note';
+        if (mayHaveGone) {
+            // An encrypted copy has an id of its own while its dialog stands: sent again, it arrives once.
+            showError(`The vault did not answer, so the note may have been sent to ${name} already. `
+                + (here() && form.sealed ? 'Press Send again: it arrives only once.'
+                    : 'Ask them before you send it again.'));
+            if (here() && btn) btn.disabled = false;
+            return;
+        }
         if (!here()) { showError(`The note was not sent to ${name}: ${why}`); return; }
         showError(why);
         if (btn) btn.disabled = false;
