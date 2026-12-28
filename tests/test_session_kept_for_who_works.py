@@ -455,13 +455,12 @@ out({ one: one.notices.map((n) => [at(n), n.text]), two: two.notices.map((n) => 
       extends: vault.extends().length,
       ended: b.tabs.map((t) => t.signedOut.map((s) => [Math.round(s.at / SECOND), s.reason])) });
 """)
-    limit = "You have been signed in for as long as this vault allows at a stretch; sign in again."
+    limit = "You have been signed in for as long as this vault allows. Sign in again."
     # The page's count is a second or two short of the server's, so the minute it names is the one before.
     for told in (got["one"], got["two"]):
         assert [at for at, _ in told] == [110, 119]
         first, last = [re.sub(r"\b\d\d:59( [AP]M)?", "HH:MM", text) for _, text in told]
-        assert first == ("Your sign-in ends at HH:MM and cannot be kept going longer. Save what you are writing before"
-                         " then, and sign in again.")
+        assert first == ("Your sign-in ends at HH:MM. Save what you are writing before then, and sign in again.")
         assert last == f"Your sign-in ends at HH:MM: {limit}"
     assert got["dialogs"] == [0, 0]
     assert got["renewals"] == got["extends"] == 6, "each renewal gave more time, and none was asked for in vain"
@@ -480,7 +479,7 @@ out({ dialogs: t.dialogs, notices: t.notices.length, asked: vault.asked.map((a) 
 """)
     assert got["dialogs"] == 0 and got["notices"] == 2
     assert "auth/session/extend" not in got["asked"], "it would be refused"
-    assert got["reasons"] == ["You have been signed in for as long as this vault allows at a stretch; sign in again."]
+    assert got["reasons"] == ["You have been signed in for as long as this vault allows. Sign in again."]
 
 
 def test_a_short_sign_in_is_told_of_its_end_in_its_last_third():
@@ -529,7 +528,8 @@ out({
 });
 """)
     for how in got.values():
-        assert how["said"].startswith("Your sign-in ends at ") and "cannot be kept going longer" in how["said"]
+        assert how["said"].startswith("Your sign-in ends at ")
+        assert how["said"].endswith(". Save what you are writing before then, and sign in again.")
     assert got["closed"]["more"] >= 1 and got["closed"]["after"] == ""
     assert got["again"]["after"] == ["", ""] and got["raised"]["after"] == [""]
 
@@ -549,7 +549,7 @@ await b.pass(15 * MIN, t);
 out({ middle, notices: t.notices.map((n) => n.text), dialogs: t.dialogs, reasons: t.signedOut.map((s) => s.reason) });
 """)
     assert got["middle"] == {"renewals": 2, "notices": 0, "refused": {"asked": 3, "notices": 0}}
-    limit = "You have been signed in for as long as this vault allows at a stretch; sign in again."
+    limit = "You have been signed in for as long as this vault allows. Sign in again."
     assert got["dialogs"] == 0 and got["reasons"] == [limit]
     assert len(got["notices"]) == 1 and got["notices"][0].endswith(limit), "the work carries on until the end, told why"
 
@@ -585,7 +585,7 @@ out({ asked, dialog, renewals: vault.renewals, signedOut: t.signedOut.length, af
     assert got == {"asked": 3, "dialog": True, "renewals": 1, "signedOut": 0, "after": False}
 
 
-LOST = ("Your session ended because the vault could not be reached to keep it going. Sign in again.")
+LOST = ("Your session ended because the vault could not be reached. Sign in again.")
 
 
 @pytest.mark.parametrize("how", ["lost", "a page of the proxy's", "cut short"])

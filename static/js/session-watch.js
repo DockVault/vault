@@ -300,8 +300,8 @@
         if (!deadline || more === null || (refusal && refusal.token === authToken)) return;
         limitSaid = limitKey(claims);
         const at = clockTime(deadline + more);
-        showNotice(`Your sign-in ends${at && ` at ${at}`} and cannot be kept going longer. Save what you are writing before `
-            + 'then, and sign in again.', true);
+        showNotice(`Your sign-in ends${at && ` at ${at}`}. Save what you are writing before then, and sign in `
+            + 'again.', true);
     }
 
     function limitKey(claims) { return `${signInKey(claims)}:${claims.stay_until}`; }
@@ -690,11 +690,11 @@
         const seconds = `${s} second${s === 1 ? '' : 's'}`;
         if (temporary) {
             text.textContent = s > 0
-                ? `Your temporary access ends in ${seconds}. This credential cannot be used again; ask for a new one if you need more time.`
+                ? `Your temporary access ends in ${seconds}. Ask for a new credential if you need more time.`
                 : 'Your temporary access has ended.';
         } else {
             text.textContent = s > 0
-                ? `Your session ends in ${seconds}. Stay signed in, or sign out now. Closing this counts as staying; if you do nothing, you are signed out when the count reaches zero.`
+                ? `Your session ends in ${seconds}. Stay signed in, or sign out now.`
                 : 'Your session has ended.';
         }
     }
@@ -709,10 +709,10 @@
     // chose to keep), or it ended otherwise.
     const RAN_OUT = 'Your session ended because nobody chose to stay signed in. Sign in again.';
     const TEMPORARY_RAN_OUT = 'Your temporary access ended. Ask for a new credential if you need more time.';
-    const NOT_REACHED = 'Your session ended because the vault could not be reached to keep it going. Sign in again.';
+    const NOT_REACHED = 'Your session ended because the vault could not be reached. Sign in again.';
     const ENDED = 'Your session has ended. Sign in again.';
     // As the server says it (_renewal_terms in app/api/api_server.py): the sign-in is as old as this vault allows.
-    const LIMIT_REACHED = 'You have been signed in for as long as this vault allows at a stretch; sign in again.';
+    const LIMIT_REACHED = 'You have been signed in for as long as this vault allows. Sign in again.';
 
     // The server's sentences for a session it ended itself (signed out, ended by an administrator, by a password
     // change, revoked; a temporary credential deactivated or released; the account deleted): such a 401 never

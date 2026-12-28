@@ -30,7 +30,7 @@ pytestmark = pytest.mark.ui
 
 # Its end 62 seconds away: two seconds to do something by hand before the warning point.
 SOON = "() => SessionWatch.armAt(Date.now() + 62000)"
-LIMIT = "You have been signed in for as long as this vault allows at a stretch; sign in again."
+LIMIT = "You have been signed in for as long as this vault allows. Sign in again."
 
 
 def _write_a_note(page: Page, text: str):
@@ -167,8 +167,7 @@ def test_the_limit_is_said_in_time_and_what_was_written_is_not_lost(page: Page, 
     page.keyboard.type("not-this-one-1!")
     notice = page.locator("#session-call-notice-text")
     _with_the_limit_in(page, 66)
-    expect(notice).to_contain_text("and cannot be kept going longer. Save what you are writing before then",
-                                   timeout=10000)
+    expect(notice).to_contain_text(". Save what you are writing before then, and sign in again.", timeout=10000)
     expect(notice).to_have_text(re.compile(rf"^Your sign-in ends at \d\d:\d\d( [AP]M)?: {re.escape(LIMIT)}$"), timeout=15000)
     expect(page.locator("#session-expiry-modal.active")).to_be_hidden()
     page.click("#vault-desc")

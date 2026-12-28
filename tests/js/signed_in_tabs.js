@@ -17,7 +17,7 @@ const STATIC = path.join(__dirname, '..', '..', 'static', 'js');
 const read = (name) => fs.readFileSync(path.join(STATIC, name), 'utf8');
 const SECOND = 1000;
 const MIN = 60 * SECOND;
-const LIMIT = 'You have been signed in for as long as this vault allows at a stretch; sign in again.';
+const LIMIT = 'You have been signed in for as long as this vault allows. Sign in again.';
 
 // ---- one clock for the browser and the server
 const START = 1_800_000_000_000;

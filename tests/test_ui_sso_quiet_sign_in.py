@@ -441,7 +441,7 @@ def test_not_on_this_computer_is_one_tick_in_your_account_and_holds(page: Page, 
     open_account(page, "sign-in")
     tick = page.locator("#us-not-by-itself")
     expect(tick).not_to_be_checked(timeout=10000)
-    expect(page.locator("#us-not-by-itself-hint")).to_contain_text("other people use the computer")
+    expect(page.locator("#us-not-by-itself-hint")).to_contain_text("Tick this if other people use this computer")
     tick.check()
     assert _kept(page) is None
     # It holds for the next sign-ins, though a refusal cleared what the page keeps.

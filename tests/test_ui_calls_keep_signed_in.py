@@ -35,7 +35,7 @@ from test_ui_calls import _connected, _conversation, _open_conversation, _page, 
 pytestmark = pytest.mark.ui
 
 EXTEND = "/auth/session/extend"
-LIMIT = "You have been signed in for as long as this vault allows at a stretch; sign in again."
+LIMIT = "You have been signed in for as long as this vault allows. Sign in again."
 
 # Counts each time the session's dialog opens from now on, and each renewal the page asks for.
 WATCH = """() => {

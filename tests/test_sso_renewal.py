@@ -736,7 +736,7 @@ def test_a_session_the_password_made_is_kept_going_only_while_the_password_would
 
 # --------------------------------------------------------------------------- which time the limit counts from
 
-LIMIT = "You have been signed in for as long as this vault allows at a stretch; sign in again."
+LIMIT = "You have been signed in for as long as this vault allows. Sign in again."
 ADMINISTRATORS = "Administrators sign in with their password. Sign in again."
 
 

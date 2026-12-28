@@ -5594,7 +5594,7 @@ const SIGNED_OUT_REASONS = {
     passkey_alone: 'A passkey alone no longer signs you in. Sign in again with your password.',
     passkey_required: 'Your role must hold a passkey now. Sign in again: you will be asked to add one.',
     // What the renewal rules themselves refuse with (app/api/api_server.py, _renewal_terms).
-    renewal_limit: 'You have been signed in for as long as this vault allows at a stretch; sign in again.',
+    renewal_limit: 'You have been signed in for as long as this vault allows. Sign in again.',
     second_factor_needed: 'Signing in now needs your second factor; sign in again.',
     not_renewable: 'This session cannot be renewed; sign in again.',
     // And when the sign-in came through an identity provider that no longer vouches for it. The server names the

@@ -36692,7 +36692,7 @@ def _renewal_terms(db, user, old: dict, now: datetime = None):
     limit_end = datetime.fromtimestamp(auth_time, tz=timezone.utc) + _session_renewal_limit(db)
     if now >= limit_end - timedelta(seconds=5):
         raise HTTPException(status_code=403, detail=(
-            "You have been signed in for as long as this vault allows at a stretch; sign in again."))
+            "You have been signed in for as long as this vault allows. Sign in again."))
     from app.core import admin_run
     if admin_run.code_always_asked():
         amr = old.get("amr")

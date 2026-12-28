@@ -556,9 +556,8 @@
         tick.setAttribute('aria-describedby', 'us-not-by-itself-hint');
         tick.addEventListener('change', () => QuietSignIn.setNever(tick.checked));
         line.append(tick, _el('span', '', 'Do not sign me in automatically on this computer'));
-        const hint = _el('p', 'text-secondary text-xs', 'Otherwise this browser signs you in through '
-            + names.join(' or ') + ' when you open the vault, without a press, for as long as you are signed in there. '
-            + 'Tick this where other people use the computer. "Sign out" also stops it, until you sign in again.');
+        const hint = _el('p', 'text-secondary text-xs', 'Tick this if other people use this computer. Otherwise this '
+            + 'browser signs you in through ' + names.join(' or ') + ' when you open the vault.');
         hint.id = 'us-not-by-itself-hint';
         box.append(line, hint);
         return box;
