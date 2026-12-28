@@ -513,6 +513,20 @@ out({ offers: said('signal offer', at).length, sockets: said('socket', at).lengt
     assert got == {"offers": 1, "sockets": 1, "going": True}
 
 
+@pytest.mark.parametrize("role", ["caller", "callee"])
+def test_what_goes_to_the_other_side_is_the_text_with_the_ranks_for_it(role):
+    """Never the browser's own text, neither in an offer nor in an answer."""
+    got = _node(f"const role = '{role}';" + """
+const it = pair(role);
+it.call.pc.localDescription = { sdp: "the browser's own" };
+const from = sent.length;
+if (role === 'caller') { it.offer(it.call); await pass(1000); }
+else { await it.offers({ gen: it.call.wire.theirs, try: 1 }); await settle(); }
+out(sent.slice(from).filter((d) => d.sdp).map((d) => [d.type, d.sdp]));
+""")
+    assert got == [["offer" if role == "caller" else "answer", "v=0"]], got
+
+
 def _ranks(texts):
     return [[int(rank) for rank in re.findall(r"candidate:\S+ \d+ \S+ (\d+)", text)] for text in texts]
 
@@ -550,10 +564,13 @@ for (const [name, first, later] of [['a', 2122252543, 1686052863], ['b', 2122187
     pc.onicecandidate({ candidate: { toJSON: () => ({ candidate: one(later), usernameFragment: name }) } });
     await pass(300);
 }
+// One of the first search that is found only now, though the text is the second one's.
+pc.onicecandidate({ candidate: { toJSON: () => ({ candidate: one(1686052863), usernameFragment: 'a' }) } });
+await pass(300);
 out(made);
 """)
-    first, first_late, second, second_late = [ranks[0] for ranks in _ranks(got)]
-    assert len(got) == 4 and first_late < first < second_late < second, got
+    first, first_late, second, second_late, last = [ranks[0] for ranks in _ranks(got)]
+    assert len(got) == 5 and first_late < first < second_late < second and last == first_late, got
 
 
 @pytest.mark.parametrize("kind", ["pair", "group"])

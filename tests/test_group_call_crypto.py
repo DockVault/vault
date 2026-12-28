@@ -710,6 +710,29 @@ out([done, given.length, new Set(given).size, given[0] === before, ben.made]);""
     assert got == [True, 3, 3, True, 2]
 
 
+def test_every_text_goes_with_the_ranks_for_the_other_side_from_the_first_on():
+    """The first offer, the same one said again, and the answer. A first offer with the browser's own ranks would stand
+    above all that is said of later networks."""
+    got = run("""
+const { Connection } = require('./tests/js/mesh_of_tabs.js');
+Connection.prototype.looks = function () {
+    this.finds('1 1 udp 2122252543 192.0.2.1 9 typ host');
+    this.finds(null);
+};
+const said = [];
+vault.change = (tab, ev) => {
+    if (!ev.signal || !ev.signal.sdp) return ev;
+    const [, rank] = / udp (\\d+) /.exec(ev.signal.sdp);
+    said.push([ev.signal.type, rank < 110 * 2 ** 24]);
+    return ev.signal.type === 'answer' ? null : ev;
+};
+const [, ben] = await join('ada', 'ben');
+await ben.mesh.saysAgain(ben.to('ada'));
+await vault.quiet();
+out(said);""")
+    assert got == [["offer", True], ["answer", True]] * 2, got
+
+
 def test_an_offer_said_again_is_the_same_one_and_two_answers_to_it_make_one_connection():
     got = run("""
 const [ada] = await join('ada');
