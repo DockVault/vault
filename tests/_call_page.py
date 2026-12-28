@@ -35,9 +35,7 @@ FIREFOX = {"media.navigator.streams.fake": True, "media.navigator.permission.dis
            "media.peerconnection.ice.loopback": True, "media.peerconnection.ice.obfuscate_host_addresses": False}
 # Chromium takes part over the machine's own network alone, as Firefox does and as on a person's computer. Else it also
 # calls over the bridges that Docker made for the vault, and what goes from there to the other browser has its address
-# translated or not, whichever side spoke first. Where a call goes from an address of its own to a translated one,
-# Chromium keeps to the way of before for two and a half seconds (docs/design/calls.md): that would be the test
-# machine's silence, not the vault's.
+# translated or not, whichever side spoke first: ways that a person's computer does not have.
 CHROMIUM = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream",
             "--autoplay-policy=no-user-gesture-required",
             "--force-webrtc-ip-handling-policy=default_public_and_private_interfaces"]
