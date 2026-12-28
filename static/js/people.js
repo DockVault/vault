@@ -421,7 +421,12 @@
         function typed() {
             clearTimeout(timer);
             turn += 1;                                                // an answer to what stood here before is late
-            if (enough()) { timer = setTimeout(look, o.wait); return; }
+            if (enough()) {
+                at = -1;                                              // Enter is for who is found by what stands here now
+                marks();
+                timer = setTimeout(look, o.wait);
+                return;
+            }
             draw([]);
             say(o.hint || (text() ? `Type at least ${o.least} letters.` : ''));
         }

@@ -153,6 +153,45 @@ def test_a_late_answer_never_takes_the_place_of_a_newer_one(page: Page):
     assert _names(page) == ["adele"]
 
 
+def test_enter_never_chooses_somebody_of_the_list_before(page: Page):
+    """A row was on, more was typed, and Enter came before the answer to it: nobody is chosen, and the row is no longer
+    said to be on. Mutation: the row stays on while the new answer is on its way: caught."""
+    _built(page)
+    field = page.locator(FIELD)
+    field.press_sequentially("ad", delay=20)
+    expect(page.locator(ROW)).to_have_count(3)
+    field.press("ArrowDown")
+    page.evaluate("() => { window.hold = 400; }")
+    field.press_sequentially("ele")
+    field.press("Enter")
+    assert page.evaluate("() => picked") == []
+    expect(page.locator(f"{ROW}.is-active")).to_have_count(0)
+    assert field.get_attribute("aria-activedescendant") is None
+    expect(page.locator(ROW)).to_have_count(1)
+    field.press("ArrowDown")
+    field.press("Enter")
+    assert page.evaluate("() => picked") == ["adele"]
+
+
+def test_the_next_name_typed_never_takes_away_the_person_chosen_before(page: Page):
+    """Where one letter is enough (a vault that finds people by the exact name): Enter right after the next name."""
+    _built(page, start=SEVERAL.replace("{ ask,", "{ ask, least: 1,"))
+    field = page.locator(FIELD)
+    field.press_sequentially("ada.", delay=20)
+    rows, names = page.locator("#who-found .person-row"), page.locator(".person-picked .person-name")
+    expect(rows).to_have_count(1)
+    field.press("ArrowDown")
+    field.press("Enter")
+    expect(names).to_have_text(["ada.lovelace"])
+    field.press_sequentially("adele")
+    field.press("Enter")
+    expect(names).to_have_text(["ada.lovelace"])
+    expect(rows.locator(".person-row-name")).to_have_text(["adele"])
+    field.press("ArrowDown")
+    field.press("Enter")
+    expect(names).to_have_text(["ada.lovelace", "adele"])
+
+
 def test_nobody_found_a_failure_and_too_few_letters_are_three_different_words(page: Page):
     _built(page)
     field, said = page.locator(FIELD), page.locator(".person-said")
