@@ -304,7 +304,7 @@ def test_a_line_that_may_not_tell_who_it_is_gives_nobody(told, monkeypatch, what
         db.commit()
     assert list(_named(told, told.bob).values()) == [None]
     if what == "deleted":
-        assert list(_named(told, told.ada).values()) == [None], "whoever suggested a time for it stands in the line alone"
+        assert list(_named(told, told.ada).values()) == [None], "who suggested a time stands in the line alone"
 
 
 @pytest.mark.parametrize("why", ["another department", "the rule cannot be read", "the organiser is gone"])

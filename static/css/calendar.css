@@ -506,14 +506,19 @@ html[data-ui="v2"] .cal { --cal-who: 26px; }
 .cal-person { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; min-height: 36px; }
 .cal-person > * + :not(.cal-about) { margin-left: .6rem; }
 .cal-who { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; column-gap: .4rem; }
-.cal-about { display: grid; grid-column: 1 / -1; gap: .2rem; justify-items: start; padding: 0 0 .4rem calc(var(--cal-who) + .45rem); }
+.cal-about {
+    display: grid; grid-column: 1 / -1; gap: .2rem; justify-items: start;
+    padding: 0 0 .4rem calc(var(--cal-who) + .45rem);
+}
 .cal .person-name { overflow: visible; overflow-wrap: anywhere; white-space: normal; }
 .cal small .person-chip, .cal-wait .person-chip { color: inherit; }
 .cal-person.is-left { grid-template-columns: minmax(0, 1fr) auto; }     /* an event, with no face before it */
 .cal-person.is-left small { display: block; }
 .cal-person.is-left + .is-left { margin-top: .6rem; }
 /* An answer is a sign and a word: a tick, half a ring and a cross. Its colour comes on top of that. */
-.cal-inside .cal-state { display: inline-flex; gap: .3rem; align-items: center; font-size: var(--text-sm); white-space: nowrap; }
+.cal-inside .cal-state {
+    display: inline-flex; gap: .3rem; align-items: center; font-size: var(--text-sm); white-space: nowrap;
+}
 .cal-state .icon { width: 14px; height: 14px; }
 .cal-state i {
     width: 11px; height: 11px; margin: 0 1.5px; border: 1.5px solid; border-radius: 50%;
@@ -636,7 +641,8 @@ html[data-ui="v2"] .cal { --cal-who: 26px; }
     /* the whole page, with what can be done always at its lower edge */
     .modal.cal-window { align-items: stretch; padding: 0; }
     .modal.cal-window .modal-content, .modal.cal-window .modal-content:is(.is-form, .is-wide, .is-sheet) {
-        display: flex; flex-direction: column; width: 100%; max-width: none; height: 100dvh; max-height: none; border: 0;
+        display: flex; flex-direction: column; border: 0;
+        width: 100%; max-width: none; height: 100dvh; max-height: none;
         border-radius: 0;
     }
     .cal-window :is(.modal-header, .modal-footer) { flex: none; }

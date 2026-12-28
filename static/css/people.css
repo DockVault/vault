@@ -52,8 +52,12 @@
 :is(.notif-item-title, .cal-wait > span, .cal-suggested p) > .person-chip {
     display: inline; vertical-align: baseline; white-space: nowrap;
 }
-:is(.notif-item-title, .cal-wait > span, .cal-suggested p) .person-avatar { margin-right: .45rem; vertical-align: middle; }
-:is(.notif-item-title, .cal-wait > span, .cal-suggested p) .person-name { overflow-wrap: anywhere; white-space: normal; }
+:is(.notif-item-title, .cal-wait > span, .cal-suggested p) .person-avatar {
+    margin-right: .45rem; vertical-align: middle;
+}
+:is(.notif-item-title, .cal-wait > span, .cal-suggested p) .person-name {
+    overflow-wrap: anywhere; white-space: normal;
+}
 .person-chip.person-deleted .person-avatar { background: var(--person-gone-bg); color: var(--person-gone-fg); }
 .person-chip.person-deleted .person-name { color: var(--text-tertiary); text-decoration: line-through; }
 .person-c1 { --person-bg: var(--person-1-bg); --person-fg: var(--person-1-fg); }
