@@ -1479,7 +1479,8 @@
         if (!c) return;
         const which = `${messageName(message)}, in ${chatOf(c)}`;
         const own = String(message.sender_id) === String(S.me) && message.kind === 'text';
-        const forAll = own && setting('allow_delete_for_everyone', true) && withinWindow(message, 'delete_window_minutes');
+        const forAll = own && !c.closed && setting('allow_delete_for_everyone', true)
+            && withinWindow(message, 'delete_window_minutes');
         let scope = 'me';
         if (forAll) {
             scope = await chooseDeleteScope(which);
@@ -2479,9 +2480,11 @@
             const bar = el('div', 'chat-actions');
             bar.setAttribute('role', 'toolbar');
             bar.setAttribute('aria-label', 'Message actions');
-            const reply = button('chat-act', null, 'reply', 'Reply');
-            reply.addEventListener('click', () => this.startReply(m));
-            bar.appendChild(reply);
+            if (!this.isClosed()) {
+                const reply = button('chat-act', null, 'reply', 'Reply');
+                reply.addEventListener('click', () => this.startReply(m));
+                bar.appendChild(reply);
+            }
             if (mine && m.kind === 'text' && this.mayEdit(m)) {
                 const edit = button('chat-act', null, 'edit', 'Edit');
                 edit.addEventListener('click', () => this.startEdit(m));
@@ -2508,7 +2511,7 @@
         messageMenu(m, mine) {
             const files = (m.files || []).filter((f) => f.available && !String(f.id).startsWith('local-'));
             return [
-                { label: 'Reply', icon: 'reply', run: () => this.startReply(m) },
+                !this.isClosed() && { label: 'Reply', icon: 'reply', run: () => this.startReply(m) },
                 m.text && { label: 'Copy text', icon: 'copy', run: () => copyText(m.text) },
                 mine && m.kind === 'text' && this.mayEdit(m) && { label: 'Edit', icon: 'edit', run: () => this.startEdit(m) },
                 files.length === 1 && files[0].can_download !== false
@@ -2520,8 +2523,12 @@
             ];
         }
 
+        // A room that was closed: there is nowhere to write, and the vault takes no answer and no change.
+        isClosed() { return !!(conv(this.id) || {}).closed; }
+
         mayEdit(m) {
-            return setting('allow_edit', true) && withinWindow(m, 'edit_window_minutes') && !!m.text;
+            return !this.isClosed() && setting('allow_edit', true) && withinWindow(m, 'edit_window_minutes')
+                && !!m.text;
         }
 
         renderReceipts() {

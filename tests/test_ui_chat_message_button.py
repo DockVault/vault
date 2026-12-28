@@ -136,6 +136,36 @@ def test_a_rooms_channel_has_the_button_too(page: Page, admin, errors):  # noqa:
         admin.delete_user(person["id"])
 
 
+def test_a_closed_room_offers_only_what_still_works(page: Page, admin, errors):  # noqa: F811
+    """Nothing is written in a closed room: its menus offered an answer and a change that did nothing, and a deletion
+    for everybody that the vault refuses. (mutation: isClosed() answers false -> Reply and Edit are back.)"""
+    person = admin.create_user(username=unique("roc"))
+    try:
+        admin.post(f"/permissions/users/{person['id']}/grant", json={"endpoint_group": "ROOM_CREATE"})
+        c = _client(person)
+        room = c.post("/rooms", json={"name": unique("quay")}).json()
+        _write(c, room["general_id"], "first", LONG)
+        assert c.post(f"/rooms/{room['id']}/close", json={}).status_code == 200
+        _login(page, person["_username"], person["_password"])
+        page.click("#nav-rooms")
+        page.locator(".rooms-card", has_text=room["name"]).click()
+        expect(page.locator("#rooms-section .chat-closed")).to_be_visible(timeout=15000)
+        row = page.locator("#rooms-section .chat-row[data-message-id]").first
+        row.hover()
+        expect(row.locator(".chat-act")).to_have_count(2)
+        page.set_viewport_size(PHONE)
+        assert _messages("#rooms-section", page, 2) == [ONE] * 2
+        row.locator(MORE).click()
+        expect(page.locator(".chat-menu-item")).to_have_text(["Copy text", "Delete…"])
+        page.locator(".chat-menu-item", has_text="Delete").click()
+        expect(page.locator("#confirm-modal-title")).to_have_text("Delete this message for you?")
+        page.click("#confirm-modal-confirm-btn")
+        expect(page.locator("#rooms-section .chat-row[data-message-id]")).to_have_count(1)
+        assert errors == []
+    finally:
+        admin.delete_user(person["id"])
+
+
 def test_a_wide_screen_has_the_one_button_only_where_nothing_hovers(  # noqa: F811
         browser, browser_name, page: Page, pair):
     ada, bob = pair
