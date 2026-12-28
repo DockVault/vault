@@ -229,6 +229,25 @@ def test_whoever_is_left_out_of_the_keys_is_invited_and_cannot_read_it(win, peop
     assert people.read("cyd", id_)["why"] == "no_key"
 
 
+def test_a_tick_taken_from_somebody_is_not_there_again_after_a_save_that_failed(win, people):
+    """Whoever pressed the button once more had let them read it. Mutation: nothing is known of it: caught."""
+    people.w.rule("choose_nobody")
+    win.open("ada")
+    win.box.get_by_label("Title").fill("Release plan")
+    win.invite("bob", "cyd")
+    win.press("Send invitations")
+    win.box.get_by_label("cyd can read it").uncheck()
+    people.lose = "before"
+    win.press("Save")
+    expect(win.box.locator(".cal-said")).to_have_text("No answer came.")
+    win.press("Send invitations")
+    win.title("Is this cyd?")
+    expect(win.box.get_by_label("cyd can read it")).not_to_be_checked()
+    win.press("Save")
+    win.closed()
+    assert win.said() == "Invitations sent to 2 people. cyd sees only when it is."
+
+
 def test_a_save_that_tells_nobody_still_says_who_cannot_read_it(win, people):
     """It said nothing. Mutations: the names are not said where nobody was told; somebody who has no passphrase is not
     named: caught."""

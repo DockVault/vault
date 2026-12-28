@@ -392,10 +392,13 @@
                     && ['', told].includes(news.textContent)) again();
             }
 
+            // Whom a tick was taken from here, each with the code: a save that failed asks again.
+            const noes = {};
             // Does `work(said)` until it asks nothing more. null: something was not said yes to. Who cannot read it as
             // the person answered goes with what the vault says of it: no save is only a success to them (told).
             async function ask(work, about = {}) {
                 const said = {};
+                about = { ...about, no: noes };
                 for (;;) {
                     const got = await unlocked(() => work(said));
                     if (!got) return got;
@@ -1710,7 +1713,7 @@
             key.flagged ? el('p', 'is-warning', FLAGGED) : null].filter(Boolean),
             yes: 'It is them, send it', take: (said) => { said.organiser = key.sha384; },
         }),
-        keys: ({ people: them }, nameOf) => {
+        keys: ({ people: them }, nameOf, { no = {} }) => {
             const people = [...them].sort((a, b) => nameOf(a.id).localeCompare(nameOf(b.id)));
             const ticks = new Map();
             const under = el('div', 'cal-without');
@@ -1734,7 +1737,7 @@
                 }
                 const tick = el('input');
                 tick.type = 'checkbox';
-                tick.checked = one.is === 'new' && !one.flagged && !one.unlisted;
+                tick.checked = one.is === 'new' && !one.flagged && !one.unlisted && no[one.id] !== one.sha384;
                 tick.addEventListener('change', follow);
                 ticks.set(one.id, tick);
                 return el('li', 'cal-key', el('b', null, name), keyText(one), unlisted,
@@ -1764,6 +1767,7 @@
                     said.keys = { ...said.keys };
                     for (const { id, sha384 } of people) {
                         said.keys[id] = ticks.has(id) && ticks.get(id).checked ? sha384 : null;
+                        no[id] = said.keys[id] ? null : sha384;
                     }
                     said.without = Object.keys(said.keys).filter((id) => said.keys[id] === null);
                 },
