@@ -972,9 +972,9 @@ button.chip:hover { filter: brightness(1.05); }
     border: 1px solid color-mix(in srgb, var(--brand-secondary) 30%, transparent); }
 .zk-lock-control:hover { background: color-mix(in srgb, var(--brand-secondary) 20%, var(--surface-0)); }
 .zk-lock-control.is-unlocked {
-    background: color-mix(in srgb, var(--accent-ok-fg, #2fa45f) 14%, var(--surface-0));
-    color: var(--accent-ok-fg, #2fa45f);
-    border-color: color-mix(in srgb, var(--accent-ok-fg, #2fa45f) 34%, transparent); }
+    background: color-mix(in srgb, var(--success-strong) 14%, var(--surface-0));
+    color: var(--success-strong);
+    border-color: color-mix(in srgb, var(--success-strong) 34%, transparent); }
 .zk-lock-control svg { width: 18px; height: 18px; }
 /* Locked ZK card: muted tile + name, and the hidden metadata rendered as a calm placeholder. */
 .vault-zk-locked .vault-tile-locked {

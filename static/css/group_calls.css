@@ -16,7 +16,7 @@
 .group-call-card {
     display: flex; flex-wrap: wrap; align-items: center; gap: .6rem .75rem;
     padding: .6rem .75rem; border-radius: 12px;
-    background: color-mix(in srgb, var(--brand-secondary, #0f766e) 9%, var(--surface, #fff));
+    background: color-mix(in srgb, var(--brand-secondary, #0f766e) 9%, var(--surface-0));
     border: 1px solid color-mix(in srgb, var(--brand-secondary, #0f766e) 30%, transparent);
 }
 .group-call-card-icon {

@@ -95,7 +95,7 @@
 .act-blocked-text { margin: 0 auto; max-width: 52ch; }
 /* The audit log's integrity strip (static/js/audit-integrity.js). */
 .act-integrity { margin: 6px 0 8px; padding: 4px 12px; border: 1px solid var(--border-color, rgba(127,127,127,.3)); border-radius: 8px; display: grid; gap: 4px; font-size: .9rem; }
-.act-integrity[data-state="failed"] { border-color: var(--danger, #c0392b); }
+.act-integrity[data-state="failed"] { border-color: var(--error-strong); }
 .act-integrity[data-state="warning"] { border-color: var(--warning, #d68910); }
 .act-integrity-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
 .act-integrity-head { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
@@ -106,7 +106,7 @@
 .act-integrity-full { overflow-wrap: anywhere; word-break: break-all; }
 /* While the status is read: the room of a Copy button, not shown, so the held line is as tall as the drawn one. */
 .act-integrity-hold { visibility: hidden; pointer-events: none; }
-.act-integrity-failure { color: var(--danger, #c0392b); }
+.act-integrity-failure { color: var(--error-strong); }
 .act-integrity-warning { color: var(--warning, #d68910); }
 /* What the list and the band say of archived days (static/js/activity-archive.js). */
 .act-archive-note { margin: 6px 0 10px; overflow-wrap: anywhere; }

@@ -93,6 +93,16 @@ def test_what_the_browser_draws_itself_is_drawn_for_the_dark():
     assert accent.startswith(":where(") and '"checkbox"' in accent and '"radio"' in accent
 
 
+def test_every_button_of_the_app_is_of_a_kind():
+    """A .btn alone has no ground, no colour and no line of its own: it looked like nothing else, white in the dark."""
+    kinds = re.compile(r"\bbtn-(?:primary|secondary|outline|ghost|danger|success|warning|link|icon)\b")
+    static = CSS.parent
+    lone = {(p.name, found) for p in [*static.glob("*.html"), *(static / "js").glob("*.js")]
+            for found in re.findall(r"""["'`]((?:[\w-]+ )*btn(?: [\w -]*)?)["'`]""", p.read_text(encoding="utf-8"))
+            if not kinds.search(found) and not found.endswith(" ")}                # one that ends there is put together
+    assert lone == {("note-link.js", "btn")}                                       # a comment names its variable
+
+
 def test_what_has_no_ring_of_its_own_gets_the_same_one_and_no_rule_loses_to_it():
     """The browser draws its own otherwise, black or white. :where() has no weight: every other rule wins."""
     said = {selector: " ".join(body.split()) for selector, body in _rules("components.css")

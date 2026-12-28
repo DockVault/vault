@@ -7371,7 +7371,8 @@ function _sharedByMeCard(sh) {
             extendBtn.addEventListener('click', () => openExtendExpiry('share', sh.id, sh.expires_at, 'the share of ' + title, () => loadSharedByMe(), sh.extend_ceiling));
             actions.appendChild(extendBtn);
         }
-        const revokeBtn = _el('button', 'btn btn-sm', 'Revoke'); revokeBtn.type = 'button'; revokeBtn.style.color = '#dc2626';
+        const revokeBtn = _el('button', 'btn btn-secondary btn-sm', 'Revoke'); revokeBtn.type = 'button';
+        revokeBtn.style.color = 'var(--error-strong)';
         revokeBtn.addEventListener('click', () => revokeShare(sh.id, title));
         actions.appendChild(revokeBtn);
     }
@@ -7438,7 +7439,8 @@ function renderShareClaims(shareId, claims, wrap) {
             + (c.preview_count || 0) + ' previews'));
         row.appendChild(who);
         if (!c.revoked) {
-            const kick = _el('button', 'btn btn-sm', 'Remove'); kick.type = 'button'; kick.style.color = '#dc2626';
+            const kick = _el('button', 'btn btn-secondary btn-sm', 'Remove'); kick.type = 'button';
+            kick.style.color = 'var(--error-strong)';
             kick.addEventListener('click', () => kickShareRecipient(shareId, c.user_id, c.username, wrap));
             row.appendChild(kick);
         }
@@ -8968,7 +8970,7 @@ function _tcRestrictRenderSummary() {
     if (!en || !en.checked) { el.textContent = ''; return; }
     const nf = _tcRestrict.files.size, nd = _tcRestrict.folders.size;
     if (nf + nd === 0) {
-        el.innerHTML = '<span style="color:var(--danger,#b91c1c)">Select at least one file or folder — with nothing selected the credential is granted the WHOLE vault.</span>';
+        el.innerHTML = '<span style="color:var(--error-strong)">Select at least one file or folder — with nothing selected the credential is granted the WHOLE vault.</span>';
     } else {
         el.textContent = `Restricted to ${nf} file${nf === 1 ? '' : 's'} + ${nd} folder${nd === 1 ? '' : 's'} `
             + `(plus the folders needed to reach them).`;
@@ -15636,7 +15638,7 @@ function _rlBuildRow(row) {
 
     const eff = _el('div', 'text-sm text-secondary');
     eff.appendChild(document.createTextNode('Effective: '));
-    const effVal = _el('strong', 'rl-effective-val', String(row.effective)); effVal.style.color = 'var(--text, inherit)';
+    const effVal = _el('strong', 'rl-effective-val', String(row.effective)); effVal.style.color = 'var(--text-primary)';
     eff.appendChild(effVal);
     controls.appendChild(eff);
 

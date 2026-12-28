@@ -18,8 +18,6 @@ CSS = {p.name: re.sub(r"/\*.*?\*/", "", p.read_text(encoding="utf-8"), flags=re.
        for p in sorted((ROOT / "static" / "css").glob("*.css"))}
 LOOKS = {"redesign.css": 7, "ui-v2.css": 7, "tokens.css": 0}         # and how many other backgrounds each offers
 SURFACES = ("surface-0", "surface-1", "surface-2")                   # a card, the page, a hovered or inset place
-# Asked for in components.css and still without a value: take one off once it has one. Not one more.
-WITHOUT_A_VALUE = {"--primary", "--primary-light", "--text-1", "--text-2", "--text-3"}
 
 
 def _colours(text):
@@ -104,14 +102,19 @@ def test_the_public_pages_wear_the_same_greys_as_the_app():
             == {k: v for k, v in theirs.items() if k.startswith("text-")}
 
 
-def test_every_colour_a_rule_asks_for_without_a_second_choice_has_a_value():
+def test_every_colour_a_rule_asks_for_has_a_value():
     """var(--name) with no fallback makes the whole declaration worthless when nothing sets the name: a line that was
-    to be a hairline was drawn in the text's own colour, or not at all."""
-    scripts = "".join(p.read_text(encoding="utf-8") for p in (ROOT / "static" / "js").glob("*.js"))
-    given = {name for css in CSS.values() for name in re.findall(r"(--[\w-]+)\s*:", css)}
-    given |= set(re.findall(r"setProperty\(\s*['\"](--[\w-]+)", scripts))
-    asked = {name: sheet for sheet, css in CSS.items() for name in re.findall(r"var\(\s*(--[\w-]+)\s*\)", css)}
-    assert {name for name in asked if name not in given} == WITHOUT_A_VALUE
+    to be a hairline was drawn in the text's own colour, or not at all. With a fallback it is the fallback that is
+    drawn, in both themes: the band of a group call was white in the dark. In a style sheet, a page or a script."""
+    said = {p.name: p.read_text(encoding="utf-8") for folder, kind in (("js", "*.js"), (".", "*.html"))
+            for p in (ROOT / "static" / folder).glob(kind)}
+    given = {name for text in [*CSS.values(), *said.values()] for name in re.findall(r"(--[\w-]+)\s*:", text)}
+    given |= {name for text in said.values() for name in re.findall(r"setProperty\(\s*['\"](--[\w-]+)", text)}
+    given |= {"--error-color"}                                     # the brand's own (app.js, setting-brand-error-color)
+    asked = {(name, where) for where, text in [*CSS.items(), *said.items()]
+             for name in re.findall(r"var\(\s*(--[\w-]+)", text)}
+    assert ("--surface-0", "group_calls.css") in asked and ("--error-strong", "index.html") in asked
+    assert {(name, where) for name, where in asked if name not in given} == set()
     # The border's two names are the look's own border colour, in every theme and on every background.
     root = re.search(r"^:root \{(.*?)^\}", CSS["theme.css"], re.S | re.M).group(1)
     assert "--border-color: var(--surface-3);" in root and "--border: var(--surface-3);" in root

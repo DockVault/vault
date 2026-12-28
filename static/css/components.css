@@ -12,6 +12,11 @@
 /* ============================================================================
    BUTTONS
    ============================================================================ */
+/* A button that no rule gives a ground had the browser's own, a near white box on a dark page. :where() has no weight:
+   every other rule wins. */
+:where(button) { background-color: transparent; color: inherit; }
+/* A person found by a search, to be chosen with a click (where a list has tick boxes, the row is a label). */
+button.pick-row { width: 100%; border: 0; font: inherit; text-align: left; }
 .btn {
     display: inline-flex;
     align-items: center;
@@ -1061,8 +1066,8 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
 .session-ring { position: relative; width: 120px; height: 120px; }
 .session-ring svg { width: 120px; height: 120px; transform: rotate(-90deg); }
 .session-ring .ring-track { fill: none; stroke: var(--border); stroke-width: 8; }
-.session-ring .ring-fill { fill: none; stroke: var(--brand-accent, var(--primary)); stroke-width: 8; stroke-linecap: round;
-    transition: stroke-dashoffset .25s linear; }
+.session-ring .ring-fill { fill: none; stroke: var(--brand-accent, var(--brand-secondary)); stroke-width: 8;
+    stroke-linecap: round; transition: stroke-dashoffset .25s linear; }
 .session-ring .ring-number { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     font-size: 2rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 .session-expiry:focus { outline: none; }
@@ -1095,7 +1100,8 @@ body.settings-mode .sidebar > .sidebar-nav:not(.sidebar-settings-nav) { display:
 .get-started-item { display: flex; gap: var(--space-sm); align-items: flex-start; }
 .get-started-mark { flex: 0 0 22px; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--border);
     display: inline-flex; align-items: center; justify-content: center; font-size: .8rem; margin-top: 1px; }
-.get-started-item.is-done .get-started-mark { background: var(--success); border-color: var(--success); color: #fff; }
+.get-started-item.is-done .get-started-mark { background: var(--success); border-color: var(--success);
+    color: var(--surface-0); }
 .get-started-item.is-done .get-started-label { color: var(--text-secondary); text-decoration: line-through; }
 .get-started-label { font-weight: 600; }
 .get-started-hint { font-size: var(--text-sm, .82rem); margin-top: 2px; }
@@ -1713,7 +1719,7 @@ body.settings-mode .sidebar.menu-held::after { content: none; }
 /* Drag-and-drop feedback for files tab */
 #files-tab.drag-over {
     background: rgba(59, 130, 246, 0.05);
-    border: 2px dashed var(--primary);
+    border: 2px dashed var(--brand-secondary);
     border-radius: var(--radius-lg);
     position: relative;
 }
@@ -1725,8 +1731,8 @@ body.settings-mode .sidebar.menu-held::after { content: none; }
     left: 50%;
     transform: translate(-50%, -50%);
     padding: var(--space-xl);
-    background: var(--primary);
-    color: white;
+    background: var(--brand-fill);
+    color: var(--brand-fill-ink);
     border-radius: var(--radius-lg);
     font-size: 1.2rem;
     font-weight: 600;
@@ -1804,8 +1810,8 @@ body.settings-mode .sidebar.menu-held::after { content: none; }
     width: 2.5rem;
     height: 2.5rem;
     border-radius: 50%;
-    background: linear-gradient(135deg, var(--primary-light), var(--primary));
-    color: white;
+    background: var(--brand-fill);
+    color: var(--brand-fill-ink);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1819,9 +1825,9 @@ body.settings-mode .sidebar.menu-held::after { content: none; }
 }
 
 .role-filter-btn.active {
-    background: var(--primary);
-    color: white;
-    border-color: var(--primary);
+    background: var(--brand-fill);
+    color: var(--brand-fill-ink);
+    border-color: var(--brand-fill);
 }
 
 .role-filter-btn:not(.active):hover {
@@ -1849,7 +1855,7 @@ body.settings-mode .sidebar.menu-held::after { content: none; }
     width: 2rem;
     height: 2rem;
     border: 3px solid var(--surface-3);
-    border-top-color: var(--primary);
+    border-top-color: var(--brand-secondary);
     border-radius: 50%;
     animation: spin 0.8s linear infinite;
 }
@@ -1917,8 +1923,8 @@ body.settings-mode .sidebar.menu-held::after { content: none; }
 }
 
 .tab-btn.active {
-    color: var(--primary);
-    border-bottom-color: var(--primary);
+    color: var(--brand-words);
+    border-bottom-color: var(--brand-secondary);
     font-weight: 600;
 }
 
@@ -2131,7 +2137,8 @@ details summary:hover {
 .dl-cancel:hover { background: var(--surface-3); color: var(--text-primary); }
 .dl-sub { font-size: var(--text-xs); color: var(--text-secondary); margin: 2px 0 6px 0; }
 .dl-bar { height: 5px; background: var(--surface-3); border-radius: 999px; overflow: hidden; }
-.dl-bar-fill { height: 100%; width: 0; background: var(--accent-ok-fg, #16a34a); border-radius: 999px; transition: width 0.15s linear; }
+.dl-bar-fill { height: 100%; width: 0; background: var(--success); border-radius: 999px;
+    transition: width 0.15s linear; }
 
 /* Image zoom: the transform lives on the <img> inside an overflow:hidden
    container, so zooming/panning only ever affects the preview, never the page. */
@@ -2423,7 +2430,7 @@ details summary:hover {
     background: none;
     border: 0;
     border-radius: var(--radius-sm);
-    color: var(--text-1);
+    color: var(--text-primary);
     font: inherit;
     cursor: pointer;
 }
@@ -2445,11 +2452,11 @@ details summary:hover {
     font: inherit;
     color: inherit;
 }
-.tpl-card:hover, .tpl-card:focus-visible { border-color: var(--primary); }
+.tpl-card:hover, .tpl-card:focus-visible { border-color: var(--brand-secondary); }
 .tpl-card:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .tpl-card h4 { margin: 0 0 var(--space-xs); font-size: var(--text-base); }
-.tpl-card p { margin: 0 0 var(--space-sm); color: var(--text-2); font-size: var(--text-sm); }
-.tpl-card .tpl-card-preview { color: var(--text-3); font-size: var(--text-sm); }
+.tpl-card p { margin: 0 0 var(--space-sm); color: var(--text-secondary); font-size: var(--text-sm); }
+.tpl-card .tpl-card-preview { color: var(--text-tertiary); font-size: var(--text-sm); }
 
 .tpl-tree { max-height: 46vh; overflow-y: auto; padding-right: var(--space-xs); }
 .tpl-node { display: flex; align-items: center; gap: var(--space-xs); padding: 3px 0; }
@@ -2460,13 +2467,13 @@ details summary:hover {
     border: 1px solid transparent;
     border-radius: var(--radius-sm);
     background: transparent;
-    color: var(--text-1);
+    color: var(--text-primary);
     font: inherit;
 }
 .tpl-node input[type="text"]:hover { border-color: var(--surface-3); }
 .tpl-node input[type="text"]:focus { border-color: var(--focus-color); background: var(--surface-1); outline: none; }
 /* An unticked row stays legible — it is a choice, not an error — but reads as excluded. */
-.tpl-node.is-off input[type="text"] { color: var(--text-3); text-decoration: line-through; }
+.tpl-node.is-off input[type="text"] { color: var(--text-tertiary); text-decoration: line-through; }
 .tpl-node-actions { display: flex; gap: 2px; opacity: 0; transition: opacity .1s ease; }
 .tpl-node:hover .tpl-node-actions, .tpl-node:focus-within .tpl-node-actions { opacity: 1; }
 
@@ -2476,10 +2483,10 @@ details summary:hover {
 /* A card or row the person was led to (from a notice or the dashboard's Needs-attention lane): lit for a moment. */
 .is-flashed { animation: flash-target 1.8s ease-out; }
 @keyframes flash-target {
-    0%, 45% { box-shadow: 0 0 0 3px var(--primary, var(--brand-secondary, #2563eb)); }
+    0%, 45% { box-shadow: 0 0 0 3px var(--brand-secondary); }
     100% { box-shadow: 0 0 0 0 transparent; }
 }
-@media (prefers-reduced-motion: reduce) { .is-flashed { animation: none; outline: 3px solid var(--primary, var(--brand-secondary, #2563eb)); } }
+@media (prefers-reduced-motion: reduce) { .is-flashed { animation: none; outline: 3px solid var(--brand-secondary); } }
 
 /* The two-factor set-up's QR code: drawn about 260 px wide (280 with its white quiet zone), never wider than the card
    or dialog it is in, square in either skin and either theme; it is a button that shows the code larger, over the
