@@ -261,7 +261,7 @@ def test_who_can_open_it_is_one_line_below_the_people_and_is_kept(win, people):
     expect(who).to_be_hidden()
     win.press("Change who can open this")
     expect(who).to_be_focused()
-    win.says("Only you can read this. If you lose your passphrase and your recovery key, nobody can bring your events "
+    win.says("Only you can read this. If you lose your passphrase and your recovery file, nobody can bring your events "
              "back.")
     who.select_option("server")
     expect(line).to_contain_text("Administrators can read it.")
