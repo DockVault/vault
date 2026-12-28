@@ -7612,7 +7612,7 @@ function _shareViewOnlyLabel(t) {
         ? 'View only (recipients can view files in the browser, with no Download button)'
         : 'View only (recipients see names and sizes; they cannot open or download)';
     if (help) help.textContent = views
-        ? "A preview sends the file to their browser to show it, so it cannot stop them keeping a copy (from the browser's own viewer, or a screenshot). It removes the Download button, and each preview spends their preview allowance, counted apart from downloads."
+        ? "They can still keep a copy of what they see, such as a screenshot. Previews are counted apart from downloads."
         : "Recipients see the shared files' names, sizes, types and dates; they cannot open or download them.";
 }
 
@@ -7996,8 +7996,8 @@ function syncCreateVaultForm() {
     if (zkNameHelp) zkNameHelp.textContent = createVaultFor
         ? 'Only you and the people you add can see it.'
         : isZk
-            ? 'Encrypted in your browser; unseen by the server.'
-            : 'Readable by the server, which shows it to members.';
+            ? 'Only you and the people you add can see it.'
+            : 'The people in this vault and administrators can see it.';
     if (nameLabel) nameLabel.textContent = createVaultFor ? 'Name of the new vault'
         : isZk ? 'Vault Name (encrypted)' : 'Vault Name';
 }
@@ -8454,8 +8454,7 @@ document.getElementById('create-vault-form').addEventListener('submit', async (e
             // different one, the stamp names a vault that does not exist -- and nothing would
             // go wrong until a reload, by which time the key is gone and the vault cannot be
             // opened by anyone. Refuse now, while the failure is still legible.
-            throw new Error('The server created this vault under a different id; its key '
-                          + 'would not be readable. Nothing was lost -- please try again.');
+            throw new Error('The vault could not be made. Nothing was lost. Try again.');
         }
         if (zkPendingDek && created && created.id) {
             zkState.vaultDeks[created.id] = { 1: zkPendingDek };
@@ -9178,7 +9177,7 @@ function showTempCredsModal(creds, late) {
     const inside = document.createElement('div');
     inside.innerHTML = `
         <div class="alert alert-warning mb-md">
-            ${iconSvg('alert-triangle', 'icon-sm')}<div class="alert-content"><strong>Copy these now.</strong> The password${hasPasscodes ? ' and vault passcode(s)' : ''} ${hasPasscodes ? 'are' : 'is'} shown once and can't be retrieved later.${late ? ' They are for the credential you asked for before you opened the form again.' : ''}</div>
+            ${iconSvg('alert-triangle', 'icon-sm')}<div class="alert-content"><strong>Copy these now.</strong> The password${hasPasscodes ? ' and vault passcode(s)' : ''} ${hasPasscodes ? 'are' : 'is'} shown only once.${late ? ' They are for the credential you asked for before you opened the form again.' : ''}</div>
         </div>
         ${field('Username', creds.temp_username || 'N/A')}
         ${field('Password', creds.credential || 'N/A', true)}
@@ -14790,7 +14789,7 @@ function revealLogToken(res) {
     host.style.display = '';
     const warn = document.createElement('p');
     warn.className = 'text-secondary mb-sm';
-    warn.textContent = 'Copy this token now — it is shown only once and cannot be retrieved later.';
+    warn.textContent = 'Copy this token now: it is shown only once.';
     const box = document.createElement('div');
     box.className = 'cred-field-row';                 // shrinks the long code (min-width:0) so it can't
     const code = document.createElement('code');      // push the sidebar; house pattern, both skins
@@ -18856,7 +18855,7 @@ function renderFileInfo(body, info, fallbackName) {
         const note = document.createElement('div');
         note.className = 'text-sm text-secondary';
         note.textContent = info.is_zero_knowledge
-            ? 'Hash unavailable: a zero-knowledge vault stores only ciphertext, so the server cannot provide the file’s content hash.'
+            ? 'Hash: not available for files in a zero-knowledge vault.'
             : 'Hash unavailable for this file.';
         hashWrap.append(note);
     }
@@ -32576,7 +32575,7 @@ function _rcRetentionEditor(r) {
     wrap.appendChild(note);
     if (!fileExpiryEnforced()) {
         const off = document.createElement('p'); off.className = 'text-sm text-warning mt-sm';
-        off.textContent = 'File expiry is switched off on this server, so no files are being deleted. Deadlines are still recorded, and files past theirs will be deleted if it is switched back on.';
+        off.textContent = 'File expiry is switched off on this server, so no files are being deleted. If it is switched on again, files past their date are deleted.';
         wrap.appendChild(off);
     }
     const actions = document.createElement('div'); actions.className = 'flex gap-sm mt-sm';

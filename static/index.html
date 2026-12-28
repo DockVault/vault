@@ -1020,8 +1020,8 @@
 
                         <!-- A long folder: the page draws only the rows on the screen, so the browser's own search finds
                              only those (static/js/long-folder.js) -->
-                        <p id="files-long" class="files-long" hidden>This folder is long. Your browser's own search finds
-                            only what is on the screen here. “Find in this folder” searches all of it.</p>
+                        <p id="files-long" class="files-long" hidden>This folder is long. To search all
+                            of it, use “Find in this folder”, not the browser's own search.</p>
 
                         <!-- File Table view -->
                         <div id="vault-files-table-wrap" class="card">
@@ -1334,7 +1334,7 @@
                         <button id="receiver-new-btn" class="btn btn-primary btn-sm" type="button"><svg class="icon icon-sm"><use href="#i-plus"/></svg> New upload link</button>
                     </div>
                     <p id="receiver-new-reason" class="text-secondary text-sm mb-md" hidden></p>
-                    <p class="text-secondary text-sm mb-md">An upload link lets anyone you share it with send files to you — no account needed. Each link drops uploads into its own dedicated vault that only you can open. Pause a link to stop new uploads without losing what's already in it; revoke it to close it for good.</p>
+                    <p class="text-secondary text-sm mb-md">With an upload link, anybody you give it to can send you files without an account. Each link has a vault of its own that only you can open. Pause a link to stop new uploads, or revoke it to close it for good.</p>
                     <div class="tabs mb-lg" role="group" aria-label="Upload link pages">
                         <button class="tab-btn active" type="button" data-rc-tab="links" aria-current="page">Links</button>
                         <button class="tab-btn" type="button" data-rc-tab="vaults">Drop vaults</button>
@@ -1357,7 +1357,7 @@
                         </div>
                         <div class="modal-body">
                             <div id="rc-form">
-                                <p class="text-secondary mb-sm">Anyone with this link can upload files into a new vault only you can open. You can make a link stricter than its type allows, never looser.</p>
+                                <p class="text-secondary mb-sm">Anyone with this link can upload files into a new vault only you can open.</p>
                                 <div class="form-group">
                                     <label for="rc-tag">Link type</label>
                                     <select id="rc-tag" class="form-control"></select>
@@ -1417,12 +1417,12 @@
                                 <div class="form-group" id="rc-retention-group">
                                     <label for="rc-retention-days">Delete uploads after (days)</label>
                                     <input type="number" id="rc-retention-days" class="form-control" min="1" placeholder="keep" style="max-width:160px;">
-                                    <p class="text-sm text-warning mt-sm" id="rc-retention-not-enforced" style="display:none;">File expiry is switched off on this server, so no files are being deleted. Deadlines are still recorded, and files past theirs will be deleted if it is switched back on.</p>
+                                    <p class="text-sm text-warning mt-sm" id="rc-retention-not-enforced" style="display:none;">File expiry is switched off on this server, so no files are being deleted. If it is switched on again, files past their date are deleted.</p>
                                 </div>
                                 <p id="rc-error" class="text-sm" style="color:var(--danger,#dc2626);" hidden></p>
                             </div>
                             <div id="rc-result" hidden>
-                                <p class="alert alert-warning">Copy this link now — it is shown only once and cannot be retrieved later. If you lose it, you can replace it with a new one, which stops the old link working.</p>
+                                <p class="alert alert-warning">Copy this link now: it is shown only once. If you lose it, replace it with a new one. The old link then stops working.</p>
                                 <div class="form-group">
                                     <input type="text" id="rc-link-value" autocomplete="off" class="form-control" readonly>
                                 </div>
@@ -1603,7 +1603,7 @@
                         </div>
                         <div class="modal-body">
                             <div id="note-public-form">
-                                <p class="text-secondary mb-sm">Anyone with the link reads a snapshot of this note. You can make a link stricter than its type allows, never looser.</p>
+                                <p class="text-secondary mb-sm">Anyone with the link can read this note as it is now.</p>
                                 <div class="form-group">
                                     <label for="note-public-tag">Link type</label>
                                     <select id="note-public-tag" class="form-control"></select>
@@ -1674,7 +1674,7 @@
                             <button class="modal-close" type="button" data-note-snapshot-close aria-label="Close">&times;</button>
                         </div>
                         <div class="modal-body">
-                            <p class="text-secondary text-sm mb-sm">This is the frozen snapshot this link shows — it does not change when you edit the original note.</p>
+                            <p class="text-secondary text-sm mb-sm">What this link shows: the note as it was when you made the link.</p>
                             <pre id="note-link-snapshot-body" class="note-view-text"></pre>
                         </div>
                         <div class="modal-footer">
@@ -1694,7 +1694,7 @@
                         </div>
                         <div class="modal-body">
                             <div id="pfl-form">
-                                <p class="text-secondary mb-sm">Anyone with the link can download <strong id="pfl-target-name" data-file-name>this item</strong> — no sign-in. You can make a link stricter than its type allows, never looser.</p>
+                                <p class="text-secondary mb-sm">Anyone with the link can download <strong id="pfl-target-name" data-file-name>this item</strong> without signing in.</p>
                                 <div class="form-group">
                                     <label for="pfl-tag">Link type</label>
                                     <select id="pfl-tag" class="form-control"></select>
@@ -1741,7 +1741,7 @@
                                 <p id="pfl-error" class="text-sm" style="color:var(--danger,#dc2626);" hidden></p>
                             </div>
                             <div id="pfl-result" hidden>
-                                <p class="alert alert-warning">Copy this link now — it is shown only once and cannot be retrieved later.</p>
+                                <p class="alert alert-warning">Copy this link now: it is shown only once.</p>
                                 <div class="form-group">
                                     <input type="text" id="pfl-link-value" autocomplete="off" class="form-control" readonly>
                                 </div>
@@ -2720,7 +2720,7 @@
                                 <div data-setting="zk_idle_lock_minutes" class="form-group mt-md">
                                     <label for="setting-zk-idle-lock-minutes">Auto-lock encryption key after inactivity (minutes, 0 = never)</label>
                                     <input type="number" id="setting-zk-idle-lock-minutes" class="form-control" min="0" max="1440" style="max-width:200px;">
-                                    <p class="text-secondary text-sm mt-sm">When set, the browser forgets the encryption key after this many minutes in which nobody types, clicks, scrolls, moves the pointer or listens to a recording. An open zero-knowledge vault is then covered, and nothing of it can be read until the person enters their encryption passphrase again. What they had begun to type is still there. This does not depend on how long a sign-in lasts.</p>
+                                    <p class="text-secondary text-sm mt-sm">The browser forgets the encryption key after this many minutes in which nobody uses the page. An open zero-knowledge vault is then covered until the person enters their encryption passphrase again. What they had begun to type is still there.</p>
                                 </div>
                             </div>
                         </div>
@@ -3672,7 +3672,7 @@
                                 </div>
                                 <div class="form-group" id="share-viewonly-group" style="display:none;">
                                     <label class="checkbox-label"><input type="checkbox" id="share-view-only" /> <span id="share-view-only-text">View only (recipients can view files in the browser, with no Download button)</span></label>
-                                    <small class="form-help" id="share-view-only-help">A preview sends the file to their browser to show it, so it cannot stop them keeping a copy (from the browser's own viewer, or a screenshot). It removes the Download button, and each preview spends their preview allowance, counted apart from downloads.</small>
+                                    <small class="form-help" id="share-view-only-help">They can still keep a copy of what they see, such as a screenshot. Previews are counted apart from downloads.</small>
                                 </div>
                                 <div id="share-limits-group" style="display:none;">
                                     <div class="form-group"><label for="share-lifetime-days">Expires after (days, optional)</label><input id="share-lifetime-days" type="text" inputmode="numeric" maxlength="7" autocomplete="off" class="input" aria-describedby="share-lifetime-hint" /><small class="form-help" id="share-lifetime-hint"></small></div>
@@ -3714,16 +3714,16 @@
                                     <div id="vault-type-choice">
                                         <label for="vault-type">Vault Type</label>
                                         <select id="vault-type" class="form-control">
-                                            <option value="standard">Standard (server-encrypted)</option>
-                                            <option value="zero_knowledge">Zero-knowledge (encrypted in your browser)</option>
+                                            <option value="standard">Standard</option>
+                                            <option value="zero_knowledge">Zero-knowledge</option>
                                         </select>
-                                        <small class="form-help">Zero-knowledge vaults are encrypted client-side with your passphrase — the server can never read them. Web-only (not available over SFTP).</small>
+                                        <small class="form-help">Zero-knowledge: only you and the people you add can open the files, in the browser, not over SFTP. Standard: administrators could open them too.</small>
                                     </div>
                                     <!-- Shown instead of the chooser when this workspace requires
                                          zero-knowledge (plan/admin force policy, or an allowlist that
                                          omits standard) — clearer than a dead, disabled dropdown. -->
                                     <div id="vault-type-forced-note" class="alert alert-info" style="display:none;">
-                                        This workspace requires <strong>zero-knowledge</strong> vaults — files are encrypted in your browser and the server can never read them.
+                                        Vaults here are <strong>zero-knowledge</strong>: only you and the people you add can open the files in them.
                                     </div>
                                 </div>
                                 <small class="form-help" id="zk-unavailable-note" style="display:none;"></small>
@@ -3732,7 +3732,7 @@
                                     <input type="text" id="vault-name" autocomplete="off" class="form-control" required>
                                     <!-- Always one line, so a type switch moves nothing below it; the text says
                                          where the name is readable for the chosen type. -->
-                                    <small class="form-help" id="vault-name-zk-help">Readable by the server, which shows it to members.</small>
+                                    <small class="form-help" id="vault-name-zk-help">The people in this vault and administrators can see it.</small>
                                 </div>
                                 <div class="form-group">
                                     <label for="vault-desc">Description</label>
@@ -3757,7 +3757,7 @@
                                 <div class="form-group" id="vault-password-group">
                                     <label for="vault-password">Vault Password <span class="text-tertiary">(optional)</span></label>
                                     <input type="password" id="vault-password" class="form-control" minlength="8" autocomplete="new-password">
-                                    <small class="form-help">Leave empty for no password. If set (min 8 characters), it adds a web access prompt before files can be viewed — it is <strong>not encryption</strong> and does not restrict SFTP. For confidentiality the server itself cannot read, use a Zero-Knowledge vault.</small>
+                                    <small class="form-help">Leave empty for no password. With one (at least 8 characters), people type it before they see the files here. SFTP does not ask for it. If administrators should not be able to open the files, make a zero-knowledge vault.</small>
                                 </div>
                                 <!-- Zero-knowledge only, in the password's place: a non-secret label the server CAN
                                      see, shown in the vault list while locked so the vault is identifiable before
@@ -3765,14 +3765,14 @@
                                 <div class="form-group" id="vault-label-group" style="display:none;">
                                     <label for="vault-label">Label <span class="text-tertiary">(optional, shown while locked)</span></label>
                                     <input type="text" id="vault-label" class="form-control" maxlength="120" autocomplete="off">
-                                    <small class="form-help">A non-secret hint (e.g. “Work”) visible before unlock. The real name stays encrypted. Leave empty for a neutral placeholder.</small>
+                                    <small class="form-help">Shown in the list until you unlock the vault, for example “Work”. Administrators can see this label, but not the name.</small>
                                 </div>
                                 <!-- Team mode is a zero-knowledge-only option; hidden for standard. -->
                                 <div class="form-group" id="vault-hierarchical-wrap" style="display:none;">
                                     <label class="checkbox-label">
                                         <input type="checkbox" id="vault-hierarchical"> Team mode (hierarchical key)
                                     </label>
-                                    <small class="form-help">For large teams: the vault key is wrapped once to a shared team key, so adding members and routine key rotation stay fast. Removing a member still rotates the team key. Zero-knowledge — the server never sees the key.</small>
+                                    <small class="form-help">For a vault with many people: adding somebody stays fast.</small>
                                 </div>
                             </div>
                             <div class="modal-footer">
@@ -3792,9 +3792,8 @@
                         </div>
                         <div class="modal-body">
                             <p class="text-secondary text-sm" style="margin-top:0;">
-                                Your personal encryption key lets you create zero-knowledge vaults and be
-                                granted access to them — their files are encrypted in your browser, so the
-                                server can never read them. This is a one-time setup.
+                                With your encryption key you can make zero-knowledge vaults and open those
+                                shared with you. You set it up once.
                             </p>
                             <div id="encryption-key-status" class="mb-md"></div>
                             <p class="form-help" id="encryption-key-hint" style="display:none;">
@@ -3850,7 +3849,7 @@
                                         <input type="checkbox" id="temp-cred-can-create">
                                         <span>Allow this credential to create temporary credentials</span>
                                     </label>
-                                    <small class="form-help">Off by default — leave unchecked so the holder can't mint and hand out further accounts.</small>
+                                    <small class="form-help">Leave this off unless its holder should be able to make more of them.</small>
                                 </div>
 
                                 <div class="form-group">
@@ -3895,7 +3894,7 @@
                                     <div class="scope-section" id="tc-vault-caps">
                                         <div class="scope-section-title">What can they do in those vaults?</div>
                                         <label class="checkbox-row"><input type="checkbox" class="tc-cap" value="vault.see_info" checked><span>See vault info</span></label>
-                                        <label class="checkbox-row"><input type="checkbox" class="tc-cap" value="vault.see_files" checked><span>See files <small>&mdash; browse/list the whole vault. Leave OFF for a "known files only" credential (it can still download/act on a file it's told about, but can't enumerate). Zero-knowledge vaults are the exception: they need this, or Change permissions, to release the vault key at all &mdash; without one of them nothing in them can be decrypted.</small></span></label>
+                                        <label class="checkbox-row"><input type="checkbox" class="tc-cap" value="vault.see_files" checked><span>See files <small>&mdash; the list of everything in the vault. Without it, the credential opens only files it was told about. A zero-knowledge vault opens only with this, or with Change permissions.</small></span></label>
                                         <label class="checkbox-row"><input type="checkbox" class="tc-cap" value="file.download" checked><span>Download files</span></label>
                                         <label class="checkbox-row"><input type="checkbox" class="tc-cap" value="file.upload"><span>Upload files</span></label>
                                         <label class="checkbox-row"><input type="checkbox" class="tc-cap" value="folder.create"><span>Create folders</span></label>
@@ -3914,7 +3913,7 @@
                                         <div class="scope-section-title">Restrict to files/folders</div>
                                         <label class="checkbox-row">
                                             <input type="checkbox" id="tc-restrict-enable" disabled>
-                                            <span>Restrict to specific files/folders <small>&mdash; select exactly ONE <strong>standard</strong> vault above, then pick the files/folders this credential may use. It can act only on those (plus the folders needed to reach them) and can neither see nor touch anything else in the vault. Zero-knowledge vaults can only be granted with whole-vault scope.</small></span>
+                                            <span>Restrict to specific files/folders <small>&mdash; choose one <strong>standard</strong> vault above, then pick what this credential may use. It sees nothing else in the vault but the folders that lead there.</small></span>
                                         </label>
                                         <div id="tc-restrict-hint" class="text-tertiary text-sm" style="margin:.2rem 0 0 26px;">Select a single Standard vault above to enable.</div>
                                         <div id="tc-restrict-panel" hidden style="margin:.4rem 0 0 26px;">
@@ -3928,7 +3927,7 @@
                                         <div class="scope-section-title">Temporary passcode</div>
                                         <label class="checkbox-row">
                                             <input type="checkbox" id="tc-passcode-enable">
-                                            <span>Issue a temporary vault passcode <small>&mdash; the holder opens the vault with a short-lived passcode instead of the real vault password. Offered for password-protected <strong>standard</strong> vaults only (zero-knowledge vaults can't have one).</small></span>
+                                            <span>Issue a temporary vault passcode <small>&mdash; it opens the vault in place of the real vault password. Only for <strong>standard</strong> vaults that have a password.</small></span>
                                         </label>
                                         <div id="tc-passcode-opts" hidden style="margin:.3rem 0 0 26px;">
                                             <label class="checkbox-row"><input type="checkbox" id="tc-passcode-same" checked><span>Use the same passcode for all selected vaults</span></label>
@@ -3979,7 +3978,7 @@
                                 <div class="form-group">
                                     <label for="new-phone">Phone <span class="text-muted">(optional)</span></label>
                                     <input type="tel" id="new-phone" class="form-control" maxlength="32" autocomplete="off" aria-describedby="new-phone-help">
-                                    <small class="form-help" id="new-phone-help">Digits, spaces and a + in front. The vault never calls or writes to it.</small>
+                                    <small class="form-help" id="new-phone-help">Digits, spaces and a + in front.</small>
                                 </div>
                                 <div class="form-group">
                                     <label for="new-password">Password</label>
@@ -4032,7 +4031,7 @@
                                 <div class="form-group">
                                     <label for="invite-phone">Phone <span class="text-muted">(optional)</span></label>
                                     <input type="tel" id="invite-phone" class="form-control" maxlength="32" autocomplete="off" aria-describedby="invite-phone-help">
-                                    <small class="form-help" id="invite-phone-help">Digits, spaces and a + in front. The vault never calls or writes to it.</small>
+                                    <small class="form-help" id="invite-phone-help">Digits, spaces and a + in front.</small>
                                 </div>
                                 <div class="form-group">
                                     <label for="invite-role">Role</label>
@@ -4045,7 +4044,7 @@
                                 </div>
                             </div>
                             <div class="modal-body" id="invite-link-result" style="display: none;">
-                                <p class="alert alert-warning">Copy this link now — it is shown only once and cannot be retrieved later. Send it to the invitee through a channel you trust.</p>
+                                <p class="alert alert-warning">Copy this link now: it is shown only once. Send it through a channel you trust.</p>
                                 <div class="form-group">
                                     <label for="invite-link-value">Invitation link</label>
                                     <div class="flex gap-sm items-center">
@@ -4098,7 +4097,7 @@
                                 <div class="form-group">
                                     <label for="edit-user-phone">Phone <span class="text-muted">(optional)</span></label>
                                     <input type="tel" id="edit-user-phone" class="form-control" maxlength="32" autocomplete="off" aria-describedby="edit-user-phone-help">
-                                    <small class="form-help" id="edit-user-phone-help">Digits, spaces and a + in front. The vault never calls or writes to it.</small>
+                                    <small class="form-help" id="edit-user-phone-help">Digits, spaces and a + in front.</small>
                                     <small class="form-help" id="edit-user-phone-from" hidden></small>
                                 </div>
                                 <div class="form-group">
@@ -4233,7 +4232,7 @@
                                         <label for="us-phone">Phone</label>
                                         <input type="tel" id="us-phone" class="form-control" maxlength="32" autocomplete="tel" aria-describedby="us-phone-error us-phone-help us-phone-from" disabled>
                                         <small class="us-field-error" id="us-phone-error" role="alert" hidden></small>
-                                        <small class="form-help" id="us-phone-help">Digits, spaces and a + in front. The vault never calls or writes to it.</small>
+                                        <small class="form-help" id="us-phone-help">Digits, spaces and a + in front.</small>
                                         <small class="form-help" id="us-phone-from" hidden></small>
                                     </div>
                                     <div class="us-form-error" id="us-details-error" role="alert" hidden></div>
@@ -4497,12 +4496,12 @@
                                     </select>
                                 </div>
                                 <small class="text-secondary" id="expire-files-help">New files are deleted this long after upload. Files already in the vault keep their current deadline. A copy, or a file moved in from another vault, counts as a new file from the moment it arrives. 0 turns expiry off and removes the deadline from every file in the vault.</small>
-                                <p class="text-sm text-warning mt-sm" id="expire-files-not-enforced" style="display:none;">File expiry is switched off on this server, so no files are being deleted. Deadlines are still recorded, and files past theirs will be deleted if it is switched back on.</p>
+                                <p class="text-sm text-warning mt-sm" id="expire-files-not-enforced" style="display:none;">File expiry is switched off on this server, so no files are being deleted. If it is switched on again, files past their date are deleted.</p>
                             </div>
                             <div class="form-group">
                                 <label for="unlock-remember-minutes">Remember unlock for (minutes)</label>
                                 <input type="number" id="unlock-remember-minutes" class="form-control" min="0" max="1440" step="1" placeholder="15 (default)">
-                                <small class="text-secondary">After somebody leaves the vault, or loads the page again, it opens in the same tab without its password for this long. <strong>0 = always ask</strong> (best for sensitive vaults). While the vault stays open, the password is asked for again after 12 hours, or after this time where it is longer. A computer that slept for longer than this time asks when the page is loaded again. Leave blank for the 15-minute default.</small>
+                                <small class="text-secondary">How long somebody can come back to this vault in the same tab without typing its password again. <strong>0 = always ask</strong>, blank = 15 minutes. While the vault stays open, its password is asked for again after 12 hours, or after this time where it is longer.</small>
                             </div>
                             <div class="form-group">
                                 <label for="vault-size-limit-gb">Maximum size (GB)</label>
@@ -5048,7 +5047,7 @@
     <script src="/static/js/vault-receipts.js?h=e3d8bedf53152431" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/long-folder.js?h=aa0f1f6ff86e4819" integrity="sha384-qg8fb/huSBkjzmJgSQBtEZagH42J9sbtJaGnHq5tudDF/msuwt5Sibqdy55IY+LT"></script>
     <script src="/static/js/side-menu.js?h=204c48499fe279e4" integrity="sha384-IExISZ/ieeRPAOJDOFSxnbj1kFoKyBHmL5a4xVjbyUsfXHwctr6Gs2XRf/2zLSLp"></script>
-    <script src="/static/js/app.js?h=24bab3ed6c5b5480" integrity="sha384-JLqz7WxbVIDHoKL7WqQB5ySyMDWXAqTMez4itfOCDCR4SWpQAjST9PeOwp0FwnjZ"></script>
+    <script src="/static/js/app.js?h=1f350e6c17af892a" integrity="sha384-HzUObBeviSrmo8VwbdbqGhrTGwpcdtzluyOinCzkpxZdFOrdin6WDgSBEKPg6z6S"></script>
     <script src="/static/js/between-vaults.js?h=8941f840f38f0932" integrity="sha384-iUH4QPOPCTI1DhWm1JfMkugsnq8wymCV0fNjTFF1sbF6mSZb4ib76PSErYzSvZfF"></script>
     <script src="/static/js/follow.js?h=fa40d31a599d1a40" integrity="sha384-+kDTGlmdGkDTeVJDfe2z+n2PDXw3f8tSJP53zNQyHsjVV/2Muh8OGSI2Y9vQNzoi"></script>
     <script src="/static/js/dashboard-actions.js?h=9073ab568b2dc2d8" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
@@ -5085,7 +5084,7 @@
     <script src="/static/js/chat-picker.js?h=ea21bd05bd9ef8ad" integrity="sha384-6iG9Bb2e+K0MpS5uzpUQtZEf3F1zUK9qXK21lFIeDTxnhOeWRFZgYcbeJ6JxntKW"></script>
     <script src="/static/js/chat-emoji.js?h=8e9501ff5353b35e" integrity="sha384-jpUB/1NTs17tWBuKYTyVYt4RJGCixoP74yhE8otjxL+0B8VuiccWK/3V32aCQkfg"></script>
     <script src="/static/js/chat.js?h=633b88c4678cfcec" integrity="sha384-YzuIxGeM/OxoOLvnrrYgUSwWBlQxSjdMfTawAVElz6pTdHjv83WfVBytWb0Edrc3"></script>
-    <script src="/static/js/rooms.js?h=8123332cfee74d07" integrity="sha384-gSMzLP7nTQeCzOPoA21xgxM08/HXMBlYhgcTY8Ci3aki0wcrOUGWtf5+F0kUF5ee"></script>
+    <script src="/static/js/rooms.js?h=a9a39e301eee7568" integrity="sha384-qaOeMB7udWhSVzGw/Zaun1O8Dt72z+MuW0wli6pKxUfdpssyloXf5Im9GeOM2V6q"></script>
     <script src="/static/js/call_quality.js?h=902a8ed8f71eab87" integrity="sha384-kCqO2Pceq4ejXl7g185s8m2s0NR/HrqMtJSSAEP/fZWgYDyawwbPOAkZceI3x2aT"></script>
     <!-- The sets of call sounds (static/js/sounds.js), the first being the default. -->
     <script src="/static/js/call-sounds/motif.js?h=fa4004372be5e2cf" integrity="sha384-+kAENyvl4s/BnYStA2BNW47ZVlkn9jhr7aSM1apWhGoztbb0teMeBiCusHIzEGQw"></script>

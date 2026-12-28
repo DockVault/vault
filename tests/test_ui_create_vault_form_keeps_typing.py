@@ -114,13 +114,13 @@ def test_the_type_comes_first_and_a_switch_moves_or_changes_nothing_typed(page: 
     assert _top(page, "#vault-label") > _top(page, "#vault-size-gb")
     assert _top(page, "#vault-hierarchical") > _top(page, "#vault-label")
     expect(page.locator("#vault-name-label")).to_have_text("Vault Name (encrypted)")
-    expect(page.locator("#vault-name-zk-help")).to_contain_text("Encrypted in your browser")
+    expect(page.locator("#vault-name-zk-help")).to_have_text("Only you and the people you add can see it.")
 
-    # And back to Standard: the password is back where the label was, the name's line says the server reads it.
+    # And back to Standard: the password is back where the label was, the name's line says who can see it.
     page.select_option("#vault-type", "standard")
     expect(page.locator("#vault-password-group")).to_be_visible()
     expect(page.locator("#vault-label-group")).to_be_hidden()
     expect(page.locator("#vault-hierarchical-wrap")).to_be_hidden()
     expect(page.locator("#vault-name-label")).to_have_text("Vault Name")
-    expect(page.locator("#vault-name-zk-help")).to_contain_text("server")
+    expect(page.locator("#vault-name-zk-help")).to_have_text("The people in this vault and administrators can see it.")
     _unmoved(before, _boxes(page), "a typed field moved after choosing standard")

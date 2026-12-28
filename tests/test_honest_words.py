@@ -2,8 +2,8 @@
 
 Three promises had outlived what was built. The share dialog's "view only" option said recipients could preview
 but not download while the preview read through the download path, so a view-only recipient could open nothing;
-the preview route has since made viewing true again. The words now say that a preview sends the file to the
-recipient's browser, which can keep a copy: view-only removes the Download button, it does not stop a copy. The log
+the preview route has since made viewing true again. The words now say that the recipient can still keep a copy of
+what they see: view-only removes the Download button, it does not stop a copy. The log
 access page listed two log components with a "coming soon" badge that the server cannot serve, and a help text
 said allow-lists were "managed via the API for now". The security monitor's docstring promised email and webhook
 delivery of alerts, which does not exist.
@@ -27,7 +27,7 @@ def test_the_view_only_option_says_what_a_recipient_can_do():
     html = _read("static/index.html")
     assert "recipients see the item's name and size" not in html
     assert "View only (recipients can view files in the browser, with no Download button)" in html
-    assert "so it cannot stop them keeping a copy" in html
+    assert "They can still keep a copy of what they see" in html
     # Nothing says a viewable view-only share stops a copy or a download.
     for page in (html, _read("static/js/app.js")):
         assert "stop saving" not in page and "still cannot download" not in page
@@ -42,12 +42,11 @@ def test_the_view_only_option_says_what_a_recipient_can_do():
             "        ? 'View only (recipients can view files in the browser, with no Download button)'\n"
             "        : 'View only (recipients see names and sizes; they cannot open or download)';") in label
     assert ('if (help) help.textContent = views\n'
-            '        ? "A preview sends the file to their browser') in label
+            '        ? "They can still keep a copy of what they see') in label
     assert "? 'View only (recipients can view files in the browser, with no Download button)'" in label
-    assert ('? "A preview sends the file to their browser to show it, so it cannot stop them keeping a copy (from the '
-            "browser's own viewer, or a screenshot). It removes the Download button, and each preview spends their "
-            'preview allowance, counted apart from downloads."') in label
-    assert ">A preview sends the file to their browser to show it, so it cannot stop them keeping a copy" in html
+    assert ('? "They can still keep a copy of what they see, such as a screenshot. Previews are counted apart from '
+            'downloads."') in label
+    assert ">They can still keep a copy of what they see, such as a screenshot. " in html
     assert "' View only (preview in the browser, no Download button)'" in _read("static/js/app.js")
 
 

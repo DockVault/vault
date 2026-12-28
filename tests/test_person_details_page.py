@@ -240,7 +240,7 @@ def test_the_forms_that_set_them_are_these():
         assert f'autocomplete="{fill}"' in name and f'autocomplete="{"tel" if fill == "name" else "off"}"' in phone
         # What a number may be stands at each of them, before one is refused.
         assert f"{prefix}-phone-help" in re.search(r'aria-describedby="([^"]+)"', phone).group(1).split()
-        assert re.search(rf'<small class="form-help" id="{prefix}-phone-help">Digits, spaces and a \+ in front\. ',
+        assert re.search(rf'<small class="form-help" id="{prefix}-phone-help">Digits, spaces and a \+ in front\.</small>',
                          page), prefix
 
 

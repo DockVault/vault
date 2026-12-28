@@ -2156,8 +2156,8 @@
         card.appendChild(el('div', 'text-secondary text-sm',
             `${v.files} ${v.files === 1 ? 'file' : 'files'} · ${size(v.size_bytes)}${v.can_download ? '' : ' · view in the browser, no downloads'}`));
         if (v.read_only && v.can_download) {
-            card.appendChild(el('p', 'text-secondary text-sm', 'Guests view these files in their browser, with no '
-                + 'Download button. A preview sends the file to their browser, so it cannot stop them keeping a copy.'));
+            card.appendChild(el('p', 'text-secondary text-sm', 'Guests look at these files in the browser, with no '
+                + 'Download button. They can still keep a copy of what they see.'));
         }
         const row = el('div', 'rooms-actions');
         // Every card has the same buttons: each says whose it is to someone who hears it alone.
