@@ -222,6 +222,19 @@ def test_the_way_back_says_what_the_release_before_does_not_read():
     assert "(`CALL_MEDIA=on`), take the line out and run `python dockvault.py start` once" in notes
 
 
+def test_the_way_back_says_which_vaults_do_not_open_in_the_page_of_the_release_before():
+    """0.41.0's page sends a vault's password in a header, where a browser takes no letter beyond Latin-1; this
+    release's sends it in a body and gets a receipt. Mutation: the sentence left out of the condition or the notes."""
+    says = ("Greek, Cyrillic or other letters that Western European languages do not use does not open in the page of "
+            "0.41.0")
+    notes = _text(f"docs/release-notes/{rc.INTO}.md")
+    assert "headers['X-Vault-Password'] = state.vaultPassword" in _before("static/js/app.js")
+    assert "headers['X-Vault-Password'] = " not in _text("static/js/app.js")
+    assert "**A vault's password may have letters of any alphabet.**" in notes
+    for text in (rc.SUMMARY["going-back-to-0-41-0"], notes.split("### Going back", 1)[1]):
+        assert says in " ".join(text.split())
+
+
 def test_the_way_back_stops_at_the_suites_the_release_before_does_not_start_on(monkeypatch):
     """0.41.0 stops its start at a name in CRYPTO_ALLOWED_SUITES that its registry does not have, and the names calls
     need are such names: the host's answer stops the way back and names them, and the notes and the condition say it
