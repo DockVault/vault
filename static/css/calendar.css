@@ -416,7 +416,7 @@
 .cal-vote-answers [aria-disabled="true"] { opacity: .7; cursor: default; }
 .cal-vote-failed { color: var(--text-primary); font-weight: 600; }
 .cal-vote-failed:not(:empty) { margin-bottom: var(--space-sm); }
-.cal-vote-note, .cal-vote-passed { color: var(--text-secondary); }
+.cal-vote-passed { color: var(--text-secondary); }
 @media (max-width: 760px) {
     .cal-vote-heads, .cal-vote-marks { display: none; }
     .cal-vote-heads + .cal-vote-time { border-top: 0; }

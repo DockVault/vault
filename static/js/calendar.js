@@ -313,7 +313,7 @@
         } catch (error) {
             if (error && error.code === 'zk_no_encryption_key') {
                 openKeySetUp({ back, then, about: 'It protects what you write in your calendar. It is the same one as '
-                    + 'for zero-knowledge vaults, and you enter it again each time you unlock them.' });
+                    + 'for zero-knowledge vaults.' });
                 return false;
             }
             if (error && error.message && !error.shown) showError(error.message);
@@ -675,18 +675,18 @@
         const out = [];
         if (C.failed) out.push(note('alert-triangle', C.failed, act('Try again', () => load())));
         if (sheets.some((sheet) => sheet.why === 'locked')) {
-            out.push(note('lock', 'Your calendar is locked. You see when something is, and not what.',
+            out.push(note('lock', 'Your calendar is locked. Unlock it to read your events.',
                 act('Unlock', () => unlock())));
         }
         // An event that tells the server only its months has its days in its text.
         const hidden = sheets.filter((sheet) => !sheet.words && !sheet.event.times.length).length;
         if (hidden) {
-            out.push(note('info', `${hidden === 1 ? 'One event is' : `${hidden} events are`} not shown here: `
-                + `${hidden === 1 ? 'its days are' : 'their days are'} written only in what cannot be opened now.`));
+            out.push(note('info', hidden === 1 ? 'One event is not shown, because it cannot be opened now.'
+                : `${hidden} events are not shown, because they cannot be opened now.`));
         }
         if (broken) {
-            out.push(note('alert-triangle', `${broken === 1 ? 'One event' : `${broken} events`} cannot be shown here: `
-                + `what is written in ${broken === 1 ? 'it' : 'them'} makes no sense to this page.`));
+            out.push(note('alert-triangle',
+                `This page cannot read ${broken === 1 ? 'one event' : `${broken} events`}.`));
         }
         return out;
     }

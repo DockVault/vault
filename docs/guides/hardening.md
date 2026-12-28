@@ -70,6 +70,22 @@ open the item as it was. If `ENCRYPTION_KEY` is another than the one the copies 
 A person's own labels in the calendar (what they call their kinds of event, and which event has which) never have a
 copy, whatever is chosen: only that person can read them, and a compliance case cannot.
 
+**What the calendar takes from the server.** The server knows when an event is, who is invited and what they answered:
+it reminds people and tells others when somebody is busy. The event's own text says the same, encrypted for its people,
+so a page compares the two and warns where they differ. The pages do not remark on what has nothing to be compared with.
+For those who want to know:
+
+- "Cancelled by" and a name stands where the organiser's own text says it. "Cancelled" alone is the server's word: the
+  organiser had not unlocked their calendar, or their account was deleted.
+- The answers of people without a passphrase are the server's word, and so are the counts of a vote, that somebody left,
+  that the organiser kept a time, and the time an event had before. Everybody else's answer comes with something that
+  person's key wrote. In an event that only its people can open, the organiser's page says so where that is missing.
+- An event that administrators can read is opened by the server for people who have no passphrase yet. Nothing then
+  proves to them who wrote it.
+- "Show everybody who is invited" hides names and numbers when it is off. Somebody who looks for a time with one of the
+  people can still guess from when that person is busy, and who saw the list before may remember it.
+- Until a vote is over, each of its times counts as "maybe" for whoever said yes to it when others look for a time.
+
 It does not cover the code that does the encrypting. Each time you open the vault in a browser, the server sends
 the web code (the pages and their scripts) that asks for your passphrase and encrypts and decrypts your files and
 notes. A server that has been changed, by an attacker or by whoever runs it, or anything placed between you and it,

@@ -610,13 +610,13 @@ def test_an_open_window_follows_a_vote_until_a_time_is_taken(win, people):
     expect(win.box.get_by_role("group", name="Your answer")).to_be_visible()
 
 
-@pytest.mark.parametrize("both", [True, False], ids=["in the organiser's words", "says the vault alone"])
+@pytest.mark.parametrize("both", [True, False], ids=["in the organiser's words", "the vault alone"])
 def test_an_open_window_says_that_the_event_was_cancelled(win, people, both):
     id_ = people.save("ada", people.new("ada", "bob"))
     win.open("bob", id_)
     if not both:
         people.w.ask(people.w.ada, "POST", f"/calendar/events/{id_}/cancel")
-        win.hears("This is cancelled, says the vault.")
+        win.hears("This is cancelled.")
     people.do("ada", "desk.readOne(a).then((s) => desk.cancel(s, b))", id_)
     win.hears("ada cancelled this.")
     expect(win.box.get_by_role("group", name="Your answer")).to_have_count(0)
@@ -639,16 +639,21 @@ def test_an_open_window_says_that_the_event_is_gone(win, people, how):
 
 
 def test_people_whose_accounts_are_gone_are_counted_and_the_line_about_it_has_room(win, people):
-    """Mutations: each is named as a deleted account, and the organiser's line stands in a person's narrow column: each
-    caught."""
+    """Mutations: each is named as a deleted account, the organiser's line stands in a person's narrow column, and the
+    organiser is told as quietly as the others: each caught."""
     from app.core import models as m
     id_ = people.save("ada", people.new("ada", "bob", "cyd"))
     with people.w.factory() as db:
         calendar_gone.person_leaves(db, people.w.cyd)
         db.delete(db.get(m.User, people.w.cyd))
         db.commit()
+    # The organiser, who is told who left, is warned of one who is gone without that.
+    win.open("ada", id_)
+    expect(win.box.locator(".is-warning")).to_contain_text("1 person is not in this event any more.")
+    win.page.keyboard.press("Escape")
+    expect(win.box).to_have_count(0)
     win.open("bob", id_)
-    win.says("1 person the event names is not in it any more, says the vault.")
+    win.says("1 person is not in this event any more.")
     win.page.keyboard.press("Escape")
     expect(win.box).to_have_count(0)
     with people.w.factory() as db:
@@ -656,7 +661,7 @@ def test_people_whose_accounts_are_gone_are_counted_and_the_line_about_it_has_ro
         db.delete(db.get(m.User, people.w.ada))
         db.commit()
     win.open("bob", id_)
-    win.says("2 people the event names are not in it any more, says the vault.")
+    win.says("2 people are not in this event any more.")
     line = win.box.get_by_text("The organiser's account was deleted.")
     assert line.evaluate("(one) => one.getBoundingClientRect().height") < 40, "one line of it, not one word a line"
 
@@ -852,15 +857,98 @@ def test_which_times_are_changed_is_a_named_choice(win, people):
         "solid", "2px"]
 
 
-def test_an_answer_without_a_note_is_named_as_the_vaults_word(win, people):
+def test_whose_word_something_is_is_not_said_where_nothing_speaks_against_it(win, people):
+    """What people do every day carries no sentence about the vault: somebody without a passphrase reads and answers
+    what administrators can read, a meeting is moved, a time is kept, somebody leaves, and a locked page cancels.
+    Mutations: each of those sentences back in its place: each caught."""
     people.w.rule("choose_server")
-    id_ = people.save("ada", people.new("ada", "eve", readers="server"))
+    body = win.box.locator(".modal-body")
+
+    def quiet(*says):
+        for one in says:
+            win.says(one)
+        assert "the vault" not in body.inner_text().lower()
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", "eve", readers="server"))
     win.open("eve", id_)
-    win.says("The vault opened it for you")
+    quiet("Administrators can read it.", "Will you come?")
     win.press("Yes")
-    expect(win.box.get_by_role("button", name="Yes")).to_have_attribute("aria-pressed", "true")
+    quiet("You said yes.")
+    people.do("bob", ANSWER, id_, {"answer": "no", "text": "I am away",
+                                  "proposes": [at(DAY, "14:00") // 1000, at(DAY, "15:00") // 1000]})
     win.open("ada", id_)
-    expect(win.box.locator(".cal-person", has_text="eve")).to_contain_text("Says the vault.")
+    quiet("“I am away”")                                    # what was written with the answers is there
+    row = win.box.locator(".cal-person", has_text="eve")
+    expect(row.locator(".cal-state")).to_have_text("Yes")
+    expect(row.locator(".cal-about")).to_have_count(0)
+    people.new_key("eve")                                   # she answered before, and it is no less hers for that
+    people.save("ada", people.draft("ada", id_, title="Lunch, again"))
+    win.open("ada", id_)
+    quiet("“I am away”")
+    expect(row.locator(".cal-state")).to_have_text("Yes")
+    expect(row.locator(".cal-about")).to_have_count(0)
+    win.open("bob", id_)
+    quiet("You said no.")
+    win.open("ada", id_)
+    win.box.get_by_role("button", name=re.compile("^Keep")).click()
+    quiet("You keep the time.")
+    win.open("bob", id_)
+    quiet("ada keeps the time: ")
+    people.run("cyd", "desk.leave(a)", id_)
+    win.open("ada", id_)
+    quiet("cyd has left this event.")
+    expect(win.box.locator(".is-warning")).to_have_count(0)
+    win.open("bob", id_)
+    quiet("1 person is not in this event any more.")
+    expect(win.box.locator(".is-warning")).to_have_count(0)
+    draft = people.draft("ada", id_)
+    people.save("ada", {**draft, "when": [{**draft["when"][0], "clock": "16:00"}]})
+    win.open("eve", id_)
+    quiet(f"It was {win.when(DAY, '09:00')}. Please answer again.")
+    people.w.ask(people.w.ada, "POST", f"/calendar/events/{id_}/cancel")
+    win.open("bob", id_)
+    quiet("Cancelled")
+
+
+def test_an_answer_that_came_without_what_belongs_to_it_is_said_to_be_uncertain(win, people):
+    """Whoever can read an event that administrators cannot has a key, and writes something with each answer. Mutations:
+    a note that is held back is not missed, one is missed of somebody who has no key: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "eve"))
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    seen = people.read("ada", id_)["event"]
+    assert people.w.ask(people.w.eve, "PUT", f"/calendar/events/{id_}/answer", {
+        "revision": seen["revision"], "text_sha384": seen["text_sha384"], "answer": "maybe"})[0] == 200
+    row = win.box.locator(".cal-person", has_text="bob")
+    win.open("ada", id_)
+    expect(row.locator(".cal-state")).to_have_text("Yes")
+    expect(row).not_to_contain_text("vault")
+
+    def held_back(answer):
+        if isinstance(answer, dict) and "notes" in answer:
+            answer["notes"] = []
+        return answer
+    people.change = held_back
+    win.open("ada", id_)
+    expect(row).to_contain_text("It is not certain that bob said this. Ask them if it matters.")
+    eves = win.box.locator(".cal-person", has_text="eve")
+    expect(eves.locator(".cal-state")).to_have_text("Maybe")
+    expect(eves).not_to_contain_text("not certain")
+
+
+def test_a_suggested_time_that_is_locked_is_unlocked_where_it_waits(win, people):
+    """Which time it is stands in what was written with the answer. Mutation: the box says that there is one, and has no
+    button: caught."""
+    people.w.rule("choose_server")
+    id_ = people.save("ada", people.new("ada", "bob", readers="server"))
+    people.do("bob", ANSWER, id_, {"answer": "no", "proposes": [at(DAY, "14:00") // 1000, at(DAY, "15:00") // 1000]})
+    _locked(win, "ada")
+    win.open("ada", id_)
+    box = win.box.locator(".cal-turn")
+    expect(box).to_contain_text("bob suggests another time")
+    expect(win.box.locator(".modal-body")).not_to_contain_text("What they wrote with it cannot be opened.")
+    expect(box.get_by_role("button")).to_have_text(["Unlock to see it"])
+    win.press("Unlock to see it")
+    expect(box).to_contain_text(win.clock("14:00"))
+    expect(box.get_by_role("button", name="Take this time")).to_be_visible()
 
 
 def test_the_ring_around_somebody_shows_their_answer(win, people):
@@ -1161,20 +1249,27 @@ def test_somebody_the_vault_put_in_is_named_in_the_question_and_not_ticked(win, 
     assert people.read("cyd", id_)["why"] == "no_key"
 
 
-def test_whose_word_an_answer_is_stands_beside_it(win, people):
-    """Bob had no key on the organiser's list when he wrote: that the words are his, the server says alone."""
+def test_a_note_that_another_key_wrote_is_not_taken_for_theirs_without_a_word(win, people):
+    """Bob has another key than the one the organiser's list has for him. Eve had none, and has set up her first since:
+    that is what everybody does. Mutations: nothing is said of his, it is said of hers too: each caught."""
     people.w.rule("server")
-    id_ = people.save("ada", people.new("ada", "bob", readers="server"))
+    id_ = people.save("ada", people.new("ada", "bob", "eve", readers="server"))
     people.do("bob", ANSWER, id_, {"answer": "no", "text": "I am ill"})
     win.open("ada", id_)
     row = win.box.locator(".cal-person", has_text="bob")
     expect(row).to_contain_text("I am ill")
-    expect(row).not_to_contain_text("only the vault's word")
+    expect(row).not_to_contain_text("not certain")
     people.new_key("bob")
     people.do("bob", ANSWER, id_, {"answer": "no", "text": "I am still ill"})
     win.open("ada", id_)
     expect(row).to_contain_text("I am still ill")
-    expect(row).to_contain_text("That they wrote this is only the vault's word.")
+    expect(row).to_contain_text("It is not certain that bob wrote this.")
+    people.new_key("eve")
+    people.do("eve", ANSWER, id_, {"answer": "yes", "text": "I bring cake"})
+    win.open("ada", id_)
+    eves = win.box.locator(".cal-person", has_text="eve")
+    expect(eves).to_contain_text("I bring cake")
+    expect(eves).not_to_contain_text("not certain")
 
 
 def test_an_event_goes_over_midnight(win, people):
@@ -1192,7 +1287,7 @@ def test_a_vote_is_taken_part_in_and_ended_in_the_window(win, people):
     id_ = people.save("ada", people.new("ada", "bob", state="vote", when=entered))
     win.open("bob", id_)
     win.box.locator(".cal-vote-answers").nth(1).get_by_text("Yes").click()
-    win.says("1 of 1 has voted, as the vault counts them.")
+    win.says("1 of 1 has voted.")
     win.open("ada", id_)
     win.box.get_by_role("button", name=re.compile("^Take")).nth(1).click()
     expect(win.box.locator(".cal-vote")).to_have_count(0)
@@ -1218,11 +1313,11 @@ def test_a_vote_that_only_the_vault_says_is_asked_about_before_its_time_is_taken
         return answer
     people.change = lie
     win.open("ada", id_)
-    win.says("3 of 3 have voted, as the vault counts them.")
+    win.says("3 of 3 have voted.")
     take = win.box.get_by_role("button", name=re.compile("^Take")).first
     take.click()
     win.title("Ask them first?")
-    win.says("How cyd voted is only the vault's word.")
+    win.says("It is not certain how cyd voted.")
     win.press("Go back")
     assert people.read("ada", id_)["event"]["state"] == "vote"
     take.click()
@@ -1460,7 +1555,7 @@ def test_who_suggests_another_time_does_not_read_that_the_organiser_alone_can_se
     expect(win.box.locator(".modal-body")).to_contain_text("Administrators can read it.")
     win.press("Another time")
     win.title("Suggest another time")
-    expect(win.box.locator(".cal-ask")).to_contain_text("nothing changes until they take it")
+    expect(win.box.locator(".cal-ask")).to_contain_text("The organiser decides.")
     expect(win.box.locator(".cal-ask")).not_to_contain_text(re.compile("only the organiser", re.I))
 
 
@@ -1617,12 +1712,13 @@ def test_of_a_cancelled_event_the_day_the_people_and_the_way_out_are_left(win, p
 
 # ---- what the vault says, and what is lost ----
 
-def test_a_cancelling_the_organiser_did_not_seal_is_the_vaults_word(win, people):
+def test_a_cancelling_the_organiser_did_not_seal_names_nobody_who_did_it(win, people):
+    """The event itself does not say it, so neither does the window. Mutation: it names the organiser: caught."""
     id_ = people.save("ada", people.new("ada", "bob"))
     status, _body = people.w.ask(people.w.ada, "POST", f"/calendar/events/{id_}/cancel")
     assert status == 200
     win.open("bob", id_)
-    expect(win.box.locator(".cal-gone")).to_have_text("Cancelled, says the vault")
+    expect(win.box.locator(".cal-gone")).to_have_text("Cancelled")
 
 
 def test_what_cannot_be_opened_is_written_over_only_after_a_yes(win, people):
@@ -1654,7 +1750,8 @@ def test_somebody_who_left_is_named_and_can_come_back_until_the_window_closes(wi
     win.press("Leave")
     win.says("You left this event.")
     win.open("ada", id_)
-    win.says("bob has left this event. Only they can come back, as long as you let them.")
+    win.says("bob has left this event.")
+    win.says("Can come back")
 
 
 def test_who_came_back_while_it_was_written_stays_in_it_unless_taken_out_by_hand(win, people):
@@ -1678,7 +1775,7 @@ def test_the_organiser_closes_the_way_back_and_opens_it_where_it_stands(win, peo
     for name in ("bob", "cyd"):
         people.run(name, "desk.leave(a)", id_)
     win.open("ada", id_)
-    win.says("bob and cyd have left this event. Only they can come back, as long as you let them.")
+    win.says("bob and cyd have left this event.")
     row = win.box.get_by_role("list", name="Left this event").get_by_role("listitem").filter(has_text="cyd")
     expect(row).to_contain_text("Can come back")
     row.get_by_role("button", name="Do not let them back: cyd").click()
@@ -1706,7 +1803,7 @@ def test_everything_from_one_person_goes_in_one_press_and_a_question(win, people
     # Behind leaving, and not beside it: the window itself says nothing of it.
     expect(win.box.get_by_text("all other events")).to_have_count(0)
     win.press("Leave this event")
-    what = win.box.get_by_text("You leave every event ada made, also those that are cancelled or over.")
+    what = win.box.get_by_text("You leave every event ada made, also past ones.")
     expect(what).to_be_hidden()
     win.box.get_by_label("Also remove all other events from ada").check()
     expect(what).to_be_visible()
@@ -1760,8 +1857,8 @@ def test_whoever_left_meanwhile_is_taken_out_after_one_sentence(win, people):
     people.run("bob", "desk.leave(a)", id_)
     win.press("Save")
     win.title("Somebody has left")
-    win.says("bob has left this event, and nobody else can bring them back.")
-    win.says("cannot come back by themselves either, unless you let them.")
+    win.says("bob has left this event. When you save, they are taken out and cannot come back by themselves, unless "
+             "you let them.")
     win.press("Take them out and save")
     win.closed()
     assert people.run("bob", "desk.left()")["events"] == []
@@ -1898,10 +1995,10 @@ def test_hidden_people_are_said_to_be_hidden_to_both_sides(win, people):
     win.open("ada", id_)
     win.says("The others cannot see who is invited.")
     win.press("Edit")
-    guess = win.box.get_by_text("can still guess it from when that person is busy", exact=False)
-    expect(guess).to_be_visible()
+    unseen = win.box.get_by_text("The others see neither names nor how many.", exact=True)
+    expect(unseen).to_be_visible()
     win.box.get_by_label("Show everybody who is invited").check()
-    expect(guess).to_be_hidden()
+    expect(unseen).to_be_hidden()
     win.press("Save")
     win.title("Show who is invited?")
     win.says("Everybody invited will see who else is invited.")
@@ -1942,10 +2039,8 @@ def test_whoever_says_no_is_offered_no_reminder(win, people):
     series = _series(people, "bob")
     win.open("bob", series, at(DAY, "09:00") // 1000)
     which = win.box.get_by_label("Your answer is for")
-    counts = win.box.get_by_text("Your answer counts for all of them.")
-    expect(counts).to_be_visible()
+    expect(which.locator("option:checked")).to_have_text("For all of them")
     which.select_option("one")
-    expect(counts).to_be_hidden()
     win.box.get_by_role("button", name="No", exact=True).click()
     expect(win.box.locator(".cal-answer > p")).to_have_text("You said no.")
     expect(remind).to_have_count(1)
@@ -2131,7 +2226,7 @@ def test_an_event_that_tells_the_server_only_its_months_is_moved_in_the_window(w
 
 def test_an_event_known_by_its_months_says_that_nobody_is_reminded_and_offers_its_times(win, people):
     id_ = people.save("ada", people.new("ada", "bob", months=[202703, 202703]))
-    nobody = "Nobody is reminded of this event: the vault knows only its months, not its times."
+    nobody = "There are no reminders, because the vault does not know its times."
     tell = "Let the vault know the times"
     win.open("bob", id_)
     win.says(nobody)
@@ -2151,7 +2246,7 @@ def test_an_event_known_by_its_months_says_that_nobody_is_reminded_and_offers_it
     win.press(tell)
     expect(win.box.get_by_label("Remind me")).to_be_focused()
     expect(win.box.get_by_text(nobody)).to_have_count(0)
-    win.says("When you save, the vault learns the times, and everybody in the event can be reminded.")
+    win.says("When you save, the vault learns the times and can remind everybody.")
     win.box.get_by_label("Remind me").select_option("30")
     win.press("Save")
     win.closed()
@@ -2201,7 +2296,7 @@ def test_an_answer_to_an_earlier_time_of_the_event_is_none(win, people):
     expect(win.box.locator(".cal-person", has_text="bob")).to_contain_text("Not answered")
     win.open("bob", id_)
     expect(win.box.locator(".cal-again")).to_have_text(
-        f"The time has changed. It was {win.when(DAY, '09:00')}, says the vault. Please answer again.")
+        f"The time has changed. It was {win.when(DAY, '09:00')}. Please answer again.")
     wide = [win.box.locator(one).bounding_box()["width"] for one in (".cal-again", ".cal-answers")]
     assert wide[0] == pytest.approx(wide[1], abs=1), "it has the whole line"
     win.press("Yes")
@@ -2357,7 +2452,7 @@ def test_a_note_that_cannot_be_read_or_says_something_else_is_named(win, people)
     people.change = None
     people.new_key("ada")
     win.open("ada", id_, first)
-    expect(row).to_contain_text("Says the vault.")
+    expect(row).to_contain_text("What they wrote with it cannot be opened.")
 
 
 def test_another_time_is_only_offered_where_the_organiser_takes_one(win, people):
@@ -2844,7 +2939,7 @@ def test_a_vote_is_about_times_as_long_as_was_chosen(win, people):
     win.open("ada")
     win.box.get_by_label("Title").fill("Release plan")
     win.invite("bob")
-    win.says("bob is added and not told yet.")
+    win.says("bob is added.")
     win.press("Find a time when everybody can")
     win.box.get_by_label("How long").select_option("30")
     win.press("Ask for votes instead")

@@ -209,12 +209,11 @@
         if (silent) {
             remind.disabled = true;
             const why = el('div', 'cal-below', el('small', null,
-                'Nobody is reminded of this event: the vault knows only its months, not its times.'));
+                'There are no reminders, because the vault does not know its times.'));
             if (tell) {
                 why.append(button('btn btn-secondary btn-sm', () => {
                     silent = remind.disabled = false;
-                    why.firstChild.textContent = 'When you save, the vault learns the times, and everybody in the '
-                        + 'event can be reminded.';
+                    why.firstChild.textContent = 'When you save, the vault learns the times and can remind everybody.';
                     why.lastChild.remove();
                     remind.focus();
                     tell();
@@ -492,7 +491,7 @@
         const atLocal = (seconds) => { const l = T.local(seconds * 1000, O.zone); return `${l.day}T${l.clock}`; };
         if (S.vote_ends) ends.value = atLocal(S.vote_ends);
         const voteEnds = field('The vote ends', ends,
-            el('small', null, 'Whoever has not voted is reminded. You take the time.'));
+            el('small', null, 'Whoever has not voted is reminded. You choose the time.'));
         const again = el('p', 'cal-again');
         again.setAttribute('aria-live', 'polite');
         const when = group('When', one, several, note, again);
@@ -614,8 +613,7 @@
         const propose = input('checkbox', '');
         propose.checked = S.may_propose !== false;
         const tick = (box, says) => el('label', 'checkbox-label', box, el('span', null, says));
-        const hidden = el('small', 'cal-below', 'The others see neither names nor how many. Somebody who looks for a '
-            + 'time with one of them can still guess it from when that person is busy.');
+        const hidden = el('small', 'cal-below', 'The others see neither names nor how many.');
         // What the invited may see and do says something once somebody is invited.
         const theirs = el('div', 'cal-theirs', tick(visible, 'Show everybody who is invited'), hidden,
             tick(propose, 'People may suggest another time'));
@@ -714,7 +712,7 @@
                     search.value = '';
                     asked += 1;
                     found.replaceChildren();
-                    said.textContent = `${person.name} is added and not told yet.`;
+                    said.textContent = `${person.name} is added.`;
                     changed();
                     search.focus();
                 }, words().person(person));

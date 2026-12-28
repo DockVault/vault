@@ -78,7 +78,7 @@
         unopened: 'This event cannot be opened here, so this cannot be done.',
         strange: 'This page cannot work with when this event is. Nothing was saved.',
         left_out: 'This time was taken out of its series, or has an event of its own already. Nothing was saved.',
-        unknown: 'No answer came, so it may be saved or not. Try again: the page looks first.',
+        unknown: 'No answer came. Try again: nothing is saved twice.',
         answer: 'The answer of the vault makes no sense, so nothing of it is shown.',
         kinds: 'Your categories cannot be opened here, so nothing was changed. See Calendar settings.',
         gone: 'This event is gone, or you are no longer in it.',
@@ -103,15 +103,18 @@
     const ANSWERS = [['yes', 'Yes'], ['maybe', 'Maybe'], ['no', 'No']];
     const SAID = { yes: 'Yes', maybe: 'Maybe', no: 'No' };
 
-    // What the two do not agree on, in words. The event's own text counts, and the server's word is named as its word.
+    /*
+     * What the two do not agree on, in words. The event's own text counts, and the server's word is named as its word:
+     * here, where it is another one than the event's, and nowhere else.
+     */
     function doubtText({ what, people = [] }, nameOf, own) {
-        const named = people.filter((id) => nameOf(id, null));
+        const named = people.filter((id) => nameOf(id, null)).map((id) => nameOf(id));
         const nameless = people.length - named.length;
+        const gone = [...named, ...nameless ? [some(nameless, 'person', 'people')] : []];
         const who = listed(people.map((id) => nameOf(id)));
         return {
             readers:
                 'The vault names other people who can open this than the event does. Do not write anything in it.',
-            cancelled: 'Cancelled, says the vault. The organiser has not said so in the event itself.',
             state: 'The vault says something else about how far this event is than the event does.',
             times: 'The vault has other times for this event than the ones written in it. These are the event\'s.',
             seen: 'The vault says something else about who sees the invited than the event does.',
@@ -126,10 +129,7 @@
             list_later: 'Your own list of who can open this was written by a newer version of this page. Reload the '
                 + 'page before you change anything here.',
             later: `Added after the event was last saved, says the vault: ${who}.`,
-            gone: [named.length ? `In the event, but not any more for the vault: ${listed(named.map((id) => nameOf(id)))}.`
-                : '',
-                nameless ? `${some(nameless, 'person', 'people')} the event names ${nameless === 1 ? 'is' : 'are'} `
-                    + 'not in it any more, says the vault.' : ''].filter(Boolean).join(' '),
+            gone: `${listed(gone)} ${people.length === 1 ? 'is' : 'are'} not in this event any more.`,
             unlisted: `Not on your own list, says the vault: ${who}. You have not let them read it.`,
         }[what];
     }
@@ -190,7 +190,7 @@
                 return `It repeats ${text[0].toLowerCase()}${text.slice(1)} now.`;
             }
             return `The time has changed.${event.was === undefined || same ? ''
-                : ` It was ${shortText([event.was], event.all_day)}, says the vault.`}`;
+                : ` It was ${shortText([event.was], event.all_day)}.`}`;
         }
         // The one time of a draft in short words, where it has one.
         const SHORT = { weekday: 'short', day: 'numeric', month: 'short' };
@@ -553,7 +553,7 @@
             if (isGone(is)) {
                 const itSays = (one) => Boolean(one) && one.state === 'cancelled';
                 if (itSays(w)) return itSays(w0) ? [] : [`${who} cancelled this.`];
-                return isGone(was) ? [] : ['This is cancelled, says the vault.'];
+                return isGone(was) ? [] : ['This is cancelled.'];
             }
             const out = [];
             const [old, times] = [timesOf(was), timesOf(is)];
@@ -574,7 +574,7 @@
             }
             const keeps = ({ event: one }) => !one.own && one.people.some((its) => its.id === me.id
                 && its.answers.some((answer) => answer.suggestion === 'kept'));
-            if (keeps(is) && !keeps(was)) out.push(`${who} keeps the time, says the vault.`);
+            if (keeps(is) && !keeps(was)) out.push(`${who} keeps the time.`);
             const other = !w || !w0 ? [] : [['title', 'the title'], ['place', 'the place'], ['icon', 'the icon'],
                 ['text', 'what is said about it']].filter(([name]) => w[name] !== w0[name]).map(([, text]) => text);
             if (e.readers !== e0.readers) other.push('who can read it');
@@ -679,8 +679,9 @@
 
             // When and where it is, directly under its title.
             const top = el('div', 'cal-sheet-top');
+            // Who did it is said where the event itself says so.
             if (cancelled) top.append(el('p', 'cal-gone', w && w.state === 'cancelled' ?
-                `Cancelled by ${event.own ? 'you' : W.nameOf(event.organiser)}` : 'Cancelled, says the vault'));
+                `Cancelled by ${event.own ? 'you' : W.nameOf(event.organiser)}` : 'Cancelled'));
             if (isVote) top.append(line('The time is not decided yet.', 'cal-when'));
             else if (time) top.append(line(whenText(time, event.all_day, O.zone), 'cal-when'));
             if (entered && entered.rule && D.workable(w) && !cancelled) {
@@ -716,7 +717,10 @@
                 }
                 box.append(part(withIcon('lock', ...inside)));
             }
-            const doubts = sheet.doubts.filter((one) => one.what !== 'cancelled');
+            // That somebody is not in it any more is a warning to the organiser alone, who is told who left. For the
+            // others it stands below the people.
+            const gone = event.own ? null : sheet.doubts.find((one) => one.what === 'gone');
+            const doubts = sheet.doubts.filter((one) => one.what !== 'cancelled' && one !== gone);
             if (doubts.length) {
                 const list = says('alert-triangle', ...doubts.map((one) => line(doubtText(one, W.nameOf, event.own))),
                     ...(!event.own && doubts.some((one) => one.what === 'sender') ? [cameWith(sheet)] : []));
@@ -790,11 +794,12 @@
                     : event.invited === null ? 'The organiser does not show who is invited.'
                         : event.own && !event.people_visible ? 'The others cannot see who is invited.' : null;
                 const crowd = part(el('div', 'cal-heading', heading, people.counts), people.list, people.more,
-                    hidden_ && el('small', null, hidden_));
+                    hidden_ && el('small', null, hidden_),
+                    gone ? el('small', null, doubtText(gone, W.nameOf, false)) : null);
                 if (left.length && !cancelled) {
                     const all = listed(left.map((one) => W.nameOf(one.id)));
-                    crowd.append(withIcon('info', line(`${all} ${left.length === 1 ? 'has' : 'have'} left this event. `
-                        + 'Only they can come back, as long as you let them.'), leftPeople(W, event, left)));
+                    crowd.append(withIcon('info', line(`${all} ${left.length === 1 ? 'has' : 'have'} left this event.`),
+                        leftPeople(W, event, left)));
                 }
                 // What administrators can read the vault opens for them too, so they read it already. While it is a
                 // vote they lack nothing, and the save that ends it is sealed for the keys everybody has then.
@@ -810,7 +815,8 @@
                 }
                 box.append(crowd);
             }
-            const draw = (notes) => drawPeople(W, sheet, time, people, notes, { take, keep }, cancelled);
+            const open = () => W.run(async () => { if (await O.unlock()) await again(); });
+            const draw = (notes) => drawPeople(W, sheet, time, people, notes, { take, keep, open }, cancelled);
             draw(null);
             const follow = (next) => W.swap(step, sheetStep(W, next, at, answered ? answered.typed() : typed));
             if (cancelled) {
@@ -863,8 +869,7 @@
             }, 'Change') : null;
             if (change) change.setAttribute('aria-label', 'Change who can read it');
             last.append(withIcon(event.readers === 'nobody' ? 'lock' : 'eye',
-                el('p', 'cal-readers', `${onlyI ? 'Only you can read it' : who}. `, change),
-                sheet.by === 'vault' ? el('small', null, 'The vault opened it for you.') : null));
+                el('p', 'cal-readers', `${onlyI ? 'Only you can read it' : who}. `, change)));
             box.append(last);
 
             // What can be done with it. Where a time is to be chosen first, changing it stands back.
@@ -974,12 +979,18 @@
                         `Not invited to ${some(person.missing, 'time', 'times')} that you changed.`));
                 }
                 if (note && note.text) about.push(el('p', 'cal-note', `\u201c${note.text}\u201d`));
-                if (notes && its && canSee && (!note || note.why)) {
-                    about.push(el('small', null, 'Says the vault.'));
-                    if (note && note.why === 'later') about.push(el('small', null, 'A newer version of this page wrote '
-                        + 'more with it. Reload the page to read it.'));
+                if (note && note.why === 'later' && canSee) {
+                    about.push(el('small', null, 'A newer version of this page wrote more with it. Reload the page to '
+                        + 'read it.'));
+                } else if (note && note.why && note.why !== 'locked' && event.own) {
+                    about.push(el('small', null, 'What they wrote with it cannot be opened.'));
                 }
-                about.push(...doubtsOf(note));
+                // Whoever has a key writes something with each answer to an event that only its people can open.
+                if (notes && its && !note && event.readers === 'nobody' && (sheet.list || {})[person.id]) {
+                    about.push(el('small', null, `It is not certain that ${W.nameOf(person.id)} said this. Ask them if `
+                        + 'it matters.'));
+                }
+                about.push(...doubtsOf(sheet, note, W.nameOf(person.id)));
                 const suggested = canSee && its ? its.suggestion : null;
                 const proposes = note && note.proposes ? whenText(note.proposes, event.all_day, O.zone) : null;
                 if (suggested === 'taken') about.push(el('small', null, 'Suggested this time.'));
@@ -1017,10 +1028,12 @@
             at_.counts.textContent = !isVote && (event.own || event.people_visible) ? text : '';
         }
         // Whether what was written with an answer can be believed.
-        const doubtsOf = (note) => (!note ? [] : [
+        const doubtsOf = ({ list }, note, who) => (!note ? [] : [
             note.differs ? el('small', 'is-warning', 'The note with it says something else.') : null,
             note.older ? el('small', 'is-warning', 'You have seen a newer answer of theirs.') : null,
-            note.unproved ? el('small', null, 'That they wrote this is only the vault\'s word.') : null]);
+            // They had a key when the organiser saved the event last, and it is another one now.
+            note.unproved && list && list[note.person] ? el('small', null, `It is not certain that ${who} wrote this.`)
+                : null]);
         // Whether the time that was suggested with an answer can become the event's.
         const canTake = ({ event, words: w }, its, note) => Boolean(event.own && w && !event.all_day
             && w.when.length === 1 && !w.when[0].rule && its.time === ALL && !note.differs && !note.older);
@@ -1042,7 +1055,9 @@
             if (proposes && event.state === 'planned' && its.suggestion === 'made') {
                 press('btn-secondary', () => does.keep(person.id, note.number), keepText(event, time));
             }
-            return el('li', null, says_, ...doubtsOf(note), both.childElementCount ? both : null);
+            if (note && note.why === 'locked') press('btn-primary', does.open, 'Unlock to see it');
+            return el('li', null, says_, ...doubtsOf(sheet, note, W.nameOf(person.id)),
+                both.childElementCount ? both : null);
         }
         // 'Keep 17:00 to 18:00', or in general where that is not one time of one day.
         function keepText(event, time) {
@@ -1121,13 +1136,6 @@
                 ? `${W.nameOf(event.organiser)} took the time you suggested.` : its && its.suggestion === 'kept'
                     ? `${W.nameOf(event.organiser)} keeps the time: ${shortText([at], event.all_day)}.`
                     : said || (isOver ? 'You did not answer.' : 'Will you come?'));
-            // One press answers for every week, unless another choice stands above it.
-            const all = which && el('small', null, 'Your answer counts for all of them.');
-            if (all) {
-                const say = () => { all.hidden = which.value !== 'all'; };
-                which.addEventListener('change', say);
-                say();
-            }
             const canWrite = sheet.by === 'key' && Boolean(sheet.words);
             if (canWrite && sheet.words.may_propose && !event.all_day) {
                 row.append(button('btn btn-secondary', () => W.go(anotherStep(W, sheet, at, give)),
@@ -1148,7 +1156,7 @@
             const waits_ = !its && (!isOver || Boolean(asked));
             return { typed, node: el('div', waits_ ? 'cal-turn' : 'cal-part', el('div', 'cal-answer',
                 line(says_, asked ? 'cal-again' : waits_ ? 'cal-question' : null), which,
-                canWrite ? words_ : null, row, all, canWrite ? add : null, why)) };
+                canWrite ? words_ : null, row, canWrite ? add : null, why)) };
         }
 
         // Another time, suggested to the organiser with the answer.
@@ -1174,7 +1182,7 @@
             return {
                 title: 'Suggest another time',
                 box: el('div', 'cal-ask cal-form', el('div', 'cal-f-row', day, from),
-                    line('It goes to the organiser, and nothing changes until they take it.', 'cal-soft'),
+                    line('The organiser decides.', 'cal-soft'),
                 answer, text),
                 foot: [button('btn btn-secondary', () => W.back(), 'Go back'), button('btn btn-primary', () => {
                     if (!T.isDay(day.value) || !T.isClock(from.value)) {
@@ -1261,8 +1269,8 @@
             const { event } = sheet;
             const who = W.nameOf(event.organiser);
             const all = F.parts.input('checkbox', '');
-            const about = el('small', null, `You leave every event ${who} made, also those that are cancelled or over. `
-                + 'You can come back to each one in the calendar settings. New invitations still come.');
+            const about = el('small', null, `You leave every event ${who} made, also past ones. New invitations still `
+                + 'come.');
             about.hidden = true;
             all.addEventListener('change', () => { about.hidden = !all.checked; });
             const more = event.series ? 'You leave the whole series.'
@@ -1270,7 +1278,7 @@
             return {
                 title: 'Leave this event?',
                 box: el('div', 'cal-ask', line('It goes out of your calendar, and the organiser sees that you left. '
-                    + 'Only you can come back, as long as the organiser lets you and can still reach you.'),
+                    + 'You can come back in the calendar settings.'),
                 more && line(more), el('label', 'checkbox-label', all, el('span', null,
                     `Also remove all other events from ${who}`)), about),
                 foot: [button('btn btn-secondary', () => W.back(), 'Stay'),
@@ -1752,9 +1760,8 @@
     const QUESTIONS = {
         votes: ({ people }, nameOf) => ({
             title: 'Ask them first?',
-            box: [line(`How ${listed(people.map((id) => nameOf(id)))} voted is only the vault's word. What they wrote `
-                + 'themselves says something else, is missing or could not be read. If it matters, ask them before '
-                + 'you take this time.')],
+            box: [line(`It is not certain how ${listed(people.map((id) => nameOf(id)))} voted. What they wrote `
+                + 'themselves says something else, is missing or cannot be read.')],
             yes: 'Take this time', take: (said) => { said.votes = true; },
         }),
         over: plain('over', 'Write over what is there?', ({ why }) => [
@@ -1767,12 +1774,10 @@
         shown: plain('seen', 'Show who is invited?', () => ['Everybody invited will see who else is invited.'],
             'Show it'),
         hidden: plain('seen', 'Hide who is invited?', () => [
-            'The people invited will no longer see who else is invited. '
-            + 'They may remember or have kept what they saw until now.'], 'Hide it'),
+            'The people invited will no longer see who else is invited.'], 'Hide it'),
         times: plain('times', 'The times come out differently', () => [
-            'This browser works out other times for this event than the ones that were saved: its '
-                + 'rules for summer time '
-            + 'are other ones.', 'With your change its own times are saved, for everybody.'], 'Save these times'),
+            'This browser has other rules for summer time than the one this event was saved with. When you save, the '
+            + 'times change for everybody.'], 'Save these times'),
         back: (one, nameOf, about) => ({
             title: 'Some times were changed on their own',
             box: [line(`${some(one.count, 'time of this series has', 'times of this series have')} an event of `
@@ -1785,17 +1790,15 @@
         }),
         out: out('Somebody cannot be invited', (who, single) => `${who} cannot be invited by you any more. `
             + `${single ? 'They are' : 'They are all'} taken out when you save.`),
-        left: out('Somebody has left', (who, single) => `${who} ${single ? 'has' : 'have'} left this event, and nobody `
-            + 'else can bring them back. When you save, they are taken out and cannot come back by themselves either, '
-            + 'unless you let them.'),
+        left: out('Somebody has left', (who, single) => `${who} ${single ? 'has' : 'have'} left this event. When you `
+            + 'save, they are taken out and cannot come back by themselves, unless you let them.'),
         wider: plain('wider', 'Administrators can read this now', () => [
             'Until now only the people invited could. From now on administrators can read this event, and what is '
             + 'written with the answers.'], 'Go on'),
         organiser: ({ person, key, came }, nameOf) => ({
             title: `Is this still ${nameOf(person)}?`,
             box: [line((came ? `It is not certain that this event comes from ${nameOf(person)}. `
-                : `${nameOf(person)} seems to have set up their passphrase anew since they made this event. That it `
-                    + 'was them is only the vault\'s word. ')
+                : `${nameOf(person)} seems to have set up their passphrase anew since they made this event. `)
                 + 'If it was not them, somebody else can read what you send.'),
             line(compare('this code')),
             keyText(key),

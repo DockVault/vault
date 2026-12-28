@@ -56,6 +56,22 @@ def test_the_defaults_the_guide_gives_are_the_codes():
     assert registry.spec_for(ws.REQUIRE_UV).default is True and sso_policy.DEFAULTS["sso_trust_idp_mfa"] is False
 
 
+def test_the_guide_says_what_the_calendar_takes_from_the_server_as_the_pages_do_not():
+    """The words it quotes are those of the pages, and the pages carry none of these sentences themselves."""
+    section = _flat(_section(_guide(), "## Where the line is"))
+    window = (ROOT / "static" / "js" / "calendar_window.js").read_text(encoding="utf-8")
+    form = (ROOT / "static" / "js" / "calendar_form.js").read_text(encoding="utf-8")
+    assert '"Cancelled by" and a name stands where the organiser' in section and "`Cancelled by ${" in window
+    assert '"Show everybody who is invited" hides names' in section and "'Show everybody who is invited'" in form
+    for said in ("The answers of people without a passphrase are the server's word",
+                 "guess from when that person is busy", 'each of its times counts as "maybe"'):
+        assert said in section, said
+    for page in (ROOT / "static" / "js").glob("calendar*.js"):
+        text = page.read_text(encoding="utf-8").lower()
+        assert "says the vault" not in text.replace("not on your own list, says the vault", "").replace(
+            "was last saved, says the vault", ""), page.name
+
+
 def test_the_guide_never_calls_the_roles_that_must_have_a_passkey_an_advanced_setting():
     from app.core import settings_registry as registry
     from app.core import webauthn_settings as ws

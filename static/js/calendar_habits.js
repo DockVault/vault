@@ -111,17 +111,15 @@
                 field('Time zone', zone, el('small', null,
                     'Whoever looks for a time with you sees your working hours and your time zone.')),
                 group('What others see', el('label', 'checkbox-label', shown, el('span', null,
-                    'Others see when I am busy')), el('small', null, 'They see the times and never what they are for. '
-                    + 'Turned off, people see that you do not share your times.'))),
+                    'Others see when I am busy')), el('small', null, 'They see the times, never what they are for.'))),
             el('div', null,
                 field('End meetings early', early, el('small', null,
                     'So there is a break before the next one. You can turn it off for each event.')),
-                field('Remind me', remind, el('small', null, 'Each event can have its own. Of an invitation you have '
-                    + 'not answered you are reminded only once.')), dayNote, useIt,
+                field('Remind me', remind, el('small', null, 'Each event can have its own.')), dayNote, useIt,
                 O.kinds ? group('Your categories', O.kinds, el('small', null, 'Only you see them.')) : null,
                 O.files ? group('Calendar files', O.files) : null,
-                O.left.events.length ? group('Events you left', gone, older, el('small', null,
-                    'As they were when you left. What they are about stands only in the event itself.')) : null,
+                O.left.events.length ? group('Events you left', gone, older,
+                    el('small', null, 'As they were when you left.')) : null,
                 O.keptDays ? el('small', 'cal-below',
                     `On this vault, events are deleted for everybody ${O.keptDays} days after they are over.`) : null));
         const changed = () => {

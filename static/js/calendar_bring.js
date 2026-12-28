@@ -126,8 +126,7 @@
             return {
                 title: 'Bring in a calendar file', focus: choose,
                 box: el('div', 'cal-ask', line('Other calendars can save their events as a file that ends in .ics.'),
-                    line('The file is read here in your browser. You see what is in it before anything is saved, and '
-                        + 'nobody is invited.'), file),
+                    line('You see what is in it before anything is saved, and nobody is invited.'), file),
                 foot: [button('btn btn-secondary', () => W.back(), 'Go back'), choose],
             };
         };
@@ -244,8 +243,8 @@
             const box = el('div', 'cal-ask cal-file',
                 line(`${some(got.in, 'event', 'events')} came in.`, 'cal-file-count'),
                 got.error ? line(failure(got.error), 'is-warning') : null,
-                rest ? line(`${some(rest, 'event is', 'events are')} not saved. Choose the same file again to go on: `
-                    + 'what is in your calendar already does not come twice.') : null,
+                rest ? line(`${some(rest, 'event is', 'events are')} not saved. Choose the same file again to go on.`)
+                    : null,
                 found.had ? line(`${some(found.had, 'event was', 'events were')} in your calendar already.`) : null,
                 out.length ? folded(`Left out: ${some(out.length, 'event', 'events')}`, out) : null);
             const done = button('btn btn-primary', () => W.back(), 'Done');

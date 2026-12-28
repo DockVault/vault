@@ -45,8 +45,11 @@ page cannot find out:
   of the revisions of a series that go along did so and was the last one by then (3.2), that a suggestion was taken
   where the event is at that very time, and that the organiser kept the time (3.2), what the others answered as an
   invited person sees it, a cancellation the organiser did not seal, and until when a cancelled event of a deleted
-  account took place. A page says "says the vault" of an answer without a note, of a cancellation and of the votes it
-  counts. Of the others it does not say so each time.
+  account took place. A page does not say so each time, because it would say it of what people do every day; the
+  hardening guide has the list. It names whoever cancelled only where the organiser sealed it. It does say that an
+  answer is not certain where the event is one that only its people can open, the organiser's list has a key for whoever
+  answered, and no note came with it. In an event that administrators can read, people without a key read and answer
+  every day, and an answer from before they had one would be doubted for nothing.
 - **Whose key is whose.** The server names the public keys. A server that names one of its own for an invited person
   reads the event, and one that names its own for the organiser can write as them. Section 4 has what a page does
   against it. It makes such a thing harder and easier to see, and does not rule it out.
@@ -437,7 +440,8 @@ writes a note, and that of an invited person for the organiser, whose page gives
 **Where the vault may read an event too**, the server holds a copy of its key sealed under its own
 (`app/core/readers.py`), not a wrap. It opens the text with that copy as it is saved and refuses it where the text says
 something else than what was sent beside it. Somebody who has no key that fits can get the event's key from that copy.
-Nothing then says who made the text: the page says "opened by the vault", and the server could have written it.
+Nothing then says who made the text, and the server could have written it. The page says of such an event that
+administrators can read it, and the hardening guide says what follows from that.
 
 That copy is the text `ikey1:` and the base64 of a nonce (12 bytes), the sealed key (32) and the tag (16):
 
@@ -490,10 +494,10 @@ differ, no note is written.
   saves again.
 - **An event that stands for a time of a series** begins with the series' setting of who can open it.
 - **Cancelling** is a revision whose text says `"cancelled"`. Where the organiser's page cannot seal one, because no
-  key is open, the server says it alone, as it does when the organiser's account is deleted: "cancelled, says the
-  vault".
+  key is open, the server says it alone, as it does when the organiser's account is deleted: the page then says
+  "Cancelled" and names nobody who did it.
 - **The end of a vote** is shown, and those who have not answered are reminded. Nothing is decided by itself. The votes
-  are counted from what the server says, and the page says so. When the organiser takes a time, their page first holds
+  are counted from what the server says. When the organiser takes a time, their page first holds
   the notes against the votes for it, and asks where one says something else, is missing or cannot be read. Of somebody
   who has no key by the organiser's own list there may be no note: where there is none, their vote is counted as the
   server says it, and the page does not ask about it.

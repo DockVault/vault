@@ -624,7 +624,7 @@ def test_whoever_has_no_key_yet_is_taken_to_its_set_up_and_a_new_event_needs_one
     how = page.page.evaluate("() => ({ ...window.opened[0], then: typeof window.opened[0].then })")
     assert how == {"back": "Go on to your new event", "then": "function",
                    "about": "It protects what you write in your calendar. It is the same one as for zero-knowledge "
-                            "vaults, and you enter it again each time you unlock them."}
+                            "vaults."}
     expect(page.window).to_have_count(0)
     assert page.page.evaluate("() => window.said") == []
     grid = page.root.locator(".cal-day").nth(2).bounding_box()              # Wednesday the third
@@ -674,13 +674,13 @@ def test_an_event_that_cannot_be_drawn_takes_no_other_with_it(people, times):  #
     people.change = _with(id_, times=times, key=None)
     page = Page(people, "ada").open()
     expect(page.event("Lunch")).to_be_visible()
-    expect(page.beside).to_contain_text("One event cannot be shown here: what is written in it makes no sense")
+    expect(page.beside).to_contain_text("This page cannot read one event.")
     page.again()
     expect(page.event("Lunch")).to_be_visible()
     people.change = None
     people.page.evaluate("() => { window.lock(); window.zkEnsureUnlocked(); }")
     page.settled()
-    expect(page.beside).not_to_contain_text("cannot be shown here")
+    expect(page.beside).not_to_contain_text("cannot read")
 
 
 def test_of_an_event_with_more_times_than_a_page_writes_not_all_are_drawn(people):  # noqa: F811
@@ -702,7 +702,7 @@ def test_an_event_that_tells_only_its_months_is_named_beside_while_it_cannot_be_
     expect(page.event("Lunch")).to_be_visible()
     people.page.evaluate("() => window.lock()")
     page.settled()
-    expect(page.beside).to_contain_text("One event is not shown here")
+    expect(page.beside).to_contain_text("One event is not shown, because it cannot be opened now.")
     expect(page.root.locator(".cal-ev")).to_have_count(0)
 
 
