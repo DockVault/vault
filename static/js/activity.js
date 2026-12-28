@@ -4185,7 +4185,10 @@
             },
             enter: asTyped,
         });
-        pInput.addEventListener('blur', asTyped);
+        // Alt+Enter opens the card of the person the keys are on, which has the focus until it closes: nothing is typed.
+        pInput.addEventListener('blur', (e) => {
+            if (!(e.relatedTarget && e.relatedTarget.closest('.person-card'))) asTyped();
+        });
         const na = checkRow('act-fp-noaccount', '1', 'Only names with no account');
         na.box.id = 'act-fp-noaccount';
         na.box.addEventListener('change', () => panelChange((d) => { d.f.noAccount = na.box.checked; if (na.box.checked) { d.f.user = ''; d.f.userMatch = 'contains'; } }));

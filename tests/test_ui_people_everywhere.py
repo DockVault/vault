@@ -211,6 +211,29 @@ def test_somebody_looked_for_is_shown_with_the_photo_and_chosen_with_the_keys(pa
     assert errors == []
 
 
+def test_a_look_at_a_card_leaves_the_activity_filter_as_it_is(page: Page, world, errors):
+    """Mutation: the text typed so far becomes the filter as soon as the card has the focus: caught."""
+    nadia = world["nadia"]["_username"]
+    _login(page, world["boss"]["_username"], world["boss"]["_password"])
+    _activity(page, world)
+    box, row = page.locator("#act-fp-user"), page.locator("#act-fp-user-list .person-row")
+    box.fill(nadia[:-1])
+    expect(row).to_have_count(1, timeout=10000)
+    box.press("ArrowDown")
+    box.press("Alt+Enter")
+    card = page.locator(".person-card")
+    expect(card).to_contain_text(FULL, timeout=10000)
+    expect(card).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(card).to_have_count(0)
+    expect(box).to_be_focused()
+    expect(row).to_have_count(1)
+    expect(page.locator("#act-chips")).not_to_contain_text(nadia[:-1])
+    page.keyboard.press("Enter")
+    expect(page.locator("#act-chips")).to_contain_text(nadia)
+    assert errors == []
+
+
 def test_the_search_beside_the_chats_and_the_one_at_the_top_show_the_photo_and_the_full_name(page: Page, world,
                                                                                              errors):
     nadia = world["nadia"]["_username"]
