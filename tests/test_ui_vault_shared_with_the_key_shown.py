@@ -80,3 +80,118 @@ def test_a_key_that_was_never_shown_gets_nothing(browser, admin, zk):  # noqa: F
             co.delete_vault(vid)
         for person, _client in people:
             admin.delete_user(person["id"])
+
+
+# How long the button stays off once a person's code stands there, and what the button was at that moment.
+MEASURE = """(id) => new Promise((done) => {
+    const button = document.getElementById('vault-grant-confirm');
+    const box = document.querySelector(`#vault-grant-list input[value="${id}"]`).closest('.pick-row')
+        .querySelector('.grant-key-info');
+    let at = 0, was;
+    const look = () => {
+        if (!at && box.querySelector('[data-key-fingerprint]')) { at = performance.now(); was = button.disabled; }
+        if (at && !button.disabled) { watch.disconnect(); done([was, performance.now() - at]); }
+    };
+    const watch = new MutationObserver(look);
+    watch.observe(document.getElementById('vault-grant-modal'), { subtree: true, childList: true, attributes: true });
+    box.closest('.pick-row').querySelector('input').click();
+})"""
+
+
+def test_new_codes_are_looked_at_named_and_leave_the_keyboard_beside_them(browser, admin, zk):  # noqa: F811
+    """Three people, whose codes are all others at the press. Mutations: a code that came by a tick counts at once; the
+    second made ten milliseconds; the third person only counted; the keyboard put on the tick box, or taken out of the
+    search; the next opening says what the last one waited for: caught."""
+    owner, co = zk()
+    tag = unique("looked")
+    people = _people(admin, tag, 3)
+    names = [one["_username"] for one, _client in people]
+    ctx = browser.new_context(base_url=BASE_URL)
+    page = ctx.new_page()
+    vid = None
+    try:
+        for _person, client in people:
+            _keyed(client)
+        _login(page, owner["_username"], owner["_password"])
+        vid = _create_zk_vault_via_ui(page, co, PASSPHRASE)
+        _open_vault(page, vid)
+        sent, named, held = [], {}, []
+        page.on("request", lambda r: sent.append(r.url) if r.method == "POST"
+                and r.url.endswith(("/members", f"/vaults/{vid}/permissions")) else None)
+
+        def look(route):
+            who = route.request.url.split("/")[-2]
+            answer = route.fetch()
+            got = {**answer.json(), **({"public_key": named[who]} if who in named else {})}
+            if held:
+                held.append(lambda: route.fulfill(response=answer, json=got))
+            else:
+                route.fulfill(response=answer, json=got)
+        page.route("**/ecc/users/*/public-key", look)
+        page.click('[data-vault-tab="permissions"]')
+        page.click("#add-permission-btn")
+        page.fill("#vault-grant-search", tag)
+        rows = [page.locator("#vault-grant-list .pick-row", has_text=name) for name in names]
+        confirm = page.locator("#vault-grant-confirm")
+        for row, (person, _client) in zip(rows, people):
+            expect(row).to_be_visible()
+            was_off, stayed = page.evaluate(MEASURE, person["id"])
+            assert was_off and 900 < stayed < 5000, stayed
+
+        def others():
+            named.update({person["id"]: _another_key() for person, _client in people})
+
+        others()
+        confirm.focus()
+        page.keyboard.press("Space")
+        for name in names:
+            expect(page.locator("#toast-container")).to_contain_text(name)
+        for row in rows:
+            expect(row.get_by_role("alert")).to_have_text(
+                "Their security code changed. Compare it again before sharing.")
+        expect(rows[0].locator(".grant-key-info")).to_be_focused()
+        expect(rows[0]).to_be_in_viewport()
+        page.keyboard.press("Space")
+        for row in rows:
+            expect(row.locator("input")).to_be_checked()
+
+        # Somebody who types in the search while the vault is asked goes on typing there.
+        expect(confirm).to_be_enabled()
+        others()
+        held.append(None)
+        confirm.click()
+        expect(page.locator("#vault-grant-count")).to_contain_text("once more")
+        page.locator("#vault-grant-search").focus()
+        while len(held) < 4:
+            page.wait_for_timeout(20)
+        answers, held[:] = held[1:], []
+        for go in answers:
+            go()
+        expect(confirm).to_be_enabled(timeout=10000)
+        page.keyboard.type(" x")
+        expect(page.locator("#vault-grant-search")).to_be_focused()
+        expect(page.locator("#vault-grant-search")).to_have_value(tag + " x")
+
+        # Closed while the vault is asked, and opened again where the people cannot be loaded.
+        page.fill("#vault-grant-search", tag)
+        for row in rows:
+            row.locator("input").check()
+        expect(confirm).to_be_enabled(timeout=10000)
+        held.append(None)
+        confirm.click()
+        expect(page.locator("#vault-grant-count")).to_contain_text("once more")
+        page.route(f"**/vaults/{vid}/permissions", lambda route: route.fulfill(status=500, json={"detail": "no"}))
+        page.click("#vault-grant-modal .close-modal-btn >> nth=0")
+        page.evaluate("() => openVaultGrantModal()")
+        expect(page.locator("#vault-grant-list")).to_contain_text("Failed to load users")
+        expect(page.locator("#vault-grant-count")).to_have_text("")
+        answers, held[:] = held[1:], []
+        for go in answers:
+            go()
+        assert sent == []
+    finally:
+        ctx.close()
+        if vid:
+            co.delete_vault(vid)
+        for person, _client in people:
+            admin.delete_user(person["id"])

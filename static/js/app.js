@@ -21326,11 +21326,17 @@ async function openEncryptionKeyModal() {
     await drawn;
 }
 
-// SHA-256 fingerprint of the public-key PEM, grouped hex — lets a user verify a
-// recipient's key out-of-band. Best-effort; returns '' on any failure.
+// A public key's text in the one spelling that this page writes: a blank more or less is the same key.
+async function zkPublicKeyText(pem) {
+    const lib = eccLib();
+    return lib.exportPublicKeyPEM(await lib.importPublicKeyPEM(pem));
+}
+
+// The security code of a public key, which two people compare by phone: the first 32 hex digits of the SHA-256 of its
+// text (zkPublicKeyText), in groups of four. '' where there is none.
 async function zkKeyFingerprint(pem) {
     try {
-        const data = new TextEncoder().encode((pem || '').trim());
+        const data = new TextEncoder().encode(await zkPublicKeyText(pem));
         const digest = await crypto.subtle.digest('SHA-256', data);
         const hex = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
         return hex.slice(0, 32).replace(/(.{4})/g, '$1 ').trim().toUpperCase();
@@ -21379,6 +21385,13 @@ async function refreshEncryptionKeyStatus({ notOwn = false } = {}) {
         line.textContent = text;
         return line;
     };
+    const sayNotOwn = () => {
+        const warns = box('error', 'Your security code is not shown: the key that this vault has for you is not '
+            + 'yours. Do not share anything and do not accept anything shared with you. Tell an administrator.');
+        warns.setAttribute('role', 'alert');
+        say([warns], 'buttons');
+    };
+    if (notOwn) { sayNotOwn(); return; }    // whatever the vault answers next
     const making = zkBeside().making();
     if (making) {
         // The account key stands already, so nothing here may ask for one.
@@ -21403,22 +21416,16 @@ async function refreshEncryptionKeyStatus({ notOwn = false } = {}) {
             'buttons');
     } else if (pub && pub.has_keypair) {
         window.KeyReminder?.update('set');
-        // Already set up — show status + fingerprint. We deliberately do NOT offer
+        // Already set up — show status + security code. We deliberately do NOT offer
         // re-setup here: a new keypair would orphan every wrapped DEK and lock the
         // user out of their existing zero-knowledge vaults.
         const lines = [box('success', 'Your encryption key is set up and active.')];
         // The code that others compare is only shown once the key it is made of is known to be the one opened here.
         const key = zkState.privateKey;
-        const own = !notOwn && (!key || await zkIsPublicHalfOf(key, pub.public_key));
+        const own = !key || await zkIsPublicHalfOf(key, pub.public_key);
         const fp = own && key ? await zkKeyFingerprint(pub.public_key) : '';
         if (over()) return;
-        if (!own) {
-            const warns = box('error', 'Your security code is not shown: the key that this vault has for you is not '
-                + 'yours. Do not share anything and do not accept anything shared with you. Tell an administrator.');
-            warns.setAttribute('role', 'alert');
-            say([warns], 'buttons');
-            return;
-        }
+        if (!own) { sayNotOwn(); return; }
         if (fp || !key) {
             const fpRow = document.createElement('div');
             fpRow.className = 'text-tertiary text-sm';
@@ -29548,6 +29555,7 @@ async function openVaultGrantModal(options) {
     const vault = vaultGrantState.vault = state.currentVault;
     const opened = vaultGrantState.opened = {};     // opened again meanwhile, for another vault perhaps: not this one's
     grantListMessage('Type at least 2 characters to search for a user.');
+    updateVaultGrantCount();           // what was going on in the dialog when it was closed is none of this one's
     // Only the owner / a global admin may grant the Manager role — managers can
     // delegate read/write but not mint peer managers.
     const isOwnerOrAdmin = (state.currentVault.owner_id === currentUser.id) || currentUser.role === 'admin';
@@ -29636,12 +29644,14 @@ function renderVaultGrantList() {
 }
 
 // A zero-knowledge vault is shared with a person's encryption key, and whoever sets up an account's key
-// first owns it. So for each person ticked, the dialog shows their key's fingerprint -- the one they see
-// under "Your account" -- and when it was set up, and flags a key set up within 14 days after an
-// administrator changed that account's sign-in details, or while its password was one an administrator
-// chose: that key may be someone else's.
+// first owns it. So for each person ticked, the dialog shows the security code of their key -- the one they see
+// under "Encryption key" in their account menu -- and when it was set up, and flags a key set up within 14
+// days after an administrator changed that account's sign-in details, or while its password was one an
+// administrator chose: that key may be someone else's.
 // The key a vault is shared with is the one whose code stands here: `box.recipientKey`, there as long as the code is.
-async function showGrantRecipientKey(userId, box) {
+// `rest`: the button stays off for GRANT_LOOK_MS after it was drawn. A press looks after that itself.
+async function showGrantRecipientKey(userId, box, { rest = true } = {}) {
+    const { opened } = vaultGrantState;
     const seq = String(Number(box.dataset.seq || 0) + 1);
     box.dataset.seq = seq;
     box.recipientKey = null;
@@ -29658,9 +29668,16 @@ async function showGrantRecipientKey(userId, box) {
     } catch (e) {
         failed = serverSaid(e, "Their security code could not be looked up.");
     }
-    if (box.dataset.seq !== seq) return;   // unticked (or ticked again) while this was on its way
+    // Unticked (or ticked again), or the dialog opened anew, while this was on its way.
+    if (box.dataset.seq !== seq || vaultGrantState.opened !== opened) return;
+    if (key) drawGrantRecipientKey(userId, box, key); else shown.textContent = failed;
+    if (rest && box.recipientKey) {
+        box.dataset.looking = 'drawn';
+        updateVaultGrantCount();
+        await new Promise((go) => setTimeout(go, GRANT_LOOK_MS));
+        if (box.dataset.seq !== seq) return;
+    }
     box.removeAttribute('data-looking');
-    if (key) drawGrantRecipientKey(box, key); else shown.textContent = failed;
     updateVaultGrantCount();
 }
 
@@ -29669,16 +29686,31 @@ async function showGrantRecipientKey(userId, box) {
 async function zkRecipientKey(userId) {
     const pk = await apiRequest(`/ecc/users/${encodeURIComponent(userId)}/public-key`, { silent: true });
     if (!pk || !pk.has_keypair || !pk.public_key) return { pem: null };
-    const code = await zkKeyFingerprint(pk.public_key);
+    const pem = await zkPublicKeyText(pk.public_key);
+    const code = await zkKeyFingerprint(pem);
     if (!code) throw new Error('The code of their key could not be worked out.');
-    return { pem: pk.public_key, code, flagged: pk.registered_after_admin_change === true,
+    return { pem, code, flagged: pk.registered_after_admin_change === true,
         since: typeof pk.registered_at === 'string' ? pk.registered_at : null };
 }
 
-// `news`: what to say above the code where it is not the one that stood here, or in its place where there is none.
+// What to say above somebody's code where it is not the one that stood in this dialog before, or in its place where
+// there is none any more. It stays said until the dialog is closed, also after they were unticked and ticked again.
+function grantKeyNews(before, key) {
+    if (!before) return '';
+    if (before.pem === key.pem) return before.news;
+    if (!key.pem) {
+        return 'The vault has no security code for them any more. Ask them what happened before you give them access.';
+    }
+    return before.pem ? 'Their security code changed. Compare it again before sharing.'
+        : 'They have a security code now. Compare it before sharing.';
+}
+
 // The key counts once its code stands there, and not before.
-function drawGrantRecipientKey(box, key, news = '') {
+function drawGrantRecipientKey(userId, box, key) {
     box.recipientKey = null;
+    const { opened } = vaultGrantState;
+    const stood = opened.stood || (opened.stood = new Map());      // by person: the key whose code was last seen here
+    const news = grantKeyNews(stood.get(userId), key);
     const line = (text, className, role) => {
         const made = document.createElement('div');
         made.className = `text-xs ${className}`;
@@ -29710,6 +29742,7 @@ function drawGrantRecipientKey(box, key, news = '') {
         box.replaceChildren(line('Their security code could not be shown.', 'text-tertiary'));
         return;
     }
+    stood.set(userId, { pem: key.pem, news });
     box.recipientKey = key;
 }
 
@@ -29719,14 +29752,16 @@ function updateVaultGrantCount() {
     // While true, or while it says what is going on, no press counts (grantRecipientKeys).
     const { checking } = vaultGrantState.opened || {};
     const looking = !!document.querySelector('#vault-grant-list [data-looking]');
-    const doing = typeof checking === 'string' ? checking : looking ? 'Looking up their security codes…' : '';
+    const asking = !!document.querySelector('#vault-grant-list [data-looking="1"]');
+    const doing = typeof checking === 'string' ? checking : asking ? 'Looking up their security codes…' : '';
     const countEl = document.getElementById('vault-grant-count');
     if (countEl) countEl.textContent = n ? [`${n} selected`, doing].filter(Boolean).join('. ') : '';
     const btn = document.getElementById('vault-grant-confirm');
     if (btn) btn.disabled = n === 0 || looking || !!checking;
 }
 
-const GRANT_LOOK_MS = 1000;     // a code just put up is looked at before a press counts: a double click is one press
+// A code just put up, by a tick or by a press, is looked at before a press counts. So a double click is one press.
+const GRANT_LOOK_MS = 1000;
 
 // The keys to share with, by person: those whose codes stand in the dialog, once the vault has said again that they are
 // theirs. Null, with nothing shared with anybody, where one is another by now or is not known, and where the dialog is
@@ -29740,6 +29775,9 @@ async function grantRecipientKeys(ticked, opened) {
     });
     const names = (some) => (some.length < 3 ? some.map((one) => one.name).join(' and ')
         : `${some[0].name}, ${some[1].name} and ${some.length - 2} more`);
+    // Whose code is new is named to the last of them: the next press shares with it.
+    const everybody = (some) => some.map((one) => one.name)
+        .reduce((all, name, i) => `${all}${i < some.length - 1 ? ', ' : ' and '}${name}`);
     const stands = () => _linkFormStands('vault-grant-modal', opened, vaultGrantState.opened);
     const checking = (what) => { opened.checking = what; updateVaultGrantCount(); };
     const notLookedUp = (some) =>
@@ -29752,7 +29790,13 @@ async function grantRecipientKeys(ticked, opened) {
         if (why.length) showWarning(`Nothing was shared yet. ${why.join(' ')}`);
         checking(true);
         if (first) {
-            first.input.focus({ preventScroll: true });
+            // To the words, not to the tick box: a second Space would untick them. Whoever went on elsewhere, in the
+            // search perhaps, stays there.
+            const at = document.activeElement;
+            if (!at || at === document.body || at.id === 'vault-grant-confirm') {
+                first.box.tabIndex = -1;
+                first.box.focus({ preventScroll: true });
+            }
             first.row.scrollIntoView({ block: 'nearest' });
         }
         await new Promise((go) => setTimeout(go, GRANT_LOOK_MS));
@@ -29765,14 +29809,15 @@ async function grantRecipientKeys(ticked, opened) {
     if (missing.length) {
         checking('Looking up their security codes…');
         await runAtMost(missing, BULK_SHARE_AT_ONCE, async (one) => {
-            if (one.input.checked) await showGrantRecipientKey(one.id, one.box);
+            if (one.input.checked) await showGrantRecipientKey(one.id, one.box, { rest: false });
         });
         const left = missing.filter((one) => one.input.checked);
         const without = left.filter((one) => !one.box.recipientKey);
         const found = left.filter((one) => one.box.recipientKey);
         return nothing([
             ...(without.length ? [notLookedUp(without)] : []),
-            ...(found.length ? [`Look at the security code of ${names(found)}, then press Grant access again.`] : []),
+            ...(found.length
+                ? [`Look at the security code of ${everybody(found)}, then press Grant access again.`] : []),
         ], without[0] || found[0]);
     }
 
@@ -29790,19 +29835,16 @@ async function grantRecipientKeys(ticked, opened) {
     }
     // Whoever was unticked, or ticked anew, meanwhile has nothing here any more, or a code of their own.
     const changed = stands() ? others.filter((one) => one.box.recipientKey === one.key) : [];
-    for (const one of changed) {
-        drawGrantRecipientKey(one.box, one.now, !one.now.pem
-            ? 'The vault has no security code for them any more. Ask them what happened before you give them access.'
-            : one.key.pem ? 'Their security code changed. Compare it again before sharing.'
-                : 'They have a security code now. Compare it before sharing.');
-    }
+    for (const one of changed) drawGrantRecipientKey(one.id, one.box, one.now);
     const compare = changed.filter((one) => one.now.pem);
     const gone = changed.filter((one) => !one.now.pem);
     const why = [
         ...(unknown.length ? [notLookedUp(unknown)] : []),
-        ...(compare.length
-            ? [`There is a new security code for ${names(compare)}: compare it, then press Grant access again.`] : []),
-        ...(gone.length ? [`The vault has no security code for ${names(gone)} any more.`] : []),
+        ...(compare.length > 1 ? [`There are new security codes for ${everybody(compare)}: compare them, `
+            + 'then press Grant access again.'] : []),
+        ...(compare.length === 1 ? [`There is a new security code for ${compare[0].name}: compare it, `
+            + 'then press Grant access again.'] : []),
+        ...(gone.length ? [`The vault has no security code for ${everybody(gone)} any more.`] : []),
     ];
     return nothing(why.length ? why : ['Who is ticked changed meanwhile: press Grant access again.'],
         changed[0] || unknown[0]);
@@ -29816,7 +29858,7 @@ async function confirmVaultGrant() {
     const zk = isZkVault(vault);
     const keys = zk && await grantRecipientKeys(ticked, opened);
     if (zk && !keys) return;
-    const level = document.getElementById('vault-grant-level').value;
+    const level = document.getElementById('vault-grant-level').value;      // the one that stands there now
     // A few at a time (static/js/zk-background.js), each share's requests one after another.
     const results = await runAtMost(ids, BULK_SHARE_AT_ONCE, async uid => {
         // Zero-knowledge: try to wrap the DEK to each recipient. A keyless recipient returns

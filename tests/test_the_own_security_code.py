@@ -32,12 +32,14 @@ const modal = document.createElement('div'); modal.id = 'encryption-key-modal';
 const status = document.createElement('div'); status.id = 'encryption-key-status';
 const foot = document.createElement('div'); foot.className = 'modal-footer';
 const change = document.createElement('button'); change.id = 'encryption-key-change-passphrase-btn';
-modal.append(status, change, foot); document.body.appendChild(modal);
+const recovery = document.createElement('div'); recovery.id = 'encryption-key-recovery';
+modal.append(status, change, recovery, foot); document.body.appendChild(modal);
 const curve = { name: 'ECDH', namedCurve: 'P-384' };
 const pair = () => crypto.subtle.generateKey(curve, true, ['deriveBits']);
 const pemOf = async (one) => Buffer.from(await crypto.subtle.exportKey('spki', one.publicKey)).toString('base64');
 const eccLib = () => ({
-    importPublicKeyPEM: (pem) => crypto.subtle.importKey('spki', Buffer.from(pem, 'base64'), curve, true, []) });
+    importPublicKeyPEM: (pem) => crypto.subtle.importKey('spki', Buffer.from(pem, 'base64'), curve, true, []),
+    exportPublicKeyPEM: async (publicKey) => pemOf({ publicKey }) });
 let _encryptionKeyDraws = 0, _zkSignOuts = 0, says, unlocks = async () => { zkState.privateKey = mine.privateKey; };
 const zkState = { privateKey: null }, told = [], asked = [], window = global;
 const zkBeside = () => ({ making: () => null, status: async () => {} });
@@ -51,7 +53,8 @@ const button = () => status.querySelector('button');
 
 
 def _run(steps):
-    names = ("zkKeyFingerprint", "zkIsPublicHalfOf", "refreshEncryptionKeyStatus", "showOwnSecurityCode")
+    names = ("zkPublicKeyText", "zkKeyFingerprint", "zkIsPublicHalfOf", "refreshEncryptionKeyStatus",
+             "showOwnSecurityCode")
     script = (PAGE + "".join(_function(name) for name in names)
               + "(async () => { const out = {}; mine = await pair();\n"
               "const own = await pemOf(mine), other = await pemOf(await pair());\n"
@@ -85,22 +88,27 @@ def test_with_the_key_locked_a_button_asks_for_the_passphrase_and_shows_it_then(
 @pytest.mark.parametrize("named", ["other", "'no key at all'"])
 def test_the_code_of_another_key_is_never_shown(named):
     """Open: at once. Locked: after the passphrase. Mutations: not compared; compared only at the unlock; the warning
-    beside a code: caught."""
+    beside a code; the recovery file still offered; not said to a screen reader at once:
+    caught."""
     got = _run(f"""
     named({named}); zkState.privateKey = mine.privateKey; await refreshEncryptionKeyStatus();
-    out.open = [shows(), change.style.display];
+    out.open = [shows(), change.style.display, recovery.style.display,
+        status.children[0].getAttribute('role')];
     zkState.privateKey = null; await refreshEncryptionKeyStatus(); out.locked = shows();
     await showOwnSecurityCode(button()); out.after = shows();
     """)
-    assert got["open"] == [[NOT_YOURS], "none"] and got["after"] == [NOT_YOURS]
+    assert got["open"] == [[NOT_YOURS], "none", "none", "alert"] and got["after"] == [NOT_YOURS]
     assert got["locked"] == [ACTIVE, "Security code: Show"]
 
 
-def test_an_unlock_that_finds_another_key_says_the_same():
-    """Also when the vault names the right one a moment later. Mutation: only the unlock's own sentence: caught."""
-    got = _run("""
+@pytest.mark.parametrize("then", ["null", "() => ({ has_keypair: false })", "() => { throw new Error('busy'); }"])
+def test_an_unlock_that_finds_another_key_says_the_same(then):
+    """Also when the vault then names the right one, says that there is none, or does not answer. Mutations: only the
+    unlock's own sentence; the vault asked first: caught."""
+    got = _run(f"""
+    const then = {then};
     named(own); await refreshEncryptionKeyStatus();
-    unlocks = async () => { throw Object.assign(new Error('x'), { notItsKey: true }); };
+    unlocks = async () => {{ says = then || says; throw Object.assign(new Error('x'), {{ notItsKey: true }}); }};
     await showOwnSecurityCode(button()); out.shows = shows();
     """)
     assert got["shows"] == [NOT_YOURS] and got["told"] == []
@@ -130,6 +138,31 @@ def test_without_a_key_all_is_as_it_was():
                " out.button = !!button();")
     assert len(got["shows"]) == 1 and got["shows"][0].startswith("You don't have an encryption key yet.")
     assert not got["button"]
+
+
+def test_all_of_the_key_is_compared():
+    """What the two halves give is the same or it is not, to the last byte. Mutation: only the first one: caught."""
+    got = _run("""
+    const real = crypto.subtle.deriveBits; let n = 0;
+    crypto.subtle.deriveBits = async () => Uint8Array.of(1, 2, ++n).buffer;
+    out.nearly = await zkIsPublicHalfOf(mine.privateKey, own); crypto.subtle.deriveBits = real;
+    out.really = await zkIsPublicHalfOf(mine.privateKey, own);
+    """)
+    assert (got["nearly"], got["really"]) == (False, True)
+
+
+def test_the_code_does_not_hang_on_how_the_vault_spells_the_key():
+    """Somebody else who looks the same key up sees the same code. Mutation: made of the text as it comes: caught."""
+    got = _run("named(own.slice(0, 40) + '\\n ' + own.slice(40) + '\\n'); zkState.privateKey = mine.privateKey;"
+               " await refreshEncryptionKeyStatus(); out.shows = shows();")
+    assert got["shows"] == [ACTIVE, got["code"]]
+
+
+def test_the_passphrase_is_asked_for_with_the_reason_given():
+    """Mutation: always "to unlock zero-knowledge vaults": caught."""
+    unlock = _function("_zkUnlockOnce")
+    assert "why || 'Enter your encryption passphrase to unlock zero-knowledge vaults.'," in unlock
+    assert unlock.count("Enter your encryption passphrase") == 1
 
 
 def test_the_unlock_says_when_it_is_another_key():

@@ -92,7 +92,7 @@ member); retroactive secrecy for content a removed member could already read.
 - **An account with no identity key yet.** Whoever registers first owns the account's identity. If someone
   signs in as a person before that person has registered a key, and an honest manager then shares a vault to
   that account, the key goes to the attacker's key. From 0.34.0 the person is told, in the app and by email,
-  when a key is set up for their account, and the share dialog shows the recipient's key fingerprint and flags
+  when a key is set up for their account, and the share dialog shows the security code of the recipient's key and flags
   a key set up within 14 days after an administrator changed that account's sign-in details, or while its
   password was one an administrator chose (§12); it does not stop the share.
 - **An account that wrongly holds a current key row** (a bug, a database edit) passes the setup of a direct
@@ -835,9 +835,12 @@ account menu, where the page shows it only after the passphrase has opened the k
 with the one the server names. Which key the notice is about is a field beside it (`key_name`, as in
 `user_keypairs.fingerprint`), by which the page that set the key up knows its own.
 
-The share dialog of a zero-knowledge vault shows, for each person ticked, their key's fingerprint (the one they
-see for their own key) and when it was set up, and flags a key set up within 14 days after an administrator
-changed that account's sign-in details, or while the account's password was one someone else chose: an
+The share dialog of a zero-knowledge vault shows, for each person ticked, the security code of their key (the one they
+see for their own key: the first 32 hex digits of the SHA-256 of the public key's PEM text, as the page writes it) and
+when it was set up. At the press it asks the server once more, and shares only with the keys whose codes stand there: a
+code that changed is shown with a warning, and shared with only after another press. A press counts from one second
+after the last code was drawn. The dialog flags a key set up within 14 days after an
+administrator changed that account's sign-in details, or while the account's password was one someone else chose: an
 administrator who created the account with a password, or set it, until the person sets their own
 (`users.password_set_by_other_at`, `app/core/password_origin.py`). Either way someone other than the person could
 sign in as them and set up the key first. Whether it was is decided when the key is set up, while the record of the

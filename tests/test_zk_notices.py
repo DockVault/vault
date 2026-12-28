@@ -442,8 +442,8 @@ def test_the_share_dialog_shows_a_ticked_recipients_key_for_a_zero_knowledge_vau
     zk = zk[:zk.index("label.append(")]
     assert "if (cb.checked) { showGrantRecipientKey(u.id, keyInfo); return; }" in zk
     show = "".join(_function(name) for name in ("showGrantRecipientKey", "zkRecipientKey", "drawGrantRecipientKey"))
-    # The fingerprint is the one the person sees for their own key under "Your account".
-    assert "await zkKeyFingerprint(pk.public_key)" in show
+    # The code is the one the person sees for their own key under "Encryption key": both come from zkKeyFingerprint.
+    assert "const pem = await zkPublicKeyText(pk.public_key);" in show and "await zkKeyFingerprint(pem)" in show
     assert "zkKeyFingerprint(pub.public_key)" in _function("refreshEncryptionKeyStatus")     # its cases:
     #                                                                       tests/test_the_own_security_code.py
     assert "pk.registered_after_admin_change === true" in show
@@ -451,8 +451,8 @@ def test_the_share_dialog_shows_a_ticked_recipients_key_for_a_zero_knowledge_vau
     assert "or while its password was one an administrator chose" in show
     # Built as text, never markup: the answer comes from the server.
     assert "innerHTML" not in show and "textContent" in show
-    # An answer that arrives after the box was unticked is dropped.
-    assert show.count("if (box.dataset.seq !== seq) return;") == 1
+    # An answer that arrives after the box was unticked is dropped, and the button is then left alone.
+    assert show.count("if (box.dataset.seq !== seq") == 2
 
 
 def test_the_public_key_lookup_says_when_the_key_was_set_up_and_whether_it_is_flagged():

@@ -28,6 +28,7 @@ def test_the_own_code_and_another_ones(browser, zk):  # noqa: F811
 
     def show(passphrase):
         page.click(SHOW)
+        expect(page.locator("#confirm-modal")).to_contain_text("to see your security code")
         page.fill("#confirm-modal-input", passphrase)
         page.click("#confirm-modal-confirm-btn")
     try:

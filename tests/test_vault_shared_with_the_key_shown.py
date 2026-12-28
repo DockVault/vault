@@ -25,8 +25,11 @@ def _function(name, source=APP):
     return source[start:source.index("\n}\n", start) + 3]
 
 
-NAMES = ("renderVaultGrantList", "showGrantRecipientKey", "zkRecipientKey", "drawGrantRecipientKey", "zkKeyFingerprint",
-         "updateVaultGrantCount", "grantRecipientKeys", "confirmVaultGrant", "zkShareVaultToUser")
+NAMES = ("renderVaultGrantList", "showGrantRecipientKey", "zkRecipientKey", "grantKeyNews", "drawGrantRecipientKey",
+         "zkPublicKeyText", "zkKeyFingerprint", "updateVaultGrantCount", "grantRecipientKeys", "confirmVaultGrant",
+         "zkShareVaultToUser")
+MORE_AGAIN = ("Nothing was shared yet. There are new security codes for {}: compare them, then press Grant access "
+              "again.")
 AGAIN = "Nothing was shared yet. There is a new security code for {}: compare it, then press Grant access again."
 
 
@@ -44,9 +47,10 @@ for (const id of ['vault-grant-list', 'vault-grant-count']) mk('div', id);
 mk('button', 'vault-grant-confirm'); mk('input', 'vault-grant-level').value = 'read';
 const $ = (id) => document.getElementById(id);
 document.createDocumentFragment = () => document.createElement('div');
-const BULK_SHARE_AT_ONCE = 4, GRANT_LOOK_MS = 30, told = [], shared = [], listed = [], invited = [], asked = [];
+const BULK_SHARE_AT_ONCE = 4, GRANT_LOOK_MS = 30, told = [], shared = [], listed = [], levels = [],
+    invited = [], asked = [];
 const vaultGrantState = { vault: { id: 'v' }, opened: {},
-    results: ['ann', 'ben', 'cid', 'dot'].map((id) => ({ id, username: id })) };
+    results: ['ann', 'ben', 'cid', 'dot', 'eve'].map((id) => ({ id, username: id === 'dot' ? 'Dot P' : id })) };
 let closedBefore = false;                       // the dialog was closed, by the person
 const _linkFormStands = (id, form, now) => form === now && !closedBefore;
 const seen = [];
@@ -59,7 +63,7 @@ const showSuccess = (m) => told.push(m), showWarning = showSuccess, showError = 
 let closed = 0;
 const closeAnswered = () => { closed += 1; };
 // Whose key the vault says is what, now; a function answers itself.
-const keys = { ann: 'key of ann', ben: 'key of ben', cid: 'key of cid', dot: 'key of dot' };
+const keys = { ann: 'key of ann', ben: 'key of ben', cid: 'key of cid', dot: 'key of dot', eve: 'key of eve' };
 const more = {};                                // what else the vault says of somebody's key
 const apiRequest = async (path, options = {}) => {
     const body = options.body && JSON.parse(options.body);
@@ -70,13 +74,17 @@ const apiRequest = async (path, options = {}) => {
         return { has_keypair: !!pem, public_key: pem, ...more[who] };
     }
     if (path.endsWith('/invites')) { invited.push(body.user_id); return {}; }
-    if (path.endsWith('/permissions')) { listed.push(body.user_id); return {}; }
+    if (path.endsWith('/permissions')) { listed.push(body.user_id); levels.push(body.level); return {}; }
     return { has_access: true, key_version: 1 };
 };
-const eccLib = () => ({ importPublicKeyPEM: async (pem) => pem });
+// Read and written again, as the library does it: in one spelling.
+const eccLib = () => ({ importPublicKeyPEM: async (pem) => pem.trim(), exportPublicKeyPEM: async (key) => key });
 const zkGetVaultDek = async () => 'the key of the vault';
 const zkWrapDekForRecipient = async (dek, pub) => ({ wrappedDEK: `for ${pub}`, ephemeralPublicKey: 'e' });
-const zkKeyProofRequest = async (vault, op, { body }) => { shared.push([body.user_id, body.wrapped_dek]); };
+let giving = async () => {};
+const zkKeyProofRequest = async (vault, op, { body }) => {
+    await giving(); shared.push([body.user_id, body.wrapped_dek]);
+};
 const rest = () => new Promise((go) => setTimeout(go, 150));      // the first hash of a process takes a while
 const row = (id) => document.querySelectorAll('.pick-row').find((r) => r.querySelector('input').value === id);
 const tick = (id, on = true) => {
@@ -85,6 +93,7 @@ const tick = (id, on = true) => {
 };
 const says = (id) => row(id).querySelector('.grant-key-info').children.map((c) => c.textContent);
 const may = () => !$('vault-grant-confirm').disabled;
+const until = async (so) => { while (!so()) await new Promise((go) => setImmediate(go)); };
 const codeOf = async (pem) => `Security code: ${await zkKeyFingerprint(pem)}`;
 """
 
@@ -175,7 +184,7 @@ def test_sharing_waits_while_a_code_is_looked_up_and_says_so():
     tick('ben', false); keys.ben = () => new Promise(() => {}); tick('ben'); await rest(); tick('ben', false);
     out.taken_back = [may(), $('vault-grant-count').textContent];
     """)
-    assert got["one"] == [True, "1 selected"] == got["taken_back"]
+    assert got["one"] == got["taken_back"] == [True, "1 selected"]
     assert got["waits"] == [False, "2 selected. Looking up their security codes…"]
     assert got["pressed"] == [0, []]
     assert got["then"] == [True, "2 selected"]
@@ -221,17 +230,131 @@ def test_a_double_click_is_one_press():
     got = _page("""
     const press = async () => { const it = confirmVaultGrant(); const was = may(); await it; return was; };
     tick('ann'); await rest(); keys.ann = 'another key';
-    const first = confirmVaultGrant();
-    while (!told.length) await new Promise((go) => setImmediate(go));
+    const first = confirmVaultGrant(); await until(() => told.length);
     out.at_once = [says('ann')[0], may()]; await first; out.then = may();
     tick('ann', false); keys.ann = () => { throw new Error('no'); }; tick('ann'); await rest(); keys.ann = 'a third';
-    const second = confirmVaultGrant();
-    while (told.length < 2) await new Promise((go) => setImmediate(go));
+    const second = confirmVaultGrant(); await until(() => told.length > 1);
     out.looked_up = [says('ann')[0], may()]; await second; out.last = may();
     """)
     assert got["at_once"] == [CHANGED, False] and got["then"] is True
-    assert got["looked_up"] == ["Security code: " + _code("a third"), False] and got["last"] is True
+    assert got["looked_up"] == [CHANGED, False] and got["last"] is True
     assert got["shared"] == []
+
+
+def test_a_code_that_comes_by_a_tick_is_looked_at_first():
+    """Whoever presses as it comes shares nothing: the button is still off, and says nothing of a look-up any more. Also
+    for somebody ticked again, whose code is said to have changed, as often as they are ticked. Mutations: on again as
+    the code is drawn; the last code forgotten with the tick; said only once: caught."""
+    got = _page("""
+    const comes = async () => { tick('ann'); await until(() => !says('ann')[0].startsWith('Looking up'));
+        const at = [says('ann'), may(), $('vault-grant-count').textContent];
+        await confirmVaultGrant(); at.push(shared.length, asked.length); await rest(); at.push(may()); return at; };
+    out.first = await comes(); tick('ann', false); keys.ann = 'another key'; out.again = await comes();
+    tick('ann', false); out.off = says('ann'); out.third = await comes();
+    out.codes = [await codeOf('key of ann'), await codeOf('another key')];
+    await confirmVaultGrant();
+    """)
+    compare = "To be sure it is really them, compare this code with them by phone."
+    assert got["first"] == [[got["codes"][0], compare], False, "1 selected", 0, 1, True]
+    assert got["again"] == [[CHANGED, got["codes"][1], compare], False, "1 selected", 0, 2, True]
+    assert got["off"] == [] and got["third"][0] == got["again"][0] and got["third"][3] == 0
+    assert got["shared"] == [["ann", "for another key"]] and got["told"] == ["Granted access to 1 user(s)"]
+
+
+def test_the_look_is_a_second_long():
+    """The page of these tests has a shorter one. In a browser: tests/test_ui_vault_shared_with_the_key_shown.py.
+    Mutation: ten milliseconds: caught."""
+    assert "\nconst GRANT_LOOK_MS = 1000;\n" in APP
+
+
+def test_a_code_of_a_dialog_that_was_closed_is_nothing_new_in_the_next():
+    """Only what stood in this one counts, and an answer on its way when it was closed did not. Mutations: remembered
+    from one dialog to the next; the late answer still taken: caught."""
+    got = _page("""
+    tick('ann'); await rest(); let go; keys.ben = () => new Promise((done) => { go = done; }); tick('ben');
+    vaultGrantState.opened = {}; go('an early key'); keys.ann = 'another key'; keys.ben = 'key of ben'; await rest();
+    $('vault-grant-list').replaceChildren(); renderVaultGrantList(); tick('ann'); tick('ben'); await rest();
+    out.says = [says('ann')[0], says('ben')[0]]; out.codes = [await codeOf('another key'), await codeOf('key of ben')];
+    """)
+    assert got["says"] == got["codes"]
+
+
+def test_another_spelling_of_a_key_is_the_same_key():
+    """Mutation: the code made of the text as the vault sends it: caught."""
+    got = _page("""
+    tick('ann'); await rest(); keys.ann = '\\n key of ann \\n'; await confirmVaultGrant();
+    tick('ann', false); tick('ann'); await rest(); out.says = says('ann')[0]; out.code = await codeOf('key of ann');
+    """)
+    assert got["says"] == got["code"] and got["shared"] == [["ann", "for key of ann"]]
+
+
+def test_a_new_code_keeps_the_warning_about_an_administrator():
+    """Mutation: left out where the code changed: caught."""
+    got = _page("""
+    tick('ann'); await rest(); keys.ann = 'another key'; more.ann = { registered_after_admin_change: true };
+    await confirmVaultGrant(); out.says = says('ann');
+    """)
+    assert got["says"][0] == CHANGED and len(got["says"]) == 4
+    assert got["says"][3].startswith("This code was made within 14 days after an administrator changed this account's")
+
+
+def test_the_button_stays_off_while_the_vault_is_being_shared():
+    """Mutation: on again once the codes were checked: caught."""
+    got = _page("""
+    let go; giving = () => new Promise((done) => { go = done; });
+    tick('ann'); await rest(); const pressed = confirmVaultGrant(); await until(() => go);
+    out.meanwhile = may(); go(); await pressed;
+    """)
+    assert got["meanwhile"] is False and got["shared"] == [["ann", "for key of ann"]]
+
+
+def test_the_level_is_the_one_that_stands_there_after_the_check():
+    """Mutation: the one of the press: caught."""
+    got = _page(ASKING + """
+    keys.ann = slow('key of ann'); const pressed = confirmVaultGrant(); await rest();
+    $('vault-grant-level').value = 'write'; go(); await pressed; out.levels = levels;
+    """)
+    assert got["levels"] == ["write", "write"]
+
+
+def test_whoever_is_unticked_during_a_look_up_is_left_out_of_it():
+    """Ann's look-up is on its way by then, Eve's has not begun: four at a time. Mutations: Eve looked up all the same;
+    either of them named: caught."""
+    got = _page("""
+    const all = ['ann', 'ben', 'cid', 'dot', 'eve']; const held = [];
+    for (const id of all) { keys[id] = () => { throw new Error('no'); }; tick(id); }
+    await rest(); asked.length = 0;
+    for (const id of all) keys[id] = () => new Promise((done) => held.push(() => done('key of ' + id)));
+    const pressed = confirmVaultGrant(); await until(() => held.length === 4);
+    tick('ann', false); tick('eve', false); held.forEach((go) => go()); await pressed;
+    out.asked = asked; out.eve = says('eve'); out.ann = says('ann');
+    """)
+    assert got["asked"] == ["ann", "ben", "cid", "dot"] and got["ann"] == got["eve"] == [] and got["shared"] == []
+    assert got["told"] == [
+        "Nothing was shared yet. Look at the security code of ben, cid and Dot P, then press Grant access again."]
+
+
+def test_an_answer_for_somebody_unticked_meanwhile_is_dropped():
+    """Mutation: drawn beside them all the same: caught."""
+    got = _page("""
+    let go; keys.ann = () => new Promise((done) => { go = done; }); tick('ann'); await until(() => go);
+    tick('ann', false); go('key of ann'); await rest();
+    out.ann = [says('ann'), row('ann').querySelector('.grant-key-info').recipientKey];
+    """)
+    assert got["ann"] == [[], None]
+
+
+def test_a_code_that_fails_on_its_way_to_the_screen_leaves_no_key():
+    """It is a changed one still when it can be shown. Mutation: the key taken in the moment before its code is put
+    there: caught."""
+    got = _page("""
+    const box = row('ann').querySelector('.grant-key-info'); const put = box.replaceChildren;
+    const fails = function (...lines) { if (lines.length > 1) throw new Error('no'); put.apply(this, lines); };
+    box.replaceChildren = put; tick('ann'); await rest(); tick('ann', false); keys.ann = 'another key';
+    box.replaceChildren = fails; tick('ann'); await rest(); out.ann = [says('ann'), box.recipientKey];
+    tick('ann', false); box.replaceChildren = put; tick('ann'); await rest(); out.then = says('ann')[0];
+    """)
+    assert got["ann"] == [["Their security code could not be shown."], None] and got["then"] == CHANGED
 
 
 def test_it_says_what_it_waits_for():
@@ -266,7 +389,7 @@ def test_what_changed_while_the_vault_was_asked_counts(meanwhile, last):
         assert got["told"] == ["Nothing was shared: the window was closed before the security codes were checked."]
     else:
         assert got["told"] == ["Nothing was shared yet. Who is ticked changed meanwhile: press Grant access again."]
-        assert last is None or got["ann"][0] == "Security code: " + _code(last)
+        assert last is None or got["ann"][:2] == [CHANGED, "Security code: " + _code(last)]
 
 
 def test_whoever_is_unticked_while_the_vault_is_asked_shows_no_code():
@@ -278,16 +401,30 @@ def test_whoever_is_unticked_while_the_vault_is_asked_shows_no_code():
     assert got["says"] == [] and got["shared"] == []
 
 
-def test_the_first_changed_code_is_brought_into_sight_and_the_people_are_named():
-    """Mutations: not scrolled to; nobody named: caught."""
+def test_the_first_changed_code_is_brought_into_sight_and_everybody_is_named():
+    """The next press shares with every new code, so each is named. Mutations: not scrolled to; the third only counted:
+    caught."""
     got = _page("""
     for (const id of ['ann', 'ben', 'cid', 'dot']) tick(id);
     await rest(); for (const id of ['ben', 'cid', 'dot']) keys[id] = 'another of ' + id;
-    await confirmVaultGrant(); out.at = document.activeElement.value;
+    await confirmVaultGrant(); out.at = document.activeElement === row('ben').querySelector('.grant-key-info');
     keys.cid = 'a third'; keys.dot = 'a third too'; await confirmVaultGrant();
     """)
-    assert got["seen"] == ["ben", "cid"] and got["at"] == "ben" and got["shared"] == []
-    assert got["told"] == [AGAIN.format("ben, cid and 1 more"), AGAIN.format("cid and dot")]
+    assert got["seen"] == ["ben", "cid"] and got["at"] is True and got["shared"] == []
+    assert got["told"] == [MORE_AGAIN.format("ben, cid and Dot P"), MORE_AGAIN.format("cid and Dot P")]
+
+
+@pytest.mark.parametrize("where, goes", [("vault-grant-confirm", True), ("search", False), ("tick", False)])
+def test_the_keyboard_goes_to_the_words_of_the_new_code_and_only_from_the_button(where, goes):
+    """On the tick box a second Space would untick them, and somebody typing stays where they are. Mutations: to the
+    tick box; whatever the person is at: caught."""
+    got = _page(f"""
+    mk('input', 'search'); tick('ann'); await rest(); keys.ann = 'another key';
+    const box = row('ann').querySelector('.grant-key-info'), input = row('ann').querySelector('input');
+    const at = '{where}' === 'tick' ? input : $('{where}'); at.focus(); await confirmVaultGrant();
+    out.moved = document.activeElement === box && box.tabIndex === -1; out.stayed = document.activeElement === at;
+    """)
+    assert (got["moved"], got["stayed"]) == (goes, not goes) and got["seen"] == ["ann"]
 
 
 def test_somebody_without_a_code_gets_no_key_that_came_later():

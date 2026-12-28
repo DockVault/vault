@@ -147,6 +147,7 @@ READ = () => feed.textContent;
     "showGrantRecipientKey": ("Their security code could not be looked up.", r"""
 const keyBox = document.createElement('div'); document.body.appendChild(keyBox);
 READ = () => keyBox.textContent;
+const vaultGrantState = { opened: {} };
 function updateVaultGrantCount() {}
 """ + _function("zkRecipientKey"), "await showGrantRecipientKey('u-1', keyBox);"),
     "loadSftpPolicyGroups": ("Could not load departments — the confidentiality policies are read-only and will not "
