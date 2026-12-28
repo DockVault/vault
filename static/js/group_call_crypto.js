@@ -535,6 +535,7 @@
 
         /** This device's network came back, or is another one: it is known why the last connections ended. */
         networkBack() {
+            if (this.room) this.room.moved();
             this.ones.forEach((one) => { Object.assign(one, { anew: 0, begunAt: -Infinity }); });
         }
 

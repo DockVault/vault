@@ -7,6 +7,8 @@
   * who mutes is shown as muted; the one whose page makes the secret leaves and the others go on; who comes back, or
     reloads the page, is heard again;
   * a screen takes the camera's place;
+  * whoever is on another network goes on over a new line to the vault: the same connections, muted as before, their
+    screen still there, and the others notice nothing;
   * without the media server the call goes on between the browsers, and nobody has to do anything;
   * a direct call moves to the media server when a seventh person joins.
 """
@@ -424,6 +426,70 @@ def test_one_page_that_is_cut_off_comes_back_and_the_others_do_not_notice(crew):
     call.everyone(0, 1, 2, timeout=40000)
     _sound_goes_on(call, 0, 1, 2, within=40)
     assert {page.evaluate(WAY) for page in call.pages} == {"on"}
+
+
+# How many frames that came did not open.
+UNOPENED = """async () => {
+    const { mesh } = window.GroupCalls._state.call;
+    const { streams } = await mesh.seal.frames.tell({ op: 'alive' });
+    return Array.from(mesh.room.carried.values()).flatMap((it) => Object.entries((streams[it.id] || {}).dropped || {}))
+        .reduce((sum, [why, n]) => sum + (why === 'empty' ? 0 : n), 0);
+}"""
+# From now on: what LiveKit's client says of its line and of the people, and whether it is the same with the same
+# connections.
+TOLD = """() => {
+    const { live } = window.GroupCalls._state.call.mesh.room;
+    window.__told = [];
+    ['signalReconnecting', 'reconnecting', 'reconnected', 'disconnected', 'participantDisconnected', 'trackUnpublished',
+        'trackMuted', 'trackUnmuted'].forEach((what) => live.on(what, () => window.__told.push(what)));
+    const made = window.__pcs.length;
+    window.__same = () => window.GroupCalls._state.call.mesh.room.live === live && window.__pcs.length === made;
+}"""
+
+
+def test_on_another_network_the_call_goes_on_over_a_new_line_and_nobody_notices(crew):  # noqa: F811
+    """The browser says that the network came back. The sound of the others is said to have stopped, which it has not
+    here: so it is seen that a new line takes nothing from anybody. Muted stays muted, and a screen stays."""
+    call = crew(*MIXED, has={0: {"init": [SCREEN, TURNED_ON]}})
+    everybody = (0, 1, 2)
+    call.calls(*everybody)
+    _through_the_server(call, *everybody)
+    page = call.pages[0]
+    stage = page.locator(".group-call-stage")
+    stage.get_by_role("button", name="Show your screen", exact=True).click()
+    for n in (1, 2):
+        expect(call.tile(n, 0)).to_have_class(re.compile("is-screen"), timeout=15000)
+    stage.get_by_role("button", name="Mute", exact=True).click()
+    for n in (1, 2):
+        expect(call.tile(n, 0).locator(".group-call-mic")).to_be_visible(timeout=5000)
+    _sound_goes_on(call, 1, 2)
+    page.wait_for_timeout(2000)         # the media server follows a mute with a second of its own silence, not sealed
+    page.evaluate("() => { window.__on = []; }")
+    for one in call.pages:
+        one.evaluate(TOLD)
+    unopened = [one.evaluate(UNOPENED) for one in call.pages]
+    for n in (0, 1):                                            # Chromium, then Firefox
+        call.pages[n].evaluate("""() => {
+            window.GroupCalls._state.call.mesh.room.packets = async () => 1;
+            window.dispatchEvent(new Event('online')); }""")
+        # Without the page's help it takes more than ten seconds.
+        call.pages[n].wait_for_function("() => window.__told.includes('reconnected')", timeout=5000)
+        _sound_goes_on(call, 1, 2, within=3)
+    call.pages[0].wait_for_timeout(3000)                        # the browser gives the first lines up
+    resumed = ["signalReconnecting", "reconnected"]
+    assert [one.evaluate("() => window.__told") for one in call.pages] == [resumed, resumed, []]
+    assert [one.evaluate("() => window.__same()") for one in call.pages] == [True] * 3
+    assert [one.evaluate(UNOPENED) for one in call.pages] == unopened
+    assert page.evaluate("() => window.__on") == []
+    for n in (1, 2):
+        expect(call.tile(n, 0)).to_have_class(re.compile("is-screen"))
+        expect(call.tile(n, 0).locator("video")).to_be_visible()
+        expect(call.tile(n, 0).locator(".group-call-mic")).to_be_visible()
+    stage.get_by_role("button", name="Unmute", exact=True).click()
+    _sound_goes_on(call, *everybody)
+    # The browser says of itself that a line closed.
+    closed = re.compile("websocket|/media/rtc", re.I)
+    assert [m for m in call.own_errors() if not closed.search(m)] == [], call.errors
 
 
 def test_the_small_call_says_when_nobody_hears_it(crew):  # noqa: F811

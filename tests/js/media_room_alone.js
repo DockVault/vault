@@ -12,7 +12,7 @@ globalThis.window = globalThis;
 let now = 1000;
 let timers = [];
 let last = 0;
-Object.defineProperty(globalThis, 'performance', { value: { now: () => now } });
+Object.defineProperty(globalThis, 'performance', { value: { now: () => now, timeOrigin: 5000 } });
 const realImmediate = setImmediate;
 const puts = (fn, ms, every) => { last += 1; timers.push({ id: last, at: now + (ms || 0), fn, every }); return last; };
 globalThis.setTimeout = (fn, ms) => puts(fn, ms, 0);
@@ -58,12 +58,26 @@ globalThis.MediaStream = class {
 };
 globalThis.RTCRtpScriptTransform = class { constructor(worker, options) { Object.assign(this, { worker, options }); } };
 
+// A line to the vault. The browser gives a dead one up long after it was closed (``ends``).
+globalThis.CloseEvent = class extends Event { constructor(type, how) { super(type); Object.assign(this, how); } };
+globalThis.WebSocket = class extends EventTarget {
+    constructor(url) { super(); Object.assign(this, { url, closed: 0 }); }
+
+    close() { this.closed += 1; }
+
+    ends() { this.dispatchEvent(new CloseEvent('close', { reason: 'given up' })); }
+};
+
 class Sender {
-    constructor(track) { Object.assign(this, { track, transform: null, had: [] }); }
+    constructor(track) { Object.assign(this, { track, transform: null, had: [], heardAt: null }); }
 
     async replaceTrack(track) { this.track = track; this.had.push(track); }
 
-    async getStats() { return new Map(); }
+    /** When the media server last said that it gets this. */
+    async getStats() {
+        if (this.heardAt === null) return new Map();
+        return new Map([['r', { type: 'remote-inbound-rtp', timestamp: performance.timeOrigin + this.heardAt }]]);
+    }
 }
 
 // ---- LiveKit's client, as far as the room uses it
@@ -84,7 +98,8 @@ class LiveRoom extends Events {
     constructor(options) {
         super();
         const live = this;
-        Object.assign(this, { options, state: 'new', remoteParticipants: new Map(), log: [], isE2EEEnabled: false });
+        Object.assign(this, { options, state: 'new', remoteParticipants: new Map(), log: [], lines: [] });
+        this.isE2EEEnabled = false;
         const me = new Events();
         Object.assign(me, {
             isE2EEEnabled: false, trackPublications: new Map(),
@@ -119,6 +134,14 @@ class LiveRoom extends Events {
         await LiveRoom.connecting;
         if (LiveRoom.refuses) throw new Error('refused');
         this.state = 'connected';
+        this.opens();
+    }
+
+    /** Its line to the vault, and another one as soon as that is over. */
+    opens() {
+        const line = new WebSocket(`${this.url}/rtc/v1?reconnect=${this.lines.length}`);
+        this.lines.push(line);
+        line.addEventListener('close', (e) => { this.log.push(`line over: ${e.reason}`); this.opens(); });
     }
 
     async disconnect() { this.state = 'disconnected'; this.log.push('disconnect'); }
@@ -199,9 +222,12 @@ class LiveRoom extends Events {
 
     /** Its track is there, on a line of its own or on one that carried another (``on``). */
     track(identity, pub, on) {
-        const receiver = on || { transform: null, bytes: 0, track: new MediaStreamTrack(pub.kind) };
+        const receiver = on || { transform: null, bytes: 0, packets: 0, track: new MediaStreamTrack(pub.kind) };
         const { track } = receiver;
-        receiver.getStats = async () => new Map([['t', { type: 'transport', bytesReceived: receiver.bytes }]]);
+        receiver.getStats = async () => new Map([
+            ...Object.entries(receiver.ways || { t: receiver.bytes })
+                .map(([id, bytesReceived]) => [id, { type: 'transport', bytesReceived }]),
+            ['i', { type: 'inbound-rtp', packetsReceived: receiver.packets }]]);
         this.engine.says('mediaTrackAdded', track, null, receiver);
         pub.track = { mediaStreamTrack: track, receiver };
         this.says('trackSubscribed', pub.track, pub, { identity });

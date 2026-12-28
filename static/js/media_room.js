@@ -13,6 +13,9 @@
  * - Everybody's sound is received, and nine pictures at most: a screen first, then whoever spoke last.
  * - When nothing arrives any more the vault is asked. It asks the media server itself and decides for the whole call
  *   whether to go on between the browsers; no page decides that alone. A room lost for another reason is entered again.
+ * - On another network LiveKit's client notices only that its line to the vault has been quiet for more than ten
+ *   seconds. The page closes that line at once, and the client goes on over a new one: the same place in the room, the
+ *   same senders and keys (``moved``).
  *
  *   const room = new MediaRoom.Room({
  *       seal,                           the call's worker and keys (CallCrypto.Seal)
@@ -35,6 +38,7 @@
  *   await room.listed(change)           each change of the list, as call_list.js gives it; the first one goes in, if this
  *                                       tab is not there yet
  *   room.sends()                        what this page sends has changed
+ *   room.moved()                        this device is on another network, or on one again
  *   room.said(message)                  what the worker said by itself
  *   room.opens(stream, source)          a stream's first frame opened
  *   room.of(name)                       what there is of one of the others: { stream, shows, state, connected, late }
@@ -68,8 +72,48 @@ const MediaRoom = (() => {
     // Sound came and none of it opened, this many looks of the call's beat in a row.
     const DEAF_LOOKS = 2;
     const BEHIND_AT_MOST = 4;
+    // Told of another network, the page looks for so long whether the sound stops, which it has after so long without
+    // any; and so long after the client's line was closed it may be back.
+    const GOES_MS = 3000;
+    const QUIET_MS = 200;
+    const BACK_MS = 1000;
+    // The vault opens twenty passages a minute for one session: so many at most because the network changed.
+    const CUTS_AT_MOST = 10;
+    const CUTS_MS = 60000;
 
     let library = null;
+    // Where the newest room's passage is, and how the client's line to it is closed.
+    let passage = null;
+    let cut = null;
+
+    /** Keeps hold of each line that LiveKit's client opens to the vault's passage at ``url``. Nobody can tell the
+     *  client that it is on another network, but a line that closes it opens again at once. The page's other lines
+     *  are left alone. */
+    function holds(url) {
+        const first = !passage;
+        passage = url;
+        cut = null;
+        if (!first) return;
+        window.WebSocket = new Proxy(window.WebSocket, {
+            construct(Native, args, made) {
+                const socket = Reflect.construct(Native, args, made);
+                if (!socket.url.startsWith(passage)) return socket;
+                let over = false;
+                // The client hears of it once: the browser gives a dead line up only seconds after it was closed.
+                socket.addEventListener('close', (e) => {
+                    if (over) e.stopImmediatePropagation();
+                    over = true;
+                });
+                cut = () => {
+                    if (over) return false;
+                    socket.close();
+                    socket.dispatchEvent(new CloseEvent('close', { wasClean: true, reason: 'another network' }));
+                    return true;
+                };
+                return socket;
+            },
+        });
+    }
 
     /** LiveKit's client, fetched when a call first needs it. Its tag waits in a <template>, integrity value too. */
     function load() {
@@ -162,7 +206,7 @@ const MediaRoom = (() => {
                 asks: [], asksLeft: ASKS_AT_ONCE, askedAt: performance.now(), count: 0, tries: 0, over: false, blind: 0,
                 arrivedAt: 0, bytes: -1, silentAt: -Infinity, aliveAt: -Infinity, goneAt: -Infinity,
                 looking: false, begun: false, refusals: 0, sendAt: 0, busy: 0, ended: new WeakSet(),
-                turns: Promise.resolve(), again: null,
+                turns: Promise.resolve(), again: null, moving: false, movedAt: 0, cuts: [],
             });
             this.secret = new CallSecret.Secret({
                 tab: this.seal.tab,
@@ -280,6 +324,7 @@ const MediaRoom = (() => {
                 if (this.over) return;
                 live = this.makes();
                 const { url, token } = this.on.where();
+                holds(url);
                 // Marked as encrypted from here on: the vault passes no other track on.
                 await live.localParticipant.setE2EEEnabled(true);
                 await live.connect(url, token, { autoSubscribe: false, maxRetries: 0 });
@@ -719,13 +764,18 @@ const MediaRoom = (() => {
             this.arrives();
         }
 
-        /** Whether anything still comes from the media server, by the browser's own count. */
-        async arrives() {
-            if (this.looking || this.state !== 'on') return;
-            const it = Array.from(this.carried.values()).find((one) => {
+        /** The sound of somebody who has the microphone on: it comes all the time, also while they say nothing. */
+        sounds() {
+            return Array.from(this.carried.values()).find((one) => {
                 const them = one.media === 'audio' && this.people.get(one.name);
                 return !!them && them.state.mic;
             });
+        }
+
+        /** Whether anything still comes from the media server, by the browser's own count. */
+        async arrives() {
+            if (this.looking || this.state !== 'on') return;
+            const it = this.sounds();
             const now = performance.now();
             if (!it) { Object.assign(this, { arrivedAt: now, bytes: -1 }); return; }
             this.looking = true;
@@ -739,6 +789,47 @@ const MediaRoom = (() => {
                 if (bytes > this.bytes) Object.assign(this, { bytes, arrivedAt: performance.now() });
             } catch (_) { /* closed meanwhile */ } finally { this.looking = false; }
             if (performance.now() - this.arrivedAt >= SILENT_MS) this.asksServer();
+        }
+
+        /** This device is on another network, or on one again. The client's line to the vault went with the one before,
+         *  which it notices by itself only after 12 to 15 seconds. It is closed as soon as the sound stops: a second
+         *  network beside the one in use changes nothing, and some networks go a moment after the browser's word. */
+        async moved() {
+            if (this.again) { this.tries = 0; this.enters(); return; }       // it waits for its next try: now
+            this.movedAt = performance.now();
+            // While the room is being entered there is nothing yet that could go on.
+            if (this.state !== 'on' || this.moving) return;
+            this.moving = true;
+            const it = this.sounds();
+            // The client gets a moment to come back before its new line is closed too.
+            let at = Math.max(this.movedAt, (this.cuts.at(-1) || 0) + BACK_MS);
+            let now = this.movedAt;
+            for (let most = -1; this.state === 'on' && now - at < QUIET_MS && now - this.movedAt < GOES_MS;) {
+                const count = it ? await this.packets(it) : -1;
+                now = performance.now();
+                if (count > most) { most = count; at = Math.max(at, now); }
+                await new Promise((go) => { setTimeout(go, QUIET_MS / 4); });
+            }
+            this.moving = false;
+            if (now - at >= QUIET_MS) this.renews();
+        }
+
+        /** Closes the client's line to the vault: it opens another, and looks for new ways to the media server. */
+        renews() {
+            const now = performance.now();
+            this.cuts = this.cuts.filter((one) => now - one < CUTS_MS);
+            if (this.state === 'on' && this.cuts.length < CUTS_AT_MOST && cut && cut()) this.cuts.push(now);
+        }
+
+        /** How many packets of this one came so far. */
+        async packets(it) {
+            let count = 0;
+            try {
+                (await it.receiver.getStats()).forEach((s) => {
+                    if (s.type === 'inbound-rtp') count += s.packetsReceived || 0;
+                });
+            } catch (_) { /* closed meanwhile */ }
+            return count;
         }
 
         /** The vault asks the media server, and tells every page if the call goes on without it. */

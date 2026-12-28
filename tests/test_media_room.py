@@ -7,6 +7,7 @@
 - A microphone is on when the person has it on, whatever LiveKit's client writes and whenever it writes it.
 - A room lost is entered again after a pause, once; one that is closed stays closed, also when an answer comes late.
 - When nothing arrives any more the vault is asked, and not faster than it should be.
+- On another network the client's line to the vault is closed, once for each change and only if the sound stops.
 """
 import json
 import shutil
@@ -747,3 +748,114 @@ slot.setParticipantCryptorEnabled(false, 'me');
 slot.setLocalParticipantCryptorEnabled(false);
 const said = await slot.encryptData(new Uint8Array(1)).then(() => 'went', () => 'no');
 out([slot.isEnabled, slot.isDataChannelEncryptionEnabled, said]);""") == [True, False, "no"]
+
+
+# Two people, both microphones on, ada's sound coming every 20 ms while ``flows``: the lines closed, by when.
+TALKS = r"""
+const talks = async (more) => {
+    const it = makes({ silent: () => ({ alive: true, path: 'server' }), ...more });
+    it.page.audio = new MediaStreamTrack('audio');
+    await it.lists('me', 'ada');
+    const [live] = lives;
+    it.ada = live.comes('ada', 'microphone');
+    const line = live.track('ada', it.ada);
+    const mine = Array.from(it.room.outs)[0].sender;
+    it.from = clock();
+    Object.assign(it, { live, line, mine, flows: true, acks: true, closed: [] });
+    setInterval(() => { if (it.flows) { line.packets += 1; line.bytes += 100; } }, 20);
+    setInterval(() => { if (it.acks) mine.heardAt = clock(); }, 1000);
+    const { close } = WebSocket.prototype;
+    WebSocket.prototype.close = function closes() { it.closed.push(clock() - it.from); close.call(this); };
+    await goes(2000);
+    it.from = clock();
+    // This device is on another network: the sound stops, both ways.
+    it.goes = () => { it.flows = false; it.acks = false; };
+    it.comes = () => { it.flows = true; it.acks = true; };
+    it.over = () => live.log.filter((l) => /^line/.test(l));
+    return it;
+};
+"""
+
+
+def test_on_another_network_the_line_to_the_vault_is_closed_as_soon_as_the_sound_stops_and_once():
+    got = run(TALKS + """
+const it = await talks();
+const other = new WebSocket('wss://vault/ws');                  // the page's own
+it.goes();
+it.room.moved();
+await goes(100);
+it.room.moved();                                                // the browser says it twice
+await goes(1000);
+const [first, second] = it.live.lines;
+first.ends();                                                   // now the browser gives the dead one up
+await goes(1000);
+it.comes();
+await goes(5000);
+out([it.closed, it.over(), it.live.lines.length, first.closed, second.closed, other.closed, it.room.state,
+    lives.length, it.live.log.filter((l) => /^(connect|publish|disconnect)/.test(l))]);""")
+    closed, over, lines, first, second, other, state, rooms, log = got
+    assert len(closed) == 1 and 200 <= closed[0] <= 500, closed
+    assert over == ["line over: another network"], "the client heard of it more than once"
+    assert (lines, first, second, other) == (2, 1, 0, 0)
+    # The same place in the room and the same senders.
+    assert (state, rooms, log) == ("on", 1, ["connect", "publish microphone"])
+
+
+def test_a_change_of_network_without_effect_leaves_the_line_alone():
+    assert run(TALKS + """
+const it = await talks();
+it.room.moved();                                                // a second network, beside the one in use
+await goes(5000);
+const beside = it.closed.length;
+it.from = clock();
+it.room.moved();
+await goes(1500);
+it.goes();                                                      // the one in use goes a moment after the word
+await goes(600);
+out([beside, it.closed.length, it.closed[0] >= 1700 && it.closed[0] <= 2100]);""") == [0, 1, True]
+
+
+def test_several_changes_of_network_in_a_row_close_the_newest_line_and_ten_a_minute_at_most():
+    got = run(TALKS + """
+const it = await talks();
+it.goes();
+it.room.moved();
+await goes(500);
+it.room.moved();                                                // the new line is on a network that went too
+await goes(3000);
+const two = [...it.closed];
+for (let k = 0; k < 20; k += 1) { it.room.moved(); await goes(1500); }
+const many = it.closed.length;
+await goes(60000);
+it.room.moved();
+await goes(2000);
+out([two, it.live.lines.slice(0, 4).map((l) => l.closed), many, it.closed.length]);""")
+    (first, second), closed, many, later = got
+    assert second - first >= 1000, "the client had no time to come back"
+    assert closed == [1, 1, 1, 1] and many == 10 and later == 11
+
+
+def test_a_change_of_network_while_the_room_is_entered_closes_nothing_and_ends_a_pause():
+    got = run("""
+const { room, lists } = makes();
+LiveRoom.connecting = new Promise(() => {});
+lists('me', 'ada');
+await goes(500);
+const before = [lives.length, room.state];
+room.moved();
+await goes(3000);
+const entering = [lives.length, room.state];
+room.quiet();
+const [other] = [makes()];
+LiveRoom.connecting = null;
+LiveRoom.refuses = true;
+for (let k = 0; k < 5; k += 1) { if (k === 0) other.lists('me', 'ada'); await goes(8000); }
+const waits = !!other.room.again;
+const tries = lives.length;
+LiveRoom.refuses = false;
+other.room.moved();
+await goes(100);
+out([before, entering, waits, lives.length - tries, other.room.state]);""")
+    before, entering, waits, more, state = got
+    assert before == entering, "the room was entered once more beside the first try"
+    assert waits and (more, state) == (1, "on")

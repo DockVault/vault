@@ -1117,6 +1117,17 @@ out([waits, at_once, ada.made - made, stands(ada).ben]);""")
     assert got == [1, 2, 2, "connected"], got
 
 
+def test_another_network_is_told_to_the_way_through_the_media_server_too():
+    assert run("""
+const [ada] = await join('ada', 'ben');
+let told = 0;
+ada.mesh.networkBack();                                         // there is no media server: nothing to tell
+ada.mesh.room = { close: async () => {}, moved: () => { told += 1; }, out: new Map(), of: () => null,
+    has: () => false, secret: { standing() {} } };
+ada.mesh.networkBack();
+out(told);""") == 1
+
+
 def test_a_worker_that_does_not_take_a_secret_ends_the_call_here():
     got = run("""
 const [ada] = await join('ada');
