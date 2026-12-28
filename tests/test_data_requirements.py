@@ -438,6 +438,24 @@ def test_going_back_can_be_forced_and_says_what_the_older_image_will_do(tmp_path
 
 
 @pytest.mark.parametrize("forced", [False, True])
+def test_names_in_env_that_the_older_version_does_not_know_are_not_forced_past(tmp_path, monkeypatch, capsys, forced):
+    """The older version stops at the line in .env itself, over and over: ALLOW_START_ON_NEWER_DATA is about the data,
+    so the tool offers it no more than --force-downgrade."""
+    names = {"key": "crypto-allowed-suites", "requires_at_least": "0.42.0",
+             "reason": "CRYPTO_ALLOWED_SUITES in .env names dv-call-secret-v1.", "undo": "Take it out of that line."}
+    deployment = _Deployment(tmp_path, monkeypatch, ask=_answers([_HOLD, names]))
+
+    with pytest.raises(SystemExit):
+        deployment.update("v0.33.1", force_downgrade=forced)
+
+    out = capsys.readouterr().out
+    assert "undo it first, with 0.34.0 running: Take it out of that line." in out
+    assert "v0.33.1 would not start with that line in .env, and --force-downgrade does not change that." in out
+    assert "ALLOW_START_ON_NEWER_DATA" not in out and "goes back anyway" not in out
+    assert deployment.image() == deployment.dv.LOCAL_IMAGE, "the downgrade went ahead"
+
+
+@pytest.mark.parametrize("forced", [False, True])
 def test_going_back_to_a_version_without_the_check_is_refused_even_when_forced(
         tmp_path, monkeypatch, capsys, forced):
     """0.33.0 has no check: it starts on this data regardless, and may delete or change what the

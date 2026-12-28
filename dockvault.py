@@ -5721,6 +5721,9 @@ LOCAL_IMAGE = "dockvault-vault:latest"
 # app/core/data_requirements.py). An operator sets it by hand, for as long as they need it; setup
 # never writes it, so no .env this tool authors carries it.
 NEWER_DATA_ESCAPE = "ALLOW_START_ON_NEWER_DATA"
+# The one thing in the way of an older version that is no data: names in CRYPTO_ALLOWED_SUITES it does not know
+# (app/core/crypto_policy.py, stops_going_back).
+NAMES_IN_ENV = "crypto-allowed-suites"
 # The first release whose image checks for such data and refuses to start on it. An image older
 # than this has no check at all: it starts on data a newer release changed, whatever that data is,
 # and may delete or change what the newer release keeps.
@@ -14287,6 +14290,10 @@ class DockVault:
                         "a version older than %s; to go back without undoing these, choose %s or later."
                         % (tag, FIRST_NEWER_DATA_CHECK, current, FIRST_NEWER_DATA_CHECK,
                            FIRST_NEWER_DATA_CHECK))
+                if any(b.get("key") == NAMES_IN_ENV for b in blockers):
+                    # The older version stops at the line in .env itself, whatever the data may be read with.
+                    self._fail(first + " %s would not start with that line in .env, and --force-downgrade does not "
+                                       "change that." % tag)
                 if not (args and getattr(args, "force_downgrade", False)):
                     self._fail(
                         first + " %s would refuse to start "

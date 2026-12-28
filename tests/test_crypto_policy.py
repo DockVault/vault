@@ -506,6 +506,21 @@ def test_only_the_listed_modules_read_the_policy_to_choose_what_to_write():
     assert list(_imports_of_the_policy(probe)), "the scan sees an import of the policy"
 
 
+def test_the_way_back_says_what_goes_with_the_names_taken_out(env):
+    """Without a call's names there are no calls. A receipt's name alone takes no call with it."""
+    def said(names):
+        env.crypto_allowed_suites = names
+        return cp.stops_going_back("0.41.0")["undo"]
+
+    calls = [name for name in cp.new_suites("0.42.0") if name in cp.call_suites()]
+    others = [name for name in cp.new_suites("0.42.0") if name not in cp.call_suites()]
+    assert calls and others
+    for name in calls:
+        assert said(name).endswith("once. Without them nobody can make a call.")
+    assert said(",".join(others)).endswith("start once.")
+    assert "nobody can make a call" in said(",".join(calls + others))
+
+
 # --------------------------------------------------------------------------- config, .env.example, dockvault.py
 
 def test_the_settings_are_configured_documented_and_written_and_kept_by_the_tool(monkeypatch):

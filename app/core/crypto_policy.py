@@ -317,11 +317,12 @@ def stops_going_back(target) -> Optional[dict]:
     if not unknown:
         return None
     setting, them = ALLOWED_SUITES.upper(), "it" if len(unknown) == 1 else "them"
+    calls = " Without them nobody can make a call." if any(name in call_suites() for name in unknown) else ""
     return {"key": "crypto-allowed-suites", "requires_at_least": max((since[name] for name in unknown), key=parse),
             "reason": f"{setting} in .env names {', '.join(unknown)}. {target} does not know {them}, and does not "
                       f"start on a list that names {them}.",
             "undo": f"Take {them} out of that line in .env, or set it to {DEFAULT}, then run python dockvault.py start "
-                    "once. Without them nobody can make a call."}
+                    f"once.{calls}"}
 
 
 def calls_allowed() -> bool:
