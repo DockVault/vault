@@ -174,7 +174,7 @@ def test_chromium_itself_sends_nothing_on_a_line_without_a_transform(two, engine
     else:
         a.wait_for_function("() => window.__left.audio > 0 && window.__left.video > 0", timeout=15000)
         # Which the page finds by the counts, and ends.
-        _ended(a, "alarm", "The call ended: something could have left this device without encryption. Call again.",
+        _ended(a, "alarm", "The call ended: somebody outside it could have heard a part of it. Call again.",
                timeout=20000)
 
 
@@ -278,7 +278,7 @@ def _nothing_was_sent(*pages):
         assert page.evaluate("() => window.__lines") <= 2
 
 
-NO_KEYS = "{}'s page sent no keys. Ask them to reload it, then call again."
+NO_KEYS = "{}'s page has a problem. Ask them to reload it, then call again."
 CHANGED = "The connection to {} was changed on the way. Call again."
 
 
@@ -837,7 +837,7 @@ def test_nothing_is_sent_past_the_worker(two):  # noqa: F811
         if a.evaluate(SOUND_SENT) == sent:
             return
     assert _tracks_off(a, since) < 6.0
-    _ended(a, "alarm", "The call ended: something could have left this device without encryption. Call again.")
+    _ended(a, "alarm", "The call ended: somebody outside it could have heard a part of it. Call again.")
 
 
 # A worker that does not hear the first (or any) message that says what the microphone's line carries.
@@ -930,7 +930,7 @@ def test_one_frame_in_a_hundred_past_the_worker_ends_the_call(two):
         };
     }""")
     _call(a, b, cid)
-    _ended(a, "alarm", "The call ended: something could have left this device without encryption. Call again.",
+    _ended(a, "alarm", "The call ended: somebody outside it could have heard a part of it. Call again.",
            timeout=30000)
     past = a.evaluate("() => window.__past")
     print("frames past the worker when it was found:", past)

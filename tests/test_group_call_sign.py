@@ -557,7 +557,7 @@ out([says({}), says({}, true), says({ wrong: 'cannot-hear' }), says({ wrong: 'ca
     says({ wrong: 'no-keys' }), says({ wrong: 'changed' })]);""")
     assert got == [[None, None, "", 1], ["No sound comes", None, "", 1],
                    ["Can't hear ben yet", None, "cannot-hear", 1], ["Can't hear ben yet", None, "cannot-hear", 1],
-                   [None, "ben's page sent no keys. Ask them to reload it, then try again.", "no-keys", 1],
+                   [None, "ben's page has a problem. Ask them to reload it, then try again.", "no-keys", 1],
                    [None, "The connection to ben was changed on the way. Try again.", "changed", 1]]
 
 
@@ -592,7 +592,7 @@ out([cards, ['cannot-hear', 'no-keys', 'changed', null].map((why) => window.Grou
                  "for anything private.", False, 0, False],
         ["vault", "No contact with the vault. Nobody hears you. Join again when it is back.", True, 1, False],
         ["worker", "The call stopped on this device. Join again.", True, 1, False],
-        ["alarm", "The call ended: something could have left this device without encryption. Join again.", True, 1,
+        ["alarm", "The call ended: somebody outside it could have heard a part of it. Join again.", True, 1,
          False]],
-        ["Can't hear ada yet", "ada's page sent no keys. Ask them to reload it, then try again.",
+        ["Can't hear ada yet", "ada's page has a problem. Ask them to reload it, then try again.",
          "The connection to ada was changed on the way. Try again.", ""]]

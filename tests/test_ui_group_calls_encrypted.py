@@ -337,7 +337,7 @@ def test_a_side_that_gave_up_and_gets_the_old_offer_again_has_new_keys(crew):  #
 
 # ---- a vault that changes what it passes on
 
-NO_KEYS = "{}'s page sent no keys. Ask them to reload it, then try again."
+NO_KEYS = "{}'s page has a problem. Ask them to reload it, then try again."
 CHANGED = "The connection to {} was changed on the way. Try again."
 SECOND_SOUND = r"""
     const [top, ...parts] = s.sdp.split(/^(?=m=)/m);

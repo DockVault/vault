@@ -129,7 +129,7 @@ out([ada.to('ben'), ada.call.grid.dataset.count, ada.tile('ben').dataset.wrong, 
      note.firstChild.textContent, ada.tile('ben').querySelector('.group-call-weak').hidden, !!id('group-call-waiting')]);""")
     # Nothing is waited for: the call is there at once, and says it.
     assert got == [None, "2", "no-keys", False,
-                   "ben's page sent no keys. Ask them to reload it, then try again.", True, False]
+                   "ben's page has a problem. Ask them to reload it, then try again.", True, False]
 
 
 def test_what_is_told_while_the_join_is_on_its_way_is_not_lost():
@@ -708,7 +708,7 @@ await rest(20);
 await window.GroupCalls.reset();
 out([good, paused, unsent, linked, asked, ada.toasts.at(-1).includes('is showing their screen'),
      there, document.body.contains(call.sign.aloud)]);""")
-    nobody = "Paused: waiting for new keys. Nobody hears you."
+    nobody = "Paused for a moment. Nobody hears you."
     assert got == [["", ""], [nobody, nobody], "What you send does not go out. The others may not hear you.", True, 0,
                    True, True, False]
 

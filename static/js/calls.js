@@ -1458,10 +1458,10 @@
     }
 
     const WHY_ENDED = {
-        'no-keys': (name) => `${name}'s page sent no keys. Ask them to reload it, then call again.`,
+        'no-keys': (name) => `${name}'s page has a problem. Ask them to reload it, then call again.`,
         changed: (name) => `The connection to ${name} was changed on the way. Call again.`,
         worker: () => 'The call stopped on this device. Join again.',
-        alarm: () => 'The call ended: something could have left this device without encryption. Call again.',
+        alarm: () => 'The call ended: somebody outside it could have heard a part of it. Call again.',
         'old-callee': (name) => `${name}'s page is from before the update. Ask them to reload it, then call again.`,
         'old-caller': () => 'This page is from before the update. Reload it, then call again.',
     };

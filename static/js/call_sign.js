@@ -231,8 +231,7 @@
         buildStrip() {
             const strip = el('div', 'call-strip');
             this.sign = withId(el('span', 'call-top-secure'), 'call-sign');
-            this.sign.title = 'Your browser encrypts sound, pictures and screens. Check this call to make sure that '
-                + 'nobody swapped the keys.';
+            this.sign.title = 'Check this call to make sure that nobody else is listening.';
             this.signText = el('span');
             this.sign.append(icon('lock'), this.signText);
             this.checked = withId(el('span', 'call-checked'), 'call-checked');

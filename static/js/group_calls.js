@@ -378,8 +378,7 @@
     // Group calls are a preview: said beside the start buttons and on the card.
     function previewMark() {
         const m = el('span', 'group-call-preview', 'Preview');
-        m.title = 'Group calls are a preview. Without a media server at most 6 people can take part, and each one '
-            + 'sends their sound and picture to every other one.';
+        m.title = 'Group calls are a preview. Without a media server, up to 6 people can take part.';
         return m;
     }
 

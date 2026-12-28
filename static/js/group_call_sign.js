@@ -41,7 +41,7 @@
         vault: { text: 'No contact with the vault. Nobody hears you. Join again when it is back.', again: true },
         worker: { text: 'The call stopped on this device. Join again.', again: true },
         alarm: {
-            text: 'The call ended: something could have left this device without encryption. Join again.', again: true,
+            text: 'The call ended: somebody outside it could have heard a part of it. Join again.', again: true,
         },
         // Of somebody who waited outside and did not come in.
         gone: { text: 'This call has ended.' },
@@ -52,15 +52,15 @@
     // What is wrong between this page and one person, on their tile.
     const WRONG = Object.freeze({
         'cannot-hear': (name) => `Can't hear ${name} yet`,
-        'no-keys': (name) => `${name}'s page sent no keys. Ask them to reload it, then try again.`,
+        'no-keys': (name) => `${name}'s page has a problem. Ask them to reload it, then try again.`,
         changed: (name) => `The connection to ${name} was changed on the way. Try again.`,
         'out-of-step': (name) => `${name} is out of step`,
     });
 
     // What is wrong for the whole call, on its way through a media server.
     const WHOLE = Object.freeze({
-        paused: 'Paused: waiting for new keys. Nobody hears you.',
-        'no-secret': 'New keys do not arrive. The others may not hear you.',
+        paused: 'Paused for a moment. Nobody hears you.',
+        'no-secret': 'This call is not connected to everybody. The others may not hear you.',
         'out-of-step': 'Your page is out of step. The others may not hear you.',
         'no-sound': 'No sound comes through the media server.',
         'not-sent': 'What you send does not go out. The others may not hear you.',
@@ -392,8 +392,7 @@
         build() {
             const strip = el('div', 'call-strip');
             this.sign = withId(el('span', 'call-top-secure'), 'group-call-sign');
-            this.sign.title = 'Your browser encrypts sound, pictures and screens. Check this call to make sure that '
-                + 'nobody swapped the keys.';
+            this.sign.title = 'Check this call to make sure that nobody else is listening.';
             this.signText = el('span');
             this.sign.append(icon('lock'), this.signText);
             this.checked = withId(polite(el('span', 'call-checked')), 'group-call-checked');

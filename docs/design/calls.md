@@ -732,10 +732,10 @@ way.
 
 | What | Said |
 |---|---|
-| A key or a half is missing | "Ben's page sent no keys. Ask them to reload it, then call again." |
+| A key or a half is missing | "Ben's page has a problem. Ask them to reload it, then call again." |
 | A text was changed; or another key or certificate was put in before anything flowed, and nothing right came within 5 s | "The connection to Ben was changed on the way. Call again." |
 | The worker did not load, broke, or gave no sign of life twice (asked every 2 s); a track that is wanted is not on its way after four such times, or the browser did not say for as long what it sent | "The call stopped on this device. Join again." |
-| The browser counts more sent than the worker sealed | "The call ended: something could have left this device without encryption. Call again." |
+| The browser counts more sent than the worker sealed | "The call ended: somebody outside it could have heard a part of it. Call again." |
 
 The counts are compared every two seconds for as long as the call lasts, as totals, so one frame in many that went past
 the worker is found too. Firefox counts a picture as sent when it was made, a moment before the worker has it; so
@@ -798,7 +798,7 @@ the connection to that person, and their tile says so:
 | What | Said on the tile |
 |---|---|
 | Nothing of theirs opens for longer than a new connection takes | "Can't hear tom yet" |
-| A key or a half is missing | "tom's page sent no keys. Ask them to reload it, then try again." |
+| A key or a half is missing | "tom's page has a problem. Ask them to reload it, then try again." |
 | A text was changed | "The connection to tom was changed on the way. Try again." |
 
 When the worker breaks or the counts do not fit, this tab leaves the call and says why.
