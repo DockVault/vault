@@ -317,6 +317,10 @@ code { background: color-mix(in srgb, var(--brand-secondary) 12%, var(--surface-
 .btn-success:hover:not(:disabled) { filter: brightness(1.06); box-shadow: var(--shadow-md); }
 .btn-warning { background: var(--warning); color: #fff; }
 .btn-warning:hover:not(:disabled) { filter: brightness(1.06); box-shadow: var(--shadow-md); }
+/* The dark theme's red, green and amber are bright: white on them could not be read. */
+[data-theme="dark"] .btn-danger,
+[data-theme="dark"] .btn-success,
+[data-theme="dark"] .btn-warning { color: #0b1220; }
 
 .btn-sm { padding: .4rem .7rem; font-size: var(--text-xs); border-radius: var(--radius-sm); }
 .btn-lg { padding: .75rem 1.25rem; font-size: var(--text-base); }

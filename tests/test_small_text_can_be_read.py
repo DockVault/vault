@@ -95,6 +95,24 @@ def test_the_count_on_the_bell_reads(sheet, theme):
     assert _contrast(_ink(CSS["components.css"], ".notif-badge", theme), red) >= 4.5
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("sheet", ["redesign.css", "ui-v2.css"])
+def test_the_words_on_a_red_a_green_and_an_amber_button_read(sheet, theme):
+    """"Delete" was white on the dark theme's bright red (2.77:1), "Invalidate" on its amber (1.67:1)."""
+    css = re.sub(r",\s*\n", ", ", CSS[sheet])                              # one rule for several buttons, on one line
+    fills = _backgrounds(CSS[sheet], theme)["slate"]
+    filled = {name: colour for name, colour in (("danger", "error"), ("success", "success"), ("warning", "warning"))
+              if re.search(rf"^\.btn-{name}\s*\{{ background: var\(--{colour}\);", css, re.M)}
+    assert {"danger", "success"} <= set(filled)                          # Console v2's amber one is only tinted
+    for name, colour in filled.items():
+        ink = "#ffffff"
+        for dark, asked, body in re.findall(r'^(\[data-theme="dark"\] )?(\.btn-[^{]*)\{([^}]*)\}', css, re.M):
+            said = re.search(r"(?:^|[;\s])color:\s*(#[0-9a-f]{3,6})\b", body)
+            if said and f".btn-{name}" in re.split(r"[\s,]+", asked) and (theme == "dark" or not dark):
+                ink = "#ffffff" if said.group(1) == "#fff" else said.group(1)
+        assert _contrast(ink, fills[colour]) >= 4.5, name
+
+
 def test_the_public_pages_wear_the_same_greys_as_the_app():
     for theme in ("light", "dark"):
         ours, theirs = _backgrounds(CSS["ui-v2.css"], theme)["slate"], _backgrounds(CSS["tokens.css"], theme)["slate"]
