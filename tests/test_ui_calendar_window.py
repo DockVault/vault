@@ -424,7 +424,7 @@ def test_a_series_is_shown_at_the_time_that_comes_next(win, people):
 
 def test_going_back_from_finding_a_time_ends_it(win):
     win.page.evaluate("""() => { const { mount } = window.CalendarFind; window.ended = 0;
-        window.CalendarFind = { mount: (...all) => { const find = mount(...all);
+        window.CalendarFind = { ...window.CalendarFind, mount: (...all) => { const find = mount(...all);
             return { ...find, close: () => { window.ended += 1; find.close(); } }; } }; }""")
     win.open("ada")
     win.invite("bob")
@@ -2697,6 +2697,25 @@ def test_an_event_ends_early_and_one_press_turns_it_off(win, people):
     win.open("ada")
     expect(win.box.get_by_label("To", exact=True)).to_have_value("10:00")
     expect(win.box.get_by_label(re.compile("minutes early"))).to_be_hidden()
+
+
+@pytest.mark.parametrize("pause, offered", [
+    (0, [15, 30, 45, 60, 90, 120, 180]), (5, [10, 25, 40, 55, 85, 115, 175]), (15, [15, 30, 45, 75, 105, 165])])
+def test_where_a_time_is_looked_for_the_lengths_are_those_of_this_person_s_events(win, pause, offered):
+    """25, 55 and 85 minutes stood there though their events do not end early. Mutations: the person's choice is not
+    asked, the length the event has is not among them: caught."""
+    win.habits = {"pause": pause}
+    win.open("ada")
+    win.invite("bob")
+    win.press("Find a time when everybody can")
+    length = win.box.get_by_label("How long")
+    said = "(field) => [...field.options].map((one) => Number(one.value))"
+    assert length.evaluate(said) == offered
+    expect(length).to_have_value(str(60 - pause))
+    win.press("Go back")
+    win.box.get_by_label("To", exact=True).fill("10:20")
+    win.press("Find a time when everybody can")
+    assert length.evaluate(said) == sorted({*offered, 80})
 
 
 def test_a_vote_is_about_times_as_long_as_was_chosen(win, people):

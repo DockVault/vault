@@ -11,9 +11,10 @@
  * the zone of who asks. Somebody whose times cannot be seen is never counted as free or busy. A time in somebody's
  * night is never offered, unless they work then; it can still be chosen by hand.
  *
- * Options of mount: people [{ id, name }], me, zone, day, minutes, lengths, from and to (working hours as minutes of
- * the day), working, now, ask({ people, from, to }) with seconds, take({ at, minutes }), and
- * vote([at, ...], minutes) where a vote can be asked for instead; foot, an element of the caller's for the two buttons.
+ * Options of mount: people [{ id, name }], me, zone, day, minutes, lengths (LENGTHS where none are given; `minutes` is
+ * always among those offered), from and to (working hours as minutes of the day), working, now,
+ * ask({ people, from, to }) with seconds, take({ at, minutes }), and vote([at, ...], minutes) where a vote can be asked
+ * for instead; foot, an element of the caller's for the two buttons.
  */
 (function () {
     'use strict';
@@ -26,6 +27,7 @@
     const APART = 8;                            // two times offered on one day are two hours apart
     const NEAR = 4;                             // and one hour where somebody asks for more
     const MANY = 10;                            // what is offered then, as many as a vote has room for
+    const LENGTHS = [15, 30, 45, 60, 90, 120, 180];
     const [FREE, UNSURE, BUSY] = [0, 1, 2];
     const NIGHT = [1320, 420];                  // from ten in the evening to seven in the morning
 
@@ -162,7 +164,7 @@
 
     function mount(root, options) {
         const o = {
-            minutes: 55, lengths: [15, 25, 30, 45, 55, 60, 85, 90, 120, 180], from: 540, to: 1020, working: true,
+            minutes: 60, lengths: LENGTHS, from: 540, to: 1020, working: true,
             now: () => Date.now(), ...options,
         };
         const today = () => T.local(o.now(), o.zone).day;
@@ -480,5 +482,5 @@
         };
     }
 
-    window.CalendarFind = Object.freeze({ times, mount });
+    window.CalendarFind = Object.freeze({ times, mount, LENGTHS });
 }());

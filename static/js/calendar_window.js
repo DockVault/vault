@@ -1387,6 +1387,8 @@
             find = window.CalendarFind.mount(box, {
                 people: form.people(), me: me.id, zone: O.zone, day: (span && span.day) || T.local(now(), O.zone).day,
                 minutes: form.minutes(), from: O.habits.from, to: O.habits.to, working: O.habits.working, now, foot,
+                // Whose events end early is offered lengths that do, and nobody else.
+                lengths: window.CalendarFind.LENGTHS.map((minutes) => F.shorter(minutes, O.habits.pause)),
                 ask,
                 take: (what) => { W.back(); form.setTime(what); },
                 ...(!votes ? {} : { vote: (times, minutes) => { W.back(); form.setVote(times, minutes); } }),

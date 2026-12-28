@@ -128,7 +128,8 @@ def show(page, items=None, now: str = NOW, skin: str = "v2", theme: str = "light
 
 
 def show_find(page, people: list, answers: dict, now: str = NOW, skin: str = "v2", theme: str = "light", **options):
-    """Opens the search for a time. ``answers``: what the server says of each id, or a sentence it refuses with."""
+    """Opens the search for a time, for whoever's events end five minutes early. ``answers``: what the server says of
+    each id, or a sentence it refuses with."""
     _open(page, skin, theme)
     page.wait_for_function("() => window.CalendarFind")
     page.evaluate("""([people, answers, now, options]) => {
@@ -147,7 +148,8 @@ def show_find(page, people: list, answers: dict, now: str = NOW, skin: str = "v2
             take: (what) => window.told.push(['take', what]),
             vote: (what) => window.told.push(['vote', what]),
             ...options });
-    }""", [people, answers, at(*now.split("T")), {"zone": ZONE, "me": "ana", "day": "2027-01-21", **options}])
+    }""", [people, answers, at(*now.split("T")), {"zone": ZONE, "me": "ana", "day": "2027-01-21", "minutes": 55,
+                                                    "lengths": [25, 55, 120], **options}])
 
 
 def show_vote(page, event: dict, now: str = NOW, skin: str = "v2", theme: str = "light", **options):
