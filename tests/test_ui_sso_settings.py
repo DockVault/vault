@@ -273,7 +273,7 @@ def test_who_may_sign_in_is_set_on_its_own_page_and_a_rule_the_server_holds_is_s
     by_itself = page.locator("#sso-quiet")
     expect(by_itself).not_to_be_checked()
     expect(page.locator("#sso-page-sessions")).to_contain_text("It is not for computers people share")
-    expect(page.locator("#sso-page-sessions")).to_contain_text("only where the vault trusts the provider's second factor")
+    expect(page.locator("#sso-page-sessions")).to_contain_text("unless the vault trusts the provider's second factor")
     assert saved["policy"]["sso_quiet_sign_in"] is False
     by_itself.check()
     page.click("#sso-save")

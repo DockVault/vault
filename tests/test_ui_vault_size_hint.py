@@ -18,7 +18,7 @@ from playwright.sync_api import Page, expect
 pytestmark = pytest.mark.ui
 
 NOTE = "#vault-size-avail"
-CLAUSE = "you can change it later"
+CLAUSE = "You can change it later"
 BASE = "The most this vault may hold."
 # The NEGATIVE assertions match on "later" rather than the exact clause. The previous wording was
 # "changeable later in policies", so an exact-clause check would have passed against the old build
