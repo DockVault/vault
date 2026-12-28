@@ -254,6 +254,33 @@ def test_the_search_beside_the_chats_and_the_one_at_the_top_show_the_photo_and_t
     assert errors == []
 
 
+def test_a_full_name_that_says_contact_is_not_the_label_contact(page: Page, world, errors):
+    """At the top a contact has the label "Contact", as on the card. Whoever only writes the word into their full name
+    has the word in the name and no label. Mutation: the label written behind the name as text: no label is found."""
+    nadia, wrote = world["nadia"]["_username"], f"{FULL} \u00b7 Contact"
+    said = {"contact": False}
+
+    def answer(route):
+        got = route.fetch()
+        body = got.json()
+        for person in body.get("people") or []:
+            person.update(full_name=wrote, contact=said["contact"])
+        route.fulfill(response=got, json=body)
+
+    _login(page, world["ada"]["_username"], world["ada"]["_password"])
+    page.route(re.compile(r"/search\?"), answer)
+    person = page.locator('#topsearch-results .topsearch-item[data-kind="person"]')
+    page.click("#topsearch-input")
+    page.keyboard.type(nadia)
+    expect(person.locator("bdi")).to_have_text(wrote, timeout=10000)
+    expect(person.locator(".person-card-tag")).to_have_count(0)
+    said["contact"] = True
+    page.fill("#topsearch-input", "")
+    page.fill("#topsearch-input", nadia[:-1])
+    expect(person.locator(".person-card-tag")).to_have_text("Contact", timeout=10000)
+    assert errors == []
+
+
 def test_a_contact_and_a_request_show_the_face(page: Page, admin, world, errors):
     """Whoever asks to be a contact is shown with the photo, and so is a contact; the person asked is a name alone."""
     cleo = admin.create_user(username=unique("cleo"), role="user")

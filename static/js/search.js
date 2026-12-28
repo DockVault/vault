@@ -265,10 +265,11 @@
         const full = p.full_name && p.full_name !== p.username ? p.full_name : '';
         const said = presenceWords(p) || (p.contact ? 'Contact' : '');
         if (full || said) {
-            const sub = el('span', 'topsearch-item-sub');
+            const sub = el('span', 'topsearch-item-sub topsearch-item-who');
             // In its own direction: a name written from right to left leaves the words after it where they are.
-            if (full) sub.append(el('bdi', null, full), said ? ' · ' : '');
-            sub.append(said);
+            if (full) sub.append(el('bdi', null, full));
+            // The vault's own word is a label, as on the card: a full name that ends in "Contact" does not look like one.
+            if (said) sub.append(el('span', 'person-card-tag', said));
             text.appendChild(sub);
         }
         row.append(av, text);
