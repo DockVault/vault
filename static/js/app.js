@@ -13893,11 +13893,12 @@ const _ACCOUNT_TARGET = /^#profile(?:\/([a-z-]{1,20}))?$/;
 // sealed, so a notice can only name it by id). The id is matched in full before it is used.
 const _NOTIF_VAULT_TARGET = /^#vault\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 // A target that names a tab, or an item, inside a page, as the expiry reminders and the dashboard's
-// Needs-attention lane use: "#shared/by-me", "#notes/shared", "#uploadlinks/drops" (each with an optional
-// item id after it) and "#vault/<vault id>/public-links" (optionally with a link id). Each piece is matched
+// Needs-attention lane use: "#shared/by-me", "#notes/shared", "#notes/received", "#uploadlinks/drops" (each with an
+// optional item id after it) and "#vault/<vault id>/public-links" (optionally with a link id). Each piece is matched
 // in full before use, and an id only ever selects an element the page has drawn itself.
 const _UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const _TAB_TARGET = new RegExp('^#(shared/by-me|notes/shared|uploadlinks/drops)(?:/(' + _UUID_PATTERN + '))?$');
+const _TAB_TARGET = new RegExp('^#(shared/by-me|notes/shared|notes/received|uploadlinks/drops)(?:/('
+    + _UUID_PATTERN + '))?$');
 // A line about an event of the calendar opens it: "#calendar/" and its id.
 const _EVENT_TARGET = new RegExp('^#calendar/(' + _UUID_PATTERN + ')$');
 const _VAULT_LINKS_TARGET = new RegExp('^#vault/(' + _UUID_PATTERN + ')/public-links(?:/(' + _UUID_PATTERN + '))?$');
@@ -13959,12 +13960,13 @@ async function openAppTarget(target) {
             navigateToSection('shared');
             switchSharedTab('by-me');
             if (id) _flashWhenDrawn('#shared-by-me-list [data-share-id="' + id + '"]');
-        } else if (tab[1] === 'notes/shared') {
-            state.notesTab = 'shared';
-            try { localStorage.setItem('notesTab', 'shared'); } catch (_) {}
+        } else if (tab[1] !== 'uploadlinks/drops') {
+            state.notesTab = tab[1] === 'notes/shared' ? 'shared' : 'received';
+            try { localStorage.setItem('notesTab', state.notesTab); } catch (_) {}
             navigateToSection('notes');
             renderNotes();
-            if (id) _flashWhenDrawn('#notes-tab-shared [data-link-id="' + id + '"]');
+            if (id) _flashWhenDrawn('#notes-tab-shared [data-link-id="' + id + '"], #notes-tab-received [data-note-id="'
+                + id + '"]');
         } else {
             navigateToSection('uploadlinks');
             const drops = document.querySelector('#uploadlinks-section [data-rc-tab="vaults"]');
@@ -14173,6 +14175,8 @@ function _showBell(on) {
 async function onNotifClick(n) {
     if (!n.is_read) await markNotifRead(n.id);
     _showBell(false);
+    // The notice of a note somebody sent names the Notes page alone; the note stands under "Sent to me" there.
+    if (n.type === 'note_received' && n.target === '#notes') { await openAppTarget('#notes/received'); return; }
     if (await openAppTarget(n.target)) return;
     if (n.target && typeof window.openNotifTarget === 'function') {
         // A target that carries another id (static/js/compliance.js).

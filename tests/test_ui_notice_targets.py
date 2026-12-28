@@ -75,6 +75,11 @@ function loadLogSettings() {} function setupShareTagsUI() {} function loadShareT
 function setupAccountsPolicyUI() {} function refreshAccountsPolicyUI() {}
 const settle = (ms) => new Promise((r) => setTimeout(r, ms));
 const state = {};
+const kept = {};
+global.localStorage = { setItem: (key, value) => { kept[key] = value; } };
+function renderNotes() { went.push('drawn: ' + state.notesTab); }
+function markNotifRead(id) { went.push('read: ' + id); }
+function _showBell(on) { went.push('bell: ' + on); }
 const tabs = () => ({
     section: Object.keys(sections).filter((k) => sections[k].classList.contains('active')),
     tab: document.querySelectorAll('.settings-tab-content').filter((c) => c.classList.contains('active')).map((c) => c.id),
@@ -92,7 +97,7 @@ def _node(scenario):
     assert node, "Node is required: the page's own code must not be skipped"
     code = "\n".join([_const(c) for c in CONSTS]
                      + [_function(n) for n in ("_markCurrentTab", "setupSettingsTabs", "_flashWhenDrawn",
-                                               "_openSettingsTab", "openAppTarget")])
+                                               "_openSettingsTab", "openAppTarget", "onNotifClick")])
     script = (PRELUDE + code + "\n(async () => {\n" + scenario
               + "\n})().catch((e) => { print('FAILED ' + e.stack); process.exit(1); });\n")
     done = subprocess.run([node, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=60,
@@ -172,6 +177,24 @@ out({ understood, went, now: tabs(), looked, more: looks - looked });
     assert got["went"] == ["refused settings"]
     assert got["now"] == {"section": ["dashboard"], "tab": ["settings-tab-general"], "button": ["general"]}
     assert got["looked"] > 1 and got["more"] == 0
+
+
+def test_the_notice_of_a_note_somebody_sent_opens_the_list_where_it_stands():
+    """Its target names the Notes page alone, also in notices from before; every other notice of that page, and the
+    page itself, open it as it was left. Mutations: the page opened by the target alone, by every notice of it."""
+    got = _node(r"""
+const pressed = async (n) => { went.length = 0; delete state.notesTab; await onNotifClick(n);
+    return [went.slice(), state.notesTab || '', kept.notesTab || '']; };
+const sent = await pressed({ id: 'a', type: 'note_received', target: '#notes' });
+const other = await pressed({ id: 'b', is_read: true, type: 'system', target: '#notes' });
+const id = '0a1b2c3d-0a1b-0a1b-0a1b-0a1b2c3d4e5f';
+const by = [await openAppTarget('#notes/shared/' + id), state.notesTab,
+    await openAppTarget('#notes/received/' + id), state.notesTab, await openAppTarget('#notes/nowhere')];
+out({ sent, other, by });
+""")
+    assert got["sent"] == [["read: a", "bell: false", "notes", "drawn: received"], "received", "received"]
+    assert got["other"] == [["bell: false", "notes"], "", "received"]
+    assert got["by"] == [True, "shared", True, "received", False]
 
 
 def test_other_targets_still_lead_where_they_did():

@@ -101,11 +101,17 @@ def test_a_note_goes_to_somebody_who_reads_it_and_keeps_it_for_themselves(ann, d
     said = bobs.get("/notifications").text
     assert f"{name} sent you a note" in said and title not in said and WORDS not in said
 
+    # The notice in the bell opens the list where the note stands, from another page than Notes.
+    his.page.click('.sidebar-item[data-section="dashboard"]')
+    expect(his.page.locator("#dashboard-section")).to_be_visible()
     his.page.reload()
     expect(his.page.locator("#dashboard-screen")).to_be_visible(timeout=20000)
-    his.notes()
+    his.page.click("#notif-btn")
+    his.page.locator("#notif-list .notif-item", has_text=f"{name} sent you a note").first.click()
     his.passphrase()
-    card = received(his)
+    card = his.page.locator("#notes-received-list .card")
+    expect(card).to_be_visible(timeout=20000)
+    expect(his.page.locator('[data-notes-tab="received"]')).to_have_class("tab-btn active")
     expect(card).to_contain_text(f"{WORDS} for you", timeout=20000)
     expect(card).to_contain_text(title)
     expect(card.locator(".note-sent-from")).to_contain_text(name)
