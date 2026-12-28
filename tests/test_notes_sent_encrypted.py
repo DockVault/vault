@@ -259,6 +259,36 @@ def test_of_somebody_out_of_reach_nothing_is_said_but_of_whoever_sent_a_note_tha
     assert look(town, town.ben, town.ann) == [{**NOTHING, "id": str(town.ann)}]
 
 
+def test_that_an_administrator_changed_an_account_is_said_only_of_people_one_could_choose(town, monkeypatch):
+    """As the share dialog says it (GET /ecc/users/{id}/public-key). Mutations: said of everybody who can be sent a
+    note; not of a contact in another department; to somebody from outside: caught."""
+    changed = lambda: look(town, town.ann, town.ben)[0]["registered_after_admin_change"]  # noqa: E731
+    with town.factory() as db:
+        db.query(m.UserKeyPair).filter_by(user_id=town.ben).update({"registered_after_admin_change": True})
+        db.commit()
+    assert changed() is True
+    monkeypatch.setattr(api, "_directory_search_scope", lambda _db: "same_department")
+    (ben,) = look(town, town.ann, town.ben)
+    assert (ben["may"], ben["key_sha384"], ben["registered_after_admin_change"]) == (True, town.keys[town.ben], None)
+    with town.factory() as db:
+        first, second = contacts.ordered(town.ann, town.ben)
+        db.add(m.Contact(user_a_id=first, user_b_id=second))
+        db.commit()
+    assert changed() is True
+    monkeypatch.setattr(contacts, "may_use", lambda _user: contacts.NOT_FOR_EXTERNAL)
+    assert changed() is None
+
+
+def test_once_a_copy_is_among_ones_own_notes_its_sender_is_nobody_again(town, monkeypatch):
+    """Nothing there needs their key any more. Mutation: a note that was added counted as well: caught."""
+    one, copy = sent(town)
+    monkeypatch.setattr(contacts, "may_reach", lambda *_a, **_k: set())
+    assert look(town, town.ben, town.ann)[0]["name"] == "ann"
+    assert add(town, one, revision=1, was_sha256=digest(copy["sealed"]),
+               sealed=sn.sealed(key_sha384=town.keys[town.ben]))[0] == 200
+    assert look(town, town.ben, town.ann) == [{**NOTHING, "id": str(town.ann)}]
+
+
 def test_keys_are_asked_a_few_at_a_time_and_are_counted(town):
     """Mutations: no limit, an open one when nobody can count, a temporary credential answered: caught."""
     asked = lambda *people: ask(town, town.ann, "POST", "/notes/public-keys", people=[str(p) for p in people])  # noqa: E731

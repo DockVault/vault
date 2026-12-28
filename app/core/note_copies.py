@@ -40,27 +40,33 @@ def key_of(db, user_id) -> Optional[str]:
     return found and _name_of(found[1])
 
 
-def people(db, me, ids: Sequence) -> List[Dict]:
+def people(db, me, ids: Sequence, *, scope: Optional[str] = None) -> List[Dict]:
     """What ``me``'s browser needs to know of each of ``ids``, in one look at that person: ``may``, whether ``me`` may
-    send them a note, and of those, and of whoever sent ``me`` an encrypted note they still have, the name and the
-    public encryption key, null for somebody without one. Of anybody else nothing, for every reason alike. Whether a
-    key was set up soon after an administrator changed the account (as the share dialog shows it) is said of the
-    people ``me`` may send to."""
+    send them a note, and of those, and of whoever sent ``me`` an encrypted note that still waits under "Sent to me",
+    the name and the public encryption key, null for somebody without one. Of anybody else nothing, for every reason
+    alike. Whether a key was set up soon after an administrator changed the account (as the share dialog shows it) is
+    said of the people ``me`` may send to and could choose there: their contacts, and those the deployment's ``scope``
+    of the people search (directory_search_scope) has for them. Nobody from outside chooses anybody."""
     from app.core import contacts
     from app.core.models import Note, User
     ids = list(dict.fromkeys(ids))
-    may = contacts.may_reach(db, me, ids, contacts.policy(db), standing=True) - {str(me.id)}
+    policy = contacts.policy(db)
+    may = contacts.may_reach(db, me, ids, policy, standing=True) - {str(me.id)}
+    shown = set() if contacts.may_use(me) else contacts.may_reach(
+        db, me, may, policy, standing=True, scope=scope, exempt=contacts.contact_exists(me.id, User.id))
     sent = {str(row[0]) for row in db.query(Note.sent_from_user_id).filter(
-        Note.owner_id == me.id, Note.sealed_at.isnot(None), Note.sent_from_user_id.in_(ids)).distinct()}
+        Note.owner_id == me.id, Note.sealed_at.isnot(None), Note.adopted.is_(False),
+        Note.sent_from_user_id.in_(ids)).distinct()}
     known = [one for one in ids if str(one) in may or str(one) in sent]
     names = {row.id: row.username for row in db.query(User.id, User.username).filter(User.id.in_(known))} \
         if known else {}
     keys = _keys(db, known)
     found = []
     for one in ids:
-        to, (pair, point) = str(one) in may, keys.get(one, (None, None))
-        found.append({"id": str(one), "may": to, "name": names.get(one),
+        pair, point = keys.get(one, (None, None))
+        found.append({"id": str(one), "may": str(one) in may, "name": names.get(one),
                       "public_key": base64.b64encode(point).decode("ascii") if point else None,
                       "key_sha384": _name_of(point) if point else None,
-                      "registered_after_admin_change": pair.registered_after_admin_change if point and to else None})
+                      "registered_after_admin_change":
+                          pair.registered_after_admin_change if point and str(one) in shown else None})
     return found

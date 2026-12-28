@@ -26797,7 +26797,7 @@ async def note_public_keys(
     if not allowed:
         raise HTTPException(status_code=429, detail="Too many requests; please slow down.",
                             headers={"Retry-After": str(retry_after_seconds(reset, note_copies.WINDOW))})
-    return {"people": note_copies.people(db, current_user, body.people)}
+    return {"people": note_copies.people(db, current_user, body.people, scope=_directory_search_scope(db))}
 
 
 @app.post("/notes")
