@@ -434,6 +434,21 @@
             return to.sort((a, b) => (a.id < b.id ? -1 : 1));
         }
 
+        // What somebody answered while they had no key is the vault's word alone, and nobody is asked about it when a
+        // time is taken (onlySaid). It is no more than that once the event is wrapped for a key of theirs (`to`): no
+        // note of it ever comes. So what they had answered by then is remembered, as marks.
+        const saidName = (event, id) => `said ${event.organiser} ${event.id} ${id}`;
+        const saidMark = async (event, id, { time, number, answer: word }) => markOf(
+            await keys.hashOf(JSON.stringify([event.id, id, time, number, word])));
+        async function keepSaid({ event, list }, to) {
+            for (const { id, answers } of event.people) {
+                const gets = to.some((one) => one.id === id && one.sha384);
+                if (!gets || !list || list[id] !== null || !(answers || []).length) continue;
+                remember.set(saidName(event, id), { marks: await Promise.all(
+                    answers.map((its) => saidMark(event, id, its))) });
+            }
+        }
+
         // ---- saving ----
 
         // An event as it is to be: { id, base, words, people, readers, quiet }. Asks what there is to ask of it, and
@@ -450,6 +465,7 @@
             const without = readers !== 'nobody' ? []
                 : to.filter((one) => !one.sha384 && !had.includes(one.id)).map((one) => one.id);
             return async () => {
+                if (event) await keepSaid(base, to);
                 const number = event ? event.revision + 1 : 1;
                 const savedAt = now();
                 const all = to.map((person) => person.id);
@@ -759,6 +775,7 @@
             if (asks.length) return { asks };
             const to = all.filter((one) => one.id !== me && one.sha384);
             if (!to.length) return { id: event.id };
+            await keepSaid(sheet, to);
             const wraps = await keys.again('event', { text: event.text, key: event.key, sender: event.sender_key },
                 placeOf(event), to);
             const hashes = { ...sheet.list, ...Object.fromEntries(to.map((one) => [one.id, one.sha384])) };
@@ -938,19 +955,25 @@
         /*
          * Before the time `start` of a vote is taken: whose vote on it is the vault's word alone, because the note says
          * something else, cannot be opened, or is not there although they have a key. Of somebody without a key, as the
-         * organiser's own list says, there is never more than the vault's word; without that list nobody is one.
+         * organiser's own list says, there is never more than the vault's word; without that list nobody is one. That
+         * stays so for what they answered before the event was wrapped for a key of theirs. A note under a key they set
+         * up since the list was made tells no less than none, so nobody is asked about it either.
          */
         async function onlySaid(sheet, start) {
             const { event, list } = sheet;
             const all = await notes(sheet);
             const valid = (its) => Boolean(its) && its.revision >= event.asked_revision;
-            return event.people.filter(({ id }) => id !== event.organiser).filter(({ id }) => {
+            const out = [];
+            for (const { id } of event.people.filter((one) => one.id !== event.organiser)) {
                 const its = [start, ALL].map((time) => answerOf(event, id, time)).find(valid);
-                if (!its) return false;
+                if (!its) continue;
                 const note = all.find((one) => one.person === id && one.time === its.time);
-                return note ? Boolean(note.why || note.differs || note.older || note.unproved)
-                    : !(list && list[id] === null);
-            }).map(({ id }) => id);
+                const keyless = Boolean(list) && list[id] === null;
+                const { marks = [] } = (!note && !keyless && remember.get(saidName(event, id))) || {};
+                if (note ? note.why || note.differs || note.older || (note.unproved && !keyless)
+                    : !keyless && !marks.includes(await saidMark(event, id, its))) out.push(id);
+            }
+            return out;
         }
         async function openNote(sheet, note, own) {
             const { event, words: its } = sheet;

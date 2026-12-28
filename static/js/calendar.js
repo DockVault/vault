@@ -7,8 +7,9 @@
  *
  * What this browser remembers, for each account by itself: of each event the last number and the beginning of its hash,
  * so that an older state shown again is noticed, and whether administrators could read it; and whose key this person
- * said yes to or somebody's events came with, as the account's id and the key's hash. No name, no word and no time of
- * an event. It stays at a sign-out: what a server could have emptied by ending the session would notice nothing.
+ * said yes to or somebody's events came with, as the account's id and the key's hash; and the beginnings of hashes of
+ * what people without a key had answered by the time an event was wrapped for one. No name, no word and no time of an
+ * event. It stays at a sign-out: what a server could have emptied by ending the session would notice nothing.
  */
 (function () {
     'use strict';

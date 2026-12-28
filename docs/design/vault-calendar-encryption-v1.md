@@ -487,9 +487,10 @@ differ, no note is written.
   number it saw and which text, and shows a lower number, or the same with another text, as such. For an event it also
   remembers whether the server had a copy of its key, and says so when a later revision has one and none before it had.
   For each organiser it remembers the hashes of the last eight keys their events came with, and of each person's key
-  whether this person said yes or no to it. It keeps all of this in the browser, also over a sign-out, by the id; an id
-  that is not in the one spelling it has here is refused. For each answer it remembers the last number and which note
-  as well, for as long as the page is open.
+  whether this person said yes or no to it. Of somebody who had no key it remembers what they had answered by the time
+  the event was wrapped for one, as the first 32 hex digits of a hash of event, person, time, number and answer. It
+  keeps all of this in the browser, also over a sign-out, by the id; an id that is not in the one spelling it has here
+  is refused. For each answer it remembers the last number and which note as well, for as long as the page is open.
 - **A save whose answer was lost** may have been stored: a page asks what the server has, number and text, before it
   saves again.
 - **An event that stands for a time of a series** begins with the series' setting of who can open it.
@@ -500,7 +501,10 @@ differ, no note is written.
   are counted from what the server says. When the organiser takes a time, their page first holds
   the notes against the votes for it, and asks where one says something else, is missing or cannot be read. Of somebody
   who has no key by the organiser's own list there may be no note: where there is none, their vote is counted as the
-  server says it, and the page does not ask about it.
+  server says it, and the page does not ask about it. The same holds for what they answered before the event was wrapped
+  for a key of theirs, where this browser saw it wrapped: no note of it ever comes. Another answer than that one is
+  asked about. A note under a key they set up after the organiser saved the event last says no more than none would, so
+  it is no reason to ask.
 
 ## 7. Vectors
 

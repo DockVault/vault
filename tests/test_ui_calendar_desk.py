@@ -705,6 +705,67 @@ def test_whose_vote_only_the_vault_says_is_known_before_a_time_is_taken(people):
     assert people.run("ada", only, id_, NINE) == [], "everybody is asked anew, and nobody has voted since"
 
 
+def _her_answer(people, **change):  # noqa: F811
+    """Eve's answers in the event, with ``change``."""
+    def lie(answer):
+        for event in answer.get("events", []) if isinstance(answer, dict) else []:
+            for person in event["people"]:
+                for one in person["answers"] if person["id"] == people.id["eve"] else []:
+                    one.update(change)
+        return answer
+    return lie
+
+
+@pytest.mark.parametrize("wrapped", ["saved", "given"])
+def test_a_vote_from_before_somebody_had_a_key_is_no_reason_to_ask(people, wrapped):  # noqa: F811
+    """No note of it ever comes, and there was none to miss when they gave it. Once the event is wrapped for a key of
+    theirs, another answer than that one needs a note like anybody's. Mutations: nothing is remembered, by the save or
+    where the key is given; another word, or another number, taken for the same answer: each caught."""
+    entered = [MONDAY, TUESDAY]
+    id_ = people.save("ada", people.new("ada", "bob", "eve", state="vote", when=entered))
+    vote = "desk.readOne(a).then((s) => desk.answer(s, { answer: b, time: c }, d))"
+    people.do("eve", vote, id_, "yes", NINE)
+    only = "desk.readOne(a).then((s) => desk.onlySaid(s, b))"
+    assert people.run("ada", only, id_, NINE) == []
+    people.new_key("eve")
+    if wrapped == "saved":
+        people.save("ada", people.draft("ada", id_, title="Dinner"))
+    else:
+        people.do("ada", "desk.readOne(a).then((s) => desk.giveKeys(s, [b], c))", id_, people.id["eve"])
+    assert people.read("ada", id_)["list"][people.id["eve"]]
+    assert people.run("ada", only, id_, NINE) == []
+    for change in ({"answer": "no"}, {"number": 2}):
+        people.change = _her_answer(people, **change)
+        assert people.run("ada", only, id_, NINE) == [people.id["eve"]], change
+    people.change = None
+    people.do("eve", vote, id_, "no", NINE)
+    assert people.run("ada", only, id_, NINE) == []
+    people.change = lambda answer: {**answer, "notes": []} if "notes" in answer else answer
+    assert people.run("ada", only, id_, NINE) == [people.id["eve"]]
+
+
+def test_a_vote_under_a_first_key_is_no_reason_to_ask(people):  # noqa: F811
+    """They set it up after the event was saved last, so the organiser's list has none of them; the vault can read the
+    event, so they can vote all the same. A vault that wanted to say something else in their name could leave the note
+    out, which nobody is asked about. One that says something else is told all the same, and so is another key than the
+    one the list has. Mutation: the note alone looked at: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "eve", state="vote", when=[MONDAY, TUESDAY], readers="server"))
+    people.new_key("eve")
+    vote = "desk.readOne(a).then((s) => desk.answer(s, { answer: b, time: c }, d))"
+    only = "desk.readOne(a).then((s) => desk.onlySaid(s, b))"
+    for name in ("bob", "eve"):
+        people.do(name, vote, id_, "yes", NINE)
+    notes = people.run("ada", "desk.readOne(a).then((s) => desk.notes(s))", id_)
+    assert {one["person"]: one["unproved"] for one in notes} == {people.id["bob"]: False, people.id["eve"]: True}
+    assert people.run("ada", only, id_, NINE) == []
+    people.change = _her_answer(people, answer="maybe")
+    assert people.run("ada", only, id_, NINE) == [people.id["eve"]]
+    people.change = None
+    people.new_key("bob")
+    people.do("bob", vote, id_, "no", NINE)
+    assert people.run("ada", only, id_, NINE) == [people.id["bob"]]
+
+
 def test_a_save_names_the_text_the_page_has_opened(people):  # noqa: F811
     """Not the one the vault says it was. Mutations, in a save and where a key is given: each caught."""
     id_ = people.save("ada", people.new("ada", "bob"))

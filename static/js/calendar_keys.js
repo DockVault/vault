@@ -193,7 +193,9 @@
             }
         }
 
-        return { own, seal, open, fromLater, again, look };
+        const hashOf = (text) => sha384(new TextEncoder().encode(text));
+
+        return { own, seal, open, fromLater, again, look, hashOf };
     }
 
     window.CalendarKeys = Object.freeze({ make });
