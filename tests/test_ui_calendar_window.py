@@ -32,7 +32,8 @@ OPEN = """async ([name, id, who, what, readers, now, habits]) => {
         habits: { minutes: 60, pause: 0, from: 540, to: 1020, working: true, ...habits },
         search: async (text) => Object.entries(who).filter(([one]) => one.includes(text.toLowerCase()))
             .map(([one, its]) => ({ id: its, name: one })),
-        unlock: async () => { window.unlocked += 1; if (window.refuses) return false;
+        unlock: async (then, back) => {
+            window.unlocked += 1; Object.assign(window, { goes_on: then, back }); if (window.refuses) return false;
             if (window.spare) window.has[name] = window.spare; return true; },
         says: (text) => window.corner.push(text), moved: () => window.corner.push('moved at once'),
         sheetOf: (one) => (window.sheets || {})[one] || null, saved: (one) => window.saved.push(one),
@@ -1706,6 +1707,37 @@ def test_somebody_who_has_a_key_by_now_is_let_in(win, people):
     win.title("Lunch")
     expect(win.box.get_by_role("button", name="Let them read it")).to_have_count(0)
     assert people.read("bob", id_)["words"]["title"] == "Lunch"
+
+
+def test_somebody_without_a_passphrase_is_told_to_choose_one_first(win, people):
+    """Nobody can let them read it before that. Mutations: everybody is sent there, also who has a passphrase; the
+    window does not look again once there is one: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "eve"))
+    win.open("eve", id_)
+    choose = win.box.get_by_role("button", name="Choose a passphrase")
+    win.says("You cannot read this yet. Choose your passphrase first, then the organiser can let you.")
+    win.page.evaluate("() => { window.refuses = true; }")          # as the page does it: the set-up opens
+    choose.click()
+    win.page.wait_for_function("() => window.goes_on")
+    assert win.page.evaluate("() => window.back") == "Go on to the event"
+    people.new_key("eve")
+    win.page.evaluate("() => { window.goes_on(); }")
+    win.says("You cannot read this yet. The organiser can let you.")
+    expect(choose).to_have_count(0)
+    # Whoever has one and has not entered it is not asked for another.
+    win.page.evaluate("() => { window.eves = window.has.eve; window.has.eve = null; }")
+    win.open("eve", id_)
+    win.says("You cannot read this yet. The organiser can let you.")
+    expect(choose).to_have_count(0)
+    win.page.evaluate("() => { window.has.eve = window.eves; }")
+    win.open("ada", id_)
+    win.says("eve cannot read this event yet.")
+    win.press("Let them read it")
+    win.box.get_by_label("eve can read it").check()
+    win.press("Save")
+    win.title("Lunch")
+    win.open("eve", id_)
+    win.title("Lunch")
 
 
 def test_a_change_from_another_page_is_said_before_it_is_written_over(win, people):

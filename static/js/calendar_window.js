@@ -10,8 +10,10 @@
  *
  * `me`: { id, name }; `habits`: { minutes, pause, from, to, working, told, keptDays }, where `told` says that the
  * server knows the person's time zone; `moved(when, undo, id)` is told of an event moved at once; `readers`: that
- * part of GET /calendar/config; `search(text)` gives people, each { id, name }; `unlock()` asks for the key and answers
- * whether it is open; `sheetOf(id)` gives an event the page has read already, or null;
+ * part of GET /calendar/config; `search(text)` gives people, each { id, name }; `unlock(then, back)` asks for the key
+ * and answers whether it is open: where there is none it is not, and `then()` is called once one was set up, by the
+ * button that says `back`;
+ * `sheetOf(id)` gives an event the page has read already, or null;
  * `saved(id, when)` is told of what was saved, and when it is where that was written anew; `says(text)` puts a word in
  * the corner of the page; `kept(habits)` is told of other settings. `kinds`: { now(), kept(sheet) }, the person's own
  * kinds of events as the page has them (a sheet of desk.kinds(), or null), and what is told of others.
@@ -85,6 +87,7 @@
         damaged: 'This cannot be opened: it is not what was saved, or not for this event.',
         vault: 'The vault cannot open this for you.',
     };
+    const UNSET = 'You cannot read this yet. Choose your passphrase first, then the organiser can let you.';
     // What it means for whoever reads it. The code is below, for those who want to compare.
     const notSure = (who, has = true) => `It is not certain that this event comes from ${who}. `
         + (has ? 'This happens when somebody has set up their passphrase anew. ' : '')
@@ -638,6 +641,7 @@
             const step = { typed: () => Boolean(answered && answered.typed().text.trim()) };
             const part = (icon, ...inside) => el('div', 'cal-part', words().icon(icon), el('div', null, ...inside));
             const again = () => reload(W, event.id, at);
+            const chosen = () => (W.isClosed() ? null : W.run(again));
             const act = async (work, tell = told) => {
                 const got = await W.ask(work);
                 if (!got) return;
@@ -713,8 +717,9 @@
 
             if (sheet.why) {
                 const inside = (event.own && sheet.why === 'no_key' ? OWN_KEY : [sheet.why === 'sender'
-                    ? notSure(W.nameOf(event.organiser), sheet.sender.has) : CLOSED[sheet.why]])
+                    ? notSure(W.nameOf(event.organiser), sheet.sender.has) : sheet.unset ? UNSET : CLOSED[sheet.why]])
                     .map((text) => line(text));
+                if (sheet.unset) inside.push(chooses('btn btn-primary btn-sm', chosen));
                 if (sheet.why === 'locked') {
                     inside.push(button('btn btn-primary btn-sm', () => W.run(async () => {
                         if (await O.unlock()) await again();
@@ -964,6 +969,10 @@
         const canSplit = (w) => Boolean(w) && !w.months && D.workable(w);
 
         const NOTE = 'A note for the organiser (optional)';
+        // Where a passphrase is chosen: the same steps as for a new event, and `then` it goes on here.
+        const chooses = (cls, then) => button(cls, async () => {
+            if (await O.unlock(then, 'Go on to the event')) then();
+        }, 'Choose a passphrase');
         // { node, typed() }
         function answerPart(W, sheet, at, isSeries, does, had) {
             const { event } = sheet;

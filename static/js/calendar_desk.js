@@ -20,7 +20,7 @@
  * opened) or 'sender' (the key beside it is not the organiser's as this page knows it; `sender` has its hash). `by`
  * is 'key', or 'vault' for a text the server's copy opened, which says nothing of who wrote it. `doubts` is a list of
  * { what, people } where the two do not agree. `list` is whom the organiser's page wrapped it for, and `list_why` is
- * why that did not open.
+ * why that did not open. `unset`, from readOne() alone: the reader has set up no key yet.
  *
  * **Asking first.** save() and answer() do nothing while there is something to ask: they answer { asks }, each with
  * `what`. Whoever draws them puts what was said yes to into `said` and calls again:
@@ -142,6 +142,11 @@
         async function readOne(id) {
             const [sheet] = await read([id]);
             if (!sheet) throw problem('gone');
+            // Whether what is missing is a key of their own at all: then they choose a passphrase first, and only
+            // after that somebody else can do something.
+            if (!sheet.event.own && (sheet.why === 'no_key' || sheet.by === 'vault')) {
+                sheet.unset = !await keys.own() && !(await publicKeys([me]))[me];
+            }
             return sheet;
         }
 
