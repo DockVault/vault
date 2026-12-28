@@ -44,6 +44,8 @@
     const line = (text, cls) => el('p', cls || null, text);
     const newId = () => `cal-id-${Math.random().toString(36).slice(2)}`;
     const YOU = () => el('span', 'cal-soft', ' (you)');
+    const TAG = (text) => el('small', 'cal-tag', ` ${text}`);
+    const withIcon = (icon, ...inside) => el('div', 'cal-with', words().icon(icon), el('div', null, ...inside));
     const says = (icon, ...inside) => el('div', 'cal-says', words().icon(icon), el('div', null, ...inside));
     const some = (n, one, many) => `${n} ${n === 1 ? one : many}`;
     const listed = (names) => (names.length < 2 ? names.join('')
@@ -137,6 +139,9 @@
         const valid = (person.answers || []).filter((one) => one.revision >= event.asked_revision);
         return valid.find((one) => one.time === start) || valid.find((one) => one.time === ALL) || null;
     }
+    // Whether they have said anything yet: to a vote, whether they have voted.
+    const hasAnswered = (event, person) => (person.answers || []).some((one) => one.revision >= event.asked_revision);
+    const AT_ONCE = 8;                                      // how many of many people are shown at first
 
     function make(O) {
         const { desk, me } = O;
@@ -214,6 +219,9 @@
             news.setAttribute('role', 'status');
             const place = el('div', 'cal cal-inside');
             const made = window.Dialogs.build({ title: '', body: [place, status], cls: 'cal-window' });
+            const paper = made.modal.querySelector('.modal-content');
+            paper.addEventListener('scroll', () => paper.classList.toggle('is-scrolled', paper.scrollTop > 0),
+                { passive: true });
             const heading = made.modal.querySelector('.modal-header h3');
             heading.id = heading.id || newId();
             made.modal.querySelector('.modal-header').append(news);
@@ -221,6 +229,7 @@
             const steps = [];
             const names = new Map([[me.id, me.name]]);
             const photos = new Map([[me.id, me.photo]]);
+            const unfolded = new Set();                 // the events all of whose people are to be seen
             let busy = false;
             let wish = null;                            // a way out that was asked for while it worked
             let closed = false;
@@ -230,14 +239,13 @@
             const top = () => steps[steps.length - 1];
             function draw(step) {
                 heading.replaceChildren(...[window.CalendarIcons.draw(step.icon), step.title].filter(Boolean));
-                made.modal.querySelector('.modal-content').classList.toggle('is-wide', Boolean(step.wide));
-                made.modal.querySelector('.modal-content').classList.toggle('is-form', Boolean(step.form));
+                for (const kind of ['wide', 'form', 'sheet']) paper.classList.toggle(`is-${kind}`, Boolean(step[kind]));
                 place.replaceChildren(step.box);
                 made.foot.replaceChildren(...(step.foot || []));
                 made.foot.hidden = !(step.foot || []).length;
                 status.textContent = news.textContent = '';
                 rested();
-                made.modal.querySelector('.modal-content').scrollTop = 0;
+                paper.scrollTop = 0;
             }
             function focus(step) {
                 const first = step.held && step.held.isConnected ? step.held : step.focus
@@ -325,7 +333,7 @@
             }
             // What the next press does is another thing than what the last one did, and it was said this moment.
             // Whoever pressed twice, or again because it took a while, has not read it: for a second no press is taken.
-            const DOES = '.modal-footer .btn-primary, .cal-answers .btn, .cal-both .btn';
+            const DOES = '.modal-footer .btn-primary, .cal-answers .btn, .cal-both button';
             let resting = null;
             function rest() {
                 clearTimeout(resting);
@@ -513,10 +521,9 @@
                 steps[steps.indexOf(step)] = next;
                 if (!shown) return;
                 const held = node && [signOf(node), node.selectionStart, node.selectionEnd];
-                const scroller = made.modal.querySelector('.modal-content');
-                const [{ scrollTop }, ...said] = [scroller, status.textContent, news.textContent];
+                const [{ scrollTop }, ...said] = [paper, status.textContent, news.textContent];
                 draw(next);
-                scroller.scrollTop = scrollTop;
+                paper.scrollTop = scrollTop;
                 [status.textContent, news.textContent] = said;
                 if (!held || node.isConnected) return;
                 const again = [...made.modal.querySelectorAll('button, input, select, [data-card-name][tabindex]')]
@@ -525,7 +532,7 @@
                 if (again && again.type === 'text') again.setSelectionRange(held[1], held[2]);
             }
             return { made, go, show, back, close, run, ask, nameOf, personOf, learn, meet, names, photos, swap, away,
-                again, sheet: () => current, say, rest, rested,
+                again, sheet: () => current, say, rest, rested, unfolded,
                 news: (text) => { news.textContent = text; },
                 edited: () => { top().edited = true; window.Dialogs.unsaved(made.modal, true); },
                 step: top, isClosed: () => closed };
@@ -636,7 +643,12 @@
             W.show(sheetStep(W, sheet, start));
         }
 
-        // `typed`: what stood in the fields of the answer before, { text, which }.
+        /*
+         * An event as somebody reads it, always in this order: when and where it is; what stands in the way of reading
+         * it; what waits for this person, in a box of its own; what is written in it; who is in it; what is for this
+         * person alone; and who can read it. What can be done with it stands in the foot, always in sight.
+         * `typed`: what stood in the fields of the answer before, { text, which, open }.
+         */
         function sheetStep(W, sheet, start, typed = {}) {
             const { event, words: w } = sheet;
             const times = (w && w.times.length ? w.times : event.times).filter((t) => t[2] !== D.LEFT_OUT);
@@ -647,10 +659,11 @@
             const others = event.people.filter((one) => one.id !== me.id);
             const entered = w && w.when[0];
             const cancelled = isGone(sheet);
+            const isVote = event.state === 'vote' && !cancelled;
             const box = el('div', 'cal-sheet');
             let answered = null;
             const step = { typed: () => Boolean(answered && answered.typed().text.trim()) };
-            const part = (icon, ...inside) => el('div', 'cal-part', words().icon(icon), el('div', null, ...inside));
+            const part = (...inside) => el('div', 'cal-part', ...inside);
             const again = () => reload(W, event.id, at);
             // Nobody is sent to choose one where nobody can let them read it any more.
             const unset = sheet.unset && !cancelled && !event.organiser_deleted;
@@ -664,23 +677,54 @@
             };
             const does = (work, tell, kept) => W.run(() => act(work, tell), anew(W, at, kept));
 
-            // What it is.
+            // When and where it is, directly under its title.
             const top = el('div', 'cal-sheet-top');
             if (cancelled) top.append(el('p', 'cal-gone', w && w.state === 'cancelled' ?
                 `Cancelled by ${event.own ? 'you' : W.nameOf(event.organiser)}` : 'Cancelled, says the vault'));
-            if (time) top.append(line(whenText(time, event.all_day, O.zone)));
+            if (isVote) top.append(line('The time is not decided yet.', 'cal-when'));
+            else if (time) top.append(line(whenText(time, event.all_day, O.zone), 'cal-when'));
             if (entered && entered.rule && D.workable(w) && !cancelled) {
                 const last = entered.rule.goesOn && times.length ? T.local(times[times.length - 1][0] * 1000,
                     event.all_day ? 'UTC' : O.zone).day : null;
                 top.append(line(`${F.repeatText(entered.rule)}${last
                     ? `. Planned so far until ${words().dayText(last, DATE)}.` : ''}`, 'cal-soft'));
             }
-            if (entered && entered.zone && entered.zone !== O.zone && T.zoneKnown(entered.zone) && time) {
+            if (entered && entered.zone && entered.zone !== O.zone && T.zoneKnown(entered.zone) && time && !isVote) {
                 top.append(line(`${whenText(time, false, entered.zone)} in ${placeOf(entered.zone)}`, 'cal-soft'));
             }
             if (event.series) top.append(line(ofSeries(event, time), 'cal-soft'));
+            if (w && w.place && !cancelled) {
+                top.append(el('p', 'cal-place', words().icon('map-pin'), el('span', null, w.place)));
+            }
             box.append(top);
-            // The vote, or the answer: what an invited person came for. The answer is always in sight.
+
+            if (sheet.why) {
+                const inside = (event.own && sheet.why === 'no_key' ? OWN_KEY : [sheet.why === 'sender'
+                    ? notSure(W.nameOf(event.organiser), sheet.sender.has) : unset ? UNSET : CLOSED[sheet.why]])
+                    .map((text) => line(text));
+                if (unset) inside.push(chooses('btn btn-primary btn-sm', chosen));
+                if (sheet.why === 'locked') {
+                    inside.push(button('btn btn-primary btn-sm', () => W.run(async () => {
+                        if (await O.unlock()) await again();
+                    }), 'Unlock'));
+                }
+                if (sheet.why === 'sender') {
+                    inside.push(cameWith(sheet), button('btn btn-secondary btn-sm', () => W.run(async () => {
+                        follow(await desk.believe(sheet));
+                        saved(event.id);
+                    }), 'Show it all the same'));
+                }
+                box.append(part(withIcon('lock', ...inside)));
+            }
+            const doubts = sheet.doubts.filter((one) => one.what !== 'cancelled');
+            if (doubts.length) {
+                const list = says('alert-triangle', ...doubts.map((one) => line(doubtText(one, W.nameOf, event.own))),
+                    ...(!event.own && doubts.some((one) => one.what === 'sender') ? [cameWith(sheet)] : []));
+                list.classList.add('is-warning');
+                box.append(list);
+            }
+
+            // What waits for this person: the vote, their answer, or the times that were suggested to them.
             // A time somebody suggested becomes the event's: they have said yes to it. The others are asked again.
             function take([from, until], person, number) {
                 const zone = w.when[0].zone || O.zone;
@@ -706,9 +750,13 @@
                 corner(`The time stays. ${W.nameOf(person)} is told.`);
                 await reload(W, event.id, at);
             }, anew(W, at));
-            if (event.state === 'vote' && w && !cancelled) {
+            const turn = el('div', 'cal-turn');
+            if (isVote && w) {
+                const mine = event.people.find((one) => one.id === me.id);
+                const waits = !event.own && !event.organiser_deleted && !(mine && hasAnswered(event, mine));
                 const inside = el('div');
-                box.append(inside);
+                box.append(el('div', waits ? 'cal-turn' : 'cal-part',
+                    waits ? line('When can you come?', 'cal-question') : null, inside));
                 const votes = (work, tell) => act(work, tell).catch((error) => { throw new Error(failure(error)); });
                 window.CalendarVote.mount(inside, {
                     event, me: me.id, zone: O.zone, now,
@@ -724,87 +772,52 @@
                     },
                 });
             } else if (!event.own && !cancelled && !event.organiser_deleted) {
-                answered = answerPart(W, sheet, at, isSeries, does, typed, chosen);
-                foot.push(answered.node);
-            }
+                answered = answerPart(W, sheet, { at, isSeries, isOver: Boolean(time) && time[1] * 1000 <= now() },
+                    does, typed, chosen);
+                box.append(answered.node);
+            } else if (event.own && !cancelled) box.append(turn);
 
-            if (sheet.why) {
-                const inside = (event.own && sheet.why === 'no_key' ? OWN_KEY : [sheet.why === 'sender'
-                    ? notSure(W.nameOf(event.organiser), sheet.sender.has) : unset ? UNSET : CLOSED[sheet.why]])
-                    .map((text) => line(text));
-                if (unset) inside.push(chooses('btn btn-primary btn-sm', chosen));
-                if (sheet.why === 'locked') {
-                    inside.push(button('btn btn-primary btn-sm', () => W.run(async () => {
-                        if (await O.unlock()) await again();
-                    }), 'Unlock'));
-                }
-                if (sheet.why === 'sender') {
-                    inside.push(cameWith(sheet), button('btn btn-secondary btn-sm', () => W.run(async () => {
-                        follow(await desk.believe(sheet));
-                        saved(event.id);
-                    }), 'Show it all the same'));
-                }
-                box.append(part('lock', ...inside));
-            }
-            const doubts = sheet.doubts.filter((one) => one.what !== 'cancelled');
-            if (doubts.length) {
-                const list = says('alert-triangle', ...doubts.map((one) => line(doubtText(one, W.nameOf, event.own))),
-                    ...(!event.own && doubts.some((one) => one.what === 'sender') ? [cameWith(sheet)] : []));
-                list.classList.add('is-warning');
-                box.append(list);
-            }
-            const place = w && w.place && !cancelled ? line(w.place) : null;
-            if (place) box.append(part('map-pin', place));
-            if (w && w.text && !cancelled) box.append(part('file-text', el('p', 'cal-text', w.text)));
+            if (w && w.text && !cancelled) box.append(part(el('p', 'cal-text', w.text)));
 
-            // Who is in it, and what they say.
-            const people = el('ul', 'cal-people');
-            people.setAttribute('aria-label', 'Invited');
-            if (others.length || !event.own) {
-                const count = event.invited === null ? 'The organiser does not show who is invited.'
-                    : `${event.invited} invited`;
-                // The organiser stands apart: they are not one of those invited.
-                const theirs = el('ul', 'cal-people cal-organiser', event.organiser_deleted
-                    ? el('li', null, 'The organiser\'s account was deleted.')
-                    : F.row(W.personOf(event.organiser), { state: el('small', 'cal-state', 'Organiser'),
-                        beside: [event.own ? YOU() : el('span', null, ' invited you.')] }));
-                theirs.setAttribute('aria-label', 'Organiser');
-                box.append(part('users', theirs, line(count), event.own && !event.people_visible
-                    ? el('small', null, 'The others cannot see who is invited.') : null, el('small', 'cal-counts'), people));
-            }
+            // Who is in it, and what they say: one list, the organiser first.
+            const people = { list: el('ul', 'cal-people'), counts: el('small', 'cal-counts'), turn, more: el('div') };
             const left = event.left || [];
-            if (left.length && !cancelled) {
-                const all = listed(left.map((one) => W.nameOf(one.id)));
-                box.append(says('info', line(`${all} ${left.length === 1 ? 'has' : 'have'} left this event. Only they `
-                    + 'can come back, as long as you let them.'), leftPeople(W, event, left)));
+            if (others.length || !event.own || left.length) {
+                const heading = el('h4', null, 'People');
+                heading.id = newId();
+                people.list.setAttribute('aria-labelledby', heading.id);
+                const hidden_ = cancelled ? null
+                    : event.invited === null ? 'The organiser does not show who is invited.'
+                        : event.own && !event.people_visible ? 'The others cannot see who is invited.' : null;
+                const crowd = part(el('div', 'cal-heading', heading, people.counts), people.list, people.more,
+                    hidden_ && el('small', null, hidden_));
+                if (left.length && !cancelled) {
+                    const all = listed(left.map((one) => W.nameOf(one.id)));
+                    crowd.append(withIcon('info', line(`${all} ${left.length === 1 ? 'has' : 'have'} left this event. `
+                        + 'Only they can come back, as long as you let them.'), leftPeople(W, event, left)));
+                }
+                // What administrators can read the vault opens for them too, so they read it already. While it is a
+                // vote they lack nothing, and the save that ends it is sealed for the keys everybody has then.
+                const read = event.readers === 'server';
+                if (event.own && !cancelled && others.some((one) => one.stale) && !(read && isVote)) {
+                    const ids = others.filter((one) => one.stale).map((one) => one.id);
+                    crowd.append(withIcon('lock', line(`${listed(ids.map(W.nameOf))} ${read ? 'can read this event, '
+                        + `but cannot ${more(sheet, 'their')} yet` : 'cannot read this event yet'}.`),
+                    button('btn btn-secondary btn-sm', () => does(async (said) => desk.giveKeys(
+                        sheet.why === 'locked' ? await reopened(sheet) : sheet, ids, said),
+                    ({ without = [] } = {}) => without.length && corner(seesOnlyWhen(without))),
+                    read ? 'Let them' : 'Let them read it')));
+                }
+                box.append(crowd);
             }
-            drawPeople(W, sheet, at, people, null, { take, keep }, cancelled);
+            const draw = (notes) => drawPeople(W, sheet, time, people, notes, { take, keep }, cancelled);
+            draw(null);
             const follow = (next) => W.swap(step, sheetStep(W, next, at, answered ? answered.typed() : typed));
             if (cancelled) {
                 return Object.assign(step, goneSheet(W, sheet, { box, foot, top, others, does }), { follow });
             }
-            // What administrators can read the vault opens for them too, so they read it already. While it is a vote
-            // they lack nothing, and the save that ends it is sealed for the keys everybody has then.
-            const read = event.readers === 'server';
-            if (event.own && others.some((one) => one.stale) && !(read && event.state === 'vote')) {
-                const ids = others.filter((one) => one.stale).map((one) => one.id);
-                box.append(says('lock', line(`${listed(ids.map(W.nameOf))} ${read
-                    ? `can read this event, but cannot ${more(sheet, 'their')} yet` : 'cannot read this event yet'}.`),
-                button('btn btn-secondary btn-sm', () => does(async (said) => desk.giveKeys(
-                    sheet.why === 'locked' ? await reopened(sheet) : sheet, ids, said),
-                ({ without = [] } = {}) => without.length && corner(seesOnlyWhen(without))),
-                read ? 'Let them' : 'Let them read it')));
-            }
 
-            // Who can open it.
-            const who = (O.readers.choices.find((one) => one.readers === event.readers) || {}).line
-                || (event.readers === 'server' ? 'Administrators can read it' : 'Only the people invited can read it');
-            const onlyI = event.readers === 'nobody' && event.own && !others.length;
-            box.append(part(event.readers === 'nobody' ? 'lock' : 'eye',
-                line(`${onlyI ? 'Only you can read it' : who}.`),
-                sheet.by === 'vault' ? el('small', null, 'The vault opened it for you.') : null));
-
-            // For this person alone.
+            // For this person alone, on a ground of its own.
             const me_ = event.people.find((one) => one.id === me.id);
             const mine = F.mineFields(event.mine, O.habits.told, { months: !event.times.length, usual: O.habits.remind,
                 from: O.habits.from, zone: O.zone, useZone });
@@ -826,45 +839,61 @@
             const its = me_ && !event.own ? answerOf(event, me_, at) : null;
             const theirs_ = [...its && its.answer === 'no' && (!isSeries || its.time === ALL) ? [] : mine.nodes,
                 ...kind ? [kind.node] : []];
-            if (theirs_.length) box.append(part('bell', F.onlyMine(...theirs_), kept));
+            if (theirs_.length) box.append(el('div', 'cal-part cal-ground', F.onlyMine(...theirs_), kept));
 
+            // The file it can be taken along in, and last who can open it.
+            const last = part();
+            last.classList.add('cal-last');
             if (w && event.state === 'planned') {
-                box.append(part('download', button('btn btn-secondary btn-sm', () => W.run(async () => {
+                last.append(withIcon('download', button('cal-quiet', () => W.run(async () => {
                     const moved = (event.moved || []).map(([, one]) => one);
                     const all = [sheet, ...moved.length ? await desk.read(moved) : []];
                     const planned = all.filter((one) => one.words && one.words.state === 'planned');
                     window.CalendarBring.saveOne(planned, now());
                 }), 'Save as a calendar file'), el('small', null, window.CalendarBring.READABLE)));
             }
+            const { choices } = O.readers;
+            const who = (choices.find((one) => one.readers === event.readers) || {}).line
+                || (event.readers === 'server' ? 'Administrators can read it' : 'Only the people invited can read it');
+            const onlyI = event.readers === 'nobody' && event.own && !others.length;
+            const change = event.own && w && choices.length > 1 ? button('cal-quiet', () => {
+                const form = formStep(W, { sheet, readers: true });
+                W.go(form);
+                form.focus.scrollIntoView({ block: 'center' });
+            }, 'Change') : null;
+            if (change) change.setAttribute('aria-label', 'Change who can read it');
+            last.append(withIcon(event.readers === 'nobody' ? 'lock' : 'eye',
+                el('p', 'cal-readers', `${onlyI ? 'Only you can read it' : who}. `, change),
+                sheet.by === 'vault' ? el('small', null, 'The vault opened it for you.') : null));
+            box.append(last);
 
-            // What can be done with it.
+            // What can be done with it. Where a time is to be chosen first, changing it stands back.
             if (event.own) {
                 const quiet = !others.length;
                 foot.push(button('btn btn-secondary', () => W.go(goneStep(W, sheet, at, isSeries, quiet, does)),
                     quiet ? 'Delete' : 'Cancel event'));
                 if (sheet.why !== 'locked') {
-                    foot.push(button('btn btn-primary', () => {
+                    const first = isVote
+                        || others.some((one) => (answerOf(event, one, at) || {}).suggestion === 'made');
+                    foot.push(button(`btn ${first ? 'btn-secondary' : 'btn-primary'}`, () => {
                         if (isSeries && canSplit(w)) W.go(whichStep(W, sheet, at, times));
                         else W.go(formStep(W, { sheet }));
                     }, w ? 'Edit' : 'Write it anew'));
                 }
-            } else {
-                box.append(el('div', 'cal-part', el('span'), el('div', 'cal-leave',
-                    button('cal-quiet', () => W.go(leaveStep(W, sheet, at)), 'Leave this event'))));
-            }
+            } else foot.push(button('btn btn-secondary', () => W.go(leaveStep(W, sheet, at)), 'Leave this event'));
             if (others.length) {
                 desk.notes(sheet).then((notes) => {
-                    drawPeople(W, sheet, at, people, notes, { take, keep });
+                    draw(notes);
                     // Somebody answered since the event was read: it is read again, once.
                     if (notes.some((note) => note.why === 'other')) W.again();
                 }, () => {
-                    people.after(el('small', null, 'What was written with the answers could not be read.'));
+                    people.list.after(el('small', null, 'What was written with the answers could not be read.'));
                 });
             }
             // An answer that was just given has the focus again: it is said with its name.
-            const answers = (foot[0] || box).querySelector('.cal-answers');
+            const answers = box.querySelector('.cal-answers');
             return Object.assign(step, { title: (w && w.title) || 'Event', icon: w && w.icon, box, foot, follow,
-                about: [...top.querySelectorAll('p'), ...place ? [place] : []],
+                sheet: true, about: [...top.querySelectorAll('p')],
                 focus: event.own ? foot[foot.length - 1]
                     : answers && (answers.querySelector('[aria-pressed="true"]') || answers.querySelector('button')) });
         }
@@ -882,7 +911,7 @@
                     W.close();
                 }), event.times.length > 1 && !event.series ? 'Take the whole series out of my calendar'
                     : 'Take it out of my calendar'));
-            return { title: (w && w.title) || 'Event', icon: w && w.icon, box, foot,
+            return { title: (w && w.title) || 'Event', icon: w && w.icon, box, foot, sheet: true,
                 about: [...top.querySelectorAll('p')], focus: foot[0] };
         }
 
@@ -910,20 +939,29 @@
             return list;
         }
 
-        // Each person's row. `notes` are there a moment later: until then nothing is said of whose word an answer is.
-        // Of an event that is `cancelled` it says who was in it, and nothing more.
-        function drawPeople(W, sheet, at, list, notes, does, cancelled = false) {
+        /*
+         * Everybody the sheet lists, and what they say, into `at_`: { list, counts, more, turn }. `notes` are there a
+         * moment later: until then nothing is said of whose word an answer is. What was suggested to the organiser and
+         * waits for them stands in `turn`, and not in the list. Of an event that is `cancelled` the list says who was
+         * in it, and nothing more.
+         */
+        function drawPeople(W, sheet, time, at_, notes, does, cancelled = false) {
             const { event, words: w } = sheet;
-            const row = ({ id }, its = {}) => F.row(W.personOf(id), { beside: id === me.id ? [YOU()] : [], ...its });
+            const isVote = event.state === 'vote';
+            const row = ({ id }, its = {}) => F.row(W.personOf(id), { ...its,
+                beside: [id === me.id ? YOU() : null, id === event.organiser ? TAG('Organiser') : null] });
+            const organiser = event.organiser_deleted ? el('li', null, 'The organiser\'s account was deleted.')
+                : row({ id: event.organiser });
             const invited = event.people.filter((person) => person.id !== event.organiser);
             if (cancelled) {
-                list.replaceChildren(...invited.map((person) => row(person)), ...(event.left || [])
+                at_.list.replaceChildren(organiser, ...invited.map((person) => row(person)), ...(event.left || [])
                     .map((one) => row(one, { state: el('small', 'cal-state', 'Left') })));
                 return;
             }
             const count = { yes: 0, maybe: 0, no: 0, open: 0 };
+            const waiting = [];
             const rows = invited.map((person) => {
-                const its = answerOf(event, person, at);
+                const its = isVote ? null : answerOf(event, person, time ? time[0] : null);
                 count[its ? its.answer : 'open'] += 1;
                 const note = notes && its && notes.find((one) => one.person === person.id && one.time === its.time);
                 const about = [];
@@ -935,49 +973,89 @@
                     about.push(el('small', null,
                         `Not invited to ${some(person.missing, 'time', 'times')} that you changed.`));
                 }
+                if (note && note.text) about.push(el('p', 'cal-note', `\u201c${note.text}\u201d`));
                 if (notes && its && canSee && (!note || note.why)) {
                     about.push(el('small', null, 'Says the vault.'));
                     if (note && note.why === 'later') about.push(el('small', null, 'A newer version of this page wrote '
                         + 'more with it. Reload the page to read it.'));
                 }
-                if (note && note.differs) about.push(el('small', 'is-warning',
-                    'The note with it says something else.'));
-                if (note && note.older) {
-                    about.push(el('small', 'is-warning', 'You have seen a newer answer of theirs.'));
-                }
-                if (note && note.unproved) {
-                    about.push(el('small', null, 'That they wrote this is only the vault\'s word.'));
-                }
-                if (note && note.text) about.push(el('small', 'cal-text', note.text));
+                about.push(...doubtsOf(note));
                 const suggested = canSee && its ? its.suggestion : null;
+                const proposes = note && note.proposes ? whenText(note.proposes, event.all_day, O.zone) : null;
                 if (suggested === 'taken') about.push(el('small', null, 'Suggested this time.'));
-                else if (note && note.proposes) {
-                    about.push(el('small', null, `Suggests ${whenText(note.proposes, event.all_day, O.zone)}`));
-                    const single = w && !event.all_day && w.when.length === 1 && !w.when[0].rule;
-                    const its_ = el('div', 'cal-both');
-                    if (event.own && single && its.time === ALL && !note.differs && !note.older) {
-                        its_.append(button('btn btn-secondary btn-sm',
-                            () => does.take(note.proposes, person.id, note.number), 'Take this time'));
+                else if (event.own && its && (suggested === 'made' || (!suggested && proposes))) {
+                    waiting.push(waits(W, sheet, time, { person, its, note, proposes }, does));
+                } else if (proposes || suggested) {
+                    about.push(el('small', null, `Suggests ${proposes || 'another time'}.`));
+                    if (event.own && suggested === 'kept') {
+                        about.push(el('small', null, 'You keep the time.'),
+                            proposes && canTake(sheet, its, note) ? el('div', 'cal-both', button('cal-quiet',
+                                () => does.take(note.proposes, person.id, note.number), 'Take this time')) : '');
                     }
-                    if (event.own && event.state === 'planned' && suggested === 'made') {
-                        its_.append(button('btn btn-secondary btn-sm', () => does.keep(person.id, note.number),
-                            'Keep the time'));
-                    }
-                    if (its_.childElementCount) about.push(its_);
-                } else if (suggested) about.push(el('small', null, 'Suggests another time.'));
-                if (suggested === 'kept') about.push(el('small', null, 'You keep the time.'));
-                const li = row(person, { below: about,
-                    state: el('small', 'cal-state', its ? SAID[its.answer] : 'Not answered') });
+                }
+                const state = !isVote ? stateOf(its && its.answer) : canSee || event.people_visible
+                    ? el('small', 'cal-state', hasAnswered(event, person) ? 'Voted' : 'Not voted yet') : null;
+                const li = row(person, { below: about.filter(Boolean), state });
                 if (its) li.classList.add(`is-${its.answer}`);
                 return li;
             });
-            list.replaceChildren(...rows);
+            const all = [organiser, ...rows];
+            // Of many the first ones, and the others with one press. Not where that would hide one alone.
+            const cut = all.length > AT_ONCE + 1 && !W.unfolded.has(event.id);
+            at_.list.replaceChildren(...(cut ? all.slice(0, AT_ONCE) : all));
+            at_.more.replaceChildren(...(cut ? [button('cal-quiet', () => {
+                W.unfolded.add(event.id);
+                at_.list.append(...all.slice(AT_ONCE));
+                at_.more.replaceChildren();
+                all[AT_ONCE].tabIndex = -1;
+                all[AT_ONCE].focus();
+            }, `Show all ${all.length}`)] : []));
+            at_.turn.replaceChildren(...(waiting.length ? [el('ul', 'cal-suggested', ...waiting)] : []));
             W.rested();                                 // they may have come within the second
-            const text = [[count.yes, 'yes'], [count.maybe, 'maybe'], [count.no, 'no'], [count.open, 'not answered']]
-                .filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(', ');
-            const place = list.parentElement && list.parentElement.querySelector('.cal-counts');
-            if (place && (event.own || event.people_visible)) place.textContent = text;
+            const text = [[count.yes, 'yes'], [count.maybe, 'maybe'], [count.no, 'no'],
+                [count.open, 'not answered yet']].filter(([n]) => n).map(([n, what]) => `${n} ${what}`).join(', ');
+            at_.counts.textContent = !isVote && (event.own || event.people_visible) ? text : '';
         }
+        // Whether what was written with an answer can be believed.
+        const doubtsOf = (note) => (!note ? [] : [
+            note.differs ? el('small', 'is-warning', 'The note with it says something else.') : null,
+            note.older ? el('small', 'is-warning', 'You have seen a newer answer of theirs.') : null,
+            note.unproved ? el('small', null, 'That they wrote this is only the vault\'s word.') : null]);
+        // Whether the time that was suggested with an answer can become the event's.
+        const canTake = ({ event, words: w }, its, note) => Boolean(event.own && w && !event.all_day
+            && w.when.length === 1 && !w.when[0].rule && its.time === ALL && !note.differs && !note.older);
+        // One suggested time that waits for the organiser. Which one it is comes with the notes.
+        function waits(W, sheet, time, { person, its, note, proposes }, does) {
+            const { event } = sheet;
+            const both = el('div', 'cal-both');
+            const says_ = el('p', null, words().person(W.personOf(person.id), { small: true }),
+                ` suggests ${proposes || 'another time'}`);
+            says_.id = newId();
+            const press = (cls, work, text) => {
+                const b = button(`btn ${cls} btn-sm`, work, text);
+                b.setAttribute('aria-describedby', says_.id);
+                both.append(b);
+            };
+            if (proposes && canTake(sheet, its, note)) {
+                press('btn-primary', () => does.take(note.proposes, person.id, note.number), 'Take this time');
+            }
+            if (proposes && event.state === 'planned' && its.suggestion === 'made') {
+                press('btn-secondary', () => does.keep(person.id, note.number), keepText(event, time));
+            }
+            return el('li', null, says_, ...doubtsOf(note), both.childElementCount ? both : null);
+        }
+        // 'Keep 17:00 to 18:00', or in general where that is not one time of one day.
+        function keepText(event, time) {
+            const single = time && !event.all_day && event.times.length === 1;
+            const [from, to] = single ? [time[0], time[1]].map((one) => T.local(one * 1000, O.zone)) : [];
+            return single && from.day === to.day
+                ? `Keep ${words().clockText(from.clock)} to ${words().clockText(to.clock)}` : 'Keep the time';
+        }
+        // What somebody answered: a sign and its word, so that no colour is needed to tell them apart.
+        const SIGNS = { yes: 'check', no: 'x' };
+        const stateOf = (answer) => (!answer ? el('small', 'cal-state', 'Not answered')
+            : el('span', `cal-state is-${answer}`, SIGNS[answer] ? words().icon(SIGNS[answer]) : el('i'),
+                SAID[answer]));
 
         // Whether single times of a series can be changed here. Where the server is told only the months, none has an
         // event of its own.
@@ -991,8 +1069,8 @@
         const chooses = (cls, then) => button(cls, async () => {
             if (await O.unlock(then, 'Go on to the event')) then();
         }, 'Choose a passphrase');
-        // { node, typed() }
-        function answerPart(W, sheet, at, isSeries, does, had, then) {
+        // { node, typed() }. It stands out while it waits, and quietly at the same place once it was given.
+        function answerPart(W, sheet, { at, isSeries, isOver }, does, had, then) {
             const { event } = sheet;
             const mine = event.people.find((one) => one.id === me.id);
             const its = mine && answerOf(event, mine, at);
@@ -1010,7 +1088,8 @@
             words_.maxLength = 1000;
             words_.placeholder = NOTE;
             words_.value = had.text || '';
-            const typed = () => ({ text: words_.value, which: which && which.value });
+            words_.hidden = !had.open;
+            const typed = () => ({ text: words_.value, which: which && which.value, open: !words_.hidden });
             // Whoever answers an event that is locked is asked for their passphrase, and has answered with it. Not
             // where it became another one meanwhile: then that one is shown.
             let it = sheet;
@@ -1041,7 +1120,7 @@
             const says_ = asked || (its && its.suggestion === 'taken'
                 ? `${W.nameOf(event.organiser)} took the time you suggested.` : its && its.suggestion === 'kept'
                     ? `${W.nameOf(event.organiser)} keeps the time: ${shortText([at], event.all_day)}.`
-                    : said || 'You have not answered yet.');
+                    : said || (isOver ? 'You did not answer.' : 'Will you come?'));
             // One press answers for every week, unless another choice stands above it.
             const all = which && el('small', null, 'Your answer counts for all of them.');
             if (all) {
@@ -1054,14 +1133,22 @@
                 row.append(button('btn btn-secondary', () => W.go(anotherStep(W, sheet, at, give)),
                     'Another time'));
             }
+            const add = button('cal-quiet', () => {
+                words_.hidden = false;
+                add.hidden = true;
+                words_.focus();
+            }, 'Add a note');
+            add.hidden = !words_.hidden;
             // The vault opened it, so they read it and cannot write in it: why, and what comes next.
             const why = sheet.by !== 'vault' || !sheet.words ? null : el('small', 'cal-cannot',
                 sheet.unset ? `To ${more(sheet, 'your')}, choose your passphrase first. `
                     : `You cannot ${more(sheet, 'your')} yet, because you chose your passphrase after you were `
                         + `invited. ${W.nameOf(event.organiser)} is asked to let you when they open this event.`,
                 sheet.unset ? chooses('cal-quiet', then) : null);
-            return { typed, node: el('div', 'cal-answer', says_ && line(says_, asked ? 'cal-again' : null), which,
-                canWrite ? words_ : null, row, all, why) };
+            const waits_ = !its && (!isOver || Boolean(asked));
+            return { typed, node: el('div', waits_ ? 'cal-turn' : 'cal-part', el('div', 'cal-answer',
+                line(says_, asked ? 'cal-again' : waits_ ? 'cal-question' : null), which,
+                canWrite ? words_ : null, row, all, canWrite ? add : null, why)) };
         }
 
         // Another time, suggested to the organiser with the answer.
@@ -1241,9 +1328,10 @@
         /*
          * The form as a step. `sheet`: the event it changes; `one`: that time of it gets an event of its own; `after`:
          * the series is cut there, and a new one goes on from it. The new one is saved first, so that no time is ever
-         * in neither; where the second save fails, pressing again does only that one.
+         * in neither; where the second save fails, pressing again does only that one. `readers`: it opens where who can
+         * read it is chosen.
          */
-        function formStep(W, { sheet = null, one = null, after = null, moved = null, start = {} }) {
+        function formStep(W, { sheet = null, one = null, after = null, moved = null, start = {}, readers = false }) {
             const base = sheet && sheet.words ? desk.draftOf(sheet) : null;
             const entered = base && base.when[0];
             let cut = after === null ? null : desk.split(sheet, after);
@@ -1368,7 +1456,7 @@
             };
             new MutationObserver(label).observe(box.querySelector('.cal-people'), { childList: true });
             label();
-            step.focus = box.querySelector('.is-big input');
+            step.focus = readers ? form.readers() : box.querySelector('.is-big input');
             return step;
         }
         // Tells the vault this person's time zone, without which it cannot remind them of whole days, from where they

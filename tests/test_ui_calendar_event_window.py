@@ -1,0 +1,271 @@
+"""How the window of an event is laid out, in a browser: what it is and when stands together at the top, then what waits
+for whoever looks at it, what is written in it, who is in it, what is for this person alone, and who can read it, with
+what can be done in a foot that stays in sight.
+
+What each part does is tests/test_ui_calendar_window.py's.
+"""
+import re
+
+import pytest
+from _calendar_page import at
+from _calendar_people import plain, r, w, world  # noqa: F401
+from playwright.sync_api import expect
+from test_ui_calendar_window import ANSWER, DAY, _dress, people, win  # noqa: F401
+
+pytestmark = [pytest.mark.ui]
+
+TEXT = "Please bring the figures of your team."
+AROUND = """(box) => { const top = (what) => { const one = what instanceof Element ? what : box.querySelector(what);
+        return one && one.checkVisibility() ? one.getBoundingClientRect().top : null; };
+    const heading = (text) => [...box.querySelectorAll('h4')].find((one) => one.textContent === text);
+    return { title: top('.modal-header h3'), when: top('.cal-when'), place: top('.cal-place'), turn: top('.cal-turn'),
+        text: top('.cal-text'), people: top(heading('People')), mine: top(heading('Only for you')),
+        readers: top('.cal-readers'), foot: top('.modal-footer') }; }"""
+
+
+def _suggest(people, name, id_, clock, until, answer="no", text=""):  # noqa: F811
+    people.do(name, ANSWER, id_, {"answer": answer, "text": text,
+                                  "proposes": [at(DAY, clock) // 1000, at(DAY, until) // 1000]})
+
+
+@pytest.mark.parametrize("size", [(1280, 900), (390, 844)], ids=["on a screen", "on a phone"])
+@pytest.mark.parametrize("name", ["ada", "bob"], ids=["the organiser", "somebody invited"])
+def test_an_event_is_read_from_what_it_is_to_who_can_read_it(win, people, name, size):  # noqa: F811
+    """Mutations: the answer stands in the foot again, who can read it above what is for this person alone, and the
+    text behind the people: each caught."""
+    win.page.set_viewport_size({"width": size[0], "height": size[1]})
+    id_ = people.save("ada", people.new("ada", "bob", place="Room 2", text=TEXT))
+    if name == "ada":
+        _suggest(people, "bob", id_, "14:00", "15:00")
+    win.open(name, id_)
+    expect(win.box.locator(".cal-turn")).to_be_visible()
+    if name == "ada":
+        expect(win.box.get_by_role("button", name="Take this time")).to_be_visible()
+    tops = win.box.evaluate(AROUND)
+    assert None not in tops.values(), tops
+    order = [tops[one] for one in ("title", "when", "place", "turn", "text", "people", "mine", "readers")]
+    assert order == sorted(order) and len(set(order)) == len(order), tops
+    # The foot stands still at the lower edge, whatever is above it, and has everything that can be done.
+    foot, paper = (win.box.locator(one).bounding_box() for one in (".modal-footer", ".modal-content"))
+    assert abs(foot["y"] + foot["height"] - paper["y"] - paper["height"]) <= 1
+    does = ["Cancel event", "Edit"] if name == "ada" else ["Leave this event"]
+    assert win.box.locator(".modal-footer button").all_inner_texts() == does
+
+
+@pytest.mark.parametrize("skin", ["v2", "v1"], ids=["the look of today", "the classic look"])
+def test_when_it_is_belongs_to_the_title_and_is_larger_than_the_rest(win, people, skin):  # noqa: F811
+    """No line stands between them until something is scrolled below the title. Mutations: the line is always there, or
+    never: each caught."""
+    _dress(win, skin)
+    win.open("bob", people.save("ada", people.new("ada", "bob", place="Room 2", text="A line\n" * 40)))
+    look = """(one) => { const its = getComputedStyle(one);
+        return [parseFloat(its.fontSize), its.borderBottomColor]; }"""
+    line = win.box.locator(".modal-header")
+    assert line.evaluate(look)[1] == "rgba(0, 0, 0, 0)"
+    assert win.box.locator(".cal-when").evaluate(look)[0] > win.box.locator(".cal-place").evaluate(look)[0]
+    win.box.locator(".modal-content").evaluate("(one) => { one.scrollTop = 200; }")
+    expect(win.box.locator(".modal-content")).to_have_class(re.compile("is-scrolled"))
+    assert line.evaluate(look)[1] != "rgba(0, 0, 0, 0)"
+
+
+def test_only_what_waits_for_this_person_stands_in_the_tint(win, people):  # noqa: F811
+    """Mutations: an answer that was given keeps the tint, and what is over still asks for one: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd"))
+    turn, answer = win.box.locator(".cal-turn"), win.box.locator(".cal-answer")
+    win.open("ada", id_)
+    expect(turn).to_be_hidden()                                 # nothing waits for the organiser
+    expect(win.box.locator(".modal-footer .btn-primary")).to_have_text("Edit")
+    win.open("bob", id_)
+    expect(turn).to_contain_text("Will you come?")
+    win.press("Yes")
+    expect(answer).to_contain_text("You said yes.")
+    expect(turn).to_have_count(0)
+    win.now = at("2027-04-01", "12:00")
+    win.open("cyd", id_)
+    expect(answer).to_contain_text("You did not answer.")
+    expect(turn).to_have_count(0)
+
+
+def test_each_suggested_time_is_a_row_of_its_own_in_the_same_box(win, people):  # noqa: F811
+    """Whose it is, which time, and what can be done with it, and none of that among the people. Mutations: the buttons
+    stand in the list, and the second suggestion is not shown: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", "dan"))
+    _suggest(people, "bob", id_, "14:30", "15:30", text="I have a customer until two")
+    _suggest(people, "cyd", id_, "16:00", "17:00", answer="maybe")
+    people.do("dan", ANSWER, id_, {"answer": "yes"})
+    win.open("ada", id_)
+    rows = win.box.locator(".cal-suggested > li")
+    expect(rows).to_have_count(2)
+    keep = f"Keep {win.clock('09:00')} to {win.clock('10:00')}"
+    for row, name, clock in zip(rows.all(), ("bob", "cyd"), ("14:30", "16:00"), strict=True):
+        expect(row).to_contain_text(name)
+        expect(row.locator("p")).to_contain_text(win.clock(clock))
+        take, stay = (row.get_by_role("button", name=one, exact=True) for one in ("Take this time", keep))
+        # Whoever hears the page hears whose time it is with each of them.
+        for one in (take, stay):
+            expect(one).to_have_accessible_description(re.compile(f"{name} suggests .*{win.clock(clock)}"))
+    crowd = win.box.get_by_role("list", name="People")
+    expect(crowd.get_by_role("button", name=re.compile("time|Keep"))).to_have_count(0)
+    expect(crowd.get_by_role("listitem").filter(has_text="bob")).to_contain_text("“I have a customer until two”")
+    # What waits comes first, and changing the event second.
+    expect(win.box.locator(".modal-footer .btn-primary")).to_have_count(0)
+
+
+def test_a_time_of_two_days_is_kept_in_words_that_name_no_clock(win, people):  # noqa: F811
+    """Its two clocks alone would read as one evening. Mutation: they are named always: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", when=[
+        {"day": DAY, "clock": "23:00", "minutes": 120, "zone": "Europe/Athens"}]))
+    _suggest(people, "bob", id_, "20:00", "22:00")
+    win.open("ada", id_)
+    expect(win.box.locator(".cal-suggested").get_by_role("button", name="Keep the time")).to_be_visible()
+
+
+def test_an_answer_is_a_sign_and_a_word_and_what_they_say_stands_once_in_one_line(win, people):  # noqa: F811
+    """Mutations: the colour alone tells yes from no, and who has not answered is not counted: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", "dan", "eve"))
+    for name, answer in (("bob", "yes"), ("cyd", "maybe"), ("dan", "no")):
+        people.do(name, ANSWER, id_, {"answer": answer})
+    win.open("ada", id_)
+    expect(win.box.locator(".cal-heading")).to_have_text("People1 yes, 1 maybe, 1 no, 1 not answered yet")
+    colours = set()
+    for name, word, sign in (("bob", "Yes", "#i-check"), ("cyd", "Maybe", None), ("dan", "No", "#i-x"),
+                             ("eve", "Not answered", None)):
+        state = win.box.locator(".cal-person", has_text=name).locator(".cal-state")
+        expect(state).to_have_text(word)
+        if sign:
+            expect(state.locator("use")).to_have_attribute("href", sign)
+        else:
+            expect(state.locator("i")).to_have_count(1 if name == "cyd" else 0)
+        colours.add(state.evaluate("(one) => getComputedStyle(one).color"))
+    assert len(colours) == 4
+
+
+CROWD = """([name, more]) => { const real = window.desks[name];
+    window.desks[name] = Object.freeze({ ...real, readOne: async (id) => { const sheet = await real.readOne(id);
+        const others = Array.from({ length: more }, (_one, n) => ({ id: `00000000-0000-4000-8000-${String(n)
+            .padStart(12, '0')}`, name: `person-${String(n).padStart(2, '0')}`, answers: [] }));
+        return { ...sheet, event: { ...sheet.event, people: [...sheet.event.people, ...others] } }; } }); }"""
+
+
+def test_of_many_people_the_first_eight_are_shown_and_all_with_one_press(win, people):  # noqa: F811
+    """They stay shown when the event is another one meanwhile. Mutations: all at once, they fold again with the next
+    drawing, and the focus goes nowhere: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.page.evaluate(CROWD, ["ada", 10])
+    win.open("ada", id_)
+    rows = win.box.get_by_role("list", name="People").get_by_role("listitem")
+    expect(rows).to_have_count(8)
+    expect(win.box.locator(".cal-counts")).to_have_text("11 not answered yet")
+    win.press("Show all 12")
+    expect(rows).to_have_count(12)
+    expect(rows.nth(8)).to_be_focused()
+    expect(win.box.get_by_role("button", name=re.compile("^Show all"))).to_have_count(0)
+    people.do("bob", ANSWER, id_, {"answer": "yes"})
+    win.hears("bob says Yes.")
+    expect(rows).to_have_count(12)
+    # One alone is not put behind a press.
+    other = people.save("cyd", people.new("cyd", "bob"))
+    win.page.evaluate(CROWD, ["cyd", 7])
+    win.open("cyd", other)
+    expect(rows).to_have_count(9)
+
+
+def test_a_hidden_list_says_so_and_counts_nobody(win, people):  # noqa: F811
+    """What the others do not see they do not see counted either. Mutation: the counts are written for everybody:
+    caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", people_visible=False))
+    people.do("cyd", ANSWER, id_, {"answer": "yes"})
+    win.open("bob", id_)
+    win.says("The organiser does not show who is invited.")
+    rows = win.box.get_by_role("list", name="People").get_by_role("listitem")
+    expect(rows).to_have_count(2)
+    expect(win.box.locator(".cal-counts")).to_be_empty()
+    win.open("ada", id_)
+    expect(rows).to_have_count(3)
+    expect(win.box.locator(".cal-counts")).to_have_text("1 yes, 1 not answered yet")
+
+
+@pytest.mark.parametrize("skin", ["v2", "v1"], ids=["the look of today", "the classic look"])
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_what_is_for_one_person_alone_stands_on_a_ground_of_its_own(win, people, skin, theme):  # noqa: F811
+    _dress(win, skin)
+    win.page.evaluate("(theme) => { document.documentElement.dataset.theme = theme; }", theme)
+    win.open("bob", people.save("ada", people.new("ada", "bob")))
+    ground = "(one) => getComputedStyle(one).backgroundColor"
+    mine = win.box.locator(".cal-ground", has=win.page.get_by_role("group", name="Only for you"))
+    papers = {win.box.locator(".modal-content").evaluate(ground), "rgba(0, 0, 0, 0)"}
+    assert mine.evaluate(ground) not in papers
+    assert win.box.locator(".cal-turn").evaluate(ground) not in {*papers, mine.evaluate(ground)}
+
+
+def test_who_can_read_it_is_changed_from_its_line_where_that_is_allowed(win, people):  # noqa: F811
+    """The line opens the form at that choice. Mutations: everybody has the button, and the form begins at the title:
+    each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", readers="server"))
+    line = win.box.locator(".cal-readers")
+    win.open("bob", id_)
+    expect(line).to_have_text("Administrators can read it.")
+    win.open("ada", id_)
+    expect(line).to_contain_text("Administrators can read it.")
+    line.get_by_role("button", name="Change who can read it").click()
+    win.title("Edit event")
+    who = win.box.get_by_label("Who can open this?")
+    expect(who).to_be_focused()
+    expect(who).to_have_value("server")
+    expect(who).to_be_in_viewport()
+    # Opened by its button, the form begins at the title and shows the choice only when it is asked for.
+    win.page.keyboard.press("Escape")
+    win.press("Edit")
+    expect(win.box.get_by_label("Title")).to_be_focused()
+    expect(who).to_be_hidden()
+
+
+def test_a_vote_names_no_time_as_the_one_of_the_event(win, people):  # noqa: F811
+    """Mutation: the first of its times stands under the title as if it were chosen: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", state="vote", when=[
+        {"day": DAY, "clock": clock, "minutes": 60, "zone": "Europe/Athens"} for clock in ("09:00", "11:00")]))
+    win.open("bob", id_)
+    expect(win.box.locator(".cal-when")).to_have_text("The time is not decided yet.")
+    expect(win.box.locator(".cal-turn .cal-vote")).to_be_visible()
+    expect(win.box.locator(".cal-turn .cal-question")).to_have_text("When can you come?")
+    row = win.box.locator(".cal-person", has_text="bob")
+    expect(row.locator(".cal-state")).to_have_text("Not voted yet")
+    people.do("bob", ANSWER, id_, {"answer": "yes", "time": at(DAY, "09:00") // 1000})
+    win.hears()
+    expect(row.locator(".cal-state")).to_have_text("Voted")
+    expect(win.box.locator(".cal-turn")).to_have_count(0)
+    expect(win.box.locator(".cal-part .cal-vote")).to_be_visible()
+    expect(win.box.get_by_text("When can you come?")).to_have_count(0)
+    # Whoever asked chooses one of the times first, and changes the event second.
+    win.open("ada", id_)
+    expect(win.box.locator(".cal-turn")).to_have_count(0)
+    expect(win.box.locator(".modal-footer .btn-primary")).to_have_count(0)
+
+
+@pytest.mark.parametrize("skin", ["v2", "v1"], ids=["the look of today", "the classic look"])
+def test_on_a_phone_the_window_is_the_whole_page(win, people, skin):  # noqa: F811
+    """Mutation: a sheet that leaves a strip of the page behind it: caught."""
+    _dress(win, skin)
+    win.page.set_viewport_size({"width": 390, "height": 844})
+    win.open("bob", people.save("ada", people.new("ada", "bob")))
+    paper = win.box.locator(".modal-content")
+    its = paper.bounding_box()
+    assert (its["x"], its["y"], its["width"], its["height"]) == (0, 0, 390, 844)
+    assert paper.evaluate("(one) => getComputedStyle(one).borderRadius") == "0px"
+    foot = win.box.locator(".modal-footer").bounding_box()
+    assert abs(foot["y"] + foot["height"] - 844) <= 1
+
+
+def test_a_note_is_written_after_one_press_and_stays_open_with_what_is_in_it(win, people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    field = win.box.get_by_label("A note for the organiser (optional)")
+    expect(field).to_be_hidden()
+    win.press("Add a note")
+    expect(field).to_be_focused()
+    expect(win.box.get_by_role("button", name="Add a note")).to_be_hidden()
+    field.fill("Ten minutes late")
+    people.save("ada", people.draft("ada", id_, place="Room 9"))
+    win.hears("ada changed the place.")
+    expect(field).to_have_value("Ten minutes late")
+    expect(field).to_be_visible()

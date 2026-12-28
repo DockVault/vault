@@ -434,7 +434,7 @@
 .modal.cal-window .modal-content { animation: none; }
 @keyframes cal-in { from { opacity: 0; } to { opacity: 1; } }
 .cal-window .modal-content { max-width: 480px; }
-.cal-window .modal-content.is-form { max-width: 600px; }
+.cal-window .modal-content:is(.is-form, .is-sheet:has(.cal-vote)) { max-width: 600px; }
 .cal-window .modal-content.is-wide { max-width: 900px; }
 .cal-window .modal-header { padding: var(--space-md) var(--space-lg); }
 .cal-window .modal-header h3 { font-size: var(--text-xl); }
@@ -446,6 +446,9 @@
     overflow-wrap: anywhere;
 }
 .cal-news:empty { display: none; }
+/* an event as it is read: its title and when it is are one, and a line comes between them once it is scrolled */
+.is-sheet > .modal-header { padding-bottom: .35rem; border-bottom-color: transparent; }
+.is-sheet.is-scrolled > .modal-header { border-bottom-color: var(--surface-3); }
 .cal-window .modal-body { padding: 0; }
 .cal-window .modal-footer { flex-wrap: wrap; position: sticky; bottom: 0; z-index: 7; padding: var(--space-md) var(--space-lg); background: var(--surface-0); }
 .cal-window .modal-footer[hidden] { display: none; }
@@ -453,23 +456,44 @@
 .cal-inside p { max-width: none; margin: 0; overflow-wrap: anywhere; }
 .cal-inside small { display: block; color: var(--text-secondary); font-size: var(--text-xs); }
 .cal-inside .is-warning, .cal-again { color: var(--text-primary); font-weight: 600; }
-.cal-again { margin: .35rem 0 0; }
-.cal-again:empty { display: none; }
 .cal-inside [hidden] { display: none !important; }
 .cal-inside .btn .icon { margin-right: .35rem; }
 .cal-soft { color: var(--text-secondary); }
 .cal-window .btn[aria-disabled="true"] { opacity: .6; cursor: default; }          /* until what it says was read */
 .cal-said { margin: 0; color: var(--text-primary); font-weight: 600; }
 .cal-said:not(:empty) { padding: .6rem var(--space-lg) var(--space-md); }
-.cal-text { white-space: pre-wrap; }
+.cal-text { color: var(--text-primary); white-space: pre-wrap; }
 .cal-gone { font-weight: 650; }
 /* looking at one */
-.cal-sheet-top { display: grid; gap: .2rem; padding: var(--space-md) var(--space-lg); }
-.cal-part { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: .65rem; padding: .65rem var(--space-lg); border-top: 1px solid var(--surface-3); }
-.cal-part > .icon { width: 16px; height: 16px; margin-top: 2px; color: var(--text-tertiary); }
+.cal-sheet-top { display: grid; gap: .25rem; padding: 0 var(--space-lg) var(--space-md); }
+.cal-sheet-top .cal-when { color: var(--text-primary); font-size: var(--text-lg); font-weight: 600; line-height: 1.35; }
+.cal-place { display: flex; gap: .4rem; align-items: baseline; }
+.cal-place .icon { flex: none; width: 14px; height: 14px; color: var(--text-tertiary); transform: translateY(.15em); }
+.cal-part { display: grid; gap: .5rem; padding: .85rem var(--space-lg); border-top: 1px solid var(--surface-3); }
+.cal-part > :empty { display: none; }
+/* what waits for this person: in the tint of the accent, and the only thing that is */
+.cal-turn {
+    display: grid; gap: .5rem; margin: 0 var(--space-lg) var(--space-md); padding: .75rem .85rem;
+    border: 1px solid var(--brand-secondary); border-radius: var(--radius-md); background: var(--brand-glow);
+}
+.cal-turn:empty { display: none; }
+.cal-question, .cal-suggested p { color: var(--text-primary); font-weight: 600; }
+.cal-suggested { display: grid; gap: .75rem; margin: 0; padding: 0; list-style: none; }
+.cal-suggested > li { display: grid; gap: .5rem; }
+.cal-suggested > li + li { padding-top: .75rem; border-top: 1px solid var(--surface-4); }
+.cal-suggested .person-chip { margin-right: .15rem; vertical-align: middle; }
+/* what is for this person alone stands on a ground of its own */
+.cal-ground { background: var(--surface-1); }
+.cal-heading { display: flex; flex-wrap: wrap; gap: .1rem .6rem; align-items: baseline; }
+.cal-heading h4, .cal-own h4 { margin: 0; color: var(--text-primary); font-size: var(--text-sm); font-weight: 650; }
+.cal-with { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: .5rem; }
+.cal-with > .icon { width: 15px; height: 15px; margin-top: 3px; color: var(--text-tertiary); }
+.cal-with > div { display: grid; gap: .35rem; justify-items: start; }
+.cal-with .cal-people { justify-self: stretch; }
+.cal-last { gap: .75rem; color: var(--text-secondary); font-size: var(--text-sm); }
 .cal-says { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: .65rem; padding: .65rem var(--space-lg); border-top: 1px solid var(--surface-3); background: var(--surface-1); }
 .cal-says > .icon { width: 16px; height: 16px; margin-top: 2px; }
-.cal-says .btn, .cal-part .btn { margin-top: .4rem; }
+.cal-says .btn { margin-top: .4rem; }
 .cal-says > div { display: grid; gap: .35rem; justify-items: start; }
 .cal-says p { margin: 0; }
 /* beside the page: what is not shown, and why */
@@ -480,7 +504,8 @@
 /* a row: who it is, their answer at the height of the name, and under the name what else there is */
 .cal { --cal-who: 28px; }
 html[data-ui="v2"] .cal { --cal-who: 26px; }
-.cal-person { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: .6rem; align-items: center; min-height: 36px; }
+.cal-person { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; min-height: 36px; }
+.cal-person > * + :not(.cal-about) { margin-left: .6rem; }
 .cal-who { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; column-gap: .4rem; }
 .cal-about { display: grid; grid-column: 1 / -1; gap: .2rem; justify-items: start; padding: 0 0 .4rem calc(var(--cal-who) + .45rem); }
 .cal .person-name { overflow: visible; overflow-wrap: anywhere; white-space: normal; }
@@ -488,8 +513,21 @@ html[data-ui="v2"] .cal { --cal-who: 26px; }
 .cal-person.is-left { grid-template-columns: minmax(0, 1fr) auto; }     /* an event, with no face before it */
 .cal-person.is-left small { display: block; }
 .cal-person.is-left + .is-left { margin-top: .6rem; }
-.cal-person.is-yes .person-avatar { box-shadow: 0 0 0 1.5px var(--success); }
-.cal-person.is-no .person-avatar { opacity: .6; }
+/* An answer is a sign and a word: a tick, half a ring and a cross. Its colour comes on top of that. */
+.cal-inside .cal-state { display: inline-flex; gap: .3rem; align-items: center; font-size: var(--text-sm); white-space: nowrap; }
+.cal-state .icon { width: 14px; height: 14px; }
+.cal-state i {
+    width: 11px; height: 11px; margin: 0 1.5px; border: 1.5px solid; border-radius: 50%;
+    background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+}
+.cal-state.is-yes { color: var(--success-strong, var(--success)); }
+.cal-state.is-maybe { color: var(--warning-strong, var(--warning)); }
+.cal-state.is-no { color: var(--error-strong, var(--error)); }
+.cal-inside .cal-tag {
+    display: inline-block; padding: 0 .35rem; border: 1px solid var(--surface-4); border-radius: var(--radius-sm);
+    line-height: 1.5;
+}
+.cal-inside .cal-note { color: var(--text-secondary); font-size: var(--text-sm); }
 /* a person's own kinds of events */
 .cal-kinds { display: grid; gap: .4rem; margin: 0 0 .5rem; padding: 0; list-style: none; }
 .cal-kinds:empty { display: none; }
@@ -502,22 +540,21 @@ html[data-ui="v2"] .cal { --cal-who: 26px; }
 .cal-mine .cal-f:first-child { flex-basis: 15rem; }    /* the reminder says a whole sentence */
 .cal-answer { display: grid; flex: 1 1 100%; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; }
 /* What was answered has the line for itself, but for a series: there the choice of times stands beside it. */
-.cal-answer :is(.cal-again, .cal-answers, .cal-cannot, input, p:not(:has(+ select))) { grid-column: 1 / -1; }
-.cal-own h4 { margin: 0 0 .5rem; font-size: var(--text-sm); color: var(--text-secondary); }
+.cal-answer { align-items: center; }
+.cal-answer > :is(.cal-again, .cal-answers, .cal-quiet, small, input, p:not(:has(+ select))) { grid-column: 1 / -1; }
+.cal-own h4 { margin-bottom: .5rem; }
 .cal-form .cal-own { padding-top: .85rem; border-top: 1px solid var(--surface-3); }
 .cal-theirs { margin-bottom: .85rem; }
-.cal-organiser { margin-bottom: .35rem; }
 .cal-answer :is(input, select) { min-width: 0; min-height: 38px; padding: .4rem .6rem; border: 1px solid var(--surface-4); border-radius: var(--radius-md); background: var(--surface-0); color: var(--text-primary); font: inherit; }
 .cal-answer :is(input, select):focus-visible { outline: 2px solid var(--brand-secondary); outline-offset: -1px; }
 .cal-foot { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; }
 .cal-quiet { justify-self: start; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; text-decoration: underline; cursor: pointer; }
 .cal-quiet:hover { color: var(--text-primary); }
-.cal-leave { display: grid; gap: .5rem; }
-.cal-both { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .25rem; }
+.cal-both { display: flex; flex-wrap: wrap; gap: .5rem; }
 .cal-answers { display: flex; flex-wrap: wrap; gap: .35rem; }
 .cal-answers .btn { flex: 1 1 auto; justify-content: center; }
 .cal-answers .is-on { border-color: var(--brand-secondary); background: var(--brand-glow); }
-.cal-window .cal-vote, .cal-find-step { padding: var(--space-md) var(--space-lg); }
+.cal-find-step { padding: var(--space-md) var(--space-lg); }
 /* what is asked */
 .cal-ask { display: grid; gap: .75rem; padding: var(--space-lg); }
 .cal-without { flex: 1 1 100%; }
@@ -597,13 +634,21 @@ html[data-ui="v2"] .cal { --cal-who: 26px; }
 .cal-rest > .btn + small { margin-top: .35rem; text-align: center; }
 .cal-options { margin-top: 1rem; }
 @media (max-width: 640px) {
-    /* a sheet from the bottom, the whole width */
-    .modal.cal-window { align-items: flex-end; padding: 0; }
-    .cal-window .modal-content, .cal-window .modal-content:is(.is-form, .is-wide) { width: 100%; max-width: none; max-height: 94dvh; border-radius: var(--radius-xl) var(--radius-xl) 0 0; }
+    /* the whole page, with what can be done always at its lower edge */
+    .modal.cal-window { align-items: stretch; padding: 0; }
+    .modal.cal-window .modal-content, .modal.cal-window .modal-content:is(.is-form, .is-wide, .is-sheet) {
+        display: flex; flex-direction: column; width: 100%; max-width: none; height: 100dvh; max-height: none; border: 0;
+        border-radius: 0;
+    }
+    .cal-window :is(.modal-header, .modal-footer) { flex: none; }
+    .cal-window .modal-body { flex: 1 0 auto; }
+    .cal-window .modal-footer { padding-bottom: max(var(--space-md), env(safe-area-inset-bottom)); }
     .cal-window .modal-footer .btn { flex: 1 1 0; justify-content: center; min-width: fit-content; }
     .cal-window :is(.btn, .btn-icon, .modal-close), .cal-inside :is(input:not([type="checkbox"], [type="radio"]), select) { min-height: 44px; }
     .cal-window :is(.btn-icon, .modal-close) { min-width: 44px; }
-    .cal-answer :is(input, select), .cal-quiet { min-height: 44px; }
+    .cal-answer :is(input, select) { min-height: 44px; }
+    /* a finger's height around the words, which stay where they are */
+    .cal-quiet { min-height: 44px; margin-block: calc((1lh - 44px) / 2); }
     .cal-window .cal-answers .btn { flex: 1 1 auto; padding-inline: .6rem; }
     .cal-foot { flex-basis: 100%; }
     .cal-window :is(.checkbox-label, .cal-choice label, .cal-found-one) { min-height: 44px; }

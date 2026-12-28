@@ -1096,6 +1096,7 @@ def test_the_open_window_of_an_event_follows_it(people, how):  # noqa: F811
     page = Page(people, "bob").open()
     page.event("Lunch").click()
     page.titled("Lunch")
+    page.window.get_by_role("button", name="Add a note").click()
     note = page.window.get_by_label("A note for the organiser (optional)")
     note.fill("Ten minutes late")
     people.save("ada", people.draft("ada", id_, title="Dinner"))
@@ -1249,7 +1250,7 @@ def test_another_time_that_somebody_suggests_is_said_to_the_organiser(people):  
     page.again()
     expect(_line(page).get_by_role("button")).to_have_text("bob and dan suggest another time for Budget meeting")
     _line(page).get_by_role("button").click()
-    page.window.locator(".cal-person", has_text="dan").get_by_role("button", name="Take this time").click()
+    page.window.locator(".cal-suggested > li", has_text="dan").get_by_role("button", name="Take this time").click()
     page.window.get_by_role("button", name="Take this time", exact=True).last.click()
     expect(_line(page)).to_be_hidden()
 
@@ -1281,7 +1282,7 @@ def test_whoever_invites_somebody_shows_themselves_and_the_others_by_the_vault_s
     people.save("ada", people.new("ada", "bob", "cyd", title="Budget meeting", people_visible=True, **MARCH))
     page, cyd = Page(people, "bob").open(), shown("cyd")
     page.event("Budget meeting").click()
-    assert _rows(page) == ["ada invited you.", "bob (you)", cyd]
+    assert _rows(page) == ["ada Organiser", "bob (you)", cyd]
     title = page.window.locator(".cal-person", has_text=cyd).locator("span[title]")
     if cyd == "cyd":
         expect(title).to_have_attribute("title", "cyd")
@@ -1302,7 +1303,7 @@ def test_the_organiser_reads_of_nobody_as_deleted_who_has_an_account(people, sho
     expect(_line(page).get_by_role("button")).to_have_text(f"{cyd} suggests another time for Budget meeting")
     page.event("Budget meeting").click()
     rows = _rows(page)
-    assert (rows[0], sorted(rows[1:])) == ("ada (you)", sorted([bob, cyd]))
+    assert (rows[0], sorted(rows[1:])) == ("ada (you) Organiser", sorted([bob, cyd]))
     page.window.get_by_role("button", name="Edit").first.click()
     expect(page.window.get_by_role("button", name=f"Take {bob} out")).to_be_visible()
     assert sorted(_rows(page)) == sorted(["ada", bob, cyd])

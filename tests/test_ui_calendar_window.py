@@ -82,6 +82,11 @@ class Window:
     def press(self, name):
         self.box.get_by_role("button", name=name, exact=True).click()
 
+    def note(self):
+        """The field for a note with the answer, which one press opens."""
+        self.press("Add a note")
+        return self.box.get_by_label("A note for the organiser (optional)")
+
     def invite(self, *names):
         for name in names:
             self.box.get_by_label("People", exact=True).fill(name)
@@ -100,6 +105,9 @@ class Window:
         return self.page.evaluate("""([day, clock]) => { const w = CalendarViews.words;
             return `${w.dayText(day, { weekday: 'short', day: 'numeric', month: 'short' })}, ${w.clockText(clock)}`; }""",
                                   [day, clock])
+
+    def clock(self, time):
+        return self.page.evaluate("(time) => CalendarViews.words.clockText(time)", time)
 
     def says(self, text):
         expect(self.box.locator(".modal-body")).to_contain_text(text)
@@ -516,7 +524,7 @@ def test_an_answer_with_a_word_reaches_the_organiser(win, people):
     win.open("bob", id_)
     win.title("Lunch")
     win.says("Monday")
-    win.box.get_by_label("A note for the organiser (optional)").fill("Ten minutes late")
+    win.note().fill("Ten minutes late")
     win.press("Maybe")
     expect(win.box.get_by_role("button", name="Maybe")).to_have_attribute("aria-pressed", "true")
     win.open("ada", id_)
@@ -572,7 +580,7 @@ def test_an_open_window_follows_who_answers_who_comes_and_who_goes(win, people):
     win.open("ada", id_)
     people.do("bob", ANSWER, id_, {"answer": "yes"})
     win.hears("bob says Yes.")
-    expect(win.box.locator(".cal-counts")).to_have_text("1 yes, 1 not answered")
+    expect(win.box.locator(".cal-counts")).to_have_text("1 yes, 1 not answered yet")
     people.do("cyd", ANSWER, id_, {"answer": "no", "text": "", "proposes": [
         at("2027-03-02", "09:00") // 1000, at("2027-03-02", "10:00") // 1000]})
     win.hears("cyd says No and suggests another time.")
@@ -584,7 +592,7 @@ def test_an_open_window_follows_who_answers_who_comes_and_who_goes(win, people):
     win.hears("dan is invited now.")
     people.run("bob", "desk.leave(a)", id_)
     win.hears("bob left.")
-    expect(win.box.locator(".cal-counts")).to_have_text("1 maybe, 1 not answered")
+    expect(win.box.locator(".cal-counts")).to_have_text("1 maybe, 1 not answered yet")
     win.open("cyd", id_)
     _changes(people, id_, people=[people.id[name] for name in ("ada", "cyd")])
     win.hears("dan is not in it any more.")
@@ -659,7 +667,7 @@ def test_what_is_being_typed_stays_when_the_event_changes(win, people):
     id_ = _series(people, "bob")
     win.open("bob", id_, at("2027-03-08", "09:00") // 1000)
     win.box.get_by_label("Your answer is for").select_option("one")
-    note = win.box.get_by_label("A note for the organiser (optional)")
+    note = win.note()
     note.fill("Ten minutes late")
     note.press("ArrowLeft")
     _changes(people, id_, place="Room 2")
@@ -683,7 +691,7 @@ def test_an_answer_to_the_old_state_shows_the_new_one_and_can_be_given_again(win
     Mutation: the refusal is only said: caught."""
     id_ = people.save("ada", people.new("ada", "bob"))
     win.open("bob", id_)
-    win.box.get_by_label("A note for the organiser (optional)").fill("Ten minutes late")
+    win.note().fill("Ten minutes late")
     _changes(people, id_, when=[_planned("2027-03-10", "10:00")])
     win.press("Yes")
     expect(win.box.locator(".cal-news")).to_have_text(
@@ -726,7 +734,7 @@ def test_a_form_stays_as_it_is_and_says_who_has_answered_meanwhile(win, people):
     win.page.keyboard.press("Escape")
     win.press("Leave")
     win.title("Lunch")
-    expect(win.box.locator(".cal-counts")).to_have_text("1 yes, 1 not answered")
+    expect(win.box.locator(".cal-counts")).to_have_text("1 yes, 1 not answered yet")
 
 
 @pytest.mark.parametrize("comes", [True, False], ids=["saved", "not saved"])
@@ -744,9 +752,9 @@ def test_what_happens_while_the_window_works_is_shown_when_it_has_done(win, peop
     expect(win.box).to_have_attribute("aria-busy", "true")
     people.do("cyd", ANSWER, id_, {"answer": "no"})
     win.hears()
-    expect(win.box.locator(".cal-counts")).to_have_text("2 not answered")
+    expect(win.box.locator(".cal-counts")).to_have_text("2 not answered yet")
     win.page.evaluate("(comes) => window.go(comes)", comes)
-    expect(win.box.locator(".cal-counts")).to_have_text("1 yes, 1 no" if comes else "1 no, 1 not answered")
+    expect(win.box.locator(".cal-counts")).to_have_text("1 yes, 1 no" if comes else "1 no, 1 not answered yet")
     if not comes:
         expect(win.box.locator(".cal-said")).to_have_text("Not now.")
 
@@ -824,7 +832,6 @@ def test_an_event_says_what_it_is_and_keeps_the_answer_that_was_given_in_focus(w
     yes, maybe = (win.box.get_by_role("button", name=one, exact=True) for one in ("Yes", "Maybe"))
     expect(yes).to_be_focused()
     expect(yes).to_have_accessible_description(re.compile("^Lunch Monday.* to .* Room 2$"))
-    expect(win.box.get_by_role("list", name="Organiser")).to_contain_text("ada")
     maybe.press("Enter")
     expect(maybe).to_have_attribute("aria-pressed", "true")
     expect(maybe).to_be_focused()
@@ -897,18 +904,21 @@ def test_the_organiser_keeps_the_time_and_the_suggestion_is_put_aside(win, peopl
                                                                           at(DAY, "16:00") // 1000])
     people.do("bob", ANSWER, id_, {"answer": "maybe", "proposes": half_two})
     win.open("ada", id_)
-    row = win.box.locator(".cal-person", has_text="bob")
-    expect(row.get_by_role("button")).to_have_text(["Take this time", "Keep the time"])
+    row, turn = win.box.locator(".cal-person", has_text="bob"), win.box.locator(".cal-turn")
+    keep = f"Keep {win.clock('09:00')} to {win.clock('10:00')}"
+    expect(turn.get_by_role("button")).to_have_text(["Take this time", keep])
+    expect(row.get_by_role("button")).to_have_count(0)
     # Meanwhile bob suggests yet another time. That one is shown, and nothing is put aside.
     people.do("bob", ANSWER, id_, {"answer": "no", "proposes": three})
-    win.press("Keep the time")
-    expect(row).to_contain_text(re.compile("15:00|3:00"))
+    win.press(keep)
+    expect(turn).to_contain_text(re.compile("15:00|3:00"))
     expect(win.box.locator(".cal-news")).to_have_text(re.compile("just now.*suggests another time.*Nothing was done"))
     [bob] = [one for one in people.read("bob", id_)["event"]["people"] if one["id"] == people.id["bob"]]
     assert bob["answers"][0]["suggestion"] == "made"
-    win.press("Keep the time")
+    win.press(keep)
     expect(row).to_contain_text("You keep the time.")
     expect(row.get_by_role("button")).to_have_text(["Take this time"])
+    expect(turn).to_be_hidden()
     win.page.wait_for_function("() => window.corner.length")
     assert win.said() == "The time stays. bob is told."
     win.open("bob", id_)
@@ -1259,7 +1269,7 @@ def test_whoever_answers_what_is_locked_is_asked_for_the_passphrase_and_has_answ
     _locked(win, "bob")
     win.open("bob", id_)
     win.press("Yes")
-    expect(win.box.locator(".modal-footer")).to_contain_text("You said yes.")
+    expect(win.box.locator(".cal-answer")).to_contain_text("You said yes.")
     win.title("Lunch")
     assert win.page.evaluate("() => window.unlocked") == 1
 
@@ -1273,7 +1283,7 @@ def test_an_answer_to_what_became_another_event_while_it_was_unlocked_is_not_giv
     win.press("Yes")
     expect(win.box.locator(".cal-news")).to_contain_text("It was changed just now.")
     win.title("Lunch")
-    expect(win.box.locator(".modal-footer")).to_contain_text("You have not answered yet.")
+    expect(win.box.locator(".cal-answer")).to_contain_text("Will you come?")
 
 
 def test_whoever_does_not_unlock_has_not_answered(win, people):
@@ -1284,7 +1294,7 @@ def test_whoever_does_not_unlock_has_not_answered(win, people):
     win.press("Maybe")
     win.page.wait_for_function("() => window.unlocked === 1")
     expect(win.box).not_to_have_attribute("aria-busy", "true")
-    expect(win.box.locator(".modal-footer")).to_contain_text("You have not answered yet.")
+    expect(win.box.locator(".cal-answer")).to_contain_text("Will you come?")
     expect(win.box.get_by_role("alert")).to_be_empty()
 
 
@@ -1406,7 +1416,7 @@ def test_a_step_left_while_its_buttons_rest_works_when_it_is_shown_again(win, pe
     expect(save).not_to_have_attribute("aria-disabled", "true", timeout=1500)
 
 
-@pytest.mark.parametrize("press", ["Take this time", "Keep the time"])
+@pytest.mark.parametrize("press", ["Take this time", "Keep"])
 def test_a_suggested_time_is_not_decided_by_a_second_press_when_the_event_is_another_one(win, people, press):
     """bob suggests yet another time meanwhile. The first press said "Nothing was done.", and the second one decided
     about the new one, which nobody had read. Mutation: these two are taken at once: caught."""
@@ -1414,6 +1424,8 @@ def test_a_suggested_time_is_not_decided_by_a_second_press_when_the_event_is_ano
     half_two = [at(DAY, "14:30") // 1000, at(DAY, "15:30") // 1000]
     people.do("bob", ANSWER, id_, {"answer": "maybe", "proposes": half_two})
     win.open("ada", id_)
+    if press == "Keep":
+        press = f"Keep {win.clock('09:00')} to {win.clock('10:00')}"
     expect(win.box.get_by_role("button", name=press)).to_be_visible()
     three = [at(DAY, "15:00") // 1000, at(DAY, "16:00") // 1000]
     people.do("bob", ANSWER, id_, {"answer": "no", "proposes": three})
@@ -1584,8 +1596,9 @@ def test_of_a_cancelled_event_the_day_the_people_and_the_way_out_are_left(win, p
         win.title("Lunch")
         expect(win.box.locator(".cal-gone")).to_contain_text("Cancelled by ")
         # Whoever left is not gone without a word.
-        assert win.box.locator(".cal-state").all_inner_texts() == ["Organiser", *["Left"] * (name == "ada")]
-        expect(win.box.locator("select, input, .cal-leave, .cal-counts:not(:empty)")).to_have_count(0)
+        assert win.box.locator(".cal-state").all_inner_texts() == ["Left"] * (name == "ada")
+        expect(win.box.locator(".cal-tag")).to_have_text("Organiser")
+        expect(win.box.locator("select, input, .cal-turn, .cal-counts:not(:empty)")).to_have_count(0)
         for text in ("Remind me", "can read it", "Category", "answered", "Room 2", "Bring the plan", "calendar file"):
             expect(win.box.locator(".modal-body")).not_to_contain_text(text)
         assert win.box.locator(".modal-footer button").all_inner_texts() == [out]
@@ -1706,16 +1719,15 @@ def test_everything_from_one_person_goes_in_one_press_and_a_question(win, people
     assert people.read("bob", cyds)["words"]["title"]
 
 
-def test_the_organiser_stands_apart_from_those_invited(win, people):
+def test_the_organiser_comes_first_and_is_marked_as_the_one_who_invites(win, people):
     id_ = people.save("ada", people.new("ada", "bob", "cyd"))
-    for name, first in (("ada", "ada (you)"), ("bob", "ada invited you.")):
+    for name, first in (("ada", "ada (you) Organiser"), ("bob", "ada Organiser")):
         win.open(name, id_)
-        rows = win.box.get_by_role("list", name="Organiser").locator(".cal-person")
-        expect(rows).to_have_count(1)
-        expect(rows).to_contain_text(first)
-        win.says("2 invited")
-        expect(win.box.get_by_role("list", name="Invited").locator(".cal-person")).to_have_count(2)
-        assert rows.bounding_box()["y"] < win.box.get_by_text("2 invited").bounding_box()["y"]
+        rows = win.box.get_by_role("list", name="People").get_by_role("listitem")
+        expect(rows).to_have_count(3)
+        expect(rows.first.locator(".cal-who")).to_have_text(first)
+        expect(win.box.locator(".cal-tag")).to_have_count(1)
+        expect(win.box.locator(".cal-heading")).to_have_text("People2 not answered yet")
 
 
 def test_what_is_for_one_person_alone_stands_under_one_heading(win, people):
@@ -1735,7 +1747,7 @@ def test_a_series_says_who_is_not_in_the_times_that_were_changed(win, people):
     people.run("ada", sheet, id_, [people.id["ada"], people.id["bob"]])
     people.save("ada", people.draft("ada", id_, people=[people.id[name] for name in ("ada", "bob", "cyd")]))
     win.open("ada", id_)
-    rows = win.box.get_by_role("list", name="Invited").get_by_role("listitem")
+    rows = win.box.get_by_role("list", name="People").get_by_role("listitem")
     expect(rows.filter(has_text="cyd")).to_contain_text("Not invited to 1 time that you changed.")
     expect(rows.filter(has_text="bob")).not_to_contain_text("Not invited")
 
@@ -1824,11 +1836,11 @@ def test_what_administrators_can_read_everybody_invited_reads_and_the_rest_is_sa
     told nothing; the organiser's name is left out: caught."""
     id_ = people.save("ada", people.new("ada", "bob", "eve", readers="server"))
     another = win.box.get_by_role("button", name="Another time")
-    foot = win.box.locator(".modal-footer")
+    answer = win.box.locator(".cal-answer")
     win.open("eve", id_)
     win.title("Lunch")
     expect(another).to_have_count(0)
-    expect(foot).to_contain_text("To suggest another time, choose your passphrase first.")
+    expect(answer).to_contain_text("To suggest another time, choose your passphrase first.")
     wide = win.box.locator(".cal-cannot").evaluate("(n) => n.offsetWidth / n.parentElement.offsetWidth")
     assert wide > .98, "it stands in one of the columns"
     win.page.evaluate("() => { window.refuses = true; }")
@@ -1836,8 +1848,8 @@ def test_what_administrators_can_read_everybody_invited_reads_and_the_rest_is_sa
     win.page.wait_for_function("() => window.goes_on")
     people.new_key("eve")
     win.page.evaluate("() => { window.goes_on(); }")
-    expect(foot).to_contain_text("You cannot suggest another time yet, because you chose your passphrase after you "
-                                 "were invited. ada is asked to let you when they open this event.")
+    expect(answer).to_contain_text("You cannot suggest another time yet, because you chose your passphrase after you "
+                                   "were invited. ada is asked to let you when they open this event.")
     expect(another).to_have_count(0)
     win.open("ada", id_)
     win.says("eve can read this event, but cannot suggest another time yet.")
@@ -1845,10 +1857,10 @@ def test_what_administrators_can_read_everybody_invited_reads_and_the_rest_is_sa
     expect(win.box.get_by_role("button", name="Let them", exact=True)).to_have_count(0)
     win.open("eve", id_)
     expect(another).to_be_visible()
-    expect(foot).not_to_contain_text("passphrase")
+    expect(answer).not_to_contain_text("passphrase")
     win.open("bob", id_)
     expect(another).to_be_visible()
-    expect(foot).not_to_contain_text("passphrase")
+    expect(answer).not_to_contain_text("passphrase")
 
 
 def test_where_no_other_time_is_taken_it_is_the_note_that_is_missing(win, people):
@@ -1857,7 +1869,7 @@ def test_where_no_other_time_is_taken_it_is_the_note_that_is_missing(win, people
         {"day": DAY, "clock": clock, "minutes": 60, "zone": "Europe/Athens"} for clock in ("09:00", "11:00")]))
     people.new_key("bob")
     win.open("bob", id_)
-    expect(win.box.locator(".modal-footer")).to_contain_text("You cannot write a note with your answer yet")
+    expect(win.box.locator(".cal-answer")).to_contain_text("You cannot write a note with your answer yet")
     win.open("ada", id_)
     win.says("bob can read this event, but cannot write a note with their answer yet.")
     win.open("ada", vote)                                          # they lack nothing for that
@@ -1910,7 +1922,7 @@ def test_what_was_answered_stands_on_one_line_of_a_phone(win, people, width):
     win.page.set_viewport_size({"width": width, "height": 760})
     win.open("bob", people.save("ada", people.new("ada", "bob")))
     said = win.box.locator(".cal-answer > p")
-    expect(said).to_have_text("You have not answered yet.")
+    expect(said).to_have_text("Will you come?")
     assert said.evaluate("""p => { const all = document.createRange(); all.selectNodeContents(p);
         return all.getClientRects().length; }""") == 1
 
@@ -1920,7 +1932,7 @@ def test_whoever_says_no_is_offered_no_reminder(win, people):
     id_ = people.save("ada", people.new("ada", "bob"))
     remind, shows = win.box.get_by_label("Remind me"), win.box.get_by_label("Others see me as")
     win.open("bob", id_)
-    expect(win.box.locator(".cal-answer > p")).to_have_text("You have not answered yet.")
+    expect(win.box.locator(".cal-answer > p")).to_have_text("Will you come?")
     for answer, there, said in (("Maybe", 1, "maybe"), ("No", 0, "no"), ("Yes", 1, "yes")):
         win.box.get_by_role("button", name=answer, exact=True).click()
         expect(win.box.locator(".cal-answer > p")).to_have_text(f"You said {said}.")
@@ -1940,7 +1952,7 @@ def test_whoever_says_no_is_offered_no_reminder(win, people):
 
 
 def test_who_can_read_it_has_an_open_eye_or_a_closed_lock(win, people):
-    sign = win.box.locator(".cal-part", has_text="can read it").locator("use").first
+    sign = win.box.locator(".cal-with", has=win.page.locator(".cal-readers")).locator("use")
     for readers, icon in (("server", "#i-eye"), ("nobody", "#i-lock")):
         win.open("ada", people.save("ada", people.new("ada", "bob", readers=readers)))
         expect(sign).to_have_attribute("href", icon)
@@ -2022,17 +2034,16 @@ def test_who_was_told_of_a_change_is_said_in_the_corner(win, people, change, sai
     assert win.page.evaluate("() => window.corner") == ([said.format(when)] if said else [])
 
 
-def test_an_answer_is_always_in_sight_and_leaving_is_at_the_end(win, people):
+def test_an_answer_stands_above_what_can_be_long_and_leaving_is_always_in_sight(win, people):
     id_ = people.save("ada", people.new("ada", "bob", "cyd", "dan", "eve", text="A line\n" * 40))
     for size in ({"width": 360, "height": 640}, {"width": 1280, "height": 760}):
         win.page.set_viewport_size(size)
         win.open("bob", id_)
         for name in ("Yes", "Maybe", "No", "Another time"):
-            answer = win.box.locator(".modal-footer").get_by_role("button", name=name, exact=True)
-            expect(answer).to_be_in_viewport(ratio=1)
+            expect(win.box.locator(".cal-turn").get_by_role("button", name=name, exact=True)).to_be_in_viewport(ratio=1)
         expect(win.box.get_by_role("button", name="Yes")).to_be_focused()
-        leave = win.box.locator(".modal-body").get_by_role("button", name="Leave this event")
-        expect(leave).not_to_be_in_viewport()
+        leave = win.box.locator(".modal-footer").get_by_role("button", name="Leave this event")
+        expect(leave).to_be_in_viewport(ratio=1)
         leave.click()
         win.title("Leave this event?")
 
@@ -2052,8 +2063,8 @@ def test_people_stand_in_the_same_order_everywhere(win, people):
         win.open(name, id_)
         return win.box.locator(".cal-who").evaluate_all(
             "(all) => all.map((one) => one.textContent)")
-    assert order("cyd") == ["ada invited you.", "cyd (you)", "bob", "dan", "eve"]
-    assert order("ada") == ["ada (you)", "bob", "cyd", "dan", "eve"]
+    assert order("cyd") == ["ada Organiser", "cyd (you)", "bob", "dan", "eve"]
+    assert order("ada") == ["ada (you) Organiser", "bob", "cyd", "dan", "eve"]
     win.press("Edit")
     assert win.box.locator(".cal-form .cal-who").all_inner_texts() == [
         "ada", "bob", "cyd", "dan", "eve"]
@@ -2482,7 +2493,7 @@ def test_of_what_is_over_nobody_is_told_and_nothing_says_so(win, people):
 
 def _beside(win):
     """A press beside the window, where the page has the app's own listener for it."""
-    # It slides in from a little below: until it stands, a press at the edge of the page still meets the page itself.
+    # Until it stands there clearly, a press at the edge of the page still meets the page itself.
     win.box.evaluate("(n) => Promise.all(n.getAnimations().map((a) => a.finished)).then(() => true)")
     win.page.mouse.click(180, 8)
 
@@ -2564,6 +2575,7 @@ def test_a_window_stands_where_it_stays_from_its_first_moment(win, people, skin)
 def test_a_press_beside_the_window_closes_it_and_asks_where_something_was_written(win, people):
     """It did nothing once a setting in it had been changed, which was saved already.
     Mutations: any field that is another one holds it, what was written goes unasked, a note does not count: caught."""
+    win.page.set_viewport_size({"width": 1024, "height": 760})              # on a phone nothing is beside it
     win.page.evaluate("() => document.addEventListener('click', (e) => Dialogs.backdropClick(e))")
     id_ = people.save("ada", people.new("ada", "bob"))
     win.open("bob", id_)
@@ -2572,7 +2584,7 @@ def test_a_press_beside_the_window_closes_it_and_asks_where_something_was_writte
     _beside(win)
     expect(win.box).to_have_count(0)
     win.open("bob", id_)
-    note = win.box.get_by_label("A note for the organiser (optional)")
+    note = win.note()
     expect(note).to_have_attribute("autocomplete", "off")           # nor does the browser keep what is written there
     note.fill("I will be late")
     _beside(win)

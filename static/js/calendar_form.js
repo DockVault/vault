@@ -254,7 +254,7 @@
 
     /*
      * Who can open it, as one line, and behind a button what that means and, where there is one, the choice. `alone()`:
-     * nobody else is invited. The line is said anew by `say()`.
+     * nobody else is invited. The line is said anew by `say()`; `open()` shows the choice and gives what has the focus.
      */
     function opensPart({ choices, value, alone }) {
         const now = choices.find((one) => one.readers === value) || choices[0];
@@ -268,9 +268,12 @@
         const inside = el('div', 'cal-opens-more', who, more);
         inside.id = `cal-field-${count += 1}`;
         inside.hidden = true;
+        const show = (open) => {
+            inside.hidden = !open;
+            opener.setAttribute('aria-expanded', String(open));
+        };
         const opener = button('cal-quiet', () => {
-            inside.hidden = !inside.hidden;
-            opener.setAttribute('aria-expanded', String(!inside.hidden));
+            show(inside.hidden);
             if (who && !inside.hidden) who.focus();
         }, who ? 'Change' : 'More');
         opener.setAttribute('aria-expanded', 'false');
@@ -293,7 +296,7 @@
         if (who) who.addEventListener('change', say);
         say();
         return { node: el('div', 'cal-opens', el('p', null, sign, says, opener), inside), who, say,
-            value: () => chosen().readers };
+            value: () => chosen().readers, open: () => { show(true); return who || opener; } };
     }
 
     /*
@@ -898,7 +901,7 @@
 
         drawAgain();
         return {
-            draft, span, again: drawAgain, people: () => [me, ...invited].map((p) => ({ ...p })),
+            draft, span, again: drawAgain, readers: opens.open, people: () => [me, ...invited].map((p) => ({ ...p })),
             focus: () => (title.value ? day : title).focus(),
             setTime({ at, minutes }) {
                 const l = T.local(at, zone);
