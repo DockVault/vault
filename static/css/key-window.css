@@ -65,7 +65,6 @@
 .kw-dot:has(input:focus) { box-shadow: var(--focus-ring); }
 .kw-dot input { width: 16px; height: 16px; margin: 0; accent-color: var(--brand-secondary); }
 .kw-dot input:focus { outline: none; box-shadow: none; }
-[data-theme="dark"] .kw-dot input { color-scheme: dark; }
 .kw-choice strong, .kw-part strong { display: block; color: var(--text-primary); font-size: var(--text-sm); font-weight: 600; }
 .kw-about { display: block; margin-top: .1rem; color: var(--text-secondary); font-size: var(--text-sm); line-height: 1.45; }
 

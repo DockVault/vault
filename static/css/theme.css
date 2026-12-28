@@ -366,9 +366,11 @@ html[data-sign-in-hold="out"] .sign-in-hold-back { display: none; }
 #login-still { display: block; }
 #login-still[hidden] { display: none; }
 
-/* The browser draws the sign in a field for a date or a time, and what opens from it, itself: light ones in the dark. */
-[data-theme="dark"] input:is([type="date"], [type="time"], [type="datetime-local"], [type="month"], [type="week"]) {
-    color-scheme: dark;
+/* What the browser draws itself (tick boxes, round buttons, lists, the sign in a date field and what opens from it,
+   scrollbars) it draws for a light page unless it is told. Ticked ones wear the accent. */
+[data-theme="dark"] { color-scheme: dark; }
+:where(input[type="checkbox"], input[type="radio"], input[type="range"], progress) {
+    accent-color: var(--brand-secondary);
 }
 
 /* ============================================================================

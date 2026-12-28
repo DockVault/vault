@@ -83,10 +83,14 @@ def test_nothing_that_has_the_focus_is_drawn_faintly():
             if ":focus" in selector and faint.search(body)] == []
 
 
-def test_the_signs_in_date_and_time_fields_are_light_in_the_dark():
-    [its] = [selector for selector, body in _rules("theme.css") if "color-scheme: dark" in body]
-    assert its.startswith('[data-theme="dark"] input:is(')
-    assert re.findall(r'type="([\w-]+)"', its) == ["date", "time", "datetime-local", "month", "week"]
+def test_what_the_browser_draws_itself_is_drawn_for_the_dark():
+    """The signs in date and time fields, tick boxes, lists, scrollbars: said once, for the whole page, and no rule of
+    the app takes a part of it back."""
+    said = {(sheet.name, selector): " ".join(body.split()) for sheet in sorted(CSS.glob("*.css"))
+            for selector, body in _rules(sheet.name) if "color-scheme" in body and sheet.name != "public-page.css"}
+    assert said == {("theme.css", '[data-theme="dark"]'): "color-scheme: dark;"}
+    [accent] = [selector for selector, body in _rules("theme.css") if "accent-color: var(--brand-secondary)" in body]
+    assert accent.startswith(":where(") and '"checkbox"' in accent and '"radio"' in accent
 
 
 def test_what_has_no_ring_of_its_own_gets_the_same_one_and_no_rule_loses_to_it():

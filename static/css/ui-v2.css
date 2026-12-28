@@ -628,10 +628,6 @@ input[readonly]:focus, textarea[readonly]:focus, .form-control[readonly]:focus {
 .form-help, .form-text, small.form-help { display: block; margin-top: .3rem; color: var(--text-tertiary); font-size: var(--text-xs); }
 .form-error { display: block; margin-top: .3rem; color: var(--error); font-size: var(--text-xs); }
 
-/* Checkboxes / radios — accent-tinted, compact */
-input[type="checkbox"], input[type="radio"] { accent-color: var(--brand-secondary); }
-[data-theme="dark"] input[type="checkbox"], [data-theme="dark"] input[type="radio"] { accent-color: var(--brand-secondary); }
-
 /* Mono for credential/code-ish numeric inputs */
 #temp-cred-validity-minutes, input[type="datetime-local"] { font-family: var(--font-mono); }
 
