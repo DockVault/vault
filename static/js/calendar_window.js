@@ -47,6 +47,8 @@
     const some = (n, one, many) => `${n} ${n === 1 ? one : many}`;
     const listed = (names) => (names.length < 2 ? names.join('')
         : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+    // Where a line has to stay a line: beside a button, and in the corner.
+    const few = (names) => listed(names.length < 5 ? names : [...names.slice(0, 3), `${names.length - 3} others`]);
 
     // ---- in words ----
 
@@ -1716,7 +1718,7 @@
                 const off = people.filter(({ id }) => ticks.has(id) && !ticks.get(id).checked);
                 if (!off.length) { under.replaceChildren(); return; }
                 under.replaceChildren(el('div', 'alert alert-warning', words().icon('alert-triangle'),
-                    line(`${listed(off.map((one) => nameOf(one.id)))} will see when it is, and not what is written.`)));
+                    line(`${few(off.map((one) => nameOf(one.id)))} will see when it is, and not what is written.`)));
             };
             const rows = people.map((one) => {
                 const name = nameOf(one.id);
@@ -1770,7 +1772,7 @@
     const FLAGGED = 'This code was made within 14 days after an administrator changed how this person signs in, or '
         + 'while their password was one an administrator chose. Somebody else may be behind it. Compare the code with '
         + 'them first.';
-    const seesOnlyWhen = (names) => `${listed(names)} ${names.length === 1 ? 'sees' : 'see'} only when it is.`;
+    const seesOnlyWhen = (names) => `${few(names)} ${names.length === 1 ? 'sees' : 'see'} only when it is.`;
     // The words of the page where a vault is shared, and the place where the person themself finds their code.
     const compare = (what) => `To be sure it is really them, compare ${what} with them by phone. They find theirs `
         + 'under "Encryption key" in their account menu.';

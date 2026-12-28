@@ -10,9 +10,9 @@ import uuid
 import pytest
 from _calendar_page import _answer as page_files
 from _calendar_page import at
-from _calendar_people import ROOT, Failed, People, at_desks, plain, r, w, world  # noqa: F401
+from _calendar_people import ROOT, Failed, People, at_desks, pair, plain, r, w, world  # noqa: F401
 from playwright.sync_api import expect
-from test_host_accounts import _insert
+from test_host_accounts import _insert, _person
 
 from app.core import calendar as cal
 from app.core import calendar_gone, calendar_read, calendar_settings, readers
@@ -253,6 +253,36 @@ def test_a_save_that_tells_nobody_still_says_who_cannot_read_it(win, people):
     win.page.wait_for_function("() => window.corner.length")
     assert win.said() == "bob sees only when it is."          # nothing was saved then
     win.title("Dinner")
+
+
+def test_a_long_list_of_who_is_left_out_leaves_the_question_in_sight(win, people):
+    """Everybody was named beside the button, and with thirty of them neither the list nor the button was in sight. What
+    comes into the line is read out only where the line was there before. Mutations: all are named; an empty line is not
+    there: caught."""
+    people.w.rule("choose_nobody")
+    many = [f"person{n:02d}.surname" for n in range(30)]
+    for name in many:
+        made = _person(people.w, name)
+        people.id[name] = str(made)
+        pem, _key, sha = pair()
+        _insert(people.w, "user_keypairs", user_id=made, public_key=pem, fingerprint=sha[:64])
+    id_ = people.save("ada", people.new("ada", *many, readers="server"))
+    win.page.set_viewport_size({"width": 390, "height": 844})
+    win.open("ada", id_)
+    win.press("Edit")
+    win.press("Change who can open this")
+    win.box.get_by_label("Who can open this?").select_option("nobody")
+    win.press("Save")
+    win.press("Leave them out")
+    win.title("Are these the right people?")
+    without = win.box.locator(".cal-without")
+    assert without.evaluate("(n) => getComputedStyle(n).display") != "none"
+    for tick in win.box.locator(".cal-key input").all():
+        tick.uncheck()
+    expect(without).to_have_text("person00.surname, person01.surname, person02.surname and 27 others will see when "
+                                 "it is, and not what is written.")
+    expect(win.box.get_by_role("button", name="Save", exact=True)).to_be_in_viewport(ratio=1)
+    assert win.box.locator(".modal-footer").evaluate("(n) => n.offsetHeight") < 300
 
 
 def test_who_has_no_passphrase_is_named_after_the_invitations(win, people):
