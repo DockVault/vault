@@ -455,7 +455,7 @@ def test_a_password_changed_while_the_door_checked_it_refuses_the_chunk_sent_aft
     assert body.read and world.doors == 2, "the door and the check after the body were not both asked"
     if changed:
         assert isinstance(answer, HTTPException) and answer.status_code == 409, answer
-        assert "password changed while the chunk was being sent" in answer.detail, answer.detail
+        assert "password was changed during the upload. Start the upload again." in answer.detail, answer.detail
         assert world.staged() == []
     else:
         assert not isinstance(answer, HTTPException), answer

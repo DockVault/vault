@@ -31839,8 +31839,7 @@ async def _reauthorize_after_body(db: Session, request: Request, vault_id, folde
     vault_service.get_vault(vault_id, user, None, require_password=False)
     if _vault_credential_fingerprint(db, vault_id) != password_hash_before:
         raise HTTPException(status_code=409, detail=(
-            "This vault's password changed while the chunk was being sent. "
-            "Nothing has been stored for it; start the upload again."))
+            "This vault's password was changed during the upload. Start the upload again."))
     require_folder_scope(db, user, vault_id, folder_id)
     return user
 
@@ -32701,8 +32700,7 @@ async def init_chunked_upload(
                 raise HTTPException(status_code=400, detail={
                     "code": "upload_declaration_missing",
                     "missing": missing,
-                    "message": ("This upload could not be started because the browser did not "
-                                "say which encryption produced it. Add the file again."),
+                    "message": "This upload could not be started. Add the file again.",
                 })
 
         # bound concurrent open sessions per user so N half-open sessions can't buffer
@@ -32969,8 +32967,7 @@ async def upload_chunk(
         if _peek is not None and header_token_mismatch(bytes(_peek.head), _blob_id):
             raise HTTPException(status_code=409, detail={
                 "code": "upload_attempt_mismatch",
-                "message": ("This upload's first chunk does not belong to the encryption it declared. "
-                            "Nothing has been stored for it; start the upload again."),
+                "message": "This upload does not fit how it began. Nothing was stored. Start the upload again.",
             })
 
         # Everything from here is under the per-session row lock (SELECT ... FOR UPDATE). It already
