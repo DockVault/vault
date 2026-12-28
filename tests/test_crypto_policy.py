@@ -516,7 +516,7 @@ def test_the_way_back_says_what_goes_with_the_names_taken_out(env):
     others = [name for name in cp.new_suites("0.42.0") if name not in cp.call_suites()]
     assert calls and others
     for name in calls:
-        assert said(name).endswith("once. Without them nobody can make a call.")
+        assert said(name).endswith("once. Until you go back, nobody can make a call without it.")
     assert said(",".join(others)).endswith("start once.")
     assert "nobody can make a call" in said(",".join(calls + others))
 

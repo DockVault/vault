@@ -317,7 +317,9 @@ def stops_going_back(target) -> Optional[dict]:
     if not unknown:
         return None
     setting, them = ALLOWED_SUITES.upper(), "it" if len(unknown) == 1 else "them"
-    calls = " Without them nobody can make a call." if any(name in call_suites() for name in unknown) else ""
+    # Said of this release only: 0.41.0 makes calls without these names.
+    calls = (f" Until you go back, nobody can make a call without {them}."
+             if any(name in call_suites() for name in unknown) else "")
     return {"key": "crypto-allowed-suites", "requires_at_least": max((since[name] for name in unknown), key=parse),
             "reason": f"{setting} in .env names {', '.join(unknown)}. {target} does not know {them}, and does not "
                       f"start on a list that names {them}.",
