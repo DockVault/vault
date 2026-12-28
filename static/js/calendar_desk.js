@@ -143,9 +143,9 @@
             const [sheet] = await read([id]);
             if (!sheet) throw problem('gone');
             // Whether what is missing is a key of their own at all: then they choose a passphrase first, and only
-            // after that somebody else can do something.
+            // after that somebody else can do something. Where nobody can say now, the event is shown.
             if (!sheet.event.own && (sheet.why === 'no_key' || sheet.by === 'vault')) {
-                sheet.unset = !await keys.own() && !(await publicKeys([me]))[me];
+                sheet.unset = !await keys.own() && !(await publicKeys([me]).catch(() => ({ [me]: true })))[me];
             }
             return sheet;
         }

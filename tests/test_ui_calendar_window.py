@@ -1783,6 +1783,23 @@ def test_somebody_without_a_passphrase_is_told_to_choose_one_first(win, people):
     win.title("Lunch")
 
 
+def test_nobody_is_sent_to_choose_a_passphrase_for_nothing(win, people):
+    """In a cancelled event nobody lets anybody read. And whether there is a passphrase is one question more to the
+    vault: without its answer the event is shown all the same. Mutations: the button stands there too; the refusal is
+    said in the place of the event: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "eve"))
+    shown = people.save("ada", people.new("ada", "bob", "eve", readers="server"))
+    asked = "https://eve.ask.test/calendar/public-keys"
+    win.page.route(asked, lambda route: route.abort())
+    win.open("eve", shown)
+    win.title("Lunch")
+    win.page.unroute(asked)
+    people.run("ada", "desk.readOne(a).then((sheet) => desk.cancel(sheet))", id_)
+    win.open("eve", id_)
+    win.says("Cancelled, says the vault")
+    expect(win.box.get_by_role("button", name="Choose a passphrase")).to_have_count(0)
+
+
 def test_what_administrators_can_read_everybody_invited_reads_and_the_rest_is_said(win, people):
     """"tomas cannot read this event yet", said the organiser's window, and they read it. What they cannot do is
     suggest another time, and nobody told them why. Mutations: the sentence for the closed events stays; the person is

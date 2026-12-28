@@ -644,6 +644,8 @@
             const step = { typed: () => Boolean(answered && answered.typed().text.trim()) };
             const part = (icon, ...inside) => el('div', 'cal-part', words().icon(icon), el('div', null, ...inside));
             const again = () => reload(W, event.id, at);
+            // Nobody is sent to choose one where nobody can let them read it any more.
+            const unset = sheet.unset && !cancelled && !event.organiser_deleted;
             const chosen = () => (W.isClosed() ? null : W.run(again));
             const act = async (work, tell = told) => {
                 const got = await W.ask(work);
@@ -720,9 +722,9 @@
 
             if (sheet.why) {
                 const inside = (event.own && sheet.why === 'no_key' ? OWN_KEY : [sheet.why === 'sender'
-                    ? notSure(W.nameOf(event.organiser), sheet.sender.has) : sheet.unset ? UNSET : CLOSED[sheet.why]])
+                    ? notSure(W.nameOf(event.organiser), sheet.sender.has) : unset ? UNSET : CLOSED[sheet.why]])
                     .map((text) => line(text));
-                if (sheet.unset) inside.push(chooses('btn btn-primary btn-sm', chosen));
+                if (unset) inside.push(chooses('btn btn-primary btn-sm', chosen));
                 if (sheet.why === 'locked') {
                     inside.push(button('btn btn-primary btn-sm', () => W.run(async () => {
                         if (await O.unlock()) await again();
