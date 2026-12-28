@@ -53,12 +53,13 @@ def test_no_shipped_file_names_another_without_its_checksum():
     assert bare == {"js/whats-new.js": {"whats-new.json"}}
 
 
-def test_what_only_a_script_loads_is_the_worker_of_a_call():
-    """Nothing in a page names it, so the browser checks no integrity of it: a second one is thought about first."""
+def test_what_only_a_script_loads_is_the_worker_of_a_call_and_that_of_a_pdf():
+    """Nothing in a page names them, so the browser checks no integrity of them: a third one is thought about first.
+    The second is given a file and says a word: it holds no key, and its own policy lets it reach nobody."""
     pages = "".join(p.read_text(encoding="utf-8") for p in sri.pages())
     named = {m[1].partition("?")[0] for f in (ROOT / "static" / "js").glob("*.js")
              for m in sri._JS_ADDRESS.findall(f.read_text(encoding="utf-8"))}
-    assert {n for n in named if n not in pages} == {"/static/js/call_frames.worker.js"}
+    assert {n for n in named if n not in pages} == {"/static/js/call_frames.worker.js", "/static/js/pdf_check.worker.js"}
 
 
 def test_every_own_script_and_stylesheet_tag_of_the_shipped_pages_has_an_integrity():

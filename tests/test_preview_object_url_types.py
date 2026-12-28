@@ -140,7 +140,10 @@ LIFTED = "\n".join([
     # Where a PDF is shown, and what holds it.
     _block("function _previewNote(said, hint, action) {", "\n}\n"),
     _block("function _pdfPlace(mayKeep) {", "\n}\n"),
-    _block("async function pdfPreview(blob, name, hint, mayKeep) {", "\n}\n"),
+    _block("const PDF_CHECK_WORKER =", "\n};\n"),
+    _block("function _pdfLook(blob, shown) {", "\n}\n"),
+    _block("let _pdfOpen = null;", "\n});\n"),
+    _block("async function pdfPreview(blob, name, hint, mayKeep, {", "\n}\n"),
     # The headers the preview sends its request with.
     _block("function authHeaders(token) {", "\n}\n"),
     # What it takes of the page when it is opened.
@@ -149,6 +152,19 @@ LIFTED = "\n".join([
     CLOSE,
 ])
 
+# What the lifted code needs as it is read: the window, and the worker that looks into a PDF, which answers `word`
+# (tests/test_pdf_check.py has the real one). A word of undefined: it says nothing at all.
+BEFORE = r"""
+const leaves = [];
+global.window = { addEventListener: (what, run) => { if (what === 'beforeunload') leaves.push(run); } };
+let word = '', looks = [];
+global.Worker = class {
+  constructor(at) { this.at = at; this.over = 0; looks.push(this); if (word === 'no worker') throw new Error('no'); }
+  postMessage(what) { this.sent = what; setTimeout(() => { if (this.over || word === undefined) return;
+    if (word === 'breaks') this.onerror(); else this.onmessage({ data: word }); }); }
+  terminate() { this.over += 1; }
+};
+"""
 STAGE = r"""
 const minted = [], srcs = [], fetched = []; let branch = null, _previewUrl = null;
 let _previewAsked = 0, _sessionsEnded = 0;
@@ -173,8 +189,7 @@ global.FileReader = class { readAsDataURL(b) { b.arrayBuffer().then((buf) => {
 URL.createObjectURL = (b) => { minted.push(b.type); return 'blob:https://vault/' + minted.length; };
 URL.revokeObjectURL = () => {};
 global.navigator = { pdfViewerEnabled: true, vendor: 'Google Inc.' };
-global.window = {};
-const API_BASE = 'https://vault', authToken = 't';
+const API_BASE = 'https://vault'; let authToken = 't';
 const state = { currentVault: { id: 'v1', has_password: false, type: 'standard' }, currentFiles: [] };
 const isZkVault = (v) => v && v.type === 'zero_knowledge';
 // What ecc_crypto.js adds around a file: 28 bytes at the front, and 28 to each piece of a megabyte.
@@ -188,7 +203,8 @@ async function _renderTextWindow() { branch = 'text-window'; }
 function _buildRenderablePreview() { branch = 'renderable'; return new El('div'); }
 const buildZoomControls = () => ({ el: new El('div') }), setupImageZoom = () => {}, iconSvg = () => '';
 const _svgIcon = () => new El('svg');
-const isCodedCryptoError = () => false, safeMessageForCode = () => '', downloadFile = () => {};
+const isCodedCryptoError = () => false, safeMessageForCode = () => '', saved = [];
+const downloadFile = (id) => saved.push(id);
 let answers = {}, read = [];                            // the preview route's headers, and what became of its body
 const failures = [];
 console.error = (...a) => failures.push(a.map(String).join(' '));
@@ -210,7 +226,7 @@ async function run(name, mime, size, zk, bytes, download = true) {
 
 
 def _walk(script: str):
-    return _node(LIFTED + STAGE + "(async () => {\n" + script + "\n})().catch((e) => { console.log(String(e && e.stack)); process.exit(1); });")
+    return _node(BEFORE + LIFTED + STAGE + "(async () => {\n" + script + "\n})().catch((e) => { console.log(String(e && e.stack)); process.exit(1); });")
 
 
 MIMES = ["", "image/png", "IMAGE/PNG", "image/svg+xml", "image/svg", "IMAGE/SVG+XML; charset=utf-8",
@@ -282,7 +298,7 @@ def test_deciding_before_the_fetch_takes_nothing_away_and_fetches_nothing_shown_
     button or without."""
     assert EARLY and "_renderNoInlinePreview(bodyEl);" in EARLY.group(0), PREVIEW
     shipped = _walk(WALK)
-    late = _node(LIFTED.replace(EARLY.group(0), "\n") + STAGE + "(async () => {\n" + WALK
+    late = _node(BEFORE + LIFTED.replace(EARLY.group(0), "\n") + STAGE + "(async () => {\n" + WALK
                  + "\n})().catch((e) => { console.log(String(e && e.stack)); process.exit(1); });")
     assert len(shipped) == len(late)
     shown = ("branch", "minted", "srcs", "none", "text", "button", "failures")
@@ -428,7 +444,7 @@ def test_closing_the_preview_drops_what_it_drew():
 
 def test_every_object_url_in_the_preview_takes_a_type_of_its_own():
     """A new mint added to the preview must take one of the two typed forms, never the bytes' own."""
-    pdf = _block("async function pdfPreview(blob, name, hint, mayKeep) {", "\n}\n")
+    pdf = _block("async function pdfPreview(blob, name, hint, mayKeep, {", "\n}\n")
     args = re.findall(r"URL\.createObjectURL\((.*?)\);", PREVIEW + pdf, flags=re.S)
     allowed = {
         "new Blob([blob], { type: _previewBlobType('image', type, ext) })",
@@ -480,6 +496,99 @@ def test_a_pdf_is_held_as_each_browser_can_hold_it_and_by_nobody_who_may_not_kee
                        ("tooLate", "Use Download to save it.")):
         assert out[name]["held"] is None and out[name]["minted"] == [], (name, out[name])
         assert out[name]["text"] == ["This file calls itself a PDF, but it is not one.", hint], (name, out[name])
+
+
+NOT_SHOWN = {
+    "acts": "This PDF can run a program, send data or open something else, so it is not shown here.",
+    "locked": "This PDF is protected, so it could not be checked and is not shown here.",
+    "unsure": "This PDF could not be checked, so it is not shown here.",
+}
+
+
+def test_a_pdf_that_may_do_something_is_not_shown_where_no_sandbox_would_hold_it():
+    """In Chrome's frame and behind Safari's link the word of the check decides: one short line and the download in
+    place of the PDF, and no address was made for it. A check that breaks is a no as well. Firefox's sandbox holds its
+    viewer, so there every PDF is shown."""
+    out = _walk("""
+        const pdf = Buffer.from('%PDF-1.4'), o = {};
+        const texts = (el) => [el.textContent, ...(el.children || []).flatMap(texts)].filter(Boolean);
+        const find = (el, tag) => (el.tagName === tag ? el
+            : (el.children || []).map((c) => find(c, tag)).find(Boolean));
+        for (const [who, vendor] of [['chrome', 'Google Inc.'], ['safari', 'Apple Computer, Inc.'], ['firefox', '']]) {
+            Object.assign(navigator, { vendor });
+            for (const [i, said] of ['acts', 'locked', 'unsure', 'breaks', 'no worker', 'constructor', null, '']
+                    .entries()) {
+                for (const download of [true, false]) {
+                    word = said; looks = []; saved.length = 0;
+                    const r = await run('a.pdf', 'application/pdf', 8, false, pdf, download);
+                    const button = find(bodyEl, 'button');
+                    if (button) button.onclick();
+                    o[[who, i, download]] = { minted: r.minted, failures: r.failures, branch: r.branch,
+                        text: texts(bodyEl), saved: [...saved], frame: !!find(bodyEl, 'iframe'),
+                        looked: looks.map((w) => [w.at, w.sent ? w.sent.size : 0, w.over]) };
+                }
+            }
+        }
+        process.stdout.write(JSON.stringify(o));""")
+    address = re.search(r"PDF_CHECK_WORKER = '(.*?)';", APP).group(1)
+    assert len(out) == 48 and not [r for r in out.values() if r["failures"]], out
+    words = ["acts", "locked", "unsure", "unsure", "unsure", "unsure", "unsure"]
+    for who in ("chrome", "safari"):
+        for i, said in enumerate(words):
+            keeps = out[f"{who},{i},true"]
+            assert keeps["minted"] == [] and not keeps["frame"], (who, i, keeps)
+            assert keeps["text"] == [NOT_SHOWN[said], "Download it if you trust who sent it.", "Download"], keeps
+            assert keeps["saved"] == ["f"], keeps
+            assert keeps["looked"] == [[address, 0, 0] if i == 4 else [address, 8, 1]], (who, i, keeps)
+            looks = out[f"{who},{i},false"]
+            assert looks["minted"] == [] and not looks["frame"] and looks["saved"] == [], (who, i, looks)
+            if who == "chrome":
+                assert looks["text"] == [NOT_SHOWN[said], "This sign-in cannot download files."], looks
+        assert out[f"{who},7,true"]["minted"] == ["application/pdf"], out[f"{who},7,true"]
+    for i in range(8):
+        for keep in ("true", "false"):
+            shown = out[f"firefox,{i},{keep}"]
+            assert shown["frame"] and shown["minted"] == ["application/pdf"] and shown["looked"] == [], shown
+
+
+def test_a_check_that_says_nothing_or_is_not_wanted_any_more_is_given_up():
+    """(mutation: leave out the limit, or the look whether it is still wanted -> the test waits for ever.)"""
+    out = _walk("""
+        word = undefined;
+        const real = setTimeout; let limit = 0;
+        global.setTimeout = (run, ms, ...a) => { if (ms > 1000) { limit = ms; ms = 50; } return real(run, ms, ...a); };
+        const late = await _pdfLook(new Blob(['x']), () => true);
+        global.setTimeout = (run, ms, ...a) => real(run, ms, ...a);
+        let wanted = true;
+        real(() => { wanted = false; }, 50);
+        const closed = await _pdfLook(new Blob(['x']), () => wanted);
+        process.stdout.write(JSON.stringify({ late, limit, closed, over: looks.map((w) => w.over) }));
+        process.exit(0);""")
+    assert out == {"late": "unsure", "limit": 35000, "closed": "unsure", "over": [1, 1]}
+    own = re.search(r"ms: (\d+),", (ROOT / "static" / "js" / "pdf_check.worker.js").read_text(encoding="utf-8"))
+    assert int(own.group(1)) < out["limit"], "the check gives up by itself first, and says so"
+
+
+def test_the_browser_asks_before_the_page_is_left_from_inside_a_pdf_alone():
+    """A link pressed in a PDF replaces the vault in Chrome. The question comes while the person is in the PDF and
+    signed in, and nowhere else: not after a sign-out, not from another place of the page, not without a PDF."""
+    out = _walk("""
+        const ask = () => { let asked = false;
+            leaves.forEach((run) => run({ preventDefault: () => { asked = true; } })); return asked; };
+        const o = { listeners: leaves.length, none: ask() };
+        Object.assign(navigator, { vendor: 'Google Inc.' });
+        await run('a.pdf', 'application/pdf', 8, false, Buffer.from('%PDF-1.4'));
+        o.elsewhere = ask();
+        document.activeElement = bodyEl.children[0];
+        o.inside = ask();
+        authToken = null;
+        o.signedOut = ask();
+        authToken = 't';
+        closeFilePreview(); document.activeElement = new El('body');
+        o.closed = ask();
+        process.stdout.write(JSON.stringify(o));""")
+    assert out == {"listeners": 1, "none": False, "elsewhere": False, "inside": True, "signedOut": False,
+                   "closed": False}
 
 
 def test_without_the_download_a_document_is_shown_as_its_text_and_read_from_the_preview_route():

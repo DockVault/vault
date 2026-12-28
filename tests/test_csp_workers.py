@@ -1,9 +1,9 @@
 """Workers come from the vault's own files only: the pages' Content-Security-Policy carries worker-src 'self'.
 
 Before the directive was added, every worker the app starts was found to be a same-origin file, and this holds it:
-there are the download sink's service worker, registered from the vault's own address and served from its own file, and
-the frame worker of a call, a file of its own too; nothing makes a worker from a blob, a data address or another site. A
-new kind of worker start shows here, to be looked at before it ships.
+there are the download sink's service worker, registered from the vault's own address and served from its own file, the
+frame worker of a call and the one that looks into a PDF, files of their own too; nothing makes a worker from a blob, a
+data address or another site. A new kind of worker start shows here, to be looked at before it ships.
 """
 import pathlib
 import re
@@ -38,15 +38,20 @@ def _starts():
     return found
 
 
-def test_the_only_workers_the_app_starts_are_its_own_service_worker_file_and_that_of_a_call():
+def test_the_only_workers_the_app_starts_are_its_own_service_worker_file_that_of_a_call_and_that_of_a_pdf():
     """Two places register the service worker: the streamed downloads (app.js) and the notices on a device (push.js),
-    the same file at the same scope, so the origin has one. A call starts its frame worker in one place."""
+    the same file at the same scope, so the origin has one. A call starts its frame worker in one place, and a preview
+    the one that looks into a PDF."""
     starts = _starts()
-    assert [path for path, _ in starts] == ["static/js/app.js", "static/js/call_crypto.js", "static/js/push.js"], starts
-    crypto = (STATIC / "js" / "call_crypto.js").read_text(encoding="utf-8")
-    assert starts.pop(1)[1] == "this.worker = new Worker(WORKER);"
-    assert re.findall(r"\bWORKER = (.*);", crypto) == [f"'{pf.address('/static/js/call_frames.worker.js')}'"]
-    assert not _STARTS.search((STATIC / "js" / "call_frames.worker.js").read_text(encoding="utf-8"))
+    assert [path for path, _ in starts] == ["static/js/app.js", "static/js/app.js", "static/js/call_crypto.js",
+                                            "static/js/push.js"], starts
+    for line, page, name, file in (("this.worker = new Worker(WORKER);", "call_crypto.js", "WORKER", "call_frames"),
+                                   ("worker = new Worker(PDF_CHECK_WORKER);", "app.js", "PDF_CHECK_WORKER", "pdf_check")):
+        assert [text for _, text in starts].count(line) == 1, starts
+        starts = [start for start in starts if start[1] != line]
+        source = (STATIC / "js" / page).read_text(encoding="utf-8")
+        assert re.findall(rf"\b{name} = (.*);", source) == [f"'{pf.address(f'/static/js/{file}.worker.js')}'"]
+        assert not _STARTS.search((STATIC / "js" / f"{file}.worker.js").read_text(encoding="utf-8"))
     for _, line in starts:
         assert re.search(r"navigator\.serviceWorker\.register\('/download-sw\.js', \{ scope: '/' \}\)", line), line
     worker = (STATIC / "js" / "download-sw.js").read_text(encoding="utf-8")
@@ -55,11 +60,12 @@ def test_the_only_workers_the_app_starts_are_its_own_service_worker_file_and_tha
     assert 'path = PROJECT_ROOT / "static" / "js" / "download-sw.js"' in source
 
 
-def test_the_worker_of_a_call_may_load_nothing_and_reach_nobody():
+@pytest.mark.parametrize("worker", ["call_frames.worker.js", "pdf_check.worker.js"])
+def test_the_workers_of_a_call_and_of_a_pdf_may_load_nothing_and_reach_nobody(worker):
     def of(name):
         return _csp_for_html(path=f"/static/js/{name}", kind="text/javascript")
-    assert (STATIC / "js" / "call_frames.worker.js").is_file()
-    assert of("call_frames.worker.js") == "default-src 'none'"
+    assert (STATIC / "js" / worker).is_file()
+    assert of(worker) == "default-src 'none'"
     assert of("calls.js") is None and of("download-sw.js") is None
 
 

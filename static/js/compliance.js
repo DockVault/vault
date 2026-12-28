@@ -2292,12 +2292,16 @@
             stage.appendChild(img);
         } else if (isPdf) {
             const ws = WS;
+            const shown = () => WS === ws && seq === WS.seq;
+            const wait = el('p', 'text-secondary', 'Opening…');
+            stage.appendChild(wait);
             // Not to keep: a copy leaves the case through an export, which is recorded.
-            const pdf = await pdfPreview(blob, fileLabel(f), 'Export it to keep a copy.', false);
-            if (WS !== ws || seq !== WS.seq) {
+            const pdf = await pdfPreview(blob, fileLabel(f), 'Export it to keep a copy.', false, { shown });
+            if (!shown()) {
                 if (pdf.url) URL.revokeObjectURL(pdf.url);
                 return;
             }
+            wait.remove();
             WS.url = pdf.url;
             pdf.node.classList.add(pdf.node.tagName === 'IFRAME' ? 'cmp-viewer-frame' : 'cmp-viewer-why');
             stage.appendChild(pdf.node);

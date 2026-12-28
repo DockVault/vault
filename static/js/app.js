@@ -23988,18 +23988,78 @@ function _pdfPlace(mayKeep) {
     return mayKeep ? 'tab' : null;
 }
 
+// What is looked for in a PDF before the browser's own viewer gets it, and what is said of one that is not shown.
+const PDF_CHECK_WORKER = '/static/js/pdf_check.worker.js?h=b36bb054ccd58cb6';
+const PDF_CHECK_WAIT_MS = 35000;            // a little longer than the check gives itself (LIMITS there)
+const PDF_NOT_SHOWN = {
+    acts: 'This PDF can run a program, send data or open something else, so it is not shown here.',
+    locked: 'This PDF is protected, so it could not be checked and is not shown here.',
+    unsure: 'This PDF could not be checked, so it is not shown here.',
+};
+
+// Looks into a PDF, in a worker of its own so that the page never stands still: '' when it may be shown, else one of
+// the words above. A check that cannot start, breaks, takes too long or is not wanted any more (`shown`) is a no.
+function _pdfLook(blob, shown) {
+    return new Promise((resolve) => {
+        let worker = null, limit = 0, watch = 0;
+        const done = (word) => {
+            clearTimeout(limit);
+            clearInterval(watch);
+            if (worker) worker.terminate();
+            resolve(word === '' || Object.hasOwn(PDF_NOT_SHOWN, word) ? word : 'unsure');
+        };
+        limit = setTimeout(done, PDF_CHECK_WAIT_MS, 'unsure');
+        watch = setInterval(() => { if (!shown()) done('unsure'); }, 200);
+        try {
+            worker = new Worker(PDF_CHECK_WORKER);
+            worker.onmessage = (event) => done(event.data);
+            worker.onerror = worker.onmessageerror = () => done('unsure');
+            worker.postMessage(blob);
+        } catch (_) { done('unsure'); }
+    });
+}
+
+// A link pressed in a PDF that Chrome's viewer shows opens in place of the whole vault, and the page cannot turn that
+// off: no target, no navigation event and no rule of the page reaches the viewer. It can only have the browser ask
+// first, with its own words. It is asked while the person is in the PDF and signed in, so that no other way out of the
+// page is held up.
+let _pdfOpen = null;
+window.addEventListener('beforeunload', (event) => {
+    if (!_pdfOpen || document.activeElement !== _pdfOpen || !authToken) return;
+    event.preventDefault();
+    event.returnValue = '';
+});
+
 // A PDF as the page shows it: {url, node}, the address made for it (null: none was) and what to draw. The auditor's
-// viewer (compliance.js) shows its PDFs with it too.
+// viewer (compliance.js) shows its PDFs with it too. `shown`: whether it is still wanted; `save`: downloads the file,
+// where the person may.
 // The address is made here under the one type application/pdf, never under a type the file was stored with or the
 // server answered with, so it can only ever be read as a PDF: a page or a script in a file that calls itself one is
-// not run. A file without a PDF's first bytes gets no address at all.
-async function pdfPreview(blob, name, hint, mayKeep) {
+// not run. A file without a PDF's first bytes gets no address at all, and neither does one that could do something by
+// itself or on a press where no sandbox would hold it.
+async function pdfPreview(blob, name, hint, mayKeep, { shown = () => true, save = null } = {}) {
     const start = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
     if (!String.fromCharCode(...start).includes('%PDF-')) {
         return { url: null, node: _previewNote('This file calls itself a PDF, but it is not one.', hint) };
     }
     const place = _pdfPlace(mayKeep);
     if (!place) return { url: null, node: _previewNote("This browser can't show PDFs inside the page.", hint) };
+    // Chrome, Edge and their kin do not start their PDF viewer in a sandboxed frame, whatever the sandbox allows: it
+    // stayed a grey box. A tab has no sandbox either.
+    const bare = place === 'tab' || navigator.vendor === 'Google Inc.';
+    const why = bare ? await _pdfLook(blob, shown) : '';
+    if (why) {
+        let button = null;
+        if (save) {
+            button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'btn btn-primary preview-download';
+            button.textContent = 'Download';
+            button.onclick = () => save();
+        }
+        const said = save ? 'Download it if you trust who sent it.' : hint;
+        return { url: null, node: _previewNote(PDF_NOT_SHOWN[why], said, button) };
+    }
     const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
     if (place === 'tab') {
         const open = document.createElement('a');
@@ -24013,13 +24073,14 @@ async function pdfPreview(blob, name, hint, mayKeep) {
     const frame = document.createElement('iframe');
     frame.className = 'preview-frame';
     frame.title = name;
-    if (navigator.vendor === 'Google Inc.') {
-        // Chrome, Edge and their kin do not start their PDF viewer in a sandboxed frame, whatever the sandbox allows:
-        // it stayed a grey box. So this frame has none there. Without its bar the viewer shows no button for Save and
-        // Print. Its menu on a right click still has both, as a picture's has: what a person sees, they can keep.
+    if (bare) {
+        // Without its bar the viewer shows no button for Save and Print. Its menu on a right click still has both, as
+        // a picture's has: what a person sees, they can keep.
         frame.src = mayKeep ? url : url + '#toolbar=0';
+        _pdfOpen = frame;
     } else {
-        // Elsewhere the viewer works in a sandbox, which keeps a link in the PDF from taking the whole page with it.
+        // Elsewhere the viewer works in a sandbox. That keeps a script in the PDF from running, a form in it from
+        // sending, and a link in it from taking the whole page with it.
         frame.setAttribute('sandbox', 'allow-same-origin allow-scripts');
         frame.src = url;
     }
@@ -24168,6 +24229,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
     _previewSealed = isZkVault(pv);
     _previewOfVault = src ? null : pv.id;
     const mayDownload = src ? typeof src.download === 'function' : vaultCapAllowed('file.download');
+    const download = src ? () => src.download() : () => downloadFile(fileId, fileName, of);
     document.getElementById('file-preview-title').textContent = fileName;
     _previewGoButton(src && src.go);
     const bodyEl = document.getElementById('file-preview-body');
@@ -24184,7 +24246,7 @@ async function openFilePreview(fileId, fileName, mime, src) {
         // file, and a view-only recipient previews only when the share lets view-only recipients view files).
         dlBtn.style.display = mayDownload ? '' : 'none';
         // Of the vault the preview is of, whatever opened below it.
-        dlBtn.onclick = src ? () => src.download() : () => downloadFile(fileId, fileName, of);
+        dlBtn.onclick = download;
     }
     modal.classList.add('active');
     if (viaShareNoPreview(pv)) {
@@ -24320,7 +24382,8 @@ async function openFilePreview(fileId, fileName, mime, src) {
             bodyEl.replaceChildren(wrap);
             setupImageZoom(img, wrap, controls);
         } else if (isPdf) {
-            const pdf = await pdfPreview(blob, fileName, _previewSaveHint('Use Download to save it.'), mayDownload);
+            const pdf = await pdfPreview(blob, fileName, _previewSaveHint('Use Download to save it.'), mayDownload,
+                { shown, save: mayDownload ? download : null });
             if (!shown()) {
                 if (pdf.url) URL.revokeObjectURL(pdf.url);
                 return;

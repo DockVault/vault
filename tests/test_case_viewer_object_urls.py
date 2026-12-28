@@ -118,4 +118,4 @@ def test_every_address_the_compliance_page_makes_has_a_type_it_chose():
     # Nor does it draw a frame of its own: what may stand in a PDF's frame is decided in one place
     # (tests/test_preview_object_url_types.py). Nobody keeps a copy from there: that is what a recorded export is for.
     assert "iframe'" not in js and re.findall(r"pdfPreview\((.*)\);", js) == [
-        "blob, fileLabel(f), 'Export it to keep a copy.', false"], js.count("pdfPreview")
+        "blob, fileLabel(f), 'Export it to keep a copy.', false, { shown }"], js.count("pdfPreview")

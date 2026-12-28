@@ -1085,9 +1085,10 @@ class SecurityHeadersMiddleware(TrueEndMiddleware):
         # Cache control for sensitive responses
         path = request.url.path
 
-        # The frame worker of a call holds the keys its sound and pictures are sealed with. A worker has a policy of
-        # its own: this one may load nothing and reach nobody, so nothing in it could send a key anywhere.
-        if path == '/static/js/call_frames.worker.js':
+        # The frame worker of a call holds the keys its sound and pictures are sealed with, and the one that looks into
+        # a PDF is given the whole file. A worker has a policy of its own: these two may load nothing and reach nobody,
+        # so nothing in them could send a key or a file anywhere.
+        if path in ('/static/js/call_frames.worker.js', '/static/js/pdf_check.worker.js'):
             response.headers['Content-Security-Policy'] = "default-src 'none'"
         
         # The web app's scripts and styles: the browser keeps them and asks at every load whether they are still the
