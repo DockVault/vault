@@ -27205,9 +27205,9 @@ async def send_note(
                                            standing=True)
     if recipient is None:
         raise HTTPException(status_code=404, detail="Recipient not found")
-    recipient_id = recipient.id
+    sender_id, recipient_id = current_user.id, recipient.id
     sender_name = current_user.username or (current_user.email or "Someone")
-    copy = Note(owner_id=recipient_id, sent_from_user_id=current_user.id, sent_from_name=sender_name, adopted=False)
+    copy = Note(owner_id=recipient_id, sent_from_user_id=sender_id, sent_from_name=sender_name, adopted=False)
     if made is None:
         copy.title, copy.body = title, text
     else:
@@ -27221,6 +27221,8 @@ async def send_note(
         db.commit()
     except IntegrityError:
         db.rollback()
+        if db.query(User.id).filter(User.id == sender_id).first() is None:         # deleted meanwhile
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found") from None
         if db.query(User.id).filter(User.id == recipient_id).first() is None:       # deleted meanwhile
             raise HTTPException(status_code=404, detail="Recipient not found")
         if made is None or db.query(Note.id).filter(Note.id == made.id).first() is None:

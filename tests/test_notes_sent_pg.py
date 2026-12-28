@@ -107,6 +107,25 @@ def test_somebody_whose_account_goes_meanwhile_is_sent_nothing(sessions, engine,
     assert _row(sessions, uuid.UUID(copy["id"])) is None and town.told == []
 
 
+@pytest.mark.parametrize("encrypted", (True, False))
+def test_a_sender_whose_account_goes_meanwhile_sends_nothing(sessions, engine, town, encrypted):    # noqa: F811
+    """They are answered as somebody who is gone when the request comes. Mutation: the sender not looked for: caught
+    (the server says it is busy, and the page tries again)."""
+    copy = _copy(town) if encrypted else None
+    if not encrypted:
+        with engine.begin() as on:
+            on.execute(text("UPDATE notes SET title = 'plan', body = 'one', sealed_at = NULL, sealed_text = NULL, "
+                            "sealed_key = NULL, sealed_key_sha384 = NULL, sealed_revision = NULL "
+                            f"WHERE id = '{town.note}'"))
+    gone = text(f"DELETE FROM users WHERE id = '{town.ann}'")
+    assert _at_once(sessions, engine, f"SELECT 1 FROM users WHERE id = '{town.ann}'", _send(town, copy),
+                    then=lambda on: on.execute(gone)) == [401]
+    with sessions() as db:
+        assert db.query(m.Note).filter(m.Note.owner_id == town.ben).count() == 0
+        assert db.get(m.User, town.ben) is not None
+    assert town.told == []
+
+
 def test_of_two_that_add_it_at_once_one_does(sessions, engine, town):                         # noqa: F811
     """One keeps it to themselves, the other lets administrators read it: what the first said stands. Mutation: the note
     read without its lock: caught."""
