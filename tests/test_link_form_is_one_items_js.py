@@ -211,6 +211,26 @@ def test_the_link_asked_for_last_is_the_one_in_the_clipboard(first):
     assert got["said"] == ["success: Link copied"] * 2
 
 
+@pytest.mark.parametrize("how", ["copy", "cut", "button", None])
+def test_what_was_copied_while_a_link_was_on_its_way_stays_in_the_clipboard(how):
+    """The link is shown, to be copied from there. Copied with the keyboard, or by another button of the page.
+    Mutations: the link put into the clipboard all the same; only the keyboard counted: each caught."""
+    got = _page("note", COPIED + rf"""
+    const how = {json.dumps(how)}, toCopy = [];
+    global.showLinkToCopy = (url) => toCopy.push(url);
+    _countCopies();                                     // the browser has its clipboard before the page is loaded
+    _showLinkAgain('note', 'one', '/l/'); await rest();
+    if (how === 'button') await navigator.clipboard.writeText('words');
+    else if (how) document.listeners[how].at(-1)();
+    await go(); out.board = board; out.shown = toCopy;
+    """)
+    link = "https://vault.example/l/of-one"
+    if how:
+        assert got["board"] == (["words"] if how == "button" else []) and got["shown"] == [link] and not got["said"]
+    else:
+        assert got["board"] == [link] and got["shown"] == [] and got["said"] == ["success: Link copied"]
+
+
 @pytest.mark.parametrize("what", ["key", "locked", "opened", "fails", "copied"])
 def test_a_link_asked_for_while_the_one_before_is_opened_takes_its_place(what):
     """The older one waits for the passphrase, for its opening, or for the clipboard."""

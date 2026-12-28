@@ -149,7 +149,9 @@ function visit(hash, server, crypto = webcrypto, inPath = '', search = '') {
         address: page.location.hash };
     await page.press('reveal-btn');
     Object.assign(out.visitor, { seen: page.seen(), note: page.note(),
-        asked: page.asked, inRequests: JSON.stringify(page.asked).includes(made.key) });
+        asked: [...page.asked], inRequests: JSON.stringify(page.asked).includes(made.key) });
+    await page.go(end);                                 // the same address once more, in the same tab
+    out.visitor.again = { seen: page.seen(), note: page.note(), views: page.views() };
 
     const coded = body => (body.secret === '4711' ? honest()(body)
         : [401, { detail: { error: body.secret ? 'wrong_secret' : 'secret_required', secret_kind: 'pin',

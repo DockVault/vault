@@ -279,6 +279,10 @@
     turn += 1;
     takeKey();
     hide("secret-form"); hide("reveal"); hide("content"); hide("notice"); show("loading");
+    // What was shown before is taken out of the page, not only hidden in it.
+    ["note-title", "note-body", "owner-message", "owner-message-reveal"].forEach(function (id) {
+      $(id).textContent = "";
+    });
     // A peek first: a link with no secret offers "Show note", a protected one returns 401 with its
     // secret_kind and we prompt. Neither spends a view or records a failed attempt.
     redeemWhenFree(null, true, stillComing)

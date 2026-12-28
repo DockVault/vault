@@ -87,6 +87,12 @@ def test_a_visitor_reads_the_note_and_the_key_leaves_the_address_bar(seen):
                             ["/note-links/tokentoken/redeem", {}]]
 
 
+def test_a_note_leaves_the_page_when_its_address_is_opened_once_more(seen):
+    """It is shown again after another press, and until then it is nowhere in the page. Mutation: the note only hidden:
+    caught."""
+    assert seen["visitor"]["again"] == {"seen": "reveal", "note": ["", "", ""], "views": 1}
+
+
 def test_words_beside_an_encrypted_copy_are_not_shown_as_the_owners(seen):
     """The message is in the copy. Mutation: the one the server sends beside it kept."""
     assert seen["visitor"]["beside"] == ""

@@ -47,7 +47,7 @@ def test_a_link_that_cannot_be_shown_again_says_why():
     js = _js()
     script = "\n".join([_seam(js), _fn(js, "function isCodedCryptoError("), _fn(js, "async function askKnown("),
                         _fn(js, "async function _showLinkAgain("), """
-const said = [];
+const said = [], _timesCopied = 0;
 const showError = text => said.push(text), showSuccess = () => said.push('copied');
 const currentUser = { id: 'u' }, window = { location: { origin: 'https://vault' } }, navigator = {};
 const apiRequest = async () => ({ token_enc: 'copy' });

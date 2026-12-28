@@ -31454,12 +31454,23 @@ async function _keepLinkReCopy(resultElId, kind, link, saved) {
 //
 // The clipboard holds the link that was asked for last: an older answer that comes after it is dropped, with its message.
 let _linkAskedAgain = null;
+// How often something was copied on this page: with the keyboard or the browser's menu ("copy", "cut"), or by a button.
+let _timesCopied = 0;
+function _countCopies() {
+    ['copy', 'cut'].forEach(kind => document.addEventListener(kind, () => { _timesCopied += 1; }, true));
+    const { clipboard } = window.navigator || {};
+    if (!clipboard || !clipboard.writeText) return;
+    const write = clipboard.writeText;
+    clipboard.writeText = function (text) { _timesCopied += 1; return write.call(this, text); };
+}
+_countCopies();
 
 // `keyOf`, for an encrypted link: gives the key that stands at the end of its address, or '' once it was locked.
 async function _showLinkAgain(kind, id, urlPrefix, keyOf = null) {
     const base = kind === 'note' ? '/note-links/' : kind === 'receiver' ? '/receivers/' : '/public-links/';
     const asked = _linkAskedAgain = {};
     const newest = () => _linkAskedAgain === asked;
+    const copied = _timesCopied;
     const got = await askKnown(base + id + '/token-copy', {});
     if (!newest()) return;
     if (got.lost) { showError(listFailedWords(got.lost, 'The saved copy could not be loaded.')); return; }
@@ -31493,6 +31504,8 @@ async function _showLinkAgain(kind, id, urlPrefix, keyOf = null) {
     const key = keyOf ? keyOf() : '';
     if (keyOf && !key) { showError('Your encryption key was locked. Unlock it and try again.'); return; }
     const url = window.location.origin + urlPrefix + token + (key && '#' + key);
+    // What the person copied while this link was on its way stays in the clipboard: the link is then shown to them.
+    if (_timesCopied !== copied) { showLinkToCopy(url); return; }
     _copyLinkOrShowIt(url, () => newest() && (!keyOf || !!keyOf()));        // not once the key was locked meanwhile
 }
 
