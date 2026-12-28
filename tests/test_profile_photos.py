@@ -702,7 +702,7 @@ def test_the_lists_that_give_out_a_photo_are_these_and_each_names_its_people():
         (server, "_claims_shown"), (server, "_vault_people"), ("app/api/user_management_api.py", "list_users"),
         ("app/core/contacts.py", "contacts_shown"), ("app/core/contacts.py", "requests_of"),
         ("app/core/group_invites.py", "people_invited"),
-        ("app/core/calendar_read.py", "_whole"),
+        ("app/core/calendar_read.py", "_whole"), ("app/core/calendar_notices.py", "people_named"),
         ("app/api/profile_photos_router.py", "_state"), ("app/api/profile_photos_router.py", "person_photo")}
 
 

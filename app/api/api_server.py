@@ -26317,6 +26317,7 @@ async def list_notifications(
 ):
     """The caller's in-app notifications, newest first, plus their unread count. Scoped to the
     requesting user; a temp session owns none (must not see the owner account's notifications)."""
+    from app.core import calendar_notices
     from app.core.models import Notification
     if _notifications_denied_for_temp(current_user):
         return {"notifications": [], "unread_count": 0}
@@ -26327,7 +26328,9 @@ async def list_notifications(
     unread = (db.query(Notification)
               .filter(Notification.user_id == current_user.id, Notification.is_read.is_(False))
               .count())
-    return {"notifications": [_notification_dict(n) for n in rows], "unread_count": unread}
+    named = calendar_notices.people_named(db, current_user, rows)
+    return {"notifications": [{**_notification_dict(n), **({"person": named[n.id]} if n.id in named else {})}
+                              for n in rows], "unread_count": unread}
 
 
 @app.get("/notifications/unread-count")

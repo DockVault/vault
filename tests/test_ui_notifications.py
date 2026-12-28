@@ -96,3 +96,59 @@ def test_a_notice_about_your_own_account_opens_your_account(page: Page, admin):
         expect(page.locator("#us-password-change")).to_be_visible()
     finally:
         admin.delete_user(user["id"])
+
+
+LINES = """() => {
+    const at = new Date().toISOString(), id = '11111111-1111-4111-8111-111111111111';
+    const line = (n, title, person) => ({ id: n, type: 'calendar_invited', title, body: null, is_read: true,
+        created_at: at, target: '#shared', person });
+    notifItems = [
+        line('n1', 'lena invited you to an event', { id, username: 'lena', at: 0 }),
+        line('n2', 'A vote about the time of an event of vote ends soon', { id, username: 'vote', at: 37 }),
+        line('n3', 'lena cancelled an event', { id, username: 'marco', at: 0 }),
+        line('n4', '<img src=x> keeps the time', { id, username: '<img src=x>', at: 0 }),
+        line('n5', 'Somebody suggests another time for an event')];
+    window.went = 0;
+    onNotifClick = () => { window.went += 1; };
+    renderNotifications();
+    document.getElementById('notif-menu').classList.add('active');
+}"""
+
+
+def test_a_name_in_the_bell_opens_the_person_s_card_and_the_rest_of_the_line_its_event(page: Page, admin_creds):
+    """The line reads as before. Mutations: the title as plain text, the first place the name could stand, a name that
+    is not the line's, a press on the name that also opens the event, a press in the card that closes the list: each
+    caught."""
+    page.route("**/people/*/card", lambda route: route.fulfill(json={
+        "id": "11111111-1111-4111-8111-111111111111", "username": "lena", "full_name": "Lena Fischer"}))
+    page.route("**/notifications?*", lambda route: route.abort())
+    _login(page, admin_creds["username"], admin_creds["password"])
+    page.evaluate(LINES)
+    titles = page.locator("#notif-list .notif-item-title")
+    assert titles.all_text_contents() == [
+        "lena invited you to an event", "A vote about the time of an event of vote ends soon",
+        "lena cancelled an event", "<img src=x> keeps the time", "Somebody suggests another time for an event"]
+    assert titles.nth(1).evaluate("(one) => one.firstChild.textContent") == "A vote about the time of an event of "
+    assert titles.evaluate_all("(all) => all.map((one) => one.querySelectorAll('[data-card-id]').length)") == [
+        1, 1, 0, 1, 0]
+    expect(titles.locator("img")).to_have_count(0)
+    card = page.locator(".person-card")
+    name = titles.nth(1).locator("[data-card-id]")
+    assert name.inner_text() == "vote"
+    name.hover()
+    expect(card).to_contain_text("Lena Fischer")
+    card.locator(".person-card-name").click()
+    expect(page.locator("#notif-menu")).to_be_visible()
+    expect(card).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(card).to_have_count(0)
+    expect(page.locator("#notif-menu")).to_be_visible()
+    for opens in (lambda: titles.nth(0).locator("[data-card-id]").click(),
+                  lambda: (titles.nth(0).locator("[data-card-id]").focus(), page.keyboard.press("Alt+Enter"))):
+        opens()
+        expect(card).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(card).to_have_count(0)
+    assert page.evaluate("() => window.went") == 0
+    titles.nth(0).get_by_text("invited you to an event").click(position={"x": 120, "y": 8})
+    assert page.evaluate("() => window.went") == 1

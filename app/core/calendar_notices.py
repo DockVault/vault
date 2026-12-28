@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import Iterable, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from app.core import calendar as cal
 
@@ -135,6 +135,50 @@ def tell_of_vote(event_id, ends: int, people: Iterable[str], organiser_id, name:
 def _of(event_id) -> str:
     """Where a line in the bell leads: to its event. A notice on a device leads to the calendar and names none."""
     return f"{TARGET}/{event_id}"
+
+
+def people_named(db, viewer, lines) -> Dict[uuid.UUID, dict]:
+    """Whom those of the lines ``lines`` in the bell of ``viewer`` name that are about an event, by the line's id:
+    ``{"id", "username", "at"}``, ``at`` being where in its title the name stands, and ``photo`` by the photo's own
+    rule. So a page can draw the name as everywhere else. Nobody else than the line names already: one that says
+    "Somebody", one of a person who has another name by now, and one of an event ``viewer`` is not in any more are
+    text and stay it."""
+    from app.core import contacts, policy_settings, profile_photos
+    from app.core.models import CalendarEvent, CalendarPerson, User
+    about = {}
+    for line in lines:
+        kind, (where, _slash, event) = str(line.type)[len(KEY) + 1:], (line.target or "").partition("/")
+        if where == TARGET and event and kind in _WORDS and kind_of(kind) == line.type:
+            about[line.id] = (kind, uuid.UUID(event), line)
+    if not about:
+        return {}
+    organisers = dict(db.query(CalendarEvent.id, CalendarEvent.organiser_id).join(
+        CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
+        CalendarPerson.user_id == viewer.id, CalendarEvent.id.in_({event for _kind, event, _line in about.values()})))
+    by = {id_: _suggested_by(line) if kind == cal.SUGGESTED else organisers[event]
+          for id_, (kind, event, line) in about.items() if event in organisers}
+    names = dict(db.query(User.id, User.username).filter(User.id.in_({one for one in by.values() if one})))
+    # Whoever invites somebody shows themselves to them; who suggests another time does not (shown_to).
+    suggest = [str(who) for id_, who in by.items() if who and about[id_][0] == cal.SUGGESTED]
+    blob = contacts.stored_settings(db) if suggest else None
+    shown = contacts.names_shown(db, viewer, suggest, contacts.policy(blob=blob),
+                                 scope=policy_settings.search_scope(blob)) if suggest else None
+    named = {}
+    for id_, who in by.items():
+        kind, _event, line = about[id_]
+        before, after = _WORDS[kind].split("{name}")
+        name = names.get(who)
+        if name and line.title.startswith(before + name + after) and (
+                kind != cal.SUGGESTED or shown is None or str(who) in shown):
+            named[id_] = {"id": str(who), "username": name, "at": len(before)}
+    profile_photos.add_to(db, viewer, list(named.values()))
+    return named
+
+
+def _suggested_by(line) -> Optional[uuid.UUID]:
+    """Who suggested the time a line is about: its key says so (_tell)."""
+    parts = (line.dedup_key or "").split(":")
+    return uuid.UUID(parts[2]) if len(parts) == 4 else None
 
 
 def _prefix(kind: str, event_id) -> str:

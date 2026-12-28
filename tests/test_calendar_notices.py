@@ -1,6 +1,7 @@
 """What people are told of the events they are in (app/core/calendar_notices.py), offline on a real database: what a
 save has to say and to whom, what stands in the bell, and what goes to their devices (app/core/push_notices.py).
 """
+import asyncio
 import json
 import uuid
 from datetime import datetime, timedelta
@@ -246,6 +247,64 @@ def test_who_suggests_another_time_is_named_as_the_event_s_page_names_them(told,
     # Whoever invites somebody shows themselves.
     assert _bell(told, told.bob) == [("calendar_invited", "ada invited you to an event")]
     assert [n["title"] for n in _to(told, phones[1])] == ["ada"]
+
+
+def _named(told, who):  # noqa: F811
+    """What the bell's own route gives ``who`` beside each title: {title: the person in it}."""
+    from app.api import api_server
+    with told.factory() as db:
+        got = asyncio.run(api_server.list_notifications(limit=30, unread_only=False, current_user=_me(db, who), db=db))
+    return {row["title"]: row.get("person") for row in got["notifications"]}
+
+
+def test_the_bell_gives_whom_a_line_names_so_that_the_name_opens_their_card(told):
+    """With their photo, by the photo's own rule, and where the name stands. Mutations: no photo; the organiser instead
+    of whoever suggests; a line about something else is given somebody; the name's place in the line: each caught."""
+    id_ = _send(told, _create(told, told.ada, told.bob)).id
+    _insert(told, "person_photos", user_id=told.ada, version="0123456789abcdef", png=b"p", updated_at=DAY)
+    _send(told, _answer(told, told.bob, id_, 1, "no", suggests=True), told.bob)
+    calendar_notices.tell_of_vote(id_, 1, [str(told.bob)], told.ada, "ada")
+    _insert(told, "notifications", user_id=told.bob, type="share_received", title="ada shared a file with you",
+            target="#shared")
+    ada = {"id": str(told.ada), "username": "ada", "photo": "0123456789abcdef"}
+    vote = "A vote about the time of an event of "
+    assert _named(told, told.bob) == {
+        "ada invited you to an event": {**ada, "at": 0}, f"{vote}ada ends soon": {**ada, "at": len(vote)},
+        "ada shared a file with you": None}
+    assert _named(told, told.ada) == {
+        "bob suggests another time for an event": {"id": str(told.bob), "username": "bob", "at": 0}}
+
+
+@pytest.mark.parametrize("what", ["Somebody", "cannot be found any more", "another name", "taken out", "deleted",
+                                  "the account is gone"])
+def test_a_line_that_may_not_tell_who_it_is_gives_nobody(told, monkeypatch, what):
+    """An id beside "Somebody" would be the name the search keeps from them. Mutations: it goes by the line's key alone,
+    the name is not compared, whoever was taken out is still given it: each caught."""
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "directory_discovery", "exact_username" if what == "Somebody" else "prefix")
+    id_ = _send(told, _create(told, told.ada, told.bob)).id
+    _send(told, _answer(told, told.bob, id_, 1, "no", suggests=True), told.bob)
+    before = [one for who in (told.ada, told.bob) for one in _named(told, who).values()]
+    assert [one and one["username"] for one in before] == [None if what == "Somebody" else "bob", "ada"]
+    if what == "Somebody":
+        return
+    if what == "cannot be found any more":
+        monkeypatch.setattr(settings, "directory_discovery", "exact_username")
+        assert list(_named(told, told.ada).values()) == [None]
+        return
+    with told.factory() as db:
+        if what == "another name":
+            db.get(m.User, told.ada).username = "adam"
+        elif what == "taken out":
+            db.query(m.CalendarPerson).filter(m.CalendarPerson.user_id == told.bob).delete()
+        elif what == "deleted":
+            db.query(m.CalendarEvent).delete()
+        else:
+            db.query(m.CalendarEvent).update({"organiser_id": None})
+        db.commit()
+    assert list(_named(told, told.bob).values()) == [None]
+    if what == "deleted":
+        assert list(_named(told, told.ada).values()) == [None], "whoever suggested a time for it stands in the line alone"
 
 
 @pytest.mark.parametrize("why", ["another department", "the rule cannot be read", "the organiser is gone"])

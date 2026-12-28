@@ -14131,11 +14131,21 @@ function renderNotifications() {
 
 function buildNotifRow(n) {
     // Built with createElement + textContent (via _el) so notification title/body — which can carry
-    // another user's name or a file name — is never interpolated as HTML.
+    // another user's name or a file name — is never interpolated as HTML. Whom a line about an event names
+    // stands in it as everywhere else, with their photo and their card.
     const row = _el('div', 'notif-item' + (n.is_read ? '' : ' unread'));
     row.dataset.id = n.id;
     const body = _el('div', 'notif-item-body');
-    body.appendChild(_el('div', 'notif-item-title', n.title || ''));
+    const says = String(n.title || '');
+    const title = _el('div', 'notif-item-title');
+    const who = n.person;
+    if (who && who.username && says.startsWith(who.username, who.at)) {
+        title.append(says.slice(0, who.at), People.chip(who, { small: true }),
+            says.slice(who.at + who.username.length));
+    } else {
+        title.textContent = says;
+    }
+    body.appendChild(title);
     if (n.body) body.appendChild(_el('div', 'notif-item-text', n.body));
     const t = parseServerTime(n.created_at);
     body.appendChild(_el('div', 'notif-item-time', t ? t.toLocaleString() : ''));
@@ -34250,7 +34260,11 @@ document.addEventListener('DOMContentLoaded', () => {
             _showBell(opening);
             if (opening) loadNotifications();  // pull the freshest list when the panel opens
         });
-        document.addEventListener('click', (e) => { if (!notifMenu.contains(e.target)) _showBell(false); });
+        // A person's card opens beside their name in the list, and what is pressed in it leaves the list open.
+        document.addEventListener('click', (e) => {
+            if (notifMenu.contains(e.target) || (e.target.closest && e.target.closest('.person-card'))) return;
+            _showBell(false);
+        });
         // Escape closes the list and gives the keyboard back to the bell, unless it went on into the page. A dialog
         // over the page takes the key first.
         document.addEventListener('keydown', (e) => {
