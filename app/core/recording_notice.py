@@ -296,13 +296,17 @@ def _stated(db) -> dict:
 def _contact_fallback(db) -> Optional[str]:
     """The brand's contact address, or its support address, where the operator set one. The address each has from the
     start is the maker's of this software, who can answer no question about this vault: with no other, none is
-    stated, and the notice names the vault's administrators."""
+    stated, and the notice names the vault's administrators. Written out by the operator, in the environment or on
+    the Branding page, that same address is their choice (a vault its maker hosts), and is stated."""
     try:
-        from app.config.effective import _field_default, get_effective_branding
+        from app.config.branding import get_branding
+        from app.config.effective import _field_default, get_effective_branding, load_brand_overrides
         cfg = get_effective_branding(db)
+        in_the_environment, on_the_page = get_branding().model_fields_set, load_brand_overrides(db)
         for name in ("contact_email", "support_email"):
             address = getattr(cfg, name)
-            if address and address != _field_default(name):
+            if address and (address != _field_default(name) or name in in_the_environment
+                            or str(on_the_page.get(name) or "").strip().lower() == address):
                 return address
         return None
     except Exception:  # noqa: BLE001 -- the notice says none was stated

@@ -112,6 +112,31 @@ def test_with_no_address_of_the_operators_the_notice_states_none(factory, monkey
     assert "Ask the administrators of this vault." in page
 
 
+def test_the_makers_address_counts_where_the_operator_wrote_it_out(factory, monkeypatch):
+    """A vault its maker hosts names the maker's address, in its environment or on the Branding page: it is stated
+    then, and only then. (mutation: compare with the built-in address alone -> one set on purpose is never stated.)"""
+    import importlib
+    from app.config import effective
+    from app.core import settings_store
+    branding = importlib.import_module("app.config.branding")       # the package has the branding itself by that name
+    for name in ("BRAND_CONTACT_EMAIL", "BRAND_SUPPORT_EMAIL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(branding, "branding", branding.BrandingConfig(_env_file=None))
+    ours, help_ = effective._field_default("contact_email"), effective._field_default("support_email")
+    with factory() as db:
+        assert rn.build_notice(db)["contact"] is None
+        settings_store.write(db, effective.BRAND_SETTINGS_KEY, {"support_email": "no address"})     # left out
+        db.commit()
+        assert rn.build_notice(db)["contact"] is None
+        settings_store.write(db, effective.BRAND_SETTINGS_KEY, {"support_email": help_})
+        db.commit()
+        assert rn.build_notice(db)["contact"] == help_
+        monkeypatch.setenv("BRAND_CONTACT_EMAIL", ours)
+        monkeypatch.setattr(branding, "branding", branding.BrandingConfig(_env_file=None))
+        monkeypatch.setattr(effective, "get_branding", branding.get_branding)
+        assert rn.build_notice(db)["contact"] == ours
+
+
 def test_the_notice_never_trails_what_is_in_force(factory, monkeypatch):
     """What people are told is read for each request: a save of the stated contact by another process (another
     engine on the same database, writing as the settings store writes) and a new version of the levels are in the
