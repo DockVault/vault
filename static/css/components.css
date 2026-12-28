@@ -918,9 +918,10 @@ button.vault-sort-dir {
 }
 .notif-btn:hover { color: var(--text-primary); background: var(--surface-2); }
 .notif-badge {
-    position: absolute; top: -2px; right: -2px; min-width: 18px; height: 18px; padding: 0 5px;
-    border-radius: var(--radius-full); background: var(--error); color: #fff; font-size: 11px;
-    font-weight: 700; line-height: 18px; text-align: center;
+    /* On the corner of the bell, small enough that the bell is still seen. */
+    position: absolute; top: -6px; right: -4px; min-width: 15px; height: 15px; padding: 0 3px;
+    box-sizing: border-box; border-radius: var(--radius-full); background: var(--error); color: #fff;
+    font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
 }
 [data-theme="dark"] .notif-badge { color: #0b1220; }        /* the red is bright there */
 /* A message from this page went before it was seen: in the corner across from the number, which is the server's. */
@@ -2097,6 +2098,18 @@ details summary:hover {
 /* The preview dialog uses most of the screen (with visible padding around it) so images, PDFs and
    rendered content have room; the base .modal-content 90vh cap is lifted here to 94vh. */
 .modal-content.modal-preview { max-width: min(1500px, 80vw); width: 80vw; max-height: 94vh; }
+/* What a tag allows, beside the tag's buttons (the settings of shares, public links and upload links). */
+.share-tag-row { gap: var(--space-md); }
+.share-tag-row > .flex { flex: none; }
+/* The name beside its buttons: cut with an ellipsis, and on a phone on as many lines as it needs. */
+#file-preview-title, #file-info-title {
+    display: block; min-width: 0; margin-right: var(--space-sm); font-size: var(--text-base);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.modal-preview .modal-header > .flex { flex: none; }
+@media (max-width: 640px) {
+    #file-preview-title, #file-info-title { white-space: normal; overflow-wrap: anywhere; }
+}
 
 #file-preview-body {
     min-height: 220px;
@@ -2274,10 +2287,10 @@ details summary:hover {
 }
 .ci-panel {
     position: fixed;
-    top: 72px;
+    top: var(--ci-top, 72px);
     right: 8px;
     width: min(420px, 92vw);
-    max-height: calc(100vh - 90px);
+    max-height: calc(100vh - var(--ci-top, 72px) - 18px);
     display: flex;
     flex-direction: column;
     background: var(--surface-1);

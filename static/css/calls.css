@@ -212,7 +212,7 @@ body:has(.chat-float:not([hidden])) .call-mini { right: calc(360px + 2.25rem); }
 
 /* ---- the call has ended ------------------------------------------------------------------- */
 .call-ended {
-    position: fixed; left: 50%; bottom: 1.5rem; z-index: 1300; transform: translateX(-50%);
+    position: fixed; left: 50%; bottom: 8rem; z-index: 1300; transform: translateX(-50%); /* above the writing field */
     display: flex; align-items: center; gap: .75rem;
     padding: .7rem 1.1rem .7rem .75rem; border-radius: 14px;
     background: #121a23; color: #eef2f6; border: 1px solid rgba(255, 255, 255, .08);

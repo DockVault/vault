@@ -11875,7 +11875,7 @@ async function renderAccount2FA() {
         body.appendChild(_el('p', 'text-sm mb-sm',
             'Two-factor authentication is on (' + kinds + '). ' + remaining +
             ' recovery code' + (remaining === 1 ? '' : 's') + ' remaining.'));
-        const row = _el('div', 'flex gap-sm');
+        const row = _el('div', 'flex flex-wrap gap-sm');
         const regen = _el('button', 'btn btn-secondary btn-sm', 'Regenerate recovery codes');
         row.appendChild(regen);
         if (st.method === 'totp') {
@@ -19622,6 +19622,9 @@ function _ciPanelOpen() { const p = document.getElementById('copied-items-panel'
 function openCopiedItems() {
     const p = document.getElementById('copied-items-panel');
     if (!p) return;
+    // Under the buttons it belongs to, so that the others beside it can still be pressed.
+    const from = document.getElementById('copied-items-btn').getBoundingClientRect().bottom + 8;
+    p.style.setProperty('--ci-top', from > 72 && from < window.innerHeight / 2 ? `${Math.round(from)}px` : '72px');
     p.hidden = false;
     _ciRows = CI_ROWS;
     renderCopiedItems();

@@ -14,7 +14,7 @@
     <!-- First of all files, to notice when one of the others does not come. See static/js/page-files.js. -->
     <script src="/static/js/page-files.js?h=b779089882efec5d" integrity="sha384-t3kImILv7F3iMqIOY1mQQ4AJPvpU0aaw9kDew/Jl0TRFtIXyAsDkNNrZPd9SezUm"></script>
     <link rel="stylesheet" href="/static/css/theme.css?h=71c6bac095275544" integrity="sha384-cca6wJUnVUS5JXMbuAVwl6jToqX6rZT8/BY7Fes4sOCEtvViC6PKtiEyiiHBD8PS">
-    <link rel="stylesheet" href="/static/css/components.css?h=00e66f3837448486" integrity="sha384-AOZvODdEhIZ1JA0oDkg1bdALhW8JomqGxJVAl/33tmzhAFZ/UmjgV0Gtbk01YmpR">
+    <link rel="stylesheet" href="/static/css/components.css?h=f895ccd87f56682f" integrity="sha384-+JXM2H9WaC/E3/6iAOqUGeaGyjcRQUqMfDWK5c1+sIWWh+GcUlT8PoznLjCp4CO6">
     <link rel="stylesheet" href="/static/css/utilities.css?h=b8e0a97a773538fd" integrity="sha384-uOCpenc1OP3xjPc7Fg4Do7iLqnBshrqa+OPMZLrECwmu0djIM2G5kfYNaRIAmNoZ">
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-sans-500.woff2?h=98dda55c2ab18cc4" crossorigin>
     <link rel="preload" as="font" type="font/woff2" href="/static/assets/fonts/plex-mono-500.woff2?h=2b0e8b21d593f6cd" crossorigin>
@@ -43,7 +43,7 @@
     <link rel="stylesheet" href="/static/css/client-tasks.css?h=c1a40127b5b7a7b5" integrity="sha384-waQBJ7W3p7WjR++8uEJlBnlqc23hl4ply0RBR69jJv8hFPzIjjZQoP2uQQ9TbFmx">
     <link rel="stylesheet" href="/static/css/chat.css?h=6330f92e931583c4" integrity="sha384-YzD5LpMVg8SvrTT1KqSJTq+yusSjSt4rfcoiBOvbsujEJgvtWERLYy9AnCdq2EBl">
     <link rel="stylesheet" href="/static/css/rooms.css?h=30d13c50a2629377" integrity="sha384-MNE8UKJik3dJkkWWkKayEbqdP++inE0Yk9f3EPgDwasnrGqkU1HV7SSMc/U09ct8">
-    <link rel="stylesheet" href="/static/css/calls.css?h=a3f369c79a7e28e4" integrity="sha384-o/Npx5p+KOS5UXdFNZJXxNYLR+eiwXUJQ9Jv/MacUGGxqQ9UEXDrtCfAsI2Q6v6f">
+    <link rel="stylesheet" href="/static/css/calls.css?h=0de9c332ac62a95a" integrity="sha384-DenDMqxiqVq9atk6dyY8VbaOTkLRFqrltI0vBIQCb+ZM324/arzOz5qJTScVnWB9">
     <link rel="stylesheet" href="/static/css/group_calls.css?h=dcf5f0d9ecd342b4" integrity="sha384-3PXw2ezTQrRE11KBVzEzhqHbBmmUPDcQeF69gIJc5jTDEeodgWbkWCc39pQeUeVt">
     <link rel="stylesheet" href="/static/css/search.css?h=d22eb8ad9ee4e91a" integrity="sha384-0i64rZ7k6Rq/2S4COopEgUDatwL6vpDQ6/NSrbT5ruHfot6JAd0mihgxHbNfVtzL">
     <!-- "Your encryption key is not set up yet" (static/js/key-reminder.js). -->
@@ -4667,7 +4667,7 @@
             <div id="file-preview-modal" class="modal">
                 <div class="modal-content modal-preview">
                     <div class="modal-header">
-                        <h3 id="file-preview-title" class="mono" style="font-size: var(--text-base); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Preview</h3>
+                        <h3 id="file-preview-title" class="mono">Preview</h3>
                         <div class="flex items-center gap-sm">
                             <button id="file-preview-download" class="btn btn-sm btn-secondary"><svg class="icon icon-sm"><use href="#i-download"/></svg> Download</button>
                             <button class="close-modal-btn modal-close" aria-label="Close">×</button>
@@ -4681,7 +4681,7 @@
             <div id="file-info-modal" class="modal">
                 <div class="modal-content" style="max-width: 560px;">
                     <div class="modal-header">
-                        <h3 id="file-info-title" class="mono" style="font-size: var(--text-base); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">File information</h3>
+                        <h3 id="file-info-title" class="mono">File information</h3>
                         <button class="close-modal-btn modal-close" aria-label="Close">×</button>
                     </div>
                     <div class="modal-body" id="file-info-body"></div>
@@ -5047,7 +5047,7 @@
     <script src="/static/js/vault-receipts.js?h=e3d8bedf53152431" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/long-folder.js?h=aa0f1f6ff86e4819" integrity="sha384-qg8fb/huSBkjzmJgSQBtEZagH42J9sbtJaGnHq5tudDF/msuwt5Sibqdy55IY+LT"></script>
     <script src="/static/js/side-menu.js?h=204c48499fe279e4" integrity="sha384-IExISZ/ieeRPAOJDOFSxnbj1kFoKyBHmL5a4xVjbyUsfXHwctr6Gs2XRf/2zLSLp"></script>
-    <script src="/static/js/app.js?h=d70be7f673132c95" integrity="sha384-1wvn9nMTLJWEbb9rukbUsdhkPCjRHIxkuH9c/g0gdQ1+BNu60N/6AEdA+7IWy5AX"></script>
+    <script src="/static/js/app.js?h=bfb058440cf42399" integrity="sha384-v7BYRAz0I5kHPTiM725RyN5Uxql5GzOHfKSxvrojOAVkXFJ+y3s3RgFLjoNphs0v"></script>
     <script src="/static/js/between-vaults.js?h=646989e55487c019" integrity="sha384-ZGmJ5VSHwBkOWm3kEsqYqqzOEtdMp77oNPrs30LD7jX9ONvVm7//aT3lRoJHvwZw"></script>
     <script src="/static/js/follow.js?h=fa40d31a599d1a40" integrity="sha384-+kDTGlmdGkDTeVJDfe2z+n2PDXw3f8tSJP53zNQyHsjVV/2Muh8OGSI2Y9vQNzoi"></script>
     <script src="/static/js/dashboard-actions.js?h=9073ab568b2dc2d8" integrity="sha384-kHOrVostwtiROdVxRPW+jsM1OxfW5I3kVAI5M9JPfPMX07B2e55XjNE6AN5lUPOu"></script>
