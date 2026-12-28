@@ -440,6 +440,10 @@
             const to = await targets([...new Set([me, ...people])].filter((one) => !(said.out || []).includes(one)),
                 { list: base && base.list, readers, less, quiet,
                     there: event ? event.people.map((one) => one.id) : [] }, said, asks);
+            // Who comes into it now and gets no key: asked about once, and it is so in each event.
+            const had = event && !less ? event.people.map((one) => one.id) : [];
+            const without = readers !== 'nobody' ? []
+                : to.filter((one) => !one.sha384 && !had.includes(one.id)).map((one) => one.id);
             return async () => {
                 const number = event ? event.revision + 1 : 1;
                 const savedAt = now();
@@ -451,7 +455,7 @@
                     owner: me, subject: id, number, copies: MARK[readers], savedAt,
                     people: to.filter((one) => one.sha384),
                 });
-                return { sha384: text.sha384, body: {
+                return { sha384: text.sha384, without, body: {
                     text: text.text, sender_key_sha384: text.keys[me].key_sha384,
                     copies: { shown: readers, before: event ? event.readers : null, key: text.key },
                     people: all.map((one) => ({ id: one, ...(text.keys[one] || {}) })),
@@ -511,7 +515,7 @@
             const seal = await ready({ id, base, ...to }, said, asks);
             const sealSeries = to.series && !base ? await ready(to.series, said, asks) : null;
             if (asks.length) return { asks };
-            const { body, sha384 } = await seal();
+            const { body, sha384, without } = await seal();
             const copies = MARK[to.readers];
             if (sealSeries) Object.assign(body, {
                 series: { id: to.series.id, ...(await sealSeries()).body }, replaces: to.words.replaces,
@@ -531,7 +535,7 @@
                 unsure.set(id, { sha384, wish, copies });
                 if (!await stored(id, sha384)) throw error;
             }
-            return { ...done(id, base ? base.event.revision + 1 : 1, sha384, copies), told };
+            return { ...done(id, base ? base.event.revision + 1 : 1, sha384, copies), told, without };
         }
         // The event, where the server has the text of a save that got no answer.
         async function stored(id, sha384) {
@@ -562,7 +566,7 @@
          * that is to stand for one time of a series. `quiet` asks nothing about keys, and gives none where there is a
          * question. `takes`: { person, number }, whose suggestion of this time is taken, and the number of the answer it
          * came with; they are not asked again. With the answer comes who was told: { told: { invited, changed, ... } },
-         * where one came.
+         * where one came, and `without`: who came into it now and cannot read it, also where nothing was asked.
          */
         function save(draft, said = {}) {
             const { id, base = null, people, readers, quiet, series, takes } = draft;

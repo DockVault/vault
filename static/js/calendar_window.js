@@ -399,7 +399,8 @@
                     if (!got) return got;
                     if (!got.asks) {
                         const { without = [], out = [] } = said;
-                        const names_ = without.filter((id) => !out.includes(id)).map((id) => nameOf(id));
+                        const names_ = [...new Set([...without, ...(got.without || [])])]
+                            .filter((id) => !out.includes(id)).map((id) => nameOf(id));
                         return names_.length ? { ...got, told: { ...got.told, without: names_ } } : got;
                     }
                     for (const one of got.asks) if (!await question(one, said, about)) return null;

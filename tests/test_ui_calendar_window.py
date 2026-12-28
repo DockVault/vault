@@ -265,6 +265,19 @@ def test_who_has_no_passphrase_is_named_after_the_invitations(win, people):
     win.press("Save")
     win.closed()
     assert win.said() == "Invitations sent to 2 people. eve sees only when it is."
+    # The question comes once, and what came of it is so in the next event too.
+    win.open("ada")
+    win.box.get_by_label("Title").fill("Release day")
+    win.invite("bob", "eve")
+    win.press("Send invitations")
+    id_ = win.closed()
+    assert win.said() == "Invitations sent to 2 people. eve sees only when it is."
+    win.open("ada", id_)
+    win.press("Edit")
+    win.box.get_by_label("Title").fill("Release night")
+    win.press("Save")
+    win.closed()
+    assert win.page.evaluate("() => window.corner") == []         # nothing is new for eve
 
 
 def test_a_person_is_asked_about_once_and_not_for_each_event(win, people):
