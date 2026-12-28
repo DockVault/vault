@@ -268,7 +268,7 @@
 .cal-agenda-row time span { display: block; color: var(--text-tertiary); }
 .cal-agenda-row > i { align-self: stretch; border-radius: 2px; background: var(--k); }
 .cal-agenda-row.is-ask > i { background: repeating-linear-gradient(var(--k) 0 4px, transparent 4px 7px); }
-.cal-line.is-no i, .cal-agenda-row.is-no > i { background: none; box-shadow: inset 0 0 0 1px var(--border-secondary, var(--text-tertiary)); }
+.cal-line.is-no i, .cal-agenda-row.is-no > i { background: none; box-shadow: inset 0 0 0 1px var(--text-tertiary); }
 .cal-agenda-row.is-maybe > i { background: repeating-linear-gradient(135deg, var(--k) 0 2px, transparent 2px 4px); }
 .cal .cal-open { min-width: 0; padding: 0; border: 0; background: none; font-size: inherit; text-align: left; color: var(--text-primary); cursor: pointer; }
 .cal .cal-open::after { content: ""; position: absolute; inset: 0; }      /* the whole row opens the event */
@@ -427,8 +427,6 @@
 }
 
 /* ---- the event window (static/js/calendar_window.js, static/js/calendar_form.js) ---- */
-/* What the browser draws itself in a field (the little calendar and clock, an empty tick) is drawn for dark ground. */
-[data-theme="dark"] .cal-window :is(input, select, textarea) { color-scheme: dark; }
 /* It only gets clear: whatever slides in is not yet where somebody presses, the shade around it neither. */
 .modal.cal-window { animation-name: cal-in; }
 .modal.cal-window .modal-content { animation: none; }
