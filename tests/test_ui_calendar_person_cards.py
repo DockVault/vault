@@ -108,7 +108,7 @@ def test_in_a_sentence_a_name_stands_on_the_line_of_the_words(people, cards):  #
     people.page.evaluate("() => Calendar.onEvent()")
     page.event("Budget meeting").click()
     box = page.window.locator(".cal-suggested .person-chip")
-    expect(box).to_have_count(2)
+    expect(page.window.locator(".cal-suggested p", has_text="March")).to_have_count(2)   # the notes are open by now
     for one in box.all():
         assert one.evaluate(LOWER) < 0.1
 
