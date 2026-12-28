@@ -31171,11 +31171,12 @@ function _noteCard(n, received) {
         share.type = 'button';
         share.addEventListener('click', () => openNoteShare(n.id));
         actions.appendChild(share);
-        const del = _el('button', 'btn btn-ghost btn-sm', 'Delete');
-        del.type = 'button';
-        del.addEventListener('click', () => deleteNoteItem(n.id, n.title));
-        actions.appendChild(del);
     }
+    // Also one that somebody sent: nobody has to add it to their own notes to be rid of it.
+    const del = _el('button', 'btn btn-ghost btn-sm', 'Delete');
+    del.type = 'button';
+    del.addEventListener('click', () => deleteNoteItem(n.id, n.title));
+    actions.appendChild(del);
     bodyWrap.appendChild(actions);
     card.appendChild(bodyWrap);
     return card;
@@ -31785,8 +31786,9 @@ async function toggleNoteFavorite(id, on) {
 
 async function deleteNoteItem(id, title) {
     // A link shows a copy of its own, and the server does not keep of which note.
-    const open = state.noteLinksMissing
-        || (state.noteLinks || []).some((l) => l.status === 'active' || l.status === 'paused');
+    // One that somebody sent has no link of this person's.
+    const open = !(state.notesReceived || []).some((n) => n.id === id) && (state.noteLinksMissing
+        || (state.noteLinks || []).some((l) => l.status === 'active' || l.status === 'paused'));
     const ok = await _confirmOfNote('This cannot be undone.'
         + (open ? ' If you shared it by a public link, that link stays open until you revoke it under Shared.' : ''),
     `Delete the note "${title || 'Untitled'}"?`, null, 'Delete');

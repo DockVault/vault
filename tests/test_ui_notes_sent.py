@@ -138,6 +138,10 @@ def test_where_administrators_can_read_ones_notes_adding_it_asks_first(ann, devi
     expect(his.page.locator("#confirm-modal")).to_contain_text(QUESTION)
     his.page.click("#confirm-modal-cancel-btn")
     assert [n["encrypted"] for n in got(bobs)] == [True] and kept(bobs) == {}
+    # Who does not want it can delete it as it is, with no need to make it readable first.
+    his.press(card.get_by_role("button", name="Delete"))
+    expect(his.page.locator("#confirm-modal")).to_contain_text(f'Delete the note "{title}"?')
+    his.page.click("#confirm-modal-cancel-btn")
     his.press(card.get_by_role("button", name="Add to my notes"))
     expect(his.page.locator("#confirm-modal")).to_contain_text(QUESTION)
     his.page.click("#confirm-modal-confirm-btn")
@@ -145,6 +149,29 @@ def test_where_administrators_can_read_ones_notes_adding_it_asks_first(ann, devi
     (mine,) = kept(bobs).values()
     assert (mine["encrypted"], mine["title"], mine["body"]) == (False, title, f"{WORDS} for you")
     expect(his.page.locator("#notes-readable-again")).to_be_hidden()        # they wanted it so
+
+
+def test_one_that_somebody_sent_can_be_deleted_as_it_is(ann, device, people):  # noqa: F811
+    bobs, bob, his, _id = people()
+    not_now(his)
+    one = device()
+    one.key()
+    chosen(one)
+    title = unique("unwanted")
+    written(one, title)
+    sent(one, title, bob)
+
+    his.page.reload()
+    expect(his.page.locator("#dashboard-screen")).to_be_visible(timeout=20000)
+    his.notes()
+    his.passphrase()
+    card = received(his)
+    expect(card).to_contain_text(title, timeout=20000)
+    his.press(card.get_by_role("button", name="Delete"))
+    his.page.click("#confirm-modal-confirm-btn")
+    expect(received(his)).to_have_count(0, timeout=20000)
+    assert got(bobs) == [] and kept(bobs) == {}
+    expect(one.card(title)).to_be_visible()         # the sender's own note stays
 
 
 def test_who_has_no_key_is_shown_with_the_reason_before_the_press(admin, ann, device, people):  # noqa: F811
