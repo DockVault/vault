@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 import _release_conditions_0_36 as rc
+import _release_conditions_0_42 as rc42
 from conftest import skip_if_container_absent
 
 pytestmark = pytest.mark.unit
@@ -402,6 +403,20 @@ def test_going_back_from_0_36_0_says_that_only_the_operator_can_stop_what_the_no
     assert _ONLY_YOU in out, out
     last_note = max(out.index(rc.SUMMARY[cid]) for cid in _GOING_BACK_0_36)
     assert last_note < out.index(_ONLY_YOU) < out.index("--dry-run: nothing was changed.")
+
+
+def test_a_note_without_a_query_sends_nobody_to_run_one(tmp_path, monkeypatch, capsys):
+    """The one note about going back from 0.42.0 to 0.41.0 has no query."""
+    matrix = rc42.with_the_release(json.loads((ROOT / "docs" / "upgrade-matrix.json").read_text(encoding="utf-8")))
+    tool = _deployment(tmp_path, version="0.42.0", matrix=matrix)
+    _stub(monkeypatch, tool, backups=[])
+    monkeypatch.setattr(dv, "fetch_main_lifecycle_matrix", lambda *a, **k: None)
+    monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.42.0", "the running container"))
+    monkeypatch.setattr(tool, "_downgrade_blockers", lambda target: (True, [], "", []))
+    _update(tool, tag="v0.41.0", dry_run=True)
+    out = capsys.readouterr().out
+    assert "so only you can stop what the notes above describe." in out, out
+    assert "check with" not in out, out
 
 
 def test_whether_anything_stops_the_older_release_is_not_claimed_when_it_could_not_be_asked(

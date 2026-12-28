@@ -14328,9 +14328,11 @@ class DockVault:
             elif plan["conditions"]:
                 # The running version answered, and nothing it wrote stops the older one: the notes about
                 # going back (plan_downgrade_path) are then the only thing between the operator and them.
+                asked = any(condition.get("detect") for condition in plan["conditions"])
                 print(pal.paint(
                     "  Nothing in this deployment's data stops %s from starting, so only you can stop what the "
-                    "notes above describe: run each \"check with\" query on this deployment first." % tag,
+                    "notes above describe%s." % (
+                        tag, ": run each \"check with\" query on this deployment first" if asked else ""),
                     "yellow"))
         elif down:
             # Going back from a guessed origin (nothing running to ask): nobody can say what the data holds that the
