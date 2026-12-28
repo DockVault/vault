@@ -514,7 +514,7 @@ def test_a_window_that_ended_does_not_ask_and_does_not_save_any_more(people, end
     page.root.get_by_role("button", name="New event").click()
     page.window.get_by_label("Title").fill("Dentist")
     page.window.get_by_label("People", exact=True).fill("bob")
-    page.window.locator(".cal-found-one", has_text="bob").click()
+    page.window.locator(".person-row", has_text="bob").click()
     if ended == "before it is asked for":
         people.page.evaluate("""() => { const real = window.apiRequest; window.apiRequest = (path, options) =>
             (path !== '/calendar/public-keys' ? real(path, options)
@@ -557,7 +557,7 @@ def test_what_was_said_yes_to_before_the_passphrase_locked_is_not_asked_again(pe
     page.root.get_by_role("button", name="New event").click()
     page.window.get_by_label("Title").fill("Dentist")
     page.window.get_by_label("People", exact=True).fill("bob")
-    page.window.locator(".cal-found-one", has_text="bob").click()
+    page.window.locator(".person-row", has_text="bob").click()
     _press(page, "Send invitations")
     page.titled("Is this bob?")
     page.window.get_by_role("checkbox", name="bob can read it").uncheck()
@@ -1136,7 +1136,7 @@ def _new(page, title, day, clock="10:00", *invited):
     page.window.get_by_label("From", exact=True).fill(clock)
     for name in invited:
         page.window.get_by_label("People", exact=True).fill(name)
-        page.window.locator(".cal-found-one", has_text=name).click()
+        page.window.locator(".person-row", has_text=name).click()
     page.window.get_by_role("button", name="Send invitations" if invited else "Save", exact=True).click()
     expect(page.window).to_have_count(0)
 
@@ -1514,7 +1514,7 @@ def test_a_later_sign_in_still_knows_whose_key_was_taken(people):  # noqa: F811
         page.root.get_by_role("button", name="New event").click()
         page.window.get_by_label("Title").fill(title)
         page.window.get_by_label("People", exact=True).fill("bob")
-        page.window.locator(".cal-found-one", has_text="bob").click()
+        page.window.locator(".person-row", has_text="bob").click()
         page.window.get_by_role("button", name="Send invitations").click()
     write("First")
     page.titled("Is this bob?")

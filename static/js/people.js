@@ -39,8 +39,9 @@
 //                                     can), least: letters before it asks (2), open: it asks with nothing typed too
 //                                     (for the contacts), hint: said until then, none: said when nobody is found,
 //                                     skipped: said when all of them were left out, most: how many are drawn,
-//                                     enter(text): Enter with no row chosen}. Gives {clear, look, marks}: clear puts
-//                                     the list away, look asks at once, marks draws anew who is chosen.
+//                                     more: said when there are more of them, enter(text): Enter with no row
+//                                     chosen}. Gives {clear, look, marks}: clear puts the list away, look asks at
+//                                     once, marks draws anew who is chosen.
 //   People.choice(id, options)     -> several people chosen in a dialog that a script builds: the chips of those
 //                                     chosen, the search and its list. ``id`` is the field's. options: those of search,
 //                                     {label, placeholder, room: how many at most (1: another one takes the place),
@@ -422,9 +423,10 @@
             }
             if (mine !== turn) return;                                // more was typed, or the list was put away
             people = Array.isArray(people) ? people : [];
-            const left = people.filter((p) => !(o.skip && o.skip(p))).slice(0, o.most);
-            draw(left);
-            say(left.length || !text() ? '' : (people.length ? o.skipped : o.none));
+            const left = people.filter((p) => !(o.skip && o.skip(p)));
+            draw(left.slice(0, o.most));
+            if (left.length > o.most) say(o.more);
+            else say(left.length || !text() ? '' : (people.length ? o.skipped : o.none));
         }
 
         function typed() {

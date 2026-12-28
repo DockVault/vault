@@ -300,23 +300,25 @@ def test_a_series_gets_an_end_that_is_said_and_can_be_changed(form, day, every, 
 
 
 def test_who_is_in_it_stands_above_the_names_that_are_found(form):
-    """Mutations: nothing is said of one letter; that there are more is not said: each caught."""
+    """Mutations: nothing is said of one letter; that there are more is not said; the full name is left out: each
+    caught."""
     page = form({"people": [BOB]}, busy=None)
     search = page.get_by_placeholder("A name")
     search.fill("a")
-    page.get_by_text("One more letter.", exact=True).wait_for()
+    page.get_by_text("Type at least 2 letters.", exact=True).wait_for()
     assert page.evaluate("() => window.waiting.length") == 0
     search.fill("al")
     _asked(page, 1)
     page.evaluate("""() => window.waiting[0][1](Array.from({ length: 12 },
-        (_, n) => ({ id: `n${n}`, name: `al${n}` })))""")
+        (_, n) => ({ id: `n${n}`, name: `al${n}`, full_name: `Alma ${n}` })))""")
     page.get_by_text("There are more. Write more of the name.", exact=True).wait_for()
-    assert page.locator(".cal-found-one").count() == 8
+    assert page.locator(".person-row").count() == 8
+    assert page.locator(".person-row", has_text="al3").locator(".person-row-sub").inner_text() == "Alma 3"
     y = [page.locator(one).first.bounding_box()["y"]
-         for one in (".cal-people li", "[placeholder='A name']", ".cal-found")]
+         for one in (".cal-people li", "[placeholder='A name']", ".person-found")]
     assert y == sorted(y)
-    page.get_by_role("button", name="Invite al3").click()
-    assert page.locator(".cal-people li", has_text="al3").count() == 1 and page.locator(".cal-found-one").count() == 0
+    page.get_by_role("option", name="al3").click()
+    assert page.locator(".cal-people li", has_text="al3").count() == 1 and page.locator(".person-row").count() == 0
 
 
 def test_a_long_list_of_people_is_opened_by_a_press(form):
@@ -364,7 +366,7 @@ def test_a_time_this_page_cannot_work_with_is_handed_back_as_it_was(form):
 
 
 def _found(page):
-    return page.locator(".cal-found-one").evaluate_all("(all) => all.map((one) => one.getAttribute('aria-label'))")
+    return page.locator(".person-row-name").all_inner_texts()
 
 
 def _asked(page, n):
@@ -380,18 +382,18 @@ def test_names_that_come_late_do_not_take_the_place_of_newer_ones(form):
     search.fill("cy")
     _asked(page, 2)
     page.evaluate("() => window.waiting[1][1]([{ id: 'c-cyd', name: 'cyd' }])")
-    page.wait_for_selector(".cal-found-one")
+    page.wait_for_selector(".person-row")
     page.evaluate("() => window.waiting[0][1]([{ id: 'x', name: 'boris' }])")
     page.evaluate("() => new Promise((done) => setTimeout(done))")
-    assert _found(page) == ["Invite cyd"]
+    assert _found(page) == ["cyd"]
     assert page.evaluate("() => window.edited") == before, "a name that is looked for is no change"
     # Whoever is in it already, and the person themself, are not offered.
     search.fill("everybody")
     _asked(page, 3)
     page.evaluate("""() => window.waiting[2][1]([{ id: 'a-me', name: 'ada' }, { id: 'b-bob', name: 'bob' },
         { id: 'd', name: 'dan' }])""")
-    page.wait_for_function("() => document.querySelector('.cal-found-one').textContent.includes('dan')")
-    assert _found(page) == ["Invite dan"]
+    page.wait_for_function("() => document.querySelector('.person-row').textContent.includes('dan')")
+    assert _found(page) == ["dan"]
 
 
 def test_an_answer_about_an_earlier_time_is_not_shown_for_this_one(form):

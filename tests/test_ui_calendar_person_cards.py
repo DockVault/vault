@@ -160,16 +160,18 @@ def test_a_name_that_has_the_focus_keeps_it_when_the_list_is_drawn_anew(people, 
 
 
 def test_in_the_form_those_invited_and_those_found_show_who_they_are(people, cards):  # noqa: F811
-    """Whoever is found is a button that invites them: its press stays its own, and Alt+Enter opens the card.
-    Mutations: the search or the list loses the photo, one's own is not shown: each caught."""
+    """Whoever is found is a row of the search every other place has (static/js/people.js): a press invites them, and
+    Alt+Enter opens the card. Mutations: the search or the list loses the photo, one's own is not shown: each caught."""
     people.save("ada", people.new("ada", "bob", title="Budget meeting", **MARCH))
     page = cards("ada")
     page.event("Budget meeting").click()
     page.window.get_by_role("button", name="Edit").click()
-    page.window.get_by_label("People", exact=True).fill("cyd")
-    found = page.window.get_by_role("button", name="Invite cyd", exact=True)
+    search = page.window.get_by_label("People", exact=True)
+    search.fill("cyd")
+    found = page.window.get_by_role("option", name="cyd")
     expect(found.locator("img.person-photo")).to_have_count(1)
-    found.press("Alt+Enter")
+    search.press("ArrowDown")
+    search.press("Alt+Enter")
     expect(page.page.locator(".person-card")).to_contain_text("cyd")
     page.page.keyboard.press("Escape")
     found.click()

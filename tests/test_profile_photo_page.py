@@ -320,6 +320,8 @@ PERSON = "{ id: %s.id, username: %s.username, photo: %s.photo }"
                 "vaultMemberPerson(perm.user_id, perm.username, perm.photo)": 1,
                 "ProfilePhoto.sessionKnown(sessionAccess)": 2, "ProfilePhoto.reset()": 1, "ProfilePhoto.redraw()": 1}),
     ("activity.js", {"People.search(": 1}),
+    ("calendar.js", {"name: one.username, full_name: one.full_name, photo: one.photo })": 1}),
+    ("calendar_form.js", {"window.People.search(": 1, "invited.push({ id, name, photo });": 1}),
     ("compliance.js", {"People.search(": 1, "People.choice(": 2}),
     ("client_task_admin.js", {"People.row(p,": 1}),
     ("account-pages.js", {"People.face(person)": 1}),

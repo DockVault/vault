@@ -10,7 +10,7 @@
  * Options: start (what the form begins with: a draft, of which any part may be missing), me { id, name, photo }, zone,
  * habits { minutes, pause }, readers { choices, proposed }, mine { shows_as, reminder_minutes }, strange (this page
  * cannot work with when it is: that part is shown and not changed), names (id -> name), photos (id -> the version of
- * their photo), search(text) -> people { id, name, photo },
+ * their photo), search(text) -> people { id, name, full_name, photo },
  * busy({ people, from, to }) -> answers, find() (the button "Find a time"), edited() (something was changed),
  * again({ when, months, people }) -> what the others hear and are asked when it is saved so, as text; '' for nothing.
  *
@@ -634,7 +634,8 @@
         const search = input('text', '');
         search.placeholder = 'A name';
         search.autocomplete = 'off';
-        const found = el('div', 'cal-found');
+        const found = el('div');
+        found.id = `cal-field-${count += 1}`;
         const rows = el('ul', 'cal-people');
         rows.setAttribute('aria-label', 'Invited');
         const said = el('small');
@@ -648,8 +649,6 @@
             rows.children[AT_FIRST].querySelector('button').focus();
         });
         search.before(others);
-        let asked = 0;
-        let waits = null;
         function drawPeople() {
             const its = span();
             const state = (id) => (its && !its.allDay && free.has(id) ? STATE[free.get(id)] : '');
@@ -686,58 +685,24 @@
                 if (others.textContent !== says) others.textContent = says;
             }
         }
-        async function look() {
-            const text_ = search.value.trim();
-            const turn = asked += 1;
-            if (text_.length < 2) {
-                found.replaceChildren();
-                said.textContent = text_ ? 'One more letter.' : '';
-                return;
-            }
-            let people;
-            try {
-                people = await O.search(text_);
-            } catch (error) {
-                if (turn === asked) said.textContent = error.message;
-                return;
-            }
-            if (turn !== asked) return;
-            const others_ = people.filter((p) => p.id !== O.me.id && !invited.some((i) => i.id === p.id));
-            const more_ = others_.slice(0, MOST_FOUND);
-            said.textContent = !more_.length ? 'Nobody else is found by this name.'
-                : others_.length > MOST_FOUND ? 'There are more. Write more of the name.' : '';
-            found.replaceChildren(...more_.map((person) => {
-                const one_ = button('cal-found-one', () => {
-                    invited.push({ id: person.id, name: person.name, photo: person.photo });
-                    search.value = '';
-                    asked += 1;
-                    found.replaceChildren();
-                    said.textContent = `${person.name} is added.`;
-                    changed();
-                    search.focus();
-                }, words().person(person));
-                one_.setAttribute('aria-label', `Invite ${person.name}`);
-                return one_;
-            }));
-            found.scrollTop = 0;
-            found.scrollIntoView({ block: 'nearest' });
-        }
         search.addEventListener('input', (event) => {
             event.stopPropagation();                        // a name looked for is no change of the event
-            clearTimeout(waits);
-            waits = setTimeout(look, 200);
+            said.textContent = '';
         });
-        search.addEventListener('keydown', (event) => {
-            const one_ = found.querySelector('button');
-            if (event.key === 'Enter') { event.preventDefault(); if (one_) one_.click(); }
-            if (event.key === 'ArrowDown' && one_) { event.preventDefault(); one_.focus(); }
+        window.People.search(search, found, {
+            ask: async (text_) => (await O.search(text_)).map((person) => ({ ...person, username: person.name })),
+            skip: ({ id }) => id === O.me.id || invited.some((one_) => one_.id === id),
+            skipped: 'Everybody found is invited already.',
+            most: MOST_FOUND, more: 'There are more. Write more of the name.',
+            pick({ id, name, photo }) {
+                invited.push({ id, name, photo });
+                said.textContent = `${name} is added.`;
+                changed();
+                search.focus();
+            },
         });
-        found.addEventListener('keydown', (event) => {
-            const step = { ArrowDown: 'nextElementSibling', ArrowUp: 'previousElementSibling' }[event.key];
-            if (!step) return;
-            event.preventDefault();
-            (document.activeElement[step] || search).focus();
-        });
+        // The list opens under the field, which may stand at the lower edge of the window.
+        new MutationObserver(() => found.scrollIntoView({ block: 'nearest' })).observe(found, { childList: true });
 
         // ---- whether they are free ----
         let turn = 0;

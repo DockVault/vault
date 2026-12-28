@@ -90,7 +90,7 @@ class Window:
     def invite(self, *names):
         for name in names:
             self.box.get_by_label("People", exact=True).fill(name)
-            self.box.locator(".cal-found-one", has_text=name).click()
+            self.box.locator(".person-row", has_text=name).click()
 
     def closed(self):
         expect(self.box).to_have_count(0)
@@ -3239,7 +3239,8 @@ def test_an_event_is_made_without_a_mouse(win, people):
             break
         keys.press("Tab")
     keys.type("bob")
-    win.box.locator(".cal-found-one").wait_for()
+    win.box.locator(".person-row").wait_for()
+    keys.press("ArrowDown")
     keys.press("Enter")
     expect(win.box.locator(".cal-person", has_text="bob")).to_have_count(1)
     for _ in range(40):

@@ -613,10 +613,6 @@ html[data-ui="v2"] .cal { --cal-who: 26px; }
 .cal-opens-more { margin-top: .4rem; }
 .cal-opens-more small { margin-top: .3rem; }
 .cal-votes li { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
-/* four of those found and half of the next: that there are more is seen */
-.cal-found { display: grid; max-height: 11.25rem; overflow-y: auto; }
-.cal-found-one { display: flex; gap: .6rem; align-items: center; width: 100%; min-height: 40px; padding: .3rem .5rem; border: 0; border-radius: var(--radius-md); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.cal-found-one:hover, .cal-found-one:focus-visible { background: var(--surface-2); }
 .cal-form .cal-people:not(:empty) { margin-bottom: .4rem; }
 
 /* Calendar files: what is in one, before it is brought in. */
@@ -654,11 +650,10 @@ html[data-ui="v2"] .cal { --cal-who: 26px; }
     .cal-quiet { min-height: 44px; margin-block: calc((1lh - 44px) / 2); }
     .cal-window .cal-answers .btn { flex: 1 1 auto; padding-inline: .6rem; }
     .cal-foot { flex-basis: 100%; }
-    .cal-window :is(.checkbox-label, .cal-choice label, .cal-found-one) { min-height: 44px; }
+    .cal-window :is(.checkbox-label, .cal-choice label) { min-height: 44px; }
     .cal-two { grid-template-columns: minmax(0, 1fr); }
     .cal-two > div + div { border-top: 1px solid var(--surface-3); border-left: 0; }
     .cal-inside .cal-f-row input[type="date"] { flex: 1 1 60%; }
-    .cal-found { max-height: 12.4rem; }
     /* a finger that goes across is ours, up and down it scrolls */
     .cal-strip, .cal-times .cal-scroll { touch-action: pan-y pinch-zoom; }
 }

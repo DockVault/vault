@@ -10,9 +10,9 @@
  *
  * `me`: { id, name, photo }; `habits`: { minutes, pause, from, to, working, told, keptDays }, where `told` says that
  * the server knows the person's time zone; `moved(when, undo, id)` is told of an event moved at once; `readers`: that
- * part of GET /calendar/config; `search(text)` gives people, each { id, name, photo }; `unlock(then, back)` asks for
- * the key and answers whether it is open: where there is none it is not, and `then()` is called once one was set up,
- * by the button that says `back`;
+ * part of GET /calendar/config; `search(text)` gives people, each { id, name, full_name, photo };
+ * `unlock(then, back)` asks for the key and answers whether it is open: where there is none it is not, and `then()` is
+ * called once one was set up, by the button that says `back`;
  * `sheetOf(id)` gives an event the page has read already, or null;
  * `saved(id, when)` is told of what was saved, and when it is where that was written anew; `says(text)` puts a word in
  * the corner of the page; `kept(habits)` is told of other settings. `kinds`: { now(), kept(sheet) }, the person's own

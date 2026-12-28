@@ -282,7 +282,7 @@
         habits: { minutes: 60, pause: C.habits.pause, remind: C.habits.remind, from: C.habits.from, to: C.habits.to,
             working: C.habits.workdays.length > 0, told: C.habits.told, keptDays: C.config.limits.kept_days },
         search: async (text) => (await api('GET', `/chat/people?q=${encodeURIComponent(text)}`)).people
-            .map((one) => ({ id: one.id, name: one.username, photo: one.photo })),
+            .map((one) => ({ id: one.id, name: one.username, full_name: one.full_name, photo: one.photo })),
         unlock, moved,
         saved(id, when) {
             clearTimeout(C.soon);                                   // the server's word of it is there already: one look
