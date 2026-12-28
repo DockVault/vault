@@ -7370,12 +7370,14 @@ function _sharedByMeCard(sh) {
         sh.target_type === 'vault' ? 'Whole vault' : (kind + ' in ' + (sh.vault_name || 'a vault'))));
     main.appendChild(sub);
     const meta = _el('div', 'vault-meta');
-    meta.appendChild(_el('span', null, (sh.claim_count || 0) + (sh.max_recipients != null ? '/' + sh.max_recipients : '') + ' recipients'));
+    meta.appendChild(_el('span', null, sh.max_recipients != null
+        ? `${sh.claim_count || 0} of ${howMany(sh.max_recipients, 'recipient')}`
+        : howMany(sh.claim_count || 0, 'recipient')));
     if (sh.created_at) { const on = _el('span', 'shared-on'); on.appendChild(document.createTextNode('Shared ')); on.appendChild(People.time(sh.created_at)); meta.appendChild(on); }
     if (sh.expires_at) { const ex = _el('span', 'shared-expires'); ex.appendChild(document.createTextNode('Expires ')); ex.appendChild(People.time(sh.expires_at)); meta.appendChild(ex); }
     if (sh.view_only) meta.appendChild(_el('span', 'shared-view-only', sh.view_only_preview
         ? 'View only (preview in the browser, no Download button)' : 'View only (names and sizes only)'));
-    if (sh.max_downloads != null) meta.appendChild(_el('span', null, sh.max_downloads + ' downloads/recipient'));
+    if (sh.max_downloads != null) meta.appendChild(_el('span', null, `${howMany(sh.max_downloads, 'download')} each`));
     main.appendChild(meta);
     body.appendChild(main);
     card.appendChild(body);
@@ -9547,7 +9549,7 @@ function renderTempCredRow(cred) {
                         <span class="meta-item">${iconSvg('calendar', 'icon-sm')}<span class="meta-label">Created</span><span class="meta-value">${People.whenPlaceholder(cred.created_at)}</span></span>
                         ${cred.note ? `<span class="meta-item">${iconSvg('file-text', 'icon-sm')}<span class="meta-label">Note</span><span class="meta-value">${escapeHtml(cred.note)}</span></span>` : ''}
                         ${cred.can_create_temp_credentials ? `<span class="entity-note">${iconSvg('key', 'icon-sm')} Can create temp credentials</span>` : ''}
-                        ${cred.active_session_count > 0 ? `<span class="entity-note">${iconSvg('activity', 'icon-sm')} ${cred.active_session_count} active session(s)</span>` : ''}
+                        ${cred.active_session_count > 0 ? `<span class="entity-note">${iconSvg('activity', 'icon-sm')} ${howMany(cred.active_session_count, 'active session')}</span>` : ''}
                     </div>
                     <div class="entity-actions">
                         ${canDeactivate ? `<button class="btn btn-sm btn-warning deactivate-temp-cred-btn" data-username="${uname}">${iconSvg('ban', 'icon-sm')} Deactivate</button>` : ''}
@@ -12945,7 +12947,7 @@ async function confirmAddMembers() {
     if (!ids.length || !addMembersState.groupId) return;
     try {
         await apiRequest(`/groups/${addMembersState.groupId}/members`, { method: 'POST', body: JSON.stringify({ user_ids: ids }) });
-        showSuccess(`Added ${ids.length} member(s)`);
+        showSuccess(`Added ${howMany(ids.length, 'member')}`);
         addMembersState.chosen = new Set();
         closeModal();
         await loadGroups();
@@ -16274,17 +16276,22 @@ function renderShareTagsList() {
         const summary = document.createElement('div');
         summary.className = 'text-tertiary text-sm';
         const parts = [
-            `lifetime max ${tag.max_lifetime_minutes}m (default ${tag.default_lifetime_minutes}m)`,
-            `recipients ${tag.max_recipients_cap == null ? '∞' : tag.max_recipients_cap}`,
-            `downloads ${tag.max_downloads_cap == null ? '∞' : tag.max_downloads_cap}`,
+            `up to ${howLong(tag.max_lifetime_minutes)}, ${howLong(tag.default_lifetime_minutes)} unless changed`,
+            tag.max_recipients_cap == null ? 'any number of people'
+                : `up to ${howMany(tag.max_recipients_cap, 'person', 'people')}`,
+            tag.max_downloads_cap == null ? 'any number of downloads'
+                : `up to ${howMany(tag.max_downloads_cap, 'download')} each`,
         ];
         if (Array.isArray(tag.allowed_audiences) && tag.allowed_audiences.length) {
-            parts.push(`audiences: ${tag.allowed_audiences.join(', ')}`);
+            parts.push('for ' + tag.allowed_audiences.map((a) => ({ anyone_internal: 'anybody here with the link',
+                users: 'chosen people', departments: 'departments' })[a] || a).join(' or '));
         }
-        if (tag.force_view_only) parts.push('view-only forced');
-        else if (tag.default_view_only) parts.push('view-only default');
-        if (tag.allow_view_only) parts.push(tag.view_only_preview ? 'view-only: viewable' : 'view-only: names and sizes');
-        if (tag.auto_enroll_new_users) parts.push('everyone (except blocked)');
+        if (tag.force_view_only) parts.push('always view only');
+        else if (tag.default_view_only) parts.push('view only unless changed');
+        if (tag.allow_view_only) {
+            parts.push(tag.view_only_preview ? 'view only shows the file' : 'view only shows names and sizes');
+        }
+        if (tag.auto_enroll_new_users) parts.push('everybody may use it unless blocked');
         summary.textContent = parts.join(' · ');
         left.appendChild(summary);
         row.appendChild(left);
@@ -16911,7 +16918,8 @@ async function loadStorageStats() {
             // Allocated is reported, never enforced against the deployment limit: vaults may
             // promise more than the disk holds because most of that promise is never filled.
             allocated.textContent =
-                `${formatBytes(stats.allocated_bytes || 0)} allocated across ${stats.vault_count || 0} vault(s)`
+                `${formatBytes(stats.allocated_bytes || 0)} allocated across `
+                    + howMany(stats.vault_count || 0, 'vault')
                 + (stats.limit_bytes ? ` · limit ${formatBytes(stats.limit_bytes)}, `
                     + `${formatBytes(stats.limit_counts_bytes || 0)} counted toward it` : '');
             // The free space the storage volume keeps (MIN_FREE_SPACE_GB): what would leave less is refused.
@@ -20213,7 +20221,8 @@ async function bulkDeleteFiles() {
     const number = (n) => n.toLocaleString();
     const what = `${folders.length ? 'item' : 'file'}${items.length > 1 ? 's' : ''}`;
     const all = `${number(items.length)} ${what}`;
-    const ok = await showConfirm(`${folders.length ? 'A folder goes with everything in it. ' : ''}This cannot be undone.`,
+    const ok = await showConfirm(
+        `${folders.length ? 'A folder goes with everything in it. ' : ''}This cannot be undone.`,
         `Delete ${number(items.length)} selected ${what}?`, null, 'Delete');
     if (!ok || !mayChangeVault(vault, 'delete from it')) return;
     const key = state.vaultKeyOf(vault.id);
@@ -28861,7 +28870,7 @@ function setupFileDragDrop() {
 
         if (files.length > 0) {
             console.log(`Dropped ${files.length} file(s)`);
-            showInfo(`Uploading ${files.length} file(s)...`);
+            showInfo(`Uploading ${howMany(files.length, 'file')}...`);
             await uploadFiles(files);
         }
     }, false);
@@ -29925,9 +29934,10 @@ async function confirmVaultGrant() {
     const pendingCount = settled.filter(r => r.value && r.value.pending).length;
     const ok = settled.length - pendingCount;
     const failed = results.length - settled.length;
-    if (ok) showSuccess(`Granted access to ${ok} user(s)`);
-    if (pendingCount) showWarning(`${pendingCount} user(s) added — pending their encryption key setup`);
-    if (failed) showError(`${failed} grant(s) failed`);
+    if (ok) showSuccess(`Granted access to ${howMany(ok, 'person', 'people')}`);
+    if (pendingCount) showWarning(`${howMany(pendingCount, 'person', 'people')} added. They can open the vault once `
+        + 'they have set up their encryption key.');
+    if (failed) showError(`${howMany(failed, 'person', 'people')} could not be added.`);
     closeAnswered('vault-grant-modal', opened, vaultGrantState.opened);
     await loadVaultPermissions();
 }
@@ -30568,7 +30578,7 @@ async function loadAdminNoteLinks() {
         renderAdminNoteLinks(data || { links: [] });
         if (summary) {
             const total = (data && data.total) || 0, active = (data && data.active_count) || 0;
-            summary.textContent = total + ' link(s), ' + active + ' active'
+            summary.textContent = howMany(total, 'link') + ', ' + active + ' active'
                 + (data && data.capped ? ' (showing the newest 1000)' : '');
         }
     } catch (e) {
@@ -30639,7 +30649,7 @@ async function adminRevokeAllNoteLinks() {
     if (!ok) return;
     try {
         const r = await apiRequest('/admin/note-links/revoke-all', { method: 'POST' });
-        showSuccess('Revoked ' + ((r && r.revoked_count) || 0) + ' link(s)');
+        showSuccess('Revoked ' + howMany((r && r.revoked_count) || 0, 'link'));
         await loadAdminNoteLinks();
     } catch (e) { showError((e && e.message) || 'Could not revoke links'); }
 }
@@ -30721,8 +30731,8 @@ function updatePflTagWarning() {
 
 function _nlSecretLabel(t) {
     if (t.require_secret === 'password') return 'password required';
-    if (t.require_secret === 'pin') return 'PIN required (' + t.min_pin_len + ')';
-    return 'no secret';
+    if (t.require_secret === 'pin') return `PIN of at least ${howMany(t.min_pin_len, 'digit')} required`;
+    return 'no code required';
 }
 
 function renderNoteLinkTagsList() {
@@ -30743,12 +30753,13 @@ function renderNoteLinkTagsList() {
         if (tag.icon) lead.appendChild(_svgIcon(tag.icon, 'icon-sm'));
         lead.appendChild(_el('span', 'font-medium', tag.name + (tag.is_active ? '' : ' (inactive)')));
         left.appendChild(lead);
-        const ttl = tag.max_ttl_hours ? (tag.max_ttl_hours + 'h max') : 'no expiry';
-        const uses = tag.max_uses_cap ? (tag.max_uses_cap + ' views') : 'unlimited views';
+        const ttl = tag.max_ttl_hours ? 'up to ' + howLong(tag.max_ttl_hours * 60) : 'no end date needed';
+        const uses = tag.max_uses_cap ? 'up to ' + howMany(tag.max_uses_cap, 'view') : 'any number of views';
         const tgts = (Array.isArray(tag.allowed_targets) && tag.allowed_targets.length ? tag.allowed_targets : ['note'])
             .map(k => k === 'note' ? 'notes' : (k + 's')).join(', ');
         left.appendChild(_el('div', 'text-secondary text-sm',
-            `${tgts} · token ≥ ${tag.min_token_len} · ${_nlSecretLabel(tag)} · ${ttl} · ${uses}`));
+            `for ${tgts} · links of at least ${tag.min_token_len} characters · ${_nlSecretLabel(tag)} · ${ttl} · `
+            + uses));
         row.appendChild(left);
         const actions = _el('div', 'flex gap-sm');
         const edit = _el('button', 'btn btn-ghost btn-sm', 'Edit'); edit.type = 'button';
@@ -31777,20 +31788,22 @@ function _notePublicSelectedTag() {
     return (((state._noteLinkPolicy || {}).tags) || []).find(t => t.id === id) || null;
 }
 
-function _npSecretPhrase(kind) {
-    return kind === 'password' ? 'a password' : (kind === 'pin' ? 'a PIN' : 'no code');
-}
-
 const _NP_SECRET_STRENGTH = { none: 0, pin: 1, password: 2 };
+
+// What a tag asks at least of a link made with it.
+function _tagAsks(t, uses) {
+    const secret = { password: ' and a password', pin: ' and a PIN' }[t.require_secret] || '';
+    const long = t.max_ttl_hours ? 'up to ' + howLong(t.max_ttl_hours * 60) : 'as long as you choose';
+    return `This type asks for a link of at least ${t.min_token_len} characters${secret}. It works for ${long}`
+        + `${uses ? ' and ' + uses : ''}. You can only make it stricter.`;
+}
 
 function onNotePublicTagChange() {
     const t = _notePublicSelectedTag();
     const floor = _npEl('note-public-tag-floor');
     if (!t) { if (floor) floor.textContent = ''; return; }
-    const ttlTxt = t.max_ttl_hours ? ('expires within ' + t.max_ttl_hours + 'h') : 'no expiry required';
-    const useTxt = t.max_uses_cap ? ('up to ' + t.max_uses_cap + ' view(s)') : 'unlimited views';
-    if (floor) floor.textContent = 'This type requires at least: a ' + t.min_token_len + '-char link, '
-        + _npSecretPhrase(t.require_secret) + ', ' + ttlTxt + ', ' + useTxt + '. You can only make it stricter.';
+    const useTxt = t.max_uses_cap ? 'up to ' + howMany(t.max_uses_cap, 'view') : 'any number of views';
+    if (floor) floor.textContent = _tagAsks(t, useTxt);
     // Token length floor.
     const tok = _npEl('note-public-token-len');
     tok.min = t.min_token_len; tok.value = t.min_token_len;
@@ -32016,16 +32029,12 @@ function _pflSelectedTag() {
     return _pflTagsForTarget((state._pflTarget || {}).targetType || 'file').find(t => t.id === id) || null;
 }
 
-function _pflSecretPhrase(kind) { return kind === 'password' ? 'a password' : (kind === 'pin' ? 'a PIN' : 'no code'); }
-
 function onPflTagChange() {
     const t = _pflSelectedTag();
     const floor = _pflEl('pfl-tag-floor');
     if (!t) { if (floor) floor.textContent = ''; return; }
-    const ttlTxt = t.max_ttl_hours ? ('expires within ' + t.max_ttl_hours + 'h') : 'no expiry required';
-    const useTxt = t.max_uses_cap ? ('up to ' + t.max_uses_cap + ' download(s)') : 'unlimited downloads';
-    if (floor) floor.textContent = 'This type requires at least: a ' + t.min_token_len + '-char link, '
-        + _pflSecretPhrase(t.require_secret) + ', ' + ttlTxt + ', ' + useTxt + '. You can only make it stricter.';
+    const useTxt = t.max_uses_cap ? 'up to ' + howMany(t.max_uses_cap, 'download') : 'any number of downloads';
+    if (floor) floor.textContent = _tagAsks(t, useTxt);
     const tok = _pflEl('pfl-token-len'); tok.min = t.min_token_len; tok.value = t.min_token_len;
     const secret = _pflEl('pfl-secret');
     Array.from(secret.options).forEach(o => {
@@ -32252,7 +32261,8 @@ async function loadAdminPublicLinks() {
         renderAdminPublicLinks(data || { links: [] });
         if (summary) {
             const total = (data && data.total) || 0, active = (data && data.active_count) || 0;
-            summary.textContent = total + ' link(s), ' + active + ' active' + (data && data.capped ? ' (showing the newest 1000)' : '');
+            summary.textContent = howMany(total, 'link') + ', ' + active + ' active'
+                + (data && data.capped ? ' (showing the newest 1000)' : '');
         }
     } catch (e) {
         host.replaceChildren(_el('p', 'text-secondary text-sm', 'Could not load links: ' + ((e && e.message) || '')));
@@ -32313,7 +32323,7 @@ async function adminRevokeAllPublicLinks() {
     if (!ok) return;
     try {
         const r = await apiRequest('/admin/public-links/revoke-all', { method: 'POST' });
-        showSuccess('Revoked ' + ((r && r.revoked_count) || 0) + ' link(s)');
+        showSuccess('Revoked ' + howMany((r && r.revoked_count) || 0, 'link'));
         await loadAdminPublicLinks();
     } catch (e) { showError((e && e.message) || 'Could not revoke links'); }
 }
@@ -32952,14 +32962,11 @@ function _rcSelectedTag() {
     return (((state._receiverPolicy || {}).tags) || []).find(t => t.id === id) || null;
 }
 
-function _rcSecretPhrase(kind) { return kind === 'password' ? 'a password' : (kind === 'pin' ? 'a PIN' : 'no code'); }
-
 function onRcTagChange() {
     const t = _rcSelectedTag();
     const floor = _rcEl('rc-tag-floor');
     if (!t) { if (floor) floor.textContent = ''; return; }
-    if (floor) floor.textContent = 'This type requires at least a ' + t.min_token_len + '-char link and ' + _rcSecretPhrase(t.require_secret)
-        + (t.max_ttl_hours ? (', expires within ' + t.max_ttl_hours + 'h') : '') + '. You can only make it stricter.';
+    if (floor) floor.textContent = _tagAsks(t);
     const tok = _rcEl('rc-token-len'); tok.min = t.min_token_len; tok.value = t.min_token_len;
     const secret = _rcEl('rc-secret');
     Array.from(secret.options).forEach(o => { o.disabled = (_RC_SECRET_STRENGTH[o.value] || 0) < (_RC_SECRET_STRENGTH[t.require_secret] || 0); });
@@ -33199,9 +33206,10 @@ function renderReceiverTagsList() {
         if (tag.icon) lead.appendChild(_svgIcon(tag.icon, 'icon-sm'));
         lead.appendChild(_el('span', 'font-medium', tag.name + (tag.is_active ? '' : ' (inactive)')));
         left.appendChild(lead);
-        const ttl = tag.max_ttl_hours ? (tag.max_ttl_hours + 'h max') : 'no expiry';
-        const total = tag.max_total_bytes_cap ? (_mbFromBytes(tag.max_total_bytes_cap) + ' MB max') : 'no total cap';
-        left.appendChild(_el('div', 'text-secondary text-sm', `token ≥ ${tag.min_token_len} · ${_rtSecretLabel(tag)} · ${ttl} · ${total}`));
+        const ttl = tag.max_ttl_hours ? 'up to ' + howLong(tag.max_ttl_hours * 60) : 'no end date needed';
+        const total = tag.max_total_bytes_cap ? `up to ${formatBytes(tag.max_total_bytes_cap)}` : 'no size limit';
+        left.appendChild(_el('div', 'text-secondary text-sm',
+            `links of at least ${tag.min_token_len} characters · ${_rtSecretLabel(tag)} · ${ttl} · ${total}`));
         row.appendChild(left);
         const actions = _el('div', 'flex gap-sm');
         const edit = _el('button', 'btn btn-ghost btn-sm', 'Edit'); edit.type = 'button';
@@ -33322,7 +33330,11 @@ async function loadAdminReceivers() {
     try {
         const data = await apiRequest('/admin/receivers', { silent: true });
         renderAdminReceivers(data || { receivers: [] });
-        if (summary) { const total = (data && data.total) || 0, active = (data && data.active_count) || 0; summary.textContent = total + ' link(s), ' + active + ' active' + (data && data.capped ? ' (showing the newest 1000)' : ''); }
+        if (summary) {
+            const total = (data && data.total) || 0, active = (data && data.active_count) || 0;
+            summary.textContent = howMany(total, 'link') + ', ' + active + ' active'
+                + (data && data.capped ? ' (showing the newest 1000)' : '');
+        }
     } catch (e) { host.replaceChildren(_el('p', 'text-secondary text-sm', 'Could not load links: ' + ((e && e.message) || ''))); }
 }
 

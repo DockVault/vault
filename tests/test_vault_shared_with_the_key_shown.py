@@ -27,7 +27,7 @@ def _function(name, source=APP):
 
 NAMES = ("renderVaultGrantList", "showGrantRecipientKey", "zkRecipientKey", "grantKeyNews", "drawGrantRecipientKey",
          "zkPublicKeyText", "zkKeyFingerprint", "updateVaultGrantCount", "grantRecipientKeys", "confirmVaultGrant",
-         "zkShareVaultToUser")
+         "zkShareVaultToUser", "howMany")
 MORE_AGAIN = ("Nothing was shared yet. There are new security codes for {}: compare them, then press Grant access "
               "again.")
 AGAIN = "Nothing was shared yet. There is a new security code for {}: compare it, then press Grant access again."
@@ -258,7 +258,7 @@ def test_a_code_that_comes_by_a_tick_is_looked_at_first():
     assert got["first"] == [[got["codes"][0], compare], False, "1 selected", 0, 1, True]
     assert got["again"] == [[CHANGED, got["codes"][1], compare], False, "1 selected", 0, 2, True]
     assert got["off"] == [] and got["third"][0] == got["again"][0] and got["third"][3] == 0
-    assert got["shared"] == [["ann", "for another key"]] and got["told"] == ["Granted access to 1 user(s)"]
+    assert got["shared"] == [["ann", "for another key"]] and got["told"] == ["Granted access to 1 person"]
 
 
 def test_the_look_is_a_second_long():

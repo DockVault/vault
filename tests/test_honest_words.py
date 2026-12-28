@@ -102,7 +102,7 @@ def test_every_place_a_view_only_share_is_named_says_what_it_gives():
     dialog says what names-only recipients do see; a names-only recipient's file list offers no preview."""
     js = _read("static/js/app.js")
     assert "sh.view_only_preview\n        ? 'View only (preview in the browser, no Download button)' : 'View only (names and sizes only)'" in js
-    assert "'view-only: viewable' : 'view-only: names and sizes'" in js
+    assert "'view only shows the file' : 'view only shows names and sizes'" in js
     assert "Recipients see the shared files' names, sizes, types and dates; they cannot open or download them." in js
     assert "and nothing more." not in js.split("function _shareViewOnlyLabel", 1)[1].split("\n}\n", 1)[0]
     name = js.split("function _fileNameEl(", 1)[1].split("\n}\n", 1)[0]        # the name in a row, and in a tile

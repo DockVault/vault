@@ -181,7 +181,7 @@ def test_a_late_answer_closes_only_the_dialog_it_was_asked_in(which, meanwhile, 
               + DIALOGS + "const vaultForms = {};\n" + "".join(_function(js, name) for name in (
                   "isOpenVault", "mayChangeVault", "openVaultForm", "vaultFormSent", "copiesOfVault", "vaultFormSaved",
                   "handleEditVaultInfo", "confirmVaultGrant", "runMoveToVault", "_pasteOne", "saveExtendExpiry",
-                  "_linkFormStands", "openModal", "closeAnswered", "clearCredentialInputsOnClose")) + """
+                  "_linkFormStands", "openModal", "closeAnswered", "clearCredentialInputsOnClose", "howMany")) + """
 (async () => {
     console.error = () => {};
     open(A); openModal(dialog);

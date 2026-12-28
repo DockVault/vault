@@ -36,7 +36,7 @@ _FUNCTIONS = ("parseServerTime", "formatServerTime", "_fmtLinkExpiry", "_rcExpir
               "_linkFormStands", "closeAnswered",
               "_nlEl", "_pflEl", "_rcEl", "_mbFromBytes", "loadAdminNoteLinks", "renderAdminNoteLinks",
               "loadAdminPublicLinks", "renderAdminPublicLinks", "loadAdminReceivers", "renderAdminReceivers",
-              "adminPauseReceiver")
+              "adminPauseReceiver", "howMany")
 _CONSTANTS = ("_EXTEND_PATHS", "_NOTE_LINK_STATUS_LABEL", "_PFL_STATUS_LABEL", "_RC_STATUS_LABEL")
 # The table helpers the lists draw with, as the page defines them, taken as the runs of source they sit in.
 _RUNS = (("function _svgIcon(", "async function loadShared("),

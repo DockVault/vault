@@ -246,7 +246,7 @@ def test_the_dialog_gives_access_to_the_vault_it_was_opened_for_or_to_none(page,
         page.evaluate("(vault) => { state.currentVault = vault; state.currentVaultId = vault.id; }", second["vault"])
     page.click("#vault-grant-confirm")
     if not switched:
-        expect(page.get_by_text("Granted access to 1 user(s)").first).to_be_visible(timeout=10000)
+        expect(page.get_by_text("Granted access to 1 person").first).to_be_visible(timeout=10000)
         assert sent == [("POST", f"{first['vault']['id']}/permissions")]
         return
     expect(page.get_by_text(NOT_SENT).first).to_be_visible()
@@ -286,7 +286,7 @@ def test_a_key_given_or_rotated_is_followed_by_the_change_in_the_same_vault(brow
         _wait_for(page, held, 1)
         other_open()
         held.pop().continue_()
-        expect(page.get_by_text("Granted access to 1 user(s)").first).to_be_visible(timeout=15000)
+        expect(page.get_by_text("Granted access to 1 person").first).to_be_visible(timeout=15000)
         assert sent == [("POST", f"{vid}/members"), ("POST", f"{vid}/permissions")]
         assert member["id"] in of(vid) and member["id"] not in of(other["id"])
 

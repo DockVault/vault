@@ -663,7 +663,7 @@ process.stdout.write(JSON.stringify(out));
 def test_the_tag_list_says_what_a_view_only_share_under_each_tag_gives():
     """The administrator's list of share tags: a tag that allows view-only says whether such a share's recipients
     view files or see names and sizes; a tag that does not allow view-only says neither."""
-    lifted = _block("function renderShareTagsList() {", "\n}\n")
+    lifted = "".join(_block(f"function {name}(", "\n}\n") for name in ("howMany", "howLong", "renderShareTagsList"))
     stage = r"""
 class El {
   constructor(tag) { this.tagName = tag; this.children = []; this.style = {}; this.attrs = {}; this.className = '';
@@ -697,7 +697,8 @@ process.stdout.write(JSON.stringify(out));
 """)
     assert {k: v["name"] for k, v in out.items()} == {"a": "a-viewable", "b": "b-names", "c": "c-no-view-only"}, out
     parts = {k: v["summary"].split(" \u00b7 ") for k, v in out.items()}
-    assert parts["a"][-1] == "view-only: viewable", out
-    assert parts["b"][-1] == "view-only: names and sizes", out
-    assert not [p for p in parts["c"] if p.startswith("view-only")], out
-    assert parts["c"] == ["lifetime max 60m (default 30m)", "recipients \u221e", "downloads 3", "audiences: users"], out
+    assert parts["a"][-1] == "view only shows the file", out
+    assert parts["b"][-1] == "view only shows names and sizes", out
+    assert not [p for p in parts["c"] if p.startswith("view only")], out
+    assert parts["c"] == ["up to 1 hour, 30 minutes unless changed", "any number of people", "up to 3 downloads each",
+                          "for chosen people"], out
