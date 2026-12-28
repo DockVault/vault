@@ -4155,7 +4155,7 @@
 
         // Person: accounts only are suggested; free text finds names that contain it.
         const person = fpSection('person', 'Person');
-        const pWrap = el('div', 'act-ta');
+        const pWrap = el('div');
         const pInput = el('input', 'form-control');
         pInput.type = 'search';
         pInput.id = 'act-fp-user';
@@ -4163,19 +4163,29 @@
         pInput.placeholder = 'A username';
         pInput.setAttribute('aria-labelledby', 'act-fp-h-person');
         pInput.autocomplete = 'off';
-        pWrap.appendChild(pInput);
+        const pList = el('div');
+        pList.id = 'act-fp-user-list';
+        pWrap.append(pInput, pList);
         person.appendChild(pWrap);
-        typeahead(pInput, {
-            min: 2,
-            source: async (q) => {
-                const d = await get(`/activity/usernames?q=${encodeURIComponent(q)}&limit=8`);
-                return (d.usernames || []).filter((u) => u.account).slice(0, 8)
-                    .map((u) => ({ value: u.username, label: u.username, sub: u.active === false ? 'Deactivated account' : 'Account' }));
+        // The text as typed: a click on Done or "Show N events" right after typing leaves the field, and takes it too.
+        const asTyped = () => {
+            found.clear();
+            const text = pInput.value.trim();
+            if (text === (panelState().f.user || '')) return;
+            panelChange((d) => { d.f.user = text; d.f.userMatch = 'contains'; });
+        };
+        const found = People.search(pInput, pList, {
+            ask: async (q) => (await get(`/activity/usernames?q=${encodeURIComponent(q)}&limit=8`)).usernames
+                .filter((u) => u.account),
+            say: (u) => (u.active === false ? 'Deactivated account' : ''),
+            none: 'No account starts with this. Enter looks for every name that contains it.',
+            pick: (u) => {
+                pInput.value = u.username;
+                panelChange((d) => { d.f.user = u.username; d.f.userMatch = 'exact'; d.f.noAccount = false; });
             },
-            onPick: (item) => panelChange((d) => { d.f.user = item.value; d.f.userMatch = 'exact'; d.f.noAccount = false; }),
-            onFree: (text) => panelChange((d) => { d.f.user = text; d.f.userMatch = 'contains'; }),
-            current: () => panelState().f.user,
+            enter: asTyped,
         });
+        pInput.addEventListener('blur', asTyped);
         const na = checkRow('act-fp-noaccount', '1', 'Only names with no account');
         na.box.id = 'act-fp-noaccount';
         na.box.addEventListener('change', () => panelChange((d) => { d.f.noAccount = na.box.checked; if (na.box.checked) { d.f.user = ''; d.f.userMatch = 'contains'; } }));
@@ -4498,7 +4508,8 @@
         }).observe(modal, { attributes: true, attributeFilter: ['class'] });
         document.addEventListener('click', (e) => {
             if (!P.open || P.staged || Date.now() - P.openedAt < 60) return;
-            if ($('act-filter-panel').contains(e.target) || $('act-filter-btn').contains(e.target)) return;
+            const pressed = e.composedPath();           // also a row that went with the list as it was chosen
+            if (pressed.includes($('act-filter-panel')) || pressed.includes($('act-filter-btn'))) return;
             if (e.target.closest && e.target.closest('.act-ta-list')) return;
             closePanel(false);
         });

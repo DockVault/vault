@@ -425,7 +425,7 @@ def test_a_share_refused_because_the_tag_changed_keeps_the_people_picked(page: P
         select.select_option(tag["id"])
         page.select_option("#share-audience-select", "users")
         page.fill("#share-user-search", person["_username"])
-        page.locator("#share-user-results .pick-row", has_text=person["_username"]).click()
+        page.locator("#share-user-results .person-row", has_text=person["_username"]).click()
         expect(page.locator("#share-user-chips")).to_contain_text(person["_username"])
         expect(page.locator("#share-users-group")).to_be_visible()
         page.check("#share-view-only")

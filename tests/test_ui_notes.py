@@ -80,7 +80,7 @@ def test_send_note_then_recipient_receives_and_adopts(page: Page, admin, admin_c
     expect(page.locator("#note-send-modal")).to_be_visible()
     page.fill("#note-send-search", recipient["_username"][:8])
     # Pick the recipient from the results, then send.
-    page.locator("#note-send-results button", has_text=recipient["_username"]).first.click()
+    page.locator("#note-send-results .person-row", has_text=recipient["_username"]).first.click()
     expect(page.locator("#note-send-confirm")).to_be_enabled()
     page.click("#note-send-confirm")
     expect(page.locator("#note-send-modal")).to_be_hidden(timeout=10000)

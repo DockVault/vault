@@ -606,6 +606,7 @@
         if (detail) who.appendChild(el('span', 'contact-detail text-secondary text-sm', detail));
         const acts = el('div', 'contact-actions');
         buttons.forEach((b) => acts.appendChild(b));
+        if (window.People) item.appendChild(window.People.face(person));
         add(item, who, acts);
         return item;
     }

@@ -728,11 +728,6 @@ button.chip:hover { filter: brightness(1.05); }
 
 /* Searchable member picker (Add members / Grant access modals) */
 .member-pick-list { max-height: 340px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-.pick-row { display: flex; align-items: center; gap: .6rem; padding: .45rem .5rem; border-radius: var(--radius-md); cursor: pointer; }
-.pick-row:hover { background: var(--hover-overlay); }
-.pick-row input { margin: 0; flex: 0 0 auto; accent-color: var(--brand-secondary); width: 16px; height: 16px; }
-.pick-row .cell-user-text { flex: 1 1 auto; min-width: 0; }
-.pick-row .badge { margin-left: auto; }
 
 /* Per-user permission toggles (admin) */
 .perm-section { margin-bottom: var(--space-md); }

@@ -238,6 +238,7 @@ def test_an_answer_about_a_sent_note_closes_its_own_form_only():
     whatever dialog stands there closed: caught."""
     got = _page("note", r"""
     DIALOGS.push('note-send-modal');
+    global.Dialogs = { unsaved() {} };                    // held by tests/test_ui_a_click_beside_keeps_what_was_typed.py
     const send = (id, to, name) => { openSendNote(id); Object.assign(state.noteSendForm, { to, name });
         $('note-send-confirm').disabled = false; return confirmSendNote(); };
     const open = () => $('note-send-modal').classList.contains('active');

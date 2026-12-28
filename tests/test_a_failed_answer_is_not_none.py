@@ -35,7 +35,6 @@ KNOWN = {
     ("app.js", "zkVaultKeyStatus"): "a refusal is the answer: whoever is refused holds no key; anything else is thrown",
     ("chat.js", "findPeople"): "the list says that the people could not be loaded, or of too many searches",
     ("chat.js", "loadChannelInfo"): "adding files is not offered",
-    ("chat.js", "look"): "the list says that the people could not be loaded, or of too many searches",
     ("chat.js", "namesIn"): "a name that is taken is refused by the vault, and the next one is tried",
     ("compliance.js", "activeCases"): "the case filter is not drawn",
     ("sso.js", "confirmers"): "confirming with a provider is not offered; the other ways are",

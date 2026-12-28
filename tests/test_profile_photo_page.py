@@ -301,22 +301,31 @@ def test_an_administrator_is_offered_the_removal_by_whether_there_is_a_photo_not
 
 
 # Every place that draws a person from an answer that may carry their photo, by the words that pass it on, and how many
-# times each stands there: one lost is not covered by its twin. The browser tests see the photo drawn in a chat, a call,
+# times each stands there: one lost is not covered by its twin. People.row, search, choice, picked and face are handed
+# the person as the answer has them. The browser tests see the photo drawn in a chat, a call,
 # a group call, a room and the search.
 PERSON = "{ id: %s.id, username: %s.username, photo: %s.photo }"
 
 
 @pytest.mark.parametrize("script,words", [
-    ("chat.js", {PERSON % (("person",) * 3): 1, "photo: photoIn(c, m.sender_id)": 2, PERSON % (("p",) * 3): 1}),
+    ("chat.js", {PERSON % (("person",) * 3): 1, "photo: photoIn(c, m.sender_id)": 2, PERSON % (("p",) * 3): 2,
+                 "People.choice(": 1}),
     ("calls.js", {"window.ProfilePhoto.onto(a, person)": 1, "bigAvatar(peer,": 1, "bigAvatar(call.peer,": 2}),
     ("group_calls.js", {"window.ProfilePhoto.onto(avatar, memberOf(call.conversationId, userId))": 1}),
-    ("rooms.js", {PERSON % (("p",) * 3): 2, "name.append(face(p)": 1, "row.appendChild(face(p))": 1,
-                  "row.append(radio, face(p)": 1}),
-    ("search.js", {PERSON % (("p",) * 3): 1, "{ id: p.id, username: p.username, photo: p.photo, contact:": 1}),
-    ("app.js", {PERSON % (("u",) * 3): 2, "ProfilePhoto.sessionKnown(sessionAccess)": 2, "ProfilePhoto.reset()": 1,
-                "ProfilePhoto.redraw()": 1}),
+    ("rooms.js", {"name.append(face(p)": 1, "People.row(p,": 2, "People.choice(": 1}),
+    ("search.js", {"People.face(p,": 1, "{ id: p.id, username: p.username, photo: p.photo, contact:": 1}),
+    ("app.js", {PERSON % (("u",) * 3): 1, PERSON % (("m",) * 3): 3, "username: c.username, photo: c.photo }": 1,
+                "username: u.username, photo: u.photo || null": 1, "People.row(u,": 2, "People.search(": 4,
+                "People.choice(": 1, "People.picked(": 4,
+                "vaultMemberPerson(perm.user_id, perm.username, perm.photo)": 1,
+                "ProfilePhoto.sessionKnown(sessionAccess)": 2, "ProfilePhoto.reset()": 1, "ProfilePhoto.redraw()": 1}),
+    ("activity.js", {"People.search(": 1}),
+    ("compliance.js", {"People.search(": 1, "People.choice(": 2}),
+    ("client_task_admin.js", {"People.row(p,": 1}),
+    ("account-pages.js", {"People.face(person)": 1}),
     ("people.js", {"window.ProfilePhoto.onto(avatar, p)": 1, "data-person-photo": 2,
-                   "['data-card-photo', p.photo]": 1}),
+                   "['data-card-photo', p.photo]": 1, "node.append(face(p), text);": 1,
+                   "node.appendChild(chip(p, { small: true }));": 1}),
 ])
 def test_each_place_that_names_a_person_passes_their_photo_on(script, words):
     code = _code(script)

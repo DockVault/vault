@@ -87,7 +87,7 @@ BY_HAND = {
 }
 
 # Where the name and the address of someone to choose stand.
-PLACES = """() => [...document.querySelectorAll('.rooms-pick-row > span:not(.rooms-face)')].map((n) => {
+PLACES = """() => [...document.querySelectorAll('.rooms-pick .person-row-text > *')].map((n) => {
     const range = document.createRange();
     range.selectNodeContents(n);
     const r = range.getBoundingClientRect();
@@ -154,17 +154,16 @@ def _hand_over(page):
 
 
 def _press(page, opener, what):
-    """Open the dialog: someone new to the room is looked up first, in the shared prompt."""
+    """Open the dialog; the one that looks people up finds somebody, so that a row stands in it too."""
     opener.click()
-    if what.startswith("Add to"):
-        expect(page.locator("#confirm-modal-title")).to_have_text('Add someone from this vault to "Sandpiper deal"')
-        page.fill("#confirm-modal-input", "cy")
-        page.click("#confirm-modal-confirm-btn")
-        expect(page.locator(".rooms-modal")).to_be_visible(timeout=10000)
+    if what.startswith("Add someone"):
+        page.fill("#rooms-add-person", "cy")
+        expect(page.locator(".rooms-modal .person-row").first).to_be_visible(timeout=10000)
 
 
 ROOMS = {'New channel in "Sandpiper deal"': _new_channel, 'Add people to "Plans" in "Sandpiper deal"': _to_channel,
-         'Add to "Sandpiper deal"': _to_room, 'Hand "Sandpiper deal" over': _hand_over}
+         'Add someone from this vault to "Sandpiper deal"': _to_room,
+         'Hand "Sandpiper deal" over': _hand_over}
 
 
 @pytest.mark.parametrize("skin", ["v1", "v2"])
@@ -189,7 +188,7 @@ def test_nothing_in_a_dialog_touches_its_edge(page: Page, room, errors, skin):  
         if "Hand" in what:
             expect(dialog.locator(".rooms-pick-who")).not_to_be_empty(timeout=10000)
         if "Hand" in what:
-            expect(dialog.locator(".rooms-pick-address")).to_have_text(someone["email"])
+            expect(dialog.locator(".person-row-sub")).to_have_text(someone["email"])
             name, address = page.evaluate(PLACES)
             assert address["broken"] == name["broken"] == []            # an address goes on after its @ at most
             assert address["top"] >= name["bottom"] - 1, (name, address)            # under the name
@@ -277,6 +276,8 @@ def test_a_rooms_dialog_closes_answers_and_opens_again(page: Page, room, errors,
         if way == "Escape":
             page.keyboard.press("Escape")
         elif way == "beside":
+            if what.startswith("Add someone"):
+                page.fill("#rooms-add-person", "")                      # a name typed keeps the dialog, as anywhere
             page.mouse.click(5, 400)
         else:
             dialog.get_by_role("button", name="Cancel").click()

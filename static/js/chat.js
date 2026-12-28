@@ -3790,6 +3790,12 @@
         return !invitationsBox.hidden;
     }
 
+    // Whether the search finds nobody but the person's own contacts, who are then listed without a name typed.
+    function lookupFindsContacts() {
+        const reach = setting('reach', 'directory');
+        return reach === 'contacts' || (reach === 'directory' && setting('discovery', 'prefix') === 'off');
+    }
+
     function searchHint() {
         const reach = setting('reach', 'directory');
         if (reach === 'contacts') return 'You can message your contacts. Add someone as a contact first.';
@@ -3956,7 +3962,10 @@
         const l1 = el('div', 'chat-item-line');
         l1.appendChild(People.card(el('span', 'chat-item-title', p.username), p));
         const l2 = el('div', 'chat-item-line');
-        l2.appendChild(el('span', 'chat-item-preview', p.contact ? 'Contact · start a conversation' : 'Start a conversation'));
+        // The full name tells two people apart, so it takes the line where there is one.
+        const full = p.full_name && p.full_name !== p.username ? p.full_name : '';
+        const start = p.contact ? 'Contact · start a conversation' : 'Start a conversation';
+        l2.appendChild(el('span', 'chat-item-preview', full ? full + (p.contact ? ' · Contact' : '') : start));
         text.append(l1, l2);
         item.append(av, text);
         const go = () => startDirect(p);
@@ -4024,119 +4033,53 @@
         }
     }
 
-    // A dialog to pick people (and, for a new group, its name): search as the side search does.
+    // A dialog to pick people (and, for a new group, its name), found as the side search finds them:
+    // {name, people}, or null.
     function choosePeople(opts) {
-        return new Promise((resolve) => {
-            const picked = new Map();
-            const modal = el('div', 'modal chat-people-modal');
-            modal.setAttribute('role', 'dialog');
-            modal.setAttribute('aria-modal', 'true');
-            const box = el('div', 'modal-content');
-            const head = el('div', 'modal-header');
-            const h = el('h3', null, opts.title);
-            h.id = 'chat-people-title';
-            modal.setAttribute('aria-labelledby', h.id);
-            head.appendChild(h);
-            const body = el('div', 'modal-body');
-            let nameInput = null;
-            if (opts.askName) {
-                const g = el('div', 'form-group');
-                const lab = el('label', 'form-label', 'Group name');
-                lab.htmlFor = 'chat-group-name';
-                nameInput = el('input', 'form-control');
-                nameInput.id = 'chat-group-name';
-                nameInput.maxLength = 80;
-                nameInput.autocomplete = 'off';
-                g.append(lab, nameInput);
-                body.appendChild(g);
-            }
-            const lab2 = el('label', 'form-label', 'People');
-            lab2.htmlFor = 'chat-people-q';
-            const q = el('input', 'form-control');
-            q.id = 'chat-people-q';
-            q.type = 'search';
-            q.autocomplete = 'off';
-            q.placeholder = 'Search by username';
-            const chips = el('div', 'chat-picked');
-            const results = el('div', 'chat-people-results');
-            const hint = el('p', 'text-secondary text-sm', searchHint());
-            body.append(lab2, chips, q, results, hint);
-            const foot = el('div', 'modal-footer');
-            const cancel = button('btn btn-outline', 'Cancel');
-            const ok = button('btn btn-primary', opts.action);
-            foot.append(cancel, ok);
-            box.append(head, body, foot);
-            modal.appendChild(box);
-            document.body.appendChild(modal);
-            const most = Math.max(1, setting('max_group_members', 50) - 1 - (opts.present || 0));
-            const exclude = new Set(opts.exclude || []);
-            const refresh = () => {
-                chips.replaceChildren();
-                picked.forEach((p) => {
-                    const c = el('span', 'chat-chip');
-                    c.appendChild(avatar(p, true));
-                    c.appendChild(el('span', 'chat-chip-name', p.username));
-                    const x = button('chat-chip-x', null, 'x', `Remove ${p.username}`);
-                    x.addEventListener('click', () => { picked.delete(p.id); refresh(); });
-                    c.appendChild(x);
-                    chips.appendChild(c);
-                });
-                ok.disabled = !picked.size || (nameInput && !nameInput.value.trim());
-                Dialogs.unsaved(modal, picked.size > 0);
-            };
-            let seq = 0;
-            let timer = null;
-            const look = () => {
-                clearTimeout(timer);
-                timer = setTimeout(async () => {
-                    const mine = ++seq;
-                    let found = [];
-                    let limited = false;
-                    let lost = false;
-                    try {
-                        found = (await api('/chat/people?q=' + encodeURIComponent(q.value.trim()))).people || [];
-                    } catch (e) { found = []; limited = lookupLimited(e); lost = lookupLost(e); }
-                    if (mine !== seq) return;
-                    const held = results.contains(document.activeElement);
-                    results.replaceChildren();
-                    if (lost) results.appendChild(lostNote(PEOPLE_LOST, look));
-                    if (held) (results.querySelector('.chat-again') || q).focus();
-                    found.filter((p) => !exclude.has(p.id)).forEach((p) => {
-                        const r = button('chat-people-row');
-                        r.appendChild(avatar(p, true));
-                        r.appendChild(People.card(el('span', null, p.username), p));
-                        if (picked.has(p.id)) r.classList.add('is-picked');
-                        r.addEventListener('click', () => {
-                            if (picked.has(p.id)) picked.delete(p.id);
-                            else if (picked.size < most) picked.set(p.id, p);
-                            else showToast(`A group holds at most ${setting('max_group_members', 50)} people.`, 'info');
-                            r.classList.toggle('is-picked', picked.has(p.id));
-                            refresh();
-                        });
-                        results.appendChild(r);
-                    });
-                    if (!results.children.length && q.value.trim()) {
-                        results.appendChild(el('p', 'text-secondary text-sm', limited ? PEOPLE_LIMITED : 'Nobody found.'));
-                    }
-                }, 250);
-            };
-            q.addEventListener('input', look);
-            if (nameInput) nameInput.addEventListener('input', refresh);
-            const done = (v) => {
-                modal.classList.remove('active');
-                document.removeEventListener('keydown', onKey, true);
-                setTimeout(() => modal.remove(), 0);
-                resolve(v);
-            };
-            const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(null); } };
-            document.addEventListener('keydown', onKey, true);
-            cancel.addEventListener('click', () => done(null));
-            ok.addEventListener('click', () => done({ name: nameInput ? nameInput.value.trim() : null, people: Array.from(picked.values()) }));
-            modal.addEventListener('click', (e) => { if (Dialogs.backdropRelease(e, modal)) done(null); });
-            refresh();
-            modal.classList.add('active');
-            (nameInput || q).focus();
+        const body = [];
+        let nameInput = null;
+        let dialog = null;
+        let count = 0;
+        const refresh = () => {
+            dialog.buttons[1].disabled = !count || !!(nameInput && !nameInput.value.trim());
+            Dialogs.unsaved(dialog.modal, count > 0);
+        };
+        if (opts.askName) {
+            const g = el('div', 'form-group');
+            const lab = el('label', 'form-label', 'Group name');
+            lab.htmlFor = 'chat-group-name';
+            nameInput = el('input', 'form-control');
+            nameInput.id = 'chat-group-name';
+            nameInput.maxLength = 80;
+            nameInput.autocomplete = 'off';
+            nameInput.addEventListener('input', refresh);
+            g.append(lab, nameInput);
+            body.push(g);
+        }
+        const contactsOnly = lookupFindsContacts();
+        const exclude = new Set(opts.exclude || []);
+        const most = setting('max_group_members', 50);
+        const choice = People.choice('chat-people-q', {
+            ask: async (q) => (await api('/chat/people?q=' + encodeURIComponent(q))).people,
+            open: contactsOnly, least: contactsOnly || setting('discovery', 'prefix') === 'exact_username' ? 1 : 2,
+            skip: (p) => exclude.has(p.id), skipped: 'Everybody found is in the group already.',
+            room: Math.max(1, most - 1 - (opts.present || 0)),
+            full: () => showToast(`A group holds at most ${most} people.`, 'info'),
+            changed: (n) => { count = n; refresh(); },
         });
+        const lab = el('label', 'form-label', 'People');
+        lab.htmlFor = choice.input.id;
+        const field = el('div', 'form-group');
+        field.append(lab, choice.box);
+        body.push(field, el('p', 'text-secondary text-sm', searchHint()));
+        dialog = Dialogs.build({
+            title: opts.title, body, size: 'sm', cls: 'chat-people-modal', focus: nameInput || choice.input,
+            actions: [{ label: 'Cancel' }, { label: opts.action, primary: true, run: () => (
+                { name: nameInput ? nameInput.value.trim() : null, people: choice.people() }) }],
+        });
+        refresh();
+        if (contactsOnly) choice.look();
+        return dialog.result;
     }
 
     let opened = 0;                                   // how many times a conversation was opened on the page
@@ -4564,7 +4507,7 @@
         (c.invited || []).forEach((p) => {
             const li = el('li', 'chat-member is-invited');
             const chip = el('span', 'chat-member-chip');
-            chip.appendChild(People.chip({ id: p.id, username: p.username }, { small: true }));
+            chip.appendChild(People.chip({ id: p.id, username: p.username, photo: p.photo }, { small: true }));
             li.appendChild(chip);
             const tags = el('span', 'chat-member-tags');
             tags.appendChild(el('span', 'chat-tag is-muted', 'Invited'));

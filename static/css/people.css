@@ -162,6 +162,52 @@ html[data-ui="v2"] .person-card-head .person-avatar { border-radius: 14px; }
     .person-card-actions .btn { flex: 1 1 auto; justify-content: center; min-height: 44px; }
 }
 
+/* Looking for people and choosing them (static/js/people.js: row, search, ticks, picked): one row, one highlight and
+   one height in every dialog, high enough for a finger. A long name or address goes on in a second line: cut short it
+   would not tell two people apart. */
+.person-list { display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+.person-list[hidden] { display: none; }
+.person-found {
+    max-height: 246px; margin-top: 6px; padding: 4px; background: var(--surface-0);
+    border: 1px solid var(--line, var(--surface-3)); border-radius: var(--radius-md);
+}
+.person-row {
+    display: flex; flex: none; align-items: center; gap: .65rem; box-sizing: border-box; width: 100%; min-height: 44px;
+    margin: 0; padding: 4px 8px; border-radius: var(--radius-md); color: var(--text-primary);
+    font-size: var(--text-sm); font-weight: 400; line-height: 1.35; text-align: left; cursor: pointer;
+}
+.person-row:hover { background: var(--hover-overlay); }
+.person-row.is-chosen, .person-row:has(> input:checked) {
+    background: color-mix(in srgb, var(--brand-secondary) 9%, transparent);
+}
+.person-row.is-active, .person-row:has(> input:focus-visible) { box-shadow: inset 0 0 0 2px var(--focus-color); }
+.person-row > input {
+    flex: none; width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: var(--brand-secondary);
+}
+.person-row > input:focus-visible { outline: none; }
+.person-row > .person-chip { flex: none; }
+.person-row .person-avatar, html[data-ui="v2"] .person-row .person-avatar { width: 30px; height: 30px; }
+.person-row-text { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
+.person-row-name { font-weight: 500; overflow-wrap: anywhere; }
+.person-row-sub { color: var(--text-secondary); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.person-row > .badge { flex: none; margin-left: auto; }
+.person-row-mark { display: inline-flex; flex: none; color: var(--brand-on-tint); visibility: hidden; }
+.person-row.is-chosen > .person-row-mark { visibility: visible; }
+.person-said { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); font-size: var(--text-sm);
+    color: var(--text-secondary); }
+.person-said:not(:empty) { margin-top: 6px; }
+/* Somebody chosen. */
+.person-chosen { display: flex; flex-wrap: wrap; gap: 6px; }
+.person-chosen:not(:empty) { margin-bottom: 6px; }
+.person-said ~ .chip-row:not(:empty) { margin-top: 6px; }
+.chip.person-picked { gap: .35rem; max-width: 100%; min-height: 30px; padding: 3px 4px 3px 5px; font-weight: 500; }
+.chip.person-picked .person-chip { min-width: 0; }
+.chip.person-picked .chip-remove { flex: none; justify-content: center; width: 22px; height: 22px; margin: 0; }
+@media (pointer: coarse), (max-width: 640px) {
+    .chip.person-picked { min-height: 44px; }
+    .chip.person-picked .chip-remove { width: 36px; height: 36px; }
+}
+
 /* My photo, from the account menu: the square to place the picture in, shown in its round shape. */
 .my-photo-modal .modal-content { max-width: 420px; }
 .my-photo-modal .modal-body { display: flex; flex-direction: column; align-items: center; gap: var(--space-md); text-align: center; }

@@ -50,7 +50,7 @@ def test_a_key_that_was_never_shown_gets_nothing(browser, admin, zk):  # noqa: F
         page.click('[data-vault-tab="permissions"]')
         page.click("#add-permission-btn")
         page.fill("#vault-grant-search", tag)
-        rows = [page.locator("#vault-grant-list .pick-row", has_text=one["_username"]) for one in (changed, same)]
+        rows = [page.locator("#vault-grant-list .person-row", has_text=one["_username"]) for one in (changed, same)]
         for row in rows:
             row.locator("input").check()
         codes = [row.locator("[data-key-fingerprint]") for row in rows]
@@ -85,7 +85,7 @@ def test_a_key_that_was_never_shown_gets_nothing(browser, admin, zk):  # noqa: F
 # How long the button stays off once a person's code stands there, and what the button was at that moment.
 MEASURE = """(id) => new Promise((done) => {
     const button = document.getElementById('vault-grant-confirm');
-    const box = document.querySelector(`#vault-grant-list input[value="${id}"]`).closest('.pick-row')
+    const box = document.querySelector(`#vault-grant-list input[value="${id}"]`).closest('.person-row')
         .querySelector('.grant-key-info');
     let at = 0, was;
     const look = () => {
@@ -94,7 +94,7 @@ MEASURE = """(id) => new Promise((done) => {
     };
     const watch = new MutationObserver(look);
     watch.observe(document.getElementById('vault-grant-modal'), { subtree: true, childList: true, attributes: true });
-    box.closest('.pick-row').querySelector('input').click();
+    box.closest('.person-row').querySelector('input').click();
 })"""
 
 
@@ -131,7 +131,7 @@ def test_new_codes_are_looked_at_named_and_leave_the_keyboard_beside_them(browse
         page.click('[data-vault-tab="permissions"]')
         page.click("#add-permission-btn")
         page.fill("#vault-grant-search", tag)
-        rows = [page.locator("#vault-grant-list .pick-row", has_text=name) for name in names]
+        rows = [page.locator("#vault-grant-list .person-row", has_text=name) for name in names]
         confirm = page.locator("#vault-grant-confirm")
         for row, (person, _client) in zip(rows, people):
             expect(row).to_be_visible()

@@ -441,7 +441,7 @@ def test_the_web_app_shows_a_member_the_list_does_not_name_by_the_start_of_their
 const id = '41d4870b-1111-2222-3333-444455556666';
 const named = vaultMemberPerson(id, 'cat');
 const unnamed = vaultMemberPerson(id, null);
-const small = vaultMemberPerson(id, '', { small: true });
+const small = vaultMemberPerson(id, '', null, { small: true });
 const attr = (html, name) => { const m = html.match(new RegExp(name + '="([^"]*)"')); return m ? m[1] : null; };
 const chip = People.chip({ id, username: attr(unnamed, 'data-person-name'),
                            display_name: attr(unnamed, 'data-person-display') });
@@ -462,6 +462,6 @@ console.log(JSON.stringify({
 
 def test_the_member_list_draws_each_member_and_who_added_them_through_the_same_helper():
     body = _js("loadVaultPermissions")
-    assert "${vaultMemberPerson(perm.user_id, perm.username)}${pendingBadge}" in body
-    assert "vaultMemberPerson(perm.added_by, perm.added_by_username, { small: true })" in body
+    assert "${vaultMemberPerson(perm.user_id, perm.username, perm.photo)}${pendingBadge}" in body
+    assert "vaultMemberPerson(perm.added_by, perm.added_by_username, perm.added_by_photo, { small: true })" in body
     assert "People.placeholder(" not in body

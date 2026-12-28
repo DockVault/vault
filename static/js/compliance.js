@@ -692,8 +692,9 @@
 
     function field(labelText, control, hint) {
         const g = el('div', 'form-group cmp-field');
-        const id = control.id || ('cmp-f-' + Math.random().toString(36).slice(2, 9));
-        control.id = id;
+        const named = control.querySelector('input') || control;        // a box around a field: its label is the field's
+        const id = named.id || ('cmp-f-' + Math.random().toString(36).slice(2, 9));
+        named.id = id;
         const lab = el('label', 'form-label', labelText);
         lab.htmlFor = id;
         g.append(lab, control);
@@ -720,6 +721,28 @@
             s.appendChild(o);
         });
         return s;
+    }
+
+    // How an administrator finds an account here, in their own directory. A deactivated one too: what it did can still
+    // be looked into. An auditor has no such list, and types the whole username.
+    const ACCOUNTS = {
+        ask: (q) => _adminUserRows(q, 10, { everyone: true }),
+        say: (p) => (p.active ? '' : 'Deactivated account'),
+        none: 'No account found.',
+    };
+
+    // ``box`` holds a field for one account's username. Under it, for an administrator, the accounts found as they
+    // type; ``picked`` runs once one is chosen, its username in the field. Gives a function that puts the list away.
+    function findsAccount(box, field, picked) {
+        if (!CP.admin) {
+            field.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); picked(); } });
+            return () => {};
+        }
+        const list = el('div');
+        list.id = 'cmp-found-' + Math.random().toString(36).slice(2, 9);
+        box.appendChild(list);
+        return People.search(field, list, Object.assign({}, ACCOUNTS, {
+            pick: (p) => { field.value = p.username; picked(); }, enter: picked })).clear;
     }
 
     function check(labelText, checked) {
@@ -1468,7 +1491,10 @@
         art9Field.hidden = true;
         const art10 = check('It concerns criminal-offence data (GDPR Art. 10)', false);
         const just = input('textarea', { rows: '4', maxlength: '4000', placeholder: 'Why this access is needed, and what you look for (at least 30 characters). The approver reads it; the owners do not.' });
-        const named = input('text', { placeholder: 'Usernames, separated by commas', autocomplete: 'off' });
+        const finds = !CP.admin ? null : People.choice('cmp-case-people',
+            Object.assign({ closes: true, changed: () => redraw() }, ACCOUNTS));
+        const named = finds ? finds.input
+            : input('text', { placeholder: 'Usernames, separated by commas', autocomplete: 'off' });
         const note = input('textarea', { rows: '3', maxlength: '4000', placeholder: 'What the owners read with their notice.' });
         const preview = el('div', 'cmp-preview');
         const pickOwner = input('text', { placeholder: 'An owner\'s username', autocomplete: 'off' });
@@ -1524,7 +1550,8 @@
                 b.checked = b.dataset.picks ? also.has(b.dataset.picks) : scope.has(b.dataset.vaultId);
             });
             if (!scope.size && !also.size) picked.appendChild(el('p', 'text-secondary text-sm', 'No vault chosen yet.'));
-            Dialogs.unsaved(s.modal, also.size > 0 || Array.from(scope.keys()).join() !== given);
+            Dialogs.unsaved(s.modal, also.size > 0 || Array.from(scope.keys()).join() !== given
+                || !!(finds && finds.people().length));
             const asks = [];
             if (vaultsIn() || !chatsIn().length) asks.push('view files' + (exp.box.checked ? ' and export copies' : '') + ' in ' + plural(vaultsIn(), 'vault'));
             if (chatsIn().length) asks.push('read ' + (exp.box.checked ? 'and export ' : '') + chatsIn().map((a) => a.words).join(', and '));
@@ -1540,6 +1567,7 @@
         async function find() {
             const owner = pickOwner.value.trim();
             if (!owner) return;
+            putAway();
             pickBtn.disabled = true;
             const list = el('div', 'cmp-vault-picker');
             try {
@@ -1564,16 +1592,20 @@
             if (old) old.replaceWith(list); else pickerBox.appendChild(list);
         }
         pickBtn.addEventListener('click', find);
-        pickOwner.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); find(); } });
         const pickRow = el('div', 'cmp-pick-row');
         pickRow.append(pickOwner, pickBtn);
+        const byOwner = el('div');
+        byOwner.append(pickRow);
+        const putAway = findsAccount(byOwner, pickOwner, find);
         const pickerBox = el('div', 'cmp-picker-box');
-        pickerBox.append(field('Vaults and chats: find them by their owner', pickRow, 'Each search is recorded. A name shows only where you can read the vault, or are in the room, already.'));
+        pickerBox.append(field('Vaults and chats: find them by their owner', byOwner,
+            'Each search is recorded. A name shows only where you can read the vault, or are in the room, already.'));
 
         const grid = el('div', 'cmp-form-grid');
         grid.append(field('Purpose', purpose), field('Legal basis', basis), liaField);
         s.body.append(grid, art9.label, art9Field, art10.label, field('Justification', just),
-            field('People it concerns', named, 'Named here, they cannot approve it, and the case is kept from them.'),
+            field('People it concerns', finds ? finds.box : named,
+                'Named here, they cannot approve it, and the case is kept from them.'),
             field('Note to the owners', note), preview, pickerBox, picked);
         const grid2 = el('div', 'cmp-form-grid');
         grid2.append(field('Files from', from, 'Messages too.'), field('Files to', to, 'Messages too.'), field('Days of access', days));
@@ -1583,7 +1615,8 @@
                 purpose: purpose.value, legal_basis: basis.value, lia_reference: lia.value.trim() || null,
                 special_category: art9.box.checked, art9_condition: art9.box.checked ? (art9cond.value || null) : null,
                 criminal_offence: art10.box.checked, justification: just.value.trim(), owner_note: note.value.trim(),
-                named_usernames: named.value.split(',').map((x) => x.trim()).filter(Boolean),
+                named_usernames: Array.from(new Set((finds ? finds.people().map((p) => p.username) : [])
+                    .concat(named.value.split(',').map((x) => x.trim()).filter(Boolean)))),
                 scope: Array.from(scope.keys()).map((id) => ({ kind: 'vault', target_id: id }))
                     .concat(Array.from(also.values()).map((a) => ({ kind: a.kind, target_id: a.id }))),
                 access_days: parseInt(days.value, 10) || null, can_export: exp.box.checked,
@@ -1679,7 +1712,8 @@
         const picks = () => Dialogs.unsaved(s.modal, chosen.size + also.size > 0);
         const list = el('div', 'cmp-vault-picker');
         const msg = el('div');
-        const find = button('Find vaults', 'btn-secondary', async () => {
+        const find = async () => {
+            putAway();
             list.replaceChildren();
             try {
                 const out = await cmp('/compliance/vault-picker?owner=' + encodeURIComponent(owner.value.trim()));
@@ -1692,13 +1726,17 @@
                 if (!out.vaults.length) list.appendChild(el('p', 'text-secondary text-sm', out.owner.username + ' owns no vault.'));
                 alsoPicker(out, false, also, picks).forEach((n) => list.appendChild(n));
             } catch (e) { list.appendChild(el('div', 'alert alert-error', e.message)); }
-        });
+        };
         const row = el('div', 'cmp-pick-row');
-        row.append(owner, find);
+        row.append(owner, button('Find vaults', 'btn-secondary', find));
+        const byOwner = el('div');
+        byOwner.append(row);
+        const putAway = findsAccount(byOwner, owner, find);
         const grid = el('div', 'cmp-form-grid');
         grid.append(field('Purpose', purpose), field('Legal basis', basis), field('Assessment reference', lia, 'Needed with legitimate interests.'));
         s.body.append(grid, field('Justification', just), field('Note to the owners', note),
-            field('Vaults and chats: find them by their owner', row, 'A hold names at least one vault. Chats are kept only when chosen.'), list, msg);
+            field('Vaults and chats: find them by their owner', byOwner,
+                'A hold names at least one vault. Chats are kept only when chosen.'), list, msg);
         const go = button('Place the hold', 'btn-primary cmp-hold-go', async () => {
             if (!chosen.size) { fail(problem(0, null, 'Choose at least one vault.'), msg); return; }
             go.disabled = true;
@@ -1778,14 +1816,16 @@
         const s = sheet('cmp-propose-sheet', 'Propose an auditor');
         s.body.appendChild(el('p', 'text-secondary text-sm', 'The account needs an authenticator app, a password it set itself, and no change by an administrator to its sign-in details in the last 14 days. A second administrator, independent of you and of the account, approves it.'));
         s.body.appendChild(el('p', 'text-tertiary text-sm cmp-propose-creator', 'No administrator in the line of whoever created the account (made an administrator by them, or who made them one) can approve its right or its cases. Where one administrator made all the others, have another create auditors\' accounts; otherwise only the server\'s operator can approve, on the host.'));
-        const who = input('text', { placeholder: 'Username', autocomplete: 'off' });
+        const who = People.choice('cmp-propose-who', Object.assign({ closes: true, room: 1,
+            changed: (count) => Dialogs.unsaved(s.modal, count > 0) }, ACCOUNTS));
         const note = input('textarea', { rows: '2', maxlength: '2000', placeholder: 'Why this account (optional; the approver reads it).' });
         const msg = el('div');
-        s.body.append(field('Account', who), field('Note', note), msg);
+        s.body.append(field('Account', who.box), field('Note', note), msg);
         const go = button('Propose', 'btn-primary cmp-propose-go', async () => {
             go.disabled = true;
             try {
-                const id = await accountId(who.value.trim());
+                const [person] = who.people();
+                const id = person ? person.id : await accountId(who.input.value.trim());
                 await cmp('/compliance/auditor-grants', { json: { user_id: id, note: note.value.trim() || null } });
                 s.close();
                 ok('Proposed. A second administrator approves it.');
@@ -1794,7 +1834,7 @@
             } catch (e) { fail(e, msg); go.disabled = false; }
         });
         s.foot.append(button('Cancel', 'btn-secondary', s.close), go);
-        who.focus();
+        who.input.focus();
     }
 
     // An account's id from its username, whatever its case: the administrators' directory is asked for that name

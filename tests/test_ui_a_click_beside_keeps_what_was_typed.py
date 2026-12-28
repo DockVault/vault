@@ -60,9 +60,9 @@ def _chats(page, world):
 
 def _people(page, world):
     page.fill("#chat-people-q", world["sandy"]["_username"])
-    page.locator(".chat-people-row").first.click()
+    page.locator("#chat-people-q-found .person-row").first.click()
     page.fill("#chat-people-q", "")                                  # the chip alone is left of it
-    expect(page.locator(".chat-chip-name")).to_have_text(world["sandy"]["_username"])
+    expect(page.locator(".modal.active .person-picked .person-name")).to_have_text(world["sandy"]["_username"])
 
 
 def _files(page, world):
@@ -178,7 +178,7 @@ def _share(page, world):
 
 def _recipient(page, world):
     page.fill("#share-user-search", world["sandy"]["_username"])
-    page.locator("#share-user-results .pick-row").first.click()
+    page.locator("#share-user-results .person-row").first.click()
     expect(page.locator("#share-user-chips .chip")).to_have_count(1)
     expect(page.locator("#share-user-search")).to_have_value("")
 

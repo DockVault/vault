@@ -126,7 +126,7 @@ def test_send_test_opens_a_styled_modal_with_user_search(admin_page: Page, admin
         page.locator('.email-action-row[data-action-key="account_welcome"] .ear-test').click()
         expect(page.locator("#email-test-modal")).to_have_class(re.compile(r"\bactive\b"))
         page.fill("#et-test-search", uname[:8])
-        opt = page.locator("#et-test-results .pick-row").filter(has_text=uname)
+        opt = page.locator("#et-test-results .person-row").filter(has_text=uname)
         expect(opt.first).to_be_visible(timeout=8000)
         opt.first.click()
         expect(page.locator("#et-test-selected")).to_be_visible()

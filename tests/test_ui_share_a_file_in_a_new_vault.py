@@ -171,7 +171,7 @@ def test_a_person_who_never_set_up_is_named_in_plain_words(w, admin):  # noqa: F
         page.click('[data-vault-tab="permissions"]')
         page.click("#add-permission-btn")
         page.fill("#vault-grant-search", other["_username"])
-        row = page.locator("#vault-grant-list .pick-row", has_text=other["_username"])
+        row = page.locator("#vault-grant-list .person-row", has_text=other["_username"])
         row.locator("input[type=checkbox]").check()
         expect(row.locator(".grant-key-info")).to_have_text(
             "Has never opened a vault like this. Ask them to sign in once and follow the steps.")

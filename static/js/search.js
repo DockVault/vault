@@ -259,10 +259,11 @@
     function personRow(p) {
         const row = el('div', 'topsearch-item');
         const av = el('span', 'topsearch-item-avatar');
-        if (window.People) av.appendChild(People.chip({ id: p.id, username: p.username, photo: p.photo }, { nameless: true, small: true }));
+        if (window.People) av.appendChild(People.face(p, { small: true }));
         const text = el('span', 'topsearch-item-text');
         text.appendChild(el('span', 'topsearch-item-title', p.username));
-        const sub = presenceWords(p) || (p.contact ? 'Contact' : '');
+        const full = p.full_name && p.full_name !== p.username ? p.full_name : '';
+        const sub = [full, presenceWords(p) || (p.contact ? 'Contact' : '')].filter(Boolean).join(' · ');
         if (sub) text.appendChild(el('span', 'topsearch-item-sub', sub));
         row.append(av, text);
         return row;

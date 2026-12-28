@@ -125,8 +125,8 @@ def test_sharing_copy_no_stale_zk_caveat():
 def test_share_tag_editor_a11y_grouping():
     """The share-tag editor's ambiguous number inputs get UNIQUE accessible names via
     aria-label (no more three identical "Default"s), the checkbox groups are role=group with a
-    labelling header, and the user-search fields are combobox/listbox — so a screen reader
-    announces each field unambiguously. (Full keyboard nav / aria-expanded is covered by a separate test.)"""
+    labelling header, and the two searches for people have a label each — so a screen reader
+    announces each field unambiguously. (That they are comboboxes is covered by a separate test.)"""
     html = _read(STATIC / "index.html")
     for lab in ("Lifetime maximum", "Lifetime default", "Recipients maximum", "Recipients default",
                 "Downloads maximum", "Downloads default"):
@@ -134,23 +134,26 @@ def test_share_tag_editor_a11y_grouping():
     for legend in ("share-tag-audiences-legend", "share-tag-capabilities-legend", "share-tag-whomay-legend"):
         assert f'aria-labelledby="{legend}"' in html and f'id="{legend}"' in html, \
             f"checkbox group label {legend} missing (role=group + aria-labelledby)"
-    assert html.count('role="combobox"') >= 2 and html.count('role="listbox"') >= 2, \
-        "the user-search autocompletes must be combobox + listbox"
+    for kind in ("allow", "block"):
+        assert f'for="share-tag-{kind}-user-search"' in html, kind
 
 
 def test_share_tag_user_search_combobox_keyboard_nav():
-    """The allowed/blocked user-search autocompletes are live comboboxes — result rows are
-    role=option with ids, aria-expanded toggles, aria-activedescendant tracks a highlight, and a
-    keydown handler drives ArrowUp/Down/Enter/Escape navigation."""
+    """The allowed/blocked user searches are the one search for people every dialog has, a live combobox: result rows
+    are role=option with ids, aria-expanded toggles, aria-activedescendant tracks a highlight, and a keydown handler
+    drives ArrowUp/Down/Enter/Escape navigation (in a browser: tests/test_ui_people_search.py)."""
     appjs = _read(STATIC / "js" / "app.js")
-    assert "function _tagUserKeydown" in appjs and "function _setTagUserActive" in appjs, \
-        "combobox keyboard-nav helpers must exist"
-    assert "aria-activedescendant" in appjs and "'ArrowDown'" in appjs and "'ArrowUp'" in appjs, \
+    assert "_tagUserSearch[kind] = People.search(_stEl(search), _stEl(results), {" in appjs
+    people = _read(STATIC / "js" / "people.js")
+    search = people[people.index("    function search(input, list, options) {"):]
+    search = search[:search.index("\n    }\n")]
+    assert "input.setAttribute('role', 'combobox')" in search and "list.setAttribute('role', 'listbox')" in search
+    assert "aria-activedescendant" in search and "'ArrowDown'" in search and "'ArrowUp'" in search, \
         "arrow-key navigation with aria-activedescendant must be wired"
-    assert "setAttribute('role', 'option')" in appjs, "result rows must be role=option"
-    assert "aria-expanded" in appjs, "the combobox must toggle aria-expanded"
-    assert "addEventListener('keydown', (e) => _tagUserKeydown(" in appjs, \
-        "the search inputs must wire the keydown handler"
+    assert "setAttribute('role', 'option')" in search, "result rows must be role=option"
+    assert "input.setAttribute('aria-expanded', String(found.length > 0))" in search, \
+        "the combobox must toggle aria-expanded"
+    assert "e.key === 'Enter'" in search and "e.key === 'Escape'" in search
 
 
 def test_share_create_403_friendly_message():

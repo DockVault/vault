@@ -93,12 +93,13 @@ def test_no_button_and_no_field_is_drawn_for_a_light_page(page: Page, admin, fre
         page.select_option("#share-tag-select", label=tag["name"])
         page.select_option("#share-audience-select", "users")
         page.locator("#share-user-search").press_sequentially(person["_username"])
-        found = page.locator("#share-user-results .pick-row", has_text=person["_username"])
+        found = page.locator("#share-user-results .person-row", has_text=person["_username"])
         expect(found).to_be_visible(timeout=10000)
         assert page.evaluate(LIGHT) == []
-        # A row like the others: from side to side, without the raised edge of the browser's own button.
-        assert found.evaluate("(n) => [getComputedStyle(n).borderTopWidth, "
-                              "n.offsetWidth === n.parentElement.clientWidth]") == ["0px", True]
+        # A row like the others: from side to side of its list, without the raised edge of the browser's own button.
+        assert found.evaluate("""(n) => { const list = getComputedStyle(n.parentElement);
+            return [getComputedStyle(n).borderTopWidth, n.offsetWidth === n.parentElement.clientWidth
+                - parseFloat(list.paddingLeft) - parseFloat(list.paddingRight)]; }""") == ["0px", True]
     finally:
         admin.delete_user(person["id"])
         fc.delete_vault(vault["id"])

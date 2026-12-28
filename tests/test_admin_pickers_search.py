@@ -6,7 +6,7 @@
   and drops an answer that a later search overtook.
 - A sharing tag's chips name the people the tag holds by asking for those ids alone (150 a request, so the address
   stays short), and only the ones not named yet.
-- The email template dialog searches for people with an address and keeps the ones already chosen.
+- The email template dialog offers the people of such a page who have an address.
 - The departments page and the vault's old add-permission list load no account list (loadUsersForPermission is gone).
 Run in Node, with the few page objects each needs.
 """
@@ -43,6 +43,7 @@ class El {
     append(...n) { this.children.push(...n); }
     appendChild(n) { this.children.push(n); return n; }
     replaceChildren(...n) { this.children = n; this.options = this.children; }
+    querySelector(tag) { return this.children.find(c => c.tagName === tag.toUpperCase()); }
     set textContent(v) { this._text = String(v); this.children = []; }
     get textContent() { return this._text + Array.from(this.children, c => c.textContent || '').join(''); }
 }
@@ -51,7 +52,10 @@ global.document = {
     createElement: (tag) => new El(tag),
     getElementById: (id) => byId[id] || null,
 };
-const People = { chip: (p) => Object.assign(new El('span'), { person: p.id }) };
+// A row as static/js/people.js makes it: a label with its box first.
+const People = { row: (p, o) => { const row = new El('label'); const box = new El('input');
+                                  Object.assign(box, { type: o.box, value: p.id });
+                                  row.append(box, p.username + ' ' + (o.say || '')); return row; } };
 """
 
 
@@ -82,7 +86,7 @@ async function apiRequest(path) {
             { id: 'u2', username: 'bea', email: 'bea@example.com', role: 'admin' },
             { id: 'u3', username: 'cy', email: '', role: 'user' }];
 }
-""" + _js("_adminUserRows") + _js_const("addMembersState") + _js_const("ADD_MEMBERS_PAGE") \
+""" + _js("_adminUserAsPerson") + _js("_adminUserRows") + _js_const("addMembersState") + _js_const("ADD_MEMBERS_PAGE") \
         + _js("renderAddMembersList") + _js("updateAddMembersCount") + r"""
 const rowsOf = () => byId['add-members-list'].children.filter(r => r.tagName === 'LABEL');
 (async () => {
@@ -118,15 +122,17 @@ async function apiRequest(path) {
     const ids = Array.from(path.matchAll(/ids=([^&]+)/g), m => decodeURIComponent(m[1]));
     return Array.from(ids, id => ({ id, username: 'name-' + id }));
 }
-let shareTagUsersById = { known: 'already named' };
-""" + _js_const("NAMES_PER_REQUEST") + _js("_adminUserNames") + _js("loadShareTagUsers") + r"""
+let shareTagUsersById = { known: { username: 'already named' } };
+""" + _js_const("NAMES_PER_REQUEST") + _js("_adminUserAsPerson") + _js("_adminUsersNamed") \
+        + _js("loadShareTagUsers") + r"""
 (async () => {
     await loadShareTagUsers(['known', 'a', 'b']);
     const big = Array.from({ length: 1500 }, (_, i) => 'x' + i);
-    const many = await _adminUserNames(big);
+    const many = await _adminUsersNamed(big);
     console.log(JSON.stringify({ first: asked[0], requests: asked.length, sizes: Array.from(asked.slice(1),
         a => (a.match(/ids=/g) || []).length), limits: Array.from(asked.slice(1), a => a.match(/limit=(\d+)/)[1]),
-        names: shareTagUsersById, many: Object.keys(many).length }));
+        names: Object.fromEntries(Object.entries(shareTagUsersById).map(([id, p]) => [id, p.username])),
+        many: Object.keys(many).length }));
 })().catch(e => { console.error(e); process.exit(1); });
 """
     got = _run(code)
@@ -137,39 +143,33 @@ let shareTagUsersById = { known: 'already named' };
     assert got["many"] == 1500
 
 
-def test_the_template_dialog_searches_and_keeps_the_people_chosen():
-    code = DOM + r"""
-const sel = new El('select');
-byId['et-send-users'] = sel;
+def test_the_template_dialog_offers_a_page_of_people_with_an_address():
+    code = r"""
 const asked = [];
 async function apiRequest(path) {
     asked.push(path);
-    if (path.endsWith('search=b')) return [{ id: 'u2', username: 'bea', email: 'bea@example.com' },
-                                         { id: 'u3', username: 'bob', email: '' }];
-    return [{ id: 'u4', username: 'dee', email: 'dee@example.com' }];
+    return [{ id: 'u2', username: 'bea', email: 'bea@example.com', photo: 'f'.repeat(32), full_name: 'Bea Low' },
+            { id: 'u3', username: 'bob', email: '' }];
 }
-""" + _js("_adminUserRows") + _js_const("_sendUsersSearch") + _js_const("SEND_USERS_PAGE") \
-        + _js("searchSendUsers") + r"""
+""" + _js("_adminUserAsPerson") + _js("_adminUserRows") + _js_const("SEND_USERS_PAGE") + _js("peopleWithAnAddress") \
+        + r"""
 (async () => {
-    await searchSendUsers('b');
-    const first = Array.from(sel.options, o => o.value);
-    sel.options[0].selected = true;
-    await searchSendUsers('d');
-    console.log(JSON.stringify({ asked, first,
-                                 after: Array.from(sel.options, o => [o.value, !!o.selected, o.textContent]) }));
+    const found = await peopleWithAnAddress('b');
+    await peopleWithAnAddress('x'.repeat(400));
+    console.log(JSON.stringify({ asked, found }));
 })().catch(e => { console.error(e); process.exit(1); });
 """
     got = _run(code)
-    assert got["asked"] == ["/api/user-management/users?limit=50&search=" + q for q in "bd"]
-    assert got["first"] == ["u2"], "only people with an address"
-    assert got["after"] == [["u2", True, "bea <bea@example.com>"], ["u4", False, "dee <dee@example.com>"]]
+    start = "/api/user-management/users?limit=50&search="
+    assert got["asked"] == [start + "b", start + "x" * 128], "a page, and no more letters than the server takes"
+    assert [(p["id"], p["email"], p["photo"], p["full_name"]) for p in got["found"]] == [
+        ("u2", "bea@example.com", "f" * 32, "Bea Low")], "only people with an address"
 
 
 def test_no_picker_loads_every_account():
-    for name in ("loadGroups", "renderAddMembersList", "loadShareTagUsers", "openSendModal", "searchSendUsers"):
+    for name in ("loadGroups", "renderAddMembersList", "loadShareTagUsers", "openSendModal", "peopleWithAnAddress"):
         assert "apiRequest('/users'" not in _js(name), name
     assert "loadUsersForPermission" not in APP, "the old add-permission list is gone"
-    assert 'id="et-send-users-search"' in INDEX and 'aria-describedby="et-send-users-help"' in INDEX
 
 
 def test_a_full_page_of_members_says_more_may_be_found():
@@ -177,7 +177,7 @@ def test_a_full_page_of_members_says_more_may_be_found():
 byId['add-members-list'] = new El('div');
 const groupsView = { currentMemberIds: new Set(Array.from({ length: 50 }, (_, i) => 'm' + i)) };
 async function apiRequest() { return Array.from({ length: 50 }, (_, i) => ({ id: 'm' + i, username: 'm' + i })); }
-""" + _js("_adminUserRows") + _js_const("addMembersState") + _js_const("ADD_MEMBERS_PAGE") \
+""" + _js("_adminUserAsPerson") + _js("_adminUserRows") + _js_const("addMembersState") + _js_const("ADD_MEMBERS_PAGE") \
         + _js("renderAddMembersList") + "function updateAddMembersCount() {}\n" + r"""
 renderAddMembersList('').then(() => console.log(JSON.stringify({ said: byId['add-members-list'].textContent })),
                               (e) => { console.error(e); process.exit(1); });

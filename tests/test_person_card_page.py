@@ -111,12 +111,13 @@ def test_a_name_without_an_account_says_that_it_was_not_recorded_and_not_that_th
 # Every script that names a person, by how many names of its own it marks beside the chips (which mark themselves): one
 # lost is a list whose names open nothing.
 @pytest.mark.parametrize("script,marked", [
-    ("app.js", {"People.card(": 7, "People.cardMarks(": 2, "People.name(": 8, "row: true }": 4}),
+    ("app.js", {"People.card(": 2, "People.cardMarks(": 2, "People.name(": 8, "row: true }": 4}),
     ("account-pages.js", {"window.People.card(": 1, "{ plain: true }": 1}),
     ("activity.js", {"window.People.card(": 1, " People.card(": 1, "row: true }": 2}),
-    ("chat.js", {"People.card(": 4, "People.name(": 1}),
+    ("chat.js", {"People.card(": 3, "People.name(": 1}),
     ("chat-picker.js", {"People.name(": 1}),
-    ("rooms.js", {"People.card(": 3}),
+    ("rooms.js", {"People.card(": 1}),
+    ("people.js", {"text.appendChild(card(el(": 1}),                  # the row of whoever is looked for
     ("search.js", {"window.PersonCard.open(": 1}),
     ("settings-decoys.js", {"People.name(": 1}),
     ("settings-erase.js", {"People.name(": 2}),

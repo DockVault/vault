@@ -475,7 +475,7 @@ PICKER = """([left, width]) => {
     list.style.cssText = `position:fixed;left:${left}px;top:300px;width:${width}px;background:#fff`;
     for (const [id, username] of [['a1', 'ada.l'], ['b2', 'bob'], ['c3', 'carol'], ['d4', 'dan'], ['e5', 'eve']]) {
         const row = document.createElement('label');
-        row.className = 'pick-row';
+        row.className = 'person-row';
         row.style.cssText = 'display:flex;height:32px';
         const tick = document.createElement('input');
         tick.type = 'checkbox';

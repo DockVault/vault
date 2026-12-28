@@ -1688,7 +1688,7 @@
         const body = [name];
         let internal = null;
         if (!R.config.external) {
-            const row = el('label', 'rooms-pick-row');
+            const row = el('label', 'checkbox-label');
             internal = el('input');
             internal.type = 'checkbox';
             row.append(internal, el('span', null, 'Internal-only'));
@@ -1832,19 +1832,14 @@
             if (typeof showToast === 'function') showToast('Everyone who may join is in already.', 'info');
             return Promise.resolve(null);
         }
-        const list = el('div', 'rooms-pick');
+        const list = el('div', 'person-list rooms-pick');
         const boxes = people.map((p) => {
-            const row = el('label', 'rooms-pick-row');
-            const cb = el('input');
-            cb.type = 'checkbox';
-            cb.value = String(p.id);
-            row.appendChild(cb);
-            row.appendChild(face(p));
-            row.appendChild(People.card(el('span', null, p.name || p.username), p));
-            if (p.external) row.appendChild(el('span', 'text-secondary text-sm', p.side ? `from ${p.side}` : 'from outside'));
+            const row = People.row(p, { box: 'checkbox',
+                say: p.external ? (p.side ? `From ${p.side}` : 'From outside') : '' });
             list.appendChild(row);
-            return cb;
+            return row.querySelector('input');
         });
+        People.ticks(null, list);
         return Dialogs.build({
             title, body: list, size: 'sm', cls: 'rooms-modal', focus: boxes[0],
             actions: [{ label: 'Cancel' },
@@ -1885,11 +1880,7 @@
 
     // The person's picture beside their name, which the list writes itself.
     function face(p) {
-        const chip = People.chip({ id: p.id, username: p.username, photo: p.photo }, { nameless: true, small: true });
-        chip.removeAttribute('role');
-        chip.removeAttribute('aria-label');
-        chip.removeAttribute('title');
-        chip.setAttribute('aria-hidden', 'true');
+        const chip = People.face(p, { small: true });
         chip.classList.add('rooms-face');
         return chip;
     }
@@ -2019,9 +2010,10 @@
     // What the room's lookup takes, by how people are found on this vault (its discovery rule): the server applies it,
     // whether or not the chat is on, and lists only people the caller may add.
     const LOOKUP_ASKS = {
-        prefix: 'The start of their username or address. Leave it empty for your contacts.',
-        exact_username: 'Their exact username, or the start of one of your contacts\' usernames. Leave it empty for your contacts.',
-        off: 'People are not found by name on this vault: only your contacts can be added. The start of a contact\'s username, or leave it empty for all of them.',
+        prefix: 'The start of their username or address. Your contacts are listed until you type.',
+        exact_username: 'Their exact username, or the start of one of your contacts\' usernames. Your contacts are '
+            + 'listed until you type.',
+        off: 'People are not found by name on this vault: only your contacts can be added.',
     };
 
     function lookUpPeople(roomId, q) {
@@ -2037,27 +2029,28 @@
             return;
         }
         if (tooLate(turn)) return;
-        const ask = LOOKUP_ASKS[first.discovery] || LOOKUP_ASKS.prefix;
-        const q = await showPrompt(ask, `Add someone from this vault to ${called(room)}`, { placeholder: 'Username' });
-        if (q === null || q === undefined) return;
-        let found = first.people || [];
-        if (q.trim()) {
-            try { found = (await lookUpPeople(room.id, q.trim())).people || []; } catch (e) {
-                fail(e, 'Nobody could be looked up', room);
-                return;
-            }
-            if (tooLate(turn)) return;
-        }
-        if (!found.length) {
-            if (typeof showToast === 'function') showToast('Nobody you may add was found.', 'info');
-            return;
-        }
-        const names = new Map(found.map((p) => [String(p.id), p.username]));
-        const picked = await pickPeople(`Add to ${called(room)}`,
-            found.map((p) => ({ id: p.id, username: p.username, photo: p.photo })));
+        const byStart = !['exact_username', 'off'].includes(first.discovery);
+        let dialog = null;
+        const choice = People.choice('rooms-add-person', {
+            label: 'Find a person', open: true, least: byStart ? 2 : 1, none: 'Nobody you may add was found.',
+            ask: async (q) => (q ? (await lookUpPeople(room.id, q)).people : first.people),
+            changed: (count) => {
+                dialog.buttons[1].disabled = !count;
+                Dialogs.unsaved(dialog.modal, count > 0);
+            },
+        });
+        dialog = Dialogs.build({
+            title: `Add someone from this vault to ${called(room)}`, size: 'sm', cls: 'rooms-modal',
+            focus: choice.input,
+            body: [el('p', 'text-secondary text-sm', LOOKUP_ASKS[first.discovery] || LOOKUP_ASKS.prefix), choice.box],
+            actions: [{ label: 'Cancel' }, { label: 'Add', primary: true, run: () => choice.people() }],
+        });
+        dialog.buttons[1].disabled = true;
+        choice.look();
+        const picked = await dialog.result;
         if (!picked || !picked.length) return;
-        for (const id of picked) {
-            const who = { username: names.get(String(id)), role: 'member' };
+        for (const person of picked) {
+            const who = { username: person.username, role: 'member' };
             try { await post(`/rooms/${enc(room.id)}/members`, who); } catch (e) {
                 fail(e, 'Someone could not be added', room);
             }
@@ -2706,7 +2699,7 @@
         search.autocomplete = 'off';
         search.placeholder = 'The start of a username or address';
         search.setAttribute('aria-label', 'Find a person');
-        const list = el('div', 'rooms-pick');
+        const list = el('div', 'person-list rooms-pick');
         list.setAttribute('role', 'radiogroup');
         list.setAttribute('aria-label', 'People');
         // Whom the list leaves out, always said, as the server words it: never about one person by name.
@@ -2758,25 +2751,16 @@
                 return;
             }
             people.forEach((p) => {
-                const row = el('label', 'rooms-pick-row');
-                const radio = el('input');
-                radio.type = 'radio';
+                const row = People.row(p, { box: 'radio', say: p.email });
+                const radio = row.querySelector('input');
                 radio.name = 'rooms-hand-over';
-                radio.value = String(p.id);
                 radio.addEventListener('change', () => { choose.disabled = false; });
-                row.append(radio, face(p), People.card(el('span', null, p.username), p));
-                if (p.email) {
-                    // One too long for a line goes on after its @, not inside a word.
-                    const address = el('span', 'text-secondary text-sm rooms-pick-address');
-                    const at = p.email.lastIndexOf('@') + 1;
-                    address.append(p.email.slice(0, at), el('wbr'), p.email.slice(at));
-                    row.appendChild(address);
-                }
                 list.appendChild(row);
             });
             if (narrow) list.appendChild(narrow);
         };
         search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(look, 250); });
+        People.ticks(search, list);
         look();
         return dialog.result;
     }

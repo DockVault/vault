@@ -239,7 +239,7 @@ const ClientTaskAdmin = (() => {
         const answer = await apiRequest('/users');
         const list = Array.isArray(answer) ? answer : ((answer && answer.users) || []);
         people = [];
-        for (const p of list) if (p && p.id && p.is_active !== false) people.push({ id: p.id, username: p.username });
+        for (const p of list) if (p && p.id && p.is_active !== false) people.push(p);
         return people;
     }
 
@@ -271,15 +271,7 @@ const ClientTaskAdmin = (() => {
             try {
                 const found = await loadPeople();
                 list.replaceChildren();
-                for (const p of found) {
-                    const label = el('label', 'ct-admin-person');
-                    const check = el('input');
-                    check.type = 'checkbox';
-                    check.value = p.id;
-                    label.appendChild(check);
-                    label.appendChild(document.createTextNode(` ${p.username}`));
-                    list.appendChild(label);
-                }
+                for (const p of found) list.appendChild(window.People.row(p, { box: 'checkbox' }));
                 go.hidden = false;
                 mode.hidden = false;
             } catch (e) {

@@ -61,6 +61,9 @@ function _el(tag, cls, text) { const e = new El(null, tag); if (text != null) e.
 function _svgIcon() { return new El(null, 'svg'); }
 let deptPickerDrawn = null;   // the departments the picker was last drawn with
 function _renderGroupPickerInto(hostId, get) { deptPickerDrawn = get().slice(); }
+// The search for people and the chips of those chosen have tests of their own (tests/test_ui_people_search.py).
+const People = { search: () => ({ clear() {}, look() {}, marks() {} }),
+                 picked: (p) => _el('span', '', (p && p.username) || '') };
 function openModal() {}
 const Dialogs = { hasEdits: () => false, retake() {}, unsaved() {} };
 const toasts = [];            // each toast shown: [sentence, kind]
@@ -157,7 +160,7 @@ const noVo = { allow_view_only: false };
 const first = tag('Alpha', { allowed_audiences: ['departments'], force_view_only: true, default_view_only: true });
 function people() {
     pick('Normal', 'users');
-    _shareCreate.userIds.push('u1'); _shareCreate.usersById.u1 = 'alice';
+    _shareCreate.userIds.push('u1'); _shareCreate.usersById.u1 = { id: 'u1', username: 'alice' };
     els['share-view-only'].checked = true;
 }
 (async () => {
@@ -191,7 +194,7 @@ function people() {
     // The tags cannot be read: everything stays as it was.
     posted.length = 0;
     await open([tag('Forced', { force_view_only: true, default_view_only: true })]);
-    pick('Forced', 'users'); _shareCreate.userIds.push('u1'); _shareCreate.usersById.u1 = 'alice';
+    pick('Forced', 'users'); _shareCreate.userIds.push('u1'); _shareCreate.usersById.u1 = { id: 'u1', username: 'alice' };
     shareAnswers = [{ status: 409 }];
     policyAnswer = new Error('down');
     await submitCreateShare();
@@ -200,7 +203,7 @@ function people() {
     // kept in the meantime stay as the maker left them.
     posted.length = 0;
     await open([first, tag('Normal')]);
-    people(); _shareCreate.userIds.push('u2'); _shareCreate.usersById.u2 = 'bob';
+    people(); _shareCreate.userIds.push('u2'); _shareCreate.usersById.u2 = { id: 'u2', username: 'bob' };
     shareAnswers = [{ status: 409 }, null];
     policyAnswer = { sharing_enabled: true, tags: [first, tag('Normal', noVo)] };
     let release; policyGate = new Promise(r => { release = r; });
@@ -235,7 +238,7 @@ function people() {
         pick('Normal', 'anyone_internal'); els['share-view-only'].checked = true;
     }, () => {
         els['share-audience-select'].value = 'users'; onShareAudienceChange();
-        _shareCreate.userIds.push('u9'); _shareCreate.usersById.u9 = 'zed';
+        _shareCreate.userIds.push('u9'); _shareCreate.usersById.u9 = { id: 'u9', username: 'zed' };
     });
     // One of two departments removed.
     out.held_depts = await heldRefusal(() => {

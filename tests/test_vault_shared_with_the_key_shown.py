@@ -56,7 +56,8 @@ const _linkFormStands = (id, form, now) => form === now && !closedBefore;
 const seen = [];
 Object.getPrototypeOf(document.body).scrollIntoView = function () { seen.push(this.querySelector('input').value); };
 const isZkVault = () => true, mayChangeAccessOf = () => true, loadVaultPermissions = async () => {};
-const People = { chip: () => document.createElement('i'), card() {} };
+require('./static/js/people.js');
+const { People } = window;
 const parseServerTime = (t) => { if (t === 'fails') throw new Error(t); return t ? new Date(t) : null; };
 const serverSaid = (e, words) => e.said || words;
 const showSuccess = (m) => told.push(m), showWarning = showSuccess, showError = showSuccess;
@@ -86,7 +87,7 @@ const zkKeyProofRequest = async (vault, op, { body }) => {
     await giving(); shared.push([body.user_id, body.wrapped_dek]);
 };
 const rest = () => new Promise((go) => setTimeout(go, 150));      // the first hash of a process takes a while
-const row = (id) => document.querySelectorAll('.pick-row').find((r) => r.querySelector('input').value === id);
+const row = (id) => document.querySelectorAll('.person-row').find((r) => r.querySelector('input').value === id);
 const tick = (id, on = true) => {
     const box = row(id).querySelector('input');
     box.checked = on; box.listeners.change.forEach((f) => f()); updateVaultGrantCount();

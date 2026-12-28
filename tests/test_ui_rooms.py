@@ -645,20 +645,21 @@ def test_add_someone_from_this_vault_works_with_the_chat_off(page: Page, people,
     page.locator(".rooms-card", has_text="Pier room").click()
     page.locator(".rooms-tabs .tab-btn", has_text="People").click()
     page.get_by_role("button", name="Add someone from this vault").click()
-    dialog = page.locator("#confirm-modal")
-    expect(dialog).to_be_visible()
-    asks = {"prefix": "The start of their username or address", "exact_username": "Their exact username"}
-    expect(dialog).to_contain_text(asks[mode])
-    page.fill("#confirm-modal-input", bob_u["_username"])
-    page.click("#confirm-modal-confirm-btn")
-    pick = page.locator(".rooms-modal", has_text='Add to "Pier room"')
+    pick = page.locator(".rooms-modal", has_text='Add someone from this vault to "Pier room"')
     expect(pick).to_be_visible()
-    found = pick.locator(".rooms-pick-row", has_text=bob_u["_username"])
+    asks = {"prefix": "The start of their username or address", "exact_username": "Their exact username"}
+    expect(pick).to_contain_text(asks[mode])
+    expect(pick.get_by_role("button", name="Add", exact=True)).to_be_disabled()
+    pick.get_by_role("combobox").fill(bob_u["_username"])
+    found = pick.get_by_role("option", name=bob_u["_username"])
     expect(found.locator("img.person-photo")).to_have_count(1, timeout=10000)
-    found.locator("input").check()
+    found.click()
+    chosen = pick.locator(".person-picked")
+    expect(chosen).to_have_text(bob_u["_username"])
+    expect(chosen.locator("img.person-photo")).to_have_count(1)
     with page.expect_response(lambda r: r.request.method == "POST"
                               and urlparse(r.url).path.endswith(f"/rooms/{rid}/members")) as added:
-        pick.get_by_role("button", name="Add").click()
+        pick.get_by_role("button", name="Add", exact=True).click()
     assert added.value.status == 200
     assert added.value.request.post_data_json == {"username": bob_u["_username"], "role": "member"}
     page.locator(".rooms-tabs .tab-btn", has_text="People").click()

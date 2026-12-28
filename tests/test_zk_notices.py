@@ -439,7 +439,7 @@ def _function(name):
 def test_the_share_dialog_shows_a_ticked_recipients_key_for_a_zero_knowledge_vault():
     render = _function("renderVaultGrantList")
     zk = render[render.index("if (isZkVault(vaultGrantState.vault)) {"):]
-    zk = zk[:zk.index("label.append(")]
+    zk = zk[:zk.index("frag.appendChild(row)")]
     assert "if (cb.checked) { showGrantRecipientKey(u.id, keyInfo); return; }" in zk
     show = "".join(_function(name) for name in ("showGrantRecipientKey", "zkRecipientKey", "drawGrantRecipientKey"))
     # The code is the one the person sees for their own key under "Encryption key": both come from zkKeyFingerprint.

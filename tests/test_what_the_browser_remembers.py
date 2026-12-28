@@ -66,6 +66,7 @@ SCRIPT_MAY = {
     ("key-window.js", "field", "input"): "a passphrase, hidden; off while it is shown: looked at below",
     ("activity.js", "copyText", "ta"): "a text to copy, for the moment of copying",
     ("person-card.js", "copy", "field"): "a text to copy, for the moment of copying",
+    ("people.js", "row", "box"): "a tick or a round choice, by its argument",
     ("account-pages.js", "choice", "input"): "a box or a round choice, by its argument",
     ("activity.js", "manageRow", "input"): "the name of a saved view",
     ("app.js", "walk", "name"): SETTING + ": a department's name in a template",

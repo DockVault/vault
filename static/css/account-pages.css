@@ -92,7 +92,8 @@
     border-bottom: 1px solid var(--line, var(--surface-3));
 }
 .contact-row:last-child { border-bottom: 0; }
-.contact-who { display: flex; flex-direction: column; min-width: 0; }
+.contact-row > .person-chip { flex: none; }
+.contact-who { display: flex; flex: 1 1 140px; flex-direction: column; min-width: 0; }
 .contact-name { font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
 .contact-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 

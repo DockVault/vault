@@ -1211,10 +1211,11 @@ def test_the_administrations_pickers_use_the_administrators_directory(town):
     assert "'/api/user-management/users?' + (everyone ? '' : 'is_active=true&internal_only=true&')" in helper[:600]
     search = js[js.index("async function _adminUserSearch"):]
     assert "Array.from(await _adminUserRows(q, limit), " in search[:200], "the pickers' search: active, internal"
-    for start, end in (("function _tagUserSearch(kind)", "function _renderTagUserResults"),
-                       ("async function _testUserSearch(q)", "function _testSelectUser")):
-        body = js[js.index(start):js.index(end)]
-        assert "_adminUserSearch(q)" in body and "/users/search" not in body, start
+    for picker, asks in (("_tagUserSearch[kind] = People.search(", "ask: _adminUserSearch,"),
+                         ("_testUserSearch = People.search(", "ask: _adminUserSearch,"),
+                         ("_sendTo = People.choice(", "ask: peopleWithAnAddress,")):
+        assert asks in js[js.index(picker):][:300], picker
+    assert "return (await _adminUserRows(text, SEND_USERS_PAGE, { everyone: true }))" in js
     # The directory they use finds people whatever the deployment's discovery policy.
     w = town
     root = _person(w, "root", role=m.RoleEnum.ADMIN)

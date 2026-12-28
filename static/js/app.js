@@ -7450,7 +7450,8 @@ function renderShareClaims(shareId, claims, wrap) {
     wrap.replaceChildren(...claims.map(c => {
         const row = _el('div', 'flex items-center justify-between share-claim-row'); row.style.padding = '2px 0';
         const who = _el('span', 'text-sm flex items-center gap-sm');
-        who.appendChild(c.username ? People.chip({ id: c.user_id, username: c.username }, { small: true })
+        who.appendChild(c.username
+            ? People.chip({ id: c.user_id, username: c.username, photo: c.photo }, { small: true })
             : unnamedPerson(c.user_id, { small: true }));
         who.appendChild(_el('span', 'text-secondary', (c.revoked ? '(removed) · ' : '') + (c.download_count || 0) + ' downloads · '
             + (c.preview_count || 0) + ' previews'));
@@ -7519,10 +7520,10 @@ async function openCreateShareModal(targetType, targetId, targetName) {
     ['share-lifetime-hint', 'share-recipients-hint', 'share-downloads-hint'].forEach(id => {
         const h = document.getElementById(id); if (h) { h.textContent = ''; h.classList.remove('form-error'); }
     });
-    const results = document.getElementById('share-user-results'); if (results) results.replaceChildren();
+    setupShareCreateModalOnce();
+    if (_shareUserSearch) _shareUserSearch.clear();
     _shareSetError('');
     openModal('create-share-modal');
-    setupShareCreateModalOnce();
 
     await askSharePolicy(seq);
 }
@@ -7655,20 +7656,21 @@ function _shareNotePicks() {
 function renderShareUserChips() {
     _shareNotePicks();
     const host = document.getElementById('share-user-chips');
-    host.replaceChildren(..._shareCreate.userIds.map(id => {
-        const chip = _el('span', 'chip', _shareCreate.usersById[id] || id);
-        const x = _el('button', 'chip-remove'); x.type = 'button'; x.setAttribute('aria-label', 'Remove');
-        x.appendChild(_svgIcon('x', 'icon-sm'));
-        x.addEventListener('click', () => { _shareCreate.userIds = _shareCreate.userIds.filter(i => i !== id); renderShareUserChips(); });
-        chip.appendChild(x);
-        return chip;
-    }));
+    host.replaceChildren(..._shareCreate.userIds.map(id => People.picked(_shareCreate.usersById[id], () => {
+        _shareCreate.userIds = _shareCreate.userIds.filter(i => i !== id);
+        renderShareUserChips();
+    })));
 }
 
 // The people a picker may offer from a search's answer: where people share only with their contacts, the contacts
 // among them (static/js/account-pages.js, pickable); else all of them.
 async function pickablePeople(users) {
     return typeof AccountPages !== 'undefined' ? AccountPages.pickable(users) : (Array.isArray(users) ? users : []);
+}
+
+// The people somebody may share with or send to, by what they typed (People.search asks it).
+async function searchPeopleToShareWith(text) {
+    return pickablePeople(await apiRequest('/users/search?q=' + encodeURIComponent(text), { silent: true }));
 }
 
 // Whether a share or a vault's access names people one by one only here (no department, no anyone with the link),
@@ -7681,29 +7683,7 @@ function sharingWithContactsOnly() {
 const SHARE_ONE_BY_ONE = 'Here people are shared with one by one, through their contacts: choose the people to share '
     + 'with, not a department or anyone who has the link.';
 
-let _shareUserSearchTimer = null, _shareUserSearchSeq = 0;
-async function shareUserSearch(q) {
-    q = (q || '').trim();
-    const results = document.getElementById('share-user-results');
-    if (!q) { results.replaceChildren(); return; }
-    const seq = ++_shareUserSearchSeq;
-    try {
-        const found = await apiRequest('/users/search?q=' + encodeURIComponent(q), { silent: true });
-        const users = await pickablePeople(found);
-        if (seq !== _shareUserSearchSeq) return;  // a newer keystroke superseded this result
-        results.replaceChildren(...(users || []).slice(0, 8).map(u => {
-            const row = _el('button', 'pick-row'); row.type = 'button';
-            row.appendChild(People.card(_el('span', null, u.username), u));
-            row.addEventListener('click', () => {
-                if (!_shareCreate.userIds.includes(u.id)) { _shareCreate.userIds.push(u.id); _shareCreate.usersById[u.id] = u.username; }
-                document.getElementById('share-user-search').value = '';
-                results.replaceChildren();
-                renderShareUserChips();
-            });
-            return row;
-        }));
-    } catch (e) { /* transient search error — ignore */ }
-}
+let _shareUserSearch = null;           // the search for recipients (People.search)
 
 function renderShareDeptPicker() {
     _shareNotePicks();
@@ -7803,11 +7783,16 @@ function setupShareCreateModalOnce() {
     _shareCreateWired = true;
     document.getElementById('share-tag-select').addEventListener('change', onShareTagChange);
     document.getElementById('share-audience-select').addEventListener('change', onShareAudienceChange);
-    const search = document.getElementById('share-user-search');
-    search.addEventListener('input', () => {
-        clearTimeout(_shareUserSearchTimer);
-        _shareUserSearchTimer = setTimeout(() => shareUserSearch(search.value), 250);
-    });
+    _shareUserSearch = People.search(document.getElementById('share-user-search'),
+        document.getElementById('share-user-results'), {
+            ask: searchPeopleToShareWith,
+            skip: (u) => _shareCreate.userIds.includes(u.id),
+            pick: (u) => {
+                _shareCreate.userIds.push(u.id);
+                _shareCreate.usersById[u.id] = u;
+                renderShareUserChips();
+            },
+        });
     // Live-validate each optional limit field against the current tag's effective cap as the user
     // types, so an over-cap value shows a red flag before Create instead of a 400 after the round-trip.
     ['share-lifetime-days', 'share-max-recipients', 'share-max-downloads'].forEach(id => {
@@ -12801,8 +12786,8 @@ async function openGroupDetail(id) {
             <div class="member-list">
                 ${g.members.length ? g.members.map(m => `
                     <div class="member-row">
-                        ${People.placeholder({ id: m.id, username: m.username }, { nameless: true })}
-                        <div class="cell-user-text"><span class="cell-user-name"${People.cardMarks({ id: m.id, username: m.username })}>${escapeHtml(m.username)}</span><span class="cell-user-sub">${escapeHtml(m.email || '')}</span></div>
+                        ${People.placeholder({ id: m.id, username: m.username, photo: m.photo }, { nameless: true })}
+                        <div class="cell-user-text"><span class="cell-user-name"${People.cardMarks({ id: m.id, username: m.username, photo: m.photo })}>${escapeHtml(m.username)}</span><span class="cell-user-sub">${escapeHtml(m.email || '')}</span></div>
                         <span class="badge badge-${m.role}">${m.role}</span>
                         <button class="btn btn-sm btn-ghost member-remove" data-user-id="${m.id}" title="Remove from department">${iconSvg('x', 'icon-sm')}</button>
                     </div>`).join('') : '<div class="text-tertiary text-sm p-sm">No members yet.</div>'}
@@ -12899,22 +12884,11 @@ async function renderAddMembersList(query) {
         return;
     }
     const nodes = Array.from(addable, u => {
-        const row = document.createElement('label');
-        row.className = 'pick-row';
-        const box = document.createElement('input');
-        box.type = 'checkbox';
-        box.value = u.id;
-        box.checked = addMembersState.chosen.has(u.id);
-        const text = document.createElement('div');
-        text.className = 'flex flex-col flex-1 min-w-0';
-        const address = document.createElement('span');
-        address.className = 'text-tertiary text-sm';
-        address.textContent = u.email || '';
-        text.append(People.chip({ id: u.id, username: u.username }), address);
         const role = document.createElement('span');
         role.className = 'badge badge-' + (['admin', 'user', 'external'].includes(u.role) ? u.role : 'user');
         role.textContent = u.role || '';
-        row.append(box, text, role);
+        const row = People.row(u, { box: 'checkbox', say: u.email, end: role });
+        row.querySelector('input').checked = addMembersState.chosen.has(u.id);
         return row;
     });
     if (cut) {
@@ -16139,41 +16113,9 @@ let shareTagsCache = [];
 let shareTagEditorDeptIds = [];
 let shareTagEditorAllowUserIds = [];
 let shareTagEditorBlockUserIds = [];
-let shareTagUsersById = {};          // id -> username, for rendering the user chips
+let shareTagUsersById = {};          // id -> the person, for the chips of the people chosen
 let shareTagsUIWired = false;
-const _tagUserSearchTimer = { allow: null, block: null };
-const _tagUserSearchSeq = { allow: 0, block: 0 };
-const _tagUserActive = { allow: -1, block: -1 };   // highlighted option index per picker (combobox keyboard nav)
-
-// Combobox helpers for the allowed/blocked user-search autocompletes.
-function _collapseTagUser(kind) {
-    const { search } = _tagUserPickerIds(kind);
-    const input = _stEl(search);
-    _tagUserActive[kind] = -1;
-    if (input) { input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); }
-}
-function _setTagUserActive(kind, idx) {
-    const { search, results } = _tagUserPickerIds(kind);
-    const host = _stEl(results), input = _stEl(search);
-    const opts = host ? Array.from(host.querySelectorAll('[role="option"]')) : [];
-    _tagUserActive[kind] = idx;
-    opts.forEach((o, i) => o.setAttribute('aria-selected', i === idx ? 'true' : 'false'));
-    if (input) {
-        if (idx >= 0 && opts[idx]) { input.setAttribute('aria-activedescendant', opts[idx].id); opts[idx].scrollIntoView({ block: 'nearest' }); }
-        else input.removeAttribute('aria-activedescendant');
-    }
-}
-function _tagUserKeydown(kind, e) {
-    const { search, results } = _tagUserPickerIds(kind);
-    const host = _stEl(results);
-    const opts = host ? Array.from(host.querySelectorAll('[role="option"]')) : [];
-    if (e.key === 'Escape') { if (host) host.replaceChildren(); _collapseTagUser(kind); return; }
-    if (!opts.length) return;
-    const cur = _tagUserActive[kind];   // -1 = no selection yet
-    if (e.key === 'ArrowDown') { e.preventDefault(); _setTagUserActive(kind, cur >= opts.length - 1 ? 0 : cur + 1); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); _setTagUserActive(kind, cur <= 0 ? opts.length - 1 : cur - 1); }
-    else if (e.key === 'Enter') { const i = _tagUserActive[kind]; if (i >= 0 && opts[i]) { e.preventDefault(); opts[i].click(); } }
-}
+const _tagUserSearch = { allow: null, block: null };       // the two searches for people (People.search)
 
 function _stEl(id) { return document.getElementById(id); }
 function _stChecked(id) { const e = _stEl(id); return !!(e && e.checked); }
@@ -16211,22 +16153,15 @@ function setupShareTagsUI() {
     if (allowVO) allowVO.addEventListener('change', _stSyncViewOnly);
     const forceVO = _stEl('share-tag-force-view-only');
     if (forceVO) forceVO.addEventListener('change', _stSyncViewOnly);
-    const allowSearch = _stEl('share-tag-allow-user-search');
-    if (allowSearch) {
-        allowSearch.addEventListener('input', () => {
-            clearTimeout(_tagUserSearchTimer.allow);
-            _tagUserSearchTimer.allow = setTimeout(() => _tagUserSearch('allow'), 250);
+    ['allow', 'block'].forEach(kind => {
+        const { search, results } = _tagUserPickerIds(kind);
+        if (!_stEl(search)) return;
+        _tagUserSearch[kind] = People.search(_stEl(search), _stEl(results), {
+            ask: _adminUserSearch,
+            skip: (u) => (kind === 'allow' ? shareTagEditorAllowUserIds : shareTagEditorBlockUserIds).includes(u.id),
+            pick: (u) => _addTagUser(kind, u),
         });
-        allowSearch.addEventListener('keydown', (e) => _tagUserKeydown('allow', e));
-    }
-    const blockSearch = _stEl('share-tag-block-user-search');
-    if (blockSearch) {
-        blockSearch.addEventListener('input', () => {
-            clearTimeout(_tagUserSearchTimer.block);
-            _tagUserSearchTimer.block = setTimeout(() => _tagUserSearch('block'), 250);
-        });
-        blockSearch.addEventListener('keydown', (e) => _tagUserKeydown('block', e));
-    }
+    });
     shareTagsUIWired = true;
 }
 
@@ -16327,54 +16262,56 @@ function renderShareTagDeptPicker() {
 }
 
 // The administrators' own directory, searched (the Users page's list): accounts whose username or email contains
-// the text (every account for an empty text), a page of at most ``limit``, as {id, username, email, role}. Active
-// and internal ones only, external ones left out by the server before the page is cut, unless ``everyone`` (a
-// department's members may be any account). The administration's pickers use it rather than the people's
-// /users/search, which the deployment's discovery policy can narrow to exact usernames or turn off.
+// the text (every account for an empty text), a page of at most ``limit``: what a row shows of each
+// (_adminUserAsPerson), with email, role and active. Active and internal ones only, external ones left out by the
+// server before the page is cut, unless ``everyone`` (a department's members may be any account). The administration's
+// pickers use it rather than the people's /users/search, which the deployment's discovery policy can narrow to exact
+// usernames or turn off.
 async function _adminUserRows(q, limit, options) {
     const everyone = !!(options && options.everyone);
     const rows = await apiRequest('/api/user-management/users?' + (everyone ? '' : 'is_active=true&internal_only=true&')
-        + 'limit=' + (limit || 10) + '&search=' + encodeURIComponent(q || ''), { silent: true });
-    return Array.from(Array.isArray(rows) ? rows : [], u => ({ id: String(u.id), username: u.username,
-                                                              email: u.email || '', role: u.role }));
+        + 'limit=' + (limit || 10) + '&search=' + encodeURIComponent((q || '').slice(0, 128)), { silent: true });
+    return Array.from(Array.isArray(rows) ? rows : [], u => ({ ..._adminUserAsPerson(u), email: u.email || '',
+                                                              role: u.role, active: u.is_active !== false }));
+}
+
+// What a row or a chip shows of an account of that directory (static/js/people.js).
+function _adminUserAsPerson(u) {
+    return { id: String(u.id), username: u.username, photo: u.photo || null, full_name: u.full_name || null };
 }
 
 async function _adminUserSearch(q, limit) {
-    return Array.from(await _adminUserRows(q, limit), u => ({ id: u.id, username: u.username }));
+    return Array.from(await _adminUserRows(q, limit), _adminUserAsPerson);
 }
 
-// The usernames of the accounts ``ids`` names, from the administrators' directory: what a picker that holds people
-// shows without loading every account. {id: username}; an id the directory does not know is left out. Asked
-// NAMES_PER_REQUEST at a time, so the address stays short enough for any proxy in front of the vault (each id is
-// about 41 characters of it).
+// The accounts ``ids`` names, from the administrators' directory: what a picker that holds people shows without
+// loading every account. {id: the person}; an id the directory does not know is left out. Asked NAMES_PER_REQUEST at
+// a time, so the address stays short enough for any proxy in front of the vault (each id is about 41 characters of
+// it).
 const NAMES_PER_REQUEST = 150;
 
-async function _adminUserNames(ids) {
-    const names = {};
+async function _adminUsersNamed(ids) {
+    const named = {};
     const wanted = Array.from(new Set(Array.from(ids || [], String)));
     for (let i = 0; i < wanted.length; i += NAMES_PER_REQUEST) {
         const part = wanted.slice(i, i + NAMES_PER_REQUEST);
         const rows = await apiRequest('/api/user-management/users?limit=' + part.length + '&'
             + Array.from(part, id => 'ids=' + encodeURIComponent(id)).join('&'), { silent: true });
-        (Array.isArray(rows) ? rows : []).forEach(u => {
-            names[String(u.id)] = u.username || u.email || String(u.id).slice(0, 8);
-        });
+        (Array.isArray(rows) ? rows : []).forEach(u => { named[String(u.id)] = _adminUserAsPerson(u); });
     }
-    return names;
+    return named;
 }
 
 // Per-user create-allowlist pickers (allowed_user_ids / blocked_user_ids). Search is server-side
-// (the administrators' directory, _adminUserSearch); the stored ids of an existing tag are resolved into usernames
-// for the chips by naming them (_adminUserNames), never by loading every account. All rendering is textContent/DOM.
+// (the administrators' directory, _adminUserSearch); the stored ids of an existing tag are resolved into people
+// for the chips by naming them (_adminUsersNamed), never by loading every account.
 async function loadShareTagUsers(ids) {
     const unknown = Array.from(ids || [], String).filter(id => !(id in shareTagUsersById));
     if (!unknown.length) return;
     try {
-        Object.assign(shareTagUsersById, await _adminUserNames(unknown));
+        Object.assign(shareTagUsersById, await _adminUsersNamed(unknown));
     } catch (_) { /* names fall back to the id */ }
 }
-
-function _tagUserName(id) { return shareTagUsersById[id] || String(id).slice(0, 8); }
 
 function _renderTagUserChips(chipsId, ids, onRemove) {
     const host = _stEl(chipsId);
@@ -16387,19 +16324,9 @@ function _renderTagUserChips(chipsId, ids, onRemove) {
         host.appendChild(none);
         return;
     }
-    ids.forEach(id => {
-        const chip = document.createElement('span');
-        chip.className = 'chip';
-        chip.append(_tagUserName(id));
-        const rm = document.createElement('button');
-        rm.type = 'button';
-        rm.className = 'chip-remove';
-        rm.setAttribute('aria-label', `Remove ${_tagUserName(id)}`);
-        rm.appendChild(svgUseIcon('x', 'icon-sm'));
-        rm.addEventListener('click', () => onRemove(id));
-        chip.appendChild(rm);
-        host.appendChild(chip);
-    });
+    // Somebody the directory does not name, or not yet, is shown by the beginning of their id.
+    ids.forEach(id => host.appendChild(People.picked(shareTagUsersById[id] || { username: String(id).slice(0, 8) },
+        () => onRemove(id))));
 }
 
 function _renderTagAllowChips() {
@@ -16422,57 +16349,9 @@ function _tagUserPickerIds(kind) {
     };
 }
 
-function _tagUserSearch(kind) {
-    const { search, results } = _tagUserPickerIds(kind);
-    const seq = ++_tagUserSearchSeq[kind];
-    const host = _stEl(results);
-    if (!host) return;
-    const q = (_stEl(search)?.value || '').trim();
-    if (q.length < 2) { host.replaceChildren(); _collapseTagUser(kind); return; }
-    _adminUserSearch(q).then(users => {
-        if (seq !== _tagUserSearchSeq[kind]) return;  // a newer keystroke superseded this one
-        _renderTagUserResults(kind, Array.isArray(users) ? users : []);
-    }).catch(() => {
-        if (seq !== _tagUserSearchSeq[kind]) return;
-        host.replaceChildren();
-    });
-}
-
-function _renderTagUserResults(kind, users) {
-    const { search, results } = _tagUserPickerIds(kind);
-    const host = _stEl(results), input = _stEl(search);
-    if (!host) return;
-    host.replaceChildren();
-    _tagUserActive[kind] = -1;
-    if (input) input.removeAttribute('aria-activedescendant');
-    const already = kind === 'allow' ? shareTagEditorAllowUserIds : shareTagEditorBlockUserIds;
-    const fresh = users.filter(u => !already.includes(u.id));
-    if (!fresh.length) {
-        const none = document.createElement('div');
-        none.className = 'text-tertiary text-sm';
-        none.textContent = 'No matching users.';
-        host.appendChild(none);
-        if (input) input.setAttribute('aria-expanded', 'true');   // listbox is shown (with a message)
-        return;
-    }
-    fresh.forEach((u, i) => {
-        shareTagUsersById[u.id] = u.username || u.email || String(u.id).slice(0, 8);
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.id = `${results}-opt-${i}`;
-        row.setAttribute('role', 'option');
-        row.setAttribute('aria-selected', 'false');
-        row.className = 'pick-row';
-        row.style.width = '100%';
-        row.style.textAlign = 'left';
-        row.appendChild(People.card(_el('span', null, u.username || u.email || u.id), u));
-        row.addEventListener('click', () => _addTagUser(kind, u.id));
-        host.appendChild(row);
-    });
-    if (input) input.setAttribute('aria-expanded', 'true');
-}
-
-function _addTagUser(kind, id) {
+function _addTagUser(kind, person) {
+    const { id } = person;
+    shareTagUsersById[id] = person;
     // allowed and blocked are mutually exclusive in the editor (the backend blocklist wins regardless).
     shareTagEditorAllowUserIds = shareTagEditorAllowUserIds.filter(x => x !== id);
     shareTagEditorBlockUserIds = shareTagEditorBlockUserIds.filter(x => x !== id);
@@ -16480,10 +16359,6 @@ function _addTagUser(kind, id) {
     else shareTagEditorBlockUserIds.push(id);
     _renderTagAllowChips();
     _renderTagBlockChips();
-    const { search, results } = _tagUserPickerIds(kind);
-    if (_stEl(search)) _stEl(search).value = '';
-    if (_stEl(results)) _stEl(results).replaceChildren();
-    _collapseTagUser(kind);
 }
 
 // Reflect a stored tag colour (a CHIP_COLORS name, a #hex, or '') onto the swatch picker:
@@ -16557,8 +16432,7 @@ function openShareTagEditor(tag) {
     shareTagEditorAllowUserIds = (t.allowed_user_ids || []).map(String);
     shareTagEditorBlockUserIds = (t.blocked_user_ids || []).map(String);
     ['share-tag-allow-user-search', 'share-tag-block-user-search'].forEach(id => { if (_stEl(id)) _stEl(id).value = ''; });
-    ['share-tag-allow-user-results', 'share-tag-block-user-results'].forEach(id => { if (_stEl(id)) _stEl(id).replaceChildren(); });
-    _collapseTagUser('allow'); _collapseTagUser('block');   // clear stale aria-expanded / aria-activedescendant on reopen
+    Object.values(_tagUserSearch).forEach(search => { if (search) search.clear(); });
     _renderTagAllowChips();
     _renderTagBlockChips();
     // resolve the stored ids of an existing tag into usernames (those ids alone, asked of the directory)
@@ -17417,59 +17291,37 @@ async function saveAction(key, patch) {
 // ---- Send-test modal (styled recipient picker: search a user, or type an address) ----------------
 let _testActionKey = null;
 let _testUserId = null;
-let _testSearchTimer = null;
-let _testSearchSeq = 0;
+let _testUserSearch = null;            // the search for the person it goes to (People.search)
 
 function openTestModal(key, name) {
     _testActionKey = key; _testUserId = null;
-    clearTimeout(_testSearchTimer); _testSearchSeq++;   // cancel any pending/in-flight search from a prior open
     document.getElementById('email-test-modal-title').textContent = 'Send a test: ' + name;
     document.getElementById('et-test-search').value = '';
     document.getElementById('et-test-addr').value = '';
-    document.getElementById('et-test-results').replaceChildren();
-    const sel = document.getElementById('et-test-selected'); sel.hidden = true; sel.replaceChildren();
+    if (_testUserSearch) _testUserSearch.clear();
+    _testNobody();
     document.getElementById('et-test-msg').textContent = '';
     document.getElementById('email-test-modal').classList.add('active');
     document.getElementById('et-test-search').focus();
 }
 
-async function _testUserSearch(q) {
-    const results = document.getElementById('et-test-results');
-    const search = document.getElementById('et-test-search');
-    q = (q || '').trim();
-    if (q.length < 2) { results.replaceChildren(); search.setAttribute('aria-expanded', 'false'); return; }
-    const seq = ++_testSearchSeq;
-    try {
-        const data = await _adminUserSearch(q);
-        if (seq !== _testSearchSeq) return;   // drop a stale/out-of-order response
-        results.replaceChildren();
-        (data || []).slice(0, 8).forEach(u => {
-            const b = document.createElement('button'); b.type = 'button'; b.className = 'pick-row';
-            b.setAttribute('role', 'option'); b.appendChild(People.card(_el('span', null, u.username), u));
-            b.addEventListener('click', () => _testSelectUser(u.id, u.username));
-            results.appendChild(b);
-        });
-        search.setAttribute('aria-expanded', results.childElementCount ? 'true' : 'false');
-    } catch (e) {}
+// Nobody is picked (any more).
+function _testNobody() {
+    _testUserId = null;
+    const sel = document.getElementById('et-test-selected');
+    sel.hidden = true;
+    sel.replaceChildren();
 }
 
-function _testSelectUser(id, username) {
-    _testUserId = id;
-    clearTimeout(_testSearchTimer); _testSearchSeq++;   // a pending search must not re-open the dropdown
-    document.getElementById('et-test-results').replaceChildren();
-    document.getElementById('et-test-search').value = username;
-    document.getElementById('et-test-search').setAttribute('aria-expanded', 'false');
+function _testSelectUser(person) {
+    _testUserId = person.id;
     document.getElementById('et-test-addr').value = '';           // user + address are mutually exclusive
-    const sel = document.getElementById('et-test-selected'); sel.hidden = false; sel.replaceChildren();
-    const txt = document.createElement('span');
-    txt.textContent = 'Will send to ' + username + '’s email address. ';
-    const change = document.createElement('button'); change.type = 'button';
-    change.className = 'btn btn-secondary btn-sm'; change.textContent = 'Change';
-    change.addEventListener('click', () => {
-        _testUserId = null; clearTimeout(_testSearchTimer); sel.hidden = true; sel.replaceChildren();
-        const s = document.getElementById('et-test-search'); s.value = ''; s.focus();
-    });
-    sel.appendChild(txt); sel.appendChild(change);
+    const sel = document.getElementById('et-test-selected');
+    sel.replaceChildren('Will send to the email address of', People.picked(person, () => {
+        _testNobody();
+        document.getElementById('et-test-search').focus();
+    }));
+    sel.hidden = false;
 }
 
 async function sendActionTest() {
@@ -17926,63 +17778,35 @@ async function uploadImageResource(file) {
     }
 }
 
-async function openSendModal(t) {
+function openSendModal(t) {
     _sendTemplateId = t.id;
     document.getElementById('email-send-modal-title').textContent = 'Send: ' + (t.name || 'template');
     document.getElementById('et-send-results').replaceChildren();
     document.getElementById('et-send-addresses').value = '';
-    document.getElementById('et-send-users').replaceChildren();
-    const search = document.getElementById('et-send-users-search');
-    if (search) {
-        search.value = '';
-        search.oninput = () => {
-            clearTimeout(_sendUsersSearch.timer);
-            _sendUsersSearch.timer = setTimeout(() => searchSendUsers(search.value), 250);
-        };
-    }
-    await searchSendUsers('');
-    document.getElementById('email-send-modal').classList.add('active');
+    const modal = document.getElementById('email-send-modal');
+    _sendTo = People.choice('et-send-users-search', {
+        placeholder: 'Search by name or email', open: true, least: 1, most: SEND_USERS_PAGE,
+        ask: peopleWithAnAddress, say: u => u.email, none: 'Nobody with an address found. Type more of the name.',
+        changed: count => Dialogs.unsaved(modal, count > 0),
+    });
+    document.getElementById('et-send-users').replaceChildren(_sendTo.box);
+    modal.classList.add('active');
+    _sendTo.look();
 }
 
 // The people a template can be sent to: searched in the administrators' directory as the administrator types (a
 // page of at most SEND_USERS_PAGE, those with an address), never every account at once. The ones already chosen
-// stay in the list, chosen, whatever the next search finds.
-const _sendUsersSearch = { asked: 0, timer: null };
+// stay chosen, whatever the next search finds.
+let _sendTo = null;
 const SEND_USERS_PAGE = 50;
 
-async function searchSendUsers(query) {
-    const sel = document.getElementById('et-send-users');
-    if (!sel) return;
-    const asked = ++_sendUsersSearch.asked;
-    let rows;
-    try {
-        rows = await _adminUserRows((query || '').trim(), SEND_USERS_PAGE, { everyone: true });
-    } catch (_) {
-        return;                                           // the list stays as it was
-    }
-    if (asked !== _sendUsersSearch.asked) return;         // a later search has been asked for
-    const kept = Array.from(sel.options).filter(o => o.selected);
-    const keptIds = new Set(Array.from(kept, o => o.value));
-    const found = Array.from(rows.filter(u => u.email && !keptIds.has(u.id)), u => {
-        const o = document.createElement('option');
-        o.value = u.id;
-        o.textContent = u.username + ' <' + u.email + '>';
-        return o;
-    });
-    sel.replaceChildren(...kept, ...found);
-    const help = document.getElementById('et-send-users-help');
-    if (help) {
-        help.textContent = rows.length === SEND_USERS_PAGE
-            ? 'Showing people with an address among the first ' + SEND_USERS_PAGE + ' found. Type more to narrow. '
-              + 'The ones you choose stay chosen when you search again.'
-            : 'Type to find people with an address. The ones you choose stay chosen when you search again.';
-    }
+async function peopleWithAnAddress(text) {
+    return (await _adminUserRows(text, SEND_USERS_PAGE, { everyone: true })).filter(u => u.email);
 }
 
 async function sendTemplateNow() {
     const results = document.getElementById('et-send-results');
-    const sel = document.getElementById('et-send-users');
-    const userIds = Array.from(sel.selectedOptions).map(o => o.value);
+    const userIds = Array.from(_sendTo ? _sendTo.people() : [], u => u.id);
     const addresses = document.getElementById('et-send-addresses').value.split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
     if (!userIds.length && !addresses.length) {
         results.replaceChildren(); results.textContent = 'Select at least one recipient.'; results.style.color = 'var(--error)'; return;
@@ -18082,22 +17906,18 @@ function attachSettingsListeners() {
         });
         const etSendGo = document.getElementById('et-send-go');
         if (etSendGo) etSendGo.addEventListener('click', sendTemplateNow);
-        // Send-test modal: debounced user search + send.
+        // Send-test modal: the search for a person, and send.
         const etTestSearch = document.getElementById('et-test-search');
-        if (etTestSearch) etTestSearch.addEventListener('input', () => {
-            _testUserId = null;                  // typing = re-searching, so drop any prior selection
-            const sel = document.getElementById('et-test-selected'); if (sel) { sel.hidden = true; sel.replaceChildren(); }
-            clearTimeout(_testSearchTimer);
-            _testSearchTimer = setTimeout(() => _testUserSearch(etTestSearch.value), 250);
-        });
+        if (etTestSearch) {
+            etTestSearch.addEventListener('input', _testNobody);       // typing = looking for somebody else
+            _testUserSearch = People.search(etTestSearch, document.getElementById('et-test-results'),
+                { ask: _adminUserSearch, pick: _testSelectUser });
+        }
         const etTestAddr = document.getElementById('et-test-addr');
         if (etTestAddr) etTestAddr.addEventListener('input', () => {
             // Typing a specific address supersedes a picked user (they're mutually exclusive), so clear
             // the selection + banner rather than silently ignoring the typed address.
-            if (etTestAddr.value.trim()) {
-                _testUserId = null;
-                const sel = document.getElementById('et-test-selected'); if (sel) { sel.hidden = true; sel.replaceChildren(); }
-            }
+            if (etTestAddr.value.trim()) _testNobody();
         });
         const etTestSend = document.getElementById('et-test-send');
         if (etTestSend) etTestSend.addEventListener('click', sendActionTest);
@@ -29076,8 +28896,8 @@ function unnamedPerson(id, options) {
 // could add by account id but cannot find in a search (and who is not their contact), so an id never turns into a
 // name there: that person is shown as "Name not shown" with the start of their account id, which is enough for
 // whoever added them to tell which one it is.
-function vaultMemberPerson(id, username, options) {
-    if (username) return People.placeholder({ id, username }, options);
+function vaultMemberPerson(id, username, photo, options) {
+    if (username) return People.placeholder({ id, username, photo }, options);
     const text = String(id || '');
     return `<span class="member-unnamed" title="${escapeHtml(notNamedTitle(text))}">`
         + People.placeholder({ id, display_name: 'Name not shown' }, options)
@@ -29183,7 +29003,7 @@ async function loadVaultPermissions() {
                 : '';
             const added = People.whenPlaceholder(perm.added_at);
             const grantedBy = perm.added_by
-                ? vaultMemberPerson(perm.added_by, perm.added_by_username, { small: true })
+                ? vaultMemberPerson(perm.added_by, perm.added_by_username, perm.added_by_photo, { small: true })
                 : '<span class="text-tertiary">\u2014</span>';
             // ZK vaults: a member granted access before setting up their encryption key holds the
             // authz row but can't open the vault until they create their key. Flag it so the manager
@@ -29194,7 +29014,7 @@ async function loadVaultPermissions() {
                 : '';
             return `
             <tr>
-                <td>${vaultMemberPerson(perm.user_id, perm.username)}${pendingBadge}</td>
+                <td>${vaultMemberPerson(perm.user_id, perm.username, perm.photo)}${pendingBadge}</td>
                 <td>${escapeHtml(perm.email || '-')}</td>
                 <td>
                     <select class="form-control form-control-sm perm-level-select" data-user-id="${perm.user_id}" style="max-width:170px" ${locked ? 'disabled' : ''}>
@@ -29522,7 +29342,9 @@ async function openGroupMembersModal(groupId, groupName) {
         members.forEach(m => {
             const tr = document.createElement('tr');
             const u = document.createElement('td'); u.className = 'people-who'; tr.appendChild(u);
-            if (m.username) u.appendChild(People.chip({ id: m.id, username: m.username }, { small: true }));
+            if (m.username) {
+                u.appendChild(People.chip({ id: m.id, username: m.username, photo: m.photo }, { small: true }));
+            }
             else u.textContent = '—';
             const e = document.createElement('td'); e.className = 'people-mail'; e.textContent = m.email || '—';
             tr.appendChild(e);
@@ -29669,27 +29491,17 @@ function renderVaultGrantList() {
     const list = vaultGrantState.results;
     if (!list.length) { grantListMessage('No matching users.'); updateVaultGrantCount(); return; }
     // Whoever is ticked and in this answer too keeps their row, with the tick and what is said of their key.
-    const ticked = new Map(Array.from(listEl.querySelectorAll('input:checked'), c => [c.value, c.closest('.pick-row')]));
+    const ticked = new Map(Array.from(listEl.querySelectorAll('input:checked'),
+                                      c => [c.value, c.closest('.person-row')]));
     const frag = document.createDocumentFragment();
     for (const u of list) {
         if (ticked.has(u.id)) { frag.appendChild(ticked.get(u.id)); continue; }
-        const label = document.createElement('label');
-        label.className = 'pick-row';
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.value = u.id;
-        const avatar = People.chip({ id: u.id, username: u.username, photo: u.photo }, { nameless: true });
-        const textWrap = document.createElement('div');
-        textWrap.className = 'cell-user-text';
-        const nameEl = document.createElement('span');
-        nameEl.className = 'cell-user-name';
-        nameEl.textContent = u.username || '';
-        People.card(nameEl, u);
-        textWrap.appendChild(nameEl);
+        const row = People.row(u, { box: 'checkbox' });
+        const cb = row.querySelector('input');
         if (isZkVault(vaultGrantState.vault)) {
             const keyInfo = document.createElement('div');
             keyInfo.className = 'grant-key-info';
-            textWrap.appendChild(keyInfo);
+            row.querySelector('.person-row-text').appendChild(keyInfo);
             cb.addEventListener('change', () => {
                 if (cb.checked) { showGrantRecipientKey(u.id, keyInfo); return; }
                 keyInfo.dataset.seq = String(Number(keyInfo.dataset.seq || 0) + 1);  // drops a lookup in flight
@@ -29698,8 +29510,7 @@ function renderVaultGrantList() {
                 keyInfo.replaceChildren();
             });
         }
-        label.append(cb, avatar, textWrap);
-        frag.appendChild(label);
+        frag.appendChild(row);
     }
     listEl.replaceChildren(frag);
     updateVaultGrantCount();
@@ -29830,10 +29641,10 @@ const GRANT_LOOK_MS = 1000;
 // not as it was at the press; it then shows what is so, and a new press goes on from there.
 async function grantRecipientKeys(ticked, opened) {
     const people = ticked.map((input) => {
-        const row = input.closest('.pick-row');
+        const row = input.closest('.person-row');
         const box = row.querySelector('.grant-key-info');
         return { id: input.value, input, row, box, key: box.recipientKey,
-            name: row.querySelector('.cell-user-name').textContent };
+            name: row.querySelector('.person-row-name').textContent };
     });
     const names = (some) => (some.length < 3 ? some.map((one) => one.name).join(' and ')
         : `${some[0].name}, ${some[1].name} and ${some.length - 2} more`);
@@ -31639,51 +31450,32 @@ async function adoptNote(id) {
 function openSendNote(id) {
     state.noteSendForm = { id, to: null, name: '' };       // one for each opening, for its answer (confirmSendNote)
     const search = document.getElementById('note-send-search');
-    const results = document.getElementById('note-send-results');
-    const chosen = document.getElementById('note-send-chosen');
-    const confirm = document.getElementById('note-send-confirm');
     if (search) search.value = '';
-    if (results) results.replaceChildren();
-    if (chosen) { chosen.hidden = true; chosen.textContent = ''; }
-    if (confirm) confirm.disabled = true;
+    if (search && !_noteRecipientSearch) {
+        _noteRecipientSearch = People.search(search, document.getElementById('note-send-results'),
+            { ask: searchPeopleToShareWith, pick: _noteRecipient });
+    }
+    if (_noteRecipientSearch) _noteRecipientSearch.clear();
+    _noteRecipient(null);
     openModal('note-send-modal');
     if (search) search.focus();
 }
 
-let _noteSearchTimer = null;
-function onNoteRecipientSearch() {
-    const search = document.getElementById('note-send-search');
-    const results = document.getElementById('note-send-results');
-    if (!search || !results) return;
-    const q = search.value.trim();
-    if (_noteSearchTimer) clearTimeout(_noteSearchTimer);
-    if (q.length < 2) { results.replaceChildren(); return; }
-    _noteSearchTimer = setTimeout(async () => {
-        try {
-            const users = await pickablePeople(await apiRequest('/users/search?q=' + encodeURIComponent(q),
-                { silent: true }));
-            results.replaceChildren();
-            (users || []).slice(0, 8).forEach(u => {
-                const row = _el('button', 'btn btn-ghost btn-sm');
-                row.appendChild(People.card(_el('span', null, u.username || u.email || u.id), u));
-                row.type = 'button';
-                row.style.display = 'block';
-                row.style.width = '100%';
-                row.style.textAlign = 'left';
-                row.addEventListener('click', () => {
-                    const form = state.noteSendForm;
-                    form.to = u.id;
-                    form.name = u.username || u.email || u.id;
-                    const chosen = document.getElementById('note-send-chosen');
-                    if (chosen) { chosen.hidden = false; chosen.textContent = 'Sending to: ' + form.name; }
-                    const confirm = document.getElementById('note-send-confirm');
-                    if (confirm) confirm.disabled = false;
-                });
-                results.appendChild(row);
-            });
-            if (!users || !users.length) results.replaceChildren(_el('p', 'text-tertiary text-sm', 'No matching users'));
-        } catch (e) { results.replaceChildren(_el('p', 'text-tertiary text-sm', 'Search unavailable')); }
-    }, 250);
+let _noteRecipientSearch = null;       // the search for who gets the copy (People.search)
+
+// Who gets the copy, or nobody yet.
+function _noteRecipient(person) {
+    const form = state.noteSendForm;
+    form.to = person ? person.id : null;
+    form.name = person ? person.username : '';
+    const chosen = document.getElementById('note-send-chosen');
+    chosen.replaceChildren(...(person ? ['Sending to: ', People.picked(person, () => {
+        _noteRecipient(null);
+        document.getElementById('note-send-search').focus();
+    })] : []));
+    chosen.hidden = !person;
+    document.getElementById('note-send-confirm').disabled = !person;
+    Dialogs.unsaved(document.getElementById('note-send-modal'), !!person);
 }
 
 async function confirmSendNote() {
@@ -33475,8 +33267,6 @@ function wireNotesOnce() {
     if (save) save.addEventListener('click', saveNote);
     const sendConfirm = document.getElementById('note-send-confirm');
     if (sendConfirm) sendConfirm.addEventListener('click', confirmSendNote);
-    const sendSearch = document.getElementById('note-send-search');
-    if (sendSearch) sendSearch.addEventListener('input', onNoteRecipientSearch);
     // Share chooser tiles.
     const shareInternal = document.getElementById('note-share-internal');
     if (shareInternal) shareInternal.addEventListener('click', () => { closeModal(); openSendNote(state.shareNoteId); });
@@ -34854,6 +34644,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     const addMembersListEl = document.getElementById('add-members-list');
     if (addMembersListEl) addMembersListEl.addEventListener('change', updateAddMembersCount);
+    if (addMembersSearch && addMembersListEl) People.ticks(addMembersSearch, addMembersListEl);
     const addMembersConfirm = document.getElementById('add-members-confirm');
     if (addMembersConfirm) addMembersConfirm.addEventListener('click', confirmAddMembers);
 
@@ -34862,6 +34653,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (vgSearch) vgSearch.addEventListener('input', onVaultGrantSearchInput);
     const vgList = document.getElementById('vault-grant-list');
     if (vgList) vgList.addEventListener('change', updateVaultGrantCount);
+    if (vgSearch && vgList) People.ticks(vgSearch, vgList);
     const vgConfirm = document.getElementById('vault-grant-confirm');
     if (vgConfirm) vgConfirm.addEventListener('click', confirmVaultGrant);
 

@@ -142,7 +142,7 @@ def test_the_person_typeahead_offers_accounts_never_a_name_typed_at_a_sign_in(pa
         page.click("#act-filter-btn")
         with page.expect_response(lambda r: "/activity/usernames" in r.url):
             page.locator("#act-fp-user").press_sequentially(stem)
-        expect(page.locator("#act-filter-panel .act-ta-item .act-ta-label")).to_have_text([f"{stem}-account"])
+        expect(page.locator("#act-fp-user-list .person-row-name")).to_have_text([f"{stem}-account"])
     finally:
         admin.delete_user(account["id"])
 

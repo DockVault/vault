@@ -330,7 +330,7 @@ def test_an_own_change_keeps_the_message_half_written(page: Page, people, errors
         before = many.inner_text()
         _channel_bar_button(page, "Add people").click()
         pick = page.locator(".modal.active")
-        pick.locator(".rooms-pick-row", has_text=cy_u["_username"]).locator("input").check()
+        pick.locator(".rooms-pick .person-row", has_text=cy_u["_username"]).locator("input").check()
         pick.get_by_role("button", name="Add").click()
         expect(many).not_to_have_text(before, timeout=6000)
     elif what == "name":
@@ -536,7 +536,7 @@ def test_taken_out_while_a_click_fails_the_room_goes_from_the_page(page: Page, p
 
 def test_a_long_name_leaves_the_face_its_width(page: Page, people, errors):  # noqa: F811
     """In the list to pick people from: a name longer than the dialog wraps, and starts where the others do. Mutation:
-    the rule for the face taken out (rooms.css): caught."""
+    the rule for the face taken out (people.css): caught."""
     ada, bob_u, room = _admin_of(people, "Shoveler deal")
     _long, long_u = people("a" * 36)
     _short, short_u = people("cy")
@@ -550,9 +550,9 @@ def test_a_long_name_leaves_the_face_its_width(page: Page, people, errors):  # n
     page.locator(".rooms-channel-item", has_text="Plans").click()
     expect(page.locator(".rooms-channel-title")).to_have_text("Plans")
     _channel_bar_button(page, "Add people").click()
-    pick = page.locator(".modal.active .rooms-pick-row")
+    pick = page.locator(".modal.active .person-row")
     expect(pick).to_have_count(2)
-    wide = [row.locator(".rooms-face").bounding_box()["width"] for row in pick.all()]
-    starts = [row.locator(".rooms-face + span").bounding_box()["x"] for row in pick.all()]
+    wide = [row.locator(".person-avatar").bounding_box()["width"] for row in pick.all()]
+    starts = [row.locator(".person-row-text").bounding_box()["x"] for row in pick.all()]
     assert wide[0] == wide[1] and starts[0] == starts[1], (wide, starts)
     assert errors == []

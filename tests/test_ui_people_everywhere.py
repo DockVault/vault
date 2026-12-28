@@ -1,0 +1,246 @@
+"""UI: wherever somebody is looked for, the person is shown the same way: the photo, the name, at the same height,
+chosen with the same keys (static/js/people.js). One person with a photo is looked for in every place of the app, by
+somebody who shares and by an administrator; whoever is chosen keeps the photo on their chip. The search itself is
+tests/test_ui_people_search.py; adding somebody to a room is tests/test_ui_rooms.py, and handing one over
+tests/test_ui_room_own_page.py. PEOPLE_SHOTS names a folder for screenshots, when set.
+"""
+import os
+import re
+
+import pytest
+from playwright.sync_api import Page, expect
+
+from _settings_ui import open_settings, open_settings_page, show_advanced
+from conftest import ApiClient, BASE_URL, personal, unique
+from test_api_profile_photo import picture, send_photo
+from test_ui_people_chips import _login
+
+pytestmark = pytest.mark.ui
+
+SHOTS = os.environ.get("PEOPLE_SHOTS")
+
+
+def _ok(r, code=200):
+    assert r.status_code == code, (r.status_code, r.text)
+    return r.json()
+
+
+@pytest.fixture(scope="module")
+def world(admin):
+    """Ada, who owns a vault and a note, and Nadia, with a photo, whom everybody looks for; an administrator of the
+    test's own, and a department."""
+    sharing = admin.get("/settings").json().get("sharing_enabled")
+    admin.put("/settings", json={"sharing_enabled": True})
+    ada, nadia = (admin.create_user(username=unique(name), role="user") for name in ("ada", "nadia"))
+    boss = admin.create_user(role="admin")
+    mine, hers = ApiClient(BASE_URL), ApiClient(BASE_URL)
+    mine.login(ada["_username"], ada["_password"])
+    hers.login(nadia["_username"], nadia["_password"])
+    _ok(send_photo(hers, picture(40, 110, 160)))
+    vault = mine.create_vault()
+    _ok(mine.post("/notes", json={"title": "Tide tables", "body": "High water at six."}))
+    group = admin.post("/groups", json={"name": unique("harbour")}).json()
+    tag = _ok(admin.post("/share-tags", json={"name": unique("people"), "auto_enroll_new_users": True,
+                                              "allowed_audiences": ["users"], "allow_custom": True}))
+    yield {"ada": ada, "nadia": nadia, "boss": boss, "vault": vault, "group": group, "tag": tag}
+    admin.delete(f"/share-tags/{tag['id']}")
+    admin.delete(f"/groups/{group['id']}")
+    mine.delete_vault(vault["id"])
+    for who in (ada, nadia, boss):
+        admin.delete_user(who["id"])
+    admin.put("/settings", json={"sharing_enabled": bool(sharing)})
+
+
+# --------------------------------------------------------------------------- how each place is opened
+
+def _vault(page, world):
+    page.evaluate("(id) => { openVault(id); }", world["vault"]["id"])
+    expect(page.locator("#vault-view-section")).to_be_visible(timeout=15000)
+
+
+def _share(page, world):
+    _vault(page, world)
+    page.evaluate("() => { openCreateShareModal('vault', null, null); }")
+    select = page.locator("#share-tag-select")
+    expect(select.locator(f'option[value="{world["tag"]["id"]}"]')).to_have_count(1, timeout=10000)
+    select.select_option(world["tag"]["id"])
+    page.select_option("#share-audience-select", "users")
+
+
+def _access(page, world):
+    _vault(page, world)
+    page.click('[data-vault-tab="permissions"]')
+    page.click("#add-permission-btn")
+
+
+def _note(page, world):
+    page.click('.sidebar-item[data-section="notes"]')
+    card = page.locator("#notes-section", has_text="Tide tables")
+    expect(card).to_be_visible(timeout=10000)
+    page.evaluate("() => openSendNote('00000000-0000-4000-8000-000000000001')")
+
+
+def _group_chat(page, world):
+    page.click("#nav-chats")
+    page.locator("#chats-section").get_by_role("button", name="New group").first.click()
+
+
+def _department(page, world):
+    page.click('.sidebar-item[data-section="groups"]')
+    page.locator(f'.tree-node[data-group-id="{world["group"]["id"]}"]').click()
+    page.evaluate("(id) => openAddMembersModal(id)", world["group"]["id"])
+
+
+def _share_tag(page, world):
+    open_settings(page)
+    open_settings_page(page, "sharing")
+    show_advanced(page, "sharing")
+    expect(page.locator("#save-all-settings-btn")).to_have_attribute("data-settings-ready", "true", timeout=10000)
+    page.click("#share-tag-add-btn")
+    expect(page.locator("#share-tag-editor")).to_be_visible()
+
+
+def _email(page):
+    open_settings(page)
+    open_settings_page(page, "email")
+    show_advanced(page, "email")
+
+
+def _test_email(page, world):
+    _email(page)
+    page.locator('.email-action-row[data-action-key="account_welcome"] .ear-test').click()
+
+
+def _email_to_people(page, world):
+    _email(page)
+    page.evaluate("() => openSendModal({ id: 'none', name: 'A notice' })")
+
+
+def _activity(page, world):
+    page.click('.sidebar-item[data-section="activity"]')
+    expect(page.locator("#activity-section")).to_be_visible(timeout=10000)
+    page.click("#act-filter-btn")
+
+
+def _case(page, world):
+    page.evaluate("() => { navigateToSection('compliance'); openNewCase({}); }")
+
+
+def _auditor(page, world):
+    page.evaluate("() => navigateToSection('compliance')")
+    page.locator('#compliance-section .tab-btn[data-cmp-tab="auditors"]').click()
+    page.locator(".cmp-propose").click()
+
+
+# name: (who looks, how the place is opened, the field, the list, where the chosen person stands and whether as a chip
+# with the photo; None: their name is the field's text, or a row with a tick)
+PLACES = {
+    "sharing with a person": ("ada", _share, "#share-user-search", "#share-user-results", "#share-user-chips"),
+    "access to a vault": ("ada", _access, "#vault-grant-search", "#vault-grant-list", None),
+    "sending a note": ("ada", _note, "#note-send-search", "#note-send-results", "#note-send-modal .person-picked"),
+    "a new group chat": ("ada", _group_chat, "#chat-people-q", "#chat-people-q-found", ".modal.active .person-chosen"),
+    "people of a department": ("boss", _department, "#add-members-search", "#add-members-list", None),
+    "who may use a share tag": ("boss", _share_tag, "#share-tag-allow-user-search", "#share-tag-allow-user-results",
+                                "#share-tag-allow-user-chips"),
+    "who may not use a share tag": ("boss", _share_tag, "#share-tag-block-user-search",
+                                    "#share-tag-block-user-results", "#share-tag-block-user-chips"),
+    "a test email": ("boss", _test_email, "#et-test-search", "#et-test-results", "#et-test-selected"),
+    "an email to people": ("boss", _email_to_people, "#et-send-users-search", "#et-send-users-search-found",
+                           "#et-send-users .person-chosen"),
+    "the activity of a person": ("boss", _activity, "#act-fp-user", "#act-fp-user-list", None),
+    "a case about somebody": ("boss", _case, "#cmp-case-people", "#cmp-case-people-found",
+                              ".modal.active .person-chosen"),
+    "a new auditor": ("boss", _auditor, "#cmp-propose-who", "#cmp-propose-who-found", ".modal.active .person-chosen"),
+}
+NOT_ON_THE_PERSONAL_PROFILE = {"people of a department"}
+
+
+@pytest.fixture
+def errors(page: Page):
+    seen = []
+
+    def said(message):
+        # Sharing asks for the departments, which only an administrator is told; the page goes on without them.
+        url = (message.location or {}).get("url", "")
+        if message.type == "error" and not ("403" in message.text and url.endswith("/groups")):
+            seen.append(f"{message.text} {url}")
+    page.on("console", said)
+    # WebKit says so whenever a watched size changes again in the same frame; nothing went wrong
+    page.on("pageerror", lambda e: None if "ResizeObserver loop" in str(e) else seen.append(str(e)))
+    return seen
+
+
+@pytest.mark.parametrize("place", list(PLACES))
+def test_somebody_looked_for_is_shown_with_the_photo_and_chosen_with_the_keys(page: Page, world, errors, place):
+    if personal() and place in NOT_ON_THE_PERSONAL_PROFILE:
+        pytest.skip("there are no departments on the personal profile")
+    who, opens, field, found, chosen = PLACES[place]
+    nadia = world["nadia"]["_username"]
+    _login(page, world[who]["_username"], world[who]["_password"])
+    opens(page, world)
+    box = page.locator(field)
+    expect(box).to_be_visible(timeout=10000)
+    box.fill(nadia)
+    row = page.locator(f"{found} .person-row")
+    expect(row).to_have_count(1, timeout=10000)
+    expect(row.locator(".person-row-name")).to_have_text(nadia)
+    expect(row.locator("img.person-photo")).to_have_count(1, timeout=10000)
+    assert row.bounding_box()["height"] >= 44
+    if SHOTS:
+        os.makedirs(SHOTS, exist_ok=True)
+        page.wait_for_timeout(400)
+        page.screenshot(path=os.path.join(SHOTS, place.replace(" ", "-") + ".png"))
+    # Down goes to the person, Enter chooses them.
+    box.press("ArrowDown")
+    page.keyboard.press("Enter")
+    if chosen:
+        chip = page.locator(chosen)
+        expect(chip).to_contain_text(nadia)
+        expect(chip.locator("img.person-photo")).to_have_count(1, timeout=10000)
+    elif place == "the activity of a person":
+        expect(page.locator("#act-chips")).to_contain_text(nadia)
+    else:
+        expect(row.locator("input")).to_be_checked()
+    assert errors == []
+
+
+def test_the_search_beside_the_chats_and_the_one_at_the_top_show_the_photo(page: Page, world, errors):
+    nadia = world["nadia"]["_username"]
+    _login(page, world["ada"]["_username"], world["ada"]["_password"])
+    page.click("#topsearch-input")
+    page.keyboard.type(nadia)
+    person = page.locator('#topsearch-results .topsearch-item[data-kind="person"]')
+    expect(person).to_have_count(1, timeout=10000)
+    expect(person.locator("img.person-photo")).to_have_count(1, timeout=10000)
+    page.keyboard.press("Escape")
+    page.click("#nav-chats")
+    page.fill(".chat-search", nadia)
+    found = page.locator(".chat-person", has_text=nadia)
+    expect(found).to_have_count(1, timeout=10000)
+    expect(found.locator("img.person-photo")).to_have_count(1, timeout=10000)
+    assert errors == []
+
+
+def test_a_contact_and_a_request_show_the_face(page: Page, admin, world, errors):
+    """Whoever asks to be a contact is shown with the photo, and so is a contact; the person asked is a name alone."""
+    cleo = admin.create_user(username=unique("cleo"), role="user")
+    try:
+        nadia, asks = ApiClient(BASE_URL), ApiClient(BASE_URL)
+        nadia.login(world["nadia"]["_username"], world["nadia"]["_password"])
+        asks.login(cleo["_username"], cleo["_password"])
+        if personal():
+            _ok(asks.delete(f"/contacts/{world['nadia']['id']}"))
+        for client in (nadia, asks):
+            _ok(client.put("/account/privacy", json={"findable_by": "anyone"}))
+        assert nadia.post("/contacts/requests", json={"username": cleo["_username"]}).status_code in (200, 201, 202)
+        _login(page, cleo["_username"], cleo["_password"])
+        page.evaluate("() => AccountPages.openContacts()")
+        modal = page.locator("#contacts-modal")
+        asking = modal.locator('[data-list="incoming"] .contact-row', has_text=world["nadia"]["_username"])
+        expect(asking.locator("img.person-photo")).to_have_count(1, timeout=10000)
+        asking.get_by_role("button", name=re.compile("Accept")).click()
+        contact = modal.locator('[data-list="contacts"] .contact-row', has_text=world["nadia"]["_username"])
+        expect(contact.locator("img.person-photo")).to_have_count(1, timeout=10000)
+        assert errors == []
+    finally:
+        admin.delete_user(cleo["id"])

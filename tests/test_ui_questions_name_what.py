@@ -330,7 +330,7 @@ def test_a_room_handed_over_has_the_name_it_has_now(page: Page, people, errors):
     expect(dialog).to_have_count(0)
     expect(row.get_by_role("button", name="Hand Merger two over")).to_be_focused()
     row.get_by_role("button", name="Hand Merger two over").click()
-    page.locator(".rooms-pick-row", has_text="maximiliane").locator("input").check()
+    page.locator(".rooms-pick .person-row", has_text="maximiliane").locator("input").check()
     dialog.get_by_role("button", name="Hand over", exact=True).click()
     expect(page.locator(ASKED)).to_contain_text('Hand "Merger two" over to maximiliane?')
     page.click(YES)
@@ -389,8 +389,8 @@ def test_an_older_search_does_not_answer_the_newer_one(page: Page, people, error
     for q in ("bert", "ann"):
         asked[q].fulfill(json={"people": [{"id": q, "username": q}], "who": "", "missing": []})
         page.wait_for_timeout(400)
-    expect(page.locator(".rooms-pick-row")).to_have_count(1)
-    expect(page.locator(".rooms-pick-row")).to_contain_text("bert")
+    expect(page.locator(".rooms-pick .person-row")).to_have_count(1)
+    expect(page.locator(".rooms-pick .person-row")).to_contain_text("bert")
 
 
 # --------------------------------------------------------------------------- on a phone

@@ -295,7 +295,7 @@ def test_the_share_dialog_shows_the_recipients_key_and_flags_one_set_up_after_an
             page_o.click("#add-permission-btn")
             expect(page_o.locator("#vault-grant-modal")).to_be_visible(timeout=10000)
             page_o.fill("#vault-grant-search", member["_username"])
-            row = page_o.locator("#vault-grant-list .pick-row", has_text=member["_username"])
+            row = page_o.locator("#vault-grant-list .person-row", has_text=member["_username"])
             expect(row).to_be_visible(timeout=10000)
             row.locator("input[type=checkbox]").check()
             info = row.locator(".grant-key-info")

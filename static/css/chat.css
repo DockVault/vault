@@ -628,17 +628,7 @@ button.chat-head-sub:focus-visible { outline: none; box-shadow: var(--focus-ring
 .chat-detail-actions .btn { justify-content: flex-start; }
 .chat-danger { color: var(--error-strong, var(--error)); }
 
-/* ---- the people dialog --------------------------------------------------------------- */
-.chat-picked { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
-.chat-picked:empty { display: none; }
-.chat-people-results { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; margin: 6px 0; }
-.chat-people-row {
-    display: flex; align-items: center; gap: 8px; width: 100%;
-    padding: 6px 8px; border: 1px solid transparent; border-radius: var(--chat-r-sm, 8px);
-    background: none; color: var(--text-primary); cursor: pointer; text-align: left; font: inherit;
-}
-.chat-people-row:hover { background: var(--hover-overlay); }
-.chat-people-row.is-picked { border-color: color-mix(in srgb, var(--brand-secondary) 45%, transparent); background: color-mix(in srgb, var(--brand-secondary) 8%, transparent); }
+/* ---- deleting a message -------------------------------------------------------------- */
 .chat-delete-modal .modal-footer { flex-wrap: wrap; }
 .chat-delete-which { margin: 0 0 8px; }
 

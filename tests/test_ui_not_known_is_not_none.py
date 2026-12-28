@@ -373,11 +373,11 @@ def test_a_search_for_people_that_did_not_come_is_not_nobody(page: Page, people,
     # The same in the dialog that chooses people for a group.
     page.locator('#chats-section .chat-tool[title="New group"]').click()
     dialog = page.locator(".modal.active")
-    dialog.get_by_role("searchbox").fill(bob["_username"])
-    expect(dialog.get_by_role("alert")).to_contain_text("The people could not be loaded.", timeout=15000)
+    dialog.get_by_role("combobox").fill(bob["_username"])
+    expect(dialog.locator(".person-said")).to_contain_text("The people could not be loaded.", timeout=15000)
     expect(dialog).not_to_contain_text("Nobody found")
     dialog.get_by_role("button", name="Try again").click()
-    expect(dialog.locator(".chat-people-row")).to_contain_text(bob["_username"], timeout=15000)
+    expect(dialog.locator(".person-row")).to_contain_text(bob["_username"], timeout=15000)
 
 
 def test_files_dropped_on_a_chat_while_the_main_vault_is_not_known(page: Page, in_a_vault):

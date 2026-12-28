@@ -344,7 +344,7 @@ def test_every_question_names_its_room_or_channel(page: Page, people, errors):  
         asks(words)
     _tab(page, "People")
     page.get_by_role("button", name="Add someone from this vault").click()
-    asks(["Teal deal"], "Confirm")
+    asks(['Add someone from this vault to "Teal deal"'], "Add")
     page.get_by_role("button", name=f"Remove {cy_u['_username']}").click()
     asks([cy_u["_username"], "Teal deal"], "Remove")
     page.locator(ROW, has_text=eve_u["_username"]).get_by_label("Overseer").click()
@@ -397,11 +397,6 @@ def test_no_question_opens_over_a_page_gone_on_to(page: Page, people, errors, wh
         _tab(page, "People")
         held = _held(page, rf"/rooms/{here['id']}/people")
         page.get_by_role("button", name="Add someone from this vault").click()
-        prompt = page.locator(".modal.active, #confirm-modal.active").first
-        page.wait_for_timeout(400)
-        if prompt.count():
-            prompt.locator("input").fill("c")
-            page.keyboard.press("Enter")
     elif what == "add people":
         page.locator(".rooms-channel-item", has_text="Plans").click()
         expect(page.locator(TITLE)).to_have_text("Plans")
@@ -441,7 +436,7 @@ def test_no_question_takes_the_place_of_another_one(page: Page, people, errors):
     _go(held)
     page.wait_for_timeout(1000)
     expect(page.locator(QUESTION)).to_contain_text('Leave "Sheldrake deal"?')
-    expect(page.locator("#confirm-modal-input")).to_be_hidden()
+    expect(page.locator(".rooms-modal")).to_be_hidden()
     page.keyboard.press("Escape")
 
 
@@ -818,7 +813,7 @@ def test_a_room_handed_over_late_takes_nobody_away(page: Page, people, errors): 
     page.get_by_role("button", name="Every room").click()
     row = page.locator(f'.rooms-table tr[data-room="{here["id"]}"]')
     row.get_by_role("button", name="Hand Yarrow deal over").click()
-    page.locator(".rooms-pick-row", has_text="maximiliane").locator("input").check()
+    page.locator(".rooms-pick .person-row", has_text="maximiliane").locator("input").check()
     page.locator(".rooms-modal").get_by_role("button", name="Hand over", exact=True).click()
     page.click("#confirm-modal-confirm-btn")
     _wait_for(page, lambda: held)
