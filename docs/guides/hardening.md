@@ -49,8 +49,8 @@ key and passphrase: the server stores them and cannot read them. Six things to t
   it as long as you keep the backup. It protects a note from whoever reads the database later, not from somebody who
   has an earlier copy.
 - **Some copies stay readable:** a note that was sent to somebody while it was readable, a public link made before,
-  and a note from before that has not been encrypted yet. A copy of an encrypted note is encrypted for whoever gets it;
-  if that person does not keep their own notes encrypted, they are asked before they make it readable.
+  and a note from before that has not been encrypted yet. A copy of an encrypted note is encrypted for whoever gets
+  it. If that person does not keep their own notes encrypted, they are asked before they make it readable.
 - **Whose key a note is sent to comes from the server.** Whoever runs it could name a key of their own. The page shows
   the person's security code before a note is sent: people who send what matters compare it by phone. The name on a
   note under "Sent to me" goes with a key from the server in the same way, so whoever runs it could write one in
