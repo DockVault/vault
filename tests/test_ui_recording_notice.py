@@ -7,6 +7,7 @@ read it" takes it down, and it does not come back on a reload.
 import pytest
 from playwright.sync_api import Page, expect
 
+from _chat_settings_live import forget_step_ups
 from _recording_levels import latest, levels_restored  # noqa: F401 -- a fixture
 
 pytestmark = pytest.mark.ui
@@ -15,9 +16,11 @@ ACTION = "admin.audit_privacy.write"
 
 
 def _save(admin, password, levels):
-    receipt = admin.post("/auth/second-factor/step-up",
-                         json={"action": ACTION, "method": "password", "code": password}).json()["receipt"]
-    r = admin.put("/settings/recording", json={"levels": levels}, headers={"X-Second-Factor": receipt})
+    forget_step_ups(admin)     # those of the tests before count too: ten in five minutes, for one administrator
+    step = admin.post("/auth/second-factor/step-up",
+                      json={"action": ACTION, "method": "password", "code": password})
+    assert step.status_code == 200, step.text
+    r = admin.put("/settings/recording", json={"levels": levels}, headers={"X-Second-Factor": step.json()["receipt"]})
     assert r.status_code == 200, r.text
     return r.json()["version"]
 
