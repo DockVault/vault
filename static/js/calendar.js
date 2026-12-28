@@ -271,13 +271,18 @@
 
     // ---- the event window ----
 
+    const myPhoto = () => {
+        const its = window.ProfilePhoto && window.ProfilePhoto.mine();
+        return its && its.enabled ? its.photo : null;
+    };
     const windows = () => window.CalendarWindow.make({
-        desk: C.desk, me: { id: C.config.me, name: currentUser.username }, zone: C.habits.zone,
+        desk: C.desk, zone: C.habits.zone,
+        me: { id: C.config.me, name: currentUser.username, get photo() { return myPhoto(); } },
         readers: C.config.readers,
         habits: { minutes: 60, pause: C.habits.pause, remind: C.habits.remind, from: C.habits.from, to: C.habits.to,
             working: C.habits.workdays.length > 0, told: C.habits.told, keptDays: C.config.limits.kept_days },
         search: async (text) => (await api('GET', `/chat/people?q=${encodeURIComponent(text)}`)).people
-            .map((one) => ({ id: one.id, name: one.username })),
+            .map((one) => ({ id: one.id, name: one.username, photo: one.photo })),
         unlock, moved,
         saved(id, when) {
             clearTimeout(C.soon);                                   // the server's word of it is there already: one look

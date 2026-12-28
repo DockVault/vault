@@ -9,7 +9,7 @@ from _calendar_page import ROOT, at
 
 pytestmark = [pytest.mark.ui]
 
-SCRIPTS = ("calendar_time.js", "calendar_icons.js", "calendar_views.js", "calendar_form.js")
+SCRIPTS = ("people.js", "calendar_time.js", "calendar_icons.js", "calendar_views.js", "calendar_form.js")
 BOB = "b-bob"
 START = {"title": "Lunch", "people": [], "readers": None,
          "when": [{"day": "2027-03-01", "clock": "09:00", "minutes": 60, "zone": "Europe/Athens"}]}
@@ -364,7 +364,7 @@ def test_a_time_this_page_cannot_work_with_is_handed_back_as_it_was(form):
 
 
 def _found(page):
-    return page.locator(".cal-found-one").evaluate_all("(all) => all.map((one) => one.lastChild.textContent)")
+    return page.locator(".cal-found-one").evaluate_all("(all) => all.map((one) => one.getAttribute('aria-label'))")
 
 
 def _asked(page, n):
@@ -411,7 +411,7 @@ def test_an_answer_about_an_earlier_time_is_not_shown_for_this_one(form):
 def test_the_people_stand_by_name_whatever_order_they_came_in(form):
     for people in ([BOB, "c-cyd"], ["c-cyd", BOB]):
         page = form({"people": people})
-        assert [one.split()[0] for one in page.locator(".cal-person > span:nth-child(2)").all_inner_texts()
+        assert [one.split()[0] for one in page.locator(".cal-who").all_inner_texts()
                 if one.split()[0] in ("bob", "cyd")] == ["bob", "cyd"]
 
 

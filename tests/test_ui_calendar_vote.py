@@ -43,7 +43,8 @@ def test_the_organiser_sees_who_can_when_and_takes_one(opened):  # noqa: F811
     expect(page.get_by_text("3 of 4 have voted, as the vault counts them.")).to_be_visible()
     assert page.locator(".cal-vote summary").all_inner_texts() == [
         "4 can, 1 not voted", "2 can, 1 maybe, 1 cannot, 1 not voted", "2 can, 2 cannot, 1 not voted"]
-    assert page.locator(".cal-vote-heads span").all_inner_texts() == ["AR", "BO", "CM", "DL", "FN"]
+    assert page.locator(".cal-vote-heads .person-avatar").evaluate_all(
+        "(all) => all.map((one) => one.dataset.initials)") == ["AR", "BO", "CM", "DL", "FN"]
     assert [len(page.locator(".cal-vote-marks").nth(n).locator(".is-yes svg").all()) for n in range(3)] == [4, 2, 2]
     assert page.locator(".cal-vote-marks").nth(1).locator("span").evaluate_all(
         "(all) => all.map((n) => n.className)") == ["is-yes", "is-yes", "is-no", "is-maybe", "is-open"]
@@ -51,7 +52,7 @@ def test_the_organiser_sees_who_can_when_and_takes_one(opened):  # noqa: F811
     expect(_row(page, SECOND).get_by_text("Can: You, Ben Okafor")).to_be_visible()
     expect(_row(page, SECOND).get_by_text("Not voted: Farid Nasser")).to_be_visible()
     # The marks stand under the initials.
-    heads, marks = (page.locator(sel).first.locator("span").nth(4).bounding_box()
+    heads, marks = (page.locator(sel).first.locator("> span").nth(4).bounding_box()
                     for sel in (".cal-vote-heads", ".cal-vote-marks"))
     assert abs(heads["x"] - marks["x"]) < 1
     expect(page.get_by_role("button", name=f"Take {FIRST}")).to_have_text("Take this one")

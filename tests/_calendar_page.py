@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 ZONE = "Europe/Athens"
 NOW = "2027-01-20T11:22"                # a Wednesday
-SCRIPTS = ("calendar_time.js", "calendar_icons.js", "calendar_views.js", "calendar_find.js",
+SCRIPTS = ("people.js", "calendar_time.js", "calendar_icons.js", "calendar_views.js", "calendar_find.js",
            "calendar_vote.js")
 
 

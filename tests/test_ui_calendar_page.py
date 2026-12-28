@@ -1271,8 +1271,8 @@ def shown(request, people, monkeypatch):  # noqa: F811
 def _rows(page):
     """Read in one go: the list is drawn anew when the notes are there."""
     expect(page.window.locator(".cal-person").first).to_be_visible()
-    return page.page.evaluate("""() => [...document.querySelectorAll('.cal-window .cal-person > :nth-child(2)')]
-        .map((one) => one.innerText.split('\\n')[0])""")
+    return page.page.evaluate("""() => [...document.querySelectorAll('.cal-window .cal-who')]
+        .map((one) => one.textContent)""")
 
 
 def test_whoever_invites_somebody_shows_themselves_and_the_others_by_the_vault_s_rule(people, shown):
@@ -1284,7 +1284,7 @@ def test_whoever_invites_somebody_shows_themselves_and_the_others_by_the_vault_s
     assert _rows(page) == ["ada invited you.", "bob (you)", cyd]
     title = page.window.locator(".cal-person", has_text=cyd).locator("span[title]")
     if cyd == "cyd":
-        expect(title).to_have_count(0)
+        expect(title).to_have_attribute("title", "cyd")
     else:
         expect(title).to_have_attribute("title", "Not named: you can't find this person in a search and they are not "
                                                  f"your contact. Account id: {people.id['cyd']}")
@@ -1352,7 +1352,8 @@ def test_several_open_a_short_list_the_soonest_first(people):  # noqa: F811
     expect(rows).to_have_count(0)
     button.press("Enter")
     expect(button).to_have_attribute("aria-expanded", "true")
-    expect(rows).to_have_text([re.compile(f"^{title}.*from ada$") for title in ("First", "Second", "Third")])
+    expect(rows).to_have_text([re.compile(f"^{title}") for title in ("First", "Second", "Third")])
+    expect(_line(page).locator("li")).to_have_text([re.compile("from ada$")] * 3)
     expect(rows.nth(1)).to_contain_text(re.compile("Tue,? 9 Mar, 09:00"))
     page.page.keyboard.press("Tab")
     expect(rows.first).to_be_focused()
@@ -1442,7 +1443,8 @@ def test_while_the_key_is_locked_the_line_names_who_and_not_what(people):  # noq
     expect(_line(page).get_by_role("list")).to_contain_text("Dinner")
     people.page.evaluate("() => window.lock()")
     rows = _line(page).get_by_role("list").get_by_role("button")
-    expect(rows).to_have_text([re.compile("^An invitation from ada")] * 2)
+    expect(rows).to_have_text([re.compile("^An invitation")] * 2)
+    expect(_line(page).locator("li")).to_have_text([re.compile("from ada$")] * 2)
     expect(page.root).not_to_contain_text("Dinner")
 
 

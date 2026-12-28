@@ -7,9 +7,10 @@
  *                        sentence about what is missing, with the field focused
  *     form.setTime({ at, minutes }), form.setVote([at, ...], minutes), form.people(), form.span(), form.focus()
  *
- * Options: start (what the form begins with: a draft, of which any part may be missing), me { id, name }, zone, habits
- * { minutes, pause }, readers { choices, proposed }, mine { shows_as, reminder_minutes }, strange (this page
- * cannot work with when it is: that part is shown and not changed), names (id -> name), search(text) -> people,
+ * Options: start (what the form begins with: a draft, of which any part may be missing), me { id, name, photo }, zone,
+ * habits { minutes, pause }, readers { choices, proposed }, mine { shows_as, reminder_minutes }, strange (this page
+ * cannot work with when it is: that part is shown and not changed), names (id -> name), photos (id -> the version of
+ * their photo), search(text) -> people { id, name, photo },
  * busy({ people, from, to }) -> answers, find() (the button "Find a time"), edited() (something was changed),
  * again({ when, months, people }) -> what the others hear and are asked when it is saved so, as text; '' for nothing.
  *
@@ -334,19 +335,13 @@
     const MOST_FOUND = 8;                                   // names offered for what was typed
     const AT_FIRST = 5;                                     // how many of the people are shown before "and 12 more"
 
-    const initials = (name) => (name || '?').split(/[\s._-]+/).filter(Boolean).slice(0, 2)
-        .map((part) => [...part][0].toUpperCase()).join('');
-    function face(name, cls = '') {
-        const node = el('span', `cal-face ${cls}`, initials(name));
-        node.setAttribute('aria-hidden', 'true');
-        return node;
-    }
-
-    // Somebody in a list. Why one is not named is said where it is pointed at, as in the app's other lists.
-    function person(id, name) {
-        const node = el('span', null, name || words().unnamed(id));
-        if (!name && window.notNamedTitle) node.title = window.notNamedTitle(id);
-        return node;
+    /*
+     * Somebody in a list of people: who they are, with what is said beside the name (`beside`), at the right their
+     * `state`, and `below` the name what else there is to say. `more` stands at the end of the first line.
+     */
+    function row(who, { beside = [], state = null, below = [], more = null } = {}) {
+        return el('li', 'cal-person', el('div', 'cal-who', words().person(who), ...beside), state, more,
+            below.length ? el('div', 'cal-about', ...below) : null);
     }
 
     // The icon of the event: a button, and the grid of all of them it opens, where the arrow keys go from one to the
@@ -426,6 +421,8 @@
     function mount(root, O) {
         const S = O.start || {};
         const names = new Map(O.names || []);
+        const photos = new Map(O.photos || []);
+        const me = { ...O.me, photo: O.me.photo || photos.get(O.me.id) };
         const first = (S.when && S.when[0]) || {};
         const today = T.local(Date.now(), O.zone).day;
         const zone = first.zone || O.zone;
@@ -435,7 +432,7 @@
         let voted = lasts;                                  // how long each time of a vote is
         const begins = first.clock || '09:00';
         const invited = (S.people || []).filter((id) => id !== O.me.id)
-            .map((id) => ({ id, name: names.get(id) || null }))
+            .map((id) => ({ id, name: names.get(id) || null, photo: photos.get(id) }))
             .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
         let votes = S.state === 'vote' ? S.when.map((one) => T.times(one)[0].from) : null;
         let free = new Map();
@@ -655,10 +652,10 @@
         function drawPeople() {
             const its = span();
             const state = (id) => (its && !its.allDay && free.has(id) ? STATE[free.get(id)] : '');
-            const row = ({ id, name }) => {
+            const rowOf = (one_) => {
+                const { id, name } = one_;
                 const who = name || words().unnamed(id);
-                const li = el('li', 'cal-person', face(name), person(id, name),
-                    el('small', 'cal-state', id === O.me.id ? 'You' : null));
+                const li = row(one_, { state: el('small', 'cal-state', id === O.me.id ? 'You' : null) });
                 if (id !== O.me.id) {
                     const out = button('btn-icon', () => {
                         invited.splice(invited.findIndex((p) => p.id === id), 1);
@@ -673,8 +670,8 @@
             };
             opens.say();
             sayTheirs();
-            const people = invited.length ? [O.me, ...invited] : [];        // one's own event needs no list of one
-            redraw(rows, people.map(({ id, name }) => [id, name]), () => people.map(row));
+            const people = invited.length ? [me, ...invited] : [];        // one's own event needs no list of one
+            redraw(rows, people.map(({ id, name, photo }) => [id, name, photo]), () => people.map(rowOf));
             for (const [i, { id }] of invited.entries()) {
                 rows.children[i + 1].querySelector('.cal-state').textContent = state(id);
             }
@@ -708,16 +705,19 @@
             const more_ = others_.slice(0, MOST_FOUND);
             said.textContent = !more_.length ? 'Nobody else is found by this name.'
                 : others_.length > MOST_FOUND ? 'There are more. Write more of the name.' : '';
-            found.replaceChildren(...more_.map((person) => button('cal-found-one', () => {
-                invited.push({ id: person.id, name: person.name });
-                names.set(person.id, person.name);
-                search.value = '';
-                asked += 1;
-                found.replaceChildren();
-                said.textContent = `${person.name} is added and not told yet.`;
-                changed();
-                search.focus();
-            }, face(person.name), el('span', null, `Invite ${person.name}`))));
+            found.replaceChildren(...more_.map((person) => {
+                const one_ = button('cal-found-one', () => {
+                    invited.push({ id: person.id, name: person.name, photo: person.photo });
+                    search.value = '';
+                    asked += 1;
+                    found.replaceChildren();
+                    said.textContent = `${person.name} is added and not told yet.`;
+                    changed();
+                    search.focus();
+                }, words().person(person));
+                one_.setAttribute('aria-label', `Invite ${person.name}`);
+                return one_;
+            }));
             found.scrollTop = 0;
             found.scrollIntoView({ block: 'nearest' });
         }
@@ -898,7 +898,7 @@
 
         drawAgain();
         return {
-            draft, span, again: drawAgain, people: () => [O.me, ...invited].map((p) => ({ ...p })),
+            draft, span, again: drawAgain, people: () => [me, ...invited].map((p) => ({ ...p })),
             focus: () => (title.value ? day : title).focus(),
             setTime({ at, minutes }) {
                 const l = T.local(at, zone);
@@ -923,7 +923,7 @@
     }
 
     window.CalendarForm = Object.freeze({
-        mount, ruleText, repeatText, mineFields, onlyMine, opensPart, reminds, toldText, stateOf, face, person,
+        mount, ruleText, repeatText, mineFields, onlyMine, opensPart, reminds, toldText, stateOf, row,
         endsEarly, shorter,
         parts: Object.freeze({ el, button, input, select, field, group, minuteOf, clockOf, REMIND }),
     });

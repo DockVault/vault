@@ -7,7 +7,8 @@
  * Options: zone() (the person's), me (their id), now(), open(id, start) opens the event.
  * `waits` is the server's answer to GET /calendar/waiting, or null while it is not known; sheetOf(id) is the event as
  * this page opened it, or null; `reading` says that some of them are on their way. Whose title cannot be read here is
- * named by who it comes from.
+ * an invitation or an event of theirs. Whoever it comes from stands beside it and opens their card as everywhere. In
+ * the line itself a name is part of its button: the card opens there with Alt+Enter, or where the pointer rests.
  */
 (function () {
     'use strict';
@@ -21,17 +22,22 @@
         node.append(...inside.filter((one) => one || one === 0));
         return node;
     }
-    const listed = (names) => (names.length < 2 ? names.join('')
-        : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+    /*
+     * A text here is a list of what stands in it, words and people { id, name, photo }: the people are drawn as they
+     * are everywhere. `textOf` is the same in words alone.
+     */
+    const listed = (people) => people.flatMap((one, i) => (!i ? [one] : [i < people.length - 1 ? ', ' : ' and ', one]));
+    const textOf = (parts) => parts.map((one) => (typeof one === 'string' ? one : one.name || words().unnamed(one.id)))
+        .join('');
 
     function mount(node, O) {
         let open = null;                                // which list is open, by its name
         let drawn = '';
         const parts = new Map();                        // by their names
 
-        const nameOf = (event, id) => {
+        const personOf = (event, id) => {
             const its = event.people.find((one) => one.id === id);
-            return !its ? 'a deleted account' : its.name || words().unnamed(id);
+            return its ? { id, name: its.name, photo: its.photo } : 'a deleted account';
         };
         // The time that comes next, as [start, end], of what takes place.
         const nextOf = ({ event, words: w }) => (w && w.times.length ? w.times : event.times)
@@ -44,27 +50,30 @@
         }
         const suggesting = ({ event }) => event.people.filter((person) => (person.answers || [])
             .some((one) => one.suggestion === 'made' && one.revision >= event.asked_revision))
-            .map((person) => nameOf(event, person.id)).sort((a, b) => a.localeCompare(b));
+            .map(({ id }) => personOf(event, id)).sort((a, b) => textOf([a]).localeCompare(textOf([b])));
 
-        // One entry of a list: { id, start, title, from, when }.
+        // One entry of a list: { id, start, title, when }, `who` it is from and `all` of it as one sentence, as texts.
         function entry(name, sheet) {
             const { event } = sheet;
             const time = nextOf(sheet);
             const title = (sheet.words && sheet.words.title) || '';
-            const by = name === 'answers' ? nameOf(event, event.organiser) : listed(suggesting(sheet));
             const it = { id: event.id, start: time && time[0], when: whenText(sheet, time) };
             if (name === 'answers') {
-                return { ...it, title: title || `An invitation from ${by}`, from: title && `from ${by}` };
+                return { ...it, title: title || 'An invitation', who: ['from ', personOf(event, event.organiser)] };
             }
-            const from = `${by || 'Somebody'} suggest${suggesting(sheet).length > 1 ? '' : 's'} another time`;
-            return { ...it, title: title || 'An event of yours', from, all: `${from} for ${title || 'an event of yours'}` };
+            const people = suggesting(sheet);
+            const who = [...people.length ? listed(people) : ['Somebody'],
+                ` suggest${people.length > 1 ? '' : 's'} another time`];
+            return { ...it, title: title || 'An event of yours', who,
+                all: [...who, ` for ${title || 'an event of yours'}`] };
         }
         function lineOf(name, count, entries) {
             if (name === 'answers') {
-                return count === 1 ? '1 invitation waits for your answer' : `${count} invitations wait for your answer`;
+                return [count === 1 ? '1 invitation waits for your answer'
+                    : `${count} invitations wait for your answer`];
             }
-            if (count > 1) return `Another time is suggested for ${count} of your events`;
-            return entries.length ? entries[0].all : 'Another time is suggested for an event of yours';
+            if (count > 1) return [`Another time is suggested for ${count} of your events`];
+            return entries.length ? entries[0].all : ['Another time is suggested for an event of yours'];
         }
 
         // One line and its list. It stays the same button while it says something else, so a press that has begun is
@@ -74,6 +83,7 @@
             let wanted = false;                         // pressed, and not there yet
             const says = el('span');
             const button = el('button', 'cal-wait', words().icon(name === 'answers' ? 'calendar' : 'clock'), says);
+            const holder = el('div', 'cal-wait-one', button);
             const arrow = words().icon('chevron-down');
             const list = el('ul', 'cal-wait-list');
             const more = el('li', 'cal-wait-more');
@@ -101,26 +111,27 @@
                 parts.forEach((each) => each.turn());
             });
             function rowOf(one) {
-                const row = rows.get(one.id) || { title: el('b'), about: el('small') };
+                const row = rows.get(one.id) || { title: el('b'), when: el('small'), who: el('small') };
                 if (!row.li) {
-                    const press = el('button', null, row.title, row.about);
+                    const press = el('button', null, row.title, row.when);
                     press.type = 'button';
                     press.dataset.key = `${name} ${one.id}`;
                     press.addEventListener('click', () => O.open(row.one.id, row.one.start));
-                    row.li = el('li', null, press);
+                    row.li = el('li', null, press, row.who);
                     rows.set(one.id, row);
                 }
                 row.one = one;
-                write(row.title, one.title);
-                write(row.about, [one.when, one.from].filter(Boolean).join(' \u00b7 '));
+                write(row.title, [one.title]);
+                write(row.when, [one.when]);
+                write(row.who, one.who);
                 return row.li;
             }
             function draw(next) {
                 is = next;
                 write(says, is.text);
-                list.setAttribute('aria-label', is.text);
+                list.setAttribute('aria-label', textOf(is.text));
                 const over = is.count - is.entries.length;
-                write(more, `and ${over} more after these`);
+                write(more, [`and ${over} more after these`]);
                 for (const id of rows.keys()) if (!is.entries.some((one) => one.id === id)) rows.delete(id);
                 place(list, [...is.entries.map(rowOf), ...over && is.entries.length ? [more] : []]);
                 if (single()) arrow.remove(); else if (!arrow.isConnected) button.append(arrow);
@@ -132,9 +143,17 @@
                 if (wanted && single() && is.entries.length && document.activeElement === button) openIt();
                 if (!is.reading) wanted = false;
             }
-            return { draw, turn, late, nodes: () => (single() ? [button] : [button, list]) };
+            return { draw, turn, late, nodes: () => (single() ? [holder] : [holder, list]) };
         }
-        const write = (one, text) => { if (one.textContent !== text) one.textContent = text; };
+        // Only where it says something else than before: a card that is open stands at the name in it.
+        const written = new WeakMap();
+        function write(node_, parts) {
+            const its = JSON.stringify(parts);
+            if (written.get(node_) === its) return;
+            written.set(node_, its);
+            node_.replaceChildren(...parts.map((one) => (typeof one === 'string' ? one
+                : words().person(one, { small: true }))));
+        }
         // The same nodes in the same order are left alone: taken out and put back, they lose the focus and a press.
         function place(into, nodes) {
             if (nodes.length !== into.children.length || nodes.some((one, i) => into.children[i] !== one)) {

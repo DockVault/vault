@@ -61,9 +61,12 @@
     border: 1px solid var(--surface-3); border-radius: var(--radius-lg); background: var(--surface-0);
 }
 .cal-wait-list > li + li { border-top: 1px solid var(--surface-3); }
+.cal-wait-one { max-width: 100%; }
+.cal-wait-list > li:not(.cal-wait-more) { display: flex; flex-wrap: wrap; align-items: center; }
+.cal-wait-list li > small { padding: 0 .9rem; overflow-wrap: anywhere; }
 .cal .cal-wait-list button {
-    display: flex; flex-wrap: wrap; align-items: baseline; align-content: center; gap: .1rem .75rem;
-    width: 100%; min-height: 44px;
+    display: flex; flex: 1 1 16rem; flex-wrap: wrap; align-items: baseline; align-content: center; gap: .1rem .75rem;
+    min-width: 0; min-height: 44px;
     padding: .55rem .9rem; border: 0; background: none; color: var(--text-primary); font-size: var(--text-sm);
     text-align: left; cursor: pointer;
 }
@@ -311,7 +314,10 @@
     /* what goes from day to day is a row of its own */
     .cal-bar::before { content: ""; flex: 0 0 100%; margin-bottom: -.4rem; }
     .cal-bar .btn, .cal-bar .seg-btn { min-height: 40px; }
-    .cal .cal-wait { width: 100%; min-height: 44px; }
+    .cal-wait-one, .cal .cal-wait { width: 100%; }
+    .cal .cal-wait { min-height: 44px; }
+    .cal .cal-wait-list button { flex-basis: 100%; padding-bottom: 0; }
+    .cal-wait-list li > small { padding-block: .1rem .55rem; }
     .cal-wait[aria-expanded] > .icon:last-child { margin-left: auto; }
     .cal-wait-list { order: 0; }             /* right below what opened it */
     .cal-bar .seg-btn { padding: 0 .65rem; }
@@ -471,14 +477,19 @@
 .cal-beside .cal-says { padding: .7rem .8rem; border: 1px solid var(--surface-3); border-radius: var(--radius-md); background: var(--surface-0); font-size: 13px; line-height: 1.45; }
 .cal-beside:empty { display: none; }
 .cal-people, .cal-votes, .cal-keys { margin: 0; padding: 0; list-style: none; }
-.cal-person { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto; gap: .6rem; align-items: center; min-height: 36px; }
-.cal-person > :nth-child(2) { overflow-wrap: anywhere; }
+/* a row: who it is, their answer at the height of the name, and under the name what else there is */
+.cal { --cal-who: 28px; }
+html[data-ui="v2"] .cal { --cal-who: 26px; }
+.cal-person { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: .6rem; align-items: center; min-height: 36px; }
+.cal-who { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; column-gap: .4rem; }
+.cal-about { display: grid; grid-column: 1 / -1; gap: .2rem; justify-items: start; padding: 0 0 .4rem calc(var(--cal-who) + .45rem); }
+.cal .person-name { overflow: visible; overflow-wrap: anywhere; white-space: normal; }
+.cal small .person-chip, .cal-wait .person-chip { color: inherit; }
 .cal-person.is-left { grid-template-columns: minmax(0, 1fr) auto; }     /* an event, with no face before it */
 .cal-person.is-left small { display: block; }
 .cal-person.is-left + .is-left { margin-top: .6rem; }
-.cal-face { display: grid; flex: none; width: 26px; height: 26px; place-items: center; border-radius: 50%; background: var(--surface-2); color: var(--text-secondary); font-size: 10px; font-weight: 600; }
-.cal-face.is-yes { box-shadow: 0 0 0 1.5px var(--success); }
-.cal-face.is-no { opacity: .6; }
+.cal-person.is-yes .person-avatar { box-shadow: 0 0 0 1.5px var(--success); }
+.cal-person.is-no .person-avatar { opacity: .6; }
 /* a person's own kinds of events */
 .cal-kinds { display: grid; gap: .4rem; margin: 0 0 .5rem; padding: 0; list-style: none; }
 .cal-kinds:empty { display: none; }

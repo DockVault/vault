@@ -46,10 +46,10 @@
     // ---- the page ----
 
     const words = () => window.CalendarViews.words;
-    function el(tag, cls, text) {
+    function el(tag, cls, ...inside) {
         const node = document.createElement(tag);
         if (cls) node.className = cls;
-        if (text !== undefined) node.textContent = text;
+        node.append(...inside);
         return node;
     }
     function button(cls, text, onClick) {
@@ -75,9 +75,6 @@
         const day = words().dayText(at.day, { weekday: 'short', day: 'numeric', month: 'long' });
         return `${day}, ${words().clockText(at.clock)}`;
     };
-    const initials = (name) => name.split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((w) => [...w][0]).join('')
-        .toUpperCase();
-
     function mount(root, options) {
         const o = { now: () => Date.now(), ...options };
         const s = { event: o.event, saving: null, failed: null };
@@ -91,9 +88,9 @@
             'Until a time is taken, each counts as "maybe" for whoever voted yes to it.'));
         root.replaceChildren(box);
 
-        const nameOf = (id) => {
-            const person = s.event.people.find((p) => p.id === id);
-            return id === o.me ? 'You' : (person && person.name) || words().unnamed(id);
+        const personOf = (id) => {
+            const person = s.event.people.find((p) => p.id === id) || { id };
+            return words().person({ ...person, called: id === o.me ? 'You' : null }, { small: true });
         };
 
         // While one thing is saved nothing else can be pressed: the next would be an answer to what is not there yet.
@@ -140,7 +137,7 @@
             if (columns.length) {
                 const heads = el('div', 'cal-vote-heads');
                 heads.setAttribute('aria-hidden', 'true');
-                for (const person of columns) heads.append(el('span', '', initials(person.name || '?')));
+                for (const person of columns) heads.append(headOf(person));
                 list.append(heads);
             }
             const top = best(all);
@@ -151,6 +148,14 @@
                 const again = [...list.querySelectorAll('button')].find((b) => b.dataset.key === held);
                 if (again) again.focus();
             }
+        }
+
+        // Over a column the photo or the letters alone. The pointer opens the card there, and every other way at the
+        // names below each time: this line is not said to who hears the page.
+        function headOf(person) {
+            const photo = words().person(person, { small: true, nameless: true });
+            return el('span', '', person.name
+                ? window.People.card(photo, { ...person, username: person.name }, { row: true }) : photo);
         }
 
         function row(time, { own, isOpen, everybody, columns, best: isBest, unfolded }) {
@@ -216,7 +221,8 @@
             more.append(el('summary', '', parts.filter(([who], i) => who.length || !i)
                 .map(([who, word]) => `${who.length} ${word}`).join(', ')));
             for (const [who, , word] of parts) {
-                if (who.length) more.append(el('p', '', `${word}: ${who.map(nameOf).join(', ')}`));
+                if (!who.length) continue;
+                more.append(el('p', '', `${word}: `, ...who.flatMap((id, i) => [i ? ', ' : '', personOf(id)])));
             }
             return more;
         }

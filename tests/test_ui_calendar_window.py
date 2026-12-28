@@ -17,7 +17,7 @@ from test_host_accounts import _insert, _person
 from app.core import calendar as cal
 from app.core import calendar_gone, calendar_read, calendar_settings, readers
 
-MORE = ("static/js/dialogs.js", "static/js/calendar_icons.js", "static/js/calendar_views.js",
+MORE = ("static/js/people.js", "static/js/dialogs.js", "static/js/calendar_icons.js", "static/js/calendar_views.js",
         "static/js/calendar_find.js",
         "static/js/calendar_vote.js", "static/js/calendar_form.js", "static/js/calendar_kinds.js",
         "static/js/calendar_habits.js", "static/js/calendar_files.js", "static/js/calendar_bring.js",
@@ -861,9 +861,8 @@ def test_the_ring_around_somebody_shows_their_answer(win, people):
     id_ = people.save("ada", people.new("ada", "bob", "cyd"))
     people.do("bob", ANSWER, id_, {"answer": "yes"})
     win.open("ada", id_)
-    face = [win.box.locator(".cal-person", has_text=name).locator(".cal-face") for name in ("bob", "cyd")]
-    expect(face[0]).to_have_class("cal-face is-yes")
-    expect(face[1]).not_to_have_class(re.compile("is-"))
+    expect(win.box.locator(".cal-person.is-yes")).to_contain_text("bob")
+    expect(win.box.locator(".cal-person", has_text="cyd")).not_to_have_class(re.compile("is-"))
 
 
 def test_another_time_is_suggested_and_taken(win, people):
@@ -2051,12 +2050,12 @@ def test_people_stand_in_the_same_order_everywhere(win, people):
     id_ = people.save("ada", people.new("ada", "eve", "cyd", "dan", "bob"))
     def order(name):
         win.open(name, id_)
-        return win.box.locator(".cal-person > div").evaluate_all(
-            "(all) => all.map((one) => one.firstChild.textContent)")
+        return win.box.locator(".cal-who").evaluate_all(
+            "(all) => all.map((one) => one.textContent)")
     assert order("cyd") == ["ada invited you.", "cyd (you)", "bob", "dan", "eve"]
     assert order("ada") == ["ada (you)", "bob", "cyd", "dan", "eve"]
     win.press("Edit")
-    assert win.box.locator(".cal-form .cal-person > span:nth-child(2)").all_inner_texts() == [
+    assert win.box.locator(".cal-form .cal-who").all_inner_texts() == [
         "ada", "bob", "cyd", "dan", "eve"]
 
 

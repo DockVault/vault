@@ -11,8 +11,8 @@
  * the zone of who asks. Somebody whose times cannot be seen is never counted as free or busy. A time in somebody's
  * night is never offered, unless they work then; it can still be chosen by hand.
  *
- * Options of mount: people [{ id, name }], me, zone, day, minutes, lengths (LENGTHS where none are given; `minutes` is
- * always among those offered), from and to (working hours as minutes of the day), working, now,
+ * Options of mount: people [{ id, name, photo }], me, zone, day, minutes, lengths (LENGTHS where none are given;
+ * `minutes` is always among those offered), from and to (working hours as minutes of the day), working, now,
  * ask({ people, from, to }) with seconds, take({ at, minutes }), and vote([at, ...], minutes) where a vote can be asked
  * for instead; foot, an element of the caller's for the two buttons.
  */
@@ -352,7 +352,9 @@
                 const who = el('div', 'cal-find-who');
                 const about = person.id === o.me ? 'You' : got && !got.shown ? 'Cannot be seen'
                     : got ? whereabouts(got.zone, o.zone, b.from) : '';
-                who.append(el('b', '', nameOf(person.id)), el('small', '', about));
+                const name = el('b');
+                name.append(words().person(person, { small: true }));
+                who.append(name, el('small', '', about));
                 const row = el('div', 'cal-find-lane');
                 row.setAttribute('role', 'img');
                 row.setAttribute('aria-label',

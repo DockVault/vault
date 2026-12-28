@@ -1307,8 +1307,22 @@
     // static/js/app.js): the start of their account's id tells which one it is. Their account is there.
     const unnamed = (id) => `Name not shown (${String(id).slice(0, 8)})`;
 
+    /*
+     * Somebody, wherever the calendar writes a name that is theirs: their photo or letters, and the name, which open
+     * their card as in the chats (static/js/people.js). `photo` is the version the server gave beside the name. Whoever
+     * the vault does not name has a sign without letters, and nothing opens: why is said where it is pointed at.
+     * `called`: what stands there instead of the name ("You").
+     */
+    function person({ id, name, photo, called }, options) {
+        if (name) return window.People.chip({ id, username: name, display_name: called, photo }, options);
+        const node = window.People.chip({ id, display_name: unnamed(id) }, options);
+        node.querySelector('.person-avatar').dataset.initials = '?';
+        if (window.notNamedTitle) node.title = window.notNamedTitle(id);
+        return node;
+    }
+
     const words = Object.freeze({
-        dayText, icon, unnamed,
+        dayText, icon, unnamed, person,
         clockText: (clock) => clockText(minuteOf(clock)),
         hourText: (clock) => (HOURS12 ? format({ hour: 'numeric' }).format(minuteOf(clock) * 60000) : clock),
     });

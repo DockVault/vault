@@ -8,11 +8,11 @@
  *     events.create({ day, clock, minutes, allDay })
  *     events.settings()                   the person's own calendar settings
  *
- * `me`: { id, name }; `habits`: { minutes, pause, from, to, working, told, keptDays }, where `told` says that the
- * server knows the person's time zone; `moved(when, undo, id)` is told of an event moved at once; `readers`: that
- * part of GET /calendar/config; `search(text)` gives people, each { id, name }; `unlock(then, back)` asks for the key
- * and answers whether it is open: where there is none it is not, and `then()` is called once one was set up, by the
- * button that says `back`;
+ * `me`: { id, name, photo }; `habits`: { minutes, pause, from, to, working, told, keptDays }, where `told` says that
+ * the server knows the person's time zone; `moved(when, undo, id)` is told of an event moved at once; `readers`: that
+ * part of GET /calendar/config; `search(text)` gives people, each { id, name, photo }; `unlock(then, back)` asks for
+ * the key and answers whether it is open: where there is none it is not, and `then()` is called once one was set up,
+ * by the button that says `back`;
  * `sheetOf(id)` gives an event the page has read already, or null;
  * `saved(id, when)` is told of what was saved, and when it is where that was written anew; `says(text)` puts a word in
  * the corner of the page; `kept(habits)` is told of other settings. `kinds`: { now(), kept(sheet) }, the person's own
@@ -43,6 +43,7 @@
     }
     const line = (text, cls) => el('p', cls || null, text);
     const newId = () => `cal-id-${Math.random().toString(36).slice(2)}`;
+    const YOU = () => el('span', 'cal-soft', ' (you)');
     const says = (icon, ...inside) => el('div', 'cal-says', words().icon(icon), el('div', null, ...inside));
     const some = (n, one, many) => `${n} ${n === 1 ? one : many}`;
     const listed = (names) => (names.length < 2 ? names.join('')
@@ -219,6 +220,7 @@
             const shut = made.close;
             const steps = [];
             const names = new Map([[me.id, me.name]]);
+            const photos = new Map([[me.id, me.photo]]);
             let busy = false;
             let wish = null;                            // a way out that was asked for while it worked
             let closed = false;
@@ -444,14 +446,17 @@
             const hidden = new Set();
             const nameOf = (id, other = hidden.has(id) ? words().unnamed(id) : 'a deleted account') =>
                 names.get(id) || other;
-            const personOf = (id) => F.person(id, names.get(id));                   // of one it lists
-            const faceOf = (id, cls) => F.face(names.get(id), cls);
+            const personOf = (id) => ({ id, name: names.get(id) || null, photo: photos.get(id) });  // of one it lists
+            const meet = ({ id, name, photo }) => {
+                names.set(id, name);
+                photos.set(id, photo);
+            };
             // Everywhere in the same order: the organiser, this person, and the others by their names.
             const learn = (sheet) => {
                 current = sheet;
                 const { event } = sheet;
                 for (const person of [...event.people, ...(event.left || [])]) {
-                    if (person.name) names.set(person.id, person.name);
+                    if (person.name) meet(person);
                     else hidden.add(person.id);
                 }
                 const rank = ({ id }) => (id === event.organiser ? 0 : id === me.id ? 1 : 2);
@@ -514,13 +519,13 @@
                 scroller.scrollTop = scrollTop;
                 [status.textContent, news.textContent] = said;
                 if (!held || node.isConnected) return;
-                const again = [...made.modal.querySelectorAll('button, input, select')]
+                const again = [...made.modal.querySelectorAll('button, input, select, [data-card-name][tabindex]')]
                     .find((one) => signOf(one) === held[0]);
                 (again || next.focus || next.foot[0]).focus({ preventScroll: true });
                 if (again && again.type === 'text') again.setSelectionRange(held[1], held[2]);
             }
-            return { made, go, show, back, close, run, ask, nameOf, personOf, faceOf, learn, names, swap, away, again,
-                sheet: () => current, say, rest, rested,
+            return { made, go, show, back, close, run, ask, nameOf, personOf, learn, meet, names, photos, swap, away,
+                again, sheet: () => current, say, rest, rested,
                 news: (text) => { news.textContent = text; },
                 edited: () => { top().edited = true; window.Dialogs.unsaved(made.modal, true); },
                 step: top, isClosed: () => closed };
@@ -761,9 +766,8 @@
                 // The organiser stands apart: they are not one of those invited.
                 const theirs = el('ul', 'cal-people cal-organiser', event.organiser_deleted
                     ? el('li', null, 'The organiser\'s account was deleted.')
-                    : el('li', 'cal-person', W.faceOf(event.organiser), el('div', null, event.own
-                        ? `${W.nameOf(me.id)} (you)` : `${W.nameOf(event.organiser)} invited you.`),
-                    el('small', 'cal-state', 'Organiser')));
+                    : F.row(W.personOf(event.organiser), { state: el('small', 'cal-state', 'Organiser'),
+                        beside: [event.own ? YOU() : el('span', null, ' invited you.')] }));
                 theirs.setAttribute('aria-label', 'Organiser');
                 box.append(part('users', theirs, line(count), event.own && !event.people_visible
                     ? el('small', null, 'The others cannot see who is invited.') : null, el('small', 'cal-counts'), people));
@@ -901,8 +905,7 @@
                     turn.setAttribute('aria-label', `${turn.textContent}: ${W.nameOf(person.id)}`);
                 };
                 say();
-                list.append(el('li', 'cal-person', W.faceOf(person.id, ''),
-                    el('div', null, W.personOf(person.id)), state, turn));
+                list.append(F.row(W.personOf(person.id), { state, more: turn }));
             }
             return list;
         }
@@ -911,13 +914,11 @@
         // Of an event that is `cancelled` it says who was in it, and nothing more.
         function drawPeople(W, sheet, at, list, notes, does, cancelled = false) {
             const { event, words: w } = sheet;
-            const named = ({ id }) => (id === me.id ? `${W.nameOf(id)} (you)` : W.personOf(id));
+            const row = ({ id }, its = {}) => F.row(W.personOf(id), { beside: id === me.id ? [YOU()] : [], ...its });
             const invited = event.people.filter((person) => person.id !== event.organiser);
             if (cancelled) {
-                list.replaceChildren(...invited.map((person) => el('li', 'cal-person', W.faceOf(person.id),
-                    el('div', null, named(person)))), ...(event.left || []).map((one) => el('li', 'cal-person',
-                    W.faceOf(one.id, ''), el('div', null, W.personOf(one.id)),
-                    el('small', 'cal-state', 'Left'))));
+                list.replaceChildren(...invited.map((person) => row(person)), ...(event.left || [])
+                    .map((one) => row(one, { state: el('small', 'cal-state', 'Left') })));
                 return;
             }
             const count = { yes: 0, maybe: 0, no: 0, open: 0 };
@@ -965,9 +966,10 @@
                     if (its_.childElementCount) about.push(its_);
                 } else if (suggested) about.push(el('small', null, 'Suggests another time.'));
                 if (suggested === 'kept') about.push(el('small', null, 'You keep the time.'));
-                return el('li', 'cal-person', W.faceOf(person.id, its ? `is-${its.answer}` : ''),
-                    el('div', null, named(person), ...about),
-                    el('small', 'cal-state', its ? SAID[its.answer] : 'Not answered'));
+                const li = row(person, { below: about,
+                    state: el('small', 'cal-state', its ? SAID[its.answer] : 'Not answered') });
+                if (its) li.classList.add(`is-${its.answer}`);
+                return li;
             });
             list.replaceChildren(...rows);
             W.rested();                                 // they may have come within the second
@@ -1277,9 +1279,8 @@
             const suggested = async () => { notes = on && !fresh ? await desk.suggested(on) : []; };
             const form = F.mount(box, {
                 again: (draft) => (on ? othersHear(W, on, draft, about, notes) : ''),
-                start: begins, me, zone: O.zone, habits: O.habits, readers: O.readers, names: W.names, strange,
-                mine: sheet ? sheet.event.mine : null, single: Boolean(one), search: O.search, kind,
-                busy,
+                start: begins, me, zone: O.zone, habits: O.habits, readers: O.readers, names: W.names, photos: W.photos,
+                strange, mine: sheet ? sheet.event.mine : null, single: Boolean(one), search: O.search, kind, busy,
                 // What was missing before may be there now.
                 edited: () => {
                     if (W.step() !== step) return;
@@ -1292,7 +1293,7 @@
             async function save() {
                 const got = form.draft();
                 if (got.says) { W.say(got.says); return; }
-                for (const person of form.people()) if (person.name) W.names.set(person.id, person.name);
+                for (const person of form.people()) if (person.name) W.meet(person);
                 await W.run(async () => {
                     if (on && on.why === 'locked') {
                         on = await reopened(on);
@@ -1337,7 +1338,7 @@
                     await suggested();
                     const came = on.event.people.filter((person) => !were.includes(person.id));
                     if (came.length) {
-                        form.join(came.map(({ id: its }) => ({ id: its, name: W.names.get(its) || null })));
+                        form.join(came.map(({ id: its }) => W.personOf(its)));
                         W.say(`${listed(came.map((person) => W.nameOf(person.id)))} ${came.length === 1 ? 'is' : 'are'} `
                             + 'in this event since you opened it, and in the list here now. Save again to put this '
                             + 'in the place of what is there.');
