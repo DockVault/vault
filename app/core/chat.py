@@ -41,7 +41,6 @@ from datetime import datetime, timedelta
 from typing import Iterable, NamedTuple, Optional
 
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.orm.exc import StaleDataError
 
 from app.core import chat_settings as cs
 from app.core import one_at_a_time, profile_photos
@@ -870,12 +869,16 @@ def clear_for_me(db, me, conversation_id, seq=None) -> None:
     list until something newer is said in it. ``seq`` is the last message they had in front of them when they were
     asked: one that came while the question was open stays, and is new to them. Without it, everything up to now. What
     was hidden before stays hidden. The others keep the chat as it is."""
+    from app.core.models import ChatMember
     conv, member = membership(db, conversation_id, me.id)
     last = int(conv.last_seq or 0)
-    upto = last if seq is None else max(int(member.cleared_seq or 0), min(int(seq), last))
-    member.cleared_seq = upto
-    member.last_read_seq = max(member.last_read_seq or 0, upto)
-    member.cleared_at = datetime.utcnow()
+    upto = last if seq is None else min(int(seq), last)
+    cleared, read = ChatMember.cleared_seq, ChatMember.last_read_seq
+    there = _marks(db, member).update({cleared: _greater(cleared, upto), read: _greater(read, upto),
+                                       ChatMember.cleared_at: datetime.utcnow()}, synchronize_session=False)
+    if not there:                                                   # taken out of it since it was read
+        db.rollback()
+        raise ChatError(404, NOT_FOUND)
     db.commit()
 
 
@@ -892,22 +895,31 @@ def mark_read(db, me, conversation_id, seq) -> int:
 def read_up_to(db, me, conversation_id, seq) -> tuple:
     """``(the seq read up to now, whether it moved)``: the mark only moves forward, never past the last message. The
     others are told only when it moved, so repeating a read tells nobody anything."""
+    from app.core.models import ChatMember
     conv, member = membership(db, conversation_id, me.id)
     try:
         seq = int(seq)
     except (TypeError, ValueError):
         raise ChatError(400, "seq is a number.")
     seq = max(0, min(seq, int(conv.last_seq or 0)))
-    moved = seq > (member.last_read_seq or 0)
-    if moved:
-        member.last_read_seq = seq
-        try:
-            db.commit()
-        except StaleDataError:                                      # taken out of it since it was read
-            db.rollback()
-            membership(db, conversation_id, me.id)                  # refuses, as anyone who is not in it
-            raise
-    return int(member.last_read_seq or 0), moved
+    if seq <= (member.last_read_seq or 0):
+        return int(member.last_read_seq or 0), False
+    moved = bool(_marks(db, member).filter(ChatMember.last_read_seq < seq)
+                 .update({ChatMember.last_read_seq: seq}, synchronize_session=False))
+    db.commit()
+    if not moved:           # further by now, by another page of theirs; or taken out of it, refused as anyone outside
+        db.expire(member)
+        _conv, member = membership(db, conversation_id, me.id)
+        seq = int(member.last_read_seq or 0)
+    return seq, moved
+
+
+def _marks(db, member):
+    """The row of ``member``, for moving its marks in the database itself: another page of the same person may move them
+    in the same moment, and a mark written as it was read a moment before would set that one back."""
+    from app.core.models import ChatMember
+    return db.query(ChatMember).filter(ChatMember.conversation_id == member.conversation_id,
+                                       ChatMember.user_id == member.user_id)
 
 
 def _floor(member) -> int:
@@ -1112,7 +1124,8 @@ def people_of(db, conversation_id):
 
 
 def _greater(a, b):
-    """The greater of two integer columns, in any database (PostgreSQL's GREATEST is not SQLite's)."""
+    """The greater of an integer column and another, or a number, in any database (PostgreSQL's GREATEST is not
+    SQLite's)."""
     from sqlalchemy import case
     return case((a >= b, a), else_=b)
 
