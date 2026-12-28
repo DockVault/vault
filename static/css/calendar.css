@@ -296,14 +296,14 @@
     .cal-body { grid-template-columns: minmax(0, 1fr); }
     .cal-mini, .cal:not(.has-side) .cal-side, .cal-side:has(> .cal-beside:empty) { display: none; }
 }
-@media (min-width: 641px) and (max-width: 900px) {
-    .cal-bar h2 { flex: 1 1 60%; order: -2; margin: 0; }
-    .cal-bar .cal-new { order: -1; margin-left: auto; }
-}
-/* the classic look's side menu is wider */
-@media (min-width: 641px) and (max-width: 1380px) {
-    html:not([data-ui]) .cal-bar h2 { flex: 1 1 60%; order: -2; margin: 0; }
-    html:not([data-ui]) .cal-bar .cal-new { order: -1; margin-left: auto; }
+/* where one row has no room for it all, however short its words */
+.cal-bar.is-two h2 { flex: 1 1 60%; order: -2; margin: 0; }
+.cal-bar.is-two .cal-new { order: -1; margin-left: auto; }
+.cal-bar.is-two::before { content: ""; flex: 0 0 100%; margin-bottom: calc(-1 * var(--space-sm)); }
+/* the classic look's side menu and letters are wider */
+@media (min-width: 1280px) and (max-width: 1439px) {
+    html:not([data-ui]) .cal-bar { gap: .35rem; }
+    html:not([data-ui]) .cal-bar h2 { font-size: var(--text-xl); }
 }
 @media (max-width: 640px) {
     .cal-bar { gap: .4rem; }

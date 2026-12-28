@@ -601,6 +601,50 @@ def test_nothing_runs_off_the_side_or_is_cut(opened, skin, width, height):
         assert page.evaluate(LOOK) == {"sideways": 0, "over": [], "hours": 0}, view
 
 
+ROWS = """() => {
+    const bar = document.querySelector('.cal-bar');
+    const rows = [];
+    for (const n of [...bar.children].sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)) {
+        const r = n.getBoundingClientRect();
+        const row = rows.find((one) => r.top < one.bottom && r.bottom > one.top);
+        if (row) row.names.push(n);
+        else rows.push({ top: r.top, bottom: r.bottom, names: [n] });
+    }
+    const left = (n) => n.getBoundingClientRect().left;
+    return rows.map((row) => row.names.sort((a, b) => left(a) - left(b)).map((n) => n.innerText.trim()
+        || n.getAttribute('aria-label') || n.className));
+}"""
+
+
+@pytest.mark.parametrize("skin", ["v2", "v1"])
+def test_new_event_stands_beside_the_heading(opened, skin):
+    """Alone in a second row it looks like a mistake, and the week of the new year has the longest heading of all.
+    Mutations: the names of the months are never shorter; the shorter ones stay where there is room again; the two rows
+    of a narrow window are a matter of its width and not of what fits: caught."""
+    page = opened(1920)
+    show(page, [], skin=skin, now="2026-12-28T11:22", view="week")
+    heading = page.locator(".cal-bar h2")
+    long = re.compile(r"^28 December 2026 ?– ?3 January 2027 Week 53$")
+    expect(heading).to_have_text(long)
+    for width in (1440, 1366, 1280):
+        page.set_viewport_size({"width": width, "height": 860})
+        for view in ("work", "week", "day"):
+            page.evaluate("(view) => views.show(view, '2026-12-28')", view)
+            page.wait_for_function(f"() => ({ROWS})().length === 1")
+            assert page.evaluate(ROWS)[0][-1] == "New event", (width, view)
+        page.evaluate("() => views.show('week', '2026-12-28')")
+        expect(heading).to_contain_text(re.compile(r"28 Dec(ember)? 2026 ?– ?3 Jan(uary)? 2027"))
+    # Too narrow for one: the heading, all of it, and the button first, then what goes through the days.
+    page.set_viewport_size({"width": 1024, "height": 860})
+    page.wait_for_function(f"() => ({ROWS})().length === 2")
+    rows = page.evaluate(ROWS)
+    assert len(rows[0]) == 2 and rows[0][1] == "New event" and "Today" in rows[1], rows
+    expect(heading).to_have_text(long)
+    page.set_viewport_size({"width": 1920, "height": 860})
+    page.wait_for_function(f"() => ({ROWS})().length === 1")
+    expect(heading).to_have_text(long)
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("skin", ["v2", "v1"])
 def test_no_button_wears_the_frame_of_the_browser(opened, skin, theme):

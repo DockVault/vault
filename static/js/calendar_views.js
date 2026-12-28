@@ -255,15 +255,16 @@
             for (const d of [day.slice(8), '30', '29', '28']) if (T.isDay(there + d)) return there + d;
             return day;
         }
-        function title() {
+        function title(short = false) {
             const v = view();
+            const month = short ? 'short' : 'long';
             if (v === 'month' || v === 'agenda') return dayText(S.day, { month: 'long', year: 'numeric' });
             if (v === 'day') {
                 return dayText(S.day, NARROW.matches ? { weekday: 'short', day: 'numeric', month: 'long' }
-                    : { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+                    : { weekday: month, day: 'numeric', month, year: 'numeric' });
             }
             const d = days();
-            const dates = format({ day: 'numeric', month: 'long', year: 'numeric' });
+            const dates = format({ day: 'numeric', month, year: 'numeric' });
             return dates.formatRange(noon(d[0]), noon(d[d.length - 1]));
         }
 
@@ -271,8 +272,9 @@
 
         function drawBar() {
             const v = view();
-            const heading = el('h2', '', title());
+            const heading = el('h2');
             heading.tabIndex = -1;
+            heading.append(el('span', '', title()));
             if (v === 'work' || v === 'week') heading.append(' ', el('small', '', `Week ${T.weekNumber(S.day)}`));
             const what = { day: 'day', month: 'month' }[v] || 'week';
             const steps = el('span', 'cal-step');
@@ -306,6 +308,27 @@
                 n.append(icon('plus'), el('span', '', NARROW.matches ? 'New' : 'New event'));
                 bar.append(n);
             }
+        }
+        // One row, as long as its words can be shorter: the names of the months first, then without the week's number.
+        // A window that is too narrow for that has two rows, and room for all of it. (A phone has rows of its own.)
+        function fitBar() {
+            const heading = bar.querySelector('h2');
+            const [said, week] = heading.children;
+            const isOne = () => [...bar.children].every((n) =>
+                n.getBoundingClientRect().top < heading.getBoundingClientRect().bottom);
+            const say = (short, bare) => {
+                said.textContent = title(short);
+                if (week) week.hidden = bare;
+            };
+            bar.classList.remove('is-two');
+            say(false, false);
+            if (!bar.clientWidth || NARROW.matches || isOne()) return;
+            say(true, false);
+            if (isOne()) return;
+            say(true, true);
+            if (isOne()) return;
+            say(false, false);
+            bar.classList.add('is-two');
         }
 
         // ---- days in a table: the small month, and the month ----
@@ -817,6 +840,7 @@
             if (NARROW.matches && v !== 'month') parts.unshift(strip());
             main.replaceChildren(...parts);
             stops();
+            fitBar();
             fit();
             fitAllTimes();
             drawHeld();
@@ -1212,9 +1236,15 @@
             refitting = requestAnimationFrame(() => { if (!S.held) fit(); });
         };
         // The menu beside it opens and closes, the page is shown after it was drawn, or its letters arrive late.
-        const wide = new ResizeObserver(fitAllTimes);
+        const fitWords = () => {
+            const was = bar.offsetHeight;
+            fitBar();
+            if (bar.offsetHeight !== was) refit();
+            fitAllTimes();
+        };
+        const wide = new ResizeObserver(fitWords);
         wide.observe(main);
-        document.fonts.addEventListener('loadingdone', fitAllTimes);
+        document.fonts.addEventListener('loadingdone', fitWords);
         const crossed = () => draw();
         const swallow = (e) => { if (S.swallow) { e.stopPropagation(); e.preventDefault(); } };
         const pressed = () => { S.swallow = false; };
@@ -1222,7 +1252,7 @@
         function stopAll() {
             clearInterval(timer);
             wide.disconnect();
-            document.fonts.removeEventListener('loadingdone', fitAllTimes);
+            document.fonts.removeEventListener('loadingdone', fitWords);
             window.removeEventListener('resize', refit);
             NARROW.removeEventListener('change', crossed);
             root.removeEventListener('click', swallow, true);
