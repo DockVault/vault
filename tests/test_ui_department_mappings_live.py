@@ -76,7 +76,7 @@ def test_a_department_no_mapping_names_is_deleted_as_before(page: Page, admin_cr
     page.click("#group-delete-btn")
     message = page.locator("#confirm-modal-message")
     expect(page.locator("#confirm-modal")).to_be_visible(timeout=8000)
-    expect(message).to_contain_text("Members are kept; any sub-groups move up to its parent.")
+    expect(message).to_contain_text("Its members keep their accounts. The departments in it move up to its parent.")
     expect(message).not_to_contain_text("single sign-on group mapping")
     page.click("#confirm-modal-confirm-btn")
     toast = page.locator("#toast-container")

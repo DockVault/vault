@@ -352,11 +352,11 @@ def test_rename_and_delete_from_the_heading(page: Page, person):
     ask.get_by_role("button", name="Cancel").click()
     expect(page.get_by_role("region", name="Accounts 2 vaults")).to_be_visible()
     page.get_by_role("button", name="Delete the group Accounts").click()
-    ask.get_by_role("button", name="Delete group").click()
+    ask.get_by_role("button", name="Delete", exact=True).click()
     expect(page.get_by_role("region", name="No group 2 vaults")).to_be_visible()
     # The last one: without a group the list is what it was, and the switch has nothing to do.
     page.get_by_role("button", name="Delete the group Travel").click()
-    ask.get_by_role("button", name="Delete group").click()
+    ask.get_by_role("button", name="Delete", exact=True).click()
     expect(page.locator(GROUPS)).to_have_count(0)
     expect(page.locator("#vaults-list > .vault-card")).to_have_count(4)
     expect(page.locator("#vault-groups-switch")).to_be_hidden()
@@ -403,7 +403,7 @@ def test_a_group_changed_on_another_device_is_shown_as_it_is_now(page: Page, per
         page.fill("#vault-group-name", "Trips")
         page.keyboard.press("Enter")
     else:
-        page.locator("#confirm-modal").get_by_role("button", name="Delete group").click()
+        page.locator("#confirm-modal").get_by_role("button", name="Delete", exact=True).click()
     expect(page.locator(".toast")).to_contain_text("The group Travel was changed or deleted on another device.")
     expect(page.locator(DIALOG)).to_have_count(0)
     assert _names(page) == ["Beta", "Holidays", "No group"]

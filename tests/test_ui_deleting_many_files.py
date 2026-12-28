@@ -74,7 +74,8 @@ def test_all_of_a_long_folder_goes_in_a_few_requests(page: Page, folder, vault):
     page.locator("#files-select-all").check()
     page.click("#files-bulk-delete")
     question = page.locator("#confirm-modal")
-    expect(question).to_contain_text("Delete 3,000 selected files? This cannot be undone.")
+    expect(question.locator("h3")).to_have_text("Delete 3,000 selected files?")
+    expect(question.locator("#confirm-modal-message")).to_have_text("This cannot be undone.")
     vault.held, vault.most = True, 200                       # the vault has time for 200 of the 500
     page.click("#confirm-modal-confirm-btn")
     row = page.locator(ROW)

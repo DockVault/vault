@@ -375,7 +375,7 @@ window.VaultGroups = (function () {
     async function remove(name) {
         const n = vaults().filter((v) => groupOf(v) === name).length;
         const stay = n === 1 ? 'Its vault stays, in no group.' : `Its ${n} vaults stay, in no group.`;
-        if (!await showConfirm(`Delete the group "${name}"? ${stay}`, 'Delete group', null, 'Delete group')) {
+        if (!await showConfirm(stay, `Delete the group "${name}"?`, null, 'Delete')) {
             setTimeout(() => landIfLost(null, name), 0);     // once the question has given the focus back
             return;
         }

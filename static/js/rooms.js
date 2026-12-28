@@ -1739,7 +1739,7 @@
         const { turn } = R;
         const ok = await sure(room, (roomName, name) => ({
             text: `Delete "${name}" from "${roomName}"? Its messages and its files go with it.`,
-            title: 'Delete channel', act: 'Delete',
+            title: 'Delete this channel?', act: 'Delete',
         }), channel);
         if (!ok) return;
         try {
@@ -2198,7 +2198,7 @@
     async function deleteVault(room, v) {
         const ok = await sure(room, (roomName) => ({
             text: `Delete "${v.name}" and every file in it from "${roomName}"?`,
-            title: 'Delete room vault', act: 'Delete',
+            title: 'Delete this vault?', act: 'Delete',
         }));
         if (!ok) return;
         try {
@@ -2574,7 +2574,7 @@
             text: `Erase "${roomName}" now: its channels and what was written in them, its files, `
                 + 'its invitations and who was in it. Its name, dates and admins stay for the record. The guests\' '
                 + 'accounts stay until an administrator removes them.',
-            title: 'Delete the room', typed: roomName, act: 'Erase it',
+            title: 'Delete this room?', typed: roomName, act: 'Erase it',
         }));
         if (!ok) return;
         try {

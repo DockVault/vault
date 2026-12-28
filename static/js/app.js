@@ -1098,6 +1098,18 @@ function showInfo(message) {
 // CONFIRMATION MODAL
 // ============================================================================
 
+// "1 link", "1,204 links": how many, with the word for it.
+function howMany(n, one, many = one + 's') {
+    return `${Number(n).toLocaleString()} ${Number(n) === 1 ? one : many}`;
+}
+
+// "7 days", "36 hours", "90 minutes": a time in minutes, in the largest unit that says it whole.
+function howLong(minutes) {
+    const m = Number(minutes);
+    if (m >= 1440 && m % 1440 === 0) return howMany(m / 1440, 'day');
+    return m >= 60 && m % 60 === 0 ? howMany(m / 60, 'hour') : howMany(m, 'minute');
+}
+
 // showConfirm and showPrompt ask in one dialog, one question at a time. The question open in it is answered
 // as cancelled (false, or null) by settleConfirmModal, which also takes its handlers off the dialog's buttons
 // and field. It runs when another question opens there, and at a sign-out (logout): a question left open would
@@ -1112,13 +1124,17 @@ function settleConfirmModal() {
 }
 
 // What the dialog asks, and the word on its button. Every question is written here, so none keeps the word of the
-// one before it ("Delete for me" on New folder).
+// one before it ("Delete for me" on New folder). A button that deletes says so, in red.
 // `problem`: why what was typed before did not do, where the question is asked again. It stands over the field.
 function writeConfirmModal(title, message, act, problem = null) {
     writeConfirmProblem(problem);
     document.getElementById('confirm-modal-title').textContent = title;
     document.getElementById('confirm-modal-message').textContent = message;
-    document.getElementById('confirm-modal-confirm-btn').textContent = act || 'Confirm';
+    const yes = document.getElementById('confirm-modal-confirm-btn');
+    yes.textContent = act || 'Confirm';
+    const deletes = /^(Delete|Erase)\b/.test(act || '');
+    yes.classList.toggle('btn-danger', deletes);
+    yes.classList.toggle('btn-primary', !deletes);
 }
 
 function writeConfirmProblem(problem) {
@@ -1129,7 +1145,7 @@ function writeConfirmProblem(problem) {
 }
 
 // `choice`: an element that stands under the message, a tick with its words (factorsTooChoice).
-function showConfirm(message, title = 'Confirm Action', requireInput = null, confirmLabel = null, choice = null) {
+function showConfirm(message, title = 'Are you sure?', requireInput = null, confirmLabel = null, choice = null) {
     return new Promise((resolve) => {
         const modal = document.getElementById('confirm-modal');
         const inputEl = document.getElementById('confirm-modal-input');
@@ -9425,11 +9441,12 @@ async function cleanupTempCreds(which) {
     });
     if (!targets.length) { showInfo('Nothing to clean up'); return; }
     const label = which === 'both' ? 'expired & used' : which;
-    const confirmed = await showConfirm(`Permanently delete ${targets.length} ${label} credential(s)?`, 'Clean up credentials');
+    const confirmed = await showConfirm('This cannot be undone.',
+        `Delete ${howMany(targets.length, label + ' credential')}?`, null, 'Delete');
     if (!confirmed) return;
     const results = await Promise.allSettled(targets.map(c => apiRequest(`/temp-creds/${c.temp_username}/delete`, { method: 'POST' })));
     const ok = results.filter(r => r.status === 'fulfilled').length;
-    showSuccess(`Deleted ${ok} of ${targets.length} credential(s)`);
+    showSuccess(`Deleted ${ok} of ${howMany(targets.length, 'credential')}`);
     await loadTempCreds();
 }
 
@@ -9438,13 +9455,12 @@ async function invalidateAllActive() {
     const targets = tempCredsAll.filter(c => credStatus(c) === 'active');
     if (!targets.length) { showInfo('No active credentials to invalidate'); return; }
     const confirmed = await showConfirm(
-        `Invalidate ${targets.length} active credential(s)? They can no longer be used for new logins.`,
-        'Invalidate all active'
-    );
+        'Nobody will be able to sign in with them any more.',
+        `Invalidate ${howMany(targets.length, 'active credential')}?`, null, 'Invalidate');
     if (!confirmed) return;
     const results = await Promise.allSettled(targets.map(c => apiRequest(`/temp-creds/${c.temp_username}/deactivate`, { method: 'POST' })));
     const ok = results.filter(r => r.status === 'fulfilled').length;
-    showSuccess(`Invalidated ${ok} of ${targets.length} credential(s)`);
+    showSuccess(`Invalidated ${ok} of ${howMany(targets.length, 'credential')}`);
     await loadTempCreds();
 }
 
@@ -9675,9 +9691,8 @@ async function deactivateTempCred(username) {
 // Delete temp credential
 async function deleteTempCred(username) {
     const confirmed = await showConfirm(
-        `This will permanently remove the credential and terminate any active sessions.`,
-        `Delete credential "${username}"?`
-    );
+        'Whoever is signed in with it is signed out. This cannot be undone.',
+        `Delete the credential "${username}"?`, null, 'Delete');
     if (!confirmed) return;
     
     try {
@@ -12547,17 +12562,13 @@ function showChangePasswordModal(userId) {
 // Delete user
 async function deleteUser(userId, username) {
     const confirmed = await showConfirm(
-        `This action cannot be undone. All user data will be permanently deleted.`,
-        `Delete user "${username}"?`
-    );
+        'All the data of this person is deleted too. This cannot be undone.',
+        `Delete the user "${username}"?`, null, 'Delete');
     if (!confirmed) return;
     
     // Double confirmation for admin users - require typing username
     const typedCorrectly = await showConfirm(
-        `Type "${username}" to confirm deletion:`,
-        'Confirm Deletion',
-        username
-    );
+        `Type "${username}" to go on.`, `Delete the user "${username}"?`, username, 'Delete');
     if (!typedCorrectly) {
         showWarning('Deletion cancelled - username did not match');
         return;
@@ -12953,10 +12964,9 @@ function _groupMappingsText(n) {
 async function deleteGroup(g) {
     const mapped = Number(g.sso_group_mappings) || 0;
     const confirmed = await showConfirm(
-        `Delete department “${g.name}”? Members are kept; any sub-groups move up to its parent.`
+        'Its members keep their accounts. The departments in it move up to its parent.'
             + (mapped > 0 ? ' ' + _groupMappingsText(mapped) : ''),
-        'Delete department?'
-    );
+        `Delete the department "${g.name}"?`, null, 'Delete');
     if (!confirmed) return;
     try {
         const out = await apiRequest(`/groups/${g.id}`, { method: 'DELETE' });
@@ -17173,8 +17183,8 @@ async function sendEmailProfileTest() {
 }
 
 async function deleteEmailProfile(p) {
-    if (!await showConfirm('Delete the sending profile "' + (p.name || '') +
-                 '"? Templates using it will fall back to the default.', 'Delete profile')) return;
+    if (!await showConfirm('Templates that use it go out with the default profile.',
+        `Delete the sending profile "${p.name || ''}"?`, null, 'Delete')) return;
     try {
         await apiRequest('/email/profiles/' + p.id, { method: 'DELETE' });
         await loadEmailProfiles();
@@ -17621,7 +17631,7 @@ async function saveTemplate() {
 }
 
 async function deleteTemplate(t) {
-    if (!await showConfirm('Delete the template "' + (t.name || '') + '"?', 'Delete template')) return;
+    if (!await showConfirm('This cannot be undone.', `Delete the template "${t.name || ''}"?`, null, 'Delete')) return;
     try {
         await apiRequest('/email/templates/' + t.id, { method: 'DELETE' });
         if (_editingTemplateId === t.id) closeTemplateEditor();
@@ -20203,8 +20213,8 @@ async function bulkDeleteFiles() {
     const number = (n) => n.toLocaleString();
     const what = `${folders.length ? 'item' : 'file'}${items.length > 1 ? 's' : ''}`;
     const all = `${number(items.length)} ${what}`;
-    const ok = await showConfirm(`Delete ${number(items.length)} selected ${what}?${
-        folders.length ? ' A folder goes with everything in it.' : ''} This cannot be undone.`, 'Confirm Delete');
+    const ok = await showConfirm(`${folders.length ? 'A folder goes with everything in it. ' : ''}This cannot be undone.`,
+        `Delete ${number(items.length)} selected ${what}?`, null, 'Delete');
     if (!ok || !mayChangeVault(vault, 'delete from it')) return;
     const key = state.vaultKeyOf(vault.id);
     let files = items.filter(i => i.type !== 'folder').map(i => i.id);
@@ -24754,11 +24764,8 @@ async function renameVaultItem(itemId, currentName, type) {
 async function deleteVaultItem(itemId, itemName, type) {
     const vault = state.currentVault;
     const confirmed = await showConfirm(
-        type === 'folder'
-            ? `Delete the folder "${itemName}" and everything inside it? This cannot be undone.`
-            : `Are you sure you want to delete "${itemName}"?`,
-        'Confirm Delete'
-    );
+        `${type === 'folder' ? 'Everything in it is deleted too. ' : ''}This cannot be undone.`,
+        `Delete the ${type === 'folder' ? 'folder' : 'file'} "${itemName}"?`, null, 'Delete');
     if (!confirmed || !mayChangeVault(vault, 'delete from it')) return;
 
     try {
@@ -30254,9 +30261,8 @@ async function deleteVault(vaultId) {
     const vault = isOpenVault({ id: vaultId }) ? state.currentVault
         : (state.allVaults || []).find(v => v.id === vaultId);
     const confirmed = await showConfirm(
-        'This action cannot be undone. All files and settings will be permanently deleted.',
-        vault && vault.name ? `Delete the vault "${vault.name}"?` : 'Delete this vault?'
-    );
+        'Its files and settings are deleted too. This cannot be undone.',
+        vault && vault.name ? `Delete the vault "${vault.name}"?` : 'Delete this vault?', null, 'Delete');
     if (!confirmed) return;
 
     // The real route is POST /vaults/{id}/delete (there is no DELETE /vaults/{id}). A vault with a password asks for
@@ -30617,7 +30623,8 @@ function renderAdminNoteLinks(data) {
 }
 
 async function adminRevokeNoteLink(id) {
-    const ok = await showConfirm('Revoke this public link? Anyone holding it will no longer be able to open it.');
+    const ok = await showConfirm('Nobody will be able to open it any more.',
+        'Revoke this public link?', null, 'Revoke');
     if (!ok) return;
     try {
         await apiRequest('/admin/note-links/' + id + '/revoke', { method: 'POST' });
@@ -30627,7 +30634,8 @@ async function adminRevokeNoteLink(id) {
 }
 
 async function adminRevokeAllNoteLinks() {
-    const ok = await showConfirm('Revoke ALL currently-active public links across every user? This cannot be undone.');
+    const ok = await showConfirm('Nobody will be able to open any of them. This cannot be undone.',
+        'Revoke the public links of everybody?', null, 'Revoke all');
     if (!ok) return;
     try {
         const r = await apiRequest('/admin/note-links/revoke-all', { method: 'POST' });
@@ -30832,7 +30840,8 @@ async function saveNoteLinkTag() {
 }
 
 async function deactivateNoteLinkTag(tag) {
-    const ok = await showConfirm(`Deactivate note-link tag "${tag.name}"? New links can't use it; existing links keep their policy.`);
+    const ok = await showConfirm('New links cannot use it. Links that are there keep its rules.',
+        `Deactivate the tag "${tag.name}"?`, null, 'Deactivate');
     if (!ok) return;
     try { await apiRequest('/note-link-tags/' + tag.id, { method: 'DELETE' }); showSuccess('Tag deactivated'); await loadNoteLinkTags(); }
     catch (e) { showError((e && e.message) || 'Could not deactivate the tag'); }
@@ -31349,7 +31358,8 @@ function _copyLinkOrShowIt(url, wanted = () => true) {
 }
 
 async function revokeNoteLink(id) {
-    const ok = await showConfirm('Revoke this link? Anyone holding it will no longer be able to open it.');
+    const ok = await showConfirm('Nobody will be able to open it any more.',
+        'Revoke this link?', null, 'Revoke');
     if (!ok) return;
     try {
         await apiRequest('/note-links/' + id + '/revoke', { method: 'POST' });
@@ -31359,7 +31369,8 @@ async function revokeNoteLink(id) {
 }
 
 async function deleteNoteLink(id) {
-    const ok = await showConfirm('Delete this link for good? Nobody can read the note with it any more.');
+    const ok = await showConfirm('Nobody will be able to read the note with it. This cannot be undone.',
+        'Delete this link?', null, 'Delete');
     if (!ok) return;
     try {
         await apiRequest('/note-links/' + id, { method: 'DELETE' });
@@ -31594,7 +31605,7 @@ async function toggleNoteFavorite(id, on) {
 }
 
 async function deleteNoteItem(id, title) {
-    const ok = await showConfirm(`Delete note "${title || 'Untitled'}"? This cannot be undone.`);
+    const ok = await showConfirm('This cannot be undone.', `Delete the note "${title || 'Untitled'}"?`, null, 'Delete');
     if (!ok) return;
     try { await apiRequest('/notes/' + id, { method: 'DELETE' }); showSuccess('Note deleted'); await loadNotes(); }
     catch (e) { showError((e && e.message) || 'Could not delete the note'); }
@@ -32217,14 +32228,15 @@ function renderMyPublicLinks(links) {
 }
 
 async function revokeMyPublicLink(id) {
-    const ok = await showConfirm('Revoke this public link? Anyone holding it can no longer download.');
+    const ok = await showConfirm('Nobody can download with it any more.', 'Revoke this public link?', null, 'Revoke');
     if (!ok) return;
     try { await apiRequest('/public-links/' + id + '/revoke', { method: 'POST' }); showSuccess('Link revoked'); await loadMyPublicLinks(); }
     catch (e) { showError((e && e.message) || 'Could not revoke the link'); }
 }
 
 async function deleteMyPublicLink(id) {
-    const ok = await showConfirm('Delete this public link record? This cannot be undone.');
+    const ok = await showConfirm('Nobody can open it any more, and it leaves this list. This cannot be undone.',
+        'Delete this link?', null, 'Delete');
     if (!ok) return;
     try { await apiRequest('/public-links/' + id, { method: 'DELETE' }); showSuccess('Link deleted'); await loadMyPublicLinks(); }
     catch (e) { showError((e && e.message) || 'Could not delete the link'); }
@@ -32289,14 +32301,15 @@ function renderAdminPublicLinks(data) {
 }
 
 async function adminRevokePublicLink(id) {
-    const ok = await showConfirm('Revoke this public link? Anyone holding it will no longer be able to download.');
+    const ok = await showConfirm('Nobody can download with it any more.', 'Revoke this public link?', null, 'Revoke');
     if (!ok) return;
     try { await apiRequest('/admin/public-links/' + id + '/revoke', { method: 'POST' }); showSuccess('Link revoked'); await loadAdminPublicLinks(); }
     catch (e) { showError((e && e.message) || 'Could not revoke the link'); }
 }
 
 async function adminRevokeAllPublicLinks() {
-    const ok = await showConfirm('Revoke ALL currently-active public file/folder links across every user? This cannot be undone.');
+    const ok = await showConfirm('Nobody can download with any of them any more. This cannot be undone.',
+        'Revoke the public links of everybody?', null, 'Revoke all');
     if (!ok) return;
     try {
         const r = await apiRequest('/admin/public-links/revoke-all', { method: 'POST' });
@@ -32780,8 +32793,8 @@ async function revokeReceiver(id, status, goes) {
     // Not for a link that had ended: revoking it changes nothing for its files.
     const move = Number(keep) > 0 && !_linkHadEnded(status) && typeof _rcMainVault !== 'undefined' && _rcMainVault
         ? ' To keep them, press Move to my vault first.' : '';
-    const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. '
-        + _revokedFilesWords(keep, true, status, goes) + move);
+    const ok = await showConfirm('It takes no more uploads. ' + _revokedFilesWords(keep, true, status, goes) + move,
+        'Revoke this upload link?', null, 'Revoke');
     if (!ok) return;
     try {
         const out = await apiRequest('/receivers/' + id + '/revoke', { method: 'POST' });
@@ -33294,7 +33307,8 @@ async function saveReceiverTag() {
 }
 
 async function deactivateReceiverTag(tag) {
-    const ok = await showConfirm(`Deactivate upload-link tag "${tag.name}"? New links can't use it; existing links keep their policy.`);
+    const ok = await showConfirm('New links cannot use it. Links that are there keep its rules.',
+        `Deactivate the tag "${tag.name}"?`, null, 'Deactivate');
     if (!ok) return;
     try { await apiRequest('/receiver-tags/' + tag.id, { method: 'DELETE' }); showSuccess('Tag deactivated'); await loadReceiverTags(); }
     catch (e) { showError((e && e.message) || 'Could not deactivate the tag'); }
@@ -33365,8 +33379,8 @@ function renderAdminReceivers(data) {
 async function adminRevokeReceiver(id, status, goes) {
     await settingsKnown();
     const keep = (currentSettings || {}).receiver_keep_days_after_close;
-    const ok = await showConfirm('Revoke this upload link? It stops accepting uploads. '
-        + _revokedFilesWords(keep, false, status, goes));
+    const ok = await showConfirm('It takes no more uploads. ' + _revokedFilesWords(keep, false, status, goes),
+        'Revoke this upload link?', null, 'Revoke');
     if (!ok) return;
     try {
         const out = await apiRequest('/admin/receivers/' + id + '/revoke', { method: 'POST' });

@@ -127,7 +127,7 @@ out({{ confirms, toasts, asked }});
 """)
 
 
-KEPT = "Delete department “Sales”? Members are kept; any sub-groups move up to its parent."
+KEPT = "Its members keep their accounts. The departments in it move up to its parent."
 
 
 def test_the_question_before_a_deletion_says_the_mappings_go_with_the_department():

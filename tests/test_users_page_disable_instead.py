@@ -155,7 +155,7 @@ await deleteUser('u-cy', 'cy');
 def test_without_may_disable_the_refusal_is_shown_and_no_button_is_offered(held):
     """Mutation: the button offered whatever may_disable says: caught."""
     got = _node(f"answers['POST /users/u-cy/delete'] = refused({held});\nawait deleteUser('u-cy', 'cy');\n" + SEEN)
-    assert [c["label"] for c in got["confirms"]] == [None, None], "only the two confirmations of the deletion"
+    assert [c["label"] for c in got["confirms"]] == ["Delete", "Delete"], "only the two confirmations of the deletion"
     assert [a["method"] for a in got["asked"]] == ["POST"]
     assert got["toasts"] == [["error", "Failed to delete user: " + REFUSAL]] and got["listed"] == 0
 

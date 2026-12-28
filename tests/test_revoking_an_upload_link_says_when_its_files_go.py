@@ -37,7 +37,7 @@ _FUNCTIONS = ("refreshReceiverAvailability", "_askReceiverPolicy", "_showReceive
               "_linkHadEnded", "_revokedFilesWords", "_revokedSaid", "revokeReceiver", "adminRevokeReceiver",
               "settingsKnown",
               "limitsFromHost")
-ASKED = "Revoke this upload link? It stops accepting uploads. "
+ASKED = "It takes no more uploads. "
 OWNERS_KEPT = "The files already received stay in its vault."
 ADMINS_KEPT = "Received files stay in its vault."
 GOES = " Once nothing is left in its vault, the vault is deleted, and the link with it."
