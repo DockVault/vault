@@ -197,6 +197,14 @@ newest.
 - **Lock what must not change from the admin panel** with `SETTINGS_LOCKED_KEYS` (a key, or a group). The
   compliance settings are set in `.env` only. The groups `sso` and `webauthn` act differently: see
   [Sign-in](#sign-in-passkeys-and-single-sign-on).
+- **Know what a file from a stranger can do.** Over an upload link people without an account send files, and whoever
+  opens one sees it in a preview. The preview runs nothing out of a file. A PDF is the special case, since the browser's
+  own viewer shows it. Firefox's viewer runs in a sandbox, where a PDF's scripts and forms do nothing. Chrome and Edge
+  do not start theirs in one, and Safari opens a PDF in a tab, so for these the page reads the whole PDF first, on the
+  person's own device. It does not show a PDF with a script, a form that sends, or anything that starts, loads or opens
+  something, nor one that is encrypted, damaged where that matters, or too long to check. Links, attached files and
+  plain forms stay, and so do signatures. A check that finds nothing is no scan for malware, and it does not cover a
+  file somebody downloads: there the program that opens it decides what the file may do.
 - **Keep the images current** with `dockvault.py update`, and read the upgrade notes of each release.
 
 ### When the vault answers everybody "Too many requests"
