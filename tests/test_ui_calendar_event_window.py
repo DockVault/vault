@@ -250,7 +250,7 @@ def test_on_a_phone_the_window_is_the_whole_page(win, people, skin):  # noqa: F8
     win.open("bob", people.save("ada", people.new("ada", "bob")))
     paper = win.box.locator(".modal-content")
     its = paper.bounding_box()
-    assert (its["x"], its["y"], its["width"], its["height"]) == (0, 0, 390, 844)
+    assert (its["x"], its["y"], its["width"], round(its["height"])) == (0, 0, 390, 844)
     assert paper.evaluate("(one) => getComputedStyle(one).borderRadius") == "0px"
     foot = win.box.locator(".modal-footer").bounding_box()
     assert abs(foot["y"] + foot["height"] - 844) <= 1

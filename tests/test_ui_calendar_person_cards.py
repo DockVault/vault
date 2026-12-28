@@ -49,6 +49,11 @@ def cards(people):  # noqa: F811
         page.evaluate("(whose) => { window.whose = whose; }", {id_: who for who, id_ in people.id.items()})
         here = Page(people, name)
         page.evaluate(CARD)
+        if page.context.browser.browser_type.name == "webkit":
+            # WebKit draws no picture from memory on a page the test itself serves (it does on a vault:
+            # tests/test_ui_profile_photo.py), so it is given the same picture by its bytes.
+            page.evaluate("(dot) => { URL.createObjectURL = () => 'data:image/png;base64,' + dot; }",
+                          base64.b64encode(DOT).decode())
         photos = []
         page.route("**/people/*/photo/*", lambda route: (photos.append(route.request.url.split("/")[-1]),
                                                          route.fulfill(body=DOT, content_type="image/png")))

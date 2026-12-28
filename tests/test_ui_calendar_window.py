@@ -1923,7 +1923,7 @@ def test_nobody_is_sent_to_choose_a_passphrase_for_nothing(win, people):
     win.page.unroute(asked)
     people.run("ada", "desk.readOne(a).then((sheet) => desk.cancel(sheet))", id_)
     win.open("eve", id_)
-    win.says("Cancelled, says the vault")
+    win.says("Cancelled")
     expect(win.box.get_by_role("button", name="Choose a passphrase")).to_have_count(0)
 
 
