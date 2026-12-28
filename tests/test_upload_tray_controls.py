@@ -1552,7 +1552,8 @@ def test_a_commit_that_reports_parts_missing_is_retried_in_the_slot_it_holds_and
     # Bounded: three refills, then a row the user can act on -- never left 'completing'.
     always = out["always"]
     assert always["log"] == [COMPLETE, PUT, COMPLETE, PUT, COMPLETE, PUT, COMPLETE], always
-    assert always["o"]["status"] == "error" and always["o"]["error"].startswith("The server kept reporting parts"), always
+    assert always["o"]["status"] == "error", always
+    assert always["o"]["error"] == "This upload stopped before it was complete. Press Resume to try again.", always
     assert out["activeAfter"] == 0 and out["resumable"] is True
 
 

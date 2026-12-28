@@ -21216,7 +21216,7 @@ async function zkRestoreFromRecoveryKey(kitText) {
     // Fast pre-check on the kit's ASSERTED public key (untrusted metadata — a nicety so an
     // obviously-wrong kit is rejected before asking for the recovery passphrase).
     if (kit.public_key && kit.public_key.trim() !== pub.public_key.trim()) {
-        throw new Error('This recovery file is for a different account or keypair.');
+        throw new Error('This recovery file belongs to another account or to another encryption key.');
     }
     const rec = await step(() => showPrompt('Enter the RECOVERY passphrase for this recovery file.', 'Restore access', { password: true }));
     if (rec === null) throw new Error('Cancelled.');
@@ -21595,7 +21595,8 @@ async function zkGetVaultDek(vaultId, keyVersion = null, opts = null) {
         // Downgrade defense: a vault we have seen as hierarchical must never be served a DIRECT
         // key. Refuse loudly rather than fall through (the direct unwrap would fail closed anyway).
         if (zkState.pinnedHier[vaultId]) {
-            throw new Error('This zero-knowledge vault is hierarchical but the server returned a direct key — refusing (possible mode downgrade).');
+            throw new Error('This vault was not opened: its key is not of the kind it had before. '
+                + 'Tell an administrator.');
         }
         // v2 wraps bind the vault, the recipient and the epoch into their transcript. All
         // three come from this response rather than from local state: `recipient_user_id` is
@@ -26845,8 +26846,7 @@ const uploadManager = {
                     // keeps reporting parts missing gets a row the user can act on.
                     it.refills = (it.refills || 0) + 1;
                     if (it.refills > 3) {
-                        throw new Error('The server kept reporting parts of this upload as missing. '
-                                      + 'Resume to try again.');
+                        throw new Error('This upload stopped before it was complete. Press Resume to try again.');
                     }
                     it._running = false;   // this run is over; the retry is a run of its own
                     return await this._run(id);
@@ -31286,7 +31286,7 @@ async function revokeNoteLink(id) {
 }
 
 async function deleteNoteLink(id) {
-    const ok = await showConfirm('Delete this link permanently? This removes the shared snapshot.');
+    const ok = await showConfirm('Delete this link for good? Nobody can read the note with it any more.');
     if (!ok) return;
     try {
         await apiRequest('/note-links/' + id, { method: 'DELETE' });

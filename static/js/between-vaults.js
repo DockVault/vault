@@ -453,7 +453,7 @@
         const lately = Date.now() - told < 10 * 1000;
         told = Date.now();
         if (lately) return;
-        showInfo(`${lookers()} can still open older copies of what you moved, such as backups.`);
+        showInfo(`${lookers()} could still open an older copy of what you moved, such as one in a backup.`);
     }
 
     // ---- Bringing them -----------------------------------------------------------------------------------------

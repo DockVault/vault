@@ -351,8 +351,8 @@
             },
             f.zeroKnowledge ? {
                 key: 'zero-knowledge', title: 'Zero-knowledge vaults',
-                text: 'A zero-knowledge vault is encrypted in your browser, so the server never sees its files or '
-                    + 'their names. Only you and the people you add hold its key.',
+                text: 'Only you and the people you add can open the files of a zero-knowledge vault, or read '
+                    + 'their names.',
                 preview: previewZeroKnowledge,
             } : {
                 key: 'encrypted', title: 'Kept encrypted',
