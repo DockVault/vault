@@ -122,7 +122,9 @@ newest.
 - **Keep `ENCRYPTION_KEY` safe, and off the host.** Back it up (a password manager, a safe); never rotate it on a
   vault that holds data.
 - **Terminate TLS in front of the app**, and name your reverse proxy in `TRUSTED_PROXIES` so the audit log and the
-  sign-in limits see real addresses.
+  sign-in limits see real addresses. A browser also needs https (or `localhost`) to save a file over 256 MB: without
+  it, or with `download_sink_policy` set to `buffered`, people read that the file is too large for their browser. Over
+  SFTP an ordinary vault gives it out.
 - **Limit connections and requests for each address in front of the vault,** in the reverse proxy (nginx:
   `limit_conn`, `limit_req`) or the firewall. The vault keeps some places free of any one address, but where everybody
   reaches it through one, such as a proxy or Docker's gateway, it cannot tell one person's connections from another's:
