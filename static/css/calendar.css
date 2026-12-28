@@ -481,7 +481,6 @@
 .cal-suggested { display: grid; gap: .75rem; margin: 0; padding: 0; list-style: none; }
 .cal-suggested > li { display: grid; gap: .5rem; }
 .cal-suggested > li + li { padding-top: .75rem; border-top: 1px solid var(--surface-4); }
-.cal-suggested .person-chip { margin-right: .15rem; vertical-align: middle; }
 /* what is for this person alone stands on a ground of its own */
 .cal-ground { background: var(--surface-1); }
 .cal-heading { display: flex; flex-wrap: wrap; gap: .1rem .6rem; align-items: baseline; }

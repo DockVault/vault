@@ -84,6 +84,35 @@ def _shows(page, name, who):
     expect(name).to_be_focused()
 
 
+# How far below the words after it a name stands, in pixels.
+LOWER = """(chip) => {
+    const bottom = (node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getClientRects()[0].bottom;
+    };
+    return Math.abs(bottom(chip.querySelector('.person-name').firstChild) - bottom(chip.nextSibling));
+}"""
+
+
+def test_in_a_sentence_a_name_stands_on_the_line_of_the_words(people, cards):  # noqa: F811
+    """With a photo, with letters, on the line above the days, in its list, and in the box of the window.
+    Mutation: the name is a box of its own beside the words, in either: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "dan", title="Budget meeting", **MARCH))
+    _suggests(people, "bob", id_, "2027-03-02")
+    page = cards("ada")
+    above = _line(page).get_by_role("button", name="bob suggests another time for Budget meeting")
+    expect(above.locator("img.person-photo")).to_have_count(1)
+    assert above.locator(".person-chip").evaluate(LOWER) < 0.1
+    _suggests(people, "dan", id_, "2027-03-03")
+    people.page.evaluate("() => Calendar.onEvent()")
+    page.event("Budget meeting").click()
+    box = page.window.locator(".cal-suggested .person-chip")
+    expect(box).to_have_count(2)
+    for one in box.all():
+        assert one.evaluate(LOWER) < 0.1
+
+
 def test_in_the_window_of_an_event_every_name_opens_a_card(people, cards):  # noqa: F811
     """Mutations: the names are plain text, the photo is left out on the way: each caught."""
     people.save("ada", people.new("ada", "bob", "dan", title="Budget meeting", **MARCH))

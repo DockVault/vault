@@ -131,6 +131,15 @@ def test_a_name_in_the_bell_opens_the_person_s_card_and_the_rest_of_the_line_its
     assert titles.nth(1).evaluate("(one) => one.firstChild.textContent") == "A vote about the time of an event of "
     assert titles.evaluate_all("(all) => all.map((one) => one.querySelectorAll('[data-card-id]').length)") == [
         1, 1, 0, 1, 0]
+    lower = titles.first.locator(".person-chip").evaluate("""(chip) => {
+        const bottom = (node) => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            return range.getClientRects()[0].bottom;
+        };
+        return Math.abs(bottom(chip.querySelector('.person-name').firstChild) - bottom(chip.nextSibling));
+    }""")
+    assert lower < 0.1, "the name stands on the line of the words beside it"
     expect(titles.locator("img")).to_have_count(0)
     card = page.locator(".person-card")
     name = titles.nth(1).locator("[data-card-id]")
