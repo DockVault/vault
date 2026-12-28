@@ -2,10 +2,13 @@
 
   * the photo's version, for whoever the search names to this caller, by the one function the chats use: nothing for a
     temporary credential, nothing while photos are turned off, nothing beside a name that is withheld;
+  * the full name, only where the person's card (app/core/person_card.py) shows it to the same caller, and only to
+    whoever finds the person by a search or has them as a contact;
   * nobody the search did not find before, and no address, department or number that it did not give;
-  * for every person of an answer at once: a list of fifty asks the database as often as a list of one.
+  * both for every person of an answer at once: a list of fifty asks the database as often as a list of one.
 """
 import json
+import uuid
 
 import pytest
 import sqlalchemy as sa
@@ -16,13 +19,15 @@ set_bare_api_env()
 
 from test_contacts import _befriend, _own, _policy, _raw, _req, town  # noqa: E402,F401
 from test_contacts_reach import cast, ids_as_text  # noqa: E402,F401
-from test_host_accounts import _person, _vault, world  # noqa: E402,F401
-from test_person_card import _department, _room, _root, _share, settings, square  # noqa: E402,F401
+from test_host_accounts import _insert, _person, _vault, world  # noqa: E402,F401
+from test_person_card import (CHOICES, FULL, PHONE, SWITCHES, VIEWERS, _card, _change, _department, _room,  # noqa: E402
+                              _root, _share, settings, square)  # noqa: F401
 from test_profile_photos import _as, _json, _photo, _send  # noqa: E402
 from test_vault_members_shown_as_found import _by_id, _list, members  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
-from app.core import contacts, profile_photo_settings as ps, rooms  # noqa: E402
+from app.core import chat, contacts, person_card, profile_photo_settings as ps, rooms  # noqa: E402
+from app.core import deployment_profile as profile  # noqa: E402
 from app.core import models as m  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -35,15 +40,96 @@ def open_doors(monkeypatch):
     monkeypatch.setattr(ep, "endpoint_permission_denial", lambda db, user, group, kwargs=None: None)
 
 
+def _full_name(w, viewer, person):
+    """The full name a search that found ``person`` gives ``viewer``, or None."""
+    with w.factory() as db:
+        row, = person_card.full_names(db, db.get(m.User, viewer), [{"id": str(person)}])
+    return row.get("full_name")
+
+
+# --------------------------------------------------------------------------- the full name
+
+# Whether a search gives ``viewer`` bob's full name, for each choice of his own: only a contact, and whoever may find
+# strangers by the start of a name. The others have it, where they have it, on the card.
+BY_A_SEARCH = {
+    "an administrator": set(CHOICES),
+    "himself": {"anyone"},
+    "a contact": {"anyone", "contacts"},
+    "a member of his vault, where people are listed": {"anyone"},
+    "a stranger, where people are listed": {"anyone"},
+}
+
+
+@pytest.mark.parametrize("scope", ["deployment", "same_department"])
+@pytest.mark.parametrize("choice", CHOICES)
+@pytest.mark.parametrize("kind", list(VIEWERS))
+def test_a_search_gives_a_full_name_only_where_the_card_shows_it(square, kind, choice, scope):
+    w = square
+    make, mode, _by_choice, _counts = VIEWERS[kind]
+    _policy(w, directory_discovery=mode, directory_search_scope=scope)
+    _change(w, "users", {"id": w.bob}, findable_by=choice)
+    viewer = make(w)
+    given = choice in BY_A_SEARCH.get(kind, ())
+    if scope == "same_department" and kind not in ("an administrator", "a contact"):
+        given = False                           # they share no department with him
+    if kind == "himself":
+        given = None                            # no search finds the caller
+    for switches in SWITCHES:
+        w.show(*switches)
+        on_the_card = _card(w, viewer, w.bob)[1].get("full_name")
+        found = _full_name(w, viewer, w.bob)
+        assert found in (None, on_the_card), (kind, choice, scope, switches)
+        if given is not None:
+            on = given and (switches[0] or kind == "an administrator")
+            assert found == (FULL if on else None), (kind, choice, scope, switches)
+
+
+def test_a_colleague_of_the_same_department_is_found_with_the_full_name(square):
+    w = square
+    _policy(w, directory_discovery="prefix", directory_search_scope="same_department")
+    _change(w, "users", {"id": w.bob}, findable_by="anyone")
+    assert _full_name(w, w.ada, w.bob) is None
+    _department(w, w.ada, w.bob)
+    assert _full_name(w, w.ada, w.bob) == FULL
+
+
+def test_among_strangers_only_a_contact_is_found_with_the_full_name(square, monkeypatch):
+    w = square
+    monkeypatch.setattr(settings, "deployment_profile", profile.PERSONAL)
+    monkeypatch.setattr(settings, "admin_surface", "on_demand")
+    _policy(w, directory_discovery="prefix")
+    _change(w, "users", {"id": w.bob}, findable_by="anyone")
+    assert _full_name(w, w.ada, w.bob) is None
+    _befriend(w, w.ada, w.bob)
+    assert _full_name(w, w.ada, w.bob) == FULL
+
+
+@pytest.mark.parametrize("why", ["a temporary credential", "switched off", "a temporary administrator's account"])
+def test_no_full_name_where_there_is_no_card(square, why):
+    w = square
+    _policy(w, directory_discovery="prefix")
+    _change(w, "users", {"id": w.bob}, findable_by="anyone")
+    assert _full_name(w, w.ada, w.bob) == FULL
+    if why == "switched off":
+        _change(w, "users", {"id": w.bob}, is_active=False)
+    elif why == "a temporary administrator's account":
+        _change(w, "users", {"id": w.bob}, admin_run_id=uuid.uuid4().hex)
+    with w.factory() as db:
+        viewer = db.get(m.User, w.ada)
+        viewer._is_temp_session = why == "a temporary credential"
+        assert person_card.full_names(db, viewer, [{"id": str(w.bob)}]) == [{"id": str(w.bob)}]
+
+
 # --------------------------------------------------------------------------- each search
 
 def _people_of(answer):
     return answer if isinstance(answer, list) else answer["people"]
 
 
-def test_each_search_gives_the_photo_with_the_name(square, open_doors):
-    """The search of the share dialogs, of the chats and at the top, for ada: bob with the photo the chats show her; and
-    cy, who has none, as before."""
+def test_each_search_gives_the_photo_and_the_full_name_with_the_name(square, open_doors):
+    """The search of the share dialogs, of the chats and at the top, for ada: bob, with what his card and the chats
+    show her; and cy, who has neither, as before. The mutation "every search asks for itself" is what the pins of
+    tests/test_profile_photos.py and tests/test_person_details.py are for."""
     w = square
     _policy(w, directory_discovery="prefix")
     _vault(w, w.ada, "ada's")
@@ -54,35 +140,36 @@ def test_each_search_gives_the_photo_with_the_name(square, open_doors):
             assert status == 200, path
             person, = _people_of(answer)
             person.pop("contact", None)
-            assert person == {"id": str(w.bob), "username": "bob", "photo": photo}, path
+            assert person == {"id": str(w.bob), "username": "bob", "photo": photo, "full_name": FULL}, path
             person, = _people_of(_json("GET", path, query=b"q=cy")[1])
             assert set(person) <= {"id", "username", "contact"}, path
         with _as(w, w.ada, temp=True):
             _status, _headers, out = _send("GET", path, query=b"q=bo")
-            assert photo.encode() not in out, path
+            assert photo.encode() not in out and FULL.encode() not in out, path
 
 
-def test_the_people_a_room_offers_come_with_the_photo(square, open_doors):
+def test_the_people_a_room_offers_come_with_the_photo_and_the_full_name(square, open_doors):
     w = square
     _policy(w, directory_discovery="prefix")
     room = _room(w, w.ada, roles=("admin",))
     photo = _photo(w, w.bob)
     with w.factory() as db:
         person, = rooms.people_to_add(db, db.get(m.User, w.ada), room, "bo")["people"]
-    assert person == {"id": str(w.bob), "username": "bob", "photo": photo}
+    assert person == {"id": str(w.bob), "username": "bob", "photo": photo, "full_name": FULL}
 
 
-def test_the_administrators_directory_gives_the_photo(square):
+def test_the_administrators_directory_gives_the_photo_and_the_full_name(square):
     w = square
     root = _root(w)
     photo = _photo(w, w.bob)
+    w.show(full=False)                          # what people see of each other is not what an administrator reads
     with _as(w, root):
         status, answer = _json("GET", "/api/user-management/users", query=b"search=bob&limit=10")
         assert status == 200, answer
         bob, = (u for u in answer if u["username"] == "bob")
-        assert bob["photo"] == photo
+        assert (bob["photo"], bob["full_name"]) == (photo, FULL)
         cy, = (u for u in _json("GET", "/api/user-management/users", query=b"search=cy&limit=10")[1])
-        assert cy["photo"] is None
+        assert (cy["photo"], cy["full_name"]) == (None, None)
         group = _department(w, w.bob, w.cy)
         listed = {p["username"]: p["photo"] for p in _json("GET", f"/groups/{group}")[1]["members"]}
         assert listed == {"bob": photo, "cy": None}
@@ -182,6 +269,7 @@ def test_a_list_of_many_people_asks_the_database_as_often_as_a_list_of_one(squar
     def made(stem, number):
         for i in range(number):
             who = _person(w, f"{stem}{i:02}", email=f"{stem}{i:02}@example.com")
+            _insert(w, "person_details", user_id=who, full_name=f"{stem.title()} {i:02}")
             _photo(w, who, i)
     made("one", 1)
     made("many", 20)
@@ -201,9 +289,21 @@ def test_a_list_of_many_people_asks_the_database_as_often_as_a_list_of_one(squar
     one, first = _statements(w, lambda: ask("one"))
     many, second = _statements(w, lambda: ask("many"))
     assert len(one) == 1 and len(many) >= 8
-    assert all(p["photo"] for p in one + many)
+    assert all(p["photo"] and p["full_name"] for p in one + many)
     assert len(first) == len(second), "a question more for each person"
-    assert sum("FROM person_photos" in s or "JOIN person_photos" in s for s in second) == 1
+    for table in ("person_photos", "person_details"):
+        assert sum(f"FROM {table}" in s or f"JOIN {table}" in s for s in second) == 1, table
+
+
+def test_a_name_that_looks_like_markup_is_answered_as_it_is(square, open_doors):
+    """The page puts names in as text (tests/test_people_row.py): the server changes nothing in one."""
+    w = square
+    _policy(w, directory_discovery="prefix")
+    _change(w, "person_details", {"user_id": w.bob}, full_name="<img src=x onerror=alert(1)>")
+    with w.factory() as db:
+        person, = chat.search_people(db, db.get(m.User, w.ada), "bo")
+    assert person["full_name"] == "<img src=x onerror=alert(1)>"
+    assert PHONE not in json.dumps(person)
 
 
 __all__ = ["_own", "_req", "cast", "ids_as_text", "world"]

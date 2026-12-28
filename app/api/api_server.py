@@ -18071,8 +18071,11 @@ async def search_users(
 
 
 def _found_people(db, viewer, rows) -> list:
-    """What /users/search answers of the accounts it found, (id, username): each with the photo ``viewer`` may have."""
-    return profile_photos.add_to(db, viewer, [{"id": str(uid), "username": name} for uid, name in rows])
+    """What /users/search answers of the accounts it found, (id, username): each with the photo and the full name
+    ``viewer`` may have."""
+    from app.core import person_card
+    found = [{"id": str(uid), "username": name} for uid, name in rows]
+    return person_card.full_names(db, viewer, profile_photos.add_to(db, viewer, found))
 
 
 def _charge_lookup(current_user, request) -> None:

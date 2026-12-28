@@ -1628,11 +1628,13 @@ Full name and phone number:
   invite, until the invitation is accepted or revoked. Whoever holds the link is not shown them.
 - The audit log records that a full name or phone number changed, whose and by whom, never what it was or is. A
   provider's value that is refused (too long, not a number) is noted in the server's log without the value.
-- An account's details are part of an administrator's list of accounts (`GET /users`) and of the person's own account
+- An account's details are part of an administrator's list of accounts (`GET /users`; the full name also of the
+  directory their pickers search, `GET /api/user-management/users`) and of the person's own account
   (`GET /users/me`), which is how a copy of them is taken. A temporary credential is given neither, and with
   `DEPLOYMENT_PROFILE=personal` a temporary administrator neither of anybody but itself.
-- To other people they are shown on the card with a person's details, by four settings in Settings, Accounts & Access,
-  "What people see about each other": `people_see_full_name` (`PEOPLE_SEE_FULL_NAME`, on), `people_see_email`
+- To other people they are shown on the card with a person's details, and the full name also beside the username where a
+  search finds the person (sharing, access to a vault, sending a note, chats, rooms, the search at the top), by four
+  settings in Settings, Accounts & Access, "What people see about each other": `people_see_full_name` (`PEOPLE_SEE_FULL_NAME`, on), `people_see_email`
   (`PEOPLE_SEE_EMAIL`, on), `people_see_phone` (`PEOPLE_SEE_PHONE`, off) and `people_outside_see_details`
   (`PEOPLE_OUTSIDE_SEE_DETAILS`, off: people from outside get no card). They hold no personal data, and a change is
   recorded with its value before and after. A field that is off is in no answer. A person's own choice of who may find

@@ -28,6 +28,10 @@ is not allowed is absent, never empty, and nothing says that something was left 
 - On a deployment whose people may be strangers to each other (DEPLOYMENT_PROFILE=personal), the address and the
   number are off, and a full name is an accepted contact's only, whatever is set.
 
+**The full name in a search.** A search says beside each person it found the full name their card shows the viewer, so
+that two people with names alike can be told apart before one is chosen (``full_names``): never one the card would keep
+back, and none of the other fields.
+
 It never says when somebody signed in, whether they are online, what they hold in vaults the viewer does not see, or
 anything about how their account is protected. An administrator is told an account's role; nobody else is.
 """
@@ -102,15 +106,31 @@ def _shown_somewhere(db, viewer, person_id, terms: _Terms):
         ways = [contacts.contact_exists(viewer.id, User.id), _asked(viewer.id), _owns_a_vault_of(viewer.id),
                 _in_a_chat_with(viewer), _in_a_room_with(viewer), _in_a_share_with(viewer.id), _sent_to(viewer.id),
                 and_(literal(named), _in_a_vault_managed_by(viewer.id))]      # the same statement either way
-        if terms.policy.discovery == contacts.PREFIX and contacts.may_use(viewer) is None:
-            strangers = contacts.same_department(viewer.id) if terms.scope == "same_department" else None
-            ways.append(contacts.visible(viewer.id, terms.policy, strangers=strangers))
-    standing = (User.id == person_id, User.is_active.is_(True), User.admin_run_id.is_(None))
+        if _finds_strangers(viewer, terms):
+            ways.append(_found_by_a_search(viewer, terms))
+    standing = (User.id == person_id, *_standing())
     person = db.query(User).filter(*standing, or_(*[way for way in ways if way is not None])).first()
     if person is not None or terms.outside:
         return person
     wrote = _wrote_in_a_vault_of(db, viewer.id, person_id)
     return db.query(User).filter(*standing).first() if wrote and named else None
+
+
+def _standing() -> tuple:
+    """The conditions that an account is a person's and active, never a temporary administrator's."""
+    from app.core.models import User
+    return User.is_active.is_(True), User.admin_run_id.is_(None)
+
+
+def _finds_strangers(viewer, terms: _Terms) -> bool:
+    """Whether a search finds people for ``viewer`` by the start of a name."""
+    return terms.policy.discovery == contacts.PREFIX and contacts.may_use(viewer) is None
+
+
+def _found_by_a_search(viewer, terms: _Terms, **kw):
+    """The condition that the search by the start of a name finds the account for ``viewer``."""
+    strangers = contacts.same_department(viewer.id) if terms.scope == "same_department" else None
+    return contacts.visible(viewer.id, terms.policy, strangers=strangers, **kw)
 
 
 def _asked(me_id):
@@ -226,6 +246,33 @@ def _sent_to(me_id):
     from app.core.models import Note, SharedItem, User
     return or_(exists().where(SharedItem.sender_id == User.id, SharedItem.holder_id == me_id),
                exists().where(Note.sent_from_user_id == User.id, Note.owner_id == me_id))
+
+
+def full_names(db, viewer, found: list) -> list:
+    """``found``, the rows of a search ``viewer`` made (each with the person's ``id``), with ``full_name`` in those
+    whose card shows it to them as somebody the viewer finds: a contact, or, where people are found by the start of a
+    name, whoever lets anyone find them. A person the viewer knows only another way has it on the card and not here.
+    Two statements, however many were found."""
+    from sqlalchemy import or_
+    from app.core import deployment_profile, run_admins
+    from app.core.admin_power import acts_as_interactive_admin
+    if not found or profile_photos.temporary(viewer):
+        return found
+    ids = [person["id"] for person in found]
+    if acts_as_interactive_admin(viewer):
+        names = person_details.full_names(db, [i for i in ids if not run_admins.details_kept(viewer, i)])
+    else:
+        terms = _terms(db, viewer)
+        if terms.outside or not terms.switches.full_name:
+            return found
+        ways = [contacts.contact_not_hidden(viewer.id, terms.policy)]
+        if _finds_strangers(viewer, terms) and not deployment_profile.is_personal():
+            ways.append(_found_by_a_search(viewer, terms, through_contacts=False))
+        names = person_details.full_names(db, ids, *_standing(), or_(*ways))
+    for person in found:
+        if person["id"] in names:
+            person["full_name"] = names[person["id"]]
+    return found
 
 
 # --------------------------------------------------------------------------- what is on it

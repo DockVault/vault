@@ -746,7 +746,7 @@ def people_to_add(db, me, room_id, text: str = "", *, limit: int = PEOPLE_LISTED
     the username listed (_own_by_name). Answers whether or not the chat is on. Someone from outside, and a member who
     adds nobody, are refused."""
     from sqlalchemy import or_
-    from app.core import contacts
+    from app.core import contacts, person_card
     from app.core.models import RoomMember, User
     room, mine = find(db, me, room_id)
     _need_manager(mine)
@@ -777,7 +777,7 @@ def people_to_add(db, me, room_id, text: str = "", *, limit: int = PEOPLE_LISTED
                         or_(User.username.ilike(like, escape="\\"), contacts.address_matches(me, text)), *base)
                 .order_by(User.username).limit(limit).all())
     people = profile_photos.add_to(db, me, [{"id": str(uid), "username": name} for uid, name in rows])
-    return {"people": people, "discovery": pol.discovery}
+    return {"people": person_card.full_names(db, me, people), "discovery": pol.discovery}
 
 
 def _may_add_own(db, me, target) -> bool:
@@ -2944,7 +2944,7 @@ def hand_over_people(db, me, room_id, text: str = "") -> dict:
     search: HAND_OVER_NARROW).
     Nothing of the room: not whether a person is in it (the administrators see how many are, never who), nor what it
     holds."""
-    from app.core import contacts
+    from app.core import contacts, person_card
     from app.core import credential_changes as cc
     from app.core.models import RoleEnum, RoomMember, User
     _need_deployment_admin(me)
@@ -2976,7 +2976,7 @@ def hand_over_people(db, me, room_id, text: str = "") -> dict:
                  and query.offset(read).limit(1).first() is not None)
     people = profile_photos.add_to(db, me, [{"id": str(u.id), "username": u.username, "email": u.email}
                                             for u in found])
-    return {"people": people, "cut_short": cut_short}
+    return {"people": person_card.full_names(db, me, people), "cut_short": cut_short}
 
 
 def overview(db, me) -> list:

@@ -1,7 +1,7 @@
 """The card with a person's details over HTTP, on the running vault: what a stranger, a contact, a temporary credential,
 somebody from outside and an administrator are given, that every refusal is one answer in words, headers and time, and
-that the lists people read carry neither the full name nor the number. tests/test_person_card.py holds the rule
-offline, tests/test_person_card_pg.py on PostgreSQL."""
+that the lists people read carry neither the full name nor the number, but a search that finds the person, which gives
+the full name. tests/test_person_card.py holds the rule offline, tests/test_person_card_pg.py on PostgreSQL."""
 import time
 import uuid
 
@@ -104,7 +104,7 @@ def test_a_chat_gives_the_name_and_a_temporary_credential_or_somebody_from_outsi
             assert (r.status_code, r.text) == (404, refusal.text)
 
 
-def test_no_list_carries_a_full_name_or_a_number(admin, people):
+def test_a_search_gives_the_full_name_and_no_other_list_does(admin, people):
     _ada, ada = people("ada")
     bob, bob_c = people("bob")
     assert bob_c.patch("/users/me", json={"full_name": NAME, "phone": PHONE}).status_code == 200
@@ -114,7 +114,10 @@ def test_no_list_carries_a_full_name_or_a_number(admin, people):
         given = ada.post(f"/vaults/{vault['id']}/permissions", json={"user_id": bob["id"], "level": "read"})
         assert given.status_code in (200, 201), given.text
         found = bob["_username"][:6]
-        for path in (f"/users/search?q={found}", f"/search?q={found}", "/chat/conversations", "/contacts",
+        for path in (f"/users/search?q={found}", f"/search?q={found}", f"/chat/people?q={found}"):
+            r = ada.get(path)
+            assert NAME in r.text and PHONE not in r.text, path
+        for path in ("/chat/conversations", "/contacts",
                      f"/chat/conversations/{conversation['id']}/messages", f"/vaults/{vault['id']}/permissions",
                      f"/vaults/{vault['id']}", "/vaults", "/users/me", "/shares/mine", "/notes"):
             r = ada.get(path)

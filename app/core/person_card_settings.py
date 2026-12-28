@@ -4,8 +4,9 @@ that reads them is app/core/person_card.py.
 
 - ``people_see_full_name`` (PEOPLE_SEE_FULL_NAME, on), ``people_see_email`` (PEOPLE_SEE_EMAIL, on) and
   ``people_see_phone`` (PEOPLE_SEE_PHONE, off): whether the card with a person's details shows that field to other
-  people. Off: the field is in no answer to them. Administrators see every field, on the Users page and on the card;
-  a temporary one on a personal deployment sees neither the full name nor the phone number.
+  people, and for the full name also a search that finds the person. Off: the field is in no answer to them.
+  Administrators see every field, on the Users page and on the card; a temporary one on a personal deployment sees
+  neither the full name nor the phone number.
   With the email address off, no list shows one to anybody else either (contacts.emails_shown: a vault's members, a
   secure room's people), but a guest's to the admins and managers of their room, who invited that address, and a search
   matches an address only when it is typed whole (contacts.address_matches). A temporary credential an administrator
@@ -42,8 +43,8 @@ def _spec(key: str, default: bool, label: str, help_text: str) -> None:
 
 
 _spec(FULL_NAME, True, "Full name",
-      "Shown on the card with a person's details, to people who see that person's name somewhere in the vault. Anyone "
-      "may hide it from others under Who can find me.")
+      "Shown on the card with a person's details, to people who see that person's name somewhere in the vault, and "
+      "beside the name where a search finds them. Anyone may hide it from others under Who can find me.")
 _spec(EMAIL, True, "Email address",
       "Shown on the card and in the member lists of vaults and rooms, to a person's contacts, and to others only where "
       "people are found by the start of a name or address and that person lets anyone find them. Off: administrators "

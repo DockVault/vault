@@ -391,11 +391,12 @@ def test_the_row_is_read_in_one_module_and_its_readers_are_these():
                             and node.func.value.id == "person_details"}
     assert tables == {"app/core/models.py", "app/core/person_details.py"}
     server = "app/api/api_server.py"
-    assert {r for r in readers if r[2] in ("of", "one", "onto", "name_contains")} == {
+    assert {r for r in readers if r[2] in ("of", "one", "onto", "name_contains", "full_names")} == {
         (server, "list_users", "of"), (server, "_users_narrowed", "name_contains"), (server, "create_user", "onto"),
         (server, "get_current_user_info", "onto"), (server, "update_own_account", "onto"), (server, "_change", "onto"),
         (server, "confirm_email_change", "onto"), (server, "_with_details", "onto"),
-        ("app/core/person_card.py", "card", "one"), ("app/core/person_card.py", "_fields", "one")}
+        ("app/core/person_card.py", "card", "one"), ("app/core/person_card.py", "_fields", "one"),
+        ("app/core/person_card.py", "full_names", "full_names")}
 
 
 def test_a_rooms_people_are_named_by_their_username():

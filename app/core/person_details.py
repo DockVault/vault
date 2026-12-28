@@ -131,6 +131,18 @@ def of(db, user_ids: Iterable) -> dict:
             .filter(Row.user_id.in_(wanted)).all()}
 
 
+def full_names(db, user_ids: Iterable, *allowed) -> dict:
+    """{id: full name} of the people of ``user_ids`` who have one and meet ``allowed``, conditions on their accounts.
+    One statement. For app/core/person_card.py only, as ``of``."""
+    from app.core.models import PersonDetails as Row, User
+    wanted = _ids(user_ids)
+    if not wanted:
+        return {}
+    return {str(uid): name for uid, name in
+            db.query(Row.user_id, Row.full_name).join(User, User.id == Row.user_id)
+            .filter(Row.user_id.in_(wanted), Row.full_name.isnot(None), *allowed).all()}
+
+
 def one(db, user_id) -> Details:
     return of(db, [user_id]).get(str(user_id), NONE)
 

@@ -1,8 +1,9 @@
-"""UI: wherever somebody is looked for, the person is shown the same way: the photo, the name, at the same height,
-chosen with the same keys (static/js/people.js). One person with a photo is looked for in every place of the app, by
-somebody who shares and by an administrator; whoever is chosen keeps the photo on their chip. The search itself is
-tests/test_ui_people_search.py; adding somebody to a room is tests/test_ui_rooms.py, and handing one over
-tests/test_ui_room_own_page.py. PEOPLE_SHOTS names a folder for screenshots, when set.
+"""UI: wherever somebody is looked for, the person is shown the same way: the photo, the name, and below it the full
+name (static/js/people.js), at the same height, chosen with the same keys. One person with a photo and a full name is
+looked for in every place of the app, by somebody who shares and by an administrator; whoever is chosen keeps the photo
+on their chip. The search itself is tests/test_ui_people_search.py; adding somebody to a room is
+tests/test_ui_rooms.py, and handing one over tests/test_ui_room_own_page.py. PEOPLE_SHOTS names a folder for
+screenshots, when set.
 """
 import os
 import re
@@ -18,6 +19,7 @@ from test_ui_people_chips import _login
 pytestmark = pytest.mark.ui
 
 SHOTS = os.environ.get("PEOPLE_SHOTS")
+FULL = "Nadia Petrova"
 
 
 def _ok(r, code=200):
@@ -27,8 +29,8 @@ def _ok(r, code=200):
 
 @pytest.fixture(scope="module")
 def world(admin):
-    """Ada, who owns a vault and a note, and Nadia, with a photo, whom everybody looks for; an administrator of the
-    test's own, and a department."""
+    """Ada, who owns a vault and a note, and Nadia, with a photo and a full name, whom everybody looks
+    for; an administrator of the test's own, and a department."""
     sharing = admin.get("/settings").json().get("sharing_enabled")
     admin.put("/settings", json={"sharing_enabled": True})
     ada, nadia = (admin.create_user(username=unique(name), role="user") for name in ("ada", "nadia"))
@@ -36,6 +38,7 @@ def world(admin):
     mine, hers = ApiClient(BASE_URL), ApiClient(BASE_URL)
     mine.login(ada["_username"], ada["_password"])
     hers.login(nadia["_username"], nadia["_password"])
+    _ok(hers.patch("/users/me", json={"full_name": FULL}))
     _ok(send_photo(hers, picture(40, 110, 160)))
     vault = mine.create_vault()
     _ok(mine.post("/notes", json={"title": "Tide tables", "body": "High water at six."}))
@@ -152,6 +155,8 @@ PLACES = {
                               ".modal.active .person-chosen"),
     "a new auditor": ("boss", _auditor, "#cmp-propose-who", "#cmp-propose-who-found", ".modal.active .person-chosen"),
 }
+# The log's own search gives names and photos, and no full name (tests/test_people_found.py).
+WITHOUT_A_FULL_NAME = {"the activity of a person"}
 NOT_ON_THE_PERSONAL_PROFILE = {"people of a department"}
 
 
@@ -185,6 +190,8 @@ def test_somebody_looked_for_is_shown_with_the_photo_and_chosen_with_the_keys(pa
     expect(row).to_have_count(1, timeout=10000)
     expect(row.locator(".person-row-name")).to_have_text(nadia)
     expect(row.locator("img.person-photo")).to_have_count(1, timeout=10000)
+    if place not in WITHOUT_A_FULL_NAME:
+        expect(row.locator(".person-row-sub")).to_contain_text(FULL)
     assert row.bounding_box()["height"] >= 44
     if SHOTS:
         os.makedirs(SHOTS, exist_ok=True)
@@ -204,7 +211,8 @@ def test_somebody_looked_for_is_shown_with_the_photo_and_chosen_with_the_keys(pa
     assert errors == []
 
 
-def test_the_search_beside_the_chats_and_the_one_at_the_top_show_the_photo(page: Page, world, errors):
+def test_the_search_beside_the_chats_and_the_one_at_the_top_show_the_photo_and_the_full_name(page: Page, world,
+                                                                                             errors):
     nadia = world["nadia"]["_username"]
     _login(page, world["ada"]["_username"], world["ada"]["_password"])
     page.click("#topsearch-input")
@@ -212,12 +220,14 @@ def test_the_search_beside_the_chats_and_the_one_at_the_top_show_the_photo(page:
     person = page.locator('#topsearch-results .topsearch-item[data-kind="person"]')
     expect(person).to_have_count(1, timeout=10000)
     expect(person.locator("img.person-photo")).to_have_count(1, timeout=10000)
+    expect(person).to_contain_text(FULL)
     page.keyboard.press("Escape")
     page.click("#nav-chats")
     page.fill(".chat-search", nadia)
     found = page.locator(".chat-person", has_text=nadia)
     expect(found).to_have_count(1, timeout=10000)
     expect(found.locator("img.person-photo")).to_have_count(1, timeout=10000)
+    expect(found).to_contain_text(FULL)
     assert errors == []
 
 

@@ -322,7 +322,7 @@ def search_people(db, me, text: str, limit: int = 20) -> list:
     contacts.address_matches says: only when all of it is typed, while the vault shows addresses to administrators
     only. Each found person is also one ``me`` may message."""
     from sqlalchemy import or_
-    from app.core import contacts
+    from app.core import contacts, person_card
     from app.core.models import User
     text = (text or "").strip()
     if len(text) > 255:
@@ -377,8 +377,9 @@ def search_people(db, me, text: str, limit: int = 20) -> list:
     ids = [r[0] for r in found]
     allowed = may_message(db, me, ids)
     mine = _contact_set(db, me.id, ids)
-    return profile_photos.add_to(db, me, [{"id": str(r[0]), "username": r[1], "contact": str(r[0]) in mine}
-                                          for r in found if str(r[0]) in allowed])
+    people = [{"id": str(r[0]), "username": r[1], "contact": str(r[0]) in mine}
+              for r in found if str(r[0]) in allowed]
+    return person_card.full_names(db, me, profile_photos.add_to(db, me, people))
 
 
 def _contact_set(db, me_id, ids) -> set:

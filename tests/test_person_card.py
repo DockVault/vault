@@ -800,8 +800,9 @@ def _said_of_bob(w, viewer, places, **kw) -> tuple:
 
 
 def test_no_other_answer_of_the_app_carries_a_full_name_or_a_number(square, monkeypatch):
-    """Ada meets bob in every way there is. Whatever she asks for, his full name and number come on the card alone, and
-    never to a temporary credential of hers or to somebody from outside. The administrator's sweep is the control."""
+    """Ada meets bob in every way there is. Whatever she asks for, his number comes on the card alone, and his full name
+    on the card and in the searches that find him for her (tests/test_people_found.py), and neither ever to a temporary
+    credential of hers or to somebody from outside. The administrator's sweep is the control."""
     w = square
     vault = _vault(w, w.ada, "ada's")
     _member(w, vault, w.bob, manage=True)
@@ -814,14 +815,16 @@ def test_no_other_answer_of_the_app_carries_a_full_name_or_a_number(square, monk
               "room_id": _room(w, w.ada, w.bob, w.eve, roles=("admin",))}
     card = "/people/{user_id}/card"
     found, answered = _said_of_bob(w, w.ada, places)
-    assert found == {card: {"full_name", "phone"}} and answered > 60
+    searches = {"/users/search", "/chat/people", "/search"}
+    assert found == {card: {"full_name", "phone"}, **{path: {"full_name"} for path in searches}} and answered > 60
     assert _said_of_bob(w, w.ada, places, temp=True)[0] == {}
     assert _said_of_bob(w, w.eve, places)[0] == {}
     own = _said_of_bob(w, w.bob, places)[0]
-    assert set(own) == {card, "/users/me"}
+    assert set(own) == {card, "/users/me", "/users/search"}
     root = _said_of_bob(w, _root(w), places)[0]
     assert {card, "/users", "/users/{user_id}"} <= set(root), root
-    assert set(root) <= {card, "/users", "/users/{user_id}", "/users/page"}, root
+    assert set(root) <= {card, "/users", "/users/{user_id}", "/users/page", "/api/user-management/users",
+                         *searches}, root
 
 
 def test_the_rule_has_one_door():
