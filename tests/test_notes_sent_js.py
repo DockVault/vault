@@ -199,3 +199,21 @@ def test_what_was_chosen_on_another_device_since_decides(did):
 
 def test_one_that_could_not_be_checked_is_not_added(did):
     assert did["one_that_could_not_be_checked_is_not_added"] == [["refused", UNCHECKED], 0]
+
+
+def test_one_that_does_not_open_is_not_sent(did):
+    """Nor the words that stand in its place. Mutation: what the page shows sent as it is."""
+    (how, why), sent = did["one_that_does_not_open_is_not_sent"]
+    assert (how, sent) == ("refused", 0) and why.startswith("This note does not open.")
+
+
+def test_another_version_than_the_one_seen_is_added_only_after_a_yes(did):
+    """Mutation: no question."""
+    assert did["another_version_than_the_one_seen_is_added_only_after_a_yes"] == {
+        "no": [False, 0], "yes": [True, 1], "asked": ["Add this version?"] * 2}
+
+
+def test_an_answer_about_something_else_is_not_taken_for_an_added_note(did):
+    """Another note, or another revision. Mutation: any answer taken for a yes."""
+    unclear = "No clear answer came. Reload the page to see whether the note is among yours."
+    assert did["an_answer_about_something_else_is_not_taken_for_an_added_note"] == [["refused", unclear]] * 2

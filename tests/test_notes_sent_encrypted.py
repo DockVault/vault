@@ -30,10 +30,12 @@ def town(w, monkeypatch):  # noqa: F811
     w.told, w.asked, w.counted = [], [], True
     monkeypatch.setattr(api, "_notify_users", lambda ids, kind, title, **more: w.told.append((ids, kind, title, more)))
 
-    def limiter(identifier, limit, window, prefix="rate_limit", **_more):
+    def limiter(identifier, limit, window, prefix="rate_limit", fail_open=True, **_more):
         if prefix == "note_public_keys":
             w.asked.append((identifier, limit, window))
             if w.counted is None:
+                if fail_open:
+                    return True, limit, 0
                 raise rate_limiter.RateLimiterUnavailable("nobody counts")
             return w.counted, 0, 30
         return True, limit, 0
@@ -165,7 +167,7 @@ def test_a_copy_is_as_long_as_the_note_was_allowed_to_be_and_no_longer(town):
 
 
 def test_nothing_goes_once_the_note_was_changed_or_the_setting_is_off(town):
-    """Mutations: the revision or the setting not asked: caught."""
+    """Mutations: the revision or the setting not asked; the copy kept with the note's revision: caught."""
     assert ask(town, town.ann, "PATCH", f"/notes/{town.note}", revision=1,
                sealed=sn.sealed(key_sha384=town.keys[town.ann]))[0] == 200
     got = send(town, copy_for(town, town.ben))
@@ -175,6 +177,8 @@ def test_nothing_goes_once_the_note_was_changed_or_the_setting_is_off(town):
     assert held_by(town, town.ben) == 0
     town.offered = True
     sent(town, revision=2)
+    # The copy is made for its own first revision, whatever the note's was, and opens as no other.
+    assert [n["revision"] for n in ask(town, town.ben, "GET", "/notes/received")[1]["notes"]] == [1]
 
 
 def test_an_id_that_is_taken_is_refused_whoever_has_the_note(town):
@@ -304,6 +308,20 @@ def test_keys_are_asked_a_few_at_a_time_and_are_counted(town):
     assert asked(town.ben)[0] == 403
 
 
+def test_nobody_who_is_switched_off_or_from_outside_is_shown(town):
+    """As sending refuses them. Whoever sent a copy that still waits is shown without what only a sender is told.
+    Mutations: the look not asking for people who stand; that told of a sender who is gone: caught."""
+    sent(town)
+    for change in ({"is_active": False}, {"is_active": True, "role": m.RoleEnum.EXTERNAL}):
+        with town.factory() as db:
+            db.query(m.User).filter(m.User.id.in_([town.ann, town.cy])).update(change, synchronize_session=False)
+            db.query(m.UserKeyPair).filter_by(user_id=town.ann).update({"registered_after_admin_change": True})
+            db.commit()
+        ann, cy = look(town, town.ben, town.ann, town.cy)
+        assert cy == {**NOTHING, "id": str(town.cy)}
+        assert (ann["may"], ann["name"], ann["registered_after_admin_change"]) == (False, "ann", None)
+
+
 # --------------------------------------------------------------------------------------------- the copy, at its person
 
 def add(t, note, **body):
@@ -327,9 +345,10 @@ def test_it_is_added_to_ones_notes_only_as_a_note_of_ones_own(town):
 
 
 def test_it_can_be_added_readable(town):
-    """Mutation: the encrypted text kept beside the readable one: caught."""
+    """Mutations: the encrypted text kept beside the readable one; words that were never in it taken: caught."""
     one, copy = sent(town)
     town.blob = {"note_max_chars": 100}                             # a lower limit keeps no text from its owner
+    assert add(town, one, revision=1, was_sha256=digest(copy["sealed"]), title="plan", body="b" * 513)[0] == 400
     status, note = add(town, one, revision=1, was_sha256=digest(copy["sealed"]), title="plan", body="b" * 400)
     assert (status, note["adopted"], note["encrypted"], note["revision"]) == (200, True, False, 2)
     assert (note["title"], note["body"]) == ("plan", "b" * 400)

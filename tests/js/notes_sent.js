@@ -414,6 +414,30 @@ const SCENARIOS = {
     async one_that_could_not_be_checked_is_not_added() {
         return [await refused(async () => S.add(await received(BOB, CAROL))), sends().length];
     },
+
+    // What stands on the page in place of a note that does not open is no note to send.
+    async one_that_does_not_open_is_not_sent() {
+        t.note = { ...await ownNote('secret title', ''), sealed: (await ownNote('another', '', 5)).sealed };
+        return [await refused(async () => S.send(await formFor(BOB))), sends().length];
+    },
+
+    async another_version_than_the_one_seen_is_added_only_after_a_yes() {
+        await opened(await received(BOB));
+        const row = await received(BOB, BOB, { body: 'other words' });
+        const no = [await S.add(row), sends().length];
+        t.yes = true;
+        return { no, yes: [await S.add(row), sends().length], asked: t.asked.map(([, title]) => title) };
+    },
+
+    async an_answer_about_something_else_is_not_taken_for_an_added_note() {
+        const [row, said] = [await received(BOB), []];
+        for (const wrong of [{ id: NOTE }, { revision: 7 }]) {
+            t.answer = (method, route, body) => (/adopt$/.test(route)
+                ? { ...honest(method, route, body), ...wrong } : honest(method, route, body));
+            said.push(await refused(() => S.add(row)));
+        }
+        return said;
+    },
 };
 
 const rest = () => new Promise(done => setTimeout(done, 150));
