@@ -509,9 +509,10 @@ ROWS = (
         "The addresses recorded before KEEP_NO_ADDRESSES was turned on were taken out of the audit log, and the log's "
         "chain of seals says so. A release before {introduced} does not know a removal .env asks for: its check of the "
         "audit log fails, and it seals and deletes no audit rows.",
-        "nothing undoes it, since the chain is never rewritten. Only a restore of a backup made before "
-        "KEEP_NO_ADDRESSES was turned on goes back; ALLOW_START_ON_NEWER_DATA starts this version all the same, with "
-        "its check of the audit log failing while it runs.",
+        # Its first words are what dockvault.py tells a change without an undo by (NO_UNDO_OPENING).
+        "This cannot be undone. Restore a backup made before KEEP_NO_ADDRESSES was turned on: the log's chain of seals "
+        "is never rewritten. ALLOW_START_ON_NEWER_DATA starts this version all the same, with its check of the audit "
+        "log failing while it runs.",
         _addresses_removed, ("system_settings",), "0.42.0"),
 )
 BY_KEY = {row.key: row for row in ROWS}

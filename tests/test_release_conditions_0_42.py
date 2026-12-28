@@ -171,8 +171,8 @@ def test_every_place_names_the_release_that_brings_the_setting():
 def test_the_texts_are_what_the_release_before_does():
     """Off as shipped; the release before has no such setting and ignores one it does not know; the row ends when the
     setting is off; and that release holds a removal to the waiting time, in its check and before it seals on, where
-    0.42.0's own waits for nothing. Mutation: the default turned on, or a waiting time given to the server's removal:
-    caught."""
+    0.42.0's own waits for nothing. Mutation: the default turned on, a waiting time given to the server's removal, or
+    an undo offered for what has none: caught."""
     from app.core import config, rollback_markers as rbm
     text = rc.SUMMARY["older-releases-refuse-no-addresses"]
     assert config.Settings.model_fields["keep_no_addresses"].default is False and "off as shipped" in text
@@ -187,8 +187,12 @@ def test_the_texts_are_what_the_release_before_does():
     here = (ROOT / "app" / "core" / "audit_chain_verify.py").read_text(encoding="utf-8")
     assert "if not_before < seal.sealed_at + (timedelta(0) if by_configuration else delay):" in here
     assert "its check of the audit log would fail, and it would seal nothing more" in text
-    assert rbm.texts(rbm.ADDRESSES_REMOVED)[1].startswith("nothing undoes it")
+    # What cannot be undone is told so: dockvault.py then names the backup, and never "undo these first, then run
+    # update again". What can be undone is offered as that.
     import dockvault
+    removed, on = (rbm.texts(key)[1] for key in (rbm.ADDRESSES_REMOVED, rbm.NO_ADDRESSES))
+    assert dockvault.undo_advice(removed, "0.42.0") == "the way back: " + removed and "Restore a backup" in removed
+    assert dockvault.undo_advice(on, "0.42.0").startswith("undo it first, with 0.42.0 running: Set KEEP_NO_ADDRESSES")
     assert dockvault.FIRST_NEWER_DATA_CHECK == "0.33.1"
     for cid in rc.BLOCKS_ROLLBACK:
         assert "0.41.0 refuses to start, as does every older release back to 0.33.1" in rc.SUMMARY[cid], cid
