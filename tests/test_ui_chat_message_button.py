@@ -84,6 +84,11 @@ def test_on_a_phone_every_message_has_one_button_that_opens_its_menu(page: Page,
         page.keyboard.press("Enter")
         expect(menu.locator(".chat-menu-item").first).to_be_focused()
         page.keyboard.press("Escape")
+        # Opened by holding the message, as Android tells the page: the focus goes to the button in sight.
+        row.locator(".chat-bubble").click(button="right")
+        expect(menu.locator(".chat-menu-item").first).to_be_focused()
+        page.keyboard.press("Escape")
+        assert page.evaluate("() => document.activeElement.getAttribute('aria-haspopup')") == "menu"
     page.locator(".chat-main .chat-row:not(.is-mine)").first.locator(MORE).click()
     page.locator(".chat-menu-item", has_text="Reply").click()
     expect(page.locator(".chat-main .chat-composer-banner")).to_contain_text("short")

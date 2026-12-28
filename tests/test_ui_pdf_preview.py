@@ -117,6 +117,36 @@ def test_a_pdf_is_seen_in_the_preview(page: Page, engine):
 
 
 @BOTH
+def test_a_preview_closed_while_it_is_made_keeps_no_address(page: Page, engine):
+    """(mutation: do not give the address back where the preview is no longer shown -> one is left.)"""
+    page.evaluate("""() => {
+        const make = URL.createObjectURL.bind(URL), back = URL.revokeObjectURL.bind(URL), slice = Blob.prototype.slice;
+        window.held = new Set();
+        URL.createObjectURL = (b) => {
+            const url = make(b);
+            if (b.type === 'application/pdf') held.add(url);
+            return url;
+        };
+        URL.revokeObjectURL = (url) => { held.delete(url); back(url); };
+        window.goOn = new Promise((go) => { window.letGo = go; });
+        Blob.prototype.slice = function (...a) {
+            const part = slice.apply(this, a), read = part.arrayBuffer.bind(part);
+            part.arrayBuffer = async () => { window.waits = true; await window.goOn; return read(); };
+            return part;
+        };
+    }""")
+    page.get_by_role("button", name="report.pdf", exact=True).first.click(timeout=15000)
+    page.wait_for_function("() => window.waits", timeout=15000)
+    page.keyboard.press("Escape")
+    expect(page.locator("#file-preview-modal")).to_be_hidden()
+    page.evaluate("() => letGo()")
+    page.wait_for_timeout(500)
+    assert page.evaluate("() => [...held]") == []
+    page.get_by_role("button", name="report.pdf", exact=True).first.click()      # control: it is seen that one is made
+    page.wait_for_function("() => held.size === 1", timeout=15000)
+
+
+@BOTH
 @pytest.mark.parametrize("name", sorted(PRETENDERS))
 def test_a_file_that_only_calls_itself_a_pdf_runs_nothing(page: Page, engine, name):
     """(mutation: make the address under text/html in pdfPreview -> the page behind a PDF's first bytes runs.)"""
