@@ -609,9 +609,9 @@
             + 'Connection page first.');
         const quiet = tick('sso-quiet', 'Sign people in automatically when they open the vault', policy.sso_quiet_sign_in,
             'A browser whose last sign-in came through this provider asks the provider without a press, and the person is '
-            + 'in if they are still signed in there. How often people sign in is then up to the provider. It is complete '
-            + 'only where the vault trusts the provider\'s second factor (on the Second factor page); otherwise it stops '
-            + 'at the code. It is not for computers people share: whoever opens the vault in a browser where the last '
+            + 'in if they are still signed in there. How often people sign in is then up to the provider. Whoever '
+            + 'gives the vault a code still types it, unless the vault trusts the provider\'s second factor (on the '
+            + 'Second factor page). It is not for computers people share: whoever opens the vault in a browser where the last '
             + 'person did not press "Sign out" comes in as that person. Administrators and auditors always press.');
         const fresh = input('sso-freshness', policy.sso_freshness_days, 'number');
         fresh.min = 0; fresh.max = 365;

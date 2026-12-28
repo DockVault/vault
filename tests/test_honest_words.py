@@ -40,7 +40,7 @@ def test_the_view_only_option_says_what_a_recipient_can_do():
     assert "const views = !!(t && t.view_only_preview);" in label
     assert ("if (text) text.textContent = views\n"
             "        ? 'View only (recipients can view files in the browser, with no Download button)'\n"
-            "        : 'View only (recipients see names and sizes; they cannot open or download)';") in label
+            "        : 'View only (recipients see names and sizes, and cannot open the files)';") in label
     assert ('if (help) help.textContent = views\n'
             '        ? "They can still keep a copy of what they see') in label
     assert "? 'View only (recipients can view files in the browser, with no Download button)'" in label
@@ -92,7 +92,7 @@ def test_view_only_says_what_the_chosen_tag_gives():
     files; the share dialog says which, and the tag editor carries the switch."""
     js = _read("static/js/app.js")
     html = _read("static/index.html")
-    assert "View only (recipients see names and sizes; they cannot open or download)" in js
+    assert "View only (recipients see names and sizes, and cannot open the files)" in js
     assert "View-only recipients may view files in the browser (no Download button)" in html
     assert "A preview sends the file to the recipient's browser, which can keep a copy." in html
 
@@ -103,7 +103,7 @@ def test_every_place_a_view_only_share_is_named_says_what_it_gives():
     js = _read("static/js/app.js")
     assert "sh.view_only_preview\n        ? 'View only (preview in the browser, no Download button)' : 'View only (names and sizes only)'" in js
     assert "'view only shows the file' : 'view only shows names and sizes'" in js
-    assert "Recipients see the shared files' names, sizes, types and dates; they cannot open or download them." in js
+    assert "Recipients see each file's name, size, type and date. They cannot open or download it." in js
     assert "and nothing more." not in js.split("function _shareViewOnlyLabel", 1)[1].split("\n}\n", 1)[0]
     name = js.split("function _fileNameEl(", 1)[1].split("\n}\n", 1)[0]        # the name in a row, and in a tile
     assert "el.title = _fileOpenTitle();" in name and js.count("= _fileNameEl(item, ") == 2

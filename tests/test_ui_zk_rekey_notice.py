@@ -80,7 +80,7 @@ def _rotate_from_the_notice(page: Page, owner_client, vault_id: str) -> dict:
     _open_vault(page, vault_id)
     notice = page.locator("#vault-rekey-notice")
     expect(notice).to_be_visible(timeout=10000)
-    expect(notice).to_contain_text("removed from this vault without a key rotation")
+    expect(notice).to_contain_text("Somebody was removed from this vault")
     page.click("#vault-rekey-notice-btn")
     expect(notice).to_be_hidden(timeout=20000)
     keys = owner_client.get(f"/ecc/vaults/{vault_id}/keys").json()

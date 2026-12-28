@@ -115,8 +115,8 @@ def test_waiting_lane_surfaces_a_pushed_share(page: Page, admin):
                                     "audience_user_ids": [recipient["id"]]}).raise_for_status()
         _login(page, recipient["_username"], recipient["_password"])
         # The pushed vault surfaces as a claimable row (a notification about it also appears; this
-        # targets the shared-item row specifically via its "claim to open" hint).
-        row = page.locator(f"{WAITING} .dashboard-lane-item", has_text="claim to open")
+        # targets the shared-item row specifically via its "Press to open" hint).
+        row = page.locator(f"{WAITING} .dashboard-lane-item", has_text="Press to open")
         expect(row).to_be_visible(timeout=10000)
         expect(row.locator(".dashboard-lane-title")).to_have_text(v["name"])
     finally:

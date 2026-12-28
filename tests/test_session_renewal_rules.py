@@ -129,7 +129,7 @@ def test_the_administrators_limit_applies_and_is_never_shorter_than_the_session_
 def test_a_token_without_a_sign_in_time_is_not_renewed(db):
     user = _user(db)
     refused = _refusal(api._renewal_terms, db, user, {"sub": "x", "session_token": "s"})
-    assert refused.status_code == 403 and "sign in again" in refused.detail
+    assert refused.status_code == 403 and "Sign in again" in refused.detail
 
 
 def test_an_account_that_now_needs_a_second_factor_is_refused_unless_its_token_shows_one(db):

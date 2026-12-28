@@ -268,7 +268,7 @@ def test_a_download_the_page_gave_up_on_before_the_request_arrived_fails_visibly
         held = page.evaluate(FINISH_WHILE_HELD, [file_id, name])
         assert held["held"] == 1, f"expected one sink frame, got {held}"
         assert held["errors"] == [f'Download of "{name}" failed part-way. '
-                                  "Any partial file in your downloads is incomplete."], held["errors"]
+                                  "Delete the unfinished file from your downloads and try again."], held["errors"]
 
         # The browser still gets the download, as a failed one, so its own list says so too.
         with page.expect_download(timeout=15000) as info:

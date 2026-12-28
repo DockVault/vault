@@ -1847,7 +1847,7 @@ def renewal_refusal(db, user, provider_id, *, methods=(), subject: Optional[str]
     # the same): a session from before that factor is not kept going past it.
     trusted = policy_of(provider)["sso_trust_idp_mfa"] and not linked_on_the_providers_word(db, user, identity)
     if not own_factor and not trusted and api._login_second_factor_in_effect(db, user):
-        return "Signing in now needs your second factor; sign in again."
+        return "Signing in now needs your second factor. Sign in again."
     return None
 
 

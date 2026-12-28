@@ -236,7 +236,7 @@ def test_the_share_dialog_says_what_view_only_gives_under_the_chosen_tag(page: P
         expect(select.locator(f'option[value="{tags[False]["id"]}"]')).to_have_count(1, timeout=10000)
         label = page.locator("#share-view-only-text")
         select.select_option(tags[False]["id"])
-        expect(label).to_have_text("View only (recipients see names and sizes; they cannot open or download)")
+        expect(label).to_have_text("View only (recipients see names and sizes, and cannot open the files)")
         expect(page.locator("#share-view-only-help")).not_to_contain_text("preview")
         select.select_option(tags[True]["id"])
         expect(label).to_have_text("View only (recipients can view files in the browser, with no Download button)")

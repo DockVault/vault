@@ -36694,7 +36694,7 @@ def _renewal_terms(db, user, old: dict, now: datetime = None):
     try:
         auth_time = int(old.get("auth_time") or old.get("iat"))
     except (TypeError, ValueError):
-        raise HTTPException(status_code=403, detail="This session cannot be renewed; sign in again.")
+        raise HTTPException(status_code=403, detail="Your sign-in has ended. Sign in again.")
     limit_end = datetime.fromtimestamp(auth_time, tz=timezone.utc) + _session_renewal_limit(db)
     if now >= limit_end - timedelta(seconds=5):
         raise HTTPException(status_code=403, detail=(
@@ -36706,7 +36706,7 @@ def _renewal_terms(db, user, old: dict, now: datetime = None):
     else:
         shown = _amr_has_second_factor(old.get("amr")) or bool(old.get("mfa_at"))
     if _login_second_factor_in_effect(db, user) and not shown:
-        raise HTTPException(status_code=403, detail="Signing in now needs your second factor; sign in again.")
+        raise HTTPException(status_code=403, detail="Signing in now needs your second factor. Sign in again.")
     timeout = timedelta(minutes=_setting_int(db, "session_timeout", settings.jwt_access_token_expire_minutes))
     # On the administration on demand a renewal ends no later than the run (app/core/admin_run.py).
     return auth_time, admin_run.cap(min(now + timeout, limit_end))

@@ -113,7 +113,7 @@ def test_every_sentence_a_refused_renewal_says_has_a_code_and_no_code_names_a_pr
         said["provider_only_link"] + " Or this one.",
         said["provider_only_link"][:-1] + "!",
         said["renewal_limit"] + " Really.",
-        said["second_factor_needed"].replace(";", ","),
+        said["second_factor_needed"].replace(". Sign", ", sign"),
         "",
     ]
     out = _node(r"""

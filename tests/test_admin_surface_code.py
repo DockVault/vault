@@ -390,7 +390,7 @@ def test_a_renewal_without_a_code_is_refused_there(monkeypatch):
                      (["pwd"], True)):
         refused = _renewal(a, root, amr, mfa)
         assert isinstance(refused, api.HTTPException) and refused.status_code == 403, (amr, refused)
-        assert refused.detail == "Signing in now needs your second factor; sign in again."
+        assert refused.detail == "Signing in now needs your second factor. Sign in again."
     for amr in (["pwd", "totp"], ["pwd", "recovery"], ["hwk", "pwd", "totp"]):
         assert not isinstance(_renewal(a, root, amr), api.HTTPException), amr
     # An account that holds no second factor: nothing in the settings asks for one, and there a token without a code
@@ -400,7 +400,7 @@ def test_a_renewal_without_a_code_is_refused_there(monkeypatch):
     for amr, mfa in ((["pwd"], False), (["pwd"], True), (["hwk"], True)):
         refused = _renewal(b, bare, amr, mfa)
         assert isinstance(refused, api.HTTPException) and refused.status_code == 403, (amr, refused)
-        assert refused.detail == "Signing in now needs your second factor; sign in again."
+        assert refused.detail == "Signing in now needs your second factor. Sign in again."
     assert not isinstance(_renewal(b, bare, ["pwd", "totp"]), api.HTTPException)
     # At the web address a passkey's token is renewed as before.
     here = Administration(monkeypatch, [root], surface="user")

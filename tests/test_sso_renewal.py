@@ -242,7 +242,7 @@ def test_a_session_through_an_identity_linked_by_email_is_not_kept_going_past_a_
     user.second_factor_reset_at = datetime.utcnow()
     db.commit()
     assert api._login_second_factor_in_effect(db, user) is True and sign_in.holds_a_factor(db, user) is False
-    assert refusal() == "Signing in now needs your second factor; sign in again."
+    assert refusal() == "Signing in now needs your second factor. Sign in again."
     identity.linked_by = "self"                                 # her own link: the provider's MFA as the policy says
     db.commit()
     assert refusal() is None
@@ -250,7 +250,7 @@ def test_a_session_through_an_identity_linked_by_email_is_not_kept_going_past_a_
     user.second_factor_reset_at = None
     db.add(SecondFactorEnrollment(id=uuid.uuid4(), user_id=user.id, method="totp", status="active", secret_enc="s"))
     db.commit()
-    assert refusal() == "Signing in now needs your second factor; sign in again."
+    assert refusal() == "Signing in now needs your second factor. Sign in again."
     assert sso_sign_in.renewal_refusal(db, user, provider.id, methods=("totp",), subject=identity.subject) is None
     identity.linked_by = "self"                                 # the owner's own link: trusted as the policy says
     db.commit()
@@ -492,7 +492,7 @@ def _refused(db, user, old):
 AGAIN = "Sign in through Contoso again to stay signed in."
 OFF = "Signing in through Contoso is turned off. Sign in again another way, or ask an administrator."
 UNLINKED = "Your account is no longer linked to the identity provider this sign-in came through. Sign in again."
-FACTOR = "Signing in now needs your second factor; sign in again."
+FACTOR = "Signing in now needs your second factor. Sign in again."
 
 
 def test_an_identity_that_was_unlinked_is_not_renewed(db):

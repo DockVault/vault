@@ -1133,7 +1133,7 @@ out({
                    "Expires after (days, optional)", "Close", "Create share")
     assert not lacks("shareUsers", "Selected people")
     assert not has("shareAnyone", "Confidential", "Anyone internal with the link",
-                   "View only (recipients see names and sizes; they cannot open or download)")
+                   "View only (recipients see names and sizes, and cannot open the files)")
     assert not lacks("shareAnyone", "Recipient", "maria", "Expires")
     assert not has("shareDepts", "Internal", "Departments", "Recipient departments", "Finance")
     assert not lacks("shareDepts", "Recipients", "View only", "Expires")
@@ -1178,7 +1178,7 @@ _QUOTED = {
                          "This vault is password-protected. Enter its password to unlock it.", "`Unlock \"${vault.name}\"`",
                          "'Anyone internal with the link'", "'Specific users'", "'Departments'",
                          "View only (recipients can view files in the browser, with no Download button)",
-                         "View only (recipients see names and sizes; they cannot open or download)",
+                         "View only (recipients see names and sizes, and cannot open the files)",
                          "'Two-factor authentication is on (' + kinds + '). '", "' recovery code'",
                          "'authenticator app and ' + passkeys", "'Two-factor authentication is on (passkey).'",
                          "'Regenerate recovery codes'", "'Turn off'", "'synced across devices'", "'on one device'",

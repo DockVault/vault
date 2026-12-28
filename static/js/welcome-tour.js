@@ -502,7 +502,7 @@
             tag.viewOnly ? add(el('div', 'wt-p-check'), add(el('span', 'wt-p-box'), icon('check')),
                 el('span', null, tag.viewOnly === 'view'
                     ? 'View only (recipients can view files in the browser, with no Download button)'
-                    : 'View only (recipients see names and sizes; they cannot open or download)')) : null,
+                    : 'View only (recipients see names and sizes, and cannot open the files)')) : null,
             tag.ends ? add(el('div', 'wt-p-field wt-p-half'), el('span', 'wt-p-fieldlabel', 'Expires after (days, optional)'),
                 add(el('span', 'wt-p-select'), el('span', 'wt-p-mono', '30'))) : null);
         const foot = add(el('div', 'wt-p-dfoot'), el('span', 'btn btn-secondary btn-sm', 'Close'),

@@ -1613,8 +1613,8 @@ when they have one.
   the provider's **Sessions** page, a browser whose last sign-in came through this provider asks it without a press
   when the vault is opened again, and the person is in if they are still signed in there. The provider shows nothing:
   where it would have to ask something, or does not know the person any more, the ordinary sign-in page appears. How
-  often people sign in is then up to the provider. It is complete only where the vault trusts the provider's second
-  factor; otherwise it stops at the vault's code. **Sign out** ends it until the next sign-in, a page that closed in
+  often people sign in is then up to the provider. Whoever gives the vault a code still types it, unless the vault trusts
+  the provider's second factor. **Sign out** ends it until the next sign-in, a page that closed in
   front of the person waits for **Continue with ...**, and each person can tick **Do not sign me in automatically on
   this computer** in **Your account**, under **Sign-in**. After an update or a restart that empties the vault's cache,
   everybody presses the button once. It is not for computers people share: whoever opens the vault in a browser where

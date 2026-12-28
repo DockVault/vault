@@ -144,7 +144,7 @@ out({ bare, temp: { shown: shown(), extends: extends_(), held: authToken === tem
 
 
 LIMIT = "You have been signed in for as long as this vault allows. Sign in again."
-SECOND_FACTOR = "Signing in now needs your second factor; sign in again."
+SECOND_FACTOR = "Signing in now needs your second factor. Sign in again."
 # The sign-in's other rules, as the server words them (app/services/sign_in.py, refuse_renewal_by_the_sign_in_rules),
 # a provider's name and all: each is a rule of the sign-in, not of the account.
 _PASSKEY_AFTER = (" Your passkey confirms it is you after that sign-in. It signs you in by itself once your account"

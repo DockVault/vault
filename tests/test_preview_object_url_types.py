@@ -514,8 +514,8 @@ def test_a_names_only_claim_asks_for_nothing_and_a_refusal_shows_the_servers_own
         "o.refused = { fetched: fetched.length, text: bodyEl.children.map((c) => c.textContent) };\n"
         "process.stdout.write(JSON.stringify(o));")
     assert out["names"]["fetched"] == 0, out
-    assert out["namesText"] == [("This share shows names and sizes only; ask the person who shared it to share it "
-                                 "again if you need to view the files.")], out
+    assert out["namesText"] == ["This share shows names and sizes only. "
+                                "Ask the person who shared it if you need the files."], out
     assert out["download"] == "none", out
     assert out["refused"]["fetched"] == 1 and out["refused"]["text"] == ["the server said no"], out
 

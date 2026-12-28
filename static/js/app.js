@@ -678,8 +678,7 @@ function _fileOpenTitle() {
 }
 
 // The server's sentence for a preview it refuses to such a recipient (app/services/vault_service.py).
-const PREVIEW_NOT_SHARED = 'This share shows names and sizes only; ask the person who shared it to share it again '
-    + 'if you need to view the files.';
+const PREVIEW_NOT_SHARED = 'This share shows names and sizes only. Ask the person who shared it if you need the files.';
 
 // A preview the server refused: its own sentence when it gave one (shown as text), else the status.
 async function _previewRefusal(resp) {
@@ -5611,8 +5610,8 @@ const SIGNED_OUT_REASONS = {
     passkey_required: 'Your role must hold a passkey now. Sign in again: you will be asked to add one.',
     // What the renewal rules themselves refuse with (app/api/api_server.py, _renewal_terms).
     renewal_limit: 'You have been signed in for as long as this vault allows. Sign in again.',
-    second_factor_needed: 'Signing in now needs your second factor; sign in again.',
-    not_renewable: 'This session cannot be renewed; sign in again.',
+    second_factor_needed: 'Signing in now needs your second factor. Sign in again.',
+    not_renewable: 'Your sign-in has ended. Sign in again.',
     // And when the sign-in came through an identity provider that no longer vouches for it. The server names the
     // provider; a code names nothing, so the sentence a code stands for says "your identity provider" (the shapes
     // below).
@@ -6464,7 +6463,7 @@ function _laneSharedRow(s) {
         : (s.target_name || 'Shared item');
     main.appendChild(_el('div', 'dashboard-lane-title', title));
     main.appendChild(_el('div', 'dashboard-lane-sub text-secondary',
-        s.status === 'available' ? 'Shared with you — claim to open' : 'Shared with you'));
+        s.status === 'available' ? 'Shared with you. Press to open.' : 'Shared with you'));
     row.appendChild(main);
     if (s.status === 'available') {
         row.addEventListener('click', () => { const el = document.querySelector('.sidebar-item[data-section="shared"]'); if (el) el.click(); });
@@ -7250,7 +7249,7 @@ function _sharedCard(it) {
         s.appendChild(document.createTextNode(' ' + (it.preview_count || 0) + '/' + it.max_downloads + ' previews'));
         meta.appendChild(s);
     }
-    if (it.status === 'available') meta.appendChild(_el('span', 'text-secondary', 'Shared with you — claim to open'));
+    if (it.status === 'available') meta.appendChild(_el('span', 'text-secondary', 'Shared with you. Press to open.'));
     else if (!active) meta.appendChild(_el('span', 'text-secondary', 'Access ' + it.status));
     main.appendChild(meta);
     body.appendChild(main);
@@ -7630,10 +7629,10 @@ function _shareViewOnlyLabel(t) {
     const views = !!(t && t.view_only_preview);
     if (text) text.textContent = views
         ? 'View only (recipients can view files in the browser, with no Download button)'
-        : 'View only (recipients see names and sizes; they cannot open or download)';
+        : 'View only (recipients see names and sizes, and cannot open the files)';
     if (help) help.textContent = views
         ? "They can still keep a copy of what they see, such as a screenshot. Previews are counted apart from downloads."
-        : "Recipients see the shared files' names, sizes, types and dates; they cannot open or download them.";
+        : "Recipients see each file's name, size, type and date. They cannot open or download it.";
 }
 
 function onShareAudienceChange() {
@@ -8052,7 +8051,7 @@ function syncCreateVaultForm() {
 // Keep in step with DEFAULT_VAULT_SIZE_GB server-side — this is only the wording a person reads.
 const _SIZE_HINT_BASE = 'The most this vault may hold. Default 10 GB.';
 const _SIZE_HINT_EDITABLE =
-    "The most this vault may hold. Default 10 GB; you can change it later in the vault's policies.";
+    'The most this vault may hold. Default 10 GB. You can change it later.';
 
 function createVaultSizeHintBase() {
     if (isScopedTemp) return _SIZE_HINT_BASE;
@@ -23305,13 +23304,13 @@ async function refreshZkRekeyNotice() {
     notice.setAttribute('role', 'status');
     const text = document.createElement('span');
     text.style.flex = '1 1 16rem';   // shares the row with the button; wraps above it on a phone
-    text.textContent = 'Someone was removed from this vault without a key rotation. Rotating the '
-        + 'key stops them from opening files added from now on.';
+    text.textContent = 'Somebody was removed from this vault. Change its key, so that they cannot open files '
+        + 'added from now on.';
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'btn btn-sm btn-primary';
     btn.id = 'vault-rekey-notice-btn';
-    btn.textContent = 'Rotate key';
+    btn.textContent = 'Change key';
     btn.addEventListener('click', async () => {
         btn.disabled = true;
         try {
@@ -23636,7 +23635,7 @@ async function _downloadFile(fileId, fileName, of = fileAsked(fileId)) {
         // Zero-knowledge: if we couldn't decrypt this item's NAME we also lack the DEK for
         // its content epoch, so a download can't be decrypted here — say so plainly.
         if (_finfo.zkLocked) {
-            showError("You do not have the key for this file, so it can't be downloaded here.");
+            showError('You cannot open this file, so you cannot download it.');
             return;
         }
         // Immediate feedback, because nothing reports progress between here and the save. That
@@ -23709,7 +23708,7 @@ async function _downloadFile(fileId, fileName, of = fileAsked(fileId)) {
             if (streamed === true) { showSuccess(`Downloading "${fileName}"`); return; }
             if (streamed === 'failed') {
                 showError(`Download of "${fileName}" failed part-way. `
-                          + `Any partial file in your downloads is incomplete.`);
+                          + `Delete the unfinished file from your downloads and try again.`);
                 return;
             }
             // streamed === false: the sink was unavailable at runtime, nothing written. An
@@ -23736,7 +23735,7 @@ async function _downloadFile(fileId, fileName, of = fileAsked(fileId)) {
                 // The browser may show nothing at all for an aborted stream -- measured on
                 // Firefox -- so the app has to say it itself or the user sees silence.
                 showError(`Download of "${fileName}" failed part-way. `
-                          + `Any partial file in your downloads is incomplete.`
+                          + `Delete the unfinished file from your downloads and try again.`
                           + (vault.has_password && !of.key.value
                               ? " Its vault asks for the password again: type it, then download the file again." : ''));
                 return;
