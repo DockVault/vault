@@ -247,6 +247,7 @@ def net(team, monkeypatch):  # noqa: F811
             return datetime.utcnow() + n.skew
     monkeypatch.setattr(gc, "datetime", Clock)
     monkeypatch.setattr(routes, "_charge", lambda user, limits, **kw: True)
+    monkeypatch.setattr(api, "_guarded_publish_shared", lambda message: False)   # each person's frame by itself
     monkeypatch.setattr(api, "_guarded_publish_many",
                         lambda channel, frames: n.got.extend((channel, json.loads(f)) for f in frames))
     return n

@@ -510,6 +510,7 @@ def test_a_call_frame_reaches_its_own_account_only_rebuilt_from_its_fields(phone
     from app.api import api_server as api
     w = phone
     sent = []
+    monkeypatch.setattr(api, "_guarded_publish_shared", lambda message: False)   # each person's frame by itself
     monkeypatch.setattr(api, "_guarded_publish_many", lambda channel, frames: sent.extend((channel, f) for f in frames))
     call_id, _, _ = _start(w, w.ada, w.cid)
     with _db(w) as db:
@@ -546,6 +547,7 @@ def test_an_answered_calls_frames_and_record_say_when_it_was_answered_and_what_t
     from app.api import api_server as api
     w = phone
     sent = []
+    monkeypatch.setattr(api, "_guarded_publish_shared", lambda message: False)   # each person's frame by itself
     monkeypatch.setattr(api, "_guarded_publish_many", lambda channel, frames: sent.extend((channel, f) for f in frames))
     call_id, _, _ = _start(w, w.ada, w.cid)
     bob = socket_frames.Viewer(str(w.bob), False, False)
