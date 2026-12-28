@@ -1740,6 +1740,52 @@ def test_somebody_without_a_passphrase_is_told_to_choose_one_first(win, people):
     win.title("Lunch")
 
 
+def test_what_administrators_can_read_everybody_invited_reads_and_the_rest_is_said(win, people):
+    """"tomas cannot read this event yet", said the organiser's window, and they read it. What they cannot do is
+    suggest another time, and nobody told them why. Mutations: the sentence for the closed events stays; the person is
+    told nothing; the organiser's name is left out: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "eve", readers="server"))
+    another = win.box.get_by_role("button", name="Another time")
+    foot = win.box.locator(".modal-footer")
+    win.open("eve", id_)
+    win.title("Lunch")
+    expect(another).to_have_count(0)
+    expect(foot).to_contain_text("To suggest another time, choose your passphrase first.")
+    wide = win.box.locator(".cal-cannot").evaluate("(n) => n.offsetWidth / n.parentElement.offsetWidth")
+    assert wide > .98, "it stands in one of the columns"
+    win.page.evaluate("() => { window.refuses = true; }")
+    win.press("Choose a passphrase")
+    win.page.wait_for_function("() => window.goes_on")
+    people.new_key("eve")
+    win.page.evaluate("() => { window.goes_on(); }")
+    expect(foot).to_contain_text("You cannot suggest another time yet, because you chose your passphrase after you "
+                                 "were invited. ada is asked to let you when they open this event.")
+    expect(another).to_have_count(0)
+    win.open("ada", id_)
+    win.says("eve can read this event, but cannot suggest another time yet.")
+    win.press("Let them")
+    expect(win.box.get_by_role("button", name="Let them", exact=True)).to_have_count(0)
+    win.open("eve", id_)
+    expect(another).to_be_visible()
+    expect(foot).not_to_contain_text("passphrase")
+    win.open("bob", id_)
+    expect(another).to_be_visible()
+    expect(foot).not_to_contain_text("passphrase")
+
+
+def test_where_no_other_time_is_taken_it_is_the_note_that_is_missing(win, people):
+    id_ = people.save("ada", people.new("ada", "bob", readers="server", may_propose=False))
+    vote = people.save("ada", people.new("ada", "bob", readers="server", state="vote", when=[
+        {"day": DAY, "clock": clock, "minutes": 60, "zone": "Europe/Athens"} for clock in ("09:00", "11:00")]))
+    people.new_key("bob")
+    win.open("bob", id_)
+    expect(win.box.locator(".modal-footer")).to_contain_text("You cannot write a note with your answer yet")
+    win.open("ada", id_)
+    win.says("bob can read this event, but cannot write a note with their answer yet.")
+    win.open("ada", vote)                                          # they lack nothing for that
+    expect(win.box.get_by_role("button", name="Let them")).to_have_count(0)
+
+
 def test_a_change_from_another_page_is_said_before_it_is_written_over(win, people):
     id_ = people.save("ada", people.new("ada"))
     win.open("ada", id_)

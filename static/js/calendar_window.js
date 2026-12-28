@@ -711,7 +711,7 @@
                     },
                 });
             } else if (!event.own && !cancelled && !event.organiser_deleted) {
-                answered = answerPart(W, sheet, at, isSeries, does, typed);
+                answered = answerPart(W, sheet, at, isSeries, does, typed, chosen);
                 foot.push(answered.node);
             }
 
@@ -771,12 +771,17 @@
             if (cancelled) {
                 return Object.assign(step, goneSheet(W, sheet, { box, foot, top, others, does }), { follow });
             }
-            if (event.own && others.some((one) => one.stale)) {
+            // What administrators can read the vault opens for them too, so they read it already. While it is a vote
+            // they lack nothing, and the save that ends it is sealed for the keys everybody has then.
+            const read = event.readers === 'server';
+            if (event.own && others.some((one) => one.stale) && !(read && event.state === 'vote')) {
                 const ids = others.filter((one) => one.stale).map((one) => one.id);
-                box.append(says('lock', line(`${listed(ids.map(W.nameOf))} cannot read this event yet.`),
-                    button('btn btn-secondary btn-sm', () => does(async (said) => desk.giveKeys(
-                        sheet.why === 'locked' ? await reopened(sheet) : sheet, ids, said),
-                    ({ without = [] } = {}) => without.length && corner(seesOnlyWhen(without))), 'Let them read it')));
+                box.append(says('lock', line(`${listed(ids.map(W.nameOf))} ${read
+                    ? `can read this event, but cannot ${more(sheet, 'their')} yet` : 'cannot read this event yet'}.`),
+                button('btn btn-secondary btn-sm', () => does(async (said) => desk.giveKeys(
+                    sheet.why === 'locked' ? await reopened(sheet) : sheet, ids, said),
+                ({ without = [] } = {}) => without.length && corner(seesOnlyWhen(without))),
+                read ? 'Let them' : 'Let them read it')));
             }
 
             // Who can open it.
@@ -969,12 +974,15 @@
         const canSplit = (w) => Boolean(w) && !w.months && D.workable(w);
 
         const NOTE = 'A note for the organiser (optional)';
+        // What an answer can carry only where the event is wrapped for the key of whoever gives it.
+        const more = ({ event, words: w }, whose) => (!event.all_day && (!w || w.may_propose)
+            ? 'suggest another time' : `write a note with ${whose} answer`);
         // Where a passphrase is chosen: the same steps as for a new event, and `then` it goes on here.
         const chooses = (cls, then) => button(cls, async () => {
             if (await O.unlock(then, 'Go on to the event')) then();
         }, 'Choose a passphrase');
         // { node, typed() }
-        function answerPart(W, sheet, at, isSeries, does, had) {
+        function answerPart(W, sheet, at, isSeries, does, had, then) {
             const { event } = sheet;
             const mine = event.people.find((one) => one.id === me.id);
             const its = mine && answerOf(event, mine, at);
@@ -1036,8 +1044,14 @@
                 row.append(button('btn btn-secondary', () => W.go(anotherStep(W, sheet, at, give)),
                     'Another time'));
             }
+            // The vault opened it, so they read it and cannot write in it: why, and what comes next.
+            const why = sheet.by !== 'vault' || !sheet.words ? null : el('small', 'cal-cannot',
+                sheet.unset ? `To ${more(sheet, 'your')}, choose your passphrase first. `
+                    : `You cannot ${more(sheet, 'your')} yet, because you chose your passphrase after you were `
+                        + `invited. ${W.nameOf(event.organiser)} is asked to let you when they open this event.`,
+                sheet.unset ? chooses('cal-quiet', then) : null);
             return { typed, node: el('div', 'cal-answer', says_ && line(says_, asked ? 'cal-again' : null), which,
-                canWrite ? words_ : null, row, all) };
+                canWrite ? words_ : null, row, all, why) };
         }
 
         // Another time, suggested to the organiser with the answer.
