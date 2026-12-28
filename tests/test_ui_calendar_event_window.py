@@ -215,6 +215,19 @@ def test_a_hidden_list_says_so_and_counts_nobody(win, people):  # noqa: F811
     expect(win.box.locator(".cal-counts")).to_have_text("1 yes, 1 not answered yet")
 
 
+def test_the_list_of_a_cancelled_event_is_not_taken_for_everybody(win, people):  # noqa: F811
+    """Whoever was invited sees the organiser and themselves in it, and that this is not all. Mutation: it is said of an
+    event that takes place alone: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "cyd", people_visible=False))
+    people.run("ada", "desk.readOne(a).then((sheet) => desk.cancel(sheet))", id_)
+    win.open("bob", id_)
+    expect(win.box.get_by_role("list", name="People").get_by_role("listitem")).to_have_count(2)
+    win.says("The organiser does not show who is invited.")
+    win.open("ada", id_)
+    expect(win.box.get_by_role("list", name="People").get_by_role("listitem")).to_have_count(3)
+    expect(win.box.locator(".modal-body")).not_to_contain_text("cannot see who is invited")
+
+
 @pytest.mark.parametrize("skin", ["v2", "v1"], ids=["the look of today", "the classic look"])
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_what_is_for_one_person_alone_stands_on_a_ground_of_its_own(win, people, skin, theme):  # noqa: F811

@@ -804,9 +804,8 @@
                 const heading = el('h4', null, 'People');
                 heading.id = newId();
                 people.list.setAttribute('aria-labelledby', heading.id);
-                const hidden_ = cancelled ? null
-                    : event.invited === null ? 'The organiser does not show who is invited.'
-                        : event.own && !event.people_visible ? 'The others cannot see who is invited.' : null;
+                const hidden_ = event.invited === null ? 'The organiser does not show who is invited.'
+                    : event.own && !event.people_visible && !cancelled ? 'The others cannot see who is invited.' : null;
                 const crowd = part(el('div', 'cal-heading', heading, people.counts), people.list, people.more,
                     hidden_ && el('small', null, hidden_),
                     gone ? el('small', null, doubtText(gone, W.nameOf, false)) : null);
