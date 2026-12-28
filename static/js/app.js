@@ -31819,6 +31819,9 @@ async function adoptNote(id) {
         } else {
             await apiRequest('/notes/' + id + '/adopt', { method: 'POST' });
         }
+        // It is no longer among what others sent. A tab pressed before the lists are here again would draw it there,
+        // open it, and take it for one that only its owner can read: a readable one was then warned of.
+        state.notesReceived = (state.notesReceived || []).filter((n) => n.id !== id);
         showSuccess(done === 'already' ? 'This note is among your notes already' : 'Added to your notes');
         await loadNotes();
         return true;

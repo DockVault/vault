@@ -171,7 +171,7 @@ def test_an_answer_closes_no_dialog_but_its_own():
     await openNoteView('got', 'received');
     $('note-view-actions').children[0].click(); await rest();
     openNoteEditor(two); await go(); out.adopted = open();
-    state.notesReceived.push({ ...one, id: 'more', title: 'more' });
+    state.notesReceived = ['got', 'more'].map((id) => ({ ...one, id, title: id }));
     await openNoteView('got', 'received');
     $('note-view-actions').children[0].click(); await rest();
     $('note-view-rail').children[1].click(); await rest(); await go(); out.next = [open(), read()];
@@ -246,6 +246,23 @@ def test_a_note_only_its_owner_can_read_goes_and_comes_through_the_browser_alone
     assert (got["no"], got["yes"]) == (False, True)
     assert got["said"] == ["ok: Note sent", "ok: Added to your notes", "ok: Note sent"]
     assert [one[1:3] for one in got["sent"]] == [["/notes/two/send", "ben"]]
+
+
+def test_a_note_that_was_added_is_not_drawn_among_what_others_sent_until_the_lists_are_here_again():
+    """What is drawn is opened, and what was opened is known as one that only its owner could read. Mutations: it stands
+    there until then, every note goes, one that was not added goes: each caught."""
+    got = _page(r"""
+    const came = { ...one, id: 'got', title: 'got', encrypted: true };
+    state.notesReceived = [came, { ...came, id: 'other' }];
+    const there = () => state.notesReceived.map((n) => n.id);
+    let answer = false;
+    global.SentNotes = { add: async () => answer };
+    global.loadNotes = async () => { out.meanwhile.push(there()); };
+    out.meanwhile = [];
+    await adoptNote('got'); out.no = there();
+    answer = 'already'; await adoptNote('got');
+    """)
+    assert got["no"] == ["got", "other"] and got["meanwhile"] == [["other"]]
 
 
 def test_a_note_is_added_once_however_often_it_is_pressed():
