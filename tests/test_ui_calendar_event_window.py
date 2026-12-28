@@ -298,3 +298,20 @@ def test_a_note_is_written_after_one_press_and_stays_open_with_what_is_in_it(win
     win.hears("ada changed the place.")
     expect(field).to_have_value("Ten minutes late")
     expect(field).to_be_visible()
+
+
+def test_what_was_written_with_another_time_is_in_sight_before_it_goes_with_an_answer(win, people):  # noqa: F811
+    """It was refused because the event changed meanwhile, and the next press on an answer sends it. Mutation: the field
+    is shown only where it was opened: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    win.open("bob", id_)
+    win.press("Another time")
+    win.box.get_by_label("Day", exact=True).fill("2027-03-02")
+    field = win.box.get_by_label("A note for the organiser (optional)")
+    field.fill("I am at the doctor")
+    people.save("ada", people.draft("ada", id_, place="Room 9"))
+    win.press("Suggest it")
+    expect(win.box.locator(".cal-news")).not_to_be_empty()
+    expect(field).to_have_value("I am at the doctor")
+    expect(field).to_be_visible()
+    expect(win.box.get_by_role("button", name="Add a note")).to_be_hidden()

@@ -1109,7 +1109,7 @@
             words_.maxLength = 1000;
             words_.placeholder = NOTE;
             words_.value = had.text || '';
-            words_.hidden = !had.open;
+            words_.hidden = !had.open && !had.text;   // what goes with the answer is always in sight
             const typed = () => ({ text: words_.value, which: which && which.value, open: !words_.hidden });
             // Whoever answers an event that is locked is asked for their passphrase, and has answered with it. Not
             // where it became another one meanwhile: then that one is shown.
