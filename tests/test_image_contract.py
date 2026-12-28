@@ -465,3 +465,10 @@ def test_the_image_holds_nothing_the_build_removes(in_the_image):
     assert result["packages"]["musl"] is True, result["packages"]  # control: an installed package is found
     for package in wanted["removed_packages"]:
         assert result["packages"][package] is False, f"the build removes {package}, and the image has it"
+
+
+def test_a_line_the_vault_prints_is_in_the_containers_log_at_once():
+    """Python holds back what it prints to a pipe until some kilobytes are there, so a container that stopped had said
+    less than it did. Nothing in the image takes the setting back."""
+    text = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    assert re.findall(r"(?m)^\s*(?:ENV|ARG).*PYTHONUNBUFFERED[= ](\S+)", text) == ["1"]
