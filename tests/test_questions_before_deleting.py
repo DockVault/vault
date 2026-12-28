@@ -40,6 +40,18 @@ def test_each_question_names_what_goes_and_its_button_says_delete():
         assert re.search(r"'Delete(?: for me)?'$", asked.strip()), (name, asked)
 
 
+def test_ending_a_credential_says_that_whoever_is_signed_in_is_signed_out():
+    """The vault ends their sessions with it (_revoke_sessions). The question said the opposite."""
+    app = (JS / "app.js").read_text(encoding="utf-8")
+    api = (JS.parents[1] / "app" / "api" / "api_server.py").read_text(encoding="utf-8")
+    route = api[api.index('@app.post("/temp-creds/{temp_username}/deactivate")'):]
+    assert "_revoke_sessions(" in route[:route.index("\n@app.", 1)]
+    for ends in ("invalidateAllActive", "deactivateTempCred"):
+        asks = app[app.index(f"async function {ends}("):]
+        assert "signed in with" in asks[:asks.index("\n}\n")] and "is signed out" in asks[:asks.index("\n}\n")], ends
+    assert "won't affect active sessions" not in app and "'Confirm Terminate" not in app
+
+
 @pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
 def test_the_button_is_red_for_a_deletion_and_for_nothing_after_it():
     app = (JS / "app.js").read_text(encoding="utf-8")

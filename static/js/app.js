@@ -9456,7 +9456,7 @@ async function invalidateAllActive() {
     const targets = tempCredsAll.filter(c => credStatus(c) === 'active');
     if (!targets.length) { showInfo('No active credentials to invalidate'); return; }
     const confirmed = await showConfirm(
-        'Nobody will be able to sign in with them any more.',
+        'Nobody can sign in with them any more, and whoever is signed in with one is signed out.',
         `Invalidate ${howMany(targets.length, 'active credential')}?`, null, 'Invalidate');
     if (!confirmed) return;
     const results = await Promise.allSettled(targets.map(c => apiRequest(`/temp-creds/${c.temp_username}/deactivate`, { method: 'POST' })));
@@ -9675,9 +9675,8 @@ function hideShownToCopy() {
 // Deactivate temp credential
 async function deactivateTempCred(username) {
     const confirmed = await showConfirm(
-        `This will prevent any new logins but won't affect active sessions.`,
-        `Deactivate credential "${username}"?`
-    );
+        'Nobody can sign in with it any more, and whoever is signed in with it is signed out.',
+        `Deactivate the credential "${username}"?`, null, 'Deactivate');
     if (!confirmed) return;
     
     try {
@@ -9708,9 +9707,8 @@ async function deleteTempCred(username) {
 // Terminate active sessions for temp credential
 async function terminateTempCredSessions(username) {
     const confirmed = await showConfirm(
-        `Terminate all active sessions for "${username}"?`,
-        'Confirm Terminate Sessions'
-    );
+        'Whoever is signed in with it is signed out.',
+        `Terminate the sessions of "${username}"?`, null, 'Terminate');
     if (!confirmed) return;
     
     try {
@@ -12508,9 +12506,8 @@ async function unlockUser(userId) {
 // Terminate user sessions
 async function terminateUserSessions(userId) {
     const confirmed = await showConfirm(
-        'Terminate all active sessions for this user?',
-        'Confirm Terminate Sessions'
-    );
+        'This person is signed out everywhere.',
+        'Terminate the sessions of this person?', null, 'Terminate');
     if (!confirmed) return;
     
     try {
@@ -12563,7 +12560,8 @@ function showChangePasswordModal(userId) {
 // Delete user
 async function deleteUser(userId, username) {
     const confirmed = await showConfirm(
-        'All the data of this person is deleted too. This cannot be undone.',
+        'What is theirs is deleted too: notes, messages and, where they have one, their main vault with its files. '
+            + 'Files they put in the vaults of others stay. This cannot be undone.',
         `Delete the user "${username}"?`, null, 'Delete');
     if (!confirmed) return;
     
@@ -24197,7 +24195,8 @@ async function pdfPreview(blob, name, hint, mayKeep) {
     frame.title = name;
     if (navigator.vendor === 'Google Inc.') {
         // Chrome, Edge and their kin do not start their PDF viewer in a sandboxed frame, whatever the sandbox allows:
-        // it stayed a grey box. So this frame has none there. Without its bar the viewer offers no Save and no Print.
+        // it stayed a grey box. So this frame has none there. Without its bar the viewer shows no button for Save and
+        // Print. Its menu on a right click still has both, as a picture's has: what a person sees, they can keep.
         frame.src = mayKeep ? url : url + '#toolbar=0';
     } else {
         // Elsewhere the viewer works in a sandbox, which keeps a link in the PDF from taking the whole page with it.
@@ -30365,6 +30364,8 @@ async function handleEditVaultInfo(e) {
         for (const copy of copiesOfVault(vault)) {
             copy.name = isZk || !body.name ? name : updatedVault.name;
             copy.description = isZk ? (description || null) : updatedVault.description;
+            // Given a name of its own, the vault behind an upload link is called by that one from now on.
+            if (body.name) copy.upload_link_name = null;
             // What a lock and an unlock read the name from again: the label, and the new seal with its key version.
             if (isZk) Object.assign(copy, { enc_name: body.enc_name, enc_description: body.enc_description,
                 name_key_version: zkEpoch, _zkLabel: updatedVault.name || null });

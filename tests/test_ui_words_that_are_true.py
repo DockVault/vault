@@ -69,6 +69,19 @@ def test_the_vault_of_an_upload_link_is_called_as_the_link(page: Page, admin, ad
     after = admin.get(f"/vaults/{a_link['vault_id']}").json()
     assert (after["name"], after["description"]) == (stored, "What the bidders send")
 
+    # Its own name from here on, everywhere on the page, and back again if they like.
+    def rename(name):
+        page.click("#edit-vault-info-btn")
+        page.fill("#edit-vault-name", name)
+        with page.expect_response(lambda r: r.request.method == "PATCH") as saved:
+            page.locator("#edit-vault-info-form button[type=submit]").click()
+        expect(page.locator("#edit-vault-info-modal")).to_be_hidden(timeout=10000)
+        assert saved.value.json()["name"] == name
+        assert page.evaluate("() => vaultDisplayName(state.currentVault)") == name
+        assert admin.get(f"/vaults/{a_link['vault_id']}").json()["name"] == name
+    rename("Tenders of the year")
+    rename(a_link["label"])
+
 
 def test_the_security_card_says_who_can_open_the_vault(page: Page, admin, admin_creds):
     vault = admin.create_vault(name=unique("card"))
