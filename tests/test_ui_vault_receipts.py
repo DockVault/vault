@@ -188,6 +188,7 @@ def test_at_the_latest_end_the_vault_asks_and_says_why(page: Page, admin_creds, 
     page.set_viewport_size({"width": width, "height": 740})
     line = page.locator(LINE)
     expect(line).to_be_visible(timeout=15000)
+    line.evaluate("(n) => Promise.all(n.getAnimations().map((a) => a.finished))")         # it slides in from the left
     for part in (line, line.locator("button"), page.locator("#stay-line-password")):
         box = part.bounding_box()
         assert box["x"] >= 0 and box["x"] + box["width"] <= width and box["height"] > 0, box
