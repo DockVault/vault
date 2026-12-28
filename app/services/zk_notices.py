@@ -22,7 +22,6 @@ zero-knowledge vault's name is sealed, and the server does not know it.
 """
 from __future__ import annotations
 
-import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
@@ -46,9 +45,11 @@ KEY_REGISTERED_TITLE = "An encryption key was set up for your account"
 KEY_REGISTERED_TEXT = (
     "An encryption key was set up for your account, and zero-knowledge vaults are shared with you under it "
     "from now on. If you did not set it up yourself, tell your administrators at once: whoever set it up "
-    "can open what is shared with you. The key's fingerprint is {fingerprint}. \"Encryption key\" in the "
-    "account menu at the top right shows your own, once you have entered your passphrase."
+    "can open what is shared with you. Your own security code, for somebody who asks you for it, is under "
+    "\"Encryption key\" in the account menu at the top right, once you have entered your passphrase."
 )
+# Which key a notice is about stands beside it, not in its words: before the person's id in its dedup key.
+_KEY_SET_UP = "zk-key-set-up:"
 MISMATCH_TITLE = "A member's key for one of your vaults does not match"
 # What each kind of report tells the owner. Only a key that does not match (dek_check, team_key) stops the member
 # writing; a seal or lineage finding is a warning (docs/design/vault-zk-key-proof-v1.md, 11.1 and 11.2). The
@@ -170,21 +171,25 @@ def owner_reset(db, owner, vault) -> None:
         print(f"⚠ owner-reset notice skipped: {type(exc).__name__}")
 
 
-def shown_fingerprint(public_key: str) -> str:
-    """A public key's fingerprint as the web app shows it (zkKeyFingerprint in static/js/app.js): the first 32 hex
-    digits of the SHA-256 of its PEM text, in groups of four."""
-    digits = hashlib.sha256((public_key or "").strip().encode("utf-8")).hexdigest()[:32].upper()
-    return " ".join(digits[i:i + 4] for i in range(0, 32, 4))
-
-
-def key_registered(db, user, public_key: str) -> None:
-    """Tell an account's user that an encryption key was set up for it, and which one: the page that set it up knows
-    its own by the fingerprint, and pops up the notice of every other. Never raises."""
+def key_registered(db, user, key_name: str) -> None:
+    """Tell an account's user that an encryption key was set up for it. The notice carries the key's name
+    (UserKeyPair.fingerprint) as a field of its own: the page that set the key up knows its own by it, and pops up the
+    notice of every other. Its words hold no security code: a person reads theirs where the page has compared it with
+    the key they opened. Never raises."""
     try:
-        text = KEY_REGISTERED_TEXT.format(fingerprint=shown_fingerprint(public_key))
-        _tell(db, [user], title=KEY_REGISTERED_TITLE, text=text, target=account_targets.PROFILE)
+        _tell(db, [user], title=KEY_REGISTERED_TITLE, text=KEY_REGISTERED_TEXT, target=account_targets.PROFILE,
+              dedup=_KEY_SET_UP + key_name)
     except Exception as exc:  # noqa: BLE001
         print(f"⚠ key-registration notice skipped: {type(exc).__name__}")
+
+
+def answered(notice) -> dict:
+    """What the list of a person's notifications says of one of these beside its row: which key a notice of a new
+    encryption key is about, and the words of today for one written by an earlier release."""
+    if (notice.type, notice.title) != (NOTICE_TYPE, KEY_REGISTERED_TITLE):
+        return {}
+    marked = (notice.dedup_key or "").startswith(_KEY_SET_UP)
+    return {"body": KEY_REGISTERED_TEXT, "key_name": notice.dedup_key.split(":")[1] if marked else None}
 
 
 ENVELOPE_RELEASED_TITLE = "Your encryption key can be opened again"

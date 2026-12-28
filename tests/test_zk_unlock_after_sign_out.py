@@ -341,7 +341,7 @@ const outcome = (p) => Promise.race([
 
 # What each operation asks for, in order, when nobody signs out.
 KEYOPS = {
-    "setup": ["generate", "export public", "export private", "wrap", "fingerprint",
+    "setup": ["generate", "export public", "export private", "wrap", "name",
               "api /ecc/keys/register/challenge", "proof", "api /ecc/keys/register", "name", "import"],
     "change": ["takes", "envelope", "digest", "prompt", "takes", "derive", "api /ecc/keys/public", "match", "prompt",
                "prompt", "wrap", "import", "put", "import"],

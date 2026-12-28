@@ -14036,12 +14036,12 @@ const _NOTIF_SOUNDS = {
     credential_change_approval_needed: true, sso_admin_request: 'An administrator request is waiting',
     compliance_case: 'A case waits for approval',
 };
-// The notice of a new encryption key, which is there in case somebody else set it up, names the key's fingerprint. Of
-// the key that this page made itself nothing pops up over the window that says it (static/js/key-set-up.js); the notice
-// stands in the list. One that names another key, or none that can be read here, pops up like any other.
-const notifOwnKeys = new Set();     // the fingerprints of the keys this page sent since the sign-in
-const _ofOwnKey = (n) => n.type === 'encryption_key' && n.title === 'An encryption key was set up for your account'
-    && [...notifOwnKeys].some(fingerprint => String(n.body).includes(`fingerprint is ${fingerprint}.`));
+// The notice of a new encryption key, which is there in case somebody else set it up, comes with the key's name
+// (`key_name`, not in its words). Of the key that this page made itself nothing pops up over the window that says it
+// (static/js/key-set-up.js); the notice stands in the list. One of another key, or without a name, pops up like any
+// other.
+const notifOwnKeys = new Set();     // the names (zkServerKeyName) of the keys this page sent since the sign-in
+const _ofOwnKey = (n) => n.type === 'encryption_key' && notifOwnKeys.has(n.key_name);
 // Nor of a passkey this page removed: its own message says so, with what to do now, and on a phone a newer one would
 // leave a single line of it. For one notice and a minute; the next that says the same pops up.
 const notifOwnRemovals = [];        // { says, until }
@@ -21038,8 +21038,7 @@ async function zkRegisterNewKeypair(pass, tries = []) {
         // can decrypt it; the server stores it verbatim.
         mine.envelope = JSON.stringify(await step(() => zkWrapPrivateKey(mine.privatePem, pass)));
         tries.push(mine);
-        const shown = await step(() => zkKeyFingerprint(mine.publicPem));
-        if (shown) notifOwnKeys.add(shown);
+        notifOwnKeys.add(await step(() => zkServerKeyName(mine.publicPem)));
     }
     try {
         // Proof-of-possession: prove we hold this key's private half (ECDH key-confirmation) so the

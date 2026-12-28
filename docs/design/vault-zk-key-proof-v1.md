@@ -830,6 +830,11 @@ None names a vault: a zero-knowledge vault's name is sealed, and the server does
 | An encryption key was set up for an account | the account's user, in the app and by email | each time |
 | A member's app reported a key that does not match | the vault's owner, in the app | once a day for each vault |
 
+The notice of a new key holds no security code. It says where a person reads their own: under "Encryption key" in the
+account menu, where the page shows it only after the passphrase has opened the key and the page has compared that key
+with the one the server names. Which key the notice is about is a field beside it (`key_name`, as in
+`user_keypairs.fingerprint`), by which the page that set the key up knows its own.
+
 The share dialog of a zero-knowledge vault shows, for each person ticked, their key's fingerprint (the one they
 see for their own key) and when it was set up, and flags a key set up within 14 days after an administrator
 changed that account's sign-in details, or while the account's password was one someone else chose: an

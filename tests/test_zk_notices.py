@@ -37,7 +37,7 @@ from app.services import zk_notices as N  # noqa: E402
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
-KEY = "-----BEGIN PUBLIC KEY-----\nMHYwEAYHKoZIzj0CAQYFK4EEACID\n-----END PUBLIC KEY-----\n"
+KEY = "0123456789abcdef"            # the name of a key (UserKeyPair.fingerprint)
 
 
 @pytest.fixture
@@ -200,22 +200,44 @@ def test_setting_up_a_key_tells_its_user(world):
     (title, body, target), = _notices(world, user)
     assert title == N.KEY_REGISTERED_TITLE and target == "#profile"
     assert world.mails == [(N.EMAIL_ACTION, user.email, body)]
-    # Which key: the page that made it matches these words, and the person can compare them.
-    shown = N.shown_fingerprint(KEY)
-    assert f"fingerprint is {shown}." in body
-    assert re.fullmatch(r"([0-9A-F]{4} ){7}[0-9A-F]{4}", shown) and N.shown_fingerprint(KEY.strip()) == shown
 
 
-def test_the_notice_of_a_new_key_holds_no_name(world):
-    """A page is quiet about the key that the notice names, so nothing a person wrote may stand in it: a name can be
-    the words of a fingerprint. (mutation: greet the person in the text -> red.)"""
+def test_the_notice_of_a_new_key_holds_no_code_and_says_where_ones_own_is(world):
+    """In the app and by email. A code is read where the page has compared it. Mutations: the digits in the text; not
+    said that it takes the passphrase: caught."""
     user = _person(world)
-    user.username = f"The key's fingerprint is {' '.join(['0000'] * 8)}."
-    world.db.commit()
     N.key_registered(world.db, user, KEY)
     (_, body, _), = _notices(world, user)
-    assert body == N.KEY_REGISTERED_TEXT.format(fingerprint=N.shown_fingerprint(KEY))
-    assert re.findall(r"fingerprint is ([0-9A-F ]+)\.", body) == [N.shown_fingerprint(KEY)]
+    assert body.endswith('Your own security code, for somebody who asks you for it, is under "Encryption key" in the '
+                         "account menu at the top right, once you have entered your passphrase.")
+    for text in (body, world.mails[0][2]):
+        assert not re.search(r"\d|[0-9A-F]{4} [0-9A-F]{4}|fingerprint", text)
+
+
+def _list_of(world, user):
+    rows = world.db.query(Notification).filter(Notification.user_id == user.id).order_by(Notification.created_at)
+    return [S._notification_dict(n) for n in rows]
+
+
+def test_the_list_says_beside_the_notice_which_key_it_is_about(world):
+    """The page that set the key up is quiet about its own. No other notice says so. Mutation: any notice's own handle
+    taken for a key: caught."""
+    user = _person(world)
+    N.key_registered(world.db, user, KEY)
+    N.failed_identity_proof(world.db, user)
+    said = {n["title"]: n.get("key_name", "none") for n in _list_of(world, user)}
+    assert said == {N.KEY_REGISTERED_TITLE: KEY, N.FAILED_PROOF_TITLE: "none"}
+
+
+def test_a_notice_of_an_earlier_release_says_what_one_says_today(world):
+    """It was written with a code in it. Mutation: the words of the row: caught."""
+    user = _person(world)
+    world.db.add(Notification(user_id=user.id, type=N.NOTICE_TYPE, title=N.KEY_REGISTERED_TITLE, target="#profile",
+                              body=f"The key's fingerprint is {' '.join(['0000'] * 8)}."))
+    world.db.add(Notification(user_id=user.id, type="share_received", title="A share", body="Its own words."))
+    world.db.commit()
+    said = {n["title"]: (n["body"], n.get("key_name", "none")) for n in _list_of(world, user)}
+    assert said == {N.KEY_REGISTERED_TITLE: (N.KEY_REGISTERED_TEXT, None), "A share": ("Its own words.", "none")}
 
 
 # ------------------------------------------------------------------------------------ which address
@@ -396,7 +418,7 @@ def test_an_owner_reset_tells_the_managers_after_it_commits_in_both_modes():
 
 def test_a_registration_tells_its_user_after_it_commits():
     register = _slice(ROUTER, "async def register_public_key(", "\n@router.get(\"/keys/public\"")
-    told = "zk_notices.key_registered(db, current_user, request.public_key)"
+    told = "zk_notices.key_registered(db, current_user, fingerprint)"
     assert register.count(told) == 1
     assert register.index("db.commit()") < register.index(told)
 

@@ -484,8 +484,8 @@ def test_somebody_elses_key_pops_up_while_this_page_makes_its_own(page: Page, op
 
 @pytest.mark.parametrize("second", ["names another key", "names none", "by somebody named like this key"])
 def test_of_two_notices_only_its_own_is_quiet(page: Page, opened, second):
-    """The last one is about a vault, and names its owner, who may be called anything. (mutation: do not look at the
-    title -> red.)"""
+    """The last one is about a vault, and names its owner, who may be called anything. (mutation: look for the key's
+    name in the words -> red.)"""
     title = "A vault's key was reset by its owner" if "somebody" in second else KEY_NOTICE
     opened()
 
@@ -493,12 +493,13 @@ def test_of_two_notices_only_its_own_is_quiet(page: Page, opened, second):
         answer = route.fetch()
         got = answer.json()
         for one in [n for n in got["notifications"] if n["title"] == KEY_NOTICE]:
-            own = re.search(r"fingerprint is [0-9A-F ]{39}\.", one["body"]).group()
-            told = {"names another key": one["body"].replace(own, f"fingerprint is {' '.join(['0000'] * 8)}."),
-                    "names none": "An encryption key was set up for your account."}.get(
-                        second, f"{own}, the owner of a zero-knowledge vault you manage, reset its key.")
+            assert re.fullmatch(r"[0-9a-f]{16}", one["key_name"]) and one["key_name"] not in one["body"]
+            told = {"names another key": {"key_name": "0" * 16}, "names none": {"key_name": None}}.get(second)
+            if told is None:
+                told = {"body": f"{one['key_name']}, the owner of a zero-knowledge vault you manage, reset its key."}
+                one = {k: v for k, v in one.items() if k != "key_name"}
             got["notifications"].insert(0, {**one, "id": "11111111-2222-4333-8444-555555555555", "title": title,
-                                            "body": told})
+                                            **told})
         route.fulfill(response=answer, json=got)
     page.route(re.compile(r"/notifications\?"), two)
     _to_the_file(page)

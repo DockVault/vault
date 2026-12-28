@@ -143,5 +143,5 @@ def test_it_is_shown_in_one_place():
     """A new place that shows somebody their own code compares it first, and is added here."""
     pages = {p.name: p.read_text(encoding="utf-8") for p in sorted((ROOT / "static" / "js").glob("*.js"))}
     uses = {name: text.count("zkKeyFingerprint(") for name, text in pages.items() if "zkKeyFingerprint(" in text}
-    # Itself; the window; somebody else's in the share dialog; the notice of a key that this very page made.
-    assert uses == {"app.js": 4}, uses
+    # Itself; the window; somebody else's in the share dialog.
+    assert uses == {"app.js": 3}, uses

@@ -26175,6 +26175,7 @@ def _bell_changed(user_id) -> None:
 
 
 def _notification_dict(n) -> dict:
+    from app.services import zk_notices
     return {
         "id": str(n.id),
         "type": n.type,
@@ -26183,6 +26184,7 @@ def _notification_dict(n) -> dict:
         "target": n.target,
         "is_read": n.is_read,
         "created_at": n.created_at.isoformat() if n.created_at else None,
+        **zk_notices.answered(n),
     }
 
 

@@ -282,6 +282,7 @@ function tab(server, says = {}, { lib = realLibrary(), stopAt = null, stopIn = n
         clearTimeout() {},
         URL: { createObjectURL: blob => blob.parts.join(''), revokeObjectURL() {} },
         zkKeyFingerprint: async () => (p.fingerprint ? p.fingerprint() : null),
+        notifOwnKeys: new Set(),
         Blob: function Blob(parts) { this.parts = parts; },
         document: {
             createElement: () => ({ style: {}, inside: [], remove() {}, appendChild(e) { this.inside.push(e); },
