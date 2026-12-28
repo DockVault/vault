@@ -1577,7 +1577,9 @@
                                 <input type="text" id="note-send-search" class="form-input" placeholder="Search by username or email…" autocomplete="off">
                                 <div id="note-send-results" aria-label="People found"></div>
                             </div>
-                            <div id="note-send-chosen" class="text-secondary" hidden></div>
+                            <div aria-live="polite">
+                                <div id="note-send-chosen" class="text-secondary" hidden></div>
+                            </div>
                             <p id="note-send-who" class="text-secondary text-sm" hidden></p>
                         </div>
                         <div class="modal-footer">
