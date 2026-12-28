@@ -18254,6 +18254,9 @@ async function openVault(vaultId, options) {
             return;
         }
 
+        // The vault behind the person's own upload link: under the link's name, not the one made up for it.
+        if (vault.upload_link_name) vault.name = vault.upload_link_name;
+
         // Zero-knowledge: the server returns the non-secret label as `name`. Capture it (so a later
         // lock can restore it to the header) and, if the account key is unlocked, decrypt the real
         // name/description for the header. While locked the header shows the label / placeholder.
@@ -22939,7 +22942,7 @@ async function zkRefreshOpenVaultHeader() {
 // The label a locked zero-knowledge vault shows when its owner set none: a neutral, styled
 // placeholder (never the raw padlock emoji, per design).
 function vaultDisplayName(v) {
-    if (v && v.name) return v.name;
+    if (v && (v.upload_link_name || v.name)) return v.upload_link_name || v.name;
     return (v && v.type === 'zero_knowledge') ? 'Encrypted vault' : 'Vault';
 }
 
@@ -30350,6 +30353,8 @@ async function handleEditVaultInfo(e) {
             };
         } else {
             body = { name: name, description: description || null };
+            // The name an upload link gave this vault, left as it is: the vault keeps the one it has.
+            if (name === vault.upload_link_name) delete body.name;
         }
         const updatedVault = await apiRequest(`/vaults/${vault.id}`, {
             method: 'PATCH',
@@ -30359,7 +30364,7 @@ async function handleEditVaultInfo(e) {
         // Update local state. For a ZK vault the server echoes the label as `name`, so keep the
         // edited real name/description locally rather than overwriting them with the label.
         for (const copy of copiesOfVault(vault)) {
-            copy.name = isZk ? name : updatedVault.name;
+            copy.name = isZk || !body.name ? name : updatedVault.name;
             copy.description = isZk ? (description || null) : updatedVault.description;
             // What a lock and an unlock read the name from again: the label, and the new seal with its key version.
             if (isZk) Object.assign(copy, { enc_name: body.enc_name, enc_description: body.enc_description,

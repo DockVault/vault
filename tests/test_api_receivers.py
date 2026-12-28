@@ -128,6 +128,34 @@ def test_create_receiver_returns_token_once_and_stores_hash(admin, receivers_ena
     assert str(10 * _MB) in gout.stdout, gout.stdout
 
 
+def test_the_vault_is_shown_to_the_links_owner_under_the_links_name(admin, receivers_enabled):
+    """"recv-" and twelve random letters stood on the dashboard and over the files. The name the vault has stays."""
+    rec = _mk_receiver(admin, label="Tender documents")
+    vid = rec["vault_id"]
+    member = admin.create_user(role="user")
+    theirs = ApiClient(BASE_URL)
+    theirs.login(member["_username"], member["_password"])
+    try:
+        mine = admin.get(f"/vaults/{vid}").json()                       # opened: so it is on the dashboard
+        assert mine["upload_link_name"] == "Tender documents" and mine["name"].startswith("recv-")
+        lanes = admin.get("/api/dashboard/mine").json()["vaults"]
+        (row,) = [v for v in lanes["recent"] + lanes["favourites"] if v["id"] == vid]
+        assert (row["upload_link_name"], row["name"]) == ("Tender documents", mine["name"])
+
+        assert admin.post(f"/vaults/{vid}/permissions",
+                          json={"user_id": member["id"], "level": "read"}).status_code in (200, 201)
+        seen = theirs.get(f"/vaults/{vid}")                              # what the owner called their link is theirs
+        assert seen.status_code == 200 and seen.json()["upload_link_name"] is None
+        assert "Tender documents" not in seen.text + theirs.get("/api/dashboard/mine").text
+
+        assert admin.patch(f"/vaults/{vid}", json={"name": "Tenders 2026"}).status_code == 200
+        named = admin.get(f"/vaults/{vid}").json()                       # a name of the owner's own is the one shown
+        assert (named["name"], named["upload_link_name"]) == ("Tenders 2026", None)
+    finally:
+        admin.delete_user(member["id"])
+        admin.delete_vault(vid)
+
+
 # --- policy reader ----------------------------------------------------------------------------------
 def test_receiver_policy_reader(admin, receivers_enabled):
     std = _mk_tag(admin, kind_floor="standard")

@@ -2,6 +2,7 @@
 
   * a person who was asked to send files and whose upload link takes none is told what may be the matter and whom to
     ask, in the same words whatever the reason: a page that told them apart would tell a stranger which links exist;
+  * the vault behind an upload link has the link's name for the person who made the link, not "recv-" and letters;
   * the Security card of a vault names who can open it. "Open access" stood on every vault without a password, the
     zero-knowledge ones with it, as if anybody could walk in.
 """
@@ -46,6 +47,27 @@ def test_a_paused_upload_link_says_whom_to_ask(page: Page, admin, a_link):
     expect(page.locator("#notice")).to_have_text(NOT_NOW, timeout=10000)
     page.goto("/u/" + "x" * 22)                                         # one that never was: not a word apart
     expect(page.locator("#notice")).to_have_text(NOT_NOW, timeout=10000)
+
+
+def test_the_vault_of_an_upload_link_is_called_as_the_link(page: Page, admin, admin_creds, a_link):
+    """On the dashboard, over its files and in its settings, where saving another thing leaves the vault's own name."""
+    stored = admin.get(f"/vaults/{a_link['vault_id']}").json()["name"]
+    assert stored.startswith("recv-")
+    _sign_in(page, admin_creds)
+    row = page.locator("#lane-recent .dashboard-lane-item", has_text=a_link["label"])
+    expect(row).to_be_visible(timeout=15000)
+    expect(page.locator("#dashboard-section")).not_to_contain_text(stored)
+    row.click()
+    expect(page.locator("#vault-view-title")).to_have_text(a_link["label"], timeout=15000)
+    page.click('[data-vault-tab="settings"]')
+    page.click("#edit-vault-info-btn")
+    expect(page.locator("#edit-vault-name")).to_have_value(a_link["label"])
+    page.fill("#edit-vault-description", "What the bidders send")
+    page.locator("#edit-vault-info-form button[type=submit]").click()
+    expect(page.locator("#toast-container")).to_contain_text("Vault information updated successfully", timeout=10000)
+    expect(page.locator("#vault-view-title")).to_have_text(a_link["label"])
+    after = admin.get(f"/vaults/{a_link['vault_id']}").json()
+    assert (after["name"], after["description"]) == (stored, "What the bidders send")
 
 
 def test_the_security_card_says_who_can_open_the_vault(page: Page, admin, admin_creds):

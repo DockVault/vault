@@ -17,6 +17,7 @@ from sqlalchemy import and_, case, desc, false, func, or_, select, true
 from app.api.route import api_router
 from app.core import (
     account_policy, credential_changes, deployment_profile, file_expiry, receiver_policy, settings_store,
+    upload_link_names,
 )
 from app.core.addresses import address_to_show, details_to_show
 from app.core.admin_power import acts_as_interactive_admin, holds_admin_role
@@ -352,15 +353,18 @@ def _my_vaults(db, user) -> dict:
     favourite = Vault.id.in_(select(vault_favorites.c.vault_id).where(vault_favorites.c.user_id == user.id))
 
     def last_opened(which):
-        return [_vault_row(vault, viewed) for vault, viewed in rows.filter(which).add_columns(
-            vault_views.c.viewed_at).order_by(vault_views.c.viewed_at.desc().nullslast(), Vault.created_at, Vault.id
-                                              ).limit(ROWS_OF_ONE)]
+        found = rows.filter(which).add_columns(vault_views.c.viewed_at).order_by(
+            vault_views.c.viewed_at.desc().nullslast(), Vault.created_at, Vault.id).limit(ROWS_OF_ONE).all()
+        links = upload_link_names.shown(db, user, [vault for vault, _viewed in found])
+        return [_vault_row(vault, viewed, links.get(vault.id)) for vault, viewed in found]
     return {"count": int(count), "bytes": int(held), "favourites": last_opened(favourite),
             "recent": last_opened(~favourite)}
 
 
-def _vault_row(vault, viewed) -> dict:
+def _vault_row(vault, viewed, link_name=None) -> dict:
     row = {"id": vault.id, "name": vault.name, "type": vault.type, "last_viewed_at": viewed}
+    if link_name:                               # the vault behind the person's own upload link
+        row["upload_link_name"] = link_name
     if vault.type == "zero_knowledge":          # the name as the person's own browser sealed it
         row.update(enc_name=vault.enc_name, name_key_version=vault.name_key_version)
     return row

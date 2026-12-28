@@ -101,6 +101,7 @@ from app.core import note_link_policy
 from app.core import passkey_offer, whats_new
 from app.core import receiver_policy
 from app.core import upload_link_deadlines
+from app.core import upload_link_names
 from app.core import emptied_link_vaults
 from app.core import storage_quota
 from app.core import account_limits
@@ -2348,6 +2349,9 @@ class VaultResponse(BaseModel):
     # Zero-knowledge: browser-sealed name/description for the client to decrypt (None for standard).
     enc_name: Optional[str] = None
     enc_description: Optional[str] = None
+    # The name of the caller's own upload link, where this is the vault behind it and has a made-up name. Only in the
+    # answer about one vault (app/core/upload_link_names.py).
+    upload_link_name: Optional[str] = None
     # Zero-knowledge: the DEK epoch enc_name/enc_description were sealed under, so the client reads
     # them at the right epoch (None/absent => epoch 1). None for standard vaults.
     name_key_version: Optional[int] = None
@@ -28274,6 +28278,7 @@ async def get_vault(
                                 else (vault.enc_description if vault.type == 'zero_knowledge' else None)),
             # The epoch enc_name/enc_description were sealed under (follows enc_name's visibility).
             'name_key_version': vault.name_key_version if vault.type == 'zero_knowledge' else None,
+            'upload_link_name': upload_link_names.shown(db, current_user, [vault]).get(vault.id),
             'owner_id': vault.owner_id,
             'room_id': getattr(vault, 'room_id', None),
             'owner_username': owner_username,
