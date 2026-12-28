@@ -509,6 +509,10 @@
 .cal-window .cal-vote, .cal-find-step { padding: var(--space-md) var(--space-lg); }
 /* what is asked */
 .cal-ask { display: grid; gap: .75rem; padding: var(--space-lg); }
+.cal-without { flex: 1 1 100%; }
+.cal-without:empty { display: none; }
+.cal-without .alert { margin: 0; }
+.cal-without p { margin: 0; }
 .cal-choice label { display: flex; gap: .65rem; align-items: baseline; padding: .65rem 0; border-top: 1px solid var(--surface-3); cursor: pointer; }
 .cal-choice label:first-child { border-top: 0; }
 .cal-choice input { position: relative; top: .15em; flex: none; margin: 0; }

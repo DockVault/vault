@@ -137,17 +137,20 @@
         const now = O.now || (() => Date.now());
         const saved = O.saved || (() => {});
         const corner = O.says || (() => {});
-        // Whom the vault has told of a save, in the corner: { invited, changed, taken, cancelled } as counts. `at`: when
-        // the event is now, where it is at another time than it was, and `was` where a vote is over.
+        // Whom the vault has told of a save, in the corner: { invited, changed, taken, cancelled } as counts, and the
+        // names of those who were left `without` what is written. `at`: when the event is now, where it is at another
+        // time than it was, and `was` where a vote is over.
         function told(counts, at = null, was = '') {
-            const { invited = 0, changed = 0, taken = 0, cancelled = 0, suggested = 0 } = counts || {};
+            const { invited = 0, changed = 0, taken = 0, cancelled = 0, suggested = 0, without = [] } = counts || {};
             const others = changed + taken + cancelled;
-            if (!invited && !others && !suggested) return;
+            if (!invited && !others && !suggested && !without.length) return;
             const people = `${some(others, 'person is', 'people are')} told.`;
             const first = at === null ? 'Saved.' : `${was || 'Moved to'} ${at}.`;
             corner([others ? `${cancelled ? 'Cancelled.' : first} ${people}` : '',
                 invited ? `Invitations sent to ${some(invited, 'person', 'people')}.` : '',
-                suggested ? 'Sent to the organiser.' : ''].filter(Boolean).join(' '));
+                suggested ? 'Sent to the organiser.' : '',
+                without.length && !others && !invited && !suggested ? 'Saved.' : '',
+                without.length ? seesOnlyWhen(without) : ''].filter(Boolean).join(' '));
         }
         const localOf = (start, allDay) => T.local(start * 1000, allDay ? 'UTC' : O.zone);
         const dayText_ = ([start], allDay) => words().dayText(localOf(start, allDay).day, SHORT);
@@ -241,7 +244,8 @@
             // the title, and what the step says (`about`; the sentences of a question). Once, and not each time the
             // same button is come back to. The window says its first title itself.
             function tell(node, step) {
-                const says = step.about || (step.box.matches('.cal-ask') ? step.box.querySelectorAll('p') : []);
+                const says = step.about || (step.box.matches('.cal-ask')
+                    ? [...step.box.querySelectorAll('p'), ...made.foot.querySelectorAll('.cal-without p')] : []);
                 for (const one of says) one.id = one.id || newId();
                 node.setAttribute('aria-describedby', [heading, ...says].map((one) => one.id).join(' '));
                 node.addEventListener('blur', () => node.removeAttribute('aria-describedby'), { once: true });
@@ -383,19 +387,25 @@
                     && ['', told].includes(news.textContent)) again();
             }
 
-            // Does `work(said)` until it asks nothing more. null: something was not said yes to.
+            // Does `work(said)` until it asks nothing more. null: something was not said yes to. Who cannot read it as
+            // the person answered goes with what the vault says of it: no save is only a success to them (told).
             async function ask(work, about = {}) {
                 const said = {};
                 for (;;) {
                     const got = await unlocked(() => work(said));
-                    if (!got || !got.asks) return got;
+                    if (!got) return got;
+                    if (!got.asks) {
+                        const { without = [], out = [] } = said;
+                        const names_ = without.filter((id) => !out.includes(id)).map((id) => nameOf(id));
+                        return names_.length ? { ...got, told: { ...got.told, without: names_ } } : got;
+                    }
                     for (const one of got.asks) if (!await question(one, said, about)) return null;
                 }
             }
             // One question as a step: true when it was answered, and the answer is in `said`.
             function question(one, said, about) {
                 const at = steps.length;
-                const { title, box, yes, danger, take } = QUESTIONS[one.what](one, nameOf, about);
+                const { title, box, under, yes, danger, take } = QUESTIONS[one.what](one, nameOf, about);
                 return new Promise((resolve) => {
                     const was = busy;
                     working(false);                     // it waits for a person now
@@ -415,7 +425,9 @@
                             }, yes)],
                     };
                     // Nothing that is lost or handed out has the first press.
-                    step.focus = step.foot[0];
+                    [step.focus] = step.foot;
+                    // Beside the button it is about, also where the list above it is a long one.
+                    if (under) step.foot.unshift(under);
                     go(step);
                 });
             }
@@ -758,7 +770,8 @@
                 const ids = others.filter((one) => one.stale).map((one) => one.id);
                 box.append(says('lock', line(`${listed(ids.map(W.nameOf))} cannot read this event yet.`),
                     button('btn btn-secondary btn-sm', () => does(async (said) => desk.giveKeys(
-                        sheet.why === 'locked' ? await reopened(sheet) : sheet, ids, said)), 'Let them read it')));
+                        sheet.why === 'locked' ? await reopened(sheet) : sheet, ids, said),
+                    ({ without = [] } = {}) => without.length && corner(seesOnlyWhen(without))), 'Let them read it')));
             }
 
             // Who can open it.
@@ -1670,6 +1683,15 @@
         keys: ({ people: them }, nameOf) => {
             const people = [...them].sort((a, b) => nameOf(a.id).localeCompare(nameOf(b.id)));
             const ticks = new Map();
+            const under = el('div', 'cal-without');
+            under.setAttribute('role', 'status');
+            // What comes of each tick that is off, for as long as it is.
+            const follow = () => {
+                const off = people.filter(({ id }) => ticks.has(id) && !ticks.get(id).checked);
+                if (!off.length) { under.replaceChildren(); return; }
+                under.replaceChildren(el('div', 'alert alert-warning', words().icon('alert-triangle'),
+                    line(`${listed(off.map((one) => nameOf(one.id)))} will see when it is, and not what is written.`)));
+            };
             const rows = people.map((one) => {
                 const name = nameOf(one.id);
                 const unlisted = one.unlisted ? el('p', 'is-warning', `The vault says they are invited. ${
@@ -1683,6 +1705,7 @@
                 const tick = el('input');
                 tick.type = 'checkbox';
                 tick.checked = one.is === 'new' && !one.flagged && !one.unlisted;
+                tick.addEventListener('change', follow);
                 ticks.set(one.id, tick);
                 return el('li', 'cal-key', el('b', null, name), keyText(one), unlisted,
                     one.is === 'changed' ? el('p', 'is-warning', 'Another code than when you said yes to '
@@ -1695,7 +1718,9 @@
             const [fresh, some_] = [['new'], ['new', 'changed']].map((which) => people
                 .filter((one) => which.includes(one.is)).map((one) => nameOf(one.id)));
             const one = some_.length === 1;
+            follow();
             return {
+                under,
                 title: !some_.length ? 'Somebody cannot read it yet' : one ? `Is this ${some_[0]}?`
                     : 'Are these the right people?',
                 box: [some_.length ? line([
@@ -1703,15 +1728,14 @@
                         + 'for the first time.',
                     compare(one ? 'this code' : 'these codes'),
                 ].filter(Boolean).join(' ')) : null,
-                el('ul', 'cal-keys', ...rows),
-                some_.length ? line('Whoever you leave out sees when it is, and not what is written.', 'cal-soft')
-                    : null].filter(Boolean),
+                el('ul', 'cal-keys', ...rows)].filter(Boolean),
                 yes: some_.length ? 'Save' : 'Save anyway',
                 take: (said) => {
                     said.keys = { ...said.keys };
                     for (const { id, sha384 } of people) {
                         said.keys[id] = ticks.has(id) && ticks.get(id).checked ? sha384 : null;
                     }
+                    said.without = Object.keys(said.keys).filter((id) => said.keys[id] === null);
                 },
             };
         },
@@ -1720,6 +1744,7 @@
     const FLAGGED = 'This code was made within 14 days after an administrator changed how this person signs in, or '
         + 'while their password was one an administrator chose. Somebody else may be behind it. Compare the code with '
         + 'them first.';
+    const seesOnlyWhen = (names) => `${listed(names)} ${names.length === 1 ? 'sees' : 'see'} only when it is.`;
     // The words of the page where a vault is shared, and the place where the person themself finds their code.
     const compare = (what) => `To be sure it is really them, compare ${what} with them by phone. They find theirs `
         + 'under "Encryption key" in their account menu.';

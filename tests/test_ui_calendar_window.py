@@ -213,11 +213,57 @@ def test_whoever_is_left_out_of_the_keys_is_invited_and_cannot_read_it(win, peop
     win.title("Are these the right people?")
     win.says("bob and cyd get one of your events for the first time. To be sure it is really them, compare these "
              "codes with them by phone.")
+    without = win.box.locator(".modal-footer").get_by_role("status")
+    expect(without).to_be_hidden()
     win.box.get_by_label("cyd can read it").uncheck()
+    expect(without).to_have_text("cyd will see when it is, and not what is written.")
+    win.box.get_by_label("bob can read it").uncheck()
+    expect(without).to_have_text("bob and cyd will see when it is, and not what is written.")
+    expect(without).to_be_in_viewport(ratio=1)
+    win.box.get_by_label("bob can read it").check()
     win.press("Save")
     id_ = win.closed()
+    assert win.said() == "Invitations sent to 2 people. cyd sees only when it is."
     assert people.read("bob", id_)["words"]["title"] == "Release plan"
     assert people.read("cyd", id_)["why"] == "no_key"
+
+
+def test_a_save_that_tells_nobody_still_says_who_cannot_read_it(win, people):
+    """It said nothing. Mutations: the names are not said where nobody was told; somebody who has no passphrase is not
+    named: caught."""
+    id_ = people.save("ada", people.new("ada", "bob", "eve"))
+    people.new_key("bob")
+    win.open("ada", id_)
+    win.press("Edit")
+    win.box.get_by_label("Title").fill("Dinner")
+    win.press("Save")
+    win.title("Is this bob?")
+    # Off from the beginning, for it is another code: said with the question, also to whoever hears it.
+    expect(win.box.locator(".modal-footer").get_by_role("status")).to_have_text(
+        "bob will see when it is, and not what is written.")
+    expect(win.box.get_by_role("button", name="Go back")).to_have_accessible_description(
+        re.compile(r"bob will see when it is, and not what is written\.$"))
+    win.press("Save")
+    win.closed()
+    assert win.said() == "Saved. bob sees only when it is."
+    win.open("ada", id_)
+    win.press("Let them read it")
+    win.press("Save")
+    win.page.wait_for_function("() => window.corner.length")
+    assert win.said() == "bob sees only when it is."          # nothing was saved then
+    win.title("Dinner")
+
+
+def test_who_has_no_passphrase_is_named_after_the_invitations(win, people):
+    people.w.rule("choose_nobody")
+    win.open("ada")
+    win.box.get_by_label("Title").fill("Release plan")
+    win.invite("bob", "eve")
+    win.press("Send invitations")
+    expect(win.box.locator(".modal-footer").get_by_role("status")).to_be_hidden()     # it stands in their row
+    win.press("Save")
+    win.closed()
+    assert win.said() == "Invitations sent to 2 people. eve sees only when it is."
 
 
 def test_a_person_is_asked_about_once_and_not_for_each_event(win, people):
