@@ -562,10 +562,9 @@
     }
 
     // What the push service learns (app/core/push_settings.py says the same to the administrator).
-    const PRIVACY = 'Each notice goes from the vault through this browser\'s push service (Google, Mozilla, Apple or '
-        + 'Microsoft), encrypted: the service cannot read it. It sees that this vault (its address) sent a notice to '
-        + 'this browser, when, and how urgent it was (an incoming call is urgent and kept only while it rings; '
-        + 'a missed call is urgent too).';
+    const PRIVACY = 'Notices reach you through this browser\'s push service (Google, Mozilla, Apple or Microsoft). '
+        + 'It cannot read them. It sees that this vault (its address) sent a notice to this browser, when, and '
+        + 'whether it was urgent, as a call is.';
 
     // How long a device gets notices: up to its sign-in's renewal limit, which the server words (``kept_for``), and
     // without names once the sign-in has ended (app/core/push_notices.py).
@@ -633,9 +632,9 @@
         if (over()) return;
         const sub = await existing();
         if (over()) return;
-        const parts = [el('p', null, 'A notice on this device when someone calls you or writes to you while the '
-            + 'vault is not open in front of you, or is open but nobody has used it for 3 minutes. It says who wrote '
-            + 'or called, never what was written; a notice of a secure room names nothing.')];
+        const parts = [el('p', null, 'A notice on this device when someone calls you or writes to you while you are '
+            + 'not using the vault. It says who it was, never what was written. A notice of a secure room names '
+            + 'nothing.')];
         if (!config) {
             parts.push(listNotLoaded('Whether notices can be turned on here could not be loaded.', null,
                 () => { draw(body, sound).catch(() => {}); }));

@@ -33,8 +33,7 @@
     const CLEARED = { kind: 'info', text: 'What you had typed was cleared, because nothing happened here for a '
         + 'while.' };
     const NO_CODE = { kind: 'info', text: 'Without the code nothing was changed. You can press the button again.' };
-    const TAKES_TIME = { kind: 'info', text: 'This takes a few seconds, on a slow connection longer. You may close '
-        + 'this window: the work goes on.' };
+    const TAKES_TIME = { kind: 'info', text: 'This takes a few seconds. You may close this window.' };
     const NEW_ELSEWHERE = { kind: 'warning', text: 'Your encryption passphrase was changed in another tab or on '
         + 'another device. Enter the new one.' };
     const NOT_THE_SAME = 'The two entries are not the same.';

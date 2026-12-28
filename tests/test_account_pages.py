@@ -136,7 +136,8 @@ const r = rows(plan({ stored_bytes_counted: true, use: { storage_bytes: GB / 4, 
 out([r.storage.value, r.storage.detail, r.storage.meter]);
 """)
     assert got[0] == "1 GB of 2 GB" and got[2] == {"now": GB, "most": 2 * GB}
-    assert "new uploads stop, unless other people gave your vaults room of their own" in got[1]
+    assert got[1].endswith("What your vaults store counts toward the limit too. At the limit, new uploads stop: "
+                           "delete files to make room.")
 
 
 def test_a_bar_never_runs_past_its_end_and_a_number_not_known_is_not_shown_as_nothing():
@@ -197,9 +198,9 @@ out({ storage: [r.storage.value, r.storage.detail, r.storage.meter], vaults: [r.
 """)
     assert got["storage"][0] == "300 MB of 2 GB" and got["storage"][2] == {"now": 300 * 1024 ** 2, "most": 2 * GB}
     assert got["storage"][1] == (
-        "1 GB set aside for your vaults, 300 MB stored in them. What your vaults store counts toward this limit: past "
-        "it, new uploads stop, unless other people gave your vaults room of their own. Deleting files makes room. "
-        "The space you set aside for vaults here has no limit.")
+        "1 GB set aside for your vaults, 300 MB stored in them. What your vaults store counts toward this limit. At "
+        "the limit, new uploads stop: delete files to make room. The space you set aside for vaults here has no "
+        "limit.")
     assert got["vaults"] == ["1, no limit", None]
     assert got["note"] == HELD_NOTE
     assert got["unknown"] == ["Up to 2 GB", None]

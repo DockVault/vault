@@ -272,8 +272,7 @@
             working: {
                 main: 'Adding it…',
                 body: [heading('Adding your post-quantum key'),
-                    words('This takes a few seconds, on a slow connection longer. You may close this window: the work '
-                        + 'goes on, and nothing is lost.'),
+                    words('This takes a few seconds. You may close this window.'),
                     node('div', { class: 'kw-bar', 'aria-hidden': 'true' }, node('span'))],
             },
             finish: {

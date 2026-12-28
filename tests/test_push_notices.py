@@ -1386,8 +1386,9 @@ def test_the_switch_is_registered_on_by_default_and_a_value_not_read_counts_as_o
     told = "this vault (its address) sent a notice to th"
     page = " ".join((root / "static" / "js" / "push.js").read_text(encoding="utf-8").replace("'\n        + '", "")
                     .split())
-    for text in (" ".join(spec.help.split()), page):
-        assert told in text and "how urgent it was (an incoming call is urgent" in text
+    for text, urgency in ((" ".join(spec.help.split()), "how urgent it was (an incoming call is urgent"),
+                          (page, "when, and whether it was urgent, as a call is.")):
+        assert told in text and urgency in text
         assert "sees only" not in text
     monkeypatch.setattr(reg, "resolve", lambda key: (_ for _ in ()).throw(RuntimeError("no database")))
     assert push_settings.enabled() is False

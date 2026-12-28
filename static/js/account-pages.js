@@ -178,9 +178,8 @@
             storage.value = (stored !== null ? bytes(stored) + ' of ' : 'Up to ') + bytes(storedOnly);
             storage.detail = (allocated !== null ? bytes(allocated) + ' set aside for your vaults, ' : '')
                 + (stored !== null ? bytes(stored) + ' stored in them. ' : '')
-                + 'What your vaults store counts toward this limit: past it, new uploads stop, unless other people '
-                + 'gave your vaults room of their own. Deleting files makes room. The space you set aside for vaults '
-                + 'here has no limit.';
+                + 'What your vaults store counts toward this limit. At the limit, new uploads stop: delete files to '
+                + 'make room. The space you set aside for vaults here has no limit.';
             storage.meter = stored === null ? null : { now: Math.min(stored, storedOnly), most: storedOnly };
         } else if (storageLimit === null) {
             storage.value = 'No limit';
@@ -195,8 +194,8 @@
             storage.value = bytes(used) + ' of ' + bytes(storageLimit);
             storage.detail = (allocated !== null ? bytes(allocated) + ' set aside for your vaults, ' : '')
                 + (stored !== null ? bytes(stored) + ' stored in them. ' : '')
-                + 'What your vaults store counts toward the limit too: past it, new uploads stop, unless other people '
-                + 'gave your vaults room of their own. Deleting files makes room.';
+                + 'What your vaults store counts toward the limit too. At the limit, new uploads stop: delete files '
+                + 'to make room.';
             storage.meter = { now: Math.min(used, storageLimit), most: storageLimit };
         } else {
             storage.value = bytes(allocated || 0) + ' of ' + bytes(storageLimit);

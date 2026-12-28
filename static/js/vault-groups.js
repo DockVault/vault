@@ -404,8 +404,8 @@ window.VaultGroups = (function () {
         Object.assign(input, { type: 'text', maxLength: MAX_NAME, autocomplete: 'off', placeholder: 'Finance',
             value: name || '' });
         input.setAttribute('aria-describedby', 'vault-group-note vault-group-error');
-        const note = el('p', 'text-sm text-secondary vault-group-note', 'Only you see this group and its name. '
-            + 'The name is stored as plain text, so administrators of the server could read it.');
+        const note = el('p', 'text-sm text-secondary vault-group-note', 'Only you see this group. '
+            + 'Administrators could read its name.');
         note.id = 'vault-group-note';
         const error = el('p', 'alert alert-error');
         error.id = 'vault-group-error';
