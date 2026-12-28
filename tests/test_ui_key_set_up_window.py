@@ -165,6 +165,43 @@ def test_the_whole_way(page: Page, opened, skin, theme, size, tmp_path):
     assert client.get("/ecc/keys/public").json()["has_keypair"] is True
 
 
+FOR_NOTES = "It protects what you write in your calendar."
+
+
+def _from_the_calendar(page: Page):
+    page.evaluate("""(about) => { window.wentOn = 0;
+        openKeySetUp({ back: 'Go on to your new event', about, then: () => { window.wentOn += 1; } }); }""", FOR_NOTES)
+    return at(page, "passphrase")
+
+
+def test_whoever_comes_from_the_calendar_reads_what_it_is_for_there_and_goes_on(page: Page, opened):
+    """The first sentence spoke of vaults to somebody who had pressed "New event", and after four steps they stood where
+    they were and had to press again. Mutations: the sentence stays the one about vaults; nothing goes on; it goes on
+    also where the window is only closed, or before the key is there: caught."""
+    opened()
+    page.click(OTHER)
+    expect(page.locator(WINDOW)).to_have_count(0)
+    first = _from_the_calendar(page)
+    expect(first).to_contain_text(FOR_NOTES)
+    expect(first).not_to_contain_text("which opens your zero-knowledge vaults")
+    page.click(OTHER)                                       # Cancel
+    expect(page.locator(WINDOW)).to_have_count(0)
+    assert page.evaluate("() => window.wentOn") == 0
+    _from_the_calendar(page)
+    enter(page, new=PASSPHRASE, again=PASSPHRASE)
+    at(page, "post-quantum", "choice")
+    _choose(page, "later")
+    at(page, "file", "new")
+    page.click(OTHER)
+    at(page, "done")
+    assert page.evaluate("() => window.wentOn") == 0
+    expect(page.locator(MAIN)).to_have_text("Go on to your new event")
+    page.click(MAIN)
+    expect(page.locator(WINDOW)).to_have_count(0)
+    page.wait_for_function("() => window.wentOn === 1")
+    assert page.evaluate("() => Boolean(zkState.privateKey)") is True       # and nothing asks for the passphrase
+
+
 def _in_sight(page: Page) -> list:
     """What cannot be seen of the step's buttons, the window's last lines, without scrolling."""
     page.wait_for_timeout(200)              # Safari's engine draws a change a moment later

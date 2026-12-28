@@ -13,7 +13,7 @@ from _account_menu import open_account_menu, open_appearance
 from _chat_settings_live import put_chat_setting
 from _ui_hand_over import sign_out
 from conftest import ApiClient, ensure_ecc_keypair, personal, unique
-from _ui_encryption_key import ACCOUNTS, MAIN, OTHER, SAYS, STATUS, WINDOW, at, enter, leave_the_rest, open_the_set_up
+from _ui_encryption_key import ACCOUNTS, MAIN, OTHER, STATUS, WINDOW, at, enter, leave_the_rest, open_the_set_up
 from test_ui_accessibility import _findings, _said
 
 pytestmark = pytest.mark.ui
@@ -277,8 +277,9 @@ def test_the_line_names_the_calendar_only_where_there_is_one(page: Page, admin, 
 @pytest.mark.parametrize("vaults", [True, False], ids=["with-zero-knowledge-vaults", "without"])
 def test_a_new_event_opens_the_set_up_and_then_the_event(page: Page, person, allowed, vaults):
     """Whoever pressed "New event" first of all read an error that sent them to another menu. Where nobody can make a
-    zero-knowledge vault no line says that a key is missing, and an event needs one all the same. Mutation: the error
-    is said as it was: caught."""
+    zero-knowledge vault no line says that a key is missing, and an event needs one all the same. After the last step
+    the event's window is there, and they write. Mutations: the error is said as it was; they stand before the week
+    again and have to press once more: caught."""
     _look(page)
     account = person()
     allowed(vaults)
@@ -286,8 +287,7 @@ def test_a_new_event_opens_the_set_up_and_then_the_event(page: Page, person, all
     page.click('.sidebar-item[data-section="calendar"]')
     calendar = page.locator("#calendar-root")
     calendar.get_by_role("button", name="New event").first.click()
-    at(page, "passphrase")
-    expect(page.locator(SAYS)).to_have_text("First choose the passphrase that opens your calendar.")
+    expect(at(page, "passphrase")).to_contain_text("It protects what you write in your calendar.")
     expect(page.locator(".toast")).to_have_count(0)
     enter(page, new="orchid-lantern-72", again="orchid-lantern-72")
     at(page, "post-quantum", "choice")
@@ -296,12 +296,12 @@ def test_a_new_event_opens_the_set_up_and_then_the_event(page: Page, person, all
     at(page, "file", "new")
     page.click(OTHER)
     at(page, "done")
-    expect(page.locator(MAIN)).to_have_text("Go on to your calendar")
+    expect(page.locator(MAIN)).to_have_text("Go on to your new event")
     page.click(MAIN)
     expect(page.locator(WINDOW)).to_have_count(0)
-    calendar.get_by_role("button", name="New event").first.click()
     window = page.locator(".cal-window")
-    window.get_by_label("Title").fill("Dentist")
+    expect(window.get_by_label("Title")).to_be_focused()
+    page.keyboard.type("Dentist")
     window.get_by_role("button", name="Save", exact=True).click()
     expect(window).to_have_count(0)
     expect(calendar.get_by_role("button", name=re.compile("^Dentist")).first).to_be_visible()

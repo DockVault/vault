@@ -610,19 +610,36 @@ def test_a_suggested_day_is_taken_with_an_event_that_was_read_while_it_was_locke
 
 
 def test_whoever_has_no_key_yet_is_taken_to_its_set_up_and_a_new_event_needs_one(people):  # noqa: F811
-    """There is nothing to unlock. Mutation: what went wrong is said: caught."""
+    """There is nothing to unlock. Once it is set up the window opens that they pressed for, without another press.
+    Mutations: what went wrong is said; the week stands there and nothing opens; it opens for nine o'clock whatever was
+    pressed; it opens in the calendar of whoever signs in next: caught."""
     page = Page(people, "ada").open()
     page.page.evaluate("""() => { window.opened = []; window.openKeySetUp = (how) => window.opened.push(how);
         window.lock();
+        window.unlocks = window.zkEnsureUnlocked;
         window.zkEnsureUnlocked = async () => { throw Object.assign(new Error('No key.'),
             { code: 'zk_no_encryption_key' }); }; }""")
     page.root.get_by_role("button", name="New event").click()
     page.page.wait_for_function("() => window.opened.length === 1")
-    assert page.page.evaluate("() => window.opened[0]") == {
-        "back": "Go on to your calendar",
-        "says": {"kind": "info", "text": "First choose the passphrase that opens your calendar."}}
+    how = page.page.evaluate("() => ({ ...window.opened[0], then: typeof window.opened[0].then })")
+    assert how == {"back": "Go on to your new event", "then": "function",
+                   "about": "It protects what you write in your calendar. It is the same one as for zero-knowledge "
+                            "vaults, and you enter it again each time you unlock them."}
     expect(page.window).to_have_count(0)
     assert page.page.evaluate("() => window.said") == []
+    grid = page.root.locator(".cal-day").nth(2).bounding_box()              # Wednesday the third
+    first = page.root.locator(".cal-hours span", has_text=re.compile("^11")).bounding_box()
+    page.page.mouse.click(grid["x"] + 40, first["y"] + first["height"] / 2 + 8)
+    page.page.wait_for_function("() => window.opened.length === 2")
+    page.page.evaluate("() => { window.zkEnsureUnlocked = window.unlocks; window.opened[1].then(); }")
+    page.titled("New event")
+    expect(page.window.get_by_label("Day", exact=True)).to_have_value("2027-03-03")
+    expect(page.window.get_by_label("From", exact=True)).to_have_value("11:00")
+    page.shut()
+    page.page.evaluate("() => { Calendar.reset(); Calendar.start(); }")
+    page.open().page.evaluate("() => window.opened[1].then()")
+    page.page.wait_for_timeout(300)
+    expect(page.window).to_have_count(0)
 
 
 def test_the_key_is_asked_for_before_one_writes_and_a_refusal_is_said(people):  # noqa: F811

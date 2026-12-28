@@ -238,7 +238,7 @@
             ...viewHabits(), above, side: C.side, range: (range) => { C.range = range; load(); },
             open: (item) => show(() => C.events.look(item.event, item.start), item.id),
             answer: (item) => show(() => C.events.look(item.event, item.start), item.id),
-            create: (when) => write((events) => events.create(begins(when))),
+            create: (when) => write((events) => events.create(begins(when)), null, 'Go on to your new event'),
             async move(item, when) {
                 await write((events) => events.move(item.event, item.start, when), item.id);
                 await C.loaded;                 // the views wait: it goes from its old place to its new one at once
@@ -299,15 +299,16 @@
             load();
         },
     });
-    // Whoever has set up no key yet is taken to where that is done: they have nothing to unlock.
-    async function unlock() {
+    // Whoever has set up no key yet is taken to where that is done: they have nothing to unlock. `then` goes on from
+    // its last step with what they were at, and `back` is what that button says.
+    async function unlock(then = null, back = 'Go on to your calendar') {
         try {
             await zkEnsureUnlocked('Enter your passphrase to open your calendar.');
             return Boolean(zkState.privateKey);
         } catch (error) {
             if (error && error.code === 'zk_no_encryption_key') {
-                openKeySetUp({ back: 'Go on to your calendar', says: { kind: 'info',
-                    text: 'First choose the passphrase that opens your calendar.' } });
+                openKeySetUp({ back, then, about: 'It protects what you write in your calendar. It is the same one as '
+                    + 'for zero-knowledge vaults, and you enter it again each time you unlock them.' });
                 return false;
             }
             if (error && error.message && !error.shown) showError(error.message);
@@ -361,10 +362,12 @@
         const its = C.sheets.get(id);
         return its && itemsOf(its.sheet).length > 1 ? `${id} ${start}` : id;
     };
-    // Nothing can be written while the key is locked, so that is asked first.
-    async function write(make, id) {
+    // Nothing can be written while the key is locked, so that is asked first. Whoever has to set one up goes on to
+    // what they pressed for once that is done, and does not press again.
+    async function write(make, id = null, back = undefined) {
         const { generation } = C;
-        if (!await unlock() || generation !== C.generation) return;
+        const here = () => generation === C.generation;
+        if (!await unlock(() => { if (here()) write(make, id, back); }, back) || !here()) return;
         await show(() => make(C.events), id);
     }
     // A new event on `day` without a time of the clock: the next full hour today, else nine o'clock.
@@ -668,7 +671,7 @@
         if (C.failed) out.push(note('alert-triangle', C.failed, act('Try again', () => load())));
         if (sheets.some((sheet) => sheet.why === 'locked')) {
             out.push(note('lock', 'Your calendar is locked. You see when something is, and not what.',
-                act('Unlock', unlock)));
+                act('Unlock', () => unlock())));
         }
         // An event that tells the server only its months has its days in its text.
         const hidden = sheets.filter((sheet) => !sheet.words && !sheet.event.times.length).length;

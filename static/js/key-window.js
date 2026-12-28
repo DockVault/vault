@@ -30,6 +30,7 @@
  *             can only be closed, which does not end the work
  *   file      the name of the file the browser was given
  *   back      what the window was opened from, where the person goes on there: the words of the last button
+ *   about     of 'passphrase': what it protects, for whoever comes from something else than a vault
  *
  * For whoever reads the page from outside: #key-window has data-step, data-form ('only' in a step that has one) and
  * aria-busy; its buttons are #key-window-main, #key-window-other and #key-window-later, its fields #key-window-current,
@@ -241,8 +242,8 @@
         passphrase: (view) => ({
             main: 'Create my encryption key', other: 'Cancel',
             body: [heading('Choose a passphrase'),
-                words('It protects your encryption key, which opens your zero-knowledge vaults. You enter it again '
-                    + 'each time you unlock them.'),
+                words(view.about || 'It protects your encryption key, which opens your zero-knowledge vaults. You '
+                    + 'enter it again each time you unlock them.'),
                 field(view, 'new', 'Passphrase', { help: RULE, shows: true, reads: 'key-window-warning' }),
                 field(view, 'again', 'The same passphrase again', { help: '' }),
                 node('div', { class: 'alert alert-warning kw-note' }, icon('alert-triangle'), node('p', {

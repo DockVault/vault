@@ -4,12 +4,14 @@
  * key is zkRegisterNewKeypair() and the recovery file zkExportRecoveryKey() in app.js, the post-quantum key is
  * zk-hybrid-page.js.
  *
- *   KeySetUp.open({ at, back, says, passphrase })  opens the window, or gives the open one back. It goes to the step
- *                      ``at`` ('post-quantum' or 'file') where there is a key already, else to the first that is not
- *                      done yet. ``back``: what the person was at, the words of the last button. ``says``: why it
- *                      opens, where the person did not ask for it. ``passphrase``: the one just entered, after a
- *                      change or a restore that gave the post-quantum key up; then nothing opens where the server
- *                      makes none.
+ *   KeySetUp.open({ at, back, then, about, says, passphrase })  opens the window, or gives the open one back. It goes
+ *                      to the step ``at`` ('post-quantum' or 'file') where there is a key already, else to the first
+ *                      that is not done yet. ``back``: what the person was at, the words of the last button.
+ *                      ``then()``: goes on with it once that button has closed the window, and not where the window
+ *                      is closed in any other way. ``about``: what the passphrase protects where they come from, said
+ *                      in the first step instead of what it does for vaults. ``says``: why it opens, where the person
+ *                      did not ask for it. ``passphrase``: the one just entered, after a change or a restore that
+ *                      gave the post-quantum key up; then nothing opens where the server makes none.
  *   KeySetUp.locked()  at a lock of the key: what is typed and what is remembered goes, and the window says so.
  *   KeySetUp.reset()   at a sign-out: the window goes too.
  *   KeySetUp.busyServer()  the server asked for a wait: the window says so, where the wait is its own.
@@ -46,10 +48,10 @@
 
     let run = null;     // the window's work, from its opening until it is closed and nothing of it goes on
 
-    function begin(back, passphrase) {
+    function begin(origin, passphrase) {
         return {
             step: _zkSteps(),       // a sign-out ends whatever goes on, here as everywhere with the account key
-            back,
+            ...origin,              // what the person was at: { back, then, about }
             passphrase,
             passphraseMayStay: false,   // from a press on, until the window is closed or the key is locked
             looks: 0,
@@ -95,8 +97,8 @@
         r.drawn = more;
         if (behind(r) && more.says) showToast(more.says.text, more.says.kind);
         if (!r.shown) return;
-        KeyWindow.draw({ steps: stepsOf(r), at: r.at, parts: r.parts, from: r.from, back: r.back, why: r.why, ...more },
-            did => heard(r, did));
+        KeyWindow.draw({ steps: stepsOf(r), at: r.at, parts: r.parts, from: r.from, back: r.back, about: r.about,
+            why: r.why, ...more }, did => heard(r, did));
         lockWhenIdle(r);
     }
 
@@ -526,7 +528,11 @@
             show(r, { says: r.says });
             r.says = null;
             const got = await pressed(r);
-            if (got.press === 'main') return KeyWindow.close();
+            if (got.press === 'main') {
+                KeyWindow.close();
+                r.then?.();         // not waited for: this window's work ends here
+                return undefined;
+            }
             if (got.press === 'part') {
                 r.next = got.part;
                 if (got.part === 'post-quantum') {
@@ -642,10 +648,11 @@
 
     // ---- from outside -----------------------------------------------------------------------------------------------
 
-    async function open({ at = null, back = null, says = null, passphrase = null } = {}) {
+    async function open({ at = null, back = null, then = null, about = null, says = null, passphrase = null } = {}) {
+        const origin = { back, then, about };
         if (run) {
             // Open already, or still at work behind a closed window: that goes on in it.
-            if (back) run.back = back;
+            if (back) Object.assign(run, origin);
             if (!run.shown && run.drawn) {
                 run.shown = true;
                 show(run, run.drawn);
@@ -658,7 +665,7 @@
             showError(reason(e));       // a browser that cannot encrypt here is told so before it is asked anything
             return;
         }
-        const r = run = begin(back, passphrase);
+        const r = run = begin(origin, passphrase);
         r.says = says;
         // After a change or a restore the person did not ask for the window: then it opens only for a step.
         if (passphrase === null) setTimeout(() => { if (run === r && !r.at) opening(r); }, SLOW_MS);
