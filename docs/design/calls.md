@@ -186,14 +186,43 @@ has been gone that long, so their microphone and camera are let go.
 
 An offer for another network names the addresses this device has there in its own text, as far as the browser finds
 them within 0.3 s; those found later follow it one by one, as those of a first offer do. In a group it is the same. An
-address said beside the offer only can arrive after the first packet from it. Chromium then lets go of the new way,
-of which nobody told it, and goes on sending to the old network until nothing has come from there for two and a half
-seconds: the person who changed networks hears nothing for so long. Firefox checks a new way within a few milliseconds,
-so with Firefox offering to Chromium it came to that often, and with an address that came a tenth of a second late,
-every time. That holds where the device comes back on the network it had. The pause stays wherever the browser ranks the
-new way below the old one, which Firefox does with most new addresses, and a direct way always stands above one
-through a router that translates addresses: Chromium then keeps to the old way until those two and a half seconds are
-over. It also stays where Chromium offers to Firefox.
+address said beside the offer only can arrive after the first packet from it.
+
+**The rank of an address.** A browser gives each of its addresses a rank, and of two ways it takes the one whose lower
+rank is higher. Chromium does not even try a way that ranks below the one in use until nothing has come over that one
+for two and a half seconds, though the network at its end is gone. On another network the new way ranks lower more
+often than not: Firefox ranks one adapter below the other, an own address ranks above one behind a router that
+translates addresses, IPv6 above IPv4, and a way learned from a packet, before any message named it, below the named
+ones. Firefox answers so fast that its packet mostly comes first. So the page writes the ranks that the other side gets
+(`ranked` in static/js/call_connection.js). Those of each search for addresses stand above those of every search
+before it, in the order that the browser gave them. All of them stand below the rank of an address nobody named, and
+above those of a relay, so a call still goes through a relay only when nothing else works. Both sides do so in every
+offer, in every answer and for every address said by itself, between two and in a group. No address is added or left
+out. A page of an earlier release takes these ranks as it takes any other. Its own addresses keep the ranks of its
+browser, so with such a page on one side some of the silences below last as long as they did before.
+
+**How long it is silent** when the old network is gone at once. Measured on Linux with Chromium 160 and Firefox 162, on
+the vault's own pages, whose requests went over the network that changed. Two people with a router between them, to
+another adapter, to another address and to a network that translates addresses, ten times for each case. Both hear
+nothing for about the same time:
+
+| Who changes networks | Usual silence | The longest |
+|---|---|---|
+| Firefox, who had called | 0.5 to 0.7 s | 2.1 s |
+| Firefox, who was called | 1.4 to 1.6 s | 3.1 s |
+| Chromium, with another address on the same adapter | 0.5 to 0.8 s | 2.1 s |
+| Chromium, to another adapter | 2.0 to 2.2 s | 2.4 s |
+| Chromium, to a network that translates addresses | up to 2.3 s | 2.6 s |
+
+Two things keep it from being shorter. Chromium tells nobody of another network before two seconds have passed on
+Linux, neither the page nor its own connections. And somebody who was called asks for new addresses instead of
+offering them: that request first goes out on a line to the vault that went with the old network, and is given up after
+one second. In a call that may use only the relay, a person in Firefox whom Chromium had called hears nothing for about
+2.6 s (measured on two plain pages): what Firefox sends first comes from the relay with a rank below those that the
+page writes. Windows, macOS, phones and Safari were not measured.
+
+In a group of three with direct connections it is the same for each pair with the person who changes networks (4.8 s at
+most), and the others go on hearing each other. Through a media server it takes longer (section 5f).
 
 In a group call an offer that nobody has answered is said again as it is, twice at most and with the same number,
 before one with new addresses takes its place: after 20 s for a first connection, after 3 s for one in the place of a
@@ -205,14 +234,17 @@ when the app's socket opens again, when the other side asks for new addresses or
 then a new one goes. The same offer has the same half of the pair's secret; an answer with another half means that the
 other side has begun anew, and so does this one.
 
-New addresses do not help when the connection itself has ended. Firefox ends a connection's own encryption about a
-second after its network, or the other side's, has gone; the other browser can go on calling it connected. In a call
-between two the page sees that (the state of a sender's transport is "failed") and replaces the connection: another
-one, with a certificate of its own, in the same call, with the same microphone, camera and screen, nothing being asked
-again. The caller offers it at once; the person called asks for it, and says which connection ended (`restart` with
-`ended`, its number), so a request heard twice, or one that crosses the caller's own new offer, makes one new
-connection and not two. The person called knows a new connection by its number, and leaves an offer of an older one. For
-every other loss, new addresses are all that is offered. How often this is done is in section 5c.
+New addresses do not help when the connection itself has ended. Firefox ends a connection's own encryption when a
+message has to go out over it, or has to be repeated, while new addresses are being tried and no way stands. So the page
+asks for no sign of life while an offer or a request for one is without an answer, nor while the browser tries new
+addresses (`asks` in static/js/call_connection.js). It can still happen: a page cannot see or stop everything that
+Firefox sends there. The other browser can go on calling the connection connected. In a call between two the page sees
+that (the state of a sender's transport is "failed") and replaces the connection: another one, with a certificate of
+its own, in the same call, with the same microphone, camera and screen, nothing being asked again. The caller offers it
+at once; the person called asks for it, and says which connection ended (`restart` with `ended`, its number), so a
+request heard twice, or one that crosses the caller's own new offer, makes one new connection and not two. The person
+called knows a new connection by its number, and leaves an offer of an older one. For every other loss, new addresses
+are all that is offered. How often this is done is in section 5c.
 
 A connection that has ended is never offered new addresses, also when it never stood: Firefox says "connected" after
 them and carries nothing. In a group another one takes its place at once the first time, then after 1, 2, 4 seconds and
@@ -718,8 +750,8 @@ worker is a file of its own whose policy lets it load nothing and reach nobody (
 with its own key and its half of the secret; the answer brings the other half. Each half is bound to both certificates,
 so one put in on the way opens nothing. A connection has a certificate and a number of its own. On another network the
 same connection goes on with the same keys, the same half is sent again, and the counters go on. When what arrives does
-not open for four seconds, or the browser says that the connection's own encryption has ended (Firefox does so after
-another network when Chromium called it), or the other side answers one offer twice, the caller begins a new connection
+not open for four seconds, or the browser says that the connection's own encryption has ended (Firefox can do so on
+the way to another network, section 2), or the other side answers one offer twice, the caller begins a new connection
 with new keys, no more often than every four seconds. The person called asks for it and says which connection ended, so
 one new connection is enough. After five in a row that did not work the call
 ends as one that was changed on the way; a connection that stood for four seconds and opens what comes is no failure,
@@ -1026,6 +1058,11 @@ every five seconds, each up to half shorter or longer, so that a full call does 
 more than six people waits like this for a media server that is gone, and goes on by itself when it is back: the page
 gives up only 45 seconds after the vault last said so. A page that never reaches the media server says so in the same
 way, also alone in the call, and leaves after 45 seconds.
+
+**On another network** the call comes back by itself, but late. Nobody hears the person who changed networks, and they
+hear nobody, for about 14 s with Chromium and 12 s with Firefox (three people on Linux, ten changes for each case,
+15.3 s at most). The others go on hearing each other. The page does not tell LiveKit's client of the change, and the
+client by itself notices only after that time. Direct connections come back much sooner (section 2).
 
 **When what a page sends is refused** by the media server it tries again after one, two, four and then every five
 seconds, and says so after the third time. Joining again, after this or anything else that ended the call on one
