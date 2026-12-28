@@ -115,3 +115,25 @@ def test_no_comment_says_every_view_only_recipient_previews():
     assert "share's recipient when the share lets view-only recipients view files" in js
     for rel in ("app/core/models.py", "app/api/api_server.py"):
         assert "off when its maker was told names and sizes" in _read(rel), rel
+
+
+def test_an_upload_links_vault_is_not_said_to_be_closed_to_administrators():
+    """It is a standard vault, and of those the page says that administrators could open the files."""
+    html = _read("static/index.html")
+    assert "Standard: administrators could open them too." in html
+    assert "only you can open" not in html
+    assert "They arrive in a new vault of yours, and administrators could open them too." in html
+    made = _read("app/api/api_server.py").split("def create_receiver(", 1)[1].split("\n@app.", 1)[0]
+    assert 'vault_type="standard"' in made
+
+
+def test_a_vault_passwords_help_says_what_sftp_needs():
+    """Over SFTP a vault with a password shows only to a temporary credential made with that password."""
+    html = _read("static/index.html")
+    assert "SFTP does not ask for it" not in html and "does not restrict SFTP" not in html
+    assert "SFTP needs a temporary credential made with it" in html
+    assert _read("app/sftp/sftp_server.py").count("not self._vault_password_proven(user, ") >= 3
+
+
+def test_the_switch_for_more_credentials_says_whom_it_lets_in():
+    assert "Leave this off unless its holder may give other people access too." in _read("static/index.html")

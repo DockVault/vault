@@ -1334,7 +1334,7 @@
                         <button id="receiver-new-btn" class="btn btn-primary btn-sm" type="button"><svg class="icon icon-sm"><use href="#i-plus"/></svg> New upload link</button>
                     </div>
                     <p id="receiver-new-reason" class="text-secondary text-sm mb-md" hidden></p>
-                    <p class="text-secondary text-sm mb-md">With an upload link, anybody you give it to can send you files without an account. Each link has a vault of its own that only you can open. Pause a link to stop new uploads, or revoke it to close it for good.</p>
+                    <p class="text-secondary text-sm mb-md">With an upload link, anybody you give it to can send you files without an account. Each link has a vault of its own. Pause a link to stop new uploads, or revoke it to close it for good.</p>
                     <div class="tabs mb-lg" role="group" aria-label="Upload link pages">
                         <button class="tab-btn active" type="button" data-rc-tab="links" aria-current="page">Links</button>
                         <button class="tab-btn" type="button" data-rc-tab="vaults">Drop vaults</button>
@@ -1357,7 +1357,7 @@
                         </div>
                         <div class="modal-body">
                             <div id="rc-form">
-                                <p class="text-secondary mb-sm">Anyone with this link can upload files into a new vault only you can open.</p>
+                                <p class="text-secondary mb-sm">Anyone with this link can send you files. They arrive in a new vault of yours, and administrators could open them too.</p>
                                 <div class="form-group">
                                     <label for="rc-tag">Link type</label>
                                     <select id="rc-tag" class="form-control"></select>
@@ -3757,7 +3757,7 @@
                                 <div class="form-group" id="vault-password-group">
                                     <label for="vault-password">Vault Password <span class="text-tertiary">(optional)</span></label>
                                     <input type="password" id="vault-password" class="form-control" minlength="8" autocomplete="new-password">
-                                    <small class="form-help">Leave empty for no password. With one (at least 8 characters), people type it before they see the files here. SFTP does not ask for it. If administrators should not be able to open the files, make a zero-knowledge vault.</small>
+                                    <small class="form-help">Leave empty for no password. With one (at least 8 characters), people type it before they see the files, and SFTP needs a temporary credential made with it. If administrators should not be able to open the files, make a zero-knowledge vault.</small>
                                 </div>
                                 <!-- Zero-knowledge only, in the password's place: a non-secret label the server CAN
                                      see, shown in the vault list while locked so the vault is identifiable before
@@ -3849,7 +3849,7 @@
                                         <input type="checkbox" id="temp-cred-can-create">
                                         <span>Allow this credential to create temporary credentials</span>
                                     </label>
-                                    <small class="form-help">Leave this off unless its holder should be able to make more of them.</small>
+                                    <small class="form-help">Leave this off unless its holder may give other people access too.</small>
                                 </div>
 
                                 <div class="form-group">
