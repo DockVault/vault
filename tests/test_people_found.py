@@ -23,7 +23,7 @@ from test_host_accounts import _insert, _person, _vault, world  # noqa: E402,F40
 from test_person_card import (CHOICES, FULL, PHONE, SWITCHES, VIEWERS, _card, _change, _department, _room,  # noqa: E402
                               _root, _share, settings, square)  # noqa: F401
 from test_profile_photos import _as, _json, _photo, _send  # noqa: E402
-from test_vault_members_shown_as_found import _by_id, _list, members  # noqa: E402,F401
+from test_vault_members_shown_as_found import _by_id, _forget_grants, _grant, _list, members  # noqa: E402,F401
 
 from app.api import api_server as api  # noqa: E402
 from app.core import chat, contacts, person_card, profile_photo_settings as ps, rooms  # noqa: E402
@@ -120,6 +120,22 @@ def test_no_full_name_where_there_is_no_card(square, why):
         assert person_card.full_names(db, viewer, [{"id": str(w.bob)}]) == [{"id": str(w.bob)}]
 
 
+@pytest.mark.parametrize("since", ["the one who looks is from outside now", "the contact is deactivated now"])
+def test_whoever_was_a_contact_before_is_no_way_to_a_full_name(square, since):
+    """The two are contacts still. Mutations: somebody from outside is asked for like a colleague, and a contact is
+    asked for whatever became of the account: both caught."""
+    w = square
+    _policy(w, directory_discovery="prefix")
+    _change(w, "users", {"id": w.bob}, findable_by="contacts")
+    _befriend(w, w.ada, w.bob)
+    assert _full_name(w, w.ada, w.bob) == FULL
+    if since.startswith("the contact"):
+        _change(w, "users", {"id": w.bob}, is_active=False)
+    else:
+        _change(w, "users", {"id": w.ada}, role=m.RoleEnum.EXTERNAL)
+    assert _full_name(w, w.ada, w.bob) is None
+
+
 # --------------------------------------------------------------------------- each search
 
 def _people_of(answer):
@@ -155,6 +171,17 @@ def test_the_people_a_room_offers_come_with_the_photo_and_the_full_name(square, 
     photo = _photo(w, w.bob)
     with w.factory() as db:
         person, = rooms.people_to_add(db, db.get(m.User, w.ada), room, "bo")["people"]
+    assert person == {"id": str(w.bob), "username": "bob", "photo": photo, "full_name": FULL}
+
+
+def test_whom_a_room_may_be_handed_to_comes_with_the_photo_and_the_full_name(square, monkeypatch):
+    """The address beside them as before. Who may be handed one at all is tests/test_rooms_core.py."""
+    w = square
+    monkeypatch.setattr(rooms, "_not_independent", lambda *a, **k: None)
+    root, room, photo = _root(w), _room(w, w.cy, roles=("admin",)), _photo(w, w.bob)
+    with w.factory() as db:
+        person, = rooms.hand_over_people(db, db.get(m.User, root), room, "bo")["people"]
+        assert person.pop("email") == db.get(m.User, w.bob).email
     assert person == {"id": str(w.bob), "username": "bob", "photo": photo, "full_name": FULL}
 
 
@@ -225,6 +252,17 @@ def test_a_member_whose_name_is_withheld_has_no_photo_either(members, monkeypatc
     assert photos["ann"].encode() not in _list(w, w.max, temp=True)
     monkeypatch.setattr(ps, "enabled", lambda: False)
     assert photos["ann"].encode() not in _list(w, w.max)
+
+
+def test_whoever_let_a_member_in_has_a_photo_where_they_have_a_name(members, monkeypatch):
+    w = members
+    monkeypatch.setattr(ps, "enabled", lambda: True)
+    photo = _photo(w, w.max)
+    _forget_grants(w, w.cat)
+    assert isinstance(_grant(w, w.max, w.cat), dict)
+    seen = [row for row in json.loads(_list(w, w.root)) if row["added_by"]]
+    assert {row["added_by_photo"] for row in seen if row["added_by"] == str(w.max)} == {photo}
+    assert {row["added_by_photo"] for row in seen if row["added_by"] != str(w.max)} <= {None}
 
 
 def test_whoever_took_a_share_has_a_photo_only_where_they_have_a_name(square, monkeypatch):

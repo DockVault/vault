@@ -228,6 +228,11 @@ def test_several_people_are_chosen_with_their_photo_on_each_chip(page: Page):
     expect(chips).to_have_count(2)
     expect(chips.nth(0).locator("img.person-photo")).to_have_count(1)
     assert [c.strip() for c in chips.all_inner_texts()] == ["ada.lovelace", "adam"]
+    for n, chosen in enumerate(("true", "true", "false")):
+        expect(rows.nth(n)).to_have_attribute("aria-selected", chosen)
+    # The next name typed takes the place of this one.
+    assert field.evaluate("(node) => [node.selectionStart, node.selectionEnd]") == [0, 2]
+    expect(page.get_by_role("option", name="adam Adam West", exact=True)).to_have_count(1)   # the photo is not read out
     rows.nth(2).click()
     assert page.evaluate("() => changes") == [1, 2, "full"], "there is no place for a third"
     chips.nth(0).get_by_role("button", name="Remove ada.lovelace").focus()
@@ -239,6 +244,20 @@ def test_several_people_are_chosen_with_their_photo_on_each_chip(page: Page):
     expect(chips).to_have_count(0)
     expect(field).to_be_focused()
     assert page.evaluate("() => choice.people()") == []
+
+
+def test_a_chip_taken_away_hands_the_keys_to_the_one_after_it(page: Page):
+    _built(page, start=SEVERAL.replace("room: 2", "room: 9"))
+    page.locator(FIELD).press_sequentially("ad", delay=20)
+    rows = page.locator("#who-found .person-row")
+    expect(rows).to_have_count(3)
+    for n in range(3):
+        rows.nth(n).click()
+    page.get_by_role("button", name="Remove adam").focus()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("button", name="Remove adele")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("button", name="Remove ada.lovelace")).to_be_focused()
 
 
 def test_what_somebody_wrote_is_never_markup(page: Page):
@@ -302,8 +321,14 @@ def test_a_list_with_boxes_moves_by_the_same_keys(page: Page):
         list.append(...answer('ad').map((p) => People.row(p, { box: 'checkbox', say: 'x@example.com' })));
         People.ticks(document.getElementById('who'), list);
     }""")
-    page.locator(FIELD).press("ArrowDown")
     boxes = page.locator(f"{ROW} > input")
+    boxes.nth(0).evaluate("(box) => { box.disabled = true; }")
+    page.locator(FIELD).press("ArrowDown")
+    expect(boxes.nth(1)).to_be_focused()                     # one that cannot be ticked is passed by
+    page.keyboard.press("Alt+Enter")                         # the person's card, which the page opens
+    expect(boxes.nth(1)).not_to_be_checked()
+    boxes.nth(0).evaluate("(box) => { box.disabled = false; }")
+    page.keyboard.press("ArrowUp")
     expect(boxes.nth(0)).to_be_focused()
     page.keyboard.press("ArrowDown")
     page.keyboard.press("Enter")
@@ -342,3 +367,105 @@ def test_a_phone_has_rows_a_finger_meets_and_nothing_runs_out_of_the_page(page: 
             apart(light(rgb(document.querySelector('#who-found ' + s), 'color')), back));
     }""")
     assert faded >= 4.5 and plain >= 4.5, (skin, theme, faded, plain)
+
+
+def test_neither_a_late_failure_nor_an_answer_after_escape_changes_the_page(page: Page):
+    """Mutations: a failure is said whatever was asked since, and Escape does not make the answer on its way late: both
+    caught."""
+    _built(page)
+    field, said = page.locator(FIELD), page.locator(".person-said")
+    page.evaluate("""() => { window.hold = 700; const good = window.answer;
+        window.answer = (text) => (text === 'ad' ? Object.assign(new Error('x'), { status: 500 }) : good(text)); }""")
+    field.press_sequentially("ad", delay=20)
+    page.wait_for_function("() => asked.length === 1")
+    page.evaluate("() => { window.hold = 0; }")
+    field.press("e")
+    expect(page.locator(ROW)).to_have_count(1)
+    page.wait_for_timeout(800)
+    assert _names(page) == ["adele"]
+    expect(said).to_have_text("")
+    page.evaluate("() => { window.hold = 400; }")
+    field.press("l")
+    page.wait_for_function("() => asked.length === 3")
+    field.press("Escape")
+    page.wait_for_timeout(500)
+    expect(page.locator(LIST)).to_be_hidden()
+    expect(page.locator(ROW)).to_have_count(0)
+
+
+def test_a_refusal_is_said_in_its_own_words_and_not_tried_again(page: Page):
+    _built(page)
+    field, said = page.locator(FIELD), page.locator(".person-said")
+    page.evaluate("""() => { window.answer = (text) => Object.assign(new Error('Ask your administrator.'),
+        { status: text === 'ad' ? 403 : 429 }); }""")
+    field.press_sequentially("ad", delay=20)
+    expect(said).to_have_text("Ask your administrator.")
+    field.press("a")
+    expect(said).to_have_text("Too many searches for people just now: try again in a minute.")
+    expect(said.get_by_role("button")).to_have_count(0)
+
+
+def test_enter_with_nobody_on_gives_the_text_to_the_page_that_takes_it(page: Page):
+    """The names beside the activity log: a text that is nobody's name filters too."""
+    _built(page, start=ONE.replace("{ ask,", "{ ask, enter: (text) => picked.push('text ' + text),"))
+    field = page.locator(FIELD)
+    field.press_sequentially("ad", delay=20)
+    expect(page.locator(ROW)).to_have_count(3)
+    field.press("Enter")
+    assert page.evaluate("() => picked") == ["text ad"]
+
+
+def test_where_one_person_is_chosen_the_next_takes_their_place_and_nobody_is_offered_twice(page: Page):
+    _built(page, start=SEVERAL.replace("{ ask,", "{ ask, closes: true,").replace("room: 2", "room: 1"))
+    field, chips = page.locator(FIELD), page.locator(".person-picked .person-name")
+    rows = page.locator("#who-found .person-row")
+    field.press_sequentially("ad", delay=20)
+    expect(rows).to_have_count(3)
+    rows.nth(0).click()
+    expect(chips).to_have_text(["ada.lovelace"])
+    expect(rows).to_have_count(0)
+    field.press_sequentially("ad", delay=20)
+    expect(rows.locator(".person-row-name")).to_have_text(["adam", "adele"])
+    rows.nth(0).click()
+    expect(chips).to_have_text(["adam"])
+    assert page.evaluate("() => changes") == [1, 1]
+    field.press_sequentially("adam", delay=20)
+    expect(page.locator(".person-said")).to_have_text("Everybody found is chosen already.")
+
+
+def test_nothing_is_asked_with_nothing_typed_and_an_answer_to_the_text_before_is_never_drawn(page: Page):
+    """Mutations: an empty field asks for everybody, and an answer that comes between typing and asking is drawn: both
+    caught."""
+    _built(page)
+    field = page.locator(FIELD)
+    drawn = page.evaluate("""async () => {
+        const list = document.getElementById('found'), field = document.getElementById('who'), drawn = [];
+        const type = (text) => { field.value = text; field.dispatchEvent(new Event('input', { bubbles: true })); };
+        const until = async (that) => { while (!that()) await new Promise((r) => setTimeout(r, 5)); };
+        new MutationObserver(() => drawn.push(list.children.length)).observe(list, { childList: true });
+        window.hold = 100;
+        type('ad');
+        await until(() => asked.length === 1);
+        type('ade');                                         // asked for in a quarter of a second
+        await until(() => asked.length === 2);
+        await until(() => list.children.length);
+        return drawn;
+    }""")
+    assert drawn == [1]
+    field.fill("")
+    page.wait_for_timeout(400)
+    assert page.evaluate("() => asked") == ["ad", "ade"]
+
+
+def test_the_enter_of_an_input_method_chooses_nobody(page: Page):
+    """Enter there takes the word being written (Japanese, say), and is no answer to the list."""
+    _built(page)
+    field = page.locator(FIELD)
+    field.press_sequentially("ad", delay=20)
+    expect(page.locator(ROW)).to_have_count(3)
+    field.press("ArrowDown")
+    field.evaluate("""(node) => node.dispatchEvent(new KeyboardEvent('keydown',
+        { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }))""")
+    assert page.evaluate("() => picked") == []
+    field.press("Enter")
+    assert page.evaluate("() => picked") == ["ada.lovelace"]
