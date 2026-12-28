@@ -1272,6 +1272,75 @@ def test_a_note_that_another_key_wrote_is_not_taken_for_theirs_without_a_word(wi
     expect(eves).not_to_contain_text("not certain")
 
 
+def _answers_kept(people, name):
+    """The rows of what somebody answered, as they are kept."""
+    from app.core.models import CalendarAnswer
+    rows = CalendarAnswer.__table__
+    with people.w.factory() as db:
+        return [dict(row) for row in db.execute(rows.select().where(
+            rows.c.user_id == getattr(people.w, name))).mappings()]
+
+
+def _kept(people, row, **other):
+    """That row is kept so from now on, whatever was sealed with it."""
+    from app.core.models import CalendarAnswer
+    rows = CalendarAnswer.__table__
+    with people.w.factory() as db:
+        db.execute(rows.update().where(rows.c.id == row["id"]).values(**{**row, **other}))
+        db.commit()
+
+
+def test_an_answer_from_before_is_said_to_be_one(win, people):
+    """The vault gives an answer again that the page saw taken back. Mutation: nothing is said of it: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.do("bob", ANSWER, id_, {"answer": "yes", "text": "I come"})
+    [first] = _answers_kept(people, "bob")
+    people.do("bob", ANSWER, id_, {"answer": "no", "text": "I do not"})
+    row = win.box.locator(".cal-person", has_text="bob")
+    win.open("ada", id_)
+    expect(row).to_contain_text("I do not")
+    expect(row).not_to_contain_text("newer answer")
+    _kept(people, first)
+    win.open("ada", id_)
+    expect(row).to_contain_text("I come")
+    expect(row).to_contain_text("You have seen a newer answer of theirs.")
+
+
+def test_a_time_that_the_vault_does_not_say_was_suggested_is_shown_and_not_taken(win, people):
+    """The note alone says it, so the two do not agree. Mutations: it can be taken all the same, or the organiser can
+    keep the time against it: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.do("bob", ANSWER, id_, {"answer": "no", "text": "", "proposes": [
+        at(DAY, "14:00") // 1000, at(DAY, "15:00") // 1000]})
+    waits = win.box.locator(".cal-suggested > li")
+    win.open("ada", id_)
+    expect(waits.get_by_role("button", name="Take this time")).to_be_visible()
+    expect(waits).not_to_contain_text("something else")
+    [row] = _answers_kept(people, "bob")
+    _kept(people, row, suggestion=None)
+    win.open("ada", id_)
+    expect(waits).to_contain_text(win.clock("14:00"))
+    expect(waits).to_contain_text("The note with it says something else.")
+    expect(waits.locator(".btn")).to_have_count(0)
+
+
+def test_no_answer_is_in_doubt_before_its_note_was_asked_for(win, people):
+    """Mutation: that it is not certain stands there until the notes come: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    people.do("bob", ANSWER, id_, {"answer": "yes", "text": "I come"})
+    win.page.evaluate("""() => { const real = window.desks.ada;
+        window.desks.ada = Object.freeze({ ...real, notes: async (sheet) => {
+            await new Promise((done) => { window.goOn = done; });
+            return real.notes(sheet); } }); }""")
+    win.open("ada", id_)
+    row = win.box.locator(".cal-person", has_text="bob")
+    expect(row).to_contain_text("Yes")
+    expect(row).not_to_contain_text("not certain")
+    win.page.evaluate("() => window.goOn()")
+    expect(row).to_contain_text("I come")
+    expect(row).not_to_contain_text("not certain")
+
+
 def test_an_event_goes_over_midnight(win, people):
     win.open("ada")
     win.box.get_by_label("Title").fill("Night work")

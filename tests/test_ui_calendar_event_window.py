@@ -263,6 +263,21 @@ def test_who_can_read_it_is_changed_from_its_line_where_that_is_allowed(win, peo
     expect(who).to_be_hidden()
 
 
+def test_who_can_read_it_is_only_oneself_alone_and_nothing_to_change_without_a_choice(win, people):  # noqa: F811
+    """Mutations: the line speaks of people who are not there, and the button opens a form with nothing to choose: each
+    caught."""
+    alone, two = people.save("ada", people.new("ada")), people.save("ada", people.new("ada", "bob"))
+    line = win.box.locator(".cal-readers")
+    win.open("ada", alone)
+    expect(line).to_contain_text("Only you can read it.")
+    win.open("ada", two)
+    expect(line).to_contain_text("Only the people invited can read it.")
+    expect(line.get_by_role("button")).to_have_count(1)
+    people.w.rule("nobody")
+    win.open("ada", two)
+    expect(line).to_have_text("Only the people invited can read it.")
+
+
 def test_a_vote_names_no_time_as_the_one_of_the_event(win, people):  # noqa: F811
     """Mutation: the first of its times stands under the title as if it were chosen: caught."""
     id_ = people.save("ada", people.new("ada", "bob", state="vote", when=[

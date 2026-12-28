@@ -275,11 +275,12 @@ def test_the_bell_gives_whom_a_line_names_so_that_the_name_opens_their_card(told
         "bob suggests another time for an event": {"id": str(told.bob), "username": "bob", "at": 0}}
 
 
-@pytest.mark.parametrize("what", ["Somebody", "cannot be found any more", "another name", "taken out", "deleted",
-                                  "the account is gone"])
+@pytest.mark.parametrize("what", ["Somebody", "cannot be found any more", "in another department now", "another name",
+                                  "a shorter name", "taken out", "deleted", "the account is gone"])
 def test_a_line_that_may_not_tell_who_it_is_gives_nobody(told, monkeypatch, what):
     """An id beside "Somebody" would be the name the search keeps from them. Mutations: it goes by the line's key alone,
-    the name is not compared, whoever was taken out is still given it: each caught."""
+    the name is not compared, or found within another word, whoever was taken out is still given it, the search within
+    one's departments is not asked: each caught."""
     from app.core.config import settings
     monkeypatch.setattr(settings, "directory_discovery", "exact_username" if what == "Somebody" else "prefix")
     id_ = _send(told, _create(told, told.ada, told.bob)).id
@@ -292,9 +293,15 @@ def test_a_line_that_may_not_tell_who_it_is_gives_nobody(told, monkeypatch, what
         monkeypatch.setattr(settings, "directory_discovery", "exact_username")
         assert list(_named(told, told.ada).values()) == [None]
         return
+    if what == "in another department now":
+        group = _insert(told, "groups", name="Sales")
+        _insert(told, "user_groups", user_id=told.ada, group_id=group)
+        _insert(told, "system_settings", key="global", value={"directory_search_scope": "same_department"})
+        assert list(_named(told, told.ada).values()) == [None]
+        return
     with told.factory() as db:
-        if what == "another name":
-            db.get(m.User, told.ada).username = "adam"
+        if what in ("another name", "a shorter name"):
+            db.get(m.User, told.ada).username = "adam" if what == "another name" else "ad"
         elif what == "taken out":
             db.query(m.CalendarPerson).filter(m.CalendarPerson.user_id == told.bob).delete()
         elif what == "deleted":
