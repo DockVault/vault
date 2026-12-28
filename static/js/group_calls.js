@@ -1390,7 +1390,12 @@
         pc.onicecandidate = (e) => {
             if (!e.candidate) return;
             const c = e.candidate.toJSON();
-            peer.outbox.push({ candidate: c.candidate || '', sdpMid: c.sdpMid == null ? null : c.sdpMid, sdpMLineIndex: c.sdpMLineIndex == null ? null : c.sdpMLineIndex });
+            const said = window.CallConnection.ranked(pc, c.candidate || '', c.usernameFragment);
+            peer.outbox.push({
+                candidate: said,
+                sdpMid: c.sdpMid == null ? null : c.sdpMid,
+                sdpMLineIndex: c.sdpMLineIndex == null ? null : c.sdpMLineIndex,
+            });
             if (!peer.flushTimer) {
                 peer.flushTimer = setTimeout(() => {
                     peer.flushTimer = null;
@@ -1524,7 +1529,7 @@
         try {
             const o = await peer.pc.createOffer();
             await peer.pc.setLocalDescription(o);
-            await send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp });
+            await send(call, peer, { type: 'offer', sdp: ownText(peer) });
         } catch (_) { /* the next retry offers again */ }
     }
 
@@ -1550,9 +1555,14 @@
         try {
             const o = await peer.pc.createOffer();
             await peer.pc.setLocalDescription(o);
-            await send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp, try: n });
+            await send(call, peer, { type: 'offer', sdp: ownText(peer), try: n });
         } catch (_) { /* offered again below */ }
         watchConnect(call, peer);
+    }
+
+    // This side's text, its addresses with the ranks that the other side is to have (static/js/call_connection.js).
+    function ownText(peer) {
+        return window.CallConnection.ranked(peer.pc, peer.pc.localDescription.sdp);
     }
 
     // The side that offers sees the connection through: not up within CONNECT_MS (an offer or answer lost, or no
@@ -1614,7 +1624,7 @@
             if (call.mesh) { await call.mesh.offersAgain(peer, n); return; }
             const o = await peer.pc.createOffer({ iceRestart: true });
             await peer.pc.setLocalDescription(o);
-            await send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp, try: n });
+            await send(call, peer, { type: 'offer', sdp: ownText(peer), try: n });
         })().catch(() => {});
         watchConnect(call, peer);
     }
@@ -1633,7 +1643,7 @@
         peer.offeredAt = Date.now();
         peer.chain = Promise.resolve();      // what hangs before it is not waited for
         if (call.mesh) call.mesh.saysAgain(peer);
-        else send(call, peer, { type: 'offer', sdp: peer.pc.localDescription.sdp, try: peer.tries });
+        else send(call, peer, { type: 'offer', sdp: ownText(peer), try: peer.tries });
         watchConnect(call, peer);
         return true;
     }
@@ -1811,7 +1821,7 @@
                 }
                 const a = await of(pc, pc.createAnswer());
                 await of(pc, pc.setLocalDescription(a));
-                send(call, peer, Object.assign({ type: 'answer', sdp: peer.pc.localDescription.sdp },
+                send(call, peer, Object.assign({ type: 'answer', sdp: ownText(peer) },
                     data.try ? { try: data.try } : null));
                 if (!peer.offerer && !peer.connected) watchAnswered(call, peer);
             } catch (_) { /* the offerer restarts */ }

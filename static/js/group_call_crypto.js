@@ -416,11 +416,12 @@
             return peer;
         }
 
-        /** What this browser says of itself has the certificate the keys are bound to; anything else is no use. */
+        /** What this browser says of itself has the certificate the keys are bound to; anything else is no use. The
+         *  ranks of its addresses are those that the other side is to have (static/js/call_connection.js, ranked). */
         ownText(peer) {
             const { sdp } = peer.pc.localDescription;
             if (CallKeys.fingerprintIn(sdp) !== peer.fingerprint) throw new Error('another certificate');
-            return sdp;
+            return window.CallConnection.ranked(peer.pc, sdp);
         }
 
         /** A new connection, offered: new certificate, new number, new half. */

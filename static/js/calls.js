@@ -434,8 +434,13 @@
         pc.onicecandidate = (e) => {
             if (!e.candidate || call.pc !== pc) return;
             const c = e.candidate.toJSON();
-            const data = { type: 'candidate', candidate: { candidate: c.candidate || '', sdpMid: c.sdpMid == null ? null : c.sdpMid, sdpMLineIndex: c.sdpMLineIndex == null ? null : c.sdpMLineIndex } };
-            sendCandidate(call, data);
+            const said = window.CallConnection.ranked(pc, c.candidate || '', c.usernameFragment);
+            const candidate = {
+                candidate: said,
+                sdpMid: c.sdpMid == null ? null : c.sdpMid,
+                sdpMLineIndex: c.sdpMLineIndex == null ? null : c.sdpMLineIndex,
+            };
+            sendCandidate(call, { type: 'candidate', candidate });
         };
         // A track that comes is played once a frame of it opened (playOpened), not when the browser has it.
         pc.onconnectionstatechange = () => { if (call.pc === pc) onConnection(call); };
@@ -1110,11 +1115,12 @@
         ownText(wire);
     }
 
-    // What this browser says of itself has the certificate the keys are bound to; anything else is no use.
+    // What this browser says of itself has the certificate the keys are bound to; anything else is no use. The
+    // ranks of its addresses are those that the other side is to have (ranked).
     function ownText(wire) {
         const { sdp } = wire.pc.localDescription;
         if (CallKeys.fingerprintIn(sdp) !== wire.fingerprint) throw new Error('another certificate');
-        return sdp;
+        return window.CallConnection.ranked(wire.pc, sdp);
     }
 
     // The call goes over this connection from now on; the one before is closed.

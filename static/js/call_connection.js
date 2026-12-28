@@ -14,7 +14,8 @@
  * - line() is this device's way to the vault, which the call is set up anew through. On a network that swallows
  *   everything without a word (a lift, a tunnel), requests hang, and those begun meanwhile hang on long after it is
  *   back. So a lost call asks nothing of the vault until the app's socket, opened anew again and again, opens.
- * - newAddresses() makes the offer of a connection that goes on over another network, with the addresses there.
+ * - newAddresses() makes the offer of a connection that goes on over another network, with the addresses there, and
+ *   ranked() puts these no lower than the ones before, so that the other browser goes there at once.
  * - renewals() bounds how often one person's connection is made anew, of() ends the wait for a connection that was
  *   closed, insist() repeats the end of a call until the vault has heard it, and within() gives up a request that
  *   hangs, so that a person who pressed Accept or Join is told and can press again.
@@ -51,6 +52,12 @@
     // An offer with new addresses waits this long at most for the browser to find them: its own at once, those that a
     // relay or a server on the internet tells it after a round trip. One that does not answer would take seconds.
     const ADDRESSES_MS = 300;
+    // The ranks of addresses (ranked): a browser's own go up to 2 ** 31, and a 1024th of one has room in each search.
+    // They begin above those that browsers give their relay's addresses (6 * 2 ** 24 at most) and end below those of an
+    // address nobody named (110 * 2 ** 24 at least). After so many searches it begins again.
+    const RANKS = 2 ** 21;
+    const LEAST = 64;
+    const SEARCHES = 815;
     // How long of() waits for a browser that says nothing.
     const ANSWER_MS = 10000;
     // The end of a call is repeated for this long: by then the vault has ended it itself (STALE_SECONDS).
@@ -161,6 +168,29 @@
         } finally {
             pc.removeEventListener('icecandidate', heard);
         }
+    }
+
+    // What this side says of its addresses, in the text of an offer or an answer or one by one, with the ranks that the
+    // other side is to have for them. Every address has a rank, and Chromium leaves a way that ranks below the one in
+    // use alone until nothing has come over that one for two and a half seconds, though the network at its end is gone.
+    // Browsers rank by the kind of an address and by the adapter: the network somebody moves to is mostly the lower
+    // one. So the addresses of each search (an ICE restart begins one) are ranked above those of all searches before
+    // it, in the order the browser gave them. They all stay below the rank that a browser gives to an address nobody
+    // named, which it learns from a packet: that is a new way too, and with Firefox answering, the packet mostly comes
+    // before the answer. And they stay above the ranks of a relay's addresses: of two ways a browser takes the one
+    // whose lower rank is higher, so one through its own relay stays below every direct one. No address is added, and
+    // all else in the text stays. This browser goes by its own ranks.
+    // ``name``: the search that an address said by itself belongs to (its usernameFragment). A text names its own.
+    const searches = new WeakMap();      // a connection -> the names of its searches, the first one first
+
+    function ranked(pc, text, name) {
+        const named = (sdp) => (/^a=ice-ufrag:(\S+)/m.exec(sdp) || [])[1];
+        const all = searches.get(pc) || [];
+        searches.set(pc, all);
+        const search = named(text) || name || named((pc.localDescription || {}).sdp);
+        if (!all.includes(search)) all.push(search);
+        const from = (LEAST + (all.indexOf(search) % SEARCHES)) * RANKS;
+        return text.replace(/(candidate:\S+ \d+ \S+ )(\d+)/g, (_, one, rank) => one + (from + Math.floor(rank / 1024)));
     }
 
     // How often one person's connection may be made anew: at once the first time, then after 1, 2, 4 ... s, at most
@@ -464,6 +494,6 @@
     window.CallConnection = {
         POLL_MS, PROBE_MS, STALL_MS, DOUBT_MS, DOUBT_FOR_MS, GIVE_UP_MS, UNANSWERED_MS, UNCONNECTED_MS, SOUND_MS,
         RENEW_MOST, ASK_MS, PRESS_MS,
-        received, flow, word, newAddresses, renewals, of, shut, insist, within, online, watch, line, lostPanel,
+        received, flow, word, newAddresses, ranked, renewals, of, shut, insist, within, online, watch, line, lostPanel,
     };
 })();
