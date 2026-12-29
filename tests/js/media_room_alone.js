@@ -274,7 +274,7 @@ function makes(more = {}) {
         },
     };
     const room = new MediaRoom.Room({
-        seal, call: 'the call', where: () => ({ url: 'wss://vault/media', token: 'session.device' }),
+        seal, call: 'the call', where: () => ({ url: more.url || 'wss://vault/media', token: 'session.device' }),
         outgoing: () => ({ audio: page.audio, video: page.video, shows: page.shows }),
         isOn: (track) => !page.off.has(track.kind),
         limits: () => ({ maxBitrate: 250000, maxFramerate: 15 }), sending() {}, keys: async () => null,

@@ -836,6 +836,56 @@ out([two, it.live.lines.slice(0, 4).map((l) => l.closed), many, it.closed.length
     assert closed == [1, 1, 1, 1] and many == 10 and later == 11
 
 
+def test_a_word_of_another_network_holds_for_three_seconds_and_another_word_begins_them_anew():
+    assert run(TALKS + """
+const it = await talks();
+it.room.moved();
+await goes(2500);
+it.room.moved();
+await goes(2000);
+it.goes();
+await goes(600);
+const anew = it.closed.length;
+it.comes();
+await goes(5000);
+it.room.moved();
+await goes(3500);
+it.goes();                                                      // a silence of its own: that takes longer
+await goes(1000);
+const old = it.closed.length;
+await goes(1500);
+out([anew, old, it.closed.length]);""") == [1, 1, 2]
+
+
+def test_a_line_that_is_over_already_is_not_closed_once_more():
+    """The client waits a moment before it opens the next one."""
+    assert run(TALKS + """
+const it = await talks();
+it.live.opens = () => {};
+it.goes();
+it.live.lines[0].ends();
+it.room.moved();
+await goes(3000);
+out([it.closed.length, it.room.cuts.length, it.over()]);""") == [0, 0, ["line over: given up"]]
+
+
+def test_the_next_call_of_the_page_has_a_line_of_its_own_and_the_browsers_way_to_open_one_is_changed_once():
+    assert run(TALKS + """
+const it = await talks();
+const opens = WebSocket;
+await it.room.close();
+const { room, page, lists } = makes({ url: 'wss://vault/next/media', silent: () => ({ alive: true }) });
+page.audio = new MediaStreamTrack('audio');
+await lists('me', 'ada');
+const live = lives[1];
+live.track('ada', live.comes('ada', 'microphone'));
+await goes(100);
+room.moved();
+await goes(1000);
+out([it.live.lines.map((l) => l.closed), live.lines.map((l) => l.closed), WebSocket === opens]);"""
+               ) == [[0], [1, 0], True]
+
+
 def test_a_network_that_comes_and_goes_does_not_use_up_the_passages_of_a_room_that_is_not_entered():
     """The vault opens twenty passages a minute for one session. The next one waits for the first to be a minute old."""
     often, pause = run("""
