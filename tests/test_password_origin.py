@@ -275,6 +275,30 @@ def test_a_password_nobody_knows_is_marked_for_its_own_hash_only():
     assert po.nobody_knows(SimpleNamespace(password_hash="x")) is False      # a row from before the column
 
 
+def test_the_known_time_falls_back_to_when_the_password_was_set_for_an_upgraded_account():
+    """``password_known_since`` is a newer column than ``password_set_by``. An account upgraded from a release
+    before it, whose password someone else set, has the new column empty. ``known_since`` must still say the time
+    somebody else may have known the password, so a promotion takes back what was added in it and judges the
+    address: it reads ``password_set_by_other_at``. A password nobody can type (a provider's people) names no such
+    time, and a closed window (the person's own password long since) names none."""
+    set_at = datetime(2026, 12, 1, 9, 0, 0)
+    upgraded = SimpleNamespace(password_set_by_other_at=set_at, password_set_by_other_ended_at=None,
+                               password_known_since=None, password_nobody_knows=None)
+    assert po.is_set_by_other(upgraded) is True
+    assert po.known_since(upgraded) == set_at                 # the fallback the upgrade relies on
+    # The column, once filled, is what is read; the fallback does not override it.
+    filled = datetime(2026, 12, 10, 9, 0, 0)
+    assert po.known_since(SimpleNamespace(**{**upgraded.__dict__, "password_known_since": filled})) == filled
+    # A password of random bytes nobody learnt: no such time, even with the column empty.
+    nobody = SimpleNamespace(**{**upgraded.__dict__, "password_nobody_knows": "d" * 64})
+    assert po.known_since(nobody) is None
+    # The person's own password, one somebody else set having ended well over the window ago: no such time.
+    over = SimpleNamespace(password_set_by_other_at=None, password_known_since=set_at, password_nobody_knows=None,
+                           password_set_by_other_ended_at=datetime(2026, 11, 1, 9, 0, 0))
+    assert po.lately_set_by_other(over, now=datetime(2026, 12, 20, 9, 0, 0)) is False
+    assert po.known_since(over, now=datetime(2026, 12, 20, 9, 0, 0)) is None
+
+
 # --------------------------------------------------------------------------- at promotion
 
 def _patch_users(db, actor, target, **more):
