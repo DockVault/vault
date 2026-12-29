@@ -57,6 +57,9 @@ const MediaRoom = (() => {
     // Nothing arrived for so long while somebody's sound is on: the vault is asked, and again so often.
     const SILENT_MS = 1500;
     const SILENT_AGAIN_MS = 5000;
+    // Longer than the vault itself waits for the media server (HEALTH_SECONDS in app/core/media_server.py): without a
+    // word by then, the vault is not reached either.
+    const WORD_MS = 1250;
     // The connection counts as lost when nothing arrives for this long and the vault does not say that the media server
     // is alive. When it does say so, that is said after this time.
     const LOST_MS = 4000;
@@ -794,15 +797,28 @@ const MediaRoom = (() => {
                 this.answers = await this.counts(this.answers, this.speaks());
             } catch (_) { /* closed meanwhile */ } finally { this.looking = false; }
             if (this.silence < SILENT_MS) return;
-            this.asksServer();
             // Often the browser says nothing of another network. While the answers come, it is the only other person
-            // who is gone, else this device's own way. A line asked for in this silence is left alone, since the
-            // client is trying already, until the client is back on it and still no sound came for a while. A way over
-            // which nothing has come yet is left alone too.
+            // who is gone, else this device's own way or the media server. A line asked for in this silence is left
+            // alone, since the client is trying already, until the client is back on it and still no sound came for a
+            // while. A way over which nothing has come yet is left alone too.
             const { at, came } = this.answers || {};
             const now = performance.now();
+            const both = !!came && came.size > 0 && now - at >= SILENT_MS;
+            this.asksServer(both ? at : -Infinity);
             const tries = askedAt >= at && (this.backAt < askedAt || now - this.backAt < SILENT_AGAIN_MS);
-            if (came && came.size && now - at >= SILENT_MS && !tries) this.renews();
+            if (both && !tries && this.ownWay(now)) this.renews();
+        }
+
+        /** Neither sound nor answers arrive: whether this device's own way is gone, and not the media server standing
+         *  still for a moment. That goes on by itself, and a new line in the middle of it often costs a Chromium's own
+         *  sound another two and a half seconds. The vault's word decides: the media server is alive, and since then
+         *  there was time for its sound to come. A Firefox does not wait: the new line costs it nothing, and on another
+         *  network its question goes out over the connection that is gone. */
+        ownWay(now) {
+            if (/\bFirefox\//.test((window.navigator || {}).userAgent || '')) return true;
+            const word = Math.max(this.aliveAt, this.goneAt);
+            if (word < this.silentAt) return now - this.silentAt >= WORD_MS;
+            return this.aliveAt >= this.goneAt && now - word >= QUIET_MS;
         }
 
         /** What the connection of this one brought so far, by the browser's own count, and when it last was more. */
@@ -876,9 +892,9 @@ const MediaRoom = (() => {
         }
 
         /** The vault asks the media server, and tells every page if the call goes on without it. */
-        asksServer() {
+        asksServer(since = -Infinity) {
             const now = performance.now();
-            if (this.over || now - this.silentAt < SILENT_AGAIN_MS) return;
+            if (this.over || (now - this.silentAt < SILENT_AGAIN_MS && this.silentAt >= since)) return;
             this.silentAt = now;
             Promise.resolve(this.on.silent()).then((answer) => {
                 if (answer) this[answer.alive ? 'aliveAt' : 'goneAt'] = performance.now();

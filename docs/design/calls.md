@@ -1085,29 +1085,34 @@ ten times a minute at most, below the twenty passages the vault opens for one se
 Often the browser says nothing: Firefox on Linux never does, and Chromium only when there was no network at all for a
 moment. Then the page finds out by itself. The media server answers about twice a second to the sound that each page
 sends, also of a microphone that is off, since that sends silence. When no sound of others has arrived for one and a
-half seconds and no answer either, the line is closed, once for each silence. Only when the client is back on a new line
-and that has brought no sound for five seconds it is closed once more. Such a silence goes on over the new line: where
-the vault is reached and the media server is not, the page says that no sound comes. While the answers come it is the
-only other person who is gone, and nothing is done: in a meeting where one speaks and all others listen, nobody else
-opens a new line because the speaker did. Only a page whose microphone was unplugged during the call sends no sound at
-all. It waits for the browser's word, or for the client.
+half seconds and no answer either, the page asks the vault, and closes the line, once for each silence, when the vault
+says that the media server is alive and 0.2 s later still nothing has come, or when the vault has not answered for
+1.25 s. A media server or a whole small server that stands still for a moment is left to go on by itself, since a new
+line in the middle of that often took a Chromium's own sound away for another two and a half seconds; a Firefox closes
+it at once, since a new line costs it next to nothing and its question would go out over the lost connection.
+
+Only when the client is back on a new line and that has brought no sound for five seconds the line is closed once more.
+Such a silence goes on over the new line: where the vault is reached and the media server is not, the page says that no
+sound comes. While the answers come it is the only other person who is gone, and nothing is done: in a meeting where one
+speaks and all others listen, nobody else opens a new line because the speaker did. Only a page whose microphone was
+unplugged during the call sends no sound at all. It waits for the browser's word, or for the client.
 
 **How long it is silent** for the person who changes networks, and in brackets the longest (three people on Linux, the
 network before gone at once, ten changes for each case, nobody telling the page more than the browser does):
 
 | The change | Chromium | Firefox |
 |---|---|---|
-| to another adapter | 2.0 s (2.1) | 2.0 s (2.2) |
-| to another address on the same one | 0.7 s (1.6) | 2.0 s (2.3) |
-| to a network that translates addresses | 2.1 s (2.3) | 1.9 s (2.1) |
-| from such a network to one that does not | 1.9 s (2.3) | 1.9 s (2.1) |
+| to another adapter | 2.1 s (2.5) | 1.9 s (2.2) |
+| to another address on the same one | 0.6 s (1.6) | 2.0 s (2.1) |
+| to a network that translates addresses | 2.4 s (2.7) | 1.8 s (2.2) |
+| from such a network to one that does not | 2.1 s (2.4) | 1.9 s (2.5) |
 
-The others miss that person for about as long, also one who speaks while everybody else is muted; but for 3.4 s (3.7)
+The others miss that person for about as long, also one who speaks while everybody else is muted; but for 3.3 s (3.7)
 when a Chromium comes behind a router that translates addresses. A Firefox that is told of the change comes back within
 1.0 s (1.4). It does not help Chromium to be told, since its own connection looks for another network only after two
-seconds. On a slow network, 0.6 s there and back, the silence is about 4.5 s (5.1). Where 5 % of all packets were lost
-each way no line was closed without need; at 20 % it was up to three times a minute. Windows, macOS, phones and Safari
-were not measured.
+seconds. On a slow network, 0.6 s there and back, a Chromium is silent for about 5.8 s (6.1), since the vault's word
+takes its time there too. Where 5 % of all packets were lost each way no line was closed without need; at 20 % it was up
+to three times a minute. Windows, macOS, phones and Safari were not measured.
 
 **When what a page sends is refused** by the media server it tries again after one, two, four and then every five
 seconds, and says so after the third time. Joining again, after this or anything else that ended the call on one

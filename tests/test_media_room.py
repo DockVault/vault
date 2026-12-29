@@ -7,7 +7,8 @@
 - A microphone is on when the person has it on, whatever LiveKit's client writes and whenever it writes it.
 - A room lost is entered again after a pause, once; one that is closed stays closed, also when an answer comes late.
 - When nothing arrives any more the vault is asked, and not faster than it should be.
-- On another network the client's line to the vault is closed, once for each change and only if the sound stops.
+- On another network the client's line to the vault is closed, once for each change and only if the sound stops; a
+  media server that stands still for a moment is not taken for one.
 """
 import json
 import shutil
@@ -15,6 +16,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+
+from app.core.media_server import HEALTH_SECONDS
 
 pytestmark = pytest.mark.unit
 
@@ -945,7 +948,102 @@ await goes(13000);
 out([it.closed, it.asked.length, it.over().length]);""")
     closed, asked, over = got
     assert asked == 3 and len(closed) == over == closes, got         # once, however long it stays silent
-    assert not closed or 1500 <= closed[0] <= 2000, closed
+    assert not closed or 1700 <= closed[0] <= 2250, closed
+
+
+# The vault's own answer (nothing_heard in app/api/media_passage_router.py): it asks the media server, for a second at
+# most, or stands still itself.
+STANDS = """
+const still = async (ms, { vault = false } = {}) => {
+    const wait = (much) => new Promise((go) => { setTimeout(go, Math.max(0, much)); });
+    const end = () => it.from + ms - clock();
+    const it = await talks({ silent: async () => {
+        if (vault) { await wait(end()); return { alive: true, path: 'server' }; }
+        const late = end() > 1000;
+        await wait(Math.min(1000, end()));
+        return { alive: !late, path: 'server' };
+    } });
+    it.goes();
+    await goes(ms);
+    setTimeout(it.comes, 40);                                   // the word is there before the first sound
+    return it;
+};
+"""
+
+
+@pytest.mark.parametrize("what", ["the media server", "the whole server"])
+@pytest.mark.parametrize("ms", [1000, 1510, 1730, 1980, 2000, 2230, 2480])      # the page looks every 250 ms
+def test_a_server_that_stands_still_for_a_moment_is_not_taken_for_another_network(what, ms):
+    """It goes on by itself. A new line in the middle of it cost a Chromium's own sound another two and a half
+    seconds."""
+    closed, silence = run(TALKS + STANDS + f"""
+const it = await still({ms}, {{ vault: {'true' if what == 'the whole server' else 'false'} }});
+await goes(4000);
+out([it.closed, it.room.silence]);""")
+    assert closed == [] and silence < 500, (closed, silence)
+
+
+def test_a_call_too_large_for_the_browsers_waits_for_a_media_server_that_stands_still_for_long():
+    """The vault says each time that it does not answer: a new line would not help."""
+    closed, asked = run(TALKS + STANDS + """
+const it = await still(8000);
+await goes(6000);
+out([it.closed, it.asked.length]);""")
+    assert closed == [] and asked == 2, (closed, asked)
+
+
+def test_without_a_word_of_the_vault_the_line_is_closed_a_moment_later():
+    """Another network that took the way to the vault too: its answer never comes. The page waits longer than the vault
+    does for the media server, or it would not know the one from the other."""
+    closed, waits = run(TALKS + """
+const it = await talks({ silent: () => new Promise(() => {}) });
+it.goes();
+await goes(4500);
+out([it.closed, it.asked[0] - it.from]);""")
+    assert len(closed) == 1 and 1500 <= waits <= 2000, (closed, waits)
+    assert HEALTH_SECONDS * 1000 + 200 <= closed[0] - waits <= HEALTH_SECONDS * 1000 + 500, (closed, waits)
+
+
+@pytest.mark.parametrize("word", ["none", "alive"])
+def test_a_firefox_does_not_wait_for_the_word_of_the_vault(word):
+    """On another network its question goes out over the connection that is gone, so it would wait in vain; and a line
+    closed while the media server stands still costs it no sound."""
+    closed = run("""
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Firefox/153.0' } });
+""" + TALKS + f"""
+const it = await talks({'{ silent: () => new Promise(() => {}) }' if word == 'none' else ''});
+it.goes();
+await goes(4500);
+out(it.closed);""")
+    assert len(closed) == 1 and 1500 <= closed[0] <= 2000, closed
+
+
+def test_the_word_of_the_vault_counts_for_one_silence():
+    """The vault is asked every five seconds in one silence, and anew in the next one: another network, which it found
+    out, then a server that stands still, then another network again."""
+    closed, asked = run(TALKS + """
+let till = 0;
+const it = await talks({ silent: async () => {
+    await new Promise((go) => { setTimeout(go, Math.max(0, till - clock())); });
+    return { alive: true, path: 'server' };
+} });
+const closed = [];
+for (const still of [0, 2000, 0]) {
+    it.from = clock();
+    it.closed.length = 0;
+    till = clock() + still;
+    it.goes();
+    await goes(still || 2300);
+    closed.push([...it.closed]);
+    it.live.says('reconnected');
+    it.comes();
+    await goes(600);
+}
+out([closed, it.asked.length]);""")
+    (first,), still, (third,) = closed
+    assert still == [] and asked == 3, (closed, asked)
+    assert 1700 <= first <= 2250 and 1700 <= third <= 2250, closed
 
 
 @pytest.mark.parametrize("off", [False, True], ids=["speaks", "is muted too"])
@@ -966,7 +1064,7 @@ it.answers = false;
 await goes(4000);
 out([calm, it.closed, it.asked.length]);""")
     assert calm == [0, 0], "somebody's silence was taken for another network"
-    assert len(closed) == 1 and 1000 <= closed[0] <= 2000 and asked == 1, (closed, asked)
+    assert len(closed) == 1 and 1250 <= closed[0] <= 2250 and asked == 1, (closed, asked)
 
 
 def test_a_way_over_which_nothing_has_come_yet_is_not_taken_for_one_that_went():
