@@ -57,6 +57,9 @@ globalThis.setTimeout = (fn, ms) => { if (ms === 15000) aborts.push(fn); return 
 globalThis.clearTimeout = () => {};
 globalThis.setInterval = (fn) => { intervals.push(fn); return 1; };
 globalThis.clearInterval = () => {};
+// Node has Web Locks from version 24 on: whether this page has them is said here, whatever runs it.
+let locks = null;
+Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { get locks() { return locks; } } });
 globalThis.API_BASE = '';
 globalThis._callSignOut = (init) => fetch(`${API_BASE}/auth/sign-out`, init);      // static/js/app.js
 globalThis.authToken = mine;
@@ -211,6 +214,34 @@ await stay();
 out({ held: authToken, logouts, note: note() });
 """)
     assert out == {"held": None, "logouts": 1, "note": "This sign-in has reached its renewal limit. Sign in again."}
+
+
+# A page served over https has Web Locks: one tab of the browser renews at a time.
+IN_TURN = """
+const turns = [];
+const asked = () => sent.filter((s) => s.url.endsWith('/auth/session/extend')).length;
+locks = { request: async (name, how, work) => { turns.push([name, how.mode || 'alone']); return work(); } };
+"""
+
+
+def test_a_tab_whose_turn_comes_after_anothers_renewal_takes_it_and_asks_nothing():
+    out = _node(IN_TURN + """
+store.set('authToken', renewed);
+route = () => Promise.resolve(answer(403, { detail: 'This sign-in has reached its renewal limit. Sign in again.' }));
+await stay();
+out({ taken: authToken === renewed, asked: asked(), turns, logouts, note: note() });
+""")
+    assert out == {"taken": True, "asked": 0, "turns": [["dockvault.renewal", "alone"]], "logouts": 0, "note": ""}
+
+
+def test_a_403_in_its_turn_says_the_servers_sentence():
+    out = _node(IN_TURN + """
+route = () => Promise.resolve(answer(403, { detail: 'This sign-in has reached its renewal limit. Sign in again.' }));
+await stay();
+out({ held: authToken, asked: asked(), turns, logouts, note: note() });
+""")
+    assert out == {"held": None, "asked": 1, "turns": [["dockvault.renewal", "alone"]], "logouts": 1,
+                   "note": "This sign-in has reached its renewal limit. Sign in again."}
 
 
 def test_a_renewal_that_comes_back_after_the_sign_out_is_ended_on_the_server():
