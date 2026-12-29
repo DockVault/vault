@@ -7,6 +7,7 @@ through to a person only their browser can tell.
 """
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import socket
@@ -45,27 +46,30 @@ def way_of(candidate: str) -> Optional[Way]:
 
 
 def _connected(at: media_server.Server, room: str) -> tuple:
-    """(version, ways) as somebody who joins ``room`` learns them."""
-    from websockets.exceptions import WebSocketException
-    from websockets.sync.client import connect
+    """(version, ways) as somebody who joins ``room`` learns them. Blocking, in a loop of its own: the library's
+    blocking client reads and writes a connection in two threads, and over TLS it now and then never sees the answer."""
     deadline = time.monotonic() + SECONDS
-    ticket = media_server.ticket(at, room, "test", [])
+    return asyncio.run(_joined(at, media_server.address(at), room, deadline))
+
+
+async def _joined(at: media_server.Server, found: str, room: str, deadline: float) -> tuple:
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import WebSocketException
+
+    class Straight(connect):
+        def process_redirect(self, exc):
+            return exc                              # none is followed
+
+    query = urlencode({"auto_subscribe": "0", "protocol": "16", "sdk": "js"})
     version, ways = "", []
     try:
-        sock = socket.create_connection((media_server.address(at), at.port), timeout=SECONDS)
-        try:
-            query = urlencode({"auto_subscribe": "0", "protocol": "16", "sdk": "js"})
-            ws = connect(at.signalling + "?" + query, sock=sock, ssl=media_server.tls(at), proxy=None, compression=None,
-                         additional_headers={"Authorization": "Bearer " + ticket}, user_agent_header=None,
-                         max_size=media_server.MAX_ANSWER, open_timeout=SECONDS, close_timeout=1,
-                         **({"server_hostname": at.host} if at.tls else {}))
-        except BaseException:
-            sock.close()
-            raise
-        with ws:
+        async with Straight(at.signalling + "?" + query, host=found, port=at.port, ssl=media_server.tls(at), proxy=None,
+                            additional_headers={"Authorization": "Bearer " + media_server.ticket(at, room, "test", [])},
+                            user_agent_header=None, compression=None, max_size=media_server.MAX_ANSWER,
+                            open_timeout=SECONDS, close_timeout=1) as ws:
             while {w.protocol for w in ways} != {"udp", "tcp"} and time.monotonic() < deadline:
                 try:
-                    data = ws.recv(timeout=max(0.01, min(2.0, deadline - time.monotonic())))
+                    data = await asyncio.wait_for(ws.recv(), max(0.01, min(2.0, deadline - time.monotonic())))
                 except TimeoutError:
                     break
                 for kind, value in media_passage.fields(data if isinstance(data, bytes) else b""):

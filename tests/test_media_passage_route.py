@@ -5,6 +5,7 @@ import json
 import socket
 import ssl
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import jwt
 import pytest
@@ -281,6 +282,33 @@ def test_a_connection_that_is_sent_elsewhere_takes_no_ticket_there(world, monkey
         assert len(seen) == 1 and seen[0].startswith(b"GET /rtc?")
         server.close()
     world(test)
+
+
+def test_the_administrators_test_that_is_sent_elsewhere_takes_no_ticket_there(world):
+    from app.core import media_check as mc
+
+    async def test(media, open_passage, state):
+        seen = []
+
+        async def elsewhere(reader, writer):
+            seen.append(await reader.readuntil(b"\r\n\r\n"))
+            writer.write(b"HTTP/1.1 302 Found\r\nLocation: ws://127.0.0.1:%d/taken\r\nContent-Length: 0\r\n\r\n" % port)
+            await writer.drain()
+            writer.close()
+        server = await asyncio.start_server(elsewhere, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        with pytest.raises(ms.Unreachable):
+            await asyncio.to_thread(mc._connected, ms.Server("127.0.0.1", port, "vault", SECRET), "room9")
+        assert len(seen) == 1 and seen[0].startswith(b"GET /rtc?") and b"user-agent" not in seen[0].lower()
+        server.close()
+    world(test)
+
+
+def test_no_connection_is_read_and_written_in_two_threads():
+    """The library's blocking client does that, and over TLS it now and then never sees the answer."""
+    app = Path(r.__file__).resolve().parents[1]
+    assert (app / "core" / "media_check.py").is_file()
+    assert [p.name for p in app.rglob("*.py") if "websockets.sync" in p.read_text(encoding="utf-8")] == []
 
 
 def test_a_tab_has_one_passage_and_whoever_leaves_the_list_has_none(world):
