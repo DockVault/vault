@@ -355,12 +355,25 @@ sign-on needs an `https` address, and an IP address serves it where the provider
 - **Making somebody an administrator.** Leave **Ask them to choose a new password** ticked: their old password stops
   working, and they choose a new one with a link sent to their email address. The tick cannot be taken away where the
   vault itself has a reason for it: an administrator chose their password, or did so in the last 14 days, or the
-  account changed its own email address after an administrator had once chosen its password. The question says which.
-  Where the address is not certain, no email is sent: you read both addresses, get the link on the page, and give it to
-  the person yourself, face to face or in a call. A password chosen with a link you handed over counts as one you may
-  know, so ask them to change it once more under Your account: until they have, they may not approve what waits for a
-  second administrator. Take the tick away only for somebody whose password you know to be theirs alone; the activity
-  log then says that it stayed, and who decided so.
+  account changed its own email address. The question says which. The link is emailed only to an address that an
+  administrator, whoever runs the server or your provider gave the account. To any other no email is sent, however
+  long ago the account got it: you read who changed it, from what and on which day, get the link on the page, and give
+  it to the person yourself, face to face or in a call. Ask them then whether the address is theirs. A password chosen
+  with a link you handed over counts as one you may know, so ask them to change it once more under Your account: until
+  they have, they may not approve what waits for a second administrator. Take the tick away only for somebody whose
+  password you know to be theirs alone; the activity log then says that it stayed, and who decided so.
+- **Their email address afterwards.** Until the new administrator has confirmed such an address, "Forgot your
+  password?" sends no link there, and neither does **Send reset link**. After they sign in the page asks them once;
+  under Your account they have a code sent to the address and type it. Where the vault sends no email, or they cannot,
+  another administrator uses **Confirm address** on their row in Users, or gives them another address: ask the person
+  first, as whoever reads that mailbox can then sign in as this administrator. If you hand them a link or set a
+  password for them later, the address is to be confirmed once more. Whoever runs the server can always make a link
+  (`dockvault.py accounts`).
+- **Administrators from before 0.43.0.** Where the activity log shows that somebody changed their own address before
+  they became an administrator, links go there for 14 days more, or until the page has asked them. They are told in
+  the app and by email, and you in the app: speak to them in those days, and if the address is not theirs, change it
+  at once. The log may not reach far enough back to show every such change, so go through the addresses of your
+  administrators once yourself.
 - **What else signs in to that account.** The same question lists what was added to the account while somebody else may
   have known the password (passkeys, an authenticator app, SSH keys, temporary credentials, devices, a linked
   provider). Leave **Remove them too** ticked unless the person tells you that all of it is theirs: they are told what
@@ -371,8 +384,8 @@ sign-on needs an `https` address, and an IP address serves it where the provider
 - **When you approve an administrator role that a provider asked for** and their sign-in through that provider is
   removed, they link it again under Your account. Until they have, taking them out of the group at the provider does
   not take the role away in the vault: take it away under Users.
-- **A person whose "Forgot your password?" brings no email** may have such an address. They ask an administrator for a
-  link. The page says so to everybody, whoever they are.
+- **A person whose "Forgot your password?" brings no email** may have an address the vault does not send to. They ask
+  an administrator for a link. The page says so to everybody, whoever they are.
 - **Set up email (SMTP).** Whoever changes their own address is told of it in the app. With email set up, the address
   before is told too, so the person hears of a change that was not theirs, and the new address has to be confirmed with
   a code (Settings, Accounts & Access; leave that on).
