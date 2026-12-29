@@ -67,6 +67,8 @@ def _past_the_permission_and_the_step_up(monkeypatch):
     from app.core import endpoint_permissions
     monkeypatch.setattr(endpoint_permissions, "check_endpoint_permission", lambda *a, **k: None)
     monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
+    # The town's sessions are no rows (the session read again: test_a_promotion_takes_what_was_added_pg.py).
+    monkeypatch.setattr(api, "_session_still_stands_in_the_turn", lambda *a, **k: None)
 
 
 def test_the_route_refuses_on_a_personal_deployment(deployment, town, monkeypatch):

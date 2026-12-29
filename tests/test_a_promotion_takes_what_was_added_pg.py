@@ -5,14 +5,19 @@ import uuid
 from datetime import datetime, timedelta
 
 import pytest
+from fastapi import Request
 from sqlalchemy import text
 
 from test_judged_after_the_wait_pg import _role, _turn_of, promoting, sessions  # noqa: F401 -- fixtures, by name
 from test_two_at_once_pg import _at_once, _bare, _person, _request, engine  # noqa: F401
 from app.api import api_server as api
 from app.core import models as m, password_origin
+from app.core.session_hash_utils import hash_session_token
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
+FROM_A_SCRIPT = Request({"type": "http", "method": "POST", "path": "/auth/temp-credentials", "query_string": b"",
+                         "raw_path": b"/auth/temp-credentials", "headers": [(b"authorization", b"Bearer t")],
+                         "scheme": "https", "server": ("vault.example.com", 443), "client": ("192.0.2.1", 1)})
 
 
 @pytest.fixture
@@ -71,6 +76,29 @@ def test_a_key_added_as_they_are_promoted_goes_too(sessions, engine, account, ro
         assert db.get(m.UserSSHKey, key) is None
         (row,) = db.query(m.AuditLog).filter_by(action="password_reset_at_promotion", resource_id=str(who)).all()
         assert f"ssh_key {key}" in row.details["removed"] and len(row.details["removed"]) == 3
+
+
+def test_a_temporary_credential_asked_for_as_they_are_promoted_is_not_made(sessions, engine, account,  # noqa: F811
+                                                                           monkeypatch):
+    """The session that asks is read again in the account's turn, which the promotion holds as it ends that session.
+    Mutation: judged_again not given or not run: the credential stays on the new administrator's account."""
+    who, *_ = account
+    monkeypatch.setattr(api, "_current_session_token", lambda request: "theirs")
+    monkeypatch.setattr(api, "_comes_with_a_token", lambda request: True)
+    later = datetime.utcnow() + timedelta(days=1)
+    with sessions() as db:
+        db.add(m.ActiveSession(id=uuid.uuid4(), user_id=who, session_token=hash_session_token("theirs"), is_active=True,
+                               revoked=False, ip_address="192.0.2.1", expires_at=later))
+        db.commit()
+        before = db.query(m.TemporaryCredential).filter_by(user_id=who).count()
+
+    async def asked(db):
+        await _bare(api.create_temp_credentials)(None, None, None, None, db.get(m.User, who), db, FROM_A_SCRIPT)
+        return "made"
+    ends = f"UPDATE active_sessions SET is_active = false, revoked = true WHERE user_id = '{who}'"
+    assert _at_once(sessions, engine, _turn_of(who), asked, then=lambda on: on.execute(text(ends))) == [401]
+    with sessions() as db:
+        assert db.query(m.TemporaryCredential).filter_by(user_id=who).count() == before
 
 
 @pytest.mark.parametrize("route", ["PATCH", "PUT", "PATCH role", "approval"])

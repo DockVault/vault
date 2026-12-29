@@ -12803,6 +12803,8 @@ async def create_temp_credentials(
         created_by_temp_credential_id=created_by_temp_id,
         created_by_user_id=current_user.id,
         passcode_same_for_all=bool(payload.passcode_same_for_all) if payload else False,
+        # As every other thing that signs in is added: wholly before a change that ends this session, or not at all.
+        judged_again=lambda: _account_in_its_turn(db, current_user, request),
     )
 
     # OFF the event loop: these are SYNCHRONOUS DB writes (INSERT + commit), and each takes a KEY

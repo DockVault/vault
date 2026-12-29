@@ -1085,6 +1085,7 @@ class AuthService:
         created_by_temp_credential_id: Optional[uuid.UUID] = None,
         created_by_user_id: Optional[uuid.UUID] = None,
         passcode_same_for_all: bool = False,
+        judged_again=None,
     ) -> dict:
         """
         Create temporary one-time credentials for a user. Refused (403, ``sso_freshness_lapsed``) while the account's
@@ -1099,6 +1100,7 @@ class AuthService:
             validity_minutes: Optional override for how long the credential
                 stays valid before it is deactivated. Falls back to
                 settings.temp_cred_validity_minutes when not provided.
+            judged_again: Optional check of whoever asks, run right before the credential is written.
             total_lifetime_minutes: Optional override for the hard expiry /
                 total lifetime. Falls back to
                 settings.temp_cred_total_lifetime_minutes, or to the validity
@@ -1578,6 +1580,10 @@ class AuthService:
                     }
                     passcode_reveal.append({"vault_id": vid, "passcode": plain, "kind": kind})
 
+        # The caller's session, read again with the account's turn held until the commit below: what ends the
+        # account's sessions and takes its credentials away then finds this one, or the session is refused here.
+        if judged_again is not None:
+            judged_again()
         _held_to_the_cap(in_turn=True)
 
         # Persist the credential and every selected grant in one database transaction.
