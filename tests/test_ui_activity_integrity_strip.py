@@ -91,7 +91,7 @@ def test_while_the_status_is_read_the_strip_holds_its_line_so_the_list_does_not_
     expect(strip).to_have_attribute("data-state", "loading")
     expect(strip).to_have_attribute("aria-busy", "true")
     expect(strip).to_contain_text("Reading the audit log’s integrity")
-    expect(strip.locator(".act-integrity-hold")).to_be_hidden()           # its room only
+    expect(strip.locator(".act-integrity-room")).to_be_hidden()           # its room only
     page.wait_for_timeout(300)
     before = rows(page).first.bounding_box()["y"]
     tall = strip.bounding_box()["height"]

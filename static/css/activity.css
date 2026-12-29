@@ -97,15 +97,20 @@
 .act-integrity { margin: 6px 0 8px; padding: 4px 12px; border: 1px solid var(--border-color, rgba(127,127,127,.3)); border-radius: 8px; display: grid; gap: 4px; font-size: .9rem; }
 .act-integrity[data-state="failed"] { border-color: var(--error-strong); }
 .act-integrity[data-state="warning"] { border-color: var(--warning, #d68910); }
-.act-integrity-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
+/* The line lies in the room of the usual one, which is not shown: the strip is as tall before its status is read. */
+.act-integrity-line, .act-integrity-room {
+    grid-area: 1 / 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0;
+}
+.act-integrity-line { align-self: center; }
+.act-integrity-room { visibility: hidden; pointer-events: none; }
 .act-integrity-head { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
-.act-integrity-code { font-size: .8rem; min-width: 0; max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-integrity-code, .act-integrity-room code {
+    font-size: .8rem; min-width: 0; max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .act-integrity-more { min-width: 0; }
 .act-integrity-more > summary { cursor: pointer; }
 .act-integrity-more[open] { flex-basis: 100%; }
 .act-integrity-full { overflow-wrap: anywhere; word-break: break-all; }
-/* While the status is read: the room of a Copy button, not shown, so the held line is as tall as the drawn one. */
-.act-integrity-hold { visibility: hidden; pointer-events: none; }
 .act-integrity-failure { color: var(--error-strong); }
 .act-integrity-warning { color: var(--warning, #d68910); }
 /* What the list and the band say of archived days (static/js/activity-archive.js). */
@@ -641,16 +646,25 @@ tr.act-more .btn, li.act-more .btn { margin-left: 8px; }
 /* ---- phone: under 600 px of section ------------------------------------------------------------ */
 
 @container act (width < 600px) {
-    .act-head { min-height: 44px; gap: 8px 10px; margin-bottom: 8px; }
+    /* The live state stands under the title: whatever it says, the head is as tall, and nothing below it moves. */
+    .act-head {
+        display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 0 10px; margin-bottom: 8px;
+        grid-template-areas: "title tasks pause more" "live tasks pause more" "range range range range";
+    }
     .act-head-tools { display: contents; }
-    .act-pause { margin-left: auto; }
+    .act-title { grid-area: title; }
+    .act-live { grid-area: live; min-width: 0; }
+    .act-live-label { overflow: hidden; text-overflow: ellipsis; }
+    .act-client-tasks-btn { grid-area: tasks; }
+    .act-pause { grid-area: pause; }
+    .act-head .act-menu-wrap { grid-area: more; }
     .act-pause, .act-export-btn { width: 44px; height: 44px; padding: 0; justify-content: center; }
     .act-head .act-btn-text, .act-saved-btn .act-btn-text {
         position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
     }
     .act-export-btn .act-chevron, .act-saved-btn .act-chevron { display: none; }
     .act-export-more { display: inline-block; }
-    .act-range { order: 10; flex: 1 1 100%; display: grid; grid-template-columns: repeat(4, 1fr); }
+    .act-range { grid-area: range; margin-top: 8px; display: grid; grid-template-columns: repeat(4, 1fr); }
     .act-range .seg-btn { justify-content: center; min-height: 32px; }
 
     .act-band { grid-template-columns: minmax(0, 1fr); grid-template-areas: "time" "more" "cat" "signin" "active" "now"; margin-bottom: 8px; }

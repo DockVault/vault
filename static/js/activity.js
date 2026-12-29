@@ -4980,6 +4980,7 @@
         // Where the page offers no administration (static/js/app.js) nobody reads Activity, and nothing is asked.
         const offered = typeof administrationOnThisPage !== 'function' || administrationOnThisPage();
         if (!offered) { block('admin'); return false; }
+        makeRoom();
         // An auditor whose right is in force reads the page too (the server decides on each read).
         S.auditor = user.role !== 'admin' && await auditorLive();
         if (user.role !== 'admin' && !S.auditor) { block('admin'); return false; }
@@ -4997,6 +4998,15 @@
         $('act-no-addresses').hidden = !S.noAddresses;
         if (S.blocked) unblock();
         return true;
+    }
+
+    // Before anything is waited for, all that stands above the search and the filters is there: they stay where they
+    // are as the answers come, and a press on them counts. The audit log's strip hears it too (audit-integrity.js).
+    function makeRoom() {
+        S.layout = layoutFor($('activity-section').clientWidth || 1200);
+        if (S.blocked) return;
+        if (!S.ready) showLoading();
+        document.dispatchEvent(new CustomEvent('activity:room'));
     }
 
     async function auditorLive() {
@@ -5294,8 +5304,8 @@
         if (!section.classList.contains('active')) return;
         S.active = true;
         if (!await checkAccess()) return;
+        document.dispatchEvent(new CustomEvent('activity:open'));
         await renderCaseChip();
-        S.layout = layoutFor(section.clientWidth || 1200);
         S.socketState = window.dockvaultSocketState || 'connecting';
         if (S.socketState !== 'open' && !S.socketDownSince) {
             S.socketDownSince = Date.now();

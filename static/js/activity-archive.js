@@ -66,9 +66,12 @@
         return [text, gone.length > 0];
     }
 
+    // Both notes stand above the rows of the list, so neither moves them under a press (static/js/follow.js).
     function show(id, said) {
         const box = document.getElementById(id);
         if (!box) return;
+        const list = document.getElementById('act-list');
+        if (window.Follow && window.Follow.hold(list, () => show(id, said), box)) return;
         if (!said) {
             box.textContent = '';
             box.hidden = true;

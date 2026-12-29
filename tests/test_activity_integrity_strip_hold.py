@@ -1,8 +1,9 @@
-"""The Activity page's integrity strip holds the room of its line while its status is read (static/js/audit-integrity.js,
-hold), so the list below does not move down when the status arrives, and takes it away again when the status cannot
-be read. An auditor, who reads Activity but not the status, is not shown the line, and an answer that arrives
-after a sign-out or a newer read is not drawn, nor is a refusal that arrives after a newer read began. Run under Node on the shipped script; tests/test_ui_activity_integrity_strip.py measures it in a browser,
-in both skins."""
+"""The Activity page's integrity strip holds the room of its line from the moment the page opens, so what is below it
+does not move down when the status arrives (static/js/audit-integrity.js, hold and room), and takes it away again when
+the status cannot be read. An auditor, who reads Activity but not the status, is not shown the line, and an answer that
+arrives after a sign-out or a newer read is not drawn, nor is a refusal that arrives after a newer read began. While
+something on the page is pressed, the strip waits. Run under Node on the shipped script;
+tests/test_ui_activity_stays_put.py and tests/test_ui_activity_integrity_strip.py measure it in a browser."""
 import json
 import os
 import shutil
@@ -25,12 +26,18 @@ const box = document.createElement('div'); box.id = 'act-integrity'; box.hidden 
 let answer, asked = 0;
 global.currentUser = { role: 'admin' };
 global.apiRequest = (path) => new Promise((resolve, reject) => { asked += 1; answer = { path, resolve, reject }; });
-window.initActivity = async () => 'listed';
+// As static/js/activity.js does: it says that the page opened before it waits for anything.
+window.initActivity = async () => {
+    if (!section.classList.contains('is-blocked')) document.listeners['activity:open'].forEach((heard) => heard());
+    seen.first = seen.first || look();
+    return 'listed';
+};
 window.resetActivity = () => 'reset';
 require('./static/js/audit-integrity.js');
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const look = () => ({ hidden: box.hidden, state: box.dataset.state || null, busy: box.getAttribute('aria-busy'),
-    text: box.textContent, hold: box.querySelectorAll('.act-integrity-hold').map((n) => n.getAttribute('aria-hidden')) });
+    text: box.querySelectorAll('.act-integrity-line').map((n) => n.textContent).join(''),
+    room: box.querySelectorAll('.act-integrity-room').map((n) => n.getAttribute('aria-hidden')) });
 const seen = {};
 (async () => {
     seen.out = await window.initActivity();
@@ -83,6 +90,21 @@ const seen = {};
     before = asked;
     await window.initActivity();
     seen.blocked = Object.assign(look(), { asked: asked !== before });
+    section.classList.remove('is-blocked');
+    // Something on the page is pressed as the status comes: the strip waits, and draws once the press is over. A
+    // sign-out in between leaves nothing to draw.
+    for (const [name, meanwhile] of [['pressed', () => {}], ['pressedAndOut', () => window.resetActivity()]]) {
+        let over = null;
+        window.Follow = { hold: (where, draw, what) => { over = { where, draw, what }; return true; } };
+        await window.initActivity();
+        answer.resolve({ head: 'dvchain1:1:ab', sealed_through: null, failures: [], warnings: [], stopped: null });
+        await tick();
+        seen[name] = [look(), over.where === section && over.what === box];
+        meanwhile();
+        window.Follow = null;
+        over.draw();
+        seen[name].push(look());
+    }
     console.log(JSON.stringify(seen));
 })().catch((e) => { console.error(e); process.exit(1); });
 """
@@ -96,18 +118,20 @@ def test_the_strip_holds_its_line_while_read_and_goes_when_the_status_cannot_be_
     assert done.returncode == 0, done.stdout + done.stderr
     seen = json.loads(done.stdout.strip().splitlines()[-1])
     assert seen["out"] == "listed" and seen["asked"] == "/activity/integrity", seen
-    held = {"hidden": False, "state": "loading", "busy": "true", "text": "Reading the audit log’s integrity…Copy",
-            "hold": ["true"]}
+    held = {"hidden": False, "state": "loading", "busy": "true", "text": "Reading the audit log’s integrity…",
+            "room": ["true"]}
+    assert seen["first"] == held, "held before the page waits for anything"
     assert seen["held"] == held and seen["heldAgain"] == held, seen
     drawn = seen["drawn"]
-    assert (drawn["hidden"], drawn["state"], drawn["busy"], drawn["hold"]) == (False, "clean", None, []), drawn
+    assert (drawn["hidden"], drawn["state"], drawn["busy"], drawn["room"]) == (False, "clean", None, ["true"]), drawn
     assert drawn["text"].startswith("The audit log is sealed"), drawn
-    gone = {"hidden": True, "state": None, "busy": None, "text": "", "hold": []}
+    gone = {"hidden": True, "state": None, "busy": None, "text": "", "room": []}
     assert seen["failed"] == gone and seen["reset"] == gone and seen["afterReset"] == gone, seen
     assert seen["overtaken"] == held, seen
     # The refusal of a read a newer one overtook is dropped: the strip keeps its line, and the newer answer is drawn.
     assert seen["olderRefused"] == held, seen
     newer = seen["newerDrawn"]
-    assert (newer["hidden"], newer["state"], newer["busy"], newer["hold"]) == (False, "clean", None, []), newer
+    assert (newer["hidden"], newer["state"], newer["busy"], newer["room"]) == (False, "clean", None, ["true"]), newer
     assert newer["text"].startswith("The audit log is sealed"), newer
+    assert seen["pressed"] == [held, True, drawn] and seen["pressedAndOut"] == [held, True, gone], seen
     assert seen["auditor"] == dict(gone, asked=False) and seen["blocked"] == dict(gone, asked=False), seen

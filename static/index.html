@@ -28,7 +28,7 @@
          ui-boot.js + the Interface switcher in the profile dropdown. -->
     <link rel="stylesheet" href="/static/css/redesign.css?h=4114eb08bd9e9a20" integrity="sha384-QRTrCL2emiCqiRE/GidQgKxTBFervxEWuhisJazkXb6xcHGWjvPSqUgR4ckodclg" id="skin-v1" disabled>
     <link rel="stylesheet" href="/static/css/ui-v2.css?h=451d921b4a3e0067" integrity="sha384-RR2SG0o+AGet0Rm/5mDcJzkHsW0heEfcFswRTcl/M7xN5fivb/FFF+a3fstOWwTp" id="skin-v2">
-    <link rel="stylesheet" href="/static/css/activity.css?h=5f4b66c3d2a5f1a1" integrity="sha384-X0tmw9Kl8aFsN8diincIeBRxJDD6wF2R/w6AnEhmWxIWQmFlUEDGYJ4r96E2tP/O">
+    <link rel="stylesheet" href="/static/css/activity.css?h=20430bde13dd05ea" integrity="sha384-IEML3hPdBerB0GyPYo45F4dPbmexTC9LHfJvulrTWJHrTcjgLjQktBm82W9eE+QB">
     <link rel="stylesheet" href="/static/css/compliance.css?h=a575a9776f33c9de" integrity="sha384-pXWpd28zyd4YJ6uFZvakq9SaL94yXDbwAiH4t/8Cxv5p1PXpk8suFNar9kuL2mqq">
     <link rel="stylesheet" href="/static/css/settings-levels.css?h=ce1652e69567d25d" integrity="sha384-zhZS5pVn0l0w1copWDWfBA8YEozl79aS4v6M+dR7Dv98j+Mttv/RkjZSIYcJyYF8">
     <link rel="stylesheet" href="/static/css/people.css?h=a1ff8f84128241bb" integrity="sha384-of+PhBKCQbuXnK1zvoB+k5E27Gv5tKcKztIX8jXaQ8SKyULslg6GfBuD17rxGsoR">
@@ -2004,9 +2004,6 @@
                         <div class="act-panel act-active" id="act-p-active"></div>
                         <button type="button" class="act-more-charts" id="act-more-charts" aria-expanded="false" aria-controls="act-band"><span class="act-more-text">More charts</span><svg class="icon icon-sm" aria-hidden="true"><use href="#i-chevron-down"/></svg></button>
                     </section>
-                    <!-- What the band counts of archived days (static/js/activity-archive.js). -->
-                    <p class="text-sm act-archive-note" id="act-archive-band" role="status" hidden></p>
-
                     <div class="act-toolbar toolbar" id="act-toolbar">
                         <div class="toolbar-search act-search">
                             <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
@@ -2033,7 +2030,10 @@
                         <div class="act-list" id="act-list" aria-busy="false">
                             <div class="act-progress" aria-hidden="true"></div>
                             <div class="alert alert-error act-list-alert" id="act-list-alert" role="alert" hidden></div>
-                            <!-- Whether the list reads archived days (static/js/activity-archive.js). -->
+                            <!-- What the charts above count of archived days (it comes with their numbers, so it stands
+                                 below the search and the filters and does not move them), and whether the list reads
+                                 them (static/js/activity-archive.js). -->
+                            <p class="text-sm act-archive-note" id="act-archive-band" role="status" hidden></p>
                             <p class="text-sm act-archive-note" id="act-archive-list" role="status" hidden></p>
                             <table class="data-table activity-table" id="act-table" aria-label="Events">
                                 <thead>
@@ -5082,9 +5082,9 @@
     <script src="/static/js/quiet-sign-in.js?h=ac8ad62434048c0c" integrity="sha384-rIrWJDQEjAyjwbR+sZOEyWv9496/PdxEDBkDEIrkDK1vjAwPf0epJKWgzQyK6uNJ"></script>
     <script src="/static/js/session-tabs.js?h=69e879cf087b97de" integrity="sha384-aeh5zwh7l94LG05nY2awgAApCjEprMSl8BCatN/bINFJpUKqeae8AdBBfFvzzajh"></script>
     <script src="/static/js/settings-help.js?h=82fb6176b747ca25" integrity="sha384-gvthdrdHyiU9iwpq7PrNdT3YcxAp67FQ8o5fu2a/yQsegNOq7IhiT6ubza68rP2c"></script>
-    <script src="/static/js/activity.js?h=6b90effca24adb8f" integrity="sha384-a5Dv/KJK24/+M1Tv7Du/MoDp5N7O0KUi+Li6yTLUvqEA+RGlThEt3QZq0Nb55vTe"></script>
-    <script src="/static/js/audit-integrity.js?h=f0758e89731dc5ca" integrity="sha384-8HWOiXMdxcpLe0OCBRvonGhTkhjmV0JrxFgwRcSg7lZiSSU86zQyZVEjClnYE/EK"></script>
-    <script src="/static/js/activity-archive.js?h=1cf018e32918f97d" integrity="sha384-HPAY4ykY+X3lb7GG0JGubFxa0R/UViSsRms939g5JcLleB7+m23o6ZzTcL9Omt8D"></script>
+    <script src="/static/js/activity.js?h=693e7acadf44587d" integrity="sha384-aT56yt9EWH2af2O2mw/UfktwXr+clCU7f1UvsXW8jvfvd3L31vQSduS/6ta7iSQ/"></script>
+    <script src="/static/js/audit-integrity.js?h=3363716a0d778a0e" integrity="sha384-M2Nxag13ig4LujKaedc5JraogRC48bbZClBhowJsHO7CRGp48Ce6eia6Qvptw8d6"></script>
+    <script src="/static/js/activity-archive.js?h=b76a3527a63f8c6b" integrity="sha384-t2o1J6Y/jGthRwFf+FJjAO8YDeTd0oU9diDBpvRk+T4UNpzsX0xLEhkXyZxg+xwq"></script>
     <script src="/static/js/settings-records.js?h=ba07f051a0006b64" integrity="sha384-ugfwUaAAa2Ta0/i+dhAuplqkHHiXv8dO6/8/X/QlVWy8vwFKAFyEMAeDitLOZifu"></script>
     <script src="/static/js/settings-retention.js?h=5c794dad3472d0eb" integrity="sha384-XHlNrTRy0OvjWp47F9V3WevKcv0gVcLKoXDUHgTENfjin2ZnKR1Bhxm2+XgifVLM"></script>
     <script src="/static/js/settings-media-server.js?h=ecf02731f47e7266" integrity="sha384-7PAnMfR+cmZZFyHsxi3NrTfAyH3vcxUvs+2/P9VJLBLa+MrGgLrewWAwSMRi3kBn"></script>
