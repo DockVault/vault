@@ -49,9 +49,12 @@
     const FORGETS = 100;
     // The last pictures of a line that is to end: how often they are looked for, for how long none may have come, which
     // is also four times what the browser needs for one, and when a device is too slow for this. On a very busy machine
-    // Firefox was seen to count one more after 132 ms without any.
+    // Firefox was seen to count one more after 132 ms without any. The first pictures of a line take the browser
+    // longest, and nothing is known yet of how long it needs: such a line waits longer.
     const EMPTY_LOOK_MS = 50;
     const EMPTY_QUIET_MS = 500;
+    const EMPTY_YOUNG = 5;
+    const EMPTY_YOUNG_MS = 2000;
     const EMPTY_MS = 8000;
     // Until the browser has counted anew it is asked again after this pause, and not more often than this.
     const COUNT_MS = 10;
@@ -296,13 +299,17 @@
         }
     }
 
-    /** How many ms the browser needed for each picture of this sender. */
-    async function pace(sender) {
-        let ms = 0;
+    /** For how many ms no picture of this sender may have come before its line ends. ``on``: whether a track was on
+     *  it. */
+    async function quietFor(sender, on) {
+        let made = 0;
+        let ms = 0;                     // what the browser needed for each picture
         (await sender.getStats()).forEach((s) => {
-            if (s.type === 'outbound-rtp' && s.framesEncoded) ms = 1000 * (s.totalEncodeTime || 0) / s.framesEncoded;
+            if (s.type !== 'outbound-rtp' || !s.framesEncoded) return;
+            made = Math.max(made, s.framesEncoded);
+            ms = Math.max(ms, 1000 * (s.totalEncodeTime || 0) / s.framesEncoded);
         });
-        return ms;
+        return Math.max((made || on) && made < EMPTY_YOUNG ? EMPTY_YOUNG_MS : EMPTY_QUIET_MS, 4 * ms);
     }
 
     /** Turns the pictures of a sender on or off. With its track taken off alone, Firefox goes on sending the last one,
@@ -702,9 +709,10 @@
          *  the browser throws away what it has already counted as sent, and the numbers would never fit again.
          *  ``stream``: the worker's name for this sender. */
         async empties(link, sender, stream) {
+            const on = !!sender.track;
             await sender.replaceTrack(null);
             await shows(sender, false).catch(() => {});
-            const quiet = Math.max(EMPTY_QUIET_MS, 4 * await pace(sender).catch(() => 0));
+            const quiet = await quietFor(sender, on).catch(() => EMPTY_YOUNG_MS);
             const from = performance.now();
             let since = from;
             let was = null;

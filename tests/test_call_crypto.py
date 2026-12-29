@@ -506,22 +506,23 @@ const { steps, silent, after } = JSON.parse(fs.readFileSync(0, 'utf8'));
 const out = { on: [], told: [], said: [], stands: [], emptied: [], shows: [] };
 // How long the browser needs for one picture, in ms.
 let needs = 0;
+let made = 0;
 const context = vm.createContext({
     window, navigator: {}, ...time,
     RTCRtpScriptTransform: class {}, RTCRtpReceiver: { getCapabilities: () => ({ codecs: [] }) },
 });
 vm.runInContext(fs.readFileSync('static/js/call_crypto.js', 'utf8'), context);
 const { Seal } = window.CallCrypto;
-const line = (kind) => ({
-    receiver: { track: { kind } }, setCodecPreferences() {}, direction: 'sendrecv',
-    sender: {
-        track: null, active: true, async replaceTrack(track) { out.on.push([kind, track]); },
+const line = (kind) => {
+    const sender = {
+        track: null, active: true, async replaceTrack(track) { sender.track = track; out.on.push([kind, track]); },
         getStats: async () => new Map(
-            [['v', { type: 'outbound-rtp', framesEncoded: 1, totalEncodeTime: needs / 1000 }]]),
+            [['v', { type: 'outbound-rtp', framesEncoded: made, totalEncodeTime: made * needs / 1000 }]]),
         getParameters() { return { encodings: [{ active: this.active }] }; },
         async setParameters({ encodings: [{ active }] }) { this.active = active; out.shows.push(active); },
-    },
-});
+    };
+    return { receiver: { track: { kind } }, setCodecPreferences() {}, direction: 'sendrecv', sender };
+};
 const lines = [line('audio'), line('video')];
 // What the browser counted of the pictures and what came to the worker, look by look, while a line is emptied.
 let numbers = [];
@@ -565,9 +566,10 @@ seal.frames = { worker: {}, tell: async (m) => {
             };
             await link.put(...one);
         },
-        empties: async (kind, given, ms) => {
+        empties: async (kind, given, ms, pictures) => {
             numbers = given;
             needs = ms;
+            made = pictures;
             looks = 0;
             const from = clock;
             const done = link.empties(kind);
@@ -608,8 +610,8 @@ def _last(out, media):
 def test_a_line_of_pictures_ends_only_once_all_that_was_made_of_it_has_come_to_the_worker():
     """A browser throws away what it still has when a line ends, after it had counted it as sent: the numbers would
     never fit again, and an honest call would end with an alarm."""
-    def empties(*numbers, needs=2):
-        return ["empties", "video", [[sent, came] for sent, came in numbers], needs]
+    def empties(*numbers, needs=2, made=9):
+        return ["empties", "video", [[sent, came] for sent, came in numbers], needs, made]
 
     out = _link(empties((7, 5), (8, 6), (9, 8), (9, 9)), ["beat"])
     assert out["emptied"] == [[13, 600]] and out["said"] == []
@@ -626,6 +628,12 @@ def test_a_line_of_pictures_ends_only_once_all_that_was_made_of_it_has_come_to_t
     # A busy Firefox counted its last picture 132 ms after the one before: no line ends in such a pause.
     late = _link(empties(*[(9, 9)] * 4, (10, 9), (10, 10)))
     assert late["emptied"] == [[15, 700]] and late["said"] == []
+    # The first pictures of a line take longest, and how long is not known yet: the second one came a second later.
+    young = _link(empties(*[(1, 1)] * 20, (2, 1), (2, 2), made=1))
+    assert young["emptied"] == [[61, 3000]] and young["said"] == []
+    assert [_link(empties((n, n), made=n))["emptied"] for n in (0, 4, 5)] == [[[41, 2000]], [[41, 2000]], [[11, 500]]]
+    # With no picture made and no track on it, as in a call without a camera, there is nothing to wait for so long.
+    assert _link(["put", "video", None], empties((0, 0), made=0))["emptied"] == [[11, 500]]
     # A device that needs half a second for a picture: the browser counts the last ones only then.
     slow = _link(empties(*[(9, 9)] * 12, (10, 9), (10, 10), needs=500))
     assert slow["emptied"] == [[53, 2600]] and slow["said"] == []

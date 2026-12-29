@@ -774,7 +774,8 @@ quarters of the time or more, five frames of sound (a tenth of a second) took up
 *A line of pictures that ends* (the camera off in a call through the media server, a line that changes its direction).
 The browser throws away what it had made and not handed to the worker yet, and has counted it. So the track comes off
 first, and the line ends once nothing new came for half a second and the numbers are the same: some seconds on a very
-slow device. After eight seconds without that the call ends as one that stopped on this device.
+slow device, and two seconds for a line with fewer than five pictures, because the first ones take the browser longest.
+After eight seconds without that the call ends as one that stopped on this device.
 The track stays off such a line until the line is to send again: put back on a moment before the line has ended, it has
 Firefox make one more picture, which is counted and thrown away, and the call would end with the alarm.
 
