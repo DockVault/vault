@@ -270,11 +270,14 @@ def test_a_public_page_heals_and_the_vault_was_asked_nothing_before(vault, page,
     path, script, there = PUBLIC[which]
     name = {"its script": script, "its stylesheet": "public-page.css", "its brand": "brand.js"}[gone]
     vault.leave_out(lambda p: vault.asked.count(path) < 2 and p.endswith("/" + name), "cut")
+    page.add_init_script("window.cameWith = location.hash;")
     page.goto(path + "#kept")
     page.wait_for_function("() => performance.getEntriesByType('navigation')[0].type === 'reload'")
     expect(page.locator(there)).to_be_visible()
     page.wait_for_timeout(600)
-    assert vault.asked.count(path) == 2 and page.url.endswith(path + "#kept")
+    assert vault.asked.count(path) == 2 and page.evaluate("window.cameWith") == "#kept"
+    # A note's page reads the key there and takes it out of the address bar.
+    assert page.url.endswith(path if which == "a note" else path + "#kept")
     expect(note(page)).to_have_count(0)
     if which != "the recording notice":                           # that one reads what everybody may read
         reload_at = len(vault.asked) - 1 - vault.asked[::-1].index(path)
