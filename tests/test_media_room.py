@@ -577,9 +577,18 @@ sound.getStats = async () => { throw new Error('closed'); };
 seen.push(await room.sent());
 room.state = 'again';
 seen.push(await room.sent());
+// A line that ended while the browser was asked: what it says of it now is held against nothing.
+const [first, second] = room.outs;
+says(sound, { bytesSent: 9 });
+const its = sound.getStats;
+sound.getStats = () => { room.outs.delete(first); return its(); };
+second.sender.transform = second.put;
+room.state = 'on';
+seen.push((await room.sent()).map(({ media }) => media));
 out(seen);""")
     assert got == [[{"stream": "room 1 out 1", "media": "audio", "n": 810, "at": 1},
-                    {"stream": "room 1 out 2", "media": "video", "n": 7, "at": 2}], ["810", "Infinity"], None, []]
+                    {"stream": "room 1 out 2", "media": "video", "n": 7, "at": 2}], ["810", "Infinity"], None, [],
+                   ["video"]]
 
 
 def test_a_room_that_is_not_marked_as_encrypted_ends_the_call():
