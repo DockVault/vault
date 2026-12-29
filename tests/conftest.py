@@ -1478,6 +1478,8 @@ PERSONAL_SKIPS = {
     "tests/test_api_a_repeated_wrong_password.py::test_a_vault_given_to_a_device_or_a_temporary_credential_counts_the_"
     "same_way[a temporary credential]": NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_calls.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_api_files_between_vaults.py::test_a_temporary_login_without_the_right_to_download_carries_nothing":
+        NO_TEMPORARY_CREDENTIALS,
     "tests/test_api_group_calls.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_api_rooms.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_auditor_liveness_live.py::test_removing_their_own_second_factor_ends_the_holders_right":
@@ -1491,12 +1493,16 @@ PERSONAL_SKIPS = {
     "tests/test_ui_password_origin.py::test_what_was_added_goes_with_the_password_and_the_link_is_shown_again":
         EMAIL_CHANGE_PINNED,
     "tests/test_ui_temp_creds_rights.py": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_activity_press.py::test_a_temporary_credential_opens_wherever_it_is_pressed":
+        NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_call_quality.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_call_quality_pages.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_calls_check.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_heard.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_keep_signed_in.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_phone_and_laptop.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_calls_private.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_reconnect.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_look_in_a_call.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_case_picker_channels_note.py": CALLS_AND_ROOMS_PINNED,
@@ -1546,6 +1552,7 @@ PERSONAL_SKIPS = {
     "tests/test_ui_group_calls_connections.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls_screen.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls_setup.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_one_ring.py::test_open_files_put_no_line_around_a_conversation": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_page_follows_its_notice.py::test_a_tables_search_and_its_open_row_stay": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_push.py::test_a_ring_the_page_declines_or_learns_has_ended_leaves_no_ringing_notice":
         CALLS_AND_ROOMS_PINNED,
@@ -2475,6 +2482,23 @@ PERSONAL_SKIPS = {
         NO_TEMPORARY_CREDENTIALS,
     # The page offers no way in to temporary credentials where they are not offered (services.temp_credentials).
     "tests/test_ui_temp_cred_zk_policy.py": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_deleting_many_files.py::test_a_credential_for_one_folder_deletes_only_there":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_api_deleting_many_files.py::test_a_credential_that_may_not_delete_deletes_nothing":
+        NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_calls_page_of_before.py::test_starting_a_call_says_what_to_do_and_rings_nobody":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_calls_page_of_before.py::test_answering_a_call_says_what_to_do_and_the_caller_is_told":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_calls_page_of_before.py::test_starting_and_joining_a_group_call_says_what_to_do_and_the_others_"
+    "go_on":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_fewer_questions.py::test_somebody_with_the_rooms_alone_is_asked_nothing_for_a_dashboard":
+        CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chat_message_button.py::test_a_rooms_channel_has_the_button_too": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chat_message_button.py::test_a_closed_room_offers_only_what_still_works": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_side_menu_stands_still.py::test_a_temporary_login_sees_no_entry_before_its_pages_are_known":
+        NO_TEMPORARY_CREDENTIALS,
 }
 
 
@@ -2693,6 +2717,36 @@ ADMINISTRATION_PAGES = {
         "Settings",
     "tests/test_ui_whats_new.py::test_show_me_goes_to_every_place_and_back[chromium-v2-light-375-administrators]":
         "Settings",
+    "tests/test_ui_activity_stays_put.py": "Activity",
+    "tests/test_ui_case_calendars.py": "Compliance, a case of calendars",
+    "tests/test_ui_fewer_questions.py::test_who_is_online_is_asked_for_only_while_their_list_is_open": "Activity",
+    "tests/test_ui_kept_for_the_person.py::test_what_is_typed_before_the_settings_come_is_kept": "Settings",
+    "tests/test_ui_kept_for_the_person.py::test_a_change_after_the_settings_came_is_not_put_back_at_the_next_visit":
+        "Settings",
+    "tests/test_ui_no_addresses.py": "Settings and Activity",
+    "tests/test_ui_nothing_covers_another.py::test_what_a_tag_allows_stays_clear_of_its_buttons": "Settings, Sharing",
+    "tests/test_ui_people_everywhere.py::test_somebody_looked_for_is_shown_with_the_photo_and_chosen_with_the_"
+    "keys[chromium-who may use a share tag]": "Settings, Sharing",
+    "tests/test_ui_people_everywhere.py::test_somebody_looked_for_is_shown_with_the_photo_and_chosen_with_the_"
+    "keys[chromium-who may not use a share tag]": "Settings, Sharing",
+    "tests/test_ui_people_everywhere.py::test_somebody_looked_for_is_shown_with_the_photo_and_chosen_with_the_"
+    "keys[chromium-a test email]": "Settings, Email",
+    "tests/test_ui_people_everywhere.py::test_somebody_looked_for_is_shown_with_the_photo_and_chosen_with_the_"
+    "keys[chromium-an email to people]": "Settings, Email",
+    "tests/test_ui_people_everywhere.py::test_somebody_looked_for_is_shown_with_the_photo_and_chosen_with_the_"
+    "keys[chromium-the activity of a person]": "Activity",
+    "tests/test_ui_people_everywhere.py::test_somebody_looked_for_is_shown_with_the_photo_and_chosen_with_the_"
+    "keys[chromium-a case about somebody]": "Compliance",
+    "tests/test_ui_people_everywhere.py::test_somebody_looked_for_is_shown_with_the_photo_and_chosen_with_the_"
+    "keys[chromium-a new auditor]": "Compliance",
+    "tests/test_ui_people_everywhere.py::test_a_look_at_a_card_leaves_the_activity_filter_as_it_is": "Activity",
+    # The menu with the administration's own entries in it, which stand below those that come late.
+    "tests/test_ui_side_menu_stands_still.py": "Users and Settings, in the side menu",
+    "tests/test_ui_side_menu_stands_still.py::test_rights_that_come_late_come_into_their_rows": None,
+    "tests/test_ui_side_menu_stands_still.py::test_the_offer_of_a_passkey_waits_until_the_pointer_has_left_the_menu":
+        None,
+    "tests/test_ui_side_menu_stands_still.py::test_somebody_from_outside_sees_no_entry_before_the_rooms_have_answered":
+        None,
 }
 
 
@@ -2738,7 +2792,8 @@ def put_back_settings(item, administrator, on_teardown):
 
 # Files of ADMINISTRATION_PAGES whose tests make their browser context themselves, from the BASE_URL they import:
 # there it names the administration's address while such a test runs (they use it for nothing else).
-OWN_BROWSER_CONTEXT = {"tests/test_ui_activity_case_unlock.py", "tests/test_ui_case_chats.py",
+OWN_BROWSER_CONTEXT = {"tests/test_ui_activity_case_unlock.py", "tests/test_ui_activity_stays_put.py",
+                       "tests/test_ui_case_calendars.py", "tests/test_ui_case_chats.py",
                        "tests/test_ui_case_export_download.py", "tests/test_ui_compliance.py",
                        "tests/test_ui_page_follows_its_notice.py", "tests/test_ui_settings_two_administrators.py",
                        "tests/test_ui_zk_rekey_notice.py"}

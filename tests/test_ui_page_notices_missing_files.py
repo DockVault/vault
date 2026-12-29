@@ -101,7 +101,7 @@ def test_files_that_never_come_are_said_and_the_page_is_loaded_twice_at_most(vau
     assert loads(vault) == 3                                      # what the person asked for, and nothing on top
 
 
-def test_with_a_file_blocked_for_good_the_page_works_and_the_sentence_stays_closed(vault, page, admin_creds):
+def test_with_a_file_blocked_for_good_the_page_works_and_the_sentence_stays_closed(vault, page, admin):
     vault.leave_out(["whats-new.js"], "refused")
     page.goto("/")
     expect(note(page)).to_be_visible()
@@ -111,10 +111,14 @@ def test_with_a_file_blocked_for_good_the_page_works_and_the_sentence_stays_clos
     ready(page)
     page.wait_for_timeout(600)
     expect(note(page)).to_have_count(0)
-    page.locator("#username").fill(admin_creds["username"])
-    page.locator("#password").fill(admin_creds["password"])
-    page.locator("#login-submit").click()
-    expect(page.locator("#login-screen")).to_be_hidden()
+    person = admin.create_user()
+    try:
+        page.locator("#username").fill(person["_username"])
+        page.locator("#password").fill(person["_password"])
+        page.locator("#login-submit").click()
+        expect(page.locator("#login-screen")).to_be_hidden(timeout=15000)
+    finally:
+        admin.delete_user(person["id"])
 
 
 def test_the_sentence_covers_nothing_of_the_sign_in(vault, page):
@@ -195,7 +199,11 @@ def test_a_one_time_link_is_not_used_up_by_the_load_that_lacked_files(vault, pag
     page.goto("/?invite=not-a-real-one")
     page.wait_for_function("() => performance.getEntriesByType('navigation')[0].type === 'reload'")
     ready_or_invite = page.locator("#invite-screen")
-    expect(ready_or_invite).to_be_visible()
+    expect(ready_or_invite).to_be_visible()                       # drawn before the app begins
+    for _ in range(75):
+        if any(re.search(r"invit", path) for path in vault.asked):
+            break
+        page.wait_for_timeout(200)
     page.wait_for_timeout(800)
     second = len(vault.asked) - 1 - vault.asked[::-1].index("/")
     asked = [i for i, path in enumerate(vault.asked) if re.search(r"invit", path)]

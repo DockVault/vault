@@ -30,8 +30,8 @@ OFFER = "Show names in this case"
 ERRORS, SKINS = {}, {}
 
 
-def _page(browser: Browser, skin: str, viewport) -> Page:
-    context = browser.new_context(base_url=BASE_URL, viewport=viewport)
+def _page(browser: Browser, skin: str, viewport, at=None) -> Page:
+    context = browser.new_context(base_url=at or BASE_URL, viewport=viewport)
     context.add_init_script(f"try {{ localStorage.setItem('ui', '{skin}'); }} catch (e) {{}}")
     page = context.new_page()
     ERRORS[id(page)], SKINS[id(page)] = [], skin

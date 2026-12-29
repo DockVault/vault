@@ -17,7 +17,8 @@ from playwright.sync_api import Page, expect
 from _account_menu import open_appearance
 from _account_window import change_password_form, open_account, show_tab
 from _settings_ui import open_settings, open_settings_page
-from test_ui_half_written_message import BOX
+from conftest import personal
+from test_ui_half_written_message import BOX, CHATS_BOX
 from test_ui_room_changes import _open
 from test_ui_room_own_page import _admin_of
 from test_ui_rooms import _channel, _login, _signed_in_and_listening, errors, people  # noqa: F401 -- two are fixtures
@@ -46,23 +47,38 @@ def _stays(page: Page, why):
     assert page.evaluate("() => window.thisPage === true"), "the page was loaded again"
 
 
-# --------------------------------------------------------------------------- another look
-
-def test_a_message_not_sent_keeps_the_page_when_another_look_is_chosen(page: Page, people, errors):  # noqa: F811
-    """Mutation: the message is not asked about (goesWithThePage): caught."""
+def _a_conversation(page: Page, people):
+    """Somebody signed in with a conversation open: a room's, or a chat where there are no rooms. Answers the field a
+    message is written in."""
+    if personal():
+        _ada, ada_u = people("ada")
+        bob, bob_u = people("bob")
+        chat = bob.post("/chat/conversations", json={"people": [ada_u["id"]]}).json()["conversation"]
+        _signed_in_and_listening(page, bob_u)
+        page.click("#nav-chats")
+        page.locator(f'.chat-item[data-conversation-id="{chat["id"]}"]').click(timeout=15000)
+        return page.locator(CHATS_BOX)
     ada, bob_u, room = _admin_of(people, "Heron deal")
     _channel(ada, room["id"], "Plans", [bob_u["id"]])
     _signed_in_and_listening(page, bob_u)
     _open(page, "Heron deal")
-    page.locator(BOX).fill("half a sentence")
+    return page.locator(BOX)
+
+
+# --------------------------------------------------------------------------- another look
+
+def test_a_message_not_sent_keeps_the_page_when_another_look_is_chosen(page: Page, people, errors):  # noqa: F811
+    """Mutation: the message is not asked about (goesWithThePage): caught."""
+    field = _a_conversation(page, people)
+    field.fill("half a sentence")
     page.evaluate("() => { window.thisPage = true; }")
     other = _another_look(page)
     _stays(page, "You have a message that is not sent yet.")
-    expect(page.locator(BOX)).to_have_value("half a sentence")
+    expect(field).to_have_value("half a sentence")
 
     # Nothing left to lose: the look that was chosen, pressed again, comes at once.
     page.keyboard.press("Escape")
-    page.locator(BOX).fill("")
+    field.fill("")
     open_appearance(page)
     page.locator(f'.ui-choice[data-ui-choice="{other}"]').click()
     page.wait_for_function("() => window.thisPage === undefined && !!window.themeManager", timeout=15000)

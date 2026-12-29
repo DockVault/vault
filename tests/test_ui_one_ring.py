@@ -3,7 +3,7 @@ nothing at all (tests/test_what_has_the_focus_is_seen.py counts its contrast fro
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import unique
+from conftest import personal, unique
 from test_ui_room_channel_files import _login, _open_panel, _open_room, _room, people  # noqa: F401
 
 pytestmark = pytest.mark.ui
@@ -26,12 +26,17 @@ WORN = """() => {
 
 @pytest.mark.parametrize("skin", ["v2", "v1"])
 def test_everything_reached_by_the_keyboard_wears_the_same_ring(page: Page, people, skin):  # noqa: F811
-    """Mutations: the rule for what has none of its own taken away: caught (the side menu, a room's channels); a tick
-    box's ring as a shadow: caught in WebKit, which draws none there."""
+    """A personal deployment has no rooms: a chat is looked at there. Mutations: the rule for what has none of its own
+    taken away: caught (the side menu, a room's channels); a tick box's ring as a shadow: caught in WebKit, which draws
+    none there."""
     page.add_init_script(f"localStorage.setItem('ui', '{skin}')")
     ada, ada_u = people("ada")
     _bob, bob_u = people("bob")
-    room = _room(ada, bob_u, unique("Plover deal"))
+    chat = room = None
+    if personal():
+        chat = ada.post("/chat/conversations", json={"people": [bob_u["id"]]}).json()["conversation"]
+    else:
+        room = _room(ada, bob_u, unique("Plover deal"))
     page.set_viewport_size({"width": 1366, "height": 900})
     _login(page, ada_u)
     for section in ("vaults", "notes", "shared"):
@@ -40,7 +45,12 @@ def test_everything_reached_by_the_keyboard_wears_the_same_ring(page: Page, peop
         page.wait_for_timeout(800)
         worn = page.evaluate(WORN)
         assert worn["seen"] > 10 and (worn["browser"], worn["nothing"]) == ([], []), (section, worn)
-    _open_room(page, room["name"])
+    if chat:
+        page.click('.sidebar-item[data-section="chats"]')
+        page.locator(f'.chat-item[data-conversation-id="{chat["id"]}"]').click()
+        expect(page.locator("#chats-section .chat-composer")).to_be_visible()
+    else:
+        _open_room(page, room["name"])
     page.wait_for_timeout(800)
     worn = page.evaluate(WORN)
     assert worn["seen"] > 10 and (worn["browser"], worn["nothing"]) == ([], []), worn

@@ -12,13 +12,14 @@ import contextlib
 import hashlib
 import os
 import re
+import time
 import uuid
 
 import pytest
 from playwright.sync_api import Page, expect
 
 from _chat_settings_live import forget_step_ups
-from conftest import BASE_URL, unique
+from conftest import BASE_URL, personal, unique
 from test_ui_e2e import _create_zk_vault_via_ui, _login
 from test_ui_zk_key_proof import PASSPHRASE, _psql, zk  # noqa: F401 (zk is a fixture)
 from test_ui_zk_rekey_notice import _open_vault
@@ -49,6 +50,11 @@ def changed(admin, key, value):
         said = admin.put(f"/settings/managed/{key}", json={"value": to},
                          headers={"X-Second-Factor": step.json()["receipt"]})
         assert said.status_code == 200, said.text
+        # The process of the web address reads what the administration's saved within its refresh interval.
+        end = time.monotonic() + 15
+        while admin.get("/zk-enabled").json()["files_may_leave_zero_knowledge"] is (to is False):
+            assert time.monotonic() < end, "the setting never came into force"
+            time.sleep(0.3)
     put(value)
     try:
         yield
@@ -211,8 +217,9 @@ def test_out_to_an_ordinary_vault_says_who_can_open_it_first(w, action):
     modal = w.page.locator("#confirm-modal")
     expect(modal).to_be_visible(timeout=10000)
     verb = {"copy": "Copy", "move": "Move"}[action]
-    expect(modal).to_contain_text("Administrators will be able to see this file")
-    expect(modal).to_contain_text(f'"{dst_name}" is an ordinary vault. Administrators can open the files in it. '
+    who = "The people who run this service" if personal() else "Administrators"
+    expect(modal).to_contain_text(f"{who} will be able to see this file")
+    expect(modal).to_contain_text(f'"{dst_name}" is an ordinary vault. {who} can open the files in it. '
                                   "Where the file is now, only the people in its vault can open it. Moving it back "
                                   "later does not undo this.")
     text = modal.inner_text().lower()
@@ -274,7 +281,7 @@ def test_where_an_administrator_refuses_it_the_panel_says_so_and_nothing_goes(w,
         w.page.locator("#copied-items-btn").click()
         expect(w.page.locator(".ci-item-refused")).to_have_text(
             "Not into this vault: files of a zero-knowledge vault may not go to an ordinary one here, where "
-            "administrators could open them.")
+            f"{'the people who run this service' if personal() else 'administrators'} could open them.")
         w.page.locator("#ci-select-all").check()
         expect(w.page.locator("#ci-action-buttons button", has_text="Move")).to_be_disabled()
         said = w.client.post(f"/vaults/{src}/files/{fid}/carry", json={"dest_vault_id": dst, "action": "move"})

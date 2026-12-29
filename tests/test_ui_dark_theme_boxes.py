@@ -9,7 +9,7 @@ white: so was the band of a group call that is going on.
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import ApiClient, unique
+from conftest import ApiClient, to_its_people, unique
 
 pytestmark = pytest.mark.ui
 
@@ -67,8 +67,9 @@ def test_no_button_and_no_field_is_drawn_for_a_light_page(page: Page, admin, fre
     vault = fc.create_vault(name=unique("dark"))
     person = admin.create_user(username=unique("nell"))
     try:
-        share = fc.post("/shares", json={"vault_id": vault["id"], "tag_id": tag["id"], "target_type": "vault",
-                                         "claim_audience": "anyone_internal"}).json()
+        share = fc.post("/shares", json=to_its_people({
+            "vault_id": vault["id"], "tag_id": tag["id"], "target_type": "vault",
+            "claim_audience": "anyone_internal"}, person["id"])).json()
         there = ApiClient()
         there.login(person["_username"], person["_password"])
         assert there.post("/shares/claim", json={"token": share["link_token"]}).status_code == 200

@@ -12,7 +12,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from conftest import BASE_URL, unique
+from conftest import BASE_URL, host_command, personal, unique
 from _ui_encryption_key import set_up_a_key
 from test_ui_e2e import _login
 from test_ui_files_between_vaults import MIB, READ_BACK, _sum, w  # noqa: F401 (w is a fixture)
@@ -29,6 +29,13 @@ PROGRAM = re.compile(r"\b(server|encrypt\w*|keys?|zero-knowledge)\b", re.I)
 
 def _share(w, fid):
     w.page.click(f'tr:has(.file-name[data-file-id="{fid}"]) button[data-action="share-in-vault"]')
+
+
+def _from_the_host(what, person, *options):
+    """``person``'s limits or extras, where they are set from the host and not by an administrator."""
+    name = person["_username"]
+    code, answer = host_command(what, "--username", name, "--confirm-username", name, *options)
+    assert code == 0, answer
 
 
 def _vaults(client):
@@ -135,13 +142,17 @@ def test_where_no_such_vault_can_be_made_it_says_so_before_anything_is_asked(w, 
     src = w.sealed()
     _open_vault(page, src)
     fid = w.put(src, unique("off") + ".txt", b"stays")
-    admin.put("/settings", json={"zero_knowledge_enabled": False})
+    if personal():                          # such vaults are offered there, and each person is given them or not
+        _from_the_host("set-entitlements", w.person, "--zero-knowledge", "off")
+    else:
+        admin.put("/settings", json={"zero_knowledge_enabled": False})
     try:
         _share(w, fid)
         expect(page.get_by_text("a vault of that kind cannot be made here").first).to_be_visible()
         expect(page.locator(MAKING)).to_be_hidden()
     finally:
-        admin.put("/settings", json={"zero_knowledge_enabled": True})
+        if not personal():
+            admin.put("/settings", json={"zero_knowledge_enabled": True})
 
 
 def test_a_person_with_no_vault_left_is_told_before_a_name_is_typed(w, admin):  # noqa: F811
@@ -150,13 +161,22 @@ def test_a_person_with_no_vault_left_is_told_before_a_name_is_typed(w, admin):  
     src = w.sealed()
     _open_vault(page, src)
     fid = w.put(src, unique("full") + ".txt", b"stays")
+    w.ordinary()                                                      # so there are two at the least
     have = w.client.get("/account/plan").json()["use"]["vaults"]      # those shared with them do not count
     person = f"/users/{w.client.get('/users/me').json()['id']}"
-    admin.patch(person, json={"vault_limit": have}).raise_for_status()
+
+    def may_own(vaults):
+        if personal():
+            _from_the_host("set-limits", w.person, "--vaults", str(vaults))
+        else:
+            admin.patch(person, json={"vault_limit": vaults}).raise_for_status()
+    may_own(have)
     _share(w, fid)
-    expect(page.get_by_text(f"you have as many as you may own ({have})").first).to_be_visible()
+    whom = "whoever runs this vault" if personal() else "an administrator"
+    expect(page.get_by_text(f"you have as many as you may own ({have}). Delete one you no longer need, or ask {whom} "
+                            "for more.").first).to_be_visible()
     expect(page.locator(MAKING)).to_be_hidden()
-    admin.patch(person, json={"vault_limit": have + 1}).raise_for_status()
+    may_own(have + 1)
     _share(w, fid)
     expect(page.locator(MAKING)).to_be_visible()
 

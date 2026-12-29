@@ -11,6 +11,7 @@ from playwright.sync_api import Browser, Page, expect
 from _activity_ui import activity_admin, at_least, login, open_drawer  # noqa: F401
 from _auditor_helpers import forget_grants, grant_right, new_auditor_account, two_admins
 from _press import press
+from conftest import BASE_URL
 from test_ui_activity_archive import BAND, ROWS_ONLY
 from test_ui_activity_case_unlock import DESK, PHONE, _close, _login, _page
 from test_ui_activity_integrity_strip import STATUS
@@ -174,7 +175,7 @@ def test_an_auditors_page_stays_too(browser: Browser, admin, viewport):
     with two_admins(admin) as admins:
         uma, _uma_c, codes = new_auditor_account(admin)
         grant_right(admins, uma["id"])
-        page = _page(browser, "v2", viewport)
+        page = _page(browser, "v2", viewport, at=BASE_URL)
         try:
             _login(page, uma, codes)
             expect(page.locator('.sidebar-item[data-section="activity"]')).to_have_count(1)

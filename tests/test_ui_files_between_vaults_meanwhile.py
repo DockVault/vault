@@ -12,7 +12,7 @@ import subprocess
 import pytest
 from playwright.sync_api import expect
 
-from conftest import unique
+from conftest import personal, unique
 from test_ui_files_between_vaults import FILES, MIB, _row, changed, w  # noqa: F401 (w is a fixture)
 from test_ui_zk_key_proof import PASSPHRASE, _psql, zk  # noqa: F401
 from test_ui_zk_rekey_notice import _open_vault
@@ -351,7 +351,8 @@ def test_a_move_without_room_for_both_says_that_it_needs_it(w, admin):
         expect(page.locator(".up-row", has_text=twice)).to_be_visible(timeout=20000)
         assert w.rows(dst) == [] and [r["id"] for r in w.rows(src)] == [fid]
     finally:
-        admin.put("/settings", json={"storage_counts_stored_bytes": False}).raise_for_status()
+        if not personal():                              # pinned on there
+            admin.put("/settings", json={"storage_counts_stored_bytes": False}).raise_for_status()
 
 
 @pytest.mark.parametrize("how", ["another length", "another file", "a byte of it", "deleted"])

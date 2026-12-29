@@ -29,6 +29,9 @@ from test_ui_compliance import (
 
 pytestmark = pytest.mark.ui
 
+# Where the person signs in, also while BASE_URL is the administration's address (conftest.OWN_BROWSER_CONTEXT).
+WEB_ADDRESS = BASE_URL
+
 NOW = datetime.now(timezone.utc)
 HERE = NOW.replace(day=10, hour=9, minute=0, second=0, microsecond=0)
 NEXT = (HERE.replace(day=1) + timedelta(days=40)).replace(day=10, hour=0)
@@ -132,7 +135,8 @@ def test_a_calendar_is_asked_for_approved_and_read(browser: Browser, world):
     uma, codes, olga, otto = world["uma"], world["codes"], world["olga"], world["otto"]
     bob, _bob_c, bob_codes = world["admins"]["bob"]
     # West of UTC, where a whole day begins on the day before.
-    u, b, o = (_page(browser, "v2", at=BASE_URL, timezone_id="America/New_York") for _ in range(3))
+    u, b, o = (_page(browser, "v2", at=at, timezone_id="America/New_York")
+               for at in (BASE_URL, BASE_URL, WEB_ADDRESS))
     try:
         # Asked for: by itself it is read, never held; the preview says what the person will be told.
         _login(u, uma, codes)
@@ -424,7 +428,7 @@ def test_a_hold_placed_on_its_own_can_keep_a_calendar(browser: Browser, world):
     person reads on their page that a legal hold keeps what is deleted or changed there (and that nothing is read)."""
     ada, _ada_c, codes = world["admins"]["ada"]
     olga = world["olga"]
-    page, o = _page(browser, "v2", at=BASE_URL), _page(browser, "v2", at=BASE_URL)
+    page, o = _page(browser, "v2", at=BASE_URL), _page(browser, "v2", at=WEB_ADDRESS)
     try:
         _login(page, ada, codes)
         _compliance(page)

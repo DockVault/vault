@@ -18,7 +18,7 @@ from _account_window import show_tab
 from _sf_helpers import enrolled_admin, step_up_receipt
 from _ui_hand_over import mark_old, wait_new_page
 from _webauthn_page_reader import knows_passkeys, session
-from conftest import ApiClient, BASE_URL, as_one_that_never_set_one_up
+from conftest import ADMIN_SURFACE_URL, ApiClient, BASE_URL, as_one_that_never_set_one_up, personal
 from test_ui_accessibility import _findings, _said
 from test_ui_e2e import _gen_ssh_pubkey
 from test_ui_passkeys import (NO_OFFER, _a_stack_where_a_passkey_can_be_made,          # noqa: F401 -- fixtures
@@ -100,10 +100,15 @@ def _take(page: Page):
 
 def _another_browser(browser, **more):
     """A second device: a browser that shares nothing with the first, and has no fingerprint reader."""
-    context = browser.new_context(base_url=BASE_URL, ignore_https_errors=True, **more)
+    context = browser.new_context(**{"base_url": BASE_URL, "ignore_https_errors": True, **more})
     knows_passkeys(context)
     context.add_init_script(NO_OFFER)
     return context
+
+
+def _an_administrators_browser(browser):
+    """The same, at the address where the administration's pages are."""
+    return _another_browser(browser, base_url=ADMIN_SURFACE_URL if personal() else BASE_URL)
 
 
 def _shot(page: Page, name: str):
@@ -176,9 +181,53 @@ def _add_an_ssh_key(page: Page, name: str):
     return window
 
 
+def _remove_the_passkey(page: Page):
+    """What a person confirms for their own account also where there is no SFTP, and so no SSH key to add."""
+    _open_account(page)
+    row = page.locator("#us-passkeys-body .passkey-row")
+    expect(row).to_have_count(1, timeout=10000)
+    row.get_by_role("button", name="Remove").click()
+    page.click("#confirm-modal-confirm-btn")
+    window = page.locator("#stepup-modal.active")
+    expect(window).to_be_visible(timeout=10000)
+    return window
+
+
+def _a_touch_is_enough_without_ssh_keys(page: Page, browser, user):
+    """The same as with an SSH key, at each side: the passkey removed with a touch where it is, and with the password
+    where it is not."""
+    _sign_in(page, user)
+    _take(page)
+    window = _remove_the_passkey(page)
+    expect(window).to_contain_text("Or with your password:")
+    page.click("#stepup-passkey-alone")
+    expect(window).to_have_count(0, timeout=10000)
+    expect(page.locator("#us-passkeys-body .passkey-row")).to_have_count(0, timeout=10000)
+    page.keyboard.press("Escape")
+    _sign_out(page)
+    _sign_in(page, user)
+    _take(page)
+    other = _another_browser(browser)
+    try:
+        second = other.new_page()
+        _sign_in(second, user)
+        window = _remove_the_passkey(second)
+        expect(second.locator("#stepup-password-input")).to_be_focused(timeout=5000)
+        expect(window).to_contain_text("Or with a passkey alone:")
+        second.keyboard.type(user["_password"])
+        second.keyboard.press("Enter")
+        expect(window).to_have_count(0, timeout=10000)
+        expect(second.locator("#us-passkeys-body .passkey-row")).to_have_count(0, timeout=10000)
+    finally:
+        other.close()
+
+
 def test_a_touch_is_enough_for_what_the_person_does_for_their_own_account(page: Page, browser, no_offer, authenticator,
                                                                          person, admin):
     user = person()
+    if personal():
+        _a_touch_is_enough_without_ssh_keys(page, browser, user)
+        return
     _sign_in(page, user)
     _take(page)
     window = _add_an_ssh_key(page, "laptop")
@@ -544,7 +593,7 @@ def test_an_administrator_who_sets_a_password_reads_it_too(page: Page, browser, 
                                                           admin_creds):
     user = person()
     _offered_passkey(page, user, "Front desk Mac")
-    other = _another_browser(browser)
+    other = _an_administrators_browser(browser)
     try:
         theirs = other.new_page()
         _login(theirs, admin_creds)
@@ -579,7 +628,7 @@ def test_a_new_password_and_the_passkeys_gone_in_one_change(page: Page, browser,
     password opens the account. The window names the passkey, and ticks nothing by itself."""
     user = person()
     _offered_passkey(page, user, "Front desk Mac")
-    other = _another_browser(browser)
+    other = _an_administrators_browser(browser)
     try:
         theirs = other.new_page()
         _login(theirs, admin_creds)
