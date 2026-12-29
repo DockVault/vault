@@ -11332,7 +11332,10 @@ async function confirmPromotion(u) {
             : `In the last 14 days ${u.username} may have had a password set by ${setBy}. `)
             + `Making ${u.username} an administrator makes ${now ? 'that' : 'the present'} password unusable and `
             + 'signs them out everywhere. They choose a new one with a reset link sent to their email address; '
-            + 'when no email can go, you get the link to give them.');
+            + 'when no email can go, you get the link to give them.'
+            // Whoever knew the password could move the address too, and would then get the link.
+            + (u.email ? ` The address on the account is ${u.email}. Ask ${u.username} if it is theirs. If it is not, `
+                + 'they change it themselves first.' : ''));
     }
     const passkeys = await passkeysAtPromotion(u.id, u.username);
     if (passkeys) said.push(passkeys);

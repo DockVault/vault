@@ -188,13 +188,16 @@ done.push(await confirmPromotion({ id: 'u-1', username: 'bob' }));
 confirmAnswer = true;
 done.push(await confirmPromotion({ id: 'u-3', username: 'bob', password_lately_set_by_other: by }));
 done.push(await confirmPromotion({ id: 'u-3', username: 'bob', password_lately_set_by_other: { by: null } }));
+const email = 'b@example.com';
+done.push(await confirmPromotion({ id: 'u-3', username: 'bob', email, password_lately_set_by_other: by }));
+done.push(await confirmPromotion({ id: 'u-3', username: 'bob', email }));
 out({ group, one: confirms, done });
 """)
     two = "2 passkeys: “Mac” (added on June 3, 2026) and one without a name (added on June 14, 2026)."
     ((message, title, label),) = got["group"]
     assert title == "Approve the administrator role?" and f"bob has {two}" in message and "Old phone" not in message
     assert "Each of them can be used to sign in as this administrator." in message
-    plain, both, unread, refused, lately, unnamed = [m for m, _t, _l in got["one"]]          # none: nothing asked
+    plain, both, unread, refused, lately, unnamed, moved = [m for m, _t, _l in got["one"]]   # none: nothing asked
     assert plain == (f"bob has {two} Each of them can be used to sign in as this administrator. Ask bob if they are all "
                      "theirs. If one is not, remove it first, on their row in Users.")
     assert lately == ("In the last 14 days bob may have had a password set by erin. Making bob an administrator makes "
@@ -206,7 +209,10 @@ out({ group, one: confirms, done });
         "bob has 1 passkey: “Mac” (added on June 3, 2026). It can be used to sign in as this administrator. Ask bob if "
         "it is theirs. If it is not, remove it first, on their row in Users.")
     assert unread == "Which passkeys bob has could not be read. Look at them on their row in Users."
-    assert got["done"] == [True, True, True, True, False, True, True]
+    # Whoever knew the password could move the address too: the question names where the link may go.
+    assert moved == lately + (" The address on the account is b@example.com. Ask bob if it is theirs. If it is not, "
+                              "they change it themselves first.")
+    assert got["done"] == [True, True, True, True, False, True, True, True, True]
     form = APP_JS.read_text(encoding="utf-8")
     assert "if (u && role === 'admin' && u.role !== 'admin' && !await confirmPromotion(u)) return;" in form
 
