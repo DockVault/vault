@@ -49,7 +49,7 @@ def accounts(admin):
     def make(role="user"):
         # A password of the account's own, which a promotion keeps (the one an administrator chose is
         # taken back: test_password_origin_live.py).
-        account = own_password(admin.create_user(role=role))
+        account = own_password(admin.create_user(role=role), long_ago=True)
         made.append(account["id"])
         return account
     try:

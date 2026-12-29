@@ -25,8 +25,9 @@ chose it for themselves.
 
 What follows from it: when such an account is made an administrator, the password becomes unusable, its
 sessions end, and the person sets a new one through a link to their own inbox (app/api/api_server.py,
-_take_back_password_at_promotion); and an administrator whose current password someone else set may
-not approve a held change (credential_changes.refusal_reason).
+_take_back_password_at_promotion), and so too when the account held such a password within the last 14 days
+(lately_set_by_other); and an administrator whose current password someone else set may not approve a held change
+(credential_changes.refusal_reason).
 
 ``users.password_set_by_other_ended_at`` records when a password someone else set last stopped being the
 account's: the person replaced it with one of their own (whoever was signed in as them: the one who set it could
@@ -94,6 +95,20 @@ def set_by_other_ended_since(user, since: datetime) -> bool:
     (``users.password_set_by_other_ended_at``)."""
     when = getattr(user, "password_set_by_other_ended_at", None)
     return when is not None and when > since
+
+
+def lately_set_by_other(user, now: Optional[datetime] = None) -> bool:
+    """Whether ``user``'s password counts as their own, but one someone else set ended within the last
+    ENDED_WINDOW_DAYS. Asked of that time and not of who set it, who may be the host operator or an account deleted
+    since: neither is named."""
+    return not is_set_by_other(user) and set_by_other_ended_since(
+        user, (now or _now()) - timedelta(days=ENDED_WINDOW_DAYS))
+
+
+def count_as_set_by_other(user) -> None:
+    """``user``'s password, their own since one someone else set ended (lately_set_by_other), counts as that one again:
+    from its end on, and as set by the same account, until the person sets their next one."""
+    set_by_other(user, user.password_set_by, user.password_set_by_other_ended_at)
 
 
 def _digest(password_hash) -> str:

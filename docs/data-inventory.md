@@ -459,7 +459,7 @@ link.
 
 | Email | Sent to | Holds |
 |---|---|---|
-| Password reset | The account's address. **New in 0.33.0:** for 14 days after an administrator changed it, a reset the person asks for goes to the address before (nothing is sent if there was none). **New in 0.34.0:** also sent the same way when the person is made an administrator while holding a password someone else set | A reset link; when it goes to the address before, a line saying why; at a promotion, a line saying why. |
+| Password reset | The account's address. **New in 0.33.0:** for 14 days after an administrator changed it, a reset the person asks for goes to the address before (nothing is sent if there was none). **New in 0.34.0:** also sent the same way when the person is made an administrator while holding a password someone else set. **New in 0.43.0:** or having held one in the 14 days before | A reset link; when it goes to the address before, a line saying why; at a promotion, a line saying why. |
 | Email change verification | The new address | A confirmation code. |
 | Email address confirmation **New in 0.36.0** | The address the account holds, when its owner asks to confirm it | A confirmation code. |
 | Sign-in method changed **New in 0.36.0** | The person | What changed and when, naming the provider, a passkey by the name the person gave it, an SSH key by that name and its fingerprint, and a device by the name it was registered under: a passkey added or removed; an SSH key added from one of the account's own sessions; a device registered for the account, or a suspended one restored; an authenticator app set up or turned off; new recovery codes made; a single sign-on provider linked (by the person, or by a sign-in with their verified address) or unlinked (by the person, or by an administrator, then naming that administrator's username); an administrator pointing a provider the account is linked to somewhere else, changing its password sign-in, its rule for the accounts it makes or how often it must be signed in through, or removing it; the account's SSH keys, temporary credentials and devices kept paused before a provider's removal; the account's password stopping when it stops being an administrator or holding the auditor right, or allowed again at start-up for an administrator's account or one holding that right. It cannot be switched off. |
@@ -1426,9 +1426,10 @@ Chats and each person's main vault:
 - `users.password_set_by_other_ended_at`: when a password someone else set last stopped being the account's (the
   person set one of their own, or it was taken back when the account was made an administrator), so that no secure
   room is handed to the account for 14 days after it: whoever set the password could have signed in as the person and
-  changed it, and whoever made the promotion may hold the link that chooses the next one. At the first start of 0.40.0
-  it is filled once for the accounts there already, more widely, as the audit log cannot always tell whose a password
-  was: with the time of the person's latest change of their own password, or of a take-back, that the audit log shows
+  changed it, and whoever made the promotion may hold the link that chooses the next one. **New in 0.43.0:** made an
+  administrator in those 14 days, the account has its password reset, and the person chooses a new one. At the first
+  start of 0.40.0 it is filled once for the accounts there already, more widely, as the audit log cannot always tell
+  whose a password was: with the time of the person's latest change of their own password, or of a take-back, that the audit log shows
   in the 14 days before the upgrade, whatever the password was before, or with the time of the upgrade when audit rows
   of those days may have been deleted (a time only, nothing of the password). The rows of the person's own change are
   written after it is committed, and not at all when that write fails (a take-back's row is written with the

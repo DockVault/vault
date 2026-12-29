@@ -7,8 +7,8 @@ administrator creates the account with a password; cleared when the person chang
 different one), uses a link they asked for, or joins by invitation or sign-up. When such an account is
 made an administrator, on each route that does it, the password is made unusable, its sessions end, and a
 reset link goes to the person's own inbox (or, when no email can go, to the promoting administrator to
-hand over). An administrator whose current password someone else set may not approve a held change
-(test_second_person_sign_in.py has what follows once they set their own).
+hand over); so too when it held such a password in the 14 days before. An administrator whose current password
+someone else set may not approve a held change (test_second_person_sign_in.py has what follows once they set their own).
 Existing accounts are filled from the audit log once. test_password_origin_live.py drives the routes on a
 running stack.
 """
@@ -410,9 +410,66 @@ def test_a_link_goes_to_the_promoting_administrator_when_the_address_was_just_ch
     assert world.sent == [] and answer["reset_link"]
 
 
+def _own_after_one_set_by(db, person, setter_id, ago):
+    """``person`` replaced a password that ``setter_id`` had set with one of their own, ``ago`` before now."""
+    po.set_by_other(person, setter_id, datetime.utcnow() - ago - timedelta(days=1))
+    po.set_by_self(person, datetime.utcnow() - ago)
+    db.commit()
+    return person.password_set_by_other_ended_at
+
+
 @pytest.mark.parametrize("route", sorted(PROMOTE))
-def test_a_promotion_leaves_a_password_of_the_persons_own(db, world, route):
+def test_a_promotion_takes_back_a_password_that_lately_replaced_one_set_by_someone_else(db, world, route):
+    ada, carol, bob = _user(db, "ada", RoleEnum.ADMIN), _user(db, "carol", RoleEnum.ADMIN), _user(db, "bob")
+    replaced = _own_after_one_set_by(db, bob, ada.id, timedelta(days=13, hours=23))
+    assert _marked(db, bob) == (None, False), "it counts as his own"
+    world.smtp = True
+    before = datetime.utcnow()
+    answer = _answer(PROMOTE[route](db, carol, bob))
+    db.expire_all()
+    after = db.get(User, bob.id)
+    assert after.role == RoleEnum.ADMIN and not verify_password(OLD, after.password_hash)
+    assert po.nobody_knows(after) and world.revoked.count(bob.id) >= 1
+    assert _marked(db, bob) == (ada.id, True), "marked until they set their next one"
+    assert after.password_set_by_other_ended_at >= before, "and the 14 days count from the promotion"
+    (row,) = _audit(db, "password_reset_at_promotion")
+    assert row.details == {"target_username": "bob", "password_set_by": "ada",
+                           "password_replaced_at": replaced.isoformat() + "Z"}
+    ((who, created_by, to, note, made_by_other),) = world.sent
+    assert (who, created_by, to, made_by_other) == ("bob", None, "bob@example.com", False)
+    said = ("You were made an administrator. In the last 14 days your account may have had a password that someone "
+            "else set, so yours was reset")
+    assert f"{said}: choose a new one with this link." in note
+    assert answer == {"emailed": True, "reset_link": None, "expires_in_minutes": None}
+    (change,) = [n[2] for n in world.notices if n[:2] == ("bob", "Your password was reset")]
+    assert change == (f"{said} and you were signed out everywhere. A link to choose a new one was sent to your email "
+                      "address.")
+
+
+def test_without_email_the_link_for_such_a_password_is_handed_over_and_a_second_promotion_resets_again(db, world):
     carol, bob = _user(db, "carol", RoleEnum.ADMIN), _user(db, "bob")
+    _own_after_one_set_by(db, bob, None, timedelta(days=2))      # by the host's operator, or an account deleted since
+    answer = _answer(_patch_role(db, carol, bob))
+    assert answer["emailed"] is False and answer["reset_link"].startswith("/?reset=")
+    (row,) = _audit(db, "password_reset_at_promotion")
+    assert row.details["password_set_by"] is None
+    (change,) = [n[2] for n in world.notices if n[:2] == ("bob", "Your password was reset")]
+    assert "In the last 14 days your account may have had a password that someone else set" in change
+    # He chooses his own, is an ordinary user again and is made an administrator once more, all in those days.
+    bob = db.get(User, bob.id)
+    bob.password_hash, bob.role = hash_password(OLD), RoleEnum.USER
+    po.set_by_self(bob)
+    db.commit()
+    assert _answer(_patch_role(db, carol, bob)) is not None
+    assert not verify_password(OLD, db.get(User, bob.id).password_hash)
+
+
+@pytest.mark.parametrize("before", ["never one set by someone else", "one that ended 14 days ago"])
+@pytest.mark.parametrize("route", sorted(PROMOTE))
+def test_a_promotion_leaves_a_password_of_the_persons_own(db, world, route, before):
+    carol, bob = _user(db, "carol", RoleEnum.ADMIN), _user(db, "bob")
+    if before == "one that ended 14 days ago":
+        _own_after_one_set_by(db, bob, carol.id, timedelta(days=14, minutes=1))
     answer = _answer(PROMOTE[route](db, carol, bob))
     assert answer is None
     assert verify_password(OLD, db.get(User, bob.id).password_hash)
@@ -431,10 +488,18 @@ def test_the_users_list_says_whose_password_it_is(db, world, monkeypatch):
     po.set_by_other(bob, ada.id)
     po.set_by_other(carol, None)
     db.commit()
-    listed = {u.username: u.password_set_by_other for u in run_coroutine(api.list_users(current_user=ada, db=db))}
+    ended = _own_after_one_set_by(db, _user(db, "dan"), ada.id, timedelta(days=3))
+    _own_after_one_set_by(db, _user(db, "eve"), ada.id, timedelta(days=15))
+    people = {u.username: u for u in run_coroutine(api.list_users(current_user=ada, db=db))}
+    listed = {name: u.password_set_by_other for name, u in people.items()}
     assert listed["ada"] is None
     assert listed["bob"]["by"] == "ada" and listed["bob"]["at"].endswith("Z")
     assert listed["carol"]["by"] is None
+    assert listed["dan"] is None and listed["eve"] is None
+    # And who held one until lately: making them an administrator resets their password too.
+    lately = {name: u.password_lately_set_by_other for name, u in people.items()}
+    assert lately == {"ada": None, "bob": None, "carol": None, "eve": None,
+                      "dan": {"by": "ada", "ended_at": ended.isoformat() + "Z"}}
 
 
 # --------------------------------------------------------------------------- at approval

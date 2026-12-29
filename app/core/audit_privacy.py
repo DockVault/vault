@@ -265,7 +265,8 @@ _IDENTIFIER_KEYS = (
     "expires_at", "closes_at", "locked_until", "effective_at", "requested_at", "oldest", "newest", "timestamp",
     "due",
     "repeat_count", "last_repeat", "change",
-    "password_set_at", "sign_in_locks_cleared", "from_revision", "to_revision", "dek_epoch", "team_epoch",
+    "password_set_at", "password_replaced_at", "sign_in_locks_cleared", "from_revision", "to_revision", "dek_epoch",
+    "team_epoch",
     "proof_rows_deleted",
     # a person's post-quantum key: its key type, its number among their keys of that type, and its id
     "key_suite", "generation", "component_id",

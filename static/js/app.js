@@ -11297,12 +11297,14 @@ async function passkeysAtPromotion(userId, name) {
 // Making somebody an administrator: what is to be known first, in one question. False when it is not to be done.
 async function confirmPromotion(u) {
     const said = [];
-    if (u.password_set_by_other) {
-        const setBy = u.password_set_by_other.by || 'someone else';
-        said.push(`${u.username}'s password was set by ${setBy}, who may still know it. Making ${u.username} an `
-            + 'administrator makes that password unusable and signs them out everywhere. They choose a new '
-            + 'one with a reset link sent to their email address; when no email can go, you get the link to '
-            + 'give them.');
+    const now = u.password_set_by_other, lately = u.password_lately_set_by_other;
+    if (now || lately) {
+        const setBy = (now || lately).by || 'someone else';
+        said.push((now ? `${u.username}'s password was set by ${setBy}, who may still know it. `
+            : `In the last 14 days ${u.username} may have had a password set by ${setBy}. `)
+            + `Making ${u.username} an administrator makes ${now ? 'that' : 'the present'} password unusable and `
+            + 'signs them out everywhere. They choose a new one with a reset link sent to their email address; '
+            + 'when no email can go, you get the link to give them.');
     }
     const passkeys = await passkeysAtPromotion(u.id, u.username);
     if (passkeys) said.push(passkeys);

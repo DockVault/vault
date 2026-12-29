@@ -517,7 +517,7 @@ def test_an_administrator_made_after_the_request_cannot_approve_it(admin, temp_u
     held = other_client.post(f"/users/{temp_user['id']}/reset-link")
     assert held.status_code == 202, held.text
     req_id = held.json()["request"]["id"]
-    promoted = own_password(admin.create_user(role="user"))
+    promoted = own_password(admin.create_user(role="user"), long_ago=True)
     try:
         assert admin.patch(f"/users/{promoted['id']}", json={"role": "admin"}).status_code == 200
         late = signed_in(promoted)

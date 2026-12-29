@@ -4,9 +4,10 @@ and keeps an administrator from approving held changes until 14 days after they 
 A user who manages users makes a reset link for U and sets U's password with it; an administrator
 promotes U: the password stops working, U's session ends, a reset link reaches U's own inbox (with a
 mail sink), and U sets their own. Without email the promoting administrator gets the link to hand over.
-Each promotion route does it. An administrator whose password another administrator chose may not
-approve a held change until 14 days after they changed it. At start, accounts from before the columns are marked from
-the audit log. test_password_origin.py covers the rules offline.
+Each promotion route does it, and so it is for a password of U's own that took such a one's place lately. An
+administrator whose password another administrator chose may not approve a held change until 14 days after they changed
+it. At start, accounts from before the columns are marked from the audit log. test_password_origin.py covers the rules
+offline.
 """
 import re
 import subprocess
@@ -151,8 +152,24 @@ def test_each_promotion_route_takes_back_a_password_an_administrator_chose(admin
     assert not _signs_in(uma["_username"], uma["_password"])
 
 
+def test_a_promotion_takes_back_a_password_that_lately_replaced_one_an_administrator_chose(admin, uma):
+    chosen_by_its_maker(admin, uma)
+    client = _set_own_password(uma)
+    assert _mark(uma["id"])[1] is False
+    (listed,) = [u for u in admin.get("/users").json() if u["id"] == uma["id"]]
+    assert listed["password_set_by_other"] is None and listed["password_lately_set_by_other"]["by"] == "admin"
+    r = admin.patch(f"/api/user-management/users/{uma['id']}/role", json={"new_role": "admin"})
+    assert r.status_code == 200, r.text
+    taken = r.json()["promotion_password_reset"]
+    assert taken is not None and (taken["emailed"] or taken["reset_link"]), taken
+    assert not _signs_in(uma["_username"], OWN)
+    assert client.get("/users/me").status_code == 401, "the session made with it ended"
+
+
 def test_a_promotion_leaves_a_password_of_the_persons_own(admin, uma):
     _set_own_password(uma)
+    # Whoever made the account chose its first password: that one ended 15 days ago.
+    psql(f"UPDATE users SET password_set_by_other_ended_at = now() - interval '15 days' WHERE id = '{uma['id']}'")
     r = admin.patch(f"/api/user-management/users/{uma['id']}/role", json={"new_role": "admin"})
     assert r.status_code == 200, r.text
     assert r.json()["promotion_password_reset"] is None

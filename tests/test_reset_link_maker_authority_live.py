@@ -35,7 +35,7 @@ def delegate(admin):
 @pytest.fixture
 def dave(admin):
     """An ordinary user holding a password of their own, deleted afterwards (whatever role it ends with)."""
-    account = own_password(admin.create_user(role="user"))
+    account = own_password(admin.create_user(role="user"), long_ago=True)
     try:
         yield account
     finally:

@@ -8,6 +8,7 @@ import asyncio
 import json
 import secrets
 import uuid
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -25,7 +26,7 @@ from test_two_at_once_pg import _at_once, _bare, _person, _request, engine  # no
 from app.api import api_server as api, compliance_router, ecc_router, user_management_api as um  # noqa: E402
 from app.config.effective import set_brand_overrides  # noqa: E402
 from app.core import admin_grants, auditor_rights, host_compliance, models as m, rooms, settings_store  # noqa: E402
-from app.core import sign_in_lockout  # noqa: E402
+from app.core import password_origin, sign_in_lockout  # noqa: E402
 from app.services import sso_groups  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -514,6 +515,48 @@ def test_an_account_made_external_as_it_is_made_an_administrator_is_demoted(sess
         assert said == ["external"] and db.get(m.User, who).role == m.RoleEnum.EXTERNAL
         assert db.query(m.AdminGrant).filter_by(user_id=who).count() == 0
     assert demoted == [(who, "demoted")]
+
+
+@pytest.fixture
+def promoting(sessions, monkeypatch):
+    """What a promotion needs beside the database, and an account that had a password someone else set until lately."""
+    async def nothing(**k):
+        return None
+    monkeypatch.setattr(um, "get_user_detail", nothing)
+    for name in ("_notify_account_change", "_announce_admin_granted"):
+        monkeypatch.setattr(api, name, lambda *a, **k: None)
+    monkeypatch.setattr(api, "_smtp_configured", lambda db: False)
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    def taken(who):
+        """Whether nobody can type the account's password now, and what the log calls the time of each one it lost."""
+        with sessions() as db:
+            user = db.get(m.User, who)
+            assert user.role == m.RoleEnum.ADMIN and db.query(m.AdminGrant).filter_by(user_id=who).count() == 1
+            rows = db.query(m.AuditLog).filter_by(action="password_reset_at_promotion", resource_id=str(who)).all()
+            return (password_origin.nobody_knows(user) and password_origin.is_set_by_other(user),
+                    sorted(key for row in rows for key in row.details if key.endswith("_at")))
+    return SimpleNamespace(now=now, taken=taken)
+
+
+@pytest.mark.parametrize("route", ["PATCH", "PUT"])
+def test_two_promotions_at_once_take_a_password_back_once(sessions, engine, promoting, route):  # noqa: F811
+    """One that took the place of another's lately. The second finds an administrator, and ends nothing again."""
+    by, other = _person(sessions, m.RoleEnum.ADMIN), _person(sessions, m.RoleEnum.ADMIN)
+    who = _person(sessions, password_set_by=other, password_set_by_other_ended_at=promoting.now - timedelta(days=5))
+    said = _at_once(sessions, engine, _turn_of(who), *(_role(route, who, "admin", x) for x in (by, other)))
+    assert said == ["admin", "admin"] and promoting.taken(who) == (True, ["password_replaced_at"])
+
+
+@pytest.mark.parametrize("route", ["PATCH", "PUT", "PATCH role"])
+def test_a_password_that_became_the_persons_own_as_they_are_promoted_is_taken_back(sessions, engine,  # noqa: F811
+                                                                                    promoting, route):
+    """The promotion waits, and what the account says of its password by then counts."""
+    who, by = _person(sessions), _person(sessions, m.RoleEnum.ADMIN)
+    said = _at_once(sessions, engine, _turn_of(who), _role(route, who, "admin", by), then=lambda on: on.execute(text(
+        f"UPDATE users SET password_hash = 'y', password_set_by = '{by}', password_set_by_other_ended_at = :now "
+        f"WHERE id = '{who}'"), {"now": promoting.now}))
+    assert said == ["admin"] and promoting.taken(who) == (True, ["password_replaced_at"])
 
 
 def _turn_of(who):

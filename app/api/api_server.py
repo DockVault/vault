@@ -1896,6 +1896,9 @@ class UserResponse(BaseModel):
     # The account's current password was set by someone else ({by: their username or None, at}), or None
     # (app/core/password_origin.py). Filled in by the admin users list, for the promote dialog's warning.
     password_set_by_other: Optional[Dict[str, Any]] = None
+    # The password is the account's own, but one that someone else set ended within the last 14 days ({by: their
+    # username or None, ended_at}), or None. Filled in there too, for the same warning.
+    password_lately_set_by_other: Optional[Dict[str, Any]] = None
     # A promotion took back a password someone else had set: {emailed, reset_link, expires_in_minutes}
     # (_hand_over_promotion_reset). Only in the answer to the change that made the account an administrator.
     promotion_password_reset: Optional[Dict[str, Any]] = None
@@ -9525,7 +9528,8 @@ def _take_back_password_at_promotion(db, user, *, by) -> Optional[dict]:
     _record_admin_grant, on a promotion, in the caller's transaction. When their current password was set
     by someone else (app/core/password_origin.py), whoever set it still knows it and could sign in as the
     new administrator: make it unusable, end their sessions, record it, and return what
-    _hand_over_promotion_reset does after the commit. None when the password is their own.
+    _hand_over_promotion_reset does after the commit. A password of their own that took the place of
+    such a one within the last 14 days goes the same way. None when the password is their own for longer, or always was.
 
     Only the person's inbox cuts the one who knows it out, so after the commit they get a reset link there
     (the promoting administrator gets one to hand over when no email can go). The account stays marked
@@ -9533,6 +9537,9 @@ def _take_back_password_at_promotion(db, user, *, by) -> Optional[dict]:
     from app.core import credential_changes as cc
     from app.core import password_origin
     from app.core.security import hash_nobody_knows
+    replaced_at = user.password_set_by_other_ended_at if password_origin.lately_set_by_other(user) else None
+    if replaced_at is not None:
+        password_origin.count_as_set_by_other(user)
     if not password_origin.is_set_by_other(user):
         return None
     set_by = (db.query(User.username).filter(User.id == user.password_set_by).scalar()
@@ -9552,8 +9559,10 @@ def _take_back_password_at_promotion(db, user, *, by) -> Optional[dict]:
         username=None if by is not None else cc.HOST_OPERATOR,
         resource_type="user", resource_id=str(user.id),
         details={"target_username": user.username, "password_set_by": set_by,
-                 "password_set_at": user.password_set_by_other_at.isoformat() + "Z"}))
-    return {"user_id": user.id}
+                 # When that one was set, or when the person's own took its place.
+                 ("password_set_at" if replaced_at is None else "password_replaced_at"):
+                     user.password_set_by_other_at.isoformat() + "Z"}))
+    return {"user_id": user.id} if replaced_at is None else {"user_id": user.id, "replaced": True}
 
 
 def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]:
@@ -9572,10 +9581,12 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
         return None
     base_url = _public_base_url()
     by_name = by.username if by is not None else None
+    why = ("You were made an administrator. " + (
+        "In the last 14 days your account may have had a password that someone else set, so yours was reset"
+        if taken.get("replaced") else "Your password had been set by someone else, so it was reset"))
     destination = _self_service_reset_destination(db, user)
     if destination is not None and destination[0] and _smtp_configured(db):
-        note = ("<p><small>You were made an administrator. Your password had been set by someone else, so it "
-                "was reset: choose a new one with this link.</small></p>") + destination[1]
+        note = f"<p><small>{why}: choose a new one with this link.</small></p>" + destination[1]
         if _mint_and_send_reset(db, user, base_url, created_by_id=None, to=destination[0], note_html=note):
             try:
                 AuditLogger(db).log_action(action="password_reset_link_sent", status="success", user=None,
@@ -9585,8 +9596,7 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
                 pass
             _notify_account_change(
                 db, user, ntype="account_changed", title="Your password was reset",
-                change=("You were made an administrator. Your password had been set by someone else, so it was "
-                        "reset and you were signed out everywhere. A link to choose a new one was sent to your "
+                change=(f"{why} and you were signed out everywhere. A link to choose a new one was sent to your "
                         "email address."), by=_actor_text(by_name), target=account_targets.SIGN_IN)
             return {"emailed": True, "reset_link": None, "expires_in_minutes": None}
     try:
@@ -9605,8 +9615,7 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
             pass
     _notify_account_change(
         db, user, ntype="account_changed", title="Your password was reset",
-        change=("You were made an administrator. Your password had been set by someone else, so it was reset "
-                "and you were signed out everywhere. " + (
+        change=(f"{why} and you were signed out everywhere. " + (
                     "The administrator who made you one has a link for you to choose a new one."
                     if link else "Ask an administrator to set a new one.")), by=_actor_text(by_name),
         target=account_targets.SIGN_IN)
@@ -14510,6 +14519,7 @@ async def list_users(
     # The last credential change each account had within the window, in one query, so an administrator
     # sees before acting that a further change would wait for a second administrator.
     from app.core import credential_changes as cc
+    from app.core import password_origin
     recent = cc.recent_by_account(db, [u.id for u in users])
     from app.core import sign_in_lockout
     blocks = sign_in_lockout.blocks_by_user(db, [u.id for u in users])
@@ -14575,6 +14585,10 @@ async def list_users(
         if user.password_set_by_other_at is not None:
             item.password_set_by_other = {"by": setters.get(user.password_set_by),
                                           "at": user.password_set_by_other_at.isoformat() + "Z"}
+        elif password_origin.lately_set_by_other(user):
+            item.password_lately_set_by_other = {
+                "by": setters.get(user.password_set_by),
+                "ended_at": user.password_set_by_other_ended_at.isoformat() + "Z"}
         result.append(item)
     if page is None:
         return result

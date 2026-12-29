@@ -111,15 +111,18 @@ def signed_in(user):
     return client
 
 
-def own_password(user):
+def own_password(user, *, long_ago=False):
     """Make an account's password its own, as its holder would: sign in and change it (PATCH /users/me).
     An account a test creates holds the password the administrator chose, which making it an
-    administrator takes back (app/core/password_origin.py); one its holder changed is kept. Returns the
-    account, with its new password."""
+    administrator takes back (app/core/password_origin.py); one its holder changed is kept, once 14 days are
+    over since. ``long_ago``: as if they had changed it 15 days ago. Returns the account, with its new password."""
     new = user["_password"] + "-own"
     r = signed_in(user).patch("/users/me", json={"current_password": user["_password"], "new_password": new})
     assert r.status_code == 200, r.text
     user["_password"] = new
+    if long_ago:
+        psql(f"UPDATE users SET password_set_by_other_ended_at = password_set_by_other_ended_at - interval '15 days' "
+             f"WHERE id = '{user['id']}'")
     return user
 
 
