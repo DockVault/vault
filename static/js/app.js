@@ -8278,9 +8278,10 @@ async function showCreateVault(options) {
     // Said before anything is typed, not when the vault is made. Nothing failed: it goes by itself.
     const most = await noVaultLeft;
     if (typeof most === 'number') {
-        showInfo(most === 1 ? `You may own one vault here, and you have it. Ask ${who} if you need more.`
-            : `You have as many vaults as you may own (${most}). Delete one you no longer need, or `
-                + `ask ${who} for more.`);
+        showInfo(!most ? `You may own no vault here. Ask ${who} if you need one.`
+            : most === 1 ? `You may own one vault here, and you have it. Ask ${who} if you need more.`
+                : `You have as many vaults as you may own (${most}). Delete one you no longer need, or `
+                    + `ask ${who} for more.`);
         return;
     }
 
@@ -8334,10 +8335,11 @@ async function _aVaultMayBeMadeForAFile() {
                 && (!allowed.length || allowed.includes('zero_knowledge'))) {
             const most = await _noVaultLeft();
             if (most === null) return true;
-            showError('Sharing this file takes a new vault for it, and ' + (most === 1
-                ? `you may own one vault here, which you have. Ask ${_whoSetsLimits(f)} if you need more.`
-                : `you have as many as you may own (${most}). Delete one you no longer need, or ask `
-                    + `${_whoSetsLimits(f)} for more.`));
+            showError('Sharing this file takes a new vault for it, and ' + (!most
+                ? `you may own none here. Ask ${_whoSetsLimits(f)} if you need one.`
+                : most === 1 ? `you may own one vault here, which you have. Ask ${_whoSetsLimits(f)} if you need more.`
+                    : `you have as many as you may own (${most}). Delete one you no longer need, or ask `
+                        + `${_whoSetsLimits(f)} for more.`));
             return false;
         }
         showError('Sharing this file takes a new vault for it, and a vault of that kind cannot be made here. '

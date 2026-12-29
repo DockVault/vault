@@ -185,6 +185,7 @@ def test_the_form_says_why_zero_knowledge_is_unavailable(logged_in: Page, case):
     (1, True, "You may own one vault here, and you have it. Ask whoever runs this vault if you need more."),
     (3, False, "You have as many vaults as you may own (3). Delete one you no longer need, or ask an administrator "
                "for more."),
+    (0, False, "You may own no vault here. Ask an administrator if you need one."),
 ])
 def test_who_owns_as_many_as_they_may_is_told_before_the_window_opens(logged_in: Page, most, service, said):
     """The server refuses the vault itself (tests/test_account_limits_enforcement.py). Mutations: the limit not asked
@@ -196,7 +197,7 @@ def test_who_owns_as_many_as_they_may_is_told_before_the_window_opens(logged_in:
     page.evaluate("() => showCreateVault()")
     expect(page.locator(".toast-info", has_text=said)).to_be_visible()
     expect(page.locator("#create-vault-modal")).not_to_be_visible()
-    plan["use"]["vaults"] = most - 1                    # one given up since: asked anew each time
+    plan["limits"]["vaults"] = most + 1                 # one more allowed since: asked anew each time
     _open_create_vault(page)
 
 
