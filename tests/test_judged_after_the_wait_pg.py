@@ -477,10 +477,13 @@ def test_a_sign_in_through_a_provider_does_not_undo_a_promotion(sessions, engine
 
 
 def _role(route, who, role, by):
-    """``by`` gives ``who`` the ``role``, by one of the three routes that can."""
+    """``by`` gives ``who`` the ``role``, by one of the three routes that can; or approves that a group of a provider
+    gives it ("approval")."""
     async def ask(db):
         me, wanted = db.get(m.User, by), m.RoleEnum(role)
-        if route == "PATCH role":
+        if route == "approval":
+            sso_groups.approve(db, SimpleNamespace(user_id=who), me)
+        elif route == "PATCH role":
             await _bare(um.change_user_role)(who, um.ChangeRoleRequest(new_role=wanted), me, db, _request())
         elif route == "PUT":
             await _bare(um.update_user)(who, um.UserUpdateRequest(role=wanted), _request(), me, db)
@@ -548,10 +551,11 @@ def test_two_promotions_at_once_take_a_password_back_once(sessions, engine, prom
     assert said == ["admin", "admin"] and promoting.taken(who) == (True, ["password_replaced_at"])
 
 
-@pytest.mark.parametrize("route", ["PATCH", "PUT", "PATCH role"])
+@pytest.mark.parametrize("route", ["PATCH", "PUT", "PATCH role", "approval"])
 def test_a_password_that_became_the_persons_own_as_they_are_promoted_is_taken_back(sessions, engine,  # noqa: F811
                                                                                     promoting, route):
-    """The promotion waits, and what the account says of its password by then counts."""
+    """The promotion waits, and what the account says of its password by then counts. Mutation: the end of the earlier
+    password not among password_origin.COLUMNS: caught by the approval, which reads the account again there alone."""
     who, by = _person(sessions), _person(sessions, m.RoleEnum.ADMIN)
     said = _at_once(sessions, engine, _turn_of(who), _role(route, who, "admin", by), then=lambda on: on.execute(text(
         f"UPDATE users SET password_hash = 'y', password_set_by = '{by}', password_set_by_other_ended_at = :now "
