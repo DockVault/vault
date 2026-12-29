@@ -352,14 +352,25 @@ sign-on needs an `https` address, and an IP address serves it where the provider
   those the person did not make) and its registered devices (no page lists them: under **Activity**, each "Device added"
   of that person shows the device's id, and `DELETE /devices/{device_id}` removes it) before you unlock it. While the
   account is locked none of them signs in; after that each does again.
-- **Making somebody an administrator.** Where an administrator chose their password, or did so in the last 14 days,
-  that password stops working, and the person chooses a new one with a link sent to their email address. No email is
-  sent to an address that was put on the account from the account itself in that time: you read both addresses and the
-  day, get the link on the page, and give it to the person yourself, face to face or in a call. The same question lists
-  what was added to the account in that time (passkeys, an authenticator app, SSH keys, temporary credentials, devices,
-  a linked provider). Leave **Remove them too** ticked unless the person tells you that all of it is theirs: they are
-  told what was removed and add their own again. If they do not get to the link in time and the vault could not email
-  it, **Show their link again** on their row in Users makes a new one, for you only, until they use it.
+- **Making somebody an administrator.** Leave **Ask them to choose a new password** ticked: their old password stops
+  working, and they choose a new one with a link sent to their email address. The tick cannot be taken away where the
+  vault itself has a reason for it: an administrator chose their password, or did so in the last 14 days, or the
+  account changed its own email address after an administrator had once chosen its password. The question says which.
+  Where the address is not certain, no email is sent: you read both addresses, get the link on the page, and give it to
+  the person yourself, face to face or in a call. A password chosen with a link you handed over counts as one you may
+  know, so ask them to change it once more under Your account: until they have, they may not approve what waits for a
+  second administrator. Take the tick away only for somebody whose password you know to be theirs alone; the activity
+  log then says that it stayed, and who decided so.
+- **What else signs in to that account.** The same question lists what was added to the account while somebody else may
+  have known the password (passkeys, an authenticator app, SSH keys, temporary credentials, devices, a linked
+  provider). Leave **Remove them too** ticked unless the person tells you that all of it is theirs: they are told what
+  was removed and add their own again. Open **What else is on this account** too: everything older is there with the day
+  it was added, and it stays. Ask the person about anything you do not know, and remove what is not theirs first. If
+  they do not get to the link in time and the vault could not email it, **Show their link again** on their row in Users
+  makes a new one, for you only, until they use it.
+- **When you approve an administrator role that a provider asked for** and their sign-in through that provider is
+  removed, they link it again under Your account. Until they have, taking them out of the group at the provider does
+  not take the role away in the vault: take it away under Users.
 - **A person whose "Forgot your password?" brings no email** may have such an address. They ask an administrator for a
   link. The page says so to everybody, whoever they are.
 - **Set up email (SMTP).** Whoever changes their own address is told of it in the app. With email set up, the address

@@ -459,7 +459,7 @@ link.
 
 | Email | Sent to | Holds |
 |---|---|---|
-| Password reset | The account's address. **New in 0.33.0:** for 14 days after an administrator changed it, a reset the person asks for goes to the address before (nothing is sent if there was none). **New in 0.34.0:** also sent the same way when the person is made an administrator while holding a password someone else set. **New in 0.43.0:** or having held one in the 14 days before; and never to an address the account itself changed to while somebody else may have known its password, nor for 14 days after an administrator changed such an address: an administrator hands the link over, as they do for anybody made an administrator within 14 days of an administrator's change of their address; and in those 14 days none is sent for the account of an administrator | A reset link; when it goes to the address before, a line saying why; at a promotion, a line saying why. |
+| Password reset | The account's address. **New in 0.33.0:** for 14 days after an administrator changed it, a reset the person asks for goes to the address before (nothing is sent if there was none). **New in 0.34.0:** also sent the same way when the person is made an administrator while holding a password someone else set. **New in 0.43.0:** at every promotion for which the administrator does not leave the new password out; and never to an address the account itself changed to while somebody else may have known its password, nor for 14 days after an administrator changed such an address: an administrator hands the link over, as they do for anybody made an administrator within 14 days of an administrator's change of their address; and in those 14 days none is sent for the account of an administrator | A reset link; when it goes to the address before, a line saying why; at a promotion, a line saying why. |
 | Email change verification | The new address | A confirmation code. |
 | Email address confirmation **New in 0.36.0** | The address the account holds, when its owner asks to confirm it | A confirmation code. |
 | Sign-in method changed **New in 0.36.0** | The person | What changed and when, naming the provider, a passkey by the name the person gave it, an SSH key by that name and its fingerprint, and a device by the name it was registered under: a passkey added or removed; an SSH key added from one of the account's own sessions; a device registered for the account, or a suspended one restored; **new in 0.43.0** a change of the account's email address, sent to the address it had before, which names the new one with most of its letters hidden; an authenticator app set up or turned off; new recovery codes made; a single sign-on provider linked (by the person, or by a sign-in with their verified address) or unlinked (by the person, or by an administrator, then naming that administrator's username); an administrator pointing a provider the account is linked to somewhere else, changing its password sign-in, its rule for the accounts it makes or how often it must be signed in through, or removing it; the account's SSH keys, temporary credentials and devices kept paused before a provider's removal; the account's password stopping when it stops being an administrator or holding the auditor right, or allowed again at start-up for an administrator's account or one holding that right. It cannot be switched off. |
@@ -1430,7 +1430,9 @@ Chats and each person's main vault:
   person set one of their own, or it was taken back when the account was made an administrator), so that no secure
   room is handed to the account for 14 days after it: whoever set the password could have signed in as the person and
   changed it, and whoever made the promotion may hold the link that chooses the next one. **New in 0.43.0:** made an
-  administrator in those 14 days, the account has its password reset, and the person chooses a new one. At the first
+  administrator in those 14 days, the account has its password reset whatever the administrator says, and the person
+  chooses a new one. A password that was only ever the person's own ends at a promotion too, unless the administrator
+  leaves that out, and is not recorded here: nobody else had it. At the first
   start of 0.40.0 it is filled once for the accounts there already, more widely, as the audit log cannot always tell
   whose a password was: with the time of the person's latest change of their own password, or of a take-back, that the audit log shows
   in the 14 days before the upgrade, whatever the password was before, or with the time of the upgrade when audit rows
@@ -1952,10 +1954,15 @@ Who hears of a changed address, and what goes with a password that somebody else
   sign-in](#accounts-and-sign-in)): filled once, at the first start, from the audit log for the accounts there already.
 - `admin_grants.link_shown_at`: so that the administrator who made somebody one can be shown the link again.
 - A notice in the app, "Your email address was changed", with both addresses, for every account that changes its own.
-- The audit row `password_reset_at_promotion` lists the kind and the id of what was removed with the password
-  (`removed`) or left there (`kept`): passkeys, an authenticator app, recovery codes, SSH keys, temporary credentials,
-  devices and linked providers. `password_reset_link_minted` says `again` when the same administrator was shown the
-  link once more.
+- The audit row `password_reset_at_promotion`, now written at every promotion that ends a password, has the `reason`:
+  somebody else set it (`set_by_other`) or did so in the last 14 days (`lately_set_by_other`), the account changed its
+  own address (`address_changed`), it had no password anybody could type (`no_password`), or only the administrator
+  asked for it (`asked`). It lists the kind and the id of what was removed with the password (`removed`) or left there
+  (`kept`): passkeys, an authenticator app, recovery codes, SSH keys, temporary credentials, devices and linked
+  providers. `password_kept_at_promotion` says who left the new password out, and for whom.
+  `password_reset_link_minted` says `again` when the same administrator was shown the link once more.
+- The record of an administrator's change of an address (`credential_changes`) keeps for its 14 days that the account
+  itself had put the address before there (`old_chosen`).
 
 Who can open an item that is encrypted in the browser:
 

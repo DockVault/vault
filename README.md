@@ -630,14 +630,17 @@ from a step that only stops or keeps something: turning a colleague's request do
 closing one without a hold, saying that a legal hold is still needed, or undoing the release of one. (A
 case that concerns them is not shown to them, and nobody whose account somebody a case concerns made or
 changed in the 14 days before can end or narrow it.) A refusal says which of these applied.
-When an account that holds a password someone else set, or held one in the 14 days before, is made an
-administrator, its password stops working, its sessions end, and the person chooses a new one with a
-reset link sent to their own address. The promoting administrator gets the link to hand over when no
-email can be sent, and when the address was put on the account from the account itself in that time: the
-question before names both addresses. It also lists what was added to the account in that time (passkeys,
-SSH keys, devices and the like), which goes too unless they untick it. Every administrator is told when an
-administrator is created or promoted, and the user of every change to their sign-in details. An SSH key shows who added it; when an administrator who
-added keys to other people's accounts is demoted, deactivated, locked or deleted, each such account's
+When an account is made an administrator, its password stops working, its sessions end, and the person
+chooses a new one with a reset link sent to their own address. The promoting administrator gets the link
+to hand over when no email can be sent, and when it is not certain whose the address is. They may leave
+the new password out, but not for an account that holds a password someone else set, or held one in the
+14 days before, nor for one that changed its own address after somebody else had set its password. The
+question before says which of these applies, and names both addresses. It also lists what was added to
+the account while somebody else may have known its password (passkeys, SSH keys, devices and the like),
+which goes too unless they untick it, and everything older that signs in to it. Every administrator is
+told when an administrator is created or promoted, and the user of every change to their sign-in details.
+An SSH key shows who added it; when an administrator who added keys to other people's accounts is
+demoted, deactivated, locked or deleted, each such account's
 owner is told again, by email too, with the way to remove the key, and so are the other administrators.
 The keys keep working until someone removes them. What remains, and is accepted: someone who creates
 several administrator accounts and waits 14 days can approve their own changes through them, in full
