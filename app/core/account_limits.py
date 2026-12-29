@@ -251,12 +251,15 @@ def vaults_refusal(cap: int, owned: int, *, own_value: bool, actor=None) -> str:
     """The refusal of a vault past the vault count. The deployment's default keeps the words it always had. A
     temporary credential (``actor``) is told no number (NO_MORE_VAULTS_HERE). Every vault it counts is one the Vaults
     page lists: under the personal profile no upload link's vault is counted (owned_vaults), and elsewhere a link's
-    vault counts as any vault does."""
+    vault counts as any vault does. Under that profile the limits are set by whoever runs the vault, so it names
+    them, as My plan does."""
     if temporary(actor):
         return NO_MORE_VAULTS_HERE
     if not own_value:
+        from app.core import deployment_profile
+        who = "whoever runs this vault" if deployment_profile.is_personal() else "an administrator"
         return (f"You have reached the maximum of {cap} vault(s) per account. "
-                f"Delete a vault or ask an administrator to raise the limit.")
+                f"Delete a vault or ask {who} to raise the limit.")
     return f"You have reached your limit of {cap} vault(s): you own {owned}. Delete a vault to make another."
 
 

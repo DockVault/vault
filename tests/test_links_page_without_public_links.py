@@ -4,9 +4,9 @@ GET /receiver-policy, /note-link-policy and /public-link-policy answer such a pe
 false and a ``reason``; their links stay theirs to see, shown paused (``paused_by_plan``), and nobody else's request
 reaches them.
 
-  * the Upload links item stays in the menu for whoever may still have links there: a person whose account does not
-    include public links, or one whose GET /receivers lists any; only the "New upload link" control follows the link
-    types they may use, and the reason the server gave is said beside it;
+  * the Upload links item stays in the menu for whoever still has links there (their GET /receivers lists any), and
+    for nobody who may make none and has none; only the "New upload link" control follows the link types they may use,
+    and the reason the server gave is said beside it;
   * the note's Public tile is not offered to such a person, and says the server's reason; the create dialogs say it
     where they would offer a type;
   * a link paused because of the account shows "Paused" with the reason on its status, keeps Revoke and Delete, and is
@@ -120,11 +120,14 @@ def page_node(scenario: str):
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
-def test_the_upload_links_item_stays_for_whoever_may_still_have_links_there():
+def test_the_upload_links_item_stays_for_whoever_still_has_links_there():
     got = page_node(r"""
 const seen = {};
 seen.may_make = await ask({ enabled: true, tags: [TAG], entitled: true, reason: null });
-seen.not_included = await ask({ enabled: true, tags: [], entitled: false, reason: '""" + REASON + r"""' });
+seen.not_included = await ask({ enabled: true, tags: [], entitled: false, reason: '""" + REASON + r"""' },
+                              { receivers: [{ id: 'r1' }] });
+seen.not_included_none = await ask({ enabled: true, tags: [], entitled: false, reason: '""" + REASON + r"""' },
+                                   { receivers: [] });
 seen.switched_off_with_links = await ask({ enabled: false, tags: [], entitled: true,
                                            reason: 'Upload links are turned off on this deployment.' },
                                          { receivers: [{ id: 'r1' }] });
@@ -137,9 +140,11 @@ out(seen);
 """)
     assert got["may_make"] == {"made": True, "nav": "", "newHidden": False, "why": None,
                                "asked": ["GET /receiver-policy"], "decided": ["uploadlinks"]}
-    # Not included: the page stays, with its links and drop vaults; no new link; the reason said; nothing more asked.
+    # Not included: the page stays, with its links and drop vaults; no new link; the reason said. With no link there
+    # is nothing on it for them.
     assert got["not_included"] == {"made": False, "nav": "", "newHidden": True, "why": REASON,
-                                   "asked": ["GET /receiver-policy"], "decided": ["uploadlinks"]}
+                                   "asked": ["GET /receiver-policy", "GET /receivers"], "decided": ["uploadlinks"]}
+    assert got["not_included_none"] == {**got["not_included"], "nav": "none"}
     assert got["switched_off_with_links"]["nav"] == "" and got["switched_off_with_links"]["newHidden"] is True
     assert got["switched_off_with_links"]["asked"] == ["GET /receiver-policy", "GET /receivers"]
     assert got["switched_off_with_links"]["why"] == "Upload links are turned off on this deployment."

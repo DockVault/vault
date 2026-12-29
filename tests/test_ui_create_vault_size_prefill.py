@@ -104,6 +104,9 @@ def test_create_vault_works_when_the_ceiling_is_under_the_default_prefill(
     offered = page.evaluate("() => document.getElementById('vault-size-gb').value")
     assert float(offered) <= 2, (
         f"the dialog offers {offered} GB against a 2 GB ceiling; the form will refuse that on submit")
+    # The note names no default above what it says may be given.
+    note = page.locator("#vault-size-avail").inner_text()
+    assert "Default" not in note and "2.00 GB" in note, note
 
     page.fill("#vault-name", name)
     page.click("#create-vault-form button[type=submit]")

@@ -3747,7 +3747,8 @@
                                             <option value="standard">Standard</option>
                                             <option value="zero_knowledge">Zero-knowledge</option>
                                         </select>
-                                        <small class="form-help">Zero-knowledge: only you and the people you add can open the files, in the browser, not over SFTP. Standard: administrators could open them too.</small>
+                                        <small class="form-help">Zero-knowledge: only you and the people you add can open the
+                                            files, in the browser<span data-with-sftp>, not over SFTP</span>. Standard: administrators could open them too.</small>
                                     </div>
                                     <!-- Shown instead of the chooser when this workspace requires
                                          zero-knowledge (plan/admin force policy, or an allowlist that
@@ -3787,7 +3788,11 @@
                                 <div class="form-group" id="vault-password-group">
                                     <label for="vault-password">Vault Password <span class="text-tertiary">(optional)</span></label>
                                     <input type="password" id="vault-password" class="form-control" minlength="8" autocomplete="new-password">
-                                    <small class="form-help">Leave empty for no password. With one (at least 8 characters), people type it before they see the files, and SFTP needs a temporary credential made with it. If administrators should not be able to open the files, make a zero-knowledge vault.</small>
+                                    <small class="form-help">Leave empty for no password. With one (at least 8 characters), people
+                                        type it before they see the files<span
+                                        data-with-sftp>, and SFTP needs a temporary credential made with it</span>.
+                                        <span id="vault-password-or-zk">If administrators should not be able to open the
+                                        files, make a zero-knowledge vault.</span></small>
                                 </div>
                                 <!-- Zero-knowledge only, in the password's place: a non-secret label the server CAN
                                      see, shown in the vault list while locked so the vault is identifiable before

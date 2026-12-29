@@ -8157,7 +8157,10 @@ async function renderVaultSizeAvailability(noteId, inputEl, excludeVaultId, base
     }
     const availGb = _bytesToGb(s.available_bytes);
     const usedGb = _bytesToGb(s.reserved_bytes || 0);
-    note.textContent = `${base} You can allocate up to ${fmt(availGb)} GB (${fmt(usedGb)} GB already allocated on your account).`;
+    // A size this person cannot give is no default of theirs.
+    const said = availGb < CREATE_VAULT_PREFILL_GB ? base.replace(` Default ${CREATE_VAULT_PREFILL_GB} GB.`, '') : base;
+    note.textContent = `${said} You can allocate up to ${fmt(availGb)} GB `
+        + `(${fmt(usedGb)} GB already allocated on your account).`;
     if (inputEl) inputEl.max = String(Math.max(0.1, availGb));
 }
 
@@ -8204,6 +8207,8 @@ async function showCreateVault(options) {
         if (!may) { createVaultFor = null; return; }
         document.getElementById('vault-name').value = file.name.replace(/(.)\.[^.]{1,8}$/, '$1');
     }
+    const noVaultLeft = createVaultFor ? null : _noVaultLeft();         // asked beside the question below
+    let who = 'an administrator';
 
     // Reset to the fail-safe default (standard only, real chooser, no notes) so a
     // re-open never inherits a previous session's forced/hidden state.
@@ -8217,6 +8222,7 @@ async function showCreateVault(options) {
     } else if (grp) {
         try {
             const f = await apiRequest('/zk-enabled', { silent: true });
+            who = _whoSetsLimits(f);
             setZkIdleLockMinutes(f && f.zk_idle_lock_minutes);  // keep the idle-lock policy fresh
             window.KeyReminder?.update(f && f.encryption_key);
             const on = !!(f && f.zero_knowledge_enabled);
@@ -8235,15 +8241,18 @@ async function showCreateVault(options) {
             const zkBlocked = allowed.length > 0 && !allowed.includes('zero_knowledge');
 
             if (!on && !must) {
-                // Zero-knowledge not offered — standard only. Say WHY (plan, deployment or admin
-                // toggle) instead of silently omitting the option (textContent, no HTML).
+                // Zero-knowledge not offered — standard only. Say WHY (plan, deployment, this person's
+                // account or admin toggle) instead of silently omitting the option (textContent, no HTML).
                 grp.style.display = 'none';
                 if (note) {
                     note.textContent = (!planHasZk || planAllowsNone)
                         ? 'Zero-knowledge vaults are not available on your current plan.'
                         : zkBlocked
                             ? 'Zero-knowledge vaults are not allowed on this deployment.'
-                            : 'Zero-knowledge vaults are turned off for this workspace. An administrator can enable them in Settings.';
+                            : f && f.entitled === false
+                                ? `Your account does not include zero-knowledge vaults. Ask ${who} if you need them.`
+                                : 'Zero-knowledge vaults are turned off for this workspace. '
+                                    + 'An administrator can enable them in Settings.';
                     note.style.display = '';
                 }
             } else if (forceZk) {
@@ -8266,6 +8275,22 @@ async function showCreateVault(options) {
         }
     }
 
+    // Said before anything is typed, not when the vault is made.
+    const most = await noVaultLeft;
+    if (typeof most === 'number') {
+        showError(most === 1 ? `You may own one vault here, and you have it. Ask ${who} if you need more.`
+            : `You have as many vaults as you may own (${most}). Delete one you no longer need, or `
+                + `ask ${who} for more.`);
+        return;
+    }
+
+    // No word of SFTP where this deployment has none, nor of a zero-knowledge vault to somebody who can make none.
+    document.querySelectorAll('#create-vault-modal [data-with-sftp]').forEach((words) => {
+        words.hidden = tempCredsOffered === false;
+    });
+    const orZk = document.getElementById('vault-password-or-zk');
+    if (orZk) orZk.hidden = !!grp && grp.style.display === 'none';
+
     // Reset the size to the default, then surface how much the account can still allocate. That
     // call also sets the input's max; once it is known the prefill is clamped to it, or a ceiling
     // under the default would leave the form refusing to submit with nothing said.
@@ -8285,6 +8310,20 @@ async function showCreateVault(options) {
     document.getElementById('create-vault-modal').classList.add('active');
 }
 
+// How many vaults this person may own, where they own that many already; null where there is room for another, or where
+// it is not known (the server then says it when the vault is made).
+async function _noVaultLeft() {
+    if (isScopedTemp) return null;                           // told no number of its owner's
+    const plan = await apiRequest('/account/plan', { silent: true }).catch(() => null);
+    const most = plan && !plan.exempt && plan.limits ? plan.limits.vaults : null;
+    return typeof most === 'number' && plan.use && plan.use.vaults >= most ? most : null;
+}
+
+// Whom to ask for more, in the words of My plan where others run this vault for the people in it. ``f``: /zk-enabled.
+function _whoSetsLimits(f) {
+    return f && f.run_as_a_service ? 'whoever runs this vault' : 'an administrator';
+}
+
 // Whether a zero-knowledge vault may be made here at all, asked before the window opens for a file; it says so if not.
 async function _aVaultMayBeMadeForAFile() {
     try {
@@ -8293,16 +8332,16 @@ async function _aVaultMayBeMadeForAFile() {
         const full = f && f.max_zk_vaults >= 0 && f.zk_vault_count >= f.max_zk_vaults;
         if (f && (f.zero_knowledge_enabled || f.must_use_zk) && !full
                 && (!allowed.length || allowed.includes('zero_knowledge'))) {
-            // Not known: the server says it when the vault is made.
-            const plan = await apiRequest('/account/plan', { silent: true }).catch(() => null);
-            const most = plan && !plan.exempt && plan.limits ? plan.limits.vaults : null;
-            if (typeof most !== 'number' || !plan.use || !(plan.use.vaults >= most)) return true;
-            showError(`Sharing this file takes a new vault for it, and you have as many as you may own (${most}). `
-                + 'Delete one you no longer need, or ask an administrator for more.');
+            const most = await _noVaultLeft();
+            if (most === null) return true;
+            showError('Sharing this file takes a new vault for it, and ' + (most === 1
+                ? `you may own one vault here, which you have. Ask ${_whoSetsLimits(f)} if you need more.`
+                : `you have as many as you may own (${most}). Delete one you no longer need, or ask `
+                    + `${_whoSetsLimits(f)} for more.`));
             return false;
         }
         showError('Sharing this file takes a new vault for it, and a vault of that kind cannot be made here. '
-            + 'An administrator can tell you more.');
+            + `Ask ${_whoSetsLimits(f)} about it.`);
     } catch (e) {
         showError(`Could not begin to share the file: ${(e && e.message) || 'no answer'}. Try again.`);
     }
@@ -32848,8 +32887,9 @@ async function _askReceiverPolicy(asker) {
     state._receiversEnabled = !!state._receiverPolicy.enabled && tags.length > 0;
     // The page is still this person's while they have links on it: one who may make none (their account does not
     // include public links, or upload links were switched off) still reaches the links they have and the files that
-    // came in through them. Only the control that makes a new link follows the types they may use.
-    let shown = state._receiversEnabled || state._receiverPolicy.entitled === false;
+    // came in through them. Only the control that makes a new link follows the types they may use. With no link there
+    // is nothing on the page for them, so the menu does not name it.
+    let shown = state._receiversEnabled;
     if (!shown) {
         try {
             const mine = await apiRequest('/receivers', { silent: true, whenFree: true });

@@ -376,8 +376,8 @@ def test_under_the_personal_profile_a_vault_that_took_the_whole_1_gib_still_leav
 
 
 # The count's sentence under the personal profile (one vault, the deployment's default), for a link as for a vault.
-ONE_VAULT_REACHED = ("You have reached the maximum of 1 vault(s) per account. Delete a vault or ask an administrator "
-                     "to raise the limit.")
+ONE_VAULT_REACHED = ("You have reached the maximum of 1 vault(s) per account. Delete a vault or ask whoever runs this "
+                     "vault to raise the limit.")
 
 
 def _revoke(w, user_id, receiver_id):
@@ -547,14 +547,18 @@ def test_under_the_personal_profile_ones_own_vault_count_counts_no_links_vault_e
     assert _counted(people.w, people.mia) == 1
 
 
-def test_the_vault_counts_words_are_the_ones_they_always_were():
+def test_the_vault_counts_words_are_the_ones_they_always_were(monkeypatch):
     """The two sentences of the count, as they always were, and none for a temporary credential: no clause about the
-    vaults of upload links, which the count never counts where the Vaults page leaves them out."""
-    assert al.vaults_refusal(1, 1, own_value=False) == ONE_VAULT_REACHED
+    vaults of upload links, which the count never counts where the Vaults page leaves them out. Under the personal
+    profile the first names whoever runs the vault, who sets the limits there, and no administrator."""
+    assert al.vaults_refusal(1, 1, own_value=False) == ONE_VAULT_REACHED.replace("whoever runs this vault",
+                                                                                 "an administrator")
     assert al.vaults_refusal(2, 3, own_value=True) == ("You have reached your limit of 2 vault(s): you own 3. Delete a "
                                                        "vault to make another.")
     temporary = SimpleNamespace(id=uuid.uuid4(), _is_temp_session=True)
     assert al.vaults_refusal(1, 2, own_value=False, actor=temporary) == al.NO_MORE_VAULTS_HERE
+    _personal(monkeypatch)
+    assert al.vaults_refusal(1, 1, own_value=False) == ONE_VAULT_REACHED
 
 
 @pytest.mark.parametrize("personal", [True, False])
