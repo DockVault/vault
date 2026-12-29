@@ -8275,10 +8275,10 @@ async function showCreateVault(options) {
         }
     }
 
-    // Said before anything is typed, not when the vault is made.
+    // Said before anything is typed, not when the vault is made. Nothing failed: it goes by itself.
     const most = await noVaultLeft;
     if (typeof most === 'number') {
-        showError(most === 1 ? `You may own one vault here, and you have it. Ask ${who} if you need more.`
+        showInfo(most === 1 ? `You may own one vault here, and you have it. Ask ${who} if you need more.`
             : `You have as many vaults as you may own (${most}). Delete one you no longer need, or `
                 + `ask ${who} for more.`);
         return;

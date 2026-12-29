@@ -194,7 +194,7 @@ def test_who_owns_as_many_as_they_may_is_told_before_the_window_opens(logged_in:
     page.route("**/account/plan", lambda route: route.fulfill(json=plan))
     _stub_zk_enabled(page, {"zero_knowledge_enabled": False, "must_use_zk": False, "run_as_a_service": service})
     page.evaluate("() => showCreateVault()")
-    expect(page.locator(".toast", has_text=said)).to_be_visible()
+    expect(page.locator(".toast-info", has_text=said)).to_be_visible()
     expect(page.locator("#create-vault-modal")).not_to_be_visible()
     plan["use"]["vaults"] = most - 1                    # one given up since: asked anew each time
     _open_create_vault(page)
