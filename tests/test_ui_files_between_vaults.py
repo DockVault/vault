@@ -96,8 +96,10 @@ class _World:
         return vid
 
     def rows(self, vid):
-        """Its files, those still arriving left out."""
-        return [row for row in self.client.get(f"/vaults/{vid}/files").json()["items"] if not row.get("in_progress")]
+        """Its files, those still arriving left out, and the folder "Shared" that a person's one vault is given on a
+        personal vault, once the page has asked for their main vault."""
+        return [row for row in self.client.get(f"/vaults/{vid}/files").json()["items"]
+                if row["type"] != "folder" and not row.get("in_progress")]
 
     def put(self, vid, name, content):
         """A file picked from the computer into the open vault ``vid``; its id."""

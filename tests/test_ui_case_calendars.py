@@ -23,7 +23,7 @@ import calendar_reference as ref
 from _account_change_helpers import in_api_container, psql
 from _auditor_helpers import forget_grants, grant_right, new_auditor_account, two_admins
 from _owner_notice_helpers import approved_case, forget_cases, owner_with_vault
-from conftest import BASE_URL
+from conftest import BASE_URL, new_codes_from_the_host, personal
 from test_ui_compliance import (
     JUSTIFICATION, NOTE, PHONE, _close, _compliance, _confirm_dialog, _errors, _fits, _login, _page, _step_up, _tab)
 
@@ -125,6 +125,18 @@ def world(admin):
                     admin.delete_user(u["id"])
                 except Exception:  # noqa: BLE001 -- best-effort cleanup
                     pass
+
+
+@pytest.fixture(autouse=True)
+def _codes_for_one_more_test(world):
+    """The accounts of ``world`` give one of ten codes for each step. On a personal vault each of their sign-ins at the
+    administration takes one more, so there those who have few left get new ones from the host, in the same list."""
+    if not personal():
+        return
+    (ada, _c, ada_codes), (bob, _d, bob_codes) = world["admins"]["ada"], world["admins"]["bob"]
+    for account, codes in ((ada, ada_codes), (bob, bob_codes), (world["uma"], world["codes"])):
+        if len(codes) < 6:
+            codes[:] = new_codes_from_the_host(account["_username"])
 
 
 def _row(page, event):
