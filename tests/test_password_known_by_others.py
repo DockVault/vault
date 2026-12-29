@@ -448,6 +448,22 @@ def test_whoever_loses_their_last_factor_sets_one_up_again_as_ordinarily(db, wor
         m.WebAuthnCredential.retired_at.is_(None)).count()
 
 
+@pytest.mark.parametrize("ago, status", [(timedelta(hours=2), "ended"), (timedelta(days=30), "active")],
+                         ids=["removed", "his own"])
+def test_an_auditor_right_ends_with_the_app_it_is_bound_to(db, world, people, monkeypatch, ago, status):
+    """Where an administrator may hold one (COMPLIANCE_AUDITOR_NOT_ADMIN off), as at a reset of the second factor."""
+    from app.core import auditor_rights
+    monkeypatch.setattr(auditor_rights, "admin_not_allowed", lambda: False)
+    grant = m.AuditorGrant(user_id=people.bob.id, username_at_grant="bob", status="active", proposed_by_username="ada",
+                           approved_at=datetime.utcnow(), confirmed_role="user",
+                           second_factor_enrollment_id=_enrolled(db, people.bob, datetime.utcnow() - ago))
+    db.add(grant)
+    db.commit()
+    _patch(db, people.carol, people.bob, role=ADMIN)
+    db.expire_all()
+    assert grant.status == status
+
+
 def test_a_long_list_is_cut_where_a_notice_ends():
     many = [added_meanwhile.Added("ssh_key", n, f"k{n}", None) for n in range(15)]
     assert added_meanwhile.said(many).endswith('SSH key "k11" and 3 more')
