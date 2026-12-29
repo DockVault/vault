@@ -739,7 +739,14 @@ way.
 
 The counts are compared every two seconds for as long as the call lasts, as totals, so one frame in many that went past
 the worker is found too. Frames the worker sealed and the browser then threw away (a network that is gone) leave room in
-the totals: as many frames could go past the worker before it shows.
+the totals: as many frames could go past the worker before it shows. So do single pictures in Chromium as the camera
+and the screen change places, or the camera goes off and on: it does not count each one that came to the worker then.
+After five changes to the screen and back there was room for five or six. So one picture that goes past the worker
+after a screen was shown is mostly not found there. Firefox counts them all.
+
+*What is never compared.* A connection's numbers are not looked at once more as it is closed: what went past the worker
+in the last seconds before somebody leaves, or before a new connection takes the place of this one, is not found. Two
+and a half seconds before was too late in every trial, three and a half was enough for a picture.
 
 *Pictures.* Firefox and Chromium count a picture as sent when it was made, before the worker has it. A device that is
 slow at sealing has some on their way at every moment, and that is no alarm. So the browser's number is held against
@@ -757,7 +764,8 @@ look, but a little can hide behind sealed sound that the browser has not counted
 also with others between them, until a hundred in a row have fitted; at eight the call ends.
 
 *How long it takes* (measured with Firefox 153 and Chromium 151). One picture past the worker: under five seconds, also
-on a device that seals more slowly than its camera makes pictures, and with four other programs on the same core;
+on a device that seals more slowly than its camera makes pictures, and with four other programs on the same core; up
+to eight where the worker's whole thread stands still for nine tenths of a second again and again;
 21 seconds at the most, when every answer needs almost the time after which the page no longer waits for it. Sound:
 five seconds, and up to 15 with four other programs on the same core. Where a slow device seals pictures for three
 quarters of the time or more, five frames of sound (a tenth of a second) took up to 15 seconds and a single one up to
