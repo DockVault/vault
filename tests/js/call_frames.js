@@ -17,7 +17,8 @@
 //   {"do": "wait", "ms", "timers"}         moves the worker's clock, and runs its timers that are due (none of them
 //                                          with "timers": false, as in a page the browser holds back)
 //   {"do": "begin", "stream", "data"}      puts one frame in and stops where the platform seals or opens it
-//   {"do": "finish"}                       lets that frame go on, and gives what came out
+//   {"do": "begin-secret", "message"}      sends a secret, and holds it as its keys are made
+//   {"do": "finish"}                       lets what was held go on, and gives what came out, or the answer
 //   {"do": "said"}                         what the worker sent by itself since the last time
 //   {"do": "asked", "stream"}              how often the worker asked for a whole picture: a receiver asks the sender,
 //                                          a sender asks its own camera
@@ -44,12 +45,12 @@ globalThis.setTimeout = (run, ms) => { clock.timers.push({ at: clock.now + ms, r
 
 const gate = { shut: null, begun: null };
 function hold() {
-    for (const name of ['encrypt', 'decrypt']) {
+    for (const name of ['encrypt', 'decrypt', 'deriveBits']) {
         const real = webcrypto.subtle[name].bind(webcrypto.subtle);
         Object.defineProperty(webcrypto.subtle, name, {
             configurable: true,
             value: async (...all) => {
-                const { shut } = gate;
+                const shut = gate.shut && gate.shut.on.includes(name) ? gate.shut : null;
                 const made = await real(...all);
                 if (shut) {
                     shut.reached();
@@ -131,7 +132,7 @@ async function main(request) {
         scope.onmessage({ data: { ...real, id } });
     });
     const seen = async id => {
-        const counts = (await tell({ op: 'alive' })).streams[id];
+        const counts = ((await tell({ op: 'alive' })).streams || {})[id];
         return counts ? counts.sealed + counts.opened + Object.values(counts.dropped).reduce((a, b) => a + b, 0) : null;
     };
 
@@ -172,6 +173,19 @@ async function main(request) {
         return stream.out.includes(frame) ? hex(new Uint8Array(frame.data)) : null;
     }
 
+    /** Starts something, and holds it at the first of these steps of the browser's cryptography. */
+    async function begin(on, run) {
+        const shut = { on };
+        shut.opened = new Promise(done => { shut.open = done; });
+        const there = new Promise(done => { shut.reached = done; });
+        gate.shut = shut;
+        gate.begun = run();
+        await there;
+        gate.shut = null;
+        gate.release = shut.open;
+        return true;
+    }
+
     const steps = {
         tell: async step => tell(step.message),
         attach: step => { attach(step.stream); return true; },
@@ -198,17 +212,8 @@ async function main(request) {
             if (step.timers !== false) for (const timer of due) timer.run();
             return true;
         },
-        async begin(step) {
-            const shut = {};
-            shut.opened = new Promise(done => { shut.open = done; });
-            const there = new Promise(done => { shut.reached = done; });
-            gate.shut = shut;
-            gate.begun = put(step.stream, step.data);
-            await there;
-            gate.shut = null;
-            gate.release = shut.open;
-            return true;
-        },
+        begin: step => begin(['encrypt', 'decrypt'], () => put(step.stream, step.data)),
+        'begin-secret': step => begin(['deriveBits'], () => tell(step.message)),
         finish() {
             gate.release();
             return gate.begun;

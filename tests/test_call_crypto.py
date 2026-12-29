@@ -179,26 +179,32 @@ def test_a_page_that_cannot_encrypt_a_call_makes_none_and_says_why(without, why)
 
 
 # Whether a call can be made here, tried: the worker answers as it is told to, and the cryptography has checked itself
-# or not. What is said to the person, and whether the worker was let go.
+# or not. What is said to the person, and whether the worker was told to drop its keys, and let go after that.
 TRIED = """
 const fs = require('fs');
 const vm = require('vm');
 const { worker, failed } = JSON.parse(fs.readFileSync(0, 'utf8'));
 const type = (...names) => { const T = class {}; names.forEach((n) => { T.prototype[n] = null; }); return T; };
-let gone = 0;
+const end = [];
+let said = null;
 const window = { RTCRtpScriptTransform: type(), RTCRtpSender: type('transform'), RTCRtpReceiver: type('transform'),
     RTCRtpTransceiver: type('setCodecPreferences'), RTCCertificate: type('getFingerprints'),
     RTCPeerConnection: Object.assign(type(), { generateCertificate() {} }),
     CallPrimitives: { ready: async () => { if (failed) throw failed; } } };
 class Worker {
-    postMessage({ id }) { setImmediate(() => this.onmessage({ data: { op: 'answer', id, ...worker } })); }
-    terminate() { gone += 1; }
+    postMessage({ id, op }) {
+        if (op !== 'try') end.push(op);
+        setImmediate(() => this.onmessage({ data: { op: 'answer', id, ...worker } }));
+    }
+    terminate() { end.push('gone'); }
 }
 window.Worker = Worker;
 const context = vm.createContext({ window, Worker, navigator: {}, CallKeys: {}, performance, setTimeout, clearTimeout,
     setInterval, clearInterval, safeMessageForCode: (code, flow) => `${code} for a ${flow}` });
 vm.runInContext(fs.readFileSync('static/js/call_crypto.js', 'utf8'), context);
-window.CallCrypto.whyNot().then((said) => process.stdout.write(JSON.stringify([said, gone])));
+window.CallCrypto.whyNot().then((why) => { said = [why, end.slice()]; });
+// Every timer has run by then, also the one that ends the worker.
+process.on('exit', () => fs.writeSync(1, JSON.stringify([...said, end])));
 """
 
 
@@ -217,8 +223,9 @@ def test_a_check_of_the_cryptography_that_failed_means_no_call(worker, failed, s
     done = subprocess.run([node, "-e", TRIED], input=json.dumps(told), capture_output=True, text=True,
                           encoding="utf-8", cwd=ROOT, timeout=60, check=False)
     assert done.returncode == 0, done.stderr
-    got, gone = json.loads(done.stdout)
-    assert gone == 1 and (got is None if said is None else said in got), (got, gone)
+    got, first, end = json.loads(done.stdout)
+    assert got is None if said is None else said in got, got
+    assert first == ["end"] and end == ["end", "gone"], "the keys go at once, the worker a moment later"
 
 
 # The watch over a call, beat by beat, with what the browser says it sent and what the worker says at each look: what it

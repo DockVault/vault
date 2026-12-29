@@ -24,13 +24,14 @@
     'use strict';
 
     const VERSION = 1;                                              // of the calls' encryption, said to the vault
-    const WORKER = '/static/js/call_frames.worker.js?h=cbd7c6b39524161f';
+    const WORKER = '/static/js/call_frames.worker.js?h=12b3c6e50505d683';
     const WRITTEN_FOR = Object.freeze({ format: 1, messages: 1 });  // of the worker's file
 
     // How often the counts are compared and the worker is asked for a sign of life, and how long its answer may take.
     // Two answers missed end the call: the tracks are off within six seconds of the worker's last sign.
     const BEAT_MS = 2000;
     const ANSWER_MS = 1500;
+    const END_MS = 1000;       // the worker has dropped its keys, and is ended so much later
     const MISSED_AT_MOST = 2;
     // What the page wants sent and does not get on its way is tried again at every beat, and the browser's count is
     // asked for again. After so many beats in a row without it the call ends: nobody speaks for long to somebody who
@@ -247,7 +248,10 @@
         stop() {
             if (this.stopped) return;
             this.stopped = true;
-            this.worker.terminate();
+            // The keys go now and nothing passes any more. The worker itself is ended a moment later: cut off while the
+            // browser still hands it frames, Firefox now and then writes an error of its own into the page's log.
+            this.worker.postMessage({ op: 'end', id: ++this.count });
+            setTimeout(() => this.worker.terminate(), END_MS);
             const open = Array.from(this.open.values());
             this.open.clear();
             open.forEach((take) => take(null));

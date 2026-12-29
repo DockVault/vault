@@ -46,6 +46,8 @@
  *                                                    make in frames of one size (cbr=1), where its own description of
  *                                                    the connection still says so
  *     forget  stream | line                          that stream or that line is over; its keys go
+ *     end                                            the call is over for this tab: every key goes at once, nothing
+ *                                                    passes any more, and every later message is refused ('over')
  *     alive                                          a sign of life, with the counts of every stream: how many frames
  *                                                    were sealed or opened, their bytes as sent, why others were
  *                                                    dropped, and how many pictures to be sent have come so far
@@ -503,6 +505,7 @@ const CallFrames = (() => {
             // under a key that has been used, so it is refused for as long as the worker lives.
             this.given = new Map();
             this.order = Promise.resolve();
+            this.over = false;
         }
 
         /** One message of the page. Those that change keys run one after another, in the order they came. */
@@ -517,11 +520,13 @@ const CallFrames = (() => {
                 held: () => this.everybodyHas(message),
                 forget: () => this.forget(message),
                 secret: () => this.takeSecret(message),
+                end: () => this.end(),
             }[op];
             const inOrder = op === 'secret' || op === 'left' || op === 'held' || op === 'forget';
             const step = async () => {
                 try {
                     if (!run) throw new Refusal('unknown');
+                    if (this.over) throw new Refusal('over');
                     answer(await run());
                 } catch (e) {
                     answer({ ok: false, why: e instanceof Refusal ? e.message : 'failed' });
@@ -585,6 +590,10 @@ const CallFrames = (() => {
             line.lists.set(number, list);
             const held = new Held(line, number, new Set(names));
             await held.open(secret);
+            if (this.over) {
+                held.wipe();
+                throw new Refusal('over');
+            }
             line.add(held, performance.now());
             this.lines.set(id, line);
             // Not before the line is there: when its keys cannot be made, who left stays known for the next secret.
@@ -656,6 +665,14 @@ const CallFrames = (() => {
                 this.lines.delete(id);
             }
             this.leaves.delete(id);
+            return { ok: true };
+        }
+
+        /** Not in the order of the others: a secret that is being taken waits for nothing here, and is not kept. */
+        end() {
+            this.over = true;
+            for (const line of [...this.lines.keys()]) this.forget({ line });
+            this.streams.clear();
             return { ok: true };
         }
 

@@ -322,6 +322,44 @@ def test_a_frame_whose_line_ended_while_it_was_worked_on_goes_nowhere():
     assert run(*start, begin_mic, finish)[-1] is not None and run(*start, begin_in, finish)[-1] is not None
 
 
+def test_at_the_end_of_a_call_every_key_goes_and_nothing_passes_any_more():
+    """The page ends the worker a moment after it has said so. In that moment nothing is sealed, opened or taken."""
+    ben = from_ben()
+    results = run(direct(), server(5, SECOND), sends("mic"), attach("mic"), hears(), attach("in"),
+                  frames("mic", SOUND[0]), frames("in", ben.seal(0, 0, SOUND[0])),
+                  tell("end"), {"do": "held", "line": "ben"}, {"do": "held", "line": "room"},
+                  frames("mic", SOUND[1]), frames("in", ben.seal(0, 1, SOUND[1])),
+                  direct(THIRD, "again"), sends("mic", line="again"), tell("alive"), {"do": "held", "line": "again"},
+                  frames("mic", SOUND[2]))
+    assert None not in out(results[6]) and out(results[7]) == [SOUND[0]]
+    assert results[8:11] == [OK, None, None]
+    assert out(results[11]) == [None] and out(results[12]) == [None]
+    assert results[13:17] == [refused("over"), refused("over"), refused("over"), None]
+    assert out(results[17]) == [None]
+
+
+def test_what_was_being_worked_on_as_a_call_ended_goes_nowhere():
+    ben = from_ben()
+    start = (direct(), sends("mic"), attach("mic"), hears(), attach("in"))
+    for stream, data in (("mic", SOUND[0]), ("in", ben.seal(0, 0, SOUND[0]))):
+        begun = {"do": "begin", "stream": stream, "data": data.hex()}
+        assert run(*start, begun, tell("end"), {"do": "finish"}, {"do": "went", "stream": stream})[-2:] == [None, []]
+
+
+def test_a_secret_that_was_being_taken_as_a_call_ended_is_not_kept():
+    """The end does not wait behind it: the keys that come out of it afterwards are dropped."""
+    begun, held = {**direct(), "do": "begin-secret"}, {"do": "held", "line": "ben"}
+    assert run(begun, tell("end"), {"do": "finish"}, held)[1:] == [OK, refused("over"), None]
+    assert run(begun, {"do": "finish"}, held)[1:] == [SET, [0]]
+
+
+def test_the_camera_is_asked_for_nothing_once_the_call_has_ended():
+    steps = (direct(), sends("cam", "camera"), attach("cam"))
+    asked = {"do": "asked", "stream": "cam"}
+    assert run(*steps, frames("cam", LATER), asked)[-1] == 1
+    assert run(*steps, tell("end"), frames("cam", LATER), asked)[-1] == 0
+
+
 @pytest.mark.parametrize("first", [
     pytest.param("00000001674200", id="H.264"),
     pytest.param("82498342001df00d", id="VP9"),

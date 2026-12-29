@@ -737,6 +737,10 @@ way.
 | The worker did not load, broke, or gave no sign of life twice (asked every 2 s); a track that is wanted is not on its way after four such times, or the browser did not say for as long what it sent; pictures waited to be sealed at four such times in a row; or for ten seconds the counts never showed that nothing went past the worker | "The call stopped on this device. Join again." |
 | The browser sent more pictures than came to the worker, or more sound than it sealed | "The call ended: somebody outside it could have heard a part of it. Call again." |
 
+At the end of a call the worker is told so first: it drops every key at once and lets nothing more through, also what it
+was working on. The page ends the worker itself a second later. Cut off while the browser still hands it frames,
+Firefox (seen in 153) now and then wrote an error of its own into the page's log.
+
 The counts are compared every two seconds for as long as the call lasts, as totals, so one frame in many that went past
 the worker is found too. Frames the worker sealed and the browser then threw away (a network that is gone) leave room in
 the totals: as many frames could go past the worker before it shows. So do single pictures in Chromium as the camera
