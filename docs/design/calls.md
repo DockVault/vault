@@ -1085,10 +1085,12 @@ ten times a minute at most, below the twenty passages the vault opens for one se
 Often the browser says nothing: Firefox on Linux never does, and Chromium only when there was no network at all for a
 moment. Then the page finds out by itself. The media server answers about twice a second to the sound that each page
 sends, also of a microphone that is off, since that sends silence. When no sound of others has arrived for one and a
-half seconds and no answer either, the line is closed, once for each silence. While the answers come it is the only
-other person who is gone, and nothing is done: in a meeting where one speaks and all others listen, nobody else opens a
-new line because the speaker did. Only a page whose microphone was unplugged during the call sends no sound at all. It
-waits for the browser's word, or for the client.
+half seconds and no answer either, the line is closed, once for each silence. Only when the client is back on a new line
+and that has brought no sound for five seconds it is closed once more. Such a silence goes on over the new line: where
+the vault is reached and the media server is not, the page says that no sound comes. While the answers come it is the
+only other person who is gone, and nothing is done: in a meeting where one speaks and all others listen, nobody else
+opens a new line because the speaker did. Only a page whose microphone was unplugged during the call sends no sound at
+all. It waits for the browser's word, or for the client.
 
 **How long it is silent** for the person who changes networks, and in brackets the longest (three people on Linux, the
 network before gone at once, ten changes for each case, nobody telling the page more than the browser does):

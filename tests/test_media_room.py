@@ -965,6 +965,26 @@ await goes(5000);
 out(errors);""") == []
 
 
+def test_a_silence_that_goes_on_over_the_new_line_is_said_and_closes_it_only_now_and_then():
+    """On a network from which the vault is reached and the media server is not, the client is back each time."""
+    closed, said, state, after = run(TALKS + """
+const it = await talks();
+it.live.opens = function opens() {
+    LiveRoom.prototype.opens.call(this);
+    setTimeout(() => this.says('reconnected'), 500);
+};
+it.goes();
+const said = [], closed = [];
+for (let s = 0; s < 40; s += 1) { await goes(1000); said.push(it.room.deafening); closed.push(it.closed.length); }
+const { state } = it.room;
+it.comes();
+await goes(1000);
+out([closed, said, state, it.room.silence]);""")
+    assert closed[5] == 1 and 5 <= closed[-1] <= 8 and max(b - a for a, b in zip(closed, closed[1:])) == 1, closed
+    assert state == "on" and after < 500, (state, after)
+    assert said == [False] * 10 + [True] * 30 or said == [False] * 9 + [True] * 31, said
+
+
 def test_in_a_silence_a_line_that_the_client_opened_by_itself_is_left_alone():
     got = run(TALKS + """
 const it = await talks();

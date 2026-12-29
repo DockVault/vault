@@ -382,7 +382,9 @@ const MediaRoom = (() => {
         }
 
         isOn() {
-            Object.assign(this, { state: 'on', tries: 0, theirs: null, answers: null });
+            // Another line to the vault alone brings no sound: a silence goes on, and is said, until something comes.
+            if (this.state !== 'on') Object.assign(this, { theirs: null, answers: null });
+            Object.assign(this, { state: 'on', tries: 0, backAt: performance.now() });
             this.chooses();
             this.on.changed();
         }
@@ -795,9 +797,12 @@ const MediaRoom = (() => {
             this.asksServer();
             // Often the browser says nothing of another network. While the answers come, it is the only other person
             // who is gone, else this device's own way. A line asked for in this silence is left alone, since the
-            // client is trying already, and so is a way over which nothing has come yet.
+            // client is trying already, until the client is back on it and still no sound came for a while. A way over
+            // which nothing has come yet is left alone too.
             const { at, came } = this.answers || {};
-            if (came && came.size && performance.now() - at >= SILENT_MS && askedAt < at) this.renews();
+            const now = performance.now();
+            const tries = askedAt >= at && (this.backAt < askedAt || now - this.backAt < SILENT_AGAIN_MS);
+            if (came && came.size && now - at >= SILENT_MS && !tries) this.renews();
         }
 
         /** What the connection of this one brought so far, by the browser's own count, and when it last was more. */
