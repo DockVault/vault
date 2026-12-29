@@ -12,7 +12,7 @@ globalThis.window = globalThis;
 let now = 1000;
 let timers = [];
 let last = 0;
-Object.defineProperty(globalThis, 'performance', { value: { now: () => now, timeOrigin: 5000 } });
+Object.defineProperty(globalThis, 'performance', { value: { now: () => now } });
 const realImmediate = setImmediate;
 const puts = (fn, ms, every) => { last += 1; timers.push({ id: last, at: now + (ms || 0), fn, every }); return last; };
 globalThis.setTimeout = (fn, ms) => puts(fn, ms, 0);
@@ -69,14 +69,14 @@ globalThis.WebSocket = class extends EventTarget {
 };
 
 class Sender {
-    constructor(track) { Object.assign(this, { track, transform: null, had: [], heardAt: null }); }
+    constructor(track) { Object.assign(this, { track, transform: null, had: [] }); }
 
     async replaceTrack(track) { this.track = track; this.had.push(track); }
 
-    /** When the media server last said that it gets this. */
+    /** The media server answers all the time, unless the test says how much of that came (``back``). */
     async getStats() {
-        if (this.heardAt === null) return new Map();
-        return new Map([['r', { type: 'remote-inbound-rtp', timestamp: performance.timeOrigin + this.heardAt }]]);
+        return new Map([['o', { type: 'outbound-rtp' }],
+            ['t', { type: 'transport', bytesReceived: this.back === undefined ? now : this.back }]]);
     }
 }
 

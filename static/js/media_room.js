@@ -82,8 +82,9 @@ const MediaRoom = (() => {
     const CUTS_MS = 60000;
 
     let library = null;
-    // Where the newest room's passage is, and how the client's line to it is closed.
+    // Where the newest room's passage is, when the client's newest line to it was asked for, and how it is closed.
     let passage = null;
+    let askedAt = -Infinity;
     let cut = null;
 
     /** Keeps hold of each line that LiveKit's client opens to the vault's passage at ``url``. Nobody can tell the
@@ -99,6 +100,7 @@ const MediaRoom = (() => {
                 const socket = Reflect.construct(Native, args, made);
                 if (!socket.url.startsWith(passage)) return socket;
                 let over = false;
+                askedAt = performance.now();
                 // The client hears of it once: the browser gives a dead line up only seconds after it was closed.
                 socket.addEventListener('close', (e) => {
                     if (over) e.stopImmediatePropagation();
@@ -204,7 +206,7 @@ const MediaRoom = (() => {
                 // Streams this tab receives, by the worker's name for them, and its senders.
                 carried: new Map(), outs: new Set(), sources: new WeakMap(), sending: { audio: null, video: null },
                 asks: [], asksLeft: ASKS_AT_ONCE, askedAt: performance.now(), count: 0, tries: 0, over: false, blind: 0,
-                arrivedAt: 0, bytes: -1, silentAt: -Infinity, aliveAt: -Infinity, goneAt: -Infinity,
+                theirs: null, answers: null, silentAt: -Infinity, aliveAt: -Infinity, goneAt: -Infinity,
                 looking: false, begun: false, refusals: 0, sendAt: 0, busy: 0, ended: new WeakSet(),
                 turns: Promise.resolve(), again: null, moving: false, movedAt: 0, cuts: [],
             });
@@ -296,8 +298,11 @@ const MediaRoom = (() => {
             return !(this.wants('audio') || this.wants('video')) || Array.from(this.outs).some(connected);
         }
 
-        /** How long nothing has arrived although somebody's sound is on (ms). */
-        get silence() { return this.state === 'on' && this.bytes >= 0 ? performance.now() - this.arrivedAt : 0; }
+        /** How long nothing has arrived although somebody's sound is on, or this page's own was answered (ms). */
+        get silence() {
+            const it = this.theirs || (this.answers && this.answers.came.size ? this.answers : null);
+            return this.state === 'on' && it ? performance.now() - it.at : 0;
+        }
 
         get alive() { return performance.now() - this.aliveAt < 2 * SILENT_AGAIN_MS; }
 
@@ -377,7 +382,7 @@ const MediaRoom = (() => {
         }
 
         isOn() {
-            Object.assign(this, { state: 'on', tries: 0, arrivedAt: performance.now(), bytes: -1 });
+            Object.assign(this, { state: 'on', tries: 0, theirs: null, answers: null });
             this.chooses();
             this.on.changed();
         }
@@ -772,23 +777,43 @@ const MediaRoom = (() => {
             });
         }
 
-        /** Whether anything still comes from the media server, by the browser's own count. */
+        /** This page's own sound on its way out. Also a microphone that is off sends silence. */
+        speaks() {
+            return Array.from(this.outs).find((one) => one.media === 'audio' && one.sender.track);
+        }
+
+        /** Whether anything still comes from the media server. When nobody has a microphone on, that is its answers to
+         *  this page's own sound, which come about twice a second. */
         async arrives() {
             if (this.looking || this.state !== 'on') return;
-            const it = this.sounds();
-            const now = performance.now();
-            if (!it) { Object.assign(this, { arrivedAt: now, bytes: -1 }); return; }
             this.looking = true;
             try {
-                // One receiver's numbers hold those of the whole connection. Of a way that leads nowhere the browser
-                // says now 0 and now what it had counted: only more than ever is an arrival.
-                let bytes = 0;
-                (await it.receiver.getStats()).forEach((s) => {
-                    if (s.type === 'transport' || s.type === 'candidate-pair') bytes += s.bytesReceived || 0;
-                });
-                if (bytes > this.bytes) Object.assign(this, { bytes, arrivedAt: performance.now() });
+                this.theirs = await this.counts(this.theirs, this.sounds());
+                this.answers = await this.counts(this.answers, this.speaks());
             } catch (_) { /* closed meanwhile */ } finally { this.looking = false; }
-            if (performance.now() - this.arrivedAt >= SILENT_MS) this.asksServer();
+            if (this.silence < SILENT_MS) return;
+            this.asksServer();
+            // Often the browser says nothing of another network. While the answers come, it is the only other person
+            // who is gone, else this device's own way. A line asked for in this silence is left alone, since the
+            // client is trying already, and so is a way over which nothing has come yet.
+            const { at, came } = this.answers || {};
+            if (came && came.size && performance.now() - at >= SILENT_MS && askedAt < at) this.renews();
+        }
+
+        /** What the connection of this one brought so far, by the browser's own count, and when it last was more. */
+        async counts(was, it) {
+            if (!it) return null;
+            const all = was || { came: new Map(), at: performance.now() };
+            // One line's numbers hold those of its whole connection. Of a way that leads nowhere the browser says now 0
+            // and now what it had counted: only more than ever is an arrival. Each way is counted by itself, since one
+            // that is given up takes its numbers with it.
+            (await (it.receiver || it.sender).getStats()).forEach((s, id) => {
+                const bytes = s.type === 'transport' || s.type === 'candidate-pair' ? s.bytesReceived || 0 : 0;
+                if (bytes <= (all.came.get(id) || 0)) return;
+                all.came.set(id, bytes);
+                all.at = performance.now();
+            });
+            return all;
         }
 
         /** This device is on another network, or on one again. The client's line to the vault went with the one before,

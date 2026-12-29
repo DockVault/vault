@@ -761,16 +761,17 @@ const talks = async (more) => {
     const line = live.track('ada', it.ada);
     const mine = Array.from(it.room.outs)[0].sender;
     it.from = clock();
-    Object.assign(it, { live, line, mine, flows: true, acks: true, closed: [] });
+    Object.assign(it, { live, line, mine, flows: true, answers: true, closed: [] });
+    mine.back = 0;
     setInterval(() => { if (it.flows) { line.packets += 1; line.bytes += 100; } }, 20);
-    setInterval(() => { if (it.acks) mine.heardAt = clock(); }, 1000);
+    setInterval(() => { if (it.answers) mine.back += 60; }, 500);
     const { close } = WebSocket.prototype;
     WebSocket.prototype.close = function closes() { it.closed.push(clock() - it.from); close.call(this); };
     await goes(2000);
     it.from = clock();
     // This device is on another network: the sound stops, both ways.
-    it.goes = () => { it.flows = false; it.acks = false; };
-    it.comes = () => { it.flows = true; it.acks = true; };
+    it.goes = () => { it.flows = false; it.answers = false; };
+    it.comes = () => { it.flows = true; it.answers = true; };
     it.over = () => live.log.filter((l) => /^line/.test(l));
     return it;
 };
@@ -859,3 +860,130 @@ out([before, entering, waits, lives.length - tries, other.room.state]);""")
     before, entering, waits, more, state = got
     assert before == entering, "the room was entered once more beside the first try"
     assert waits and (more, state) == (1, "on")
+
+
+@pytest.mark.parametrize("off", [False, True], ids=["microphone on", "microphone off"])
+@pytest.mark.parametrize("who, closes", [("this device", 1), ("the other person", 0)])
+def test_silence_that_nobody_told_of_closes_the_line_when_it_is_this_devices_own(who, closes, off):
+    """The browser says nothing of another network. While the media server answers to this page's own sound, it is the
+    only other person who is gone."""
+    got = run(TALKS + f"""
+const it = await talks();
+if ({'true' if off else 'false'}) it.page.off.add('audio');
+it.flows = false;
+it.answers = {'true' if who == 'the other person' else 'false'};
+await goes(13000);
+out([it.closed, it.asked.length, it.over().length]);""")
+    closed, asked, over = got
+    assert asked == 3 and len(closed) == over == closes, got         # once, however long it stays silent
+    assert not closed or 1500 <= closed[0] <= 2000, closed
+
+
+@pytest.mark.parametrize("off", [False, True], ids=["speaks", "is muted too"])
+def test_one_whom_nobody_with_a_microphone_on_is_with_comes_back_as_soon(off):
+    """Nobody else's sound comes that could stop, but the media server's answers do."""
+    calm, closed, asked = run(TALKS + f"""
+const it = await talks();
+it.line.bytes = 1e9;                                            // each connection is counted by itself
+await goes(500);
+it.ada.isMuted = true;
+it.live.says('trackMuted', it.ada, {{ identity: 'ada' }});
+if ({'true' if off else 'false'}) it.page.off.add('audio');
+it.flows = false;
+await goes(20000);
+const calm = [it.closed.length, it.asked.length];
+it.from = clock();
+it.answers = false;
+await goes(4000);
+out([calm, it.closed, it.asked.length]);""")
+    assert calm == [0, 0], "somebody's silence was taken for another network"
+    assert len(closed) == 1 and 1000 <= closed[0] <= 2000 and asked == 1, (closed, asked)
+
+
+def test_a_way_over_which_nothing_has_come_yet_is_not_taken_for_one_that_went():
+    """On a slow network the way for this page's sound takes seconds to come up."""
+    assert run("""
+const it = makes({ silent: () => ({ alive: true, path: 'server' }) });
+it.page.audio = new MediaStreamTrack('audio');
+await it.lists('me', 'ada');
+const [live] = lives;
+const [{ sender }] = Array.from(it.room.outs);
+sender.back = 0;
+await goes(12000);
+const entering = [live.lines.length, it.asked.length, it.room.lost];
+const ada = live.comes('ada', 'microphone');                    // nor is it when somebody else falls silent meanwhile
+live.track('ada', ada);
+await goes(3000);
+entering.push(live.lines.length, it.asked.length);
+ada.isMuted = true;
+live.says('trackMuted', ada, { identity: 'ada' });
+sender.back = 100;
+await goes(1000);
+const stands = live.lines.length;
+await goes(3000);                                               // and now it does go
+out([it.room.state, entering, stands, live.lines.length]);""") == ["on", [1, 0, False, 1, 1], 1, 2]
+
+
+def test_in_a_room_that_is_entered_again_the_silence_before_does_not_count():
+    entered, silence, lost = run(TALKS + """
+const it = await talks();
+it.goes();
+await goes(1000);
+LiveRoom.refuses = true;
+it.live.says('disconnected');
+await goes(12000);
+LiveRoom.refuses = false;
+while (it.room.state !== 'on') await goes(10);
+out([lives.length > 1, it.room.silence, it.room.lost]);""")
+    assert entered and silence < 250 and lost is False, (entered, silence, lost)
+
+
+def test_a_microphone_that_is_gone_is_not_waited_for():
+    """No sound is sent any more, and pictures stop with the camera. So nothing is answered: no sign that the network
+    went."""
+    assert run(TALKS + """
+const it = await talks();
+it.page.video = new MediaStreamTrack('video');
+await goes(1000);
+Array.from(it.room.outs).find((out) => out.media === 'video').sender.back = 5;
+it.ada.isMuted = true;
+it.live.says('trackMuted', it.ada, { identity: 'ada' });
+it.page.audio = null;
+it.goes();
+await goes(15000);
+out([it.closed.length, it.asked.length, it.room.lost]);""") == [0, 0, False]
+
+
+def test_a_sender_that_is_closed_while_it_is_asked_is_no_error_of_the_page():
+    assert run(TALKS + """
+const errors = [];
+process.on('unhandledRejection', (e) => errors.push(e.message));
+const it = await talks();
+it.goes();
+it.mine.getStats = async () => { throw new Error('closed'); };
+await goes(5000);
+out(errors);""") == []
+
+
+def test_in_a_silence_a_line_that_the_client_opened_by_itself_is_left_alone():
+    got = run(TALKS + """
+const it = await talks();
+it.goes();
+await goes(1000);
+it.live.lines[0].ends();                                        // and the client opens another
+await goes(12000);
+out([it.closed.length, it.asked.length, it.over()]);""")
+    assert got == [0, 3, ["line over: given up"]]
+
+
+def test_a_way_that_is_given_up_takes_its_count_with_it_and_the_next_one_counts_at_once():
+    """After another network the sound comes over another way, whose count begins at nothing."""
+    assert run("""
+const { room, asked, lists } = makes({ silent: () => ({ alive: true, path: 'server' }) });
+await lists('me', 'ada');
+const line = lives[0].track('ada', lives[0].comes('ada', 'microphone'));
+line.ways = { old: 0 };
+for (let k = 0; k < 20; k += 1) { line.ways.old += 1000; await goes(250); }
+line.ways = { new: 0 };
+for (let k = 0; k < 20; k += 1) { line.ways.new += 100; await goes(250); }
+out([asked.length, room.lost]);""") == [0, False]
