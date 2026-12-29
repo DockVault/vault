@@ -216,17 +216,18 @@ def test_what_was_copied_while_a_link_was_on_its_way_stays_in_the_clipboard(how)
     """The link is shown, to be copied from there. Copied with the keyboard, or by another button of the page.
     Mutations: the link put into the clipboard all the same; only the keyboard counted: each caught."""
     got = _page("note", COPIED + rf"""
-    const how = {json.dumps(how)}, toCopy = [];
-    global.showLinkToCopy = (url) => toCopy.push(url);
+    const how = {json.dumps(how)}, toCopy = [], why = [];
+    global.showLinkToCopy = (url, because) => {{ toCopy.push(url); why.push(because); }};
     _countCopies();                                     // the browser has its clipboard before the page is loaded
     _showLinkAgain('note', 'one', '/l/'); await rest();
     if (how === 'button') await navigator.clipboard.writeText('words');
     else if (how) document.listeners[how].at(-1)();
-    await go(); out.board = board; out.shown = toCopy;
+    await go(); out.board = board; out.shown = toCopy; out.why = why;
     """)
     link = "https://vault.example/l/of-one"
     if how:
         assert got["board"] == (["words"] if how == "button" else []) and got["shown"] == [link] and not got["said"]
+        assert got["why"] == ["You copied something else meanwhile, and that stays copied."]   # not the browser's doing
     else:
         assert got["board"] == [link] and got["shown"] == [] and got["said"] == ["success: Link copied"]
 

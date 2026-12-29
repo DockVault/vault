@@ -9658,7 +9658,8 @@ function attachTempCredListeners() {
 // emptied whichever way it closes, at a sign-out and by the lock after inactivity.
 let _shownToCopy = null;        // { dialog } while it is open
 
-function showLinkToCopy(url) {
+// `why`: what is said of it first, where it is not the browser that did not copy it.
+function showLinkToCopy(url, why = null) {
     hideShownToCopy();
     const field = _el('input', 'form-control mono');
     field.id = 'to-copy-value'; field.type = 'text'; field.readOnly = true;
@@ -9668,23 +9669,24 @@ function showLinkToCopy(url) {
     field.addEventListener('focus', () => field.select());
     const says = _el('p', 'text-secondary text-sm mt-sm');
     says.setAttribute('role', 'status');
-    const byHand = () => {
+    const byHand = (because) => {
         if (!field.value) return;                   // closed meanwhile
-        says.textContent = 'The browser did not copy it. The link is marked: copy it with your keyboard.';
+        says.textContent = (because || 'The browser did not copy it.')
+            + ' The link is marked: copy it with your keyboard.';
         field.focus();
         field.select();
     };
     const copy = () => {
         if (!navigator.clipboard || !navigator.clipboard.writeText) { byHand(); return; }
         says.textContent = '';
-        navigator.clipboard.writeText(field.value).then(() => { says.textContent = 'Copied.'; }, byHand);
+        navigator.clipboard.writeText(field.value).then(() => { says.textContent = 'Copied.'; }, () => byHand());
     };
     const shown = {};
     shown.dialog = Dialogs.build({ id: 'to-copy-modal', title: 'Link', size: 'sm', body: [field, says],
         actions: [{ label: 'Close' }, { label: 'Copy', primary: true, run: copy }],
         onClose: () => { field.value = ''; if (_shownToCopy === shown) { _shownToCopy = null; zkArmIdleLock(); } } });
     _shownToCopy = shown;
-    byHand();
+    byHand(why);
     zkArmIdleLock();
 }
 
@@ -31508,7 +31510,10 @@ async function _showLinkAgain(kind, id, urlPrefix, keyOf = null) {
     if (keyOf && !key) { showError('Your encryption key was locked. Unlock it and try again.'); return; }
     const url = window.location.origin + urlPrefix + token + (key && '#' + key);
     // What the person copied while this link was on its way stays in the clipboard: the link is then shown to them.
-    if (_timesCopied !== copied) { showLinkToCopy(url); return; }
+    if (_timesCopied !== copied) {
+        showLinkToCopy(url, 'You copied something else meanwhile, and that stays copied.');
+        return;
+    }
     _copyLinkOrShowIt(url, () => newest() && (!keyOf || !!keyOf()));        // not once the key was locked meanwhile
 }
 

@@ -67,6 +67,9 @@ def test_it_is_marked_to_be_copied_and_in_no_message(page: Page, shown):
     page.get_by_role("button", name="Copy", exact=True).click()
     expect(page.locator(SAYS)).to_contain_text("did not copy it")
     assert _marked(page)
+    # Where it was not the browser that did not copy it, that is said instead.
+    page.evaluate("(url) => showLinkToCopy(url, 'Your words stay copied.')", _link(page))
+    expect(page.locator(SAYS)).to_have_text("Your words stay copied. The link is marked: copy it with your keyboard.")
 
 
 def test_an_address_without_https_has_no_clipboard_and_shows_it_too(page: Page, shown):
