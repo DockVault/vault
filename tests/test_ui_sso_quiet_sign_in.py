@@ -394,7 +394,9 @@ def test_five_tabs_opened_at_once_make_one_try_and_all_come_in(page: Page, compa
 
 
 @pytest.mark.parametrize("address", ["/?sso=" + OTHER, "/#sso-error=no_account", "/#reset=" + "a" * 43, "/?invite=" + "a" * 43,
-                                     "/?room_invitation=" + "a" * 43])
+                                     "/?room_invitation=" + "a" * 43],
+                         # A name of its own for each: OTHER is made anew in every run, and a test keeps its name.
+                         ids=["another provider", "a refusal", "a new password", "an invitation", "a room's invitation"])
 def test_a_link_that_brings_its_own_business_makes_no_try(page: Page, company, address):
     _press(page)
     _the_next_day(page)
