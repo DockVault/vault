@@ -53,6 +53,10 @@ ACCOUNT_LIMIT = (60, 60, "rate_limit:call_media_account")
 MAX_DOWN = 1024 * 1024
 
 
+# LiveKit's own words for a call that is over, or not this person's.
+NO_ROOM = "requested room does not exist"
+
+
 class Refused(Exception):
     """A passage not opened, with the status the page's library is told when it asks why."""
 
@@ -357,7 +361,9 @@ def why_refused(call_id: uuid.UUID, request: Request, access_token: Optional[str
             raise Refused(404, group_calls.NOT_FOUND)
         _place(_claims(request, access_token), call_id, _named(access_token)[1])
     except Refused as exc:
-        raise HTTPException(status_code=exc.status, detail=exc.detail) from None
+        # The library takes any other 404 for the word of an older media server and asks again at once, without an end.
+        detail = f"{exc.detail} ({NO_ROOM})" if exc.status == 404 else exc.detail
+        raise HTTPException(status_code=exc.status, detail=detail) from None
     return {"status": "ok"}
 
 

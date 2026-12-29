@@ -10,7 +10,7 @@ from pathlib import Path
 import jwt
 import pytest
 import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from websockets.asyncio.client import connect
@@ -26,6 +26,7 @@ from test_media_passage import SECRET, field
 
 pytestmark = pytest.mark.unit
 
+ROOT = Path(__file__).resolve().parents[1]
 CALL = "11111111-2222-3333-4444-555555555555"
 OFFER = field(1, field(1, b"offer") + field(2, b"v=0"))
 CHROME = "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/151.0.0.0 Safari/537.36"
@@ -212,6 +213,29 @@ def test_a_trickle_no_browser_could_send_ends_the_passage(world):
             assert await closed_with(ws) == r.CLOSE_REFUSED
         await until(lambda: media.got == ["gone"])
     world(test)
+
+
+def test_the_library_is_told_that_the_call_is_not_there_and_does_not_ask_on_and_on(monkeypatch):
+    """Of a 404 without these words LiveKit's client thinks that the server is an older one, and opens the passage again
+    at once, over and over, also while the page has not heard yet that it was taken out."""
+    client = (ROOT / "static/js/vendor/livekit/livekit-client.js").read_text(encoding="utf-8")
+    assert f'includes("{r.NO_ROOM}")' in client, "the client reads other words now: see handleConnectionError"
+    refused = r.Refused(404, group_calls.NOT_FOUND)
+
+    def place(claims, call_id, device):
+        raise refused
+    monkeypatch.setattr(r, "_claims", lambda conn, token: {})
+    monkeypatch.setattr(r, "_place", place)
+    monkeypatch.setattr(ms, "server", lambda settings=None: None)
+    for _ in range(2):                                          # without a media server, and with one
+        with pytest.raises(HTTPException) as why:
+            r.why_refused(CALL, None, "sid.nameA")
+        assert why.value.status_code == 404 and r.NO_ROOM in why.value.detail
+        monkeypatch.setattr(ms, "server", lambda settings=None: ms.Server("127.0.0.1", 1, "vault", SECRET))
+    refused = r.Refused(401, "Not signed in.")
+    with pytest.raises(HTTPException) as why:
+        r.why_refused(CALL, None, "sid.nameA")
+    assert (why.value.status_code, why.value.detail) == (401, "Not signed in.")
 
 
 @pytest.mark.parametrize("at_time", [1, 2])
