@@ -93,6 +93,26 @@ def test_with_no_address_before_the_change_nothing_is_sent(db):
     assert api._self_service_reset_destination(db, carol) is None
 
 
+@pytest.mark.parametrize("made", ["before the change", "after it"])
+def test_for_an_administrators_account_it_goes_to_neither_address(db, made):
+    """The one before may have been mistyped with the account, or be somebody else's: whoever reads it would be an
+    administrator. Once 14 days have passed, or the person changed it themselves, it goes to the account's."""
+    alice, carol = _user(db, "alice", role=RoleEnum.ADMIN), _user(db, "carol", "carol-typo@example.net")
+    if made == "before the change":
+        carol.role = RoleEnum.ADMIN
+    row = _moved(db, carol, alice, "carol-typo@example.net", "carol@example.com", days_ago=2)
+    carol.role = RoleEnum.ADMIN
+    db.commit()
+    assert api._self_service_reset_destination(db, carol) is None
+    row.applied_at = cc.utcnow() - timedelta(days=15)
+    db.commit()
+    assert api._self_service_reset_destination(db, carol) == ("carol@example.com", "")
+    row.applied_at = cc.utcnow() - timedelta(days=2)
+    carol.email = "carol-chose@example.com"
+    db.commit()
+    assert api._self_service_reset_destination(db, carol) == ("carol-chose@example.com", "")
+
+
 def test_an_administrators_email_change_keeps_the_address_before_and_after(db, monkeypatch):
     # The route's own code: the first change in the window is made and recorded with both addresses.
     alice, carol = _user(db, "alice", role=RoleEnum.ADMIN), _user(db, "carol", "carol@example.com")

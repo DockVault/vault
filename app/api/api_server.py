@@ -8261,7 +8261,11 @@ def _self_service_reset_destination(db: Session, user):
     None too for an address the account itself changed to while somebody else may have known its password
     (app/core/unproven_address.py), and for the days after an administrator corrected such a one: that change says
     nothing of whose the mailbox is, before or after. Whoever asks is answered as always, and an administrator hands
-    the person a link."""
+    the person a link.
+
+    None too, in those 14 days, for the account of an administrator: the address before may have been mistyped when
+    the account was made, or never have been the person's, and whoever reads it would be an administrator then.
+    Another administrator hands them a link, or the server's operator."""
     from app.core import credential_changes as cc
     from app.core import unproven_address
     if unproven_address.no_link_by_mail(user):
@@ -8272,7 +8276,7 @@ def _self_service_reset_destination(db: Session, user):
     latest = (moves[-1].payload or {})
     if "new_email" in latest and (latest.get("new_email") or "").lower() != (user.email or "").strip().lower():
         return (user.email or "").strip(), ""
-    if any((move.payload or {}).get("old_unproven") for move in moves):
+    if holds_admin_role(user) or any((move.payload or {}).get("old_unproven") for move in moves):
         return None
     previous = ((moves[0].payload or {}).get("previous_email") or "").strip()
     if not previous:
