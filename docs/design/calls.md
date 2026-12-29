@@ -767,6 +767,8 @@ quarters of the time or more, five frames of sound (a tenth of a second) took up
 The browser throws away what it had made and not handed to the worker yet, and has counted it. So the track comes off
 first, and the line ends once nothing new came for a moment and the numbers are the same: about a tenth of a second,
 some seconds on a very slow device. After eight seconds without that the call ends as one that stopped on this device.
+The track stays off such a line until the line is to send again: put back on a moment before the line has ended, it has
+Firefox make one more picture, which is counted and thrown away, and the call would end with the alarm.
 
 *A device that is too slow.* When pictures that came before the last time still wait to be sealed, four times in a row,
 or the worker's thread gives no answer twice, the call ends as one that stopped on this device, and never with the

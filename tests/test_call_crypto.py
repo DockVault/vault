@@ -461,7 +461,7 @@ const context = vm.createContext({
 vm.runInContext(fs.readFileSync('static/js/call_crypto.js', 'utf8'), context);
 const { Seal } = window.CallCrypto;
 const line = (kind) => ({
-    receiver: { track: { kind } }, setCodecPreferences() {},
+    receiver: { track: { kind } }, setCodecPreferences() {}, direction: 'sendrecv',
     sender: {
         track: null, active: true, async replaceTrack(track) { out.on.push([kind, track]); },
         getStats: async () => new Map(
@@ -501,6 +501,7 @@ seal.frames = { worker: {}, tell: async (m) => {
     const doing = {
         carry: () => link.carry(), flow: () => link.flow(), beat: () => seal.beat(),
         unlock: () => link.unlock(new Uint8Array(32), 'them'), put: (...what) => link.put(...what),
+        opens: () => { lines[1].direction = 'sendrecv'; },
         even: (sdp) => { pc.currentRemoteDescription = { sdp }; },
         // The second wish comes while the first is still being carried out.
         twice: async (one, two) => {
@@ -517,7 +518,11 @@ seal.frames = { worker: {}, tell: async (m) => {
             needs = ms;
             looks = 0;
             const from = clock;
-            await link.empties(kind);
+            const done = link.empties(kind);
+            // A beat falls into it, as the page has not ended the line yet.
+            link.behind([]);
+            await done;
+            lines[1].direction = 'recvonly';
             numbers = [];
             out.emptied.push([looks, clock - from]);
         },
@@ -556,9 +561,14 @@ def test_a_line_of_pictures_ends_only_once_all_that_was_made_of_it_has_come_to_t
 
     out = _link(empties((7, 5), (8, 6), (9, 8), (9, 9)), ["beat"])
     assert out["emptied"] == [[5, 200]] and out["said"] == []
-    # It is off meanwhile, and the next beat puts it on again when the line goes on.
-    assert out["on"][-2:] == [["video", None], ["video", "cam"]] and out["stands"][-2:] == [False, True]
-    assert out["shows"] == [False, True]
+    # It stays off, although the page still wants the camera on it and a beat came as it ended: of a track put back on
+    # before the line has ended, Firefox makes one more picture, counts it and throws it away.
+    assert out["on"][-2:] == [["video", "cam"], ["video", None]] and out["stands"][-2:] == [True, True]
+    assert out["shows"] == [False]
+    # The line is to send again: the next beat puts the track back on.
+    out = _link(empties((9, 9)), ["beat"], ["opens"], ["beat"])
+    assert out["on"][-2:] == [["video", None], ["video", "cam"]] and out["stands"][-3:] == [True, False, True]
+    assert out["shows"] == [False, True] and out["said"] == []
     # Nothing on its way.
     assert _link(empties((9, 9)))["emptied"] == [[3, 100]]
     # A device that needs half a second for a picture: the browser counts the last ones only then.

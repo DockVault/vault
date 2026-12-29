@@ -425,11 +425,13 @@
             return this.settle(kind);
         }
 
-        /** Whether the page's last wish for this line is on its sender, and the worker goes by it. */
+        /** Whether the page's last wish for this line is on its sender, and the worker goes by it. Nothing is to be on
+         *  a line that was emptied to end, until it is to send again. */
         stands(kind) {
             const want = this.wants[kind];
             const it = this.carried.get(kind);
-            return !want || !it || (it.now === want && this.known(kind, want.source));
+            return !want || !it || (it.emptied && it.transceiver.direction === 'recvonly')
+                || (it.now === want && this.known(kind, want.source));
         }
 
         known(kind, source) {
@@ -464,14 +466,17 @@
             return done;
         }
 
-        /** Before a line of pictures ends: its track comes off, and what was made of it goes to the worker. If the line
-         *  goes on after all, the next beat puts the track back on. */
+        /** Ends a line of pictures: its track comes off, what was made of it goes to the worker, and only then it is to
+         *  send no more. All in one turn: a beat that puts the track back on in between has pictures made that the
+         *  browser counts and throws away. If the line is to send again, the next beat puts the track back on. */
         empties(kind) {
             this.turns = this.turns.then(async () => {
                 const it = this.carried.get(kind);
                 if (this.over || !it) return;
                 it.now = null;
                 await this.seal.empties(this, it.transceiver.sender, this.stream(kind, 'send'));
+                it.emptied = true;
+                it.transceiver.direction = 'recvonly';
             }).catch(() => {});
             return this.turns;
         }
