@@ -30,13 +30,13 @@ from test_ui_group_calls_setup import _connected_within, _join_button, _team
 
 pytestmark = pytest.mark.ui
 
-# The readings the test gives, as a report. How much this browser sent stays its own number: the page holds that against
-# what was sealed (static/js/call_crypto.js), and ends the call when more left than that.
+# The readings the test gives, as a report. How much this browser sent, and when it counted that, stays its own: the
+# page holds it against what was sealed (static/js/call_crypto.js), and ends the call when more left than that.
 REPORT = """const own = async (pc, real, fake) => {
         const sent = {};
         (await real.call(pc)).forEach((s) => { if (s.type === 'outbound-rtp') sent[s.kind] = s; });
-        return new Map(fake.map((s) => [s.id, s.type !== 'outbound-rtp' ? s
-            : { ...s, framesSent: (sent[s.kind] || {}).framesSent || 0, bytesSent: (sent[s.kind] || {}).bytesSent || 0 }]));
+        const its = ({ framesSent = 0, bytesSent = 0, timestamp } = {}) => ({ framesSent, bytesSent, timestamp });
+        return new Map(fake.map((s) => [s.id, s.type !== 'outbound-rtp' ? s : { ...s, ...its(sent[s.kind]) }]));
     };"""
 
 # The page's own readings, replaced by the test's once it gives some (window.__stats: readings, or a function giving

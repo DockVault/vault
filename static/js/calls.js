@@ -1366,7 +1366,9 @@
         for (const t of pc.getTransceivers()) {
             const picture = t.receiver.track.kind === 'video';
             if (t.sender.setStreams) t.sender.setStreams(picture ? call.local : call.voice);
-            t.direction = picture && !pictureAllowed() ? 'recvonly' : 'sendrecv';
+            const ends = picture && !pictureAllowed();
+            if (ends && /^send/.test(t.currentDirection || '')) await wire.empties('video');
+            t.direction = ends ? 'recvonly' : 'sendrecv';
         }
         await pc.setLocalDescription(await pc.createAnswer());
         const sdp = ownText(wire);

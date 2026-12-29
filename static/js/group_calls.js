@@ -634,11 +634,13 @@
             },
             async open(peer, sdp) {
                 await readPictures(call, sdp);
-                peer.pc.getTransceivers().forEach((t) => {
+                for (const t of peer.pc.getTransceivers()) {
                     const picture = t.receiver.track.kind === 'video';
                     if (t.sender.setStreams) t.sender.setStreams(picture ? call.local : call.voice);
-                    t.direction = picture && !pictureAllowed() ? 'recvonly' : 'sendrecv';
-                });
+                    const ends = picture && !pictureAllowed();
+                    if (ends && /^send/.test(t.currentDirection || '')) await peer.link.empties('video');
+                    t.direction = ends ? 'recvonly' : 'sendrecv';
+                }
             },
             outgoing: () => ({
                 audio: call.local.getAudioTracks()[0] || null, video: outgoingPicture(call),

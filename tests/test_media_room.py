@@ -510,6 +510,78 @@ out([outs, says, strange, screen, stops, live.log.includes('replace')]);""")
     assert stops == ["alarm"] and not replaced
 
 
+def test_whoever_ends_a_line_of_pictures_its_last_ones_go_through_the_worker_first():
+    """The browser throws away what it still has when a line ends, after it had counted it as sent: the numbers would
+    never fit again, and an honest call would end with an alarm. LiveKit ends lines by itself as well, when a screen is
+    no longer shown and when the vault allows no pictures any more."""
+    got = run("""
+const { room, page, seal, lists } = makes();
+Object.assign(page, { audio: new MediaStreamTrack('audio'), video: new MediaStreamTrack('video') });
+await lists('me');
+const [live] = lives;
+let empty;
+seal.empties = async (link, sender, stream) => {
+    live.log.push(`empties ${stream} ${link === room} ${sender === senders.video}`);
+    await new Promise((go) => { empty = go; });
+};
+const senders = {};
+const on = () => ['audio', 'video'].forEach((kind) => {
+    senders[kind] = room.sending[kind].pub.track.sender;
+    senders[kind].transport = { state: 'connected' };
+});
+on();
+const seen = [];
+const ends = async (how) => {
+    live.log.length = 0;
+    const done = how();
+    await quiet();
+    seen.push([...live.log]);
+    empty();
+    await done;
+    await quiet();
+    seen.push([...live.log]);
+};
+await ends(() => { page.video = null; return room.sends(); });
+// By LiveKit itself; the page publishes again what it still wants.
+page.video = new MediaStreamTrack('video');
+await room.sends();
+on();
+await ends(() => live.localParticipant.unpublishTrack(room.sending.video.pub.track));
+await room.sends();
+// Sound is counted by the browser only once it came back from the worker. Of a connection that is gone nothing goes.
+on();
+live.log.length = 0;
+await live.localParticipant.unpublishTrack(room.sending.audio.pub.track);
+senders.video.transport = { state: 'closed' };
+await live.localParticipant.unpublishTrack(room.sending.video.pub.track);
+out([...seen, live.log]);""")
+    first, ended, second, again, rest = got
+    assert first == ["empties room 1 out 2 true true"] and ended == [*first, "unpublish video"]
+    assert second == ["empties room 1 out 3 true true"] and again == [*second, "unpublish video"]
+    assert rest == ["unpublish audio", "unpublish video"]
+
+
+def test_what_the_browser_sent_is_said_line_by_line_and_without_the_worker_as_too_much():
+    got = run("""
+const { room, page, lists } = makes();
+Object.assign(page, { audio: new MediaStreamTrack('audio'), video: new MediaStreamTrack('video') });
+await lists('me');
+const says = (sender, more) => { sender.getStats = async () => new Map([['o', { type: 'outbound-rtp', ...more }]]); };
+const [sound, picture] = Array.from(room.outs, (out) => out.sender);
+says(sound, { bytesSent: 900, retransmittedBytesSent: 90, timestamp: 1 });
+says(picture, { bytesSent: 90000, framesSent: 7, timestamp: 2 });
+const seen = [await room.sent()];
+picture.transform = null;
+seen.push((await room.sent()).map(({ n }) => String(n)));
+sound.getStats = async () => { throw new Error('closed'); };
+seen.push(await room.sent());
+room.state = 'again';
+seen.push(await room.sent());
+out(seen);""")
+    assert got == [[{"stream": "room 1 out 1", "media": "audio", "n": 810, "at": 1},
+                    {"stream": "room 1 out 2", "media": "video", "n": 7, "at": 2}], ["810", "Infinity"], None, []]
+
+
 def test_a_room_that_is_not_marked_as_encrypted_ends_the_call():
     assert run("""
 LiveRoom.encrypts = false;

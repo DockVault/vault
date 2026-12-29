@@ -47,8 +47,8 @@
  *                                                    the connection still says so
  *     forget  stream | line                          that stream or that line is over; its keys go
  *     alive                                          a sign of life, with the counts of every stream: how many frames
- *                                                    were sealed or opened, their bytes as sent, and why others were
- *                                                    dropped
+ *                                                    were sealed or opened, their bytes as sent, why others were
+ *                                                    dropped, and how many pictures to be sent have come so far
  *
  * What it sends by itself: 'opened' (the first frame of a stream opened, or its source changed), 'paused' and
  * 'resumed' (sending stopped for want of a new secret, and went on), 'newer' (a frame carries a number above that of
@@ -630,7 +630,7 @@ const CallFrames = (() => {
                 || (sends && source !== null && !SOURCES_OF[media].includes(SOURCES[source]))
                 || (!sends && line !== null && !isName(from))) throw new Refusal('malformed');
             const stream = this.streams.get(id) || {
-                id, side, media, sealed: 0, opened: 0, bytes: 0, spent: 0, dropped: {},
+                id, side, media, came: 0, sealed: 0, opened: 0, bytes: 0, spent: 0, dropped: {},
                 asked: -Infinity, even: { said: false, size: 0, count: 0, off: false },
             };
             if (stream.side !== side || stream.media !== media) throw new Refusal('another stream');
@@ -663,7 +663,8 @@ const CallFrames = (() => {
             const out = {};
             for (const [id, s] of this.streams) {
                 out[id] = {
-                    sealed: s.sealed, opened: s.opened, bytes: s.bytes, dropped: { ...s.dropped }, spent: s.spent,
+                    came: s.came, sealed: s.sealed, opened: s.opened, bytes: s.bytes, dropped: { ...s.dropped },
+                    spent: s.spent,
                     shows: s.side === 'receive' && s.shows !== null ? SOURCE_NAMES[s.shows] || null : null,
                 };
             }
@@ -787,6 +788,16 @@ const CallFrames = (() => {
                     Promise.resolve(transformer[name]()).catch(() => {});
                 } catch (e) { /* the next picture asks again */ }
             };
+            // A browser counts a picture as sent when it was made, before this worker has it. So each picture that is
+            // to be sent is taken and counted the moment it comes, and waits for its turn here. Then a picture that
+            // only the browser counted went another way, however slowly this device seals. Of everything else one
+            // frame at a time is taken, and the browser keeps the others.
+            const comes = () => {
+                const stream = this.streams.get(id);
+                if (!stream || stream.side !== 'send' || stream.media !== 'video') return 1;
+                stream.came += 1;
+                return 0;
+            };
             const each = new TransformStream({
                 transform: async (frame, controller) => {
                     const started = performance.now();
@@ -817,7 +828,7 @@ const CallFrames = (() => {
                         else if (stream.whole && !['repeat', 'old', 'empty'].includes(made)) stream.lost = true;
                     }
                 },
-            });
+            }, { highWaterMark: 1, size: comes });
             const over = () => this.post({ op: 'ended', stream: id });
             return transformer.readable.pipeThrough(each).pipeTo(transformer.writable).then(over, over);
         }

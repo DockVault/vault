@@ -938,6 +938,84 @@ def test_one_frame_in_a_hundred_past_the_worker_ends_the_call(two):
     _ended_by_the_other(b)
 
 
+# A device on which each picture is sealed 400 ms after it was made: a few are on their way at any time, and none is
+# sent any other way. With ``self.__past`` said, the next picture goes past the worker, as the camera gave it.
+SEALS_LATE = """
+;(() => {
+    const real = self.onrtctransform;
+    const made = [];
+    let past = false;
+    self.__late = () => new Promise((go) => { setTimeout(go, made.shift() + 400 - performance.now()); });
+    const hears = self.onmessage;
+    self.onmessage = (event) => { if (event.data.op === 'past') past = true; else hears(event); };
+    self.onrtctransform = (event) => {
+        const t = event.transformer;
+        if (!t.options.stream.endsWith(' send video')) { real(event); return; }
+        const sealed = new TransformStream();
+        const writer = t.writable.getWriter();
+        const reader = sealed.readable.getReader();
+        const go = () => reader.read().then(({ value, done }) => { if (!done) { writer.write(value); go(); } });
+        go();
+        const comes = new TransformStream({ transform(frame, controller) {
+            if (past) { past = false; writer.write(frame); return; }
+            made.push(performance.now());
+            controller.enqueue(frame);
+        } });
+        real({ transformer: {
+            options: t.options, readable: t.readable.pipeThrough(comes), writable: sealed.writable,
+            generateKeyFrame: (...a) => t.generateKeyFrame(...a),
+        } });
+    };
+})();
+"""
+LOOK = """async () => {
+    const { wire, seal } = window.Calls._state.call;
+    let sent = 0;
+    for (const s of (await wire.pc.getStats()).values()) if (s.type === 'outbound-rtp') sent += s.framesSent || 0;
+    const { streams } = await seal.frames.tell({ op: 'alive' });
+    return { sent, sealed: streams[wire.stream('video', 'send')].sealed };
+}"""
+
+
+def _seals_late():
+    text = cp.WORKER.read_text(encoding="utf-8")
+    seals = "            const sealed = await sealWith(key, counter, plain, metadataOf(clear));\n"
+    assert text.count(seals) == 1
+    return text.replace(seals, "            if (stream.media === 'video') await self.__late();\n" + seals) + SEALS_LATE
+
+
+def test_a_device_that_seals_late_stays_in_the_call(two):  # noqa: F811
+    """A browser counts a picture as sent when it was made: here there are more of them than were sealed at every look,
+    and nothing went out unsealed. That is no alarm."""
+    a, b, cid = two({"worker": _seals_late()})
+    cp.call(a, b, cid, kind="video", key="accept-video")
+    waiting = []
+    for _ in range(24):
+        a.wait_for_timeout(500)
+        assert a.evaluate("() => window.Calls.inCall()"), f"the call ended after {len(waiting) / 2} s"
+        look = a.evaluate(LOOK)
+        waiting.append(look["sent"] - look["sealed"])
+    print("pictures on their way:", waiting)
+    assert min(waiting[2:]) > 0, "the device was not slow"
+    assert b.evaluate("() => { const v = document.querySelector('.call-remote-video'); return v.videoWidth > 0; }")
+    for page in (a, b):
+        cp.encrypted(page)
+    assert _of_the_page(two.errors) == [], two.errors
+
+
+def test_one_picture_past_the_worker_ends_the_call_also_on_a_device_that_seals_late(two):  # noqa: F811
+    a, b, cid = two({"worker": _seals_late()})
+    cp.call(a, b, cid, kind="video", key="accept-video")
+    a.wait_for_timeout(5000)
+    look = a.evaluate(LOOK)
+    assert look["sent"] > look["sealed"], "the device was not slow"
+    since = time.monotonic()
+    a.evaluate("() => window.Calls._state.call.seal.frames.worker.postMessage({ op: 'past' })")
+    _ended(a, "alarm", "The call ended: somebody outside it could have heard a part of it. Call again.", timeout=15000)
+    print(f"found after {time.monotonic() - since:.1f} s")
+    _ended_by_the_other(b)
+
+
 NO_TRANSFORM = "delete window.RTCRtpScriptTransform;"
 UNSUPPORTED = ("This browser can't make encrypted calls. Use Chrome or Edge 141, Firefox 142 or Safari 15.4, or newer. "
                "You can still chat here.")

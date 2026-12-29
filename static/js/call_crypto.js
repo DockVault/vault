@@ -12,9 +12,9 @@
  *   else, another codec than Opus and VP8 included, is refused before the browser sees it (fits).
  * - How loud a person speaks does not go along in a header that others on the way can read (taken).
  * - What arrives is played only once a frame of it opened, and is a camera or a screen by what its seal says.
- * - Every two seconds the browser's count of what it sent is held against the worker's count of what it sealed, and the
- *   worker is asked for a sign of life. If the browser sent more, or the worker is silent twice, every track comes off
- *   and the call ends.
+ * - Every two seconds the browser's count of what it sent is held against the worker's count of what came to it, and
+ *   the worker is asked for a sign of life. If the browser sent more, or the worker is silent twice, every track comes
+ *   off and the call ends.
  *
  * There is no other kind of call. A page that cannot make one like this makes none and says why: lacks() for what is
  * known at once (a file that is missing, a browser that has no way to put a worker in front of what it sends), and
@@ -24,7 +24,7 @@
     'use strict';
 
     const VERSION = 1;                                              // of the calls' encryption, said to the vault
-    const WORKER = '/static/js/call_frames.worker.js?h=b2790d8cd3d9ad24';
+    const WORKER = '/static/js/call_frames.worker.js?h=cbd7c6b39524161f';
     const WRITTEN_FOR = Object.freeze({ format: 1, messages: 1 });  // of the worker's file
 
     // How often the counts are compared and the worker is asked for a sign of life, and how long its answer may take.
@@ -36,11 +36,25 @@
     // asked for again. After so many beats in a row without it the call ends: nobody speaks for long to somebody who
     // hears nothing, and no call goes on for long without its counts.
     const BEHIND_AT_MOST = 4;
-    // Firefox counts a picture as sent when it was made, a moment before the worker has it. So numbers that do not fit
-    // are looked at again this many times: a picture on its way fits soon, one that went past the worker never does.
-    // Every beat compares again, for as long as the call lasts.
+    // A browser counts a picture as sent when it was made, a moment before the worker has it. So numbers that do not
+    // fit are looked at again soon: with a picture on its way they fit at one of the next looks, and after one that
+    // went past the worker they never do again. After so many looks that show more than the worker ever had, the call
+    // ends with an alarm. Where the page is too slow to tell, it ends after this time, and so many looks at least, as
+    // for a worker that does not answer. Every beat compares again, for as long as the call lasts.
     const LOOKS = 8;
     const LOOK_MS = 150;
+    const DOUBT_MS = 10000;
+    const DOUBT_LOOKS = 4;
+    // Sound past the worker shows at some looks only. What was seen counts until so many looks in a row have fitted.
+    const FORGETS = 100;
+    // The last pictures of a line that is to end: how often they are looked for, for how long none may have come, which
+    // is also four times what the browser needs for one, and when a device is too slow for this.
+    const EMPTY_LOOK_MS = 50;
+    const EMPTY_QUIET_MS = 100;
+    const EMPTY_MS = 8000;
+    // Until the browser has counted anew it is asked again after this pause, and not more often than this.
+    const COUNT_MS = 10;
+    const COUNTS_AT_MOST = 20;
     // A timer this late was held up by a page that slept, and says nothing about the worker.
     const LATE_MS = 1000;
     // The first answer waits for the file, over whatever network there is. While a connection is made nothing is sent
@@ -238,6 +252,67 @@
 
     // ---------------------------------------------------------------- one connection
 
+    /** Whether the browser sent more on this line than the worker had by these counts of it. The browser counts sound
+     *  once the worker let it out, and a picture before the worker has it. */
+    function past(line, streams) {
+        const had = streams[line.stream];
+        return line.n > ((had && had[line.media === 'audio' ? 'bytes' : 'came']) || 0);
+    }
+
+    /** What the looks at one connection's numbers have shown so far. */
+    class Doubts {
+        constructor() { Object.assign(this, { open: false, from: 0, looks: 0, more: 0, sound: 0, fine: 0 }); }
+
+        /** One look: what the browser sent on each line ([{ stream, media, n, before }], ``before`` with the worker's
+         *  counts from the moment the browser was asked), and the worker's counts from after it had answered. Gives why
+         *  the call must end, or null. */
+        look(sent, after) {
+            const more = sent.filter((line) => past(line, after));
+            const sound = more.some((line) => line.media === 'audio');
+            // Sound on its way from the worker can hide a little that went past it, at most looks when the device is
+            // slow: one look that fits proves nothing of it.
+            this.sound = sound ? this.sound + 1 : this.sound;
+            // Every picture the browser had counted had come when it was asked: none went another way.
+            if (sound || sent.some((line) => line.media === 'video' && past(line, line.before))) {
+                this.fine = 0;
+                return this.none(more.length > 0);
+            }
+            this.open = false;
+            this.fine += 1;
+            if (this.fine >= FORGETS) this.sound = 0;
+            return null;
+        }
+
+        /** One look without numbers that fit; ``more``: the browser sent more than the worker had by then. Without
+         *  numbers at all it says nothing, but a doubt stays one. */
+        none(more = null) {
+            if (more === null && !this.open) return null;
+            if (!this.open) Object.assign(this, { open: true, from: performance.now(), looks: 0, more: 0 });
+            this.looks += 1;
+            if (more) this.more += 1;
+            if (Math.max(this.more, this.sound) >= LOOKS) return 'alarm';
+            return this.looks >= DOUBT_LOOKS && performance.now() - this.from >= DOUBT_MS ? 'worker' : null;
+        }
+    }
+
+    /** How many ms the browser needed for each picture of this sender. */
+    async function pace(sender) {
+        let ms = 0;
+        (await sender.getStats()).forEach((s) => {
+            if (s.type === 'outbound-rtp' && s.framesEncoded) ms = 1000 * (s.totalEncodeTime || 0) / s.framesEncoded;
+        });
+        return ms;
+    }
+
+    /** Turns the pictures of a sender on or off. With its track taken off alone, Firefox goes on sending the last one,
+     *  once a second. */
+    async function shows(sender, on) {
+        const all = sender.getParameters();
+        const other = (all.encodings || []).filter((one) => (one.active !== false) !== on);
+        other.forEach((one) => { one.active = on; });
+        if (other.length) await sender.setParameters(all);
+    }
+
     let links = 0;
 
     /** One direct connection to one other tab, whose sound and pictures go through the call's worker. */
@@ -379,6 +454,7 @@
                     if (this.over) return;
                     await sender.replaceTrack(want.track);
                     if (this.over) { sender.replaceTrack(null).catch(() => {}); return; }
+                    if (want.track) await shows(sender, true);
                     it.now = want;
                 }
                 // The source of the track that is on, also when the page wants another one by now.
@@ -386,6 +462,18 @@
             });
             this.turns = done.catch(() => {});
             return done;
+        }
+
+        /** Before a line of pictures ends: its track comes off, and what was made of it goes to the worker. If the line
+         *  goes on after all, the next beat puts the track back on. */
+        empties(kind) {
+            this.turns = this.turns.then(async () => {
+                const it = this.carried.get(kind);
+                if (this.over || !it) return;
+                it.now = null;
+                await this.seal.empties(this, it.transceiver.sender, this.stream(kind, 'send'));
+            }).catch(() => {});
+            return this.turns;
         }
 
         /** One beat: tries again whatever is wanted and is not on its way. True when that, or the browser's own count
@@ -408,8 +496,9 @@
                     .every((c) => CODECS[kind].includes(String(c.mimeType).split('/').pop().toLowerCase()))));
         }
 
-        /** What the browser says it sent: the bytes of the sound without what was sent again, and the pictures. Null
-         *  when it says nothing in time. */
+        /** What the browser says it sent on each line, and when it counted it (``at``): of the sound its bytes, without
+         *  what was sent again, and of the pictures how many. Null when it says nothing in time. The browser is asked
+         *  before this returns. */
         async sent() {
             let timer = null;
             const late = new Promise((done) => { timer = setTimeout(() => done(null), ANSWER_MS); });
@@ -417,22 +506,16 @@
             const report = await Promise.race([read, late]);
             clearTimeout(timer);
             if (!report) return null;
-            const out = { bytes: 0, pictures: 0 };
+            const out = { audio: 0, video: 0 };
+            let at = null;
             report.forEach((s) => {
                 if (s.type !== 'outbound-rtp') return;
-                if (s.kind === 'audio') out.bytes += (s.bytesSent || 0) - (s.retransmittedBytesSent || 0);
-                else if (s.kind === 'video') out.pictures += s.framesSent || 0;
+                at = s.timestamp;
+                if (s.kind === 'audio') out.audio += (s.bytesSent || 0) - (s.retransmittedBytesSent || 0);
+                else if (s.kind === 'video') out.video += s.framesSent || 0;
             });
-            return out;
-        }
-
-        /** Whether the browser sent more than the worker let out. ``sent`` was read before ``streams``. */
-        leaks(sent, streams) {
-            const sound = streams[this.stream('audio', 'send')];
-            const picture = streams[this.stream('video', 'send')];
-            // A browser counts a picture as sent before the worker drops it.
-            const seen = picture ? Object.values(picture.dropped).reduce((sum, n) => sum + n, picture.sealed) : 0;
-            return sent.bytes > (sound ? sound.bytes : 0) || sent.pictures > seen;
+            return Object.keys(out)
+                .map((kind) => ({ stream: this.stream(kind, 'send'), media: kind, n: out[kind], at }));
         }
 
         /** How many readings in a row sound came of which nothing opened. */
@@ -479,7 +562,10 @@
             const why = lacks();
             if (why) throw new CannotCall(why);
             const seal = new Seal();
-            Object.assign(seal, { on: on || {}, links: new Set(), tab: null, over: false, missed: 0, timer: null });
+            Object.assign(seal, {
+                on: on || {}, links: new Set(), tab: null, over: false, missed: 0, timer: null, came: new Map(),
+                slow: 0,
+            });
             let broke = null;
             const broken = new Promise((done) => { broke = () => done(null); });
             seal.frames = new Frames({
@@ -539,38 +625,107 @@
             if (this.over || this.beating) return;
             this.beating = true;
             try {
-                // The browser's numbers first: what goes out in between is then on the worker's side.
-                const all = await Promise.all(Array.from(this.links, async (link) => [link, await link.sent()]));
-                const answer = await this.frames.tell({ op: 'alive' });
-                if (this.over) return;
-                const alive = !!answer && answer.ok;
-                this.missed = alive ? 0 : this.missed + 1;
-                if (this.missed >= MISSED_AT_MOST) { this.trouble('worker'); return; }
-                if (!alive) return;
-                for (const [link, sent] of all) {
-                    if (link.over) continue;
-                    if (link.behind(sent)) { this.trouble('worker'); return; }
-                    const leaks = sent && link.leaks(sent, answer.streams);
-                    if (leaks && await this.leaking(link)) { this.trouble('alarm'); return; }
-                    const times = link.deaf(answer.streams);
-                    if (this.on.deaf) this.on.deaf(link, times);
+                for (let again = await this.look(true); again && !this.over; again = await this.look(false)) {
+                    await new Promise((go) => { setTimeout(go, LOOK_MS); });
                 }
             } finally {
                 this.beating = false;
             }
         }
 
-        /** Whether the numbers still do not fit at every one of these looks. */
-        async leaking(link) {
-            for (let n = 0; n < LOOKS; n += 1) {
-                await new Promise((go) => { setTimeout(go, LOOK_MS); });
+        /** Holds the numbers of every connection against each other once. True when some do not fit, and are to be
+         *  looked at again soon. ``first``: the first look of a beat, which sees to everything else as well. */
+        async look(first) {
+            const links = Array.from(this.links);
+            const sent = await this.counted(links);
+            const after = sent && await this.frames.tell({ op: 'alive' });
+            if (this.over) return false;
+            const alive = !!after && after.ok;
+            this.missed = alive ? 0 : this.missed + 1;
+            const ends = (why) => { this.trouble(why); return false; };
+            if (this.missed >= MISSED_AT_MOST || (first && alive && this.waits(after.streams))) return ends('worker');
+            let again = false;
+            for (const [i, link] of links.entries()) {
+                if (link.over) continue;
+                if (first && alive && link.behind(sent[i])) return ends('worker');
+                if (!link.doubts) link.doubts = new Doubts();
+                const why = alive && sent[i] ? link.doubts.look(sent[i], after.streams) : link.doubts.none();
+                if (why) return ends(why);
+                again = again || link.doubts.open;
+                if (first && alive) {
+                    const times = link.deaf(after.streams);
+                    if (this.on.deaf) this.on.deaf(link, times);
+                }
+            }
+            return again;
+        }
+
+        /** What the browser counted on every connection, each line with what the worker had in the moment in which the
+         *  browser was asked (``before``): it answers after all that had come before the question, however slow it is.
+         *  A browser may say again what it said a moment ago (Chromium does for 50 ms, whoever asked), and a picture
+         *  past the worker would hide behind one that came since. So it is asked until it has counted anew. Null when
+         *  the worker does not answer; for a connection null when the browser does not. */
+        async counted(links) {
+            const first = new Map();        // the worker's name for a line -> when the browser had counted it
+            const lines = links.map(() => new Map());
+            let open = links.map((_, i) => i);
+            for (let n = 0; n < COUNTS_AT_MOST && open.length && !this.over; n += 1) {
+                if (n) await new Promise((go) => { setTimeout(go, COUNT_MS); });
+                const asked = this.frames.tell({ op: 'alive' });
+                const said = await Promise.all(open.map((i) => links[i].sent()));
+                const before = await asked;
+                if (!before || !before.ok) return null;
+                open = open.filter((i, k) => {
+                    if (!said[k]) { lines[i] = null; return false; }
+                    const old = said[k].filter((line) => {
+                        if (lines[i].has(line.stream)) return false;
+                        const anew = !line.n || line.n === Infinity
+                            || (first.has(line.stream) && first.get(line.stream) !== line.at);
+                        if (anew) lines[i].set(line.stream, { ...line, before: before.streams });
+                        else first.set(line.stream, line.at);
+                        return !anew;
+                    });
+                    return old.length > 0;
+                });
+            }
+            open.forEach((i) => { lines[i] = null; });
+            return lines.map((all) => all && Array.from(all.values()));
+        }
+
+        /** Takes the track off a sender whose line is to end, and waits for the pictures it still has: ended at once,
+         *  the browser throws away what it has already counted as sent, and the numbers would never fit again.
+         *  ``stream``: the worker's name for this sender. */
+        async empties(link, sender, stream) {
+            await sender.replaceTrack(null);
+            await shows(sender, false).catch(() => {});
+            const quiet = Math.max(EMPTY_QUIET_MS, 4 * await pace(sender).catch(() => 0));
+            const from = performance.now();
+            let since = from;
+            let was = null;
+            while (!this.over && !link.over) {
                 const sent = await link.sent();
                 const answer = await this.frames.tell({ op: 'alive' });
-                // A worker or a browser that says nothing is the next beat's matter.
-                if (this.over || link.over || !sent || !answer || !answer.ok) return false;
-                if (!link.leaks(sent, answer.streams)) return false;
+                const line = sent && sent.find((one) => one.stream === stream);
+                if (sent && !line) return;
+                const had = answer && answer.ok && answer.streams[stream];
+                const now = performance.now();
+                if (!line || !had || line.n !== was || line.n > had.came) {
+                    since = now;
+                    was = line && line.n;
+                } else if (now - since >= quiet) return;
+                if (now - from >= EMPTY_MS) { this.trouble('worker'); return; }
+                await new Promise((go) => { setTimeout(go, EMPTY_LOOK_MS); });
             }
-            return true;
+        }
+
+        /** Whether a picture waited in the worker for longer than a beat, at too many beats in a row. This device seals
+         *  fewer than its camera makes then, and the others see everything later and later. */
+        waits(streams) {
+            const slow = Object.entries(streams).some(([id, s]) => (
+                this.came.get(id) > Object.values(s.dropped).reduce((sum, n) => sum + n, s.sealed)));
+            this.came = new Map(Object.entries(streams).map(([id, s]) => [id, s.came]));
+            this.slow = slow ? this.slow + 1 : 0;
+            return this.slow >= BEHIND_AT_MOST;
         }
 
         trouble(why) {

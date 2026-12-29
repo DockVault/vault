@@ -60,7 +60,11 @@ WATCHED = """(() => {
     const stats = RTCPeerConnection.prototype.getStats;
     const last = new WeakMap();
     RTCPeerConnection.prototype.getStats = async function (...args) {
-        if (window.__deaf && last.has(this)) return last.get(this);
+        // A browser that hears nothing more still counts, and says when it did.
+        if (window.__deaf && last.has(this)) {
+            last.get(this).forEach((s) => { s.timestamp = Date.now(); });
+            return last.get(this);
+        }
         const report = await stats.apply(this, args);
         const kept = new Map();
         report.forEach((s, id) => kept.set(id, Object.assign({}, s)));

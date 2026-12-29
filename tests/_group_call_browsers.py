@@ -51,6 +51,8 @@ EVERYONE = f"""(others) => {{
 # How it stands with everybody, for a test that fails to say why.
 STANDS = """() => {
     const call = window.GroupCalls._state.call;
+    const over = document.querySelector('#group-call-ended .call-ended');
+    if (!call && over) return `the call ended here: '${over.dataset.why}' (${over.innerText.replace(/\\s+/g, ' ')})`;
     if (!call || !call.mesh) return call ? 'no encryption' : 'no call';
     return call.mesh.each.map(({ shown, wrong, late, flows, connected, peer }) => ({
         shown, wrong, late, flows, connected, ...(peer ? {
@@ -143,6 +145,8 @@ class Crew:
 
     def opened(self, n) -> dict:
         """How many frames of sound this page has opened from each of the others, by their place, on which line."""
+        stands = self.pages[n].evaluate(STANDS)
+        assert not isinstance(stands, str), f"{self.names[n]}: {stands}"
         got = self.pages[n].evaluate("""async () => {
             const { mesh } = window.GroupCalls._state.call;
             const { streams } = await mesh.seal.frames.tell({ op: 'alive' });
@@ -208,7 +212,7 @@ def server(admin, group_calls_on):
 
 @pytest.fixture
 def crew(playwright, admin, browser_type_launch_args):
-    browsers, users = [], []
+    browsers, users, opened = [], [], []
 
     def make(*engines, has=None, tapped=True):
         """``has``: what one page gets besides, by its place (what open_page takes)."""
@@ -230,6 +234,7 @@ def crew(playwright, admin, browser_type_launch_args):
                 more.setdefault("worker", cp.WORKER.read_text(encoding="utf-8"))
             page = cp.open_page(browsers[n], users[n], errors, engine=engines[n], **more)
             page.evaluate(LINES)
+            opened.append((users[n]["_username"], page))
             return page
         for n, engine in enumerate(engines):
             browsers.append(cp.launch(playwright, engine, browser_type_launch_args))
@@ -241,6 +246,7 @@ def crew(playwright, admin, browser_type_launch_args):
             one.opens(n)
         return one
     yield make
+    cp.why_over(opened)
     for browser in browsers:
         browser.close()
     for user in users:

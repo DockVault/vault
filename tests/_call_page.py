@@ -215,6 +215,19 @@ def sign_in(page: Page, user):
     page.wait_for_timeout(1000)
 
 
+def why_over(opened):
+    """Says of each page whose call ended for a reason which one it was; ``opened``: each person's name and a page of
+    theirs. pytest shows it beside a test that failed."""
+    for who, page in opened:
+        try:
+            said = page.evaluate("""() => Array.from(document.querySelectorAll('.call-ended[data-why]'),
+                (card) => [card.dataset.why, card.innerText.replace(/\\s+/g, ' ')])""")
+        except Exception:  # noqa: BLE001
+            continue        # closed by the test
+        for why, words in said:
+            print(f"{who}: the call ended with '{why}': {words}")
+
+
 def ring(page: Page, conversation: str, kind="audio"):
     page.evaluate("([id, kind]) => { window.Calls.start(id, kind); }", [conversation, kind])
 
@@ -276,17 +289,19 @@ def two(browser_of, pair):
     """Opens the two pages: ``two()`` or ``two(ada={...}, bob={...})`` with what open_page takes."""
     ada, bob = pair
     cid = _conversation(bob, ada)
-    errors = []
+    errors, opened = [], []
     (adas, ada_kind), (bobs, bob_kind) = browser_of
 
     def pages(ada_has=None, bob_has=None):
         a = open_page(adas, ada, errors, engine=ada_kind, **(ada_has or {}))
         b = open_page(bobs, bob, errors, engine=bob_kind, **(bob_has or {}))
+        opened.extend([(ada["_username"], a), (bob["_username"], b)])
         return a, b, cid
     # One more window of bob's.
     pages.another_of_bobs = lambda **has: open_page(bobs, bob, errors, engine=bob_kind, **has)
     pages.errors, pages.ada, pages.bob = errors, ada["_username"], bob["_username"]
     yield pages
+    why_over(opened)
 
 
 def call(a, b, cid, kind="audio", key="accept"):

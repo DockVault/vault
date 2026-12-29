@@ -734,14 +734,44 @@ way.
 |---|---|
 | A key or a half is missing | "Ben's page has a problem. Ask them to reload it, then call again." |
 | A text was changed; or another key or certificate was put in before anything flowed, and nothing right came within 5 s | "The connection to Ben was changed on the way. Call again." |
-| The worker did not load, broke, or gave no sign of life twice (asked every 2 s); a track that is wanted is not on its way after four such times, or the browser did not say for as long what it sent | "The call stopped on this device. Join again." |
-| The browser counts more sent than the worker sealed | "The call ended: somebody outside it could have heard a part of it. Call again." |
+| The worker did not load, broke, or gave no sign of life twice (asked every 2 s); a track that is wanted is not on its way after four such times, or the browser did not say for as long what it sent; pictures waited to be sealed at four such times in a row; or for ten seconds the counts never showed that nothing went past the worker | "The call stopped on this device. Join again." |
+| The browser sent more pictures than came to the worker, or more sound than it sealed | "The call ended: somebody outside it could have heard a part of it. Call again." |
 
 The counts are compared every two seconds for as long as the call lasts, as totals, so one frame in many that went past
-the worker is found too. Firefox counts a picture as sent when it was made, a moment before the worker has it; so
-numbers that do not fit are looked at again eight times within about a second, and only a difference that stays ends
-the call. Frames the worker sealed and the browser then threw away (a network that is gone) leave room in the totals:
-as many frames could go past the worker before it shows.
+the worker is found too. Frames the worker sealed and the browser then threw away (a network that is gone) leave room in
+the totals: as many frames could go past the worker before it shows.
+
+*Pictures.* Firefox and Chromium count a picture as sent when it was made, before the worker has it. A device that is
+slow at sealing has some on their way at every moment, and that is no alarm. So the browser's number is held against
+the pictures that came to the worker, counted as each one comes and before anything is done with it. The worker is asked
+in the same moment as the browser, and answers after all that had come before the question, however slow it is. When the
+browser had counted no more than had come by then, nothing went past the worker. Otherwise there is a doubt, and the
+page looks again after 150 ms, and so on: at eight looks at which more was sent than has come even once the browser's
+answer is there, the call ends with the alarm; when the numbers still do not fit after ten seconds and four looks at
+least, it ends as one that stopped on this device. Chromium gives the same numbers again for 50 ms, whoever asks, so a
+look asks until the browser has counted anew. With nothing past the worker, and four other programs on the same
+processor core, at most one look in 25 left a doubt, and never two in a row.
+
+*Sound.* The browser counts it after the worker let it out. More than the worker sealed is therefore wrong at the first
+look, but a little can hide behind sealed sound that the browser has not counted yet. Every look that shows it counts,
+also with others between them, until a hundred in a row have fitted; at eight the call ends.
+
+*How long it takes* (measured with Firefox 153 and Chromium 151). One picture past the worker: under five seconds, also
+on a device that seals more slowly than its camera makes pictures, and with four other programs on the same core;
+21 seconds at the most, when every answer needs almost the time after which the page no longer waits for it. Sound:
+five seconds, and up to 15 with four other programs on the same core. Where a slow device seals pictures for three
+quarters of the time or more, five frames of sound (a tenth of a second) took up to 15 seconds and a single one up to
+30; there is no upper limit then, and with nine tenths of the time up to three frames were not found in Chromium.
+
+*A line of pictures that ends* (the camera off in a call through the media server, a line that changes its direction).
+The browser throws away what it had made and not handed to the worker yet, and has counted it. So the track comes off
+first, and the line ends once nothing new came for a moment and the numbers are the same: about a tenth of a second,
+some seconds on a very slow device. After eight seconds without that the call ends as one that stopped on this device.
+
+*A device that is too slow.* When pictures that came before the last time still wait to be sealed, four times in a row,
+or the worker's thread gives no answer twice, the call ends as one that stopped on this device, and never with the
+alarm. One standstill of up to six seconds of the sealing alone, or of up to two and a half of the whole thread, ends
+nothing: the pictures are late, and then go on.
 
 An answer of the worker that does not come in time does not leave somebody unheard: every two seconds the page goes on
 with whatever is wanted and does not stand yet.

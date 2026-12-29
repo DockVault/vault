@@ -265,6 +265,27 @@ def test_nothing_leaves_before_the_page_said_what_it_is_and_gave_a_key():
     assert counts["sealed"] == 1 and counts["dropped"] == {"no source": 2, "no key": 2}
 
 
+def test_each_picture_is_counted_as_it_comes_and_not_when_its_turn_is():
+    """A browser counts a picture as sent when it was made. The page compares that with ``came``: with a count of what
+    is sealed, a device that seals slowly looks as if something had gone past the worker. Mutation: one stage, as for
+    sound, has one of four."""
+    pictures = [WHOLE, LATER, LATER + b"1", LATER + b"2"]
+    results = run(direct(), sends("cam", "camera"), attach("cam"), sends("mic"), attach("mic"),
+                  {"do": "begin", "stream": "cam", "data": pictures[0].hex()},
+                  {"do": "hand", "stream": "cam", "data": [p.hex() for p in pictures[1:]]}, tell("alive"),
+                  {"do": "finish"}, {"do": "went", "stream": "cam"}, frames("mic", *SOUND[:2]), tell("alive"))
+    slow, then = results[7]["streams"]["cam"], results[11]["streams"]["cam"]
+    assert (slow["came"], slow["sealed"], slow["dropped"]) == (4, 0, {})
+    assert (then["came"], then["sealed"], then["dropped"]) == (4, 4, {})
+    sender = ref.Sender(ref.direct_base(SECRET, ADA, BEN))
+    assert [sender.open(True, bytes.fromhex(p)) for p in results[9]] == [
+        (ref.CAMERA, n, p) for n, p in enumerate(pictures)]
+    # A picture that is dropped had come as well. Of sound the bytes are compared, which the browser counts afterwards.
+    assert results[11]["streams"]["mic"]["came"] == 0
+    results = run(sends("cam", "camera"), attach("cam"), frames("cam", WHOLE, LATER), tell("alive"))
+    assert results[3]["streams"]["cam"]["came"] == 2 and results[3]["streams"]["cam"]["dropped"] == {"no key": 2}
+
+
 def test_an_error_while_sealing_drops_the_frame():
     results = run(direct(), sends("mic"), attach("mic"), frames("mic", *SOUND[:3]), tell("alive"),
                   broken="encrypt throws")

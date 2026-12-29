@@ -42,7 +42,7 @@
  *   room.paused                         nobody hears this tab: no new secret came
  *   await room.close()                  out of the room, and the secret forgotten: from here on nothing is sent there
  *
- * Towards CallCrypto.Seal it looks like one of its connections (``sent``, ``leaks``, ``quiet``...), so its beat watches
+ * Towards CallCrypto.Seal it looks like one of its connections (``sent``, ``behind``, ``quiet``), so its beat watches
  * over what is sent here as over the direct ones.
  */
 const MediaRoom = (() => {
@@ -149,6 +149,8 @@ const MediaRoom = (() => {
 
     let rooms = 0;
 
+    const connected = ({ sender }) => !!sender.transport && sender.transport.state === 'connected';
+
     class Room {
         constructor(on) {
             rooms += 1;
@@ -247,7 +249,6 @@ const MediaRoom = (() => {
          *  that it is connected; what goes out has a connection of its own, made with the first track. */
         get ready() {
             if (this.state !== 'on' || !this.stands('audio')) return false;
-            const connected = ({ sender }) => !!sender.transport && sender.transport.state === 'connected';
             return !(this.wants('audio') || this.wants('video')) || Array.from(this.outs).some(connected);
         }
 
@@ -306,6 +307,14 @@ const MediaRoom = (() => {
             this.carried.clear();
             this.outs.clear();
             this.sending = { audio: null, video: null };
+            const me = live.localParticipant;
+            const { unpublishTrack } = me;
+            // Whoever ends a line of pictures, LiveKit itself included, when a screen is no longer shown or the vault
+            // allows no pictures any more: first all that was made of it goes through the worker.
+            me.unpublishTrack = async (track, ...more) => {
+                await this.empties(track).catch(() => {});
+                return unpublishTrack.call(me, track, ...more);
+            };
             const mine = (take) => (...said) => { if (this.live === live && !this.over) take(...said); };
             live.on('trackPublished', mine(() => this.chooses()));
             live.on('trackUnpublished', mine((pub, { identity }) => { this.shown(identity); this.chooses(); }));
@@ -530,6 +539,11 @@ const MediaRoom = (() => {
             if (kind === 'video') this.on.sending(sent.pub.track.sender);
         }
 
+        async empties(track) {
+            const out = track && Array.from(this.outs).find(({ sender }) => sender === track.sender);
+            if (out && out.media === 'video' && connected(out)) await this.seal.empties(this, out.sender, out.id);
+        }
+
         /** Whether the worker is still on this sender: asked before any other track goes on it. */
         through(sender) {
             return Array.from(this.outs).some((out) => out.sender === sender && sender.transform === out.put);
@@ -740,40 +754,34 @@ const MediaRoom = (() => {
 
         // ---- what CallCrypto.Seal's beat asks of every connection
 
-        /** What the browser says each sender sent; null when it says nothing in time. */
+        /** What the browser says each sender sent, as CallCrypto's connections say it; null when it says nothing in
+         *  time. */
         async sent() {
-            const counts = new Map();
             const read = async (out) => {
-                const all = { bytes: 0, pictures: 0 };
+                const all = { audio: 0, video: 0, at: null };
                 (await out.sender.getStats()).forEach((s) => {
                     if (s.type !== 'outbound-rtp') return;
-                    all.bytes += (s.bytesSent || 0) - (s.retransmittedBytesSent || 0);
-                    all.pictures += s.framesSent || 0;
+                    all.at = s.timestamp;
+                    all.audio += (s.bytesSent || 0) - (s.retransmittedBytesSent || 0);
+                    all.video += s.framesSent || 0;
                 });
-                counts.set(out, all);
+                return [out, all[out.media], all.at];
             };
             let timer = null;
             const late = new Promise((done) => { timer = setTimeout(() => done(null), 1500); });
             const said = await Promise.race([Promise.all(Array.from(this.outs, read)).catch(() => null), late]);
             clearTimeout(timer);
-            return said && counts;
+            // Closed and made again by LiveKit, a sender says nothing for a moment, and sends nothing.
+            if (!said) return this.state === 'on' ? null : [];
+            // A sender that has lost the worker sent more than the worker ever had, whatever it sent.
+            return said.filter(([out]) => this.outs.has(out)).map(([out, n, at]) => (
+                { stream: out.id, media: out.media, n: out.sender.transform === out.put ? n : Infinity, at }));
         }
 
+        /** One beat; true when the browser has not said what it sent for too many of them. */
         behind(sent) {
-            // Closed and made again by LiveKit, a sender says nothing for a moment.
-            this.blind = sent || this.state !== 'on' ? 0 : this.blind + 1;
+            this.blind = sent ? 0 : this.blind + 1;
             return this.blind >= BEHIND_AT_MOST;
-        }
-
-        /** Whether a sender sent more than the worker let out, or has lost the worker. */
-        leaks(sent, streams) {
-            return Array.from(sent).some(([out, { bytes, pictures }]) => {
-                if (!this.outs.has(out)) return false;
-                if (out.sender.transform !== out.put) return true;
-                const said = streams[out.id];
-                if (out.media === 'audio') return bytes > (said ? said.bytes : 0);
-                return pictures > (said ? Object.values(said.dropped).reduce((sum, n) => sum + n, said.sealed) : 0);
-            });
         }
 
         /** Looks at each person's sound: ``late`` counts how often some came and none of it opened. */

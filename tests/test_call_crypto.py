@@ -221,56 +221,96 @@ def test_a_check_of_the_cryptography_that_failed_means_no_call(worker, failed, s
     assert gone == 1 and (got is None if said is None else said in got), (got, gone)
 
 
-# The watch over a call, beat by beat, with what the browser says it sent and what the worker says it sealed at each
-# look.
-BEAT = """
+# The watch over a call, beat by beat, with what the browser says it sent and what the worker says at each look: what it
+# had when it was asked (``before``), and what it has once the browser's numbers are there. Timers go off at once and
+# take the clock with them; ``takes`` is how long the browser needs for its numbers (ms).
+CLOCK = """
 const fs = require('fs');
 const vm = require('vm');
-const looks = JSON.parse(fs.readFileSync(0, 'utf8'));
 const window = {};
-const context = vm.createContext(
-    { window, navigator: {}, performance, clearTimeout, setTimeout: (go) => setImmediate(go) });
+let clock = 0;
+const time = {
+    performance: { now: () => clock }, clearTimeout: (timer) => { if (timer) timer.off = true; },
+    setTimeout: (go, ms) => {
+        const timer = { off: false, at: clock + ms };
+        setImmediate(() => { if (!timer.off) { clock = Math.max(clock, timer.at); go(); } });
+        return timer;
+    },
+};
+"""
+BEAT = CLOCK + """
+const { looks, takes, beats } = JSON.parse(fs.readFileSync(0, 'utf8'));
+const context = vm.createContext({ window, navigator: {}, ...time });
 vm.runInContext(fs.readFileSync('static/js/call_crypto.js', 'utf8'), context);
 const { Seal } = window.CallCrypto;
 const seal = Object.create(Seal.prototype);
+let timestamp = 0;
+let again = 0;
 const pc = { getStats: async () => {
-    const [sent] = looks[0];
+    const [sent, , , old] = looks[0];
+    clock += takes;
     if (!sent) throw new Error('no numbers');
-    return new Map([['a', { type: 'outbound-rtp', kind: 'audio', bytesSent: sent.bytes }],
-        ['v', { type: 'outbound-rtp', kind: 'video', framesSent: sent.pictures }]]);
+    // What it had said a moment ago it says three times more.
+    again = old && again < 3 ? again + 1 : 0;
+    if (again < 2) timestamp += 1;
+    const { bytes, pictures } = again ? old : sent;
+    return new Map([['a', { type: 'outbound-rtp', kind: 'audio', bytesSent: bytes, timestamp }],
+        ['v', { type: 'outbound-rtp', kind: 'video', framesSent: pictures, timestamp }]]);
 } };
 const said = [];
-Object.assign(seal, { on: { trouble: (why) => said.push(why) }, links: new Set(), over: false, missed: 0 });
+Object.assign(seal, { on: { trouble: (why) => said.push(why) }, links: new Set(), over: false, missed: 0,
+    came: new Map(), slow: 0 });
 const link = seal.link(pc);
+// The worker is asked while the browser is, and once more after it.
+let first = false;
+const next = () => { if (looks.length > 1) looks.shift(); };
+seal.counted = async (links) => {
+    first = true;
+    const sent = await Seal.prototype.counted.call(seal, links);
+    first = false;
+    if (!sent) next();
+    return sent;
+};
 seal.frames = { tell: async () => {
-    const [, sealed] = looks.length > 1 ? looks.shift() : looks[0];
-    return sealed && { ok: true, streams: {
-        [link.stream('audio', 'send')]: { bytes: sealed.bytes, sealed: 1, dropped: {} },
-        [link.stream('video', 'send')]: { bytes: 0, sealed: sealed.pictures, dropped: { late: sealed.dropped || 0 } },
+    const [, after, before] = looks[0];
+    const had = first ? before || after : after;
+    if (!first) next();
+    return had && { ok: true, streams: {
+        [link.stream('audio', 'send')]: { bytes: had.bytes, came: 0, sealed: 1, dropped: {} },
+        [link.stream('video', 'send')]: { bytes: 0, came: had.pictures,
+            sealed: had.pictures - (had.dropped || 0) - (had.waits || 0), dropped: { late: had.dropped || 0 } },
     } };
 } };
 (async () => {
-    // As many beats as there is something to look at; then what was said, and after how many looks.
+    // As many beats as there is something to look at; then what was said, after how many looks, and when.
     const all = looks.length;
-    do await seal.beat(); while (looks.length > 1 && !said.length);
-    process.stdout.write(JSON.stringify([said, link.over, all - looks.length]));
+    let done = 0;
+    do {
+        clock = Math.max(clock, done * 2000);
+        await seal.beat();
+        done += 1;
+    } while (looks.length > 1 && !said.length && done < beats);
+    process.stdout.write(JSON.stringify([said, link.over, all - looks.length, clock / 1000]));
 })();
 """
 
 
-def _beat(*looks):
+def _beat(*looks, takes=0, beats=100_000):
     node = shutil.which("node")
     assert node, "these tests need Node"
-    done = subprocess.run([node, "-e", BEAT], input=json.dumps(looks), capture_output=True, text=True,
-                          encoding="utf-8", cwd=ROOT, timeout=60, check=False)
+    done = subprocess.run([node, "-e", BEAT], input=json.dumps({"looks": looks, "takes": takes, "beats": beats}),
+                          capture_output=True, text=True, encoding="utf-8", cwd=ROOT, timeout=60, check=False)
     assert done.returncode == 0, done.stderr
-    said, over, _beat.looks = json.loads(done.stdout)
+    said, over, _beat.looks, _beat.seconds = json.loads(done.stdout)
     return [said, over]
 
 
-def _at(sent, sealed):
-    """What the browser sent and what the worker sealed, each as bytes of sound and pictures."""
-    return [dict(zip(("bytes", "pictures"), sent)), dict(zip(("bytes", "pictures", "dropped"), sealed))]
+def _at(sent, after, before=None, old=None):
+    """What the browser sent and what the worker had, each as bytes of sound and pictures; of the worker's pictures also
+    how many it dropped, and how many wait in it. ``before``: what it had as the browser was asked. ``old``: what the
+    browser had counted a moment ago, and says at first."""
+    names = ("bytes", "pictures", "dropped", "waits")
+    return [dict(zip(names, one)) if one else None for one in (sent, after, before, old)]
 
 
 def test_a_picture_on_its_way_to_the_worker_is_no_alarm():
@@ -278,13 +318,98 @@ def test_a_picture_on_its_way_to_the_worker_is_no_alarm():
     assert _beat(_at((900, 7), (900, 7))) == fine
     assert _beat(_at((900, 7), (950, 6)), _at((950, 8), (990, 7)), _at((990, 9), (990, 9))) == fine
     # One the worker dropped was counted by the browser, and never left.
-    assert _beat(_at((900, 7), (900, 6, 1))) == fine
+    assert _beat(_at((900, 7), (900, 7, 1))) == fine
+
+
+def test_a_device_that_always_has_a_picture_waiting_in_the_worker_is_no_alarm():
+    """An hour in which every picture waits for its turn: the worker had it when it was asked, whatever was sealed."""
+    looks = [_at((190 * n, 30 * n + 1), (190 * n, 30 * n + 2, 0, 1 + n % 3), (190 * n, 30 * n + 1, 0, 1 + n % 2))
+             for n in range(1800)]
+    assert _beat(*looks) == [[], False]
+    assert _beat.looks == 1799, "no look but the one of each beat"
+
+
+def test_one_picture_past_the_worker_does_not_hide_behind_what_the_browser_said_a_moment_ago():
+    """Chromium gives its numbers of the last 50 ms again, whoever asked for them, and at 20 pictures a second one has
+    come to the worker since. Mutation: the first answer taken, no look ever shows it."""
+    assert _beat(*[_at((9, n + 1), (9, n), old=(9, n)) for n in range(1, 100)]) == [["alarm"], True]
+    assert _beat.looks == 8 and _beat.seconds < 2
+    assert _beat(*[_at((9 + 190 * n, 5), (190 * n, 5), old=(190 * n, 5)) for n in range(1, 100)]) == [["alarm"], True]
+    # An honest one gives the same numbers again as well.
+    assert _beat(*[_at((9, n), (9, n), old=(9, n - 1)) for n in range(1, 100)]) == [[], False]
+
+
+def test_numbers_that_fit_at_one_look_in_four_are_no_alarm():
+    """A device so slow that the browser's word that a picture is on its way often comes before the picture."""
+    looks = [_at((190 * n, n + (n % 4 != 0)), (190 * n, n), (190 * n, n)) for n in range(4001)]
+    assert _beat(*looks, takes=400) == [[], False]
+
+
+def test_a_device_that_seals_fewer_pictures_than_its_camera_makes_ends_as_too_slow():
+    """Never with an alarm: 15 come a second, and 12 are sealed."""
+    looks = [_at((0, 30 * n), (0, 30 * n, 0, 6 * n)) for n in range(60)]
+    assert _beat(*looks) == [["worker"], True]
+    # What came before the last beat is not sealed yet: from the sixth beat on, and four in a row.
+    assert _beat.looks == 10 and 18 <= _beat.seconds < 18.1
+    # Three beats of standstill, and then it has caught up.
+    still = [_at((0, 30 * n), (0, 30 * n, 0, 30 * min(n, 3) if n < 5 else 0)) for n in range(60)]
+    assert _beat(*still) == [[], False]
 
 
 def test_one_picture_or_a_little_sound_past_the_worker_is_an_alarm():
     alarm = [["alarm"], True]
     assert _beat(*[_at((900 + n, 8 + n), (900 + n, 7 + n)) for n in range(12)]) == alarm
+    assert _beat.looks == 8 and _beat.seconds < 1.2
     assert _beat(*[_at((901 + n, 7), (900 + n, 7)) for n in range(12)]) == alarm
+    assert _beat.looks == 8 and _beat.seconds < 1.2
+
+
+def test_a_worker_that_does_not_say_what_came_is_an_alarm():
+    """As one of another release would: nothing is taken for right that was not compared."""
+    assert _beat(*[_at((900, 7), (900,)) for _ in range(12)]) == [["alarm"], True]
+
+
+def test_one_picture_past_the_worker_ends_the_call_also_while_others_are_always_on_their_way():
+    """At every look one more has come to the worker by the time it answers again, so the numbers look right then. But
+    at none had all come that the browser counted before it was asked."""
+    def looks(past):
+        return [_at((190 * n, 5 * n + 1 + past), (190 * n, 5 * n + 2), (190 * n, 5 * n + 1)) for n in range(200)]
+
+    assert _beat(*looks(0)) == [[], False]
+    assert _beat(*looks(1)) == [["worker"], True]
+    assert 10 <= _beat.seconds < 10.5
+    # The browser is asked twice at each look. With one that needs almost the 1.5 seconds each time after which the page
+    # no longer waits, the call has ended after 16 seconds.
+    assert _beat(*looks(1), takes=1490) == [["worker"], True]
+    assert _beat.looks == 5 and _beat.seconds < 16
+    # From the middle of a call on, and with one look in ten at which it shows.
+    late = [_at((190 * n, 5 * n + 1 + (n > 100)), (190 * n, 5 * n + 1 + (n % 10 != 0)), (190 * n, 5 * n + 1))
+            for n in range(400)]
+    assert _beat(*late) == [["worker"], True]
+    assert 202 + 10 <= _beat.seconds < 202 + 10.5
+
+
+def test_a_doubt_ends_the_call_also_when_the_page_hears_nothing_more():
+    past, silent = _at((900, 8), (900, 8), (900, 7)), _at((900, 8), (900, 8))
+    silent[0] = None
+    assert _beat(past, *[silent] * 100) == [["worker"], True]
+    assert _beat.seconds < 10.5
+
+
+def test_sound_the_worker_let_out_after_it_was_asked_is_no_doubt():
+    """The browser counts it only then, so it is held against what the worker had once the browser had answered."""
+    assert _beat(*[_at((190 * n + 190, 0), (190 * n + 190, 0), (190 * n, 0)) for n in range(100)]) == [[], False]
+    assert _beat.looks >= 99
+
+
+def test_a_little_sound_past_the_worker_is_found_among_looks_that_fit():
+    """Sound that the worker let out and the browser has not counted yet hides it at five looks in six."""
+    looks = [_at((190 * n + 190 * (n % 6 == 0), 0), (190 * n, 0)) for n in range(1000)]
+    assert _beat(*looks) == [["alarm"], True]
+    assert _beat.looks <= 8 * 6
+    # The same number of looks far apart is a browser that was once in a while wrong for a moment.
+    looks = [_at((190 * n + 190 * (n % 150 == 0), 0), (190 * n, 0)) for n in range(4000)]
+    assert _beat(*looks) == [[], False]
 
 
 def _sound(seconds, past_every=None, from_second=0):
@@ -324,30 +449,47 @@ def test_a_browser_that_does_not_say_what_it_sent_ends_the_call_in_the_end():
 # One connection with a browser that does what it is told, and a worker that leaves some messages without an answer. The
 # steps are run one after the other; what went on the senders, what the worker was told of each stream and what was said
 # of the call comes back.
-LINK = """
-const fs = require('fs');
-const vm = require('vm');
+LINK = CLOCK + """
 const { steps, silent, after } = JSON.parse(fs.readFileSync(0, 'utf8'));
-const out = { on: [], told: [], said: [], stands: [] };
-const window = {};
+const out = { on: [], told: [], said: [], stands: [], emptied: [], shows: [] };
+// How long the browser needs for one picture, in ms.
+let needs = 0;
 const context = vm.createContext({
-    window, navigator: {}, performance, clearTimeout, setTimeout: (go) => setImmediate(go),
+    window, navigator: {}, ...time,
     RTCRtpScriptTransform: class {}, RTCRtpReceiver: { getCapabilities: () => ({ codecs: [] }) },
 });
 vm.runInContext(fs.readFileSync('static/js/call_crypto.js', 'utf8'), context);
 const { Seal } = window.CallCrypto;
 const line = (kind) => ({
     receiver: { track: { kind } }, setCodecPreferences() {},
-    sender: { track: null, async replaceTrack(track) { out.on.push([kind, track]); } },
+    sender: {
+        track: null, active: true, async replaceTrack(track) { out.on.push([kind, track]); },
+        getStats: async () => new Map(
+            [['v', { type: 'outbound-rtp', framesEncoded: 1, totalEncodeTime: needs / 1000 }]]),
+        getParameters() { return { encodings: [{ active: this.active }] }; },
+        async setParameters({ encodings: [{ active }] }) { this.active = active; out.shows.push(active); },
+    },
 });
 const lines = [line('audio'), line('video')];
-const pc = { getTransceivers: () => lines, getStats: async () => new Map(), currentRemoteDescription: null };
+// What the browser counted of the pictures and what came to the worker, look by look, while a line is emptied.
+let numbers = [];
+let looks = 0;
+const pc = { getTransceivers: () => lines, currentRemoteDescription: null, getStats: async () => {
+    if (!numbers.length) return new Map();
+    if (numbers[0][0] === null) throw new Error('no numbers');
+    return new Map([['v', { type: 'outbound-rtp', kind: 'video', framesSent: numbers[0][0] }]]);
+} };
 const seal = Object.create(Seal.prototype);
 Object.assign(seal, { on: { trouble: (why) => out.said.push(why) }, links: new Set(), over: false, missed: 0,
-    tab: { name: 'me' } });
+    came: new Map(), slow: 0, tab: { name: 'me' } });
 let count = 0;
 seal.frames = { worker: {}, tell: async (m) => {
-    if (m.op === 'alive') return { ok: true, streams: {} };
+    if (m.op === 'alive') {
+        looks += 1;
+        const [, came] = (numbers.length > 1 ? numbers.shift() : numbers[0]) || [];
+        return { ok: true, streams: { [`${seal.links.values().next().value.line} send video`]: { came, sealed: came,
+            bytes: 0, dropped: {} } } };
+    }
     if (m.op !== 'stream' || m.side !== 'send') return { ok: true };
     count += 1;
     const answers = !silent.includes(count) && (after === null || count <= after);
@@ -369,6 +511,15 @@ seal.frames = { worker: {}, tell: async (m) => {
                 return real(track);
             };
             await link.put(...one);
+        },
+        empties: async (kind, given, ms) => {
+            numbers = given;
+            needs = ms;
+            looks = 0;
+            const from = clock;
+            await link.empties(kind);
+            numbers = [];
+            out.emptied.push([looks, clock - from]);
         },
     };
     for (const [what, ...more] of steps) {
@@ -395,6 +546,60 @@ def _link(*steps, silent=(), after=None):
 
 def _last(out, media):
     return [one for one in out["told"] if one[0] == media and one[3]][-1][1:3]
+
+
+def test_a_line_of_pictures_ends_only_once_all_that_was_made_of_it_has_come_to_the_worker():
+    """A browser throws away what it still has when a line ends, after it had counted it as sent: the numbers would
+    never fit again, and an honest call would end with an alarm."""
+    def empties(*numbers, needs=2):
+        return ["empties", "video", [[sent, came] for sent, came in numbers], needs]
+
+    out = _link(empties((7, 5), (8, 6), (9, 8), (9, 9)), ["beat"])
+    assert out["emptied"] == [[5, 200]] and out["said"] == []
+    # It is off meanwhile, and the next beat puts it on again when the line goes on.
+    assert out["on"][-2:] == [["video", None], ["video", "cam"]] and out["stands"][-2:] == [False, True]
+    assert out["shows"] == [False, True]
+    # Nothing on its way.
+    assert _link(empties((9, 9)))["emptied"] == [[3, 100]]
+    # A device that needs half a second for a picture: the browser counts the last ones only then.
+    slow = _link(empties(*[(9, 9)] * 12, (10, 9), (10, 10), needs=500))
+    assert slow["emptied"] == [[53, 2600]] and slow["said"] == []
+    # A picture that never comes, or a browser that says nothing any more, is not waited for without an end. Then this
+    # device cannot do it: an alarm would say of it what nobody knows.
+    for never in empties((9, 8)), empties((None, 0)):
+        out = _link(never)
+        assert out["emptied"] == [[161, 8000]] and out["said"] == ["worker"]
+
+
+@pytest.mark.parametrize("script, first, last", [
+    ("calls.js", "        for (const t of pc.getTransceivers()) {\n", "        await pc.setLocalDescription("),
+    ("group_calls.js", "                for (const t of peer.pc.getTransceivers()) {\n", "            },\n"),
+])
+def test_when_pictures_are_no_longer_allowed_their_line_goes_through_the_worker_before_it_ends(script, first, last):
+    """The page's own steps as it answers an offer, for each line: what it does, in which order."""
+    page = (ROOT / "static" / "js" / script).read_text(encoding="utf-8")
+    assert page.count(first) == 1
+    lines = first + page.split(first)[1].split(last)[0]
+    node = subprocess.run([shutil.which("node"), "-e", """
+const run = new (async () => {}).constructor('pc', 'peer', 'wire', 'call', 'pictureAllowed', process.argv[1]);
+const lines = async (now, allowed) => {
+    const did = [];
+    const pc = { getTransceivers: () => ['audio', 'video'].map((kind) => ({
+        receiver: { track: { kind } }, sender: {}, currentDirection: now,
+        set direction(to) { did.push(kind + ' ' + to); },
+    })) };
+    const wire = { empties: async (kind) => { await null; did.push(kind + ' emptied'); } };
+    await run(pc, { pc, link: wire }, wire, {}, () => allowed);
+    return did;
+};
+(async () => process.stdout.write(JSON.stringify([await lines('sendrecv', false), await lines('sendonly', false),
+    await lines('recvonly', false), await lines(null, false), await lines('sendrecv', true)])))();
+""", lines], capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+    assert node.returncode == 0, node.stderr
+    ended, only, never, anew, goes_on = json.loads(node.stdout)
+    assert ended == only == ["audio sendrecv", "video emptied", "video recvonly"]
+    assert never == anew == ["audio sendrecv", "video recvonly"]
+    assert goes_on == ["audio sendrecv", "video sendrecv"]
 
 
 def test_an_answer_of_the_worker_that_does_not_come_is_asked_for_again():

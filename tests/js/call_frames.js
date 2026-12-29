@@ -180,6 +180,16 @@ async function main(request) {
             for (const data of step.data) out.push(await put(step.stream, data));
             return out;
         },
+        // Handed over by the browser, and not waited for: what of them came through in the end is said by 'went'.
+        async hand(step) {
+            for (const data of step.data) streams.get(step.stream).put({ data: raw(data).buffer });
+            for (let n = 0; n < 5; n += 1) await pause(0);
+            return true;
+        },
+        went: async step => {
+            for (let n = 0; n < 20; n += 1) await pause(1);
+            return streams.get(step.stream).out.map(frame => hex(new Uint8Array(frame.data)));
+        },
         'at-once': step => Promise.all(step.streams.map(id => put(id, step.data))),
         wait(step) {
             clock.now += step.ms;
