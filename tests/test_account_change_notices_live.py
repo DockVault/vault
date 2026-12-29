@@ -174,8 +174,9 @@ def test_a_new_password_of_ones_own_is_told_by_email_too(admin, mail):
         message = mail_to(old, subject_contains="how you sign in", text_contains="Your password was changed")
         assert message and "If you did not change it, tell" in message["text"], message
         assert mail_to(new, subject_contains="how you sign in", timeout=3) is None
-        assert [title for title, _ in _notices(user["id"])][-2:] == ["Your password was reset",
-                                                                     "Your password was changed"]
+        assert mail_to(old, subject_contains="how you sign in", text_contains="was changed from this one to")
+        assert [title for title, _ in _notices(user["id"])][-3:] == [
+            "Your password was reset", "Your email address was changed", "Your password was changed"]
     finally:
         admin.delete_user(user["id"])
         admin.put("/settings", json=asked)

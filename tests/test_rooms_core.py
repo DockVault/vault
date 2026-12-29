@@ -2312,7 +2312,7 @@ def test_a_rooms_guest_an_administrator_approves_through_the_provider_takes_a_pl
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
     for name in ("_record_admin_grant", "_announce_admin_granted", "_notify_account_status_changes"):
         monkeypatch.setattr(api, name, lambda *a, **k: None)
-    monkeypatch.setattr(api, "_take_back_password_at_promotion", lambda db, user, *, by: None)
+    monkeypatch.setattr(api, "_take_back_password_at_promotion", lambda db, user, *, by, remove_added=True: None)
     monkeypatch.setattr(api, "_hand_over_promotion_reset", lambda db, taken, *, by, request=None: None)
     with w.factory() as db:
         held = m.SsoAdminRequest(id=uuid.uuid4(), user_id=uid, provider_id=pid, provider_group="admins",
@@ -2360,7 +2360,7 @@ def test_an_approval_the_plan_has_no_place_for_is_recorded_and_spends_no_confirm
     sam = _person(w, "sam", role=m.RoleEnum.ADMIN, email="sam@vault.example")
     for name in ("_record_admin_grant", "_announce_admin_granted", "_notify_account_status_changes"):
         monkeypatch.setattr(api, name, lambda *a, **k: None)
-    monkeypatch.setattr(api, "_take_back_password_at_promotion", lambda db, user, *, by: None)
+    monkeypatch.setattr(api, "_take_back_password_at_promotion", lambda db, user, *, by, remove_added=True: None)
     monkeypatch.setattr(api, "_hand_over_promotion_reset", lambda db, taken, *, by, request=None: None)
     monkeypatch.setattr(api, "get_client_ip", lambda request: "203.0.113.9")
     monkeypatch.setattr(sso_groups, "decision_refusal", lambda db, row, approver, **kw: None)

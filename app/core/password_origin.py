@@ -40,6 +40,11 @@ password was: with the time of the person's latest change of their own password,
 before the upgrade, whatever the password was before; or with the time of the upgrade itself when rows of those days
 may have been deleted.
 
+``users.password_known_since`` records when the time began in which somebody else may have known the account's
+password: when the first one was set, for as long as no 14 days of the person's own password lie between
+(known_since). Whoever was signed in as the account in that time may have added to it what signs in without the
+password (app/core/added_meanwhile.py) or changed its address (app/core/unproven_address.py).
+
 This module never commits: each caller changes the account in its own transaction.
 """
 from datetime import datetime, timedelta, timezone
@@ -55,6 +60,8 @@ COLUMNS_DDL = ("ALTER TABLE users"
 # The same for users.password_set_by_other_ended_at: add_ended_column_once. Nullable, with no default, so an earlier
 # release reads and writes the table without knowing it.
 ENDED_DDL = "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_set_by_other_ended_at TIMESTAMP"
+# And for users.password_known_since: add_known_column_once.
+KNOWN_DDL = "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_known_since TIMESTAMP"
 # How long after it ended a password someone else set still counts (app/core/rooms.py waits the same 14 days).
 ENDED_WINDOW_DAYS = 14
 
@@ -63,15 +70,17 @@ HOST_OPERATOR = "operator@host"
 # What of the account says whose its password is: read again together (app/core/sso_only.read_again) in the account's
 # turn at its sessions, which every change of a password takes, by what decides on it or writes it there.
 COLUMNS = ("password_hash", "password_nobody_knows", "had_a_password_at", "password_set_by",
-           "password_set_by_other_at", "password_set_by_other_ended_at")
+           "password_set_by_other_at", "password_set_by_other_ended_at", "password_known_since")
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def set_by_other(user, setter_id, now: Optional[datetime] = None) -> None:
-    """Someone other than the person (``setter_id``, None for the host operator) set ``user``'s password."""
+def set_by_other(user, setter_id, now: Optional[datetime] = None, *, known: bool = True) -> None:
+    """Someone other than the person (``setter_id``, None for the host operator) set ``user``'s password. ``known``:
+    False for one made of random bytes, which nobody learnt (mark_nobody_knows): no time of known_since begins."""
+    user.password_known_since = known_since(user, now) or ((now or _now()) if known else None)
     user.password_set_by = setter_id
     user.password_set_by_other_at = now or _now()
 
@@ -84,10 +93,15 @@ def set_by_self(user, now: Optional[datetime] = None) -> None:
     user.password_set_by_other_at = None
 
 
-def taken_back(user, now: Optional[datetime] = None) -> None:
+def taken_back(user, now: Optional[datetime] = None, *, all_gone: bool = False) -> None:
     """``user``'s password, set by someone else, was taken back at a promotion: it ended now. The account stays
-    marked as holding a password someone else set until the person sets one of their own."""
-    user.password_set_by_other_ended_at = now or _now()
+    marked as holding a password someone else set until the person sets one of their own. ``all_gone``: what was added
+    to the account while somebody else may have known the password was taken away with it, so that time begins anew.
+    Otherwise it goes on, and the next promotion names what is still there."""
+    now = now or _now()
+    if all_gone and known_since(user, now) is not None:
+        user.password_known_since = now
+    user.password_set_by_other_ended_at = now
 
 
 def set_by_other_ended_since(user, since: datetime) -> bool:
@@ -105,10 +119,23 @@ def lately_set_by_other(user, now: Optional[datetime] = None) -> bool:
         user, (now or _now()) - timedelta(days=ENDED_WINDOW_DAYS))
 
 
+def known_since(user, now: Optional[datetime] = None) -> Optional[datetime]:
+    """Since when somebody else may have known a password of ``user``, or None when no such time runs: neither is the
+    password one somebody else set, nor did such a one end within the last ENDED_WINDOW_DAYS. None too where the only
+    password somebody else gave the account was random bytes (a provider's people). A password an earlier release set,
+    run for a while after going back to it, has no entry in the column: from when it was set."""
+    if not (is_set_by_other(user) or lately_set_by_other(user, now)):
+        return None
+    since = getattr(user, "password_known_since", None)
+    if since is None and is_set_by_other(user) and getattr(user, "password_nobody_knows", None) is None:
+        since = user.password_set_by_other_at
+    return since
+
+
 def count_as_set_by_other(user) -> None:
     """``user``'s password, their own since one someone else set ended (lately_set_by_other), counts as that one again:
     from its end on, and as set by the same account, until the person sets their next one."""
-    set_by_other(user, user.password_set_by, user.password_set_by_other_ended_at)
+    set_by_other(user, user.password_set_by, user.password_set_by_other_ended_at, known=known_since(user) is not None)
 
 
 def _digest(password_hash) -> str:
@@ -416,3 +443,75 @@ def add_ended_column_once(db, now: Optional[datetime] = None) -> Optional[int]:
     db.execute(text("SET LOCAL lock_timeout = 0"))
     db.execute(text(ENDED_DDL))
     return fill_ended_at_upgrade(db, now)
+
+
+# --------------------------------------------------------------------------- since when, at the upgrade
+
+def _known_from_audit(db) -> dict:
+    """{account id (str): since when somebody else may have known its password}, as known_since means it, from the
+    audit rows in the table: from the first password somebody else set, with no ENDED_WINDOW_DAYS of the person's own
+    between it and the next one."""
+    since, ended = {}, {}
+    for account, kind, _setter, when in _events(db, _ACTIONS + ("password_reset_at_promotion",)):
+        if when is None:
+            continue
+        if kind != OTHER:
+            ended.setdefault(account, when)
+        elif account not in since or when - ended.get(account, when) > timedelta(days=ENDED_WINDOW_DAYS):
+            since[account] = when
+        if kind == OTHER:
+            ended.pop(account, None)
+    return since
+
+
+def fill_known_at_upgrade(db, now: Optional[datetime] = None) -> int:
+    """For each account whose password somebody else set, or lately had set, before the vault kept since when: the time
+    the audit rows give, else the time that password was set, else the account's beginning. In the caller's
+    transaction; returns how many accounts got a time.
+
+    And where the rows show that the account changed its own address in that time, and that nobody else gave it an
+    address since (which confirms it, email_confirmation), that is noted as app/core/unproven_address.py notes it from
+    now on, with the address before where the row names it."""
+    from app.core.models import AuditLog, User
+    audit, moved, last = _known_from_audit(db), {}, {}
+    for account, action, details, when in (
+            db.query(AuditLog.user_id, AuditLog.action, AuditLog.details, AuditLog.timestamp)
+            .filter(AuditLog.action.in_(("self_account_update", "email_change_confirmed", "email_confirmed")),
+                    AuditLog.status == "success", AuditLog.user_id.isnot(None), AuditLog.timestamp.isnot(None))
+            .order_by(AuditLog.timestamp, AuditLog.id).yield_per(2000)):
+        details = details if isinstance(details, dict) else {}
+        if action == "email_change_confirmed" or "email" in (details.get("fields") or []):
+            moved.setdefault(account, []).append((when, details.get("old_email")))
+            last[account] = when
+        elif action == "email_confirmed" and details.get("method") == "code":
+            last[account] = when                            # their own word for it: it tells no more than the change
+    filled = 0
+    for user in db.query(User).filter(User.password_set_by_other_at.isnot(None)
+                                      | User.password_set_by_other_ended_at.isnot(None)).all():
+        random_only = nobody_knows(user) and user.password_set_by_other_ended_at is None
+        if random_only or not (is_set_by_other(user) or lately_set_by_other(user, now)):
+            continue
+        shown = audit.get(str(user.id)) or user.password_set_by_other_at
+        user.password_known_since = shown or user.created_at
+        filled += 1
+        own = [move for move in moved.get(user.id, ()) if shown is not None and move[0] >= shown]
+        if own and (user.email_confirmed_at is None or user.email_confirmed_at <= last[user.id]):
+            user.email_unproven_at, user.email_unproven_before = own[-1][0], own[0][1]
+    db.flush()
+    return filled
+
+
+def known_column_exists(db) -> bool:
+    return db.execute(text(
+        "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+        "AND table_name = 'users' AND column_name = 'password_known_since'")).first() is not None
+
+
+def add_known_column_once(db, now: Optional[datetime] = None) -> Optional[int]:
+    """As add_ended_column_once, for ``users.password_known_since`` (fill_known_at_upgrade), after that one, whose
+    column the filling reads, and after the two columns of app/core/unproven_address.py."""
+    if known_column_exists(db):
+        return None
+    db.execute(text("SET LOCAL lock_timeout = 0"))
+    db.execute(text(KNOWN_DDL))
+    return fill_known_at_upgrade(db, now)

@@ -12,7 +12,6 @@ someone else set may not approve a held change (test_second_person_sign_in.py ha
 Existing accounts are filled from the audit log once. test_password_origin_live.py drives the routes on a
 running stack.
 """
-import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,10 +19,10 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 from fastapi import HTTPException
-from sqlalchemy.orm import sessionmaker
 
 from _async_run import run_coroutine
 from _bare_api_env import set_bare_api_env
+from _kept_db import kept_database
 
 set_bare_api_env()
 
@@ -34,9 +33,7 @@ from app.core import credential_changes as cc  # noqa: E402
 from app.core import endpoint_permissions as ep  # noqa: E402
 from app.core import password_origin as po  # noqa: E402
 from app.core import password_reset  # noqa: E402
-from app.core.models import (AccountInvitation, AdminGrant, AuditLog, CredentialChange, Group,  # noqa: E402
-                             PasswordResetToken, PersonDetails, RoleEnum, SystemSetting, User,
-                             UserEndpointPermission, UserSSHKey, user_groups)
+from app.core.models import (AdminGrant, AuditLog, PasswordResetToken, RoleEnum, User)
 from app.core.security import hash_password, verify_password  # noqa: E402
 
 pytestmark = pytest.mark.unit
@@ -47,16 +44,10 @@ OLD = "Old-Password-8x!"
 
 @pytest.fixture
 def db():
-    with tempfile.TemporaryDirectory() as tmp:
-        engine = sa.create_engine(f"sqlite:///{Path(tmp) / 'origin.db'}")
-        for model in (User, UserEndpointPermission, AuditLog, AdminGrant, CredentialChange, AccountInvitation,
-                      PasswordResetToken, SystemSetting, Group, UserSSHKey, PersonDetails):
-            model.__table__.create(engine)
-        user_groups.create(engine)
-        session = sessionmaker(bind=engine, autocommit=False, autoflush=False)()
+    with kept_database() as (make, _engine):
+        session = make()
         yield session
         session.close()
-        engine.dispose()
 
 
 @pytest.fixture
@@ -479,10 +470,7 @@ def test_a_promotion_leaves_a_password_of_the_persons_own(db, world, route, befo
 
 def test_the_users_list_says_whose_password_it_is(db, world, monkeypatch):
     from app.core import sign_in_lockout
-    # What else the list reads: who has a second factor (none here), and the sign-in locks (none).
-    db.execute(sa.text("CREATE TABLE second_factor_enrollments (id CHAR(32), user_id CHAR(32), status VARCHAR(16))"))
-    db.execute(sa.text("CREATE TABLE person_photos (user_id CHAR(32), version VARCHAR(32))"))     # nobody's photo
-    db.commit()
+    # What else the list reads: the sign-in locks (none).
     monkeypatch.setattr(sign_in_lockout, "blocks_by_user", lambda db, ids: {})
     ada, bob, carol = _user(db, "ada", RoleEnum.ADMIN), _user(db, "bob"), _user(db, "carol")
     po.set_by_other(bob, ada.id)

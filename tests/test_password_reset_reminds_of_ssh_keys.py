@@ -375,7 +375,9 @@ def test_a_new_password_and_a_new_address_in_one_save_are_told_at_the_address_th
     _change(db, alice, new_password="Mine-Now-8x!", email="elsewhere@example.net")
     db.expire_all()
     assert db.get(User, alice.id).email == "elsewhere@example.net"
-    assert [e[1] for e in told.emails] == ["alice@example.com"] and told == [_alone(alice, "changed")]
+    assert [e[1] for e in told.emails] == ["alice@example.com"] * 2          # of the address, and of the password
+    assert [t[2] for t in told] == ["Your email address was changed", "Your password was changed"]
+    assert told[1] == _alone(alice, "changed")
 
 
 def test_a_reminder_that_fails_does_not_fail_the_reset(db, monkeypatch):
@@ -462,7 +464,7 @@ def test_a_change_that_leaves_the_password_alone_reminds_of_nothing(db, world, t
     _key(db, alice, "laptop")
     _change(db, alice, email="alice.new@example.com")
     _change(db, alice, sftp_enabled=not bool(alice.sftp_enabled))
-    assert told == []
+    assert [t[2] for t in told] == ["Your email address was changed"]
 
 
 def test_a_change_of_password_of_an_account_with_no_key_is_told_too(db, world, told):

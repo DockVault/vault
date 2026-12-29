@@ -259,6 +259,10 @@ def applied_email_payload(result: dict) -> dict:
     kept = {"previous_email": result.get("old_email"), "new_email": result.get("new_email")}
     if result.get("confirmed_only"):
         kept["confirmed_only"] = True       # the address stayed: an administrator vouched for it (is_confirmation)
+    if result.get("old_unproven"):
+        # The address before was put there by the account while somebody else may have known its password
+        # (app/core/unproven_address.py): no link goes back there.
+        kept["old_unproven"] = True
     return kept
 
 

@@ -2400,7 +2400,12 @@ function _initForgotAffordance(policy) {
                 method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                 body: JSON.stringify({ identifier: ident }) });
         } catch (_) { /* enumeration-safe: show the same message regardless */ }
-        if (msg) { msg.textContent = 'If an account matches, a reset link has been sent to its email.'; msg.style.display = 'block'; }
+        if (msg) {
+            // The same words for everybody: they say nothing of whether there is such an account.
+            msg.textContent = 'If an account matches, a reset link has been sent to its email. If none arrives, ask an '
+                + 'administrator for a link.';
+            msg.style.display = 'block';
+        }
         if (btn) { btn.disabled = false; btn.textContent = 'Send reset link'; }
     });
 }
@@ -10434,25 +10439,30 @@ function renderSsoAdminRequests(data) {
 
 async function decideSsoAdminRequest(req, approve, btn) {
     const name = req.username || 'this account';
-    const passkeys = approve && req.user_id ? await passkeysAtPromotion(req.user_id, name) : '';
+    const first = approve && req.user_id ? await beforeAPromotion(req.user_id, name) : { said: '', body: {} };
     const asked = approve
         ? ['Make ' + name + ' an administrator? Their sign-in through ' + req.provider + ' put them in a group mapped '
-            + 'to the administrator role. They and the other administrators are told.' + (passkeys ? ' ' + passkeys : ''),
+            + 'to the administrator role. They and the other administrators are told.'
+            + (first.said ? ' ' + first.said : ''),
             'Approve the administrator role?', 'Approve']
         : [name + ' stays as they are, and is told the administrator role was not granted.', 'Deny the administrator role?', 'Deny'];
-    if (!await showConfirm(asked[0], asked[1], null, asked[2])) return;
+    if (!await showConfirm(asked[0], asked[1], null, asked[2], first.choice)) return;
     if (btn) btn.disabled = true;
     const path = '/admin/sso/admin-requests/' + encodeURIComponent(req.id) + (approve ? '/approve' : '/deny');
     try {
-        const r = await apiRequest(path, { method: 'POST' });
+        const r = await apiRequest(path, { method: 'POST', ...(approve ? { body: JSON.stringify(first.body) } : {}) });
         if (approve) {
             const who = (r && r.username) || name;
             showSuccess(who + ' is now an administrator.');
             // A password someone else had set was taken back at the promotion: its reset link, as any promotion's.
             const handed = r && r.handed_over;
-            if (handed && handed.reset_link) _showResetLinkModal(handed.reset_link, who, handed.expires_in_minutes);
-            else if (handed && handed.emailed) showSuccess('Their password was reset: a link to choose a new one was emailed to them.');
-            else if (handed) showError('Their password was reset, and no reset link could be made: set a new password for them.');
+            if (handed && handed.reset_link) {
+                _showResetLinkModal(handed.reset_link, who, handed.expires_in_minutes, true);
+            } else if (handed && handed.emailed) {
+                showSuccess('Their password was reset: a link to choose a new one was emailed to them.');
+            } else if (handed) {
+                showError('Their password was reset, and no reset link could be made: set a new password for them.');
+            }
         } else {
             showSuccess(name + ' was not made an administrator; they are told.');
         }
@@ -10935,13 +10945,17 @@ function _linkFromThisPage(link) {
     try { return new URL(link, window.location.origin).href; } catch (_) { return link; }
 }
 
-function _showResetLinkModal(link, username, ttlMinutes) {
+// `again`: the link of a promotion, which whoever made the person an administrator may be shown again until it is used.
+function _showResetLinkModal(link, username, ttlMinutes, again = false) {
     link = _linkFromThisPage(link);
     document.querySelectorAll('.reset-link-overlay').forEach(o => o.remove());
     const warn = _el('p', 'text-secondary text-sm');
     warn.style.margin = '0';
-    warn.textContent = 'Copy this link and give it to ' + username + ' over a trusted channel. It is shown only once, '
-        + (ttlMinutes ? ('expires in about ' + ttlMinutes + ' minutes, ') : '') + 'can be used only once, and signs the account out everywhere when used.';
+    warn.textContent = 'Copy this link and give it to ' + username + ' over a trusted channel. It '
+        + (again ? '' : 'is shown only once, ')
+        + (ttlMinutes ? ('expires in about ' + ttlMinutes + ' minutes, ') : '')
+        + 'can be used only once, and signs the account out everywhere when used.'
+        + (again ? ' If they do not get to it in time, choose “Show their link again” on their row in Users.' : '');
     const input = _el('input', 'form-control'); input.type = 'text'; input.readOnly = true; input.value = link;
     input.autocomplete = 'off';                 // a browser remembers what a field shows, read only or not
     input.setAttribute('aria-label', 'Password reset link');
@@ -11068,6 +11082,9 @@ function renderUserDetail(u) {
                 ${signIn ? `<button class="btn btn-sm btn-secondary change-password-btn" data-user-id="${u.id}">${iconSvg('key', 'icon-sm')} Change Password</button>` : ''}
                 ${signIn && u.email ? `<button class="btn btn-sm btn-secondary send-reset-link-btn" data-user-id="${u.id}" data-username="${escapeHtml(u.username)}">${iconSvg('key', 'icon-sm')} Send reset link</button>` : ''}
                 ${signIn ? `<button class="btn btn-sm btn-secondary copy-reset-link-btn" data-user-id="${u.id}" data-username="${escapeHtml(u.username)}">${iconSvg('link', 'icon-sm')} Copy reset link</button>` : ''}
+                ${u.promotion_link_waits
+                    ? `<button class="btn btn-sm btn-secondary promotion-link-btn" data-user-id="${u.id}">${
+                        iconSvg('link', 'icon-sm')} Show their link again</button>` : ''}
                 ${signIn && (u.second_factor_enabled || _passkeysHeld(u) > 0) && u.username !== currentUser.username ? `<button class="btn btn-sm btn-secondary reset-second-factor-btn" data-user-id="${u.id}">${iconSvg('shield', 'icon-sm')} Reset second factor</button>` : ''}
                 ${signIn && currentUser.role === 'admin' && u.email_confirm_wanted && u.username !== currentUser.username ? `<button class="btn btn-sm btn-secondary confirm-email-btn" data-user-id="${u.id}">${iconSvg('check', 'icon-sm')} Confirm address</button>` : ''}
                 ${currentUser.role === 'admin' && u.role !== 'admin' ? `<button class="btn btn-sm btn-secondary manage-perms-btn" data-user-id="${u.id}" data-username="${escapeHtml(u.username)}">${iconSvg('shield', 'icon-sm')} Permissions</button>` : ''}
@@ -11309,11 +11326,12 @@ function passkeysThatStay(name, keys, before) {
 
 // Before somebody is made an administrator: the passkeys their account has already. One that a stranger added to an
 // ordinary account opens an administrator's from then on, and only the person can say whose each is.
-async function passkeysAtPromotion(userId, name) {
+// `named`: the ids of those the question names already.
+async function passkeysAtPromotion(userId, name, named = []) {
     let keys;
     try {
         keys = (await apiRequest('/users/' + encodeURIComponent(userId) + '/passkeys', { silent: true })).passkeys
-            .filter((key) => key.usable);
+            .filter((key) => key.usable && !named.includes(String(key.id)));
     } catch (_) {
         return 'Which passkeys ' + name + ' has could not be read. Look at them on their row in Users.';
     }
@@ -11324,24 +11342,50 @@ async function passkeysAtPromotion(userId, name) {
             : ' if they are all theirs. If one is not, remove it first') + ', on their row in Users.';
 }
 
-// Making somebody an administrator: what is to be known first, in one question. False when it is not to be done.
-async function confirmPromotion(u) {
-    const said = [];
-    const now = u.password_set_by_other, lately = u.password_lately_set_by_other;
-    if (now || lately) {
-        const setBy = (now || lately).by || 'someone else';
-        said.push((now ? `${u.username}'s password was set by ${setBy}, who may still know it. `
-            : `In the last 14 days ${u.username} may have had a password set by ${setBy}. `)
-            + `Making ${u.username} an administrator makes ${now ? 'that' : 'the present'} password unusable and `
-            + 'signs them out everywhere. They choose a new one with a reset link sent to their email address; '
-            + 'when no email can go, you get the link to give them.'
-            // Whoever knew the password could move the address too, and would then get the link.
-            + (u.email ? ` The address on the account is ${u.email}. Ask ${u.username} if it is theirs. If it is not, `
-                + 'they change it themselves first.' : ''));
+// What came to the account while somebody else may have known its password (`added`, in the server's words), with the
+// tick that takes it away. Ticked by itself: what stays signs whoever added it in as this administrator.
+function addedMeanwhileChoice(added, name) {
+    const el = _el('div', 'form-group added-meanwhile');
+    const list = _el('ul', 'form-help added-meanwhile-list');
+    added.forEach((one) => list.appendChild(_el('li', null, one.says)));
+    const label = _el('label', 'checkbox-label');
+    const box = _el('input', 'added-meanwhile-box');
+    box.type = 'checkbox';
+    box.checked = true;
+    label.append(box, _el('span', null, 'Remove them too'));
+    const why = _el('p', 'form-help', 'What stays lets whoever added it sign in as this administrator. ' + name
+        + ' adds again what is theirs, and is told what was removed.');
+    why.id = 'added-meanwhile-why';
+    box.setAttribute('aria-describedby', why.id);
+    el.append(_el('p', 'form-help', 'Added to the account while somebody else may have known the password:'), list,
+        label, why);
+    return { el, wanted: () => box.checked };
+}
+
+// What an administrator reads before they make somebody one: `said`, as the server says it (whose password goes, where
+// the link to a new one goes, whose address nobody knows) and as the account's other passkeys say it; `choice`, the
+// tick for what was added meanwhile, or null; and `body`, what the request carries of it.
+async function beforeAPromotion(userId, name) {
+    let told;
+    try {
+        told = await apiRequest('/users/' + encodeURIComponent(userId) + '/promotion', { silent: true });
+    } catch (_) {
+        told = { says: 'Whether somebody else knows the password of ' + name + ' could not be read. If so, it stops '
+            + 'working, and what was added to the account meanwhile is removed.' };
     }
-    const passkeys = await passkeysAtPromotion(u.id, u.username);
-    if (passkeys) said.push(passkeys);
-    return !said.length || !!(await showConfirm(said.join(' '), 'Make an administrator?'));
+    const added = told.added || [];
+    const passkeys = await passkeysAtPromotion(userId, name, added.map((one) => one.id));
+    const tick = added.length ? addedMeanwhileChoice(added, name) : null;
+    return { said: [told.says, passkeys].filter(Boolean).join(' '), choice: tick && tick.el,
+        get body() { return tick ? { remove_added: tick.wanted() } : {}; } };
+}
+
+// Making somebody an administrator: what is to be known first, in one question. What goes into the change, or false
+// when it is not to be done.
+async function confirmPromotion(u) {
+    const first = await beforeAPromotion(u.id, u.username);
+    if (first.said && !await showConfirm(first.said, 'Make an administrator?', null, null, first.choice)) return false;
+    return first.body;
 }
 
 function renderUserPasskeys(userId, keys, root = document) {
@@ -12193,6 +12237,21 @@ function attachUserListeners() {
                 }
             } catch (e) {
                 showError('Could not create a reset link: ' + (e.message || ''));
+            } finally { btn.disabled = false; }
+        });
+    });
+
+    // The link of a promotion once more, for whoever made it: no change of its own, so nothing is asked first.
+    document.querySelectorAll('.promotion-link-btn').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            try {
+                const r = await apiRequest('/users/' + encodeURIComponent(btn.getAttribute('data-user-id'))
+                    + '/promotion/link', { method: 'POST' });
+                _showResetLinkModal(r.reset_link, r.username, r.expires_in_minutes, true);
+            } catch (e) {
+                if (!(e && e.shown)) showError(serverSaid(e, 'The link could not be shown.'));
+                loadUsers();
             } finally { btn.disabled = false; }
         });
     });
@@ -34931,7 +34990,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (u && (email.trim() || null) !== (u.email || null) && askFirst(u)
                 && !await confirmCredentialChange(u, 'The new address is saved', 'Change the email address of ' + u.username
                     + '?', 'Change the address?', 'Your other changes are saved now.')) return;
-            if (u && role === 'admin' && u.role !== 'admin' && !await confirmPromotion(u)) return;
+            const promotion = u && role === 'admin' && u.role !== 'admin' ? await confirmPromotion(u) : {};
+            if (!promotion) return;
 
             // Disabling an account takes away what enabling it does not give back: say so first.
             if (u && u.is_active && !isActive) {
@@ -34945,7 +35005,7 @@ document.addEventListener('DOMContentLoaded', () => {
             // Clearing the box CLEARS the address, so send an explicit null rather
             // than "". The backend distinguishes an omitted field (leave alone) from
             // an explicit null (clear); "" is neither, and fails validation.
-            const changes = { email: email.trim() ? email.trim() : null, role, is_active: isActive };
+            const changes = { email: email.trim() ? email.trim() : null, role, is_active: isActive, ...promotion };
             if (window.PersonDetails) Object.assign(changes, PersonDetails.editChanges());
             // The storage quota, only where limits are set here: the rest of the dialog saves anyway.
             addQuotaChange(changes);
@@ -34963,9 +35023,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 closeModal();
                 // A promotion that took back a password someone else set: the link, when none was emailed.
                 const taken = r && r.promotion_password_reset;
-                if (taken && taken.reset_link) _showResetLinkModal(taken.reset_link, r.username, taken.expires_in_minutes);
-                else if (taken && taken.emailed) showSuccess('Their password was reset: a link to choose a new one was emailed to them');
-                else if (taken) showError('Their password was reset, and no reset link could be made: set a new password for them');
+                if (taken && taken.reset_link) {
+                    _showResetLinkModal(taken.reset_link, r.username, taken.expires_in_minutes, true);
+                } else if (taken && taken.emailed) {
+                    showSuccess('Their password was reset: a link to choose a new one was emailed to them');
+                } else if (taken) {
+                    showError('Their password was reset, and no reset link could be made: set a new password for them');
+                }
                 loadUsers();
             } catch (error) {
                 showError(error.sentence || failedTo('update user', error));

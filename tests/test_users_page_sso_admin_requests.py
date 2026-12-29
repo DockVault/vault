@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 _SHIPPED = ("parseServerTime", "formatServerTime", "_el", "loadSsoAdminRequests", "_ssoAdminDecidedText",
             "renderSsoAdminRequests", "decideSsoAdminRequest", "serverSaid", "passkeysInWords", "passkeysAtPromotion",
-            "confirmPromotion")
+            "addedMeanwhileChoice", "beforeAPromotion", "confirmPromotion")
 
 
 def _function(js, name):
@@ -52,12 +52,19 @@ const asked = [], confirms = [], toasts = [], links = [], reloads = [];
 let answers = {};
 let confirmAnswer = true;
 global.apiRequest = async (path, options) => {
-    asked.push({ path, method: (options || {}).method || 'GET' });
+    asked.push({ path, method: (options || {}).method || 'GET', body: (options || {}).body });
     const answer = Object.prototype.hasOwnProperty.call(answers, path) ? answers[path] : new Error('Not arranged.');
     if (answer instanceof Error) throw answer;
     return answer;
 };
-const showConfirm = async (message, title, input, label) => { confirms.push([message, title, label || null]); return confirmAnswer; };
+const choices = [];
+const showConfirm = async (message, title, input, label, choice) => {
+    confirms.push([message, title, label || null]);
+    choices.push(choice || null);
+    if (choice && untick) choice.querySelectorAll('input')[0].checked = false;
+    return confirmAnswer;
+};
+let untick = false;
 const showSuccess = (m) => toasts.push(['success', m]);
 const showError = (m) => toasts.push(['error', m]);
 const _showResetLinkModal = (link, username, ttl) => links.push([link, username, ttl]);
@@ -173,48 +180,82 @@ answers['/users/u-1/passkeys'] = { passkeys: [
 answers['/users/u-2/passkeys'] = { passkeys: [{ label: 'Mac', created_at: '2026-06-03T09:00:00Z', usable: true }] };
 answers['/users/u-3/passkeys'] = { passkeys: [] };
 answers[PATH] = { held: [Object.assign({ user_id: 'u-1' }, HELD[0])], decided: [] };
+for (const id of ['u-1', 'u-3']) answers[`/users/${id}/promotion`] = { password_reset: false, says: '', added: [] };
 await loadSsoAdminRequests();
 button('Approve bob').click();
 await tick(); await tick(); await tick();
 const group = confirms.splice(0);
-const by = { by: 'erin' };
 const done = [];
 done.push(await confirmPromotion({ id: 'u-1', username: 'bob' }));
-done.push(await confirmPromotion({ id: 'u-2', username: 'bob', password_set_by_other: by }));
+answers['/users/u-2/promotion'] = { password_reset: true, says: "bob's password was set by erin.", added: [] };
+done.push(await confirmPromotion({ id: 'u-2', username: 'bob' }));
 done.push(await confirmPromotion({ id: 'u-3', username: 'bob' }));
+delete answers['/users/unread/promotion'];
 done.push(await confirmPromotion({ id: 'unread', username: 'bob' }));
 confirmAnswer = false;
 done.push(await confirmPromotion({ id: 'u-1', username: 'bob' }));
-confirmAnswer = true;
-done.push(await confirmPromotion({ id: 'u-3', username: 'bob', password_lately_set_by_other: by }));
-done.push(await confirmPromotion({ id: 'u-3', username: 'bob', password_lately_set_by_other: { by: null } }));
-const email = 'b@example.com';
-done.push(await confirmPromotion({ id: 'u-3', username: 'bob', email, password_lately_set_by_other: by }));
-done.push(await confirmPromotion({ id: 'u-3', username: 'bob', email }));
 out({ group, one: confirms, done });
 """)
     two = "2 passkeys: “Mac” (added on June 3, 2026) and one without a name (added on June 14, 2026)."
     ((message, title, label),) = got["group"]
     assert title == "Approve the administrator role?" and f"bob has {two}" in message and "Old phone" not in message
     assert "Each of them can be used to sign in as this administrator." in message
-    plain, both, unread, refused, lately, unnamed, moved = [m for m, _t, _l in got["one"]]   # none: nothing asked
+    plain, both, unread, refused = [m for m, _t, _l in got["one"]]                    # none of them: nothing asked
     assert plain == (f"bob has {two} Each of them can be used to sign in as this administrator. Ask bob if they are all "
                      "theirs. If one is not, remove it first, on their row in Users.")
-    assert lately == ("In the last 14 days bob may have had a password set by erin. Making bob an administrator makes "
-                      "the present password unusable and signs them out everywhere. They choose a new one with a reset "
-                      "link sent to their email address; when no email can go, you get the link to give them.")
-    assert unnamed.startswith("In the last 14 days bob may have had a password set by someone else. Making bob")
-    assert both.startswith("bob's password was set by erin, who may still know it. Making bob an administrator makes "
-                           "that password unusable and signs them out everywhere.") and both.endswith(
-        "bob has 1 passkey: “Mac” (added on June 3, 2026). It can be used to sign in as this administrator. Ask bob if "
-        "it is theirs. If it is not, remove it first, on their row in Users.")
-    assert unread == "Which passkeys bob has could not be read. Look at them on their row in Users."
-    # Whoever knew the password could move the address too: the question names where the link may go.
-    assert moved == lately + (" The address on the account is b@example.com. Ask bob if it is theirs. If it is not, "
-                              "they change it themselves first.")
-    assert got["done"] == [True, True, True, True, False, True, True, True, True]
+    assert both == ("bob's password was set by erin. bob has 1 passkey: “Mac” (added on June 3, 2026). It can be used "
+                    "to sign in as this administrator. Ask bob if it is theirs. If it is not, remove it first, on "
+                    "their row in Users.")
+    assert unread == ("Whether somebody else knows the password of bob could not be read. If so, it stops working, and "
+                      "what was added to the account meanwhile is removed. Which passkeys bob has could not be read. "
+                      "Look at them on their row in Users.")
+    assert refused == plain and got["done"] == [{}, {}, {}, {}, False]
+
+
+def test_what_was_added_meanwhile_is_named_with_one_tick_and_the_answer_goes_with_the_promotion():
+    """The server says what came to the account while somebody else may have known its password. The question lists it
+    under one tick, set by itself; the answer goes with the promotion, from the page of an account and for a group's
+    request. A passkey named there is not named a second time. Mutations: no tick; the tick not set; its answer not
+    sent; the passkey said twice."""
+    got = _node(r"""
+answers['/users/u-1/passkeys'] = { passkeys: [
+    { id: 'k-1', label: 'Mac', created_at: '2026-06-03T09:00:00Z', usable: true },
+    { id: 'k-2', label: 'Old', created_at: '2026-01-03T09:00:00Z', usable: true }] };
+answers['/users/u-1/promotion'] = { password_reset: true, says: 'The password goes.', added: [
+    { kind: 'passkey', id: 'k-1', says: 'passkey "Mac" (3 June 2026)' },
+    { kind: 'ssh_key', id: 's-1', says: 'SSH key "<b>laptop</b>" (4 June 2026)' }] };
+answers[PATH] = { held: [Object.assign({ user_id: 'u-1' }, HELD[0])], decided: [] };
+answers[PATH + '/r-1/approve'] = { username: 'bob', handed_over: null };
+const done = [];
+for (untick of [false, true]) {
+    done.push(await confirmPromotion({ id: 'u-1', username: 'bob' }));
+    await loadSsoAdminRequests();
+    button('Approve bob').click();
+    for (let i = 0; i < 6; i++) await tick();
+}
+const shown = choices[0];
+out({ done, confirms: confirms.map((c) => c[0]), bodies: asked.filter((a) => a.method === 'POST').map((a) => a.body),
+      items: shown.querySelectorAll('li').map((li) => li.textContent), boxes: choices.map((c) => c
+          .querySelectorAll('input').length), label: shown.querySelectorAll('label')[0].textContent });
+""")
+    assert got["done"] == [{"remove_added": True}, {"remove_added": False}]
+    assert [json.loads(b) for b in got["bodies"]] == [{"remove_added": True}, {"remove_added": False}]
+    assert got["items"] == ['passkey "Mac" (3 June 2026)', 'SSH key "<b>laptop</b>" (4 June 2026)']
+    assert got["boxes"] == [1, 1, 1, 1] and got["label"] == "Remove them too"
+    for said in got["confirms"]:
+        assert "The password goes. bob has 1 passkey: “Old”" in said and "Mac" not in said
+
+
+def test_the_form_of_an_account_sends_the_answer_and_stops_when_it_is_declined():
     form = APP_JS.read_text(encoding="utf-8")
-    assert "if (u && role === 'admin' && u.role !== 'admin' && !await confirmPromotion(u)) return;" in form
+    form = form[form.index("const promotion = u && role === 'admin' && u.role !== 'admin' ? await "
+                           "confirmPromotion(u) : {};"):]
+    assert form.split("\n")[1].strip() == "if (!promotion) return;" and "...promotion };" in form[:1200]
+    # Shown again only where the server says the link still waits, and by its own route.
+    app = APP_JS.read_text(encoding="utf-8")
+    row = app[app.index("${u.promotion_link_waits\n"):]
+    assert "promotion-link-btn" in row[:200] and "Show their link again" in row[:300]
+    assert "+ '/promotion/link', { method: 'POST' });" in app
 
 
 def test_the_page_shows_approve_and_deny_by_their_own_answers():

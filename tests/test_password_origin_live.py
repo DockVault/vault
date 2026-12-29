@@ -17,7 +17,7 @@ import pytest
 import requests
 
 from conftest import ApiClient, BASE_URL, chosen_by_its_maker, personal
-from _account_change_helpers import (API, MAILPIT_URL, mail_sink, make_independent, psql, second_admin,
+from _account_change_helpers import (API, MAILPIT_URL, mail_sink, mail_to, make_independent, psql, second_admin,
                                      signed_in)
 
 pytestmark = pytest.mark.integration
@@ -132,6 +132,54 @@ def test_a_password_a_delegate_set_is_taken_back_when_its_account_is_made_an_adm
     # Through the link in her mail it is her own (who set the one before stays on record); through the link the
     # administrator was handed, the administrator set it.
     assert _mark(uma["id"]) == ((d_account["id"], False) if real else (admins_id, True))
+
+
+def test_no_link_goes_to_an_address_changed_while_somebody_else_knew_the_password(admin, uma):
+    """The earlier address is told of the change; the administrator is handed the link, and gets it again until it is
+    used. "Forgot password" answers as it answers everybody and sends nothing."""
+    chosen_by_its_maker(admin, uma)
+    first, moved = uma["email"], f"moved-{uma['_username']}@example.com"
+    r = signed_in(uma).patch("/users/me", json={"email": moved, "current_password": uma["_password"]})
+    assert r.status_code == 200, r.text
+    with mail_sink(admin) as real:
+        asked = [requests.post(f"{BASE_URL}/auth/forgot-password", json={"identifier": who}, timeout=20)
+                 for who in (uma["_username"], "nobody-" + uma["_username"])]
+        assert asked[0].status_code == asked[1].status_code == 202 and asked[0].json() == asked[1].json()
+        assert admin.get(f"/users/{uma['id']}/promotion").json()["says"].count(moved) == 1
+        assert admin.post(f"/users/{uma['id']}/send-reset-link").status_code == 409
+        r = admin.patch(f"/users/{uma['id']}", json={"role": "admin"})
+        assert r.status_code == 200, r.text
+        taken = r.json()["promotion_password_reset"]
+        assert taken["emailed"] is False and taken["reset_link"], taken
+        again = admin.post(f"/users/{uma['id']}/promotion/link")
+        assert again.status_code == 200 and again.json()["reset_link"] != taken["reset_link"], again.text
+        if real:
+            assert mail_to(first, "A change to your", timeout=20, text_contains="signed out everywhere")
+            assert mail_to(moved, "A change to your", text_contains="role"), "that they are an administrator, and"
+            assert mail_to(moved, "Reset your password", timeout=3) is None, "no link"
+            assert mail_to(moved, "A change to your", timeout=1, text_contains="signed out everywhere") is None
+    token = again.json()["reset_link"].split("?reset=")[1]
+    assert requests.post(f"{BASE_URL}/reset/{token}", json={"new_password": OWN}, timeout=20).status_code == 200
+    assert admin.post(f"/users/{uma['id']}/promotion/link").status_code == 409
+    assert _signs_in(uma["_username"], OWN)
+
+
+def test_the_earlier_address_is_told_when_the_account_moves_its_own(admin, uma):
+    first, moved = uma["email"], f"moved-{uma['_username']}@example.com"
+    client = _set_own_password(uma)
+    before = admin.get("/settings").json()["email_change_requires_verification"]
+    with mail_sink(admin) as real:
+        admin.put("/settings", json={"email_change_requires_verification": False})
+        try:
+            r = client.patch("/users/me", json={"email": moved, "current_password": OWN})
+        finally:
+            admin.put("/settings", json={"email_change_requires_verification": before})
+        assert r.status_code == 200, r.text
+        told = psql(f"SELECT body FROM notifications WHERE user_id = '{uma['id']}' ORDER BY created_at DESC LIMIT 1")
+        assert first in told and moved in told, told
+        if real:
+            mail = mail_to(first, timeout=20, text_contains="from this one to")
+            assert mail and moved not in mail["text"] and uma["_username"] in mail["text"], mail
 
 
 PROMOTE = {

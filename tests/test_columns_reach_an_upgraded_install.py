@@ -58,7 +58,7 @@ def _start():
 def _start_statements() -> list:
     """The statements the start's migrations hold: the literals inside _run_lightweight_migrations, the
     module-level statements it names (AUDIT_ROW_COLUMNS_DDL), and the users' columns it adds through
-    password_origin.add_columns_once and password_origin.add_ended_column_once."""
+    password_origin.add_columns_once, add_ended_column_once and add_known_column_once."""
     tree, func = _start()
     named = {n.id for n in ast.walk(func) if isinstance(n, ast.Name)}
     out = _strings(func)
@@ -68,7 +68,8 @@ def _start_statements() -> list:
     called = {n.func.attr for n in ast.walk(func) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
               and getattr(n.func.value, "id", "") == "password_origin"}
     for helper, statement in (("add_columns_once", password_origin.COLUMNS_DDL),
-                              ("add_ended_column_once", password_origin.ENDED_DDL)):
+                              ("add_ended_column_once", password_origin.ENDED_DDL),
+                              ("add_known_column_once", password_origin.KNOWN_DDL)):
         if helper in called:
             out.append(statement)
     return out
@@ -171,6 +172,7 @@ def test_the_start_runs_what_the_guard_reads():
     body = ast.unparse(func)
     assert "AUDIT_ROW_COLUMNS_DDL" in body and "password_origin.add_columns_once(db)" in body
     assert "password_origin.add_ended_column_once(db)" in body
+    assert "password_origin.add_known_column_once(db)" in body
     helpers = Path(password_origin.__file__).read_text(encoding="utf-8")
     assert "db.execute(text(COLUMNS_DDL))" in helpers and "db.execute(text(ENDED_DDL))" in helpers
 

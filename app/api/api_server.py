@@ -1733,6 +1733,9 @@ class UserUpdate(BaseModel):
     # in the same change to their sign-in details.
     remove_second_factors: Optional[bool] = None
     role: Optional[RoleEnum] = None
+    # With a role that makes the account an administrator: what was added to it while somebody else may have known its
+    # password goes too, unless this is false (GET /users/{user_id}/promotion names it).
+    remove_added: bool = True
     is_active: Optional[bool] = None
     is_locked: Optional[bool] = None
     # Per-account SFTP controls (settable by the user themselves or an admin).
@@ -1867,6 +1870,8 @@ class UserResponse(BaseModel):
     # Every passkey the account holds that is not retired, usable or not and whether passkeys are on or off: the
     # ones a reset of its second factor retires for good. Filled in by the admin users list.
     passkey_held_count: int = 0
+    # Whether whoever asks may be shown the link of this administrator's promotion again (_promotion_link_waits).
+    promotion_link_waits: Optional[bool] = None
     # When the server's operator lifted the role's passkey requirement for this account (None: it applies).
     passkey_requirement_cleared_at: Optional[datetime] = None
     # Whether the vault itself confirmed the account's address (app/core/email_confirmation.py): only such an
@@ -8190,6 +8195,11 @@ def _add_reset_token(db: Session, user, *, created_by_id, expires_at: datetime,
     return plaintext
 
 
+# Said where a link is to be emailed to an address nobody knows to be the person's (app/core/unproven_address.py).
+NO_LINK_TO_THAT_ADDRESS = (
+    "The email address of this account was changed from the account itself, when somebody else may have known its "
+    "password. No link is sent there. Use Copy reset link, and give the link to the person yourself.")
+
 # Said where a link is asked for and the vault can make none.
 NO_RESET_LINKS_HERE = "Password reset is not configured on this deployment (LOG_TOKEN_PEPPER is unset)."
 
@@ -8246,14 +8256,24 @@ def _self_service_reset_destination(db: Session, user):
     that nobody approved. The person's own mailbox receives the link instead; the new address is the one
     that has to wait. When the account had no address before, nothing is sent until the 14 days pass.
     If the person changed the address again themselves since (which asks for their password), their own
-    choice stands and the link goes there."""
+    choice stands and the link goes there.
+
+    None too for an address the account itself changed to while somebody else may have known its password
+    (app/core/unproven_address.py), and for the days after an administrator corrected such a one: that change says
+    nothing of whose the mailbox is, before or after. Whoever asks is answered as always, and an administrator hands
+    the person a link."""
     from app.core import credential_changes as cc
+    from app.core import unproven_address
+    if unproven_address.no_link_by_mail(user):
+        return None
     moves = cc.email_changes_in_window(db, user.id)
     if not moves:
         return (user.email or "").strip(), ""
     latest = (moves[-1].payload or {})
     if "new_email" in latest and (latest.get("new_email") or "").lower() != (user.email or "").strip().lower():
         return (user.email or "").strip(), ""
+    if any((move.payload or {}).get("old_unproven") for move in moves):
+        return None
     previous = ((moves[0].payload or {}).get("previous_email") or "").strip()
     if not previous:
         return None
@@ -8559,27 +8579,37 @@ def _signs_in_only_through_its_provider_now(db, account) -> bool:
     return bool(getattr(account, "sso_only", False))
 
 
-def _take_the_second_factors(db, target, *, for_someone_else) -> dict:
+def _take_the_second_factors(db, target, *, for_someone_else, since=None) -> dict:
     """Take every second factor from ``target``'s account, in the caller's transaction and in the account's turn at
     its sessions: its authenticator app and recovery codes are deleted, and its passkeys retired. What ends its
-    sessions is the caller's. Returns whether it held one (``had_second_factor``) and how many passkeys went
-    (``passkeys_retired``)."""
+    sessions is the caller's. ``since``: only those added from that time on (app/core/added_meanwhile.py), and the
+    person sets a new one up only where none is left. Returns whether it held one (``had_second_factor``) and how many
+    passkeys went (``passkeys_retired``)."""
+    from sqlalchemy import func
     from app.core.models import WebAuthnCredential
+    apps = [SecondFactorEnrollment.user_id == target.id]
+    codes = [SecondFactorRecoveryCode.user_id == target.id]
+    passkeys = [WebAuthnCredential.user_id == target.id, WebAuthnCredential.retired_at.is_(None)]
+    if since is not None:
+        apps.append(func.coalesce(SecondFactorEnrollment.confirmed_at, SecondFactorEnrollment.created_at) >= since)
+        passkeys.append(WebAuthnCredential.created_at >= since)
     had_factor = db.query(SecondFactorEnrollment.id).filter(
-        SecondFactorEnrollment.user_id == target.id,
-        SecondFactorEnrollment.status == "active").first() is not None
-    db.query(SecondFactorEnrollment).filter(
-        SecondFactorEnrollment.user_id == target.id).delete(synchronize_session=False)
-    db.query(SecondFactorRecoveryCode).filter(
-        SecondFactorRecoveryCode.user_id == target.id).delete(synchronize_session=False)
+        *apps, SecondFactorEnrollment.status == "active").first() is not None
+    if since is not None and not had_factor:
+        codes.append(SecondFactorRecoveryCode.created_at >= since)       # the app stays, and its first codes
+    db.query(SecondFactorEnrollment).filter(*apps).delete(synchronize_session=False)
+    db.query(SecondFactorRecoveryCode).filter(*codes).delete(synchronize_session=False)
     # The account's passkeys stop being accepted too (retired, deleted 30 days later), so the reset
     # leaves no factor whoever planted one; the person sets a new factor up with their own password.
     # Written to the rows this session has read as well: what is told afterwards names the passkeys that stay.
-    retired = db.query(WebAuthnCredential).filter(
-        WebAuthnCredential.user_id == target.id, WebAuthnCredential.retired_at.is_(None)).update(
+    retired = db.query(WebAuthnCredential).filter(*passkeys).update(
         {"retired_at": datetime.utcnow()}, synchronize_session="fetch")
     had_factor = had_factor or bool(retired)
-    if had_factor and for_someone_else:
+    left = False
+    if had_factor and since is not None:
+        from app.core.active_factors import active_factors
+        left = active_factors(db, target.id).owed_after_password
+    if had_factor and for_someone_else and not left:
         # The user signs in with their own password and sets the factor up again, whether the
         # deployment's policy requires a second factor or leaves it optional.
         target.second_factor_reset_at = datetime.utcnow()
@@ -8661,6 +8691,9 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
             if not (target.email or "").strip():
                 raise HTTPException(status_code=400,
                                     detail="That user has no email address to send a reset link to.")
+            from app.core import unproven_address
+            if unproven_address.no_link_by_mail(target):
+                raise HTTPException(status_code=409, detail=NO_LINK_TO_THAT_ADDRESS)
             if not _smtp_configured(db):
                 raise HTTPException(status_code=400, detail="Email is not configured. Add a sending "
                                     "profile in Settings -> Email first.")
@@ -8718,11 +8751,15 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         if new_email is not None and (email_in_use(db, new_email, exclude_user_id=target.id)
                                       or _email_has_pending_invite(db, new_email)):
             raise HTTPException(status_code=400, detail="That email address is already in use.")
-        old_email = target.email
-        target.email = new_email
+        from app.core import unproven_address
+        old_email, unproven = target.email, unproven_address.stands(target)
+        if for_someone_else:
+            target.email = new_email
+        else:
+            unproven_address.change_by_the_account(target, new_email)
         email_confirmation.confirm(target)      # an administrator (or the host operator) set it
         target.updated_at = datetime.now(timezone.utc)
-        return {"old_email": old_email, "new_email": new_email}
+        return {"old_email": old_email, "new_email": new_email, **({"old_unproven": True} if unproven else {})}
     if kind == cc.SSH_KEY:
         # An approval of a key asked for before the deployment took a profile that offers no SFTP adds nothing
         # (app/core/deployment_profile.py).
@@ -8845,7 +8882,8 @@ def _credential_change(db, actor, target, kind, *, summary, payload, request=Non
     # person had given the account a moment ago was confirmed under the name of the one before, and the record of the
     # change named an address the account no longer had.
     from app.core.sso_only import read_again
-    read_again(db, target, ["email", "email_confirmed_at", "email_confirmed_for"])
+    from app.core import unproven_address
+    read_again(db, target, ["email", "email_confirmed_at", "email_confirmed_for", *unproven_address.COLUMNS])
     run_admins.refuse_sign_in_details(db, actor, target, kind)
     _refuse_clearing_the_last_address(db, target, kind, payload)       # with its turn, before the account's row too
     try:
@@ -9508,6 +9546,9 @@ def _record_admin_grant(db, user, *, by, by_name=None, inherited=None, invited_a
         # Held only because it was made at its first sign-in: the flag ends with the promotion (the turn is
         # held, and the flag was read again in it, above).
         sso_only.allow_password_sign_in(db, user)
+    if password_origin.known_since(user) is not None:
+        from app.core import added_meanwhile
+        added_meanwhile.hold(db, user)          # what may go with the password, before the sessions end
     # The account's sessions, and its sign-ins under way, end with the promotion. Each was made with what a user
     # owes: a passkey by itself, where the role lets one in alone, or a password with no second factor. An
     # administrator always gives the password and whatever the administrators' policy asks, and a session from
@@ -9523,13 +9564,46 @@ def _record_admin_grant(db, user, *, by, by_name=None, inherited=None, invited_a
     _revoke_reset_links_outranked_by(db, user, actor=by)
 
 
-def _take_back_password_at_promotion(db, user, *, by) -> Optional[dict]:
+def _take_what_was_added(db, user, since, *, actor_id, actor_name) -> list:
+    """Take from the account of ``user`` what came to it from ``since`` on and signs in without the password
+    (app/core/added_meanwhile.py found), in the promotion's transaction, which holds the rows (added_meanwhile.hold)
+    and has ended the account's sessions. Returns what went. Not a change of its own under the two-person rule: the
+    promotion takes away and gives nothing."""
+    from app.core import added_meanwhile as added
+    from app.core.models import Device, ExternalIdentity, TemporaryCredential, UserSSHKey
+    gone = added.found(db, user, since)
+
+    def ids(kind):
+        return [one.id for one in gone if one.kind == kind]
+    _take_the_second_factors(db, user, for_someone_else=True, since=since)
+    if ids(added.AUTHENTICATOR):
+        # An auditor right bound to that app ends with it, as at an administrator's reset.
+        from app.core import auditor_rights
+        from app.core import credential_changes as cc
+        auditor_rights.after_credential_change(db, user, cc.SECOND_FACTOR, actor_id=actor_id, actor_name=actor_name,
+                                               someone_else=True)
+    db.query(UserSSHKey).filter(UserSSHKey.id.in_(ids(added.SSH_KEY))).delete(synchronize_session=False)
+    for device in db.query(Device).filter(Device.id.in_(ids(added.DEVICE))).order_by(Device.id).all():
+        revoke_device(db, device, actor_username=actor_name)
+    for credential in db.query(TemporaryCredential).filter(
+            TemporaryCredential.id.in_(ids(added.TEMPORARY_CREDENTIAL))).order_by(TemporaryCredential.id).all():
+        credential.is_active = False
+        _revoke_sessions(db, temp_credential_id=credential.id, actor_username=actor_name)
+    # The account is held to no provider alone (_record_admin_grant ended that) and has no session left of theirs.
+    db.query(ExternalIdentity).filter(ExternalIdentity.id.in_(ids(added.PROVIDER))).delete(synchronize_session=False)
+    return gone
+
+
+def _take_back_password_at_promotion(db, user, *, by, remove_added: bool = True) -> Optional[dict]:
     """``user`` is being made an administrator by ``by`` (a User; None for the host operator): call it with
     _record_admin_grant, on a promotion, in the caller's transaction. When their current password was set
     by someone else (app/core/password_origin.py), whoever set it still knows it and could sign in as the
     new administrator: make it unusable, end their sessions, record it, and return what
     _hand_over_promotion_reset does after the commit. A password of their own that took the place of
     such a one within the last 14 days goes the same way. None when the password is their own for longer, or always was.
+
+    ``remove_added``: what was added to the account while somebody else may have known the password goes with it
+    (_take_what_was_added), as the administrator was told and left ticked (_before_a_promotion). Kept, it is recorded.
 
     Only the person's inbox cuts the one who knows it out, so after the commit they get a reset link there
     (the promoting administrator gets one to hand over when no email can go). The account stays marked
@@ -9544,15 +9618,19 @@ def _take_back_password_at_promotion(db, user, *, by) -> Optional[dict]:
         return None
     set_by = (db.query(User.username).filter(User.id == user.password_set_by).scalar()
               if user.password_set_by is not None else None)
+    from app.core import added_meanwhile
+    by_name = by.username if by is not None else cc.HOST_OPERATOR
+    since = password_origin.known_since(user)
+    added = ([] if since is None else added_meanwhile.found(db, user, since) if not remove_added else
+             _take_what_was_added(db, user, since, actor_id=by.id if by is not None else None, actor_name=by_name))
     password_origin.note_it_was_known(user)                          # it has had a password: recorded for good
     user.password_hash = hash_nobody_knows()
     password_origin.mark_nobody_knows(user)
     # Kept on the account, which no room is handed to for 14 days after (app/core/rooms.py): the audit row below may
     # be deleted sooner.
-    password_origin.taken_back(user)
+    password_origin.taken_back(user, all_gone=remove_added)
     user.updated_at = datetime.now(timezone.utc)
-    _revoke_sessions(db, user_id=user.id, actor_username=by.username if by is not None else cc.HOST_OPERATOR,
-                     why="password")
+    _revoke_sessions(db, user_id=user.id, actor_username=by_name, why="password")
     sign_in.spend_sign_ins_under_way(db, user.id)
     db.add(AuditLogger(db).build_row(
         action="password_reset_at_promotion", status="success", user=by,
@@ -9561,8 +9639,86 @@ def _take_back_password_at_promotion(db, user, *, by) -> Optional[dict]:
         details={"target_username": user.username, "password_set_by": set_by,
                  # When that one was set, or when the person's own took its place.
                  ("password_set_at" if replaced_at is None else "password_replaced_at"):
-                     user.password_set_by_other_at.isoformat() + "Z"}))
-    return {"user_id": user.id} if replaced_at is None else {"user_id": user.id, "replaced": True}
+                     user.password_set_by_other_at.isoformat() + "Z",
+                 **({("removed" if remove_added else "kept"): [f"{one.kind} {one.id}" for one in added]}
+                    if added else {})}))
+    return {"user_id": user.id, **({"replaced": True} if replaced_at is not None else {}),
+            **({"removed": added_meanwhile.said(added)} if added and remove_added else {})}
+
+
+def _before_a_promotion(db, user) -> dict:
+    """What the administrator who is about to make ``user`` one is told first, for the page's question: ``says``,
+    whose password is taken back and where the link to a new one goes, or whose address nobody knows; and ``added``,
+    what came to the account while somebody else may have known the password, which goes with it unless they keep it.
+    Read as the account stands: the promotion decides again."""
+    from app.core import added_meanwhile, password_origin, unproven_address
+    from app.core import credential_changes as cc
+    name, address = user.username, (user.email or "").strip()
+    moved = ""
+    if unproven_address.stands(user):
+        before = (user.email_unproven_before or "").strip()
+        moved = ((f"The email address on the account was changed from {before} to {address or 'none'}" if before else
+                  f"The email address {address} was put on the account")
+                 + f" on {_cc_date(user.email_unproven_at)}, from the account itself, when somebody else may have "
+                 "known its password.")
+    since = password_origin.known_since(user)
+    held = password_origin.is_set_by_other(user)
+    if not held and not password_origin.lately_set_by_other(user):
+        return {"password_reset": False, "added": [], "says": moved and (
+            f"{moved} Ask {name} if it is theirs. A link from \"Forgot your password?\" is sent there only after they "
+            "confirm the address under Your account.")}
+    by = (db.query(User.username).filter(User.id == user.password_set_by).scalar()
+          if user.password_set_by is not None else None) or "someone else"
+    reset = f"Making {name} an administrator makes {{}} password unusable and signs them out everywhere."
+    if held and since is None:
+        said = [f"{name} has no password of their own yet, and an administrator needs one."]
+    elif held:
+        said = [f"{name}'s password was set by {by}, who may still know it.", reset.format("that")]
+    else:
+        said = [f"In the last 14 days {name} may have had a password set by {by}.", reset.format("the present")]
+    moves = cc.email_changes_in_window(db, user.id)
+    to = None if moved else _self_service_reset_destination(db, user)
+    here = f"So no email is sent. You get the link to a new password here, and give it to {name} in person."
+    if moved:
+        said += [moved, here]
+    elif to is None and moves and any((move.payload or {}).get("old_unproven") for move in moves):
+        said += [f"An administrator changed the email address on the account to {address or 'none'} on "
+                 f"{_cc_date(moves[-1].applied_at)}. The one before, "
+                 f"{(moves[-1].payload or {}).get('previous_email') or 'none'}, had been put there from the account "
+                 "itself, when somebody else may have known its password.", here]
+    elif to is None or not to[0] or not _smtp_configured(db) or not _public_base_url():
+        said.append(f"No email can go to {name} here. You get the link to a new password, and give it to them in "
+                    "person.")
+    elif to[1]:
+        said.append(f"They choose a new one with a link sent to {to[0]}, the address the account had before an "
+                    f"administrator changed it to {address or 'none'} on {_cc_date(moves[0].applied_at)}.")
+    else:
+        said.append(f"They choose a new one with a link sent to {to[0]}, the address on the account. Ask {name} if it "
+                    "is theirs. If it is not, they change it themselves first.")
+    return {"password_reset": True, "says": " ".join(said), "added": [
+        {"kind": one.kind, "id": str(one.id), "says": one.in_words()}
+        for one in (added_meanwhile.found(db, user, since) if since is not None else [])]}
+
+
+def _promotion_link_waits(user, grant, by) -> bool:
+    """Whether ``by`` may be shown the link of the promotion of ``user`` again (``grant``: its record, or None): they
+    made ``user`` an administrator and were shown it, because no email could carry it; the password is still the one
+    nobody knows that the promotion put there, so no link was used and nobody set another; and nobody has signed in to
+    the account since.
+
+    It is no second change to the account's sign-in details and waits for no other administrator, since it gives
+    ``by`` nothing the first link did not: with that one they could have chosen this very password, for this very
+    account, which has had no other password and no sign-in since. A link for anybody else, or for an account that has
+    moved on, is made as every link is (admin_mint_reset_link)."""
+    from app.core import password_origin
+    if (grant is None or by is None or grant.granted_by_id != by.id or grant.link_shown_at is None
+            or not holds_admin_role(user) or not user.is_active):
+        return False
+    seen = user.last_login
+    if seen is not None and seen.tzinfo is not None:
+        seen = seen.astimezone(timezone.utc).replace(tzinfo=None)
+    return (password_origin.is_set_by_other(user) and password_origin.nobody_knows(user)
+            and (seen is None or seen <= grant.granted_at))
 
 
 def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]:
@@ -9570,7 +9726,8 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
     _take_back_password_at_promotion; None: nothing to do). Send the person a reset link the way a
     self-service one goes (_self_service_reset_destination: their address, or for 14 days after an
     administrator changed it, the one before), so only their inbox chooses the new password. When no email
-    can go (email not set up, no address to send to, the send failed), ``by`` gets a link to hand over,
+    can go (email not set up, no address to send to or none known to be theirs, the send failed), ``by`` gets a link to
+    hand over, and may be shown it again (_promotion_link_waits),
     which is judged again when it is used (_reset_link_refusal); the password it sets then counts as set by
     them. Tells the person either way. Returns what the promoting route answers under
     ``promotion_password_reset``: {"emailed", "reset_link", "expires_in_minutes"}."""
@@ -9584,9 +9741,15 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
     why = ("You were made an administrator. " + (
         "In the last 14 days your account may have had a password that someone else set, so yours was reset"
         if taken.get("replaced") else "Your password had been set by someone else, so it was reset"))
+    # Said in the app and by email: whoever added one of these finds it gone, and the person adds theirs again.
+    removed = ("" if not taken.get("removed") else
+               " These were added while somebody else may have known your password, and were removed: "
+               f"{taken['removed']}. Add again what is yours.")
     destination = _self_service_reset_destination(db, user)
     if destination is not None and destination[0] and _smtp_configured(db):
-        note = f"<p><small>{why}: choose a new one with this link.</small></p>" + destination[1]
+        import html as _html
+        note = (f"<p><small>{why}: choose a new one with this link.{_html.escape(removed)}</small></p>"
+                + destination[1])
         if _mint_and_send_reset(db, user, base_url, created_by_id=None, to=destination[0], note_html=note):
             try:
                 AuditLogger(db).log_action(action="password_reset_link_sent", status="success", user=None,
@@ -9597,7 +9760,7 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
             _notify_account_change(
                 db, user, ntype="account_changed", title="Your password was reset",
                 change=(f"{why} and you were signed out everywhere. A link to choose a new one was sent to your "
-                        "email address."), by=_actor_text(by_name), target=account_targets.SIGN_IN)
+                        f"email address.{removed}"), by=_actor_text(by_name), target=account_targets.SIGN_IN)
             return {"emailed": True, "reset_link": None, "expires_in_minutes": None}
     try:
         link = _mint_reset_link(db, user, base_url, created_by_id=by.id if by is not None else None,
@@ -9608,16 +9771,24 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
     _, ttl = _password_reset_policy(db)
     if link:
         try:
+            if by is not None:
+                from app.core.models import AdminGrant
+                db.query(AdminGrant).filter(AdminGrant.user_id == user.id).update(
+                    {AdminGrant.link_shown_at: datetime.utcnow()}, synchronize_session=False)
+                db.commit()
             AuditLogger(db).log_action(action="password_reset_link_minted", status="success", user=by,
                                        details={"target_user_id": str(user.id), "ttl_minutes": ttl,
                                                 "at_promotion": True})
         except Exception:  # noqa: BLE001
-            pass
+            db.rollback()
+    from app.core import unproven_address
     _notify_account_change(
         db, user, ntype="account_changed", title="Your password was reset",
         change=(f"{why} and you were signed out everywhere. " + (
                     "The administrator who made you one has a link for you to choose a new one."
-                    if link else "Ask an administrator to set a new one.")), by=_actor_text(by_name),
+                    if link else "Ask an administrator to set a new one.") + removed), by=_actor_text(by_name),
+        # Not to an address nobody knows to be theirs: to the one before, if there was one.
+        email=(user.email_unproven_before or "") if unproven_address.stands(user) else None,
         target=account_targets.SIGN_IN)
     return {"emailed": False, "reset_link": link, "expires_in_minutes": ttl if link else None}
 
@@ -10105,6 +10276,9 @@ async def admin_send_reset_link(user_id: uuid.UUID, request: Request, options: O
     # check in _make_credential_change covers the host operator and requests held before it existed.)
     if not _public_base_url():
         raise HTTPException(status_code=400, detail=NO_PUBLIC_ADDRESS_FOR_EMAILED_LINKS)
+    from app.core import unproven_address
+    if unproven_address.no_link_by_mail(user):
+        raise HTTPException(status_code=409, detail=NO_LINK_TO_THAT_ADDRESS)
     # A reset link for someone else is a credential change: the second one within 14 days waits for
     # another administrator (app/core/credential_changes.py).
     outcome = _credential_change(db, current_user, user, "reset_link",
@@ -14533,6 +14707,8 @@ async def list_users(
     confirm_wanted = sso_sign_in.confirmed_address_wanted_among(db, users)
     from app.core import sso_only
     password_notes = sso_only.password_set_notes(db, users)
+    from app.core import admin_grants
+    waiting = admin_grants.of(db, [u.id for u in users if holds_admin_role(u) and password_origin.nobody_knows(u)])
     the_other = (cc.other_of_two(db, current_user.id)
                  if any(holds_admin_role(u) and u.id != current_user.id for u in users) else None)
     photos = profile_photos.versions_for(db, user_ids)
@@ -14562,6 +14738,8 @@ async def list_users(
         item.passkey_count, item.passkey_unusable_count = passkey_tally.get(user.id, (0, 0))
         item.passkey_asked = user.id not in only_used
         item.passkey_held_count = passkeys_held.get(user.id, 0)
+        if user.id in waiting and _promotion_link_waits(user, waiting[user.id], current_user):
+            item.promotion_link_waits = True
         item.email_confirmed = email_confirmation.confirmed(user)
         item.email_confirm_wanted = user.id in confirm_wanted
         item.sign_in_details_refused = run_admins.no_sign_in_details_here(current_user, user)
@@ -14617,7 +14795,9 @@ async def get_current_user_info(current_user: User = Depends(get_current_user), 
     fields are absent, not null (null would mean "the deployment's default").
     """
     answer = UserResponse.model_validate(current_user)
-    answer.email_confirmed = email_confirmation.confirmed(current_user)
+    from app.core import unproven_address
+    answer.email_confirmed = (email_confirmation.confirmed(current_user)
+                              and not unproven_address.can_be_proven_now(current_user))
     if getattr(current_user, "_is_temp_session", False):
         return JSONResponse(content=jsonable_encoder(answer,
                                                      exclude=set(OWNER_NUMBERS | OWNER_DETAILS | OWNER_ADDRESS)))
@@ -14767,7 +14947,9 @@ async def update_own_account(
                     detail="Your email is the sign-in identifier for this deployment and can't be removed: "
                            "it would lock every administrator out. Give another admin an email, or change "
                            "the sign-in method first.")
-            user.email = new_email
+            from app.core import unproven_address
+            address_before = user.email
+            unproven_address.change_by_the_account(user, new_email)
             changes.append("email")
         for switch, on in sftp.items():
             if on != getattr(user, switch):
@@ -14805,6 +14987,8 @@ async def update_own_account(
                                     ip_address=get_client_ip(request), details={"fields": changes})
         except Exception:  # noqa: BLE001
             pass
+        if "email" in changes:
+            _tell_of_a_changed_address(db, user, address_before)
         answer = person_details.onto(db, UserResponse.model_validate(user), user.id)
         if "password" in changes:
             # As after a reset by link: the new password left the account's passkeys and SSH keys where they were. (The
@@ -14817,6 +15001,31 @@ async def update_own_account(
 
     # With no current password nothing is checked, hashed or spent (a password or an address is changed only with it).
     return await _off_the_loop_if(body.current_password, _change)
+
+
+def _tell_of_a_changed_address(db, user, before) -> None:
+    """After the commit of a change of the address the account itself made: the person hears of it in the app, and at
+    the address the account had ``before`` by email, where there was one and the vault sends email. The new address is
+    masked in that email, as after an administrator's change: the mailbox before may belong to somebody else by now.
+    As many as the tries at an address (ADDRESS_TRIES) or the codes for one allow. Never raises."""
+    try:
+        from app.core import unproven_address
+        now_at = (user.email or "").strip()
+        if (before or "").strip().lower() == now_at.lower():
+            return                                               # the same address, in other letters
+        whom = _whom_to_tell(db, user)
+        links = ('"Forgot your password?" sends no link to the new address yet. If you need one, ask an administrator. '
+                 if unproven_address.no_link_by_mail(user) else "")
+        _notify_users([str(user.id)], "account_changed", title="Your email address was changed",
+                      body=(f"The email address on your account was changed from {before or '(none)'} to "
+                            f"{now_at or '(none)'}. {links}If you did not do this, change your password and tell "
+                            f"{whom} at once."),
+                      target=account_targets.PROFILE)
+        _email_about_the_sign_in(db, before, user.username, (
+            f"The email address on your account was changed from this one to {_mask_email(now_at)}. Mail about your "
+            f"account no longer comes here. If you did not do this, tell {whom} at once."))
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ notice of a changed address skipped: {type(e).__name__}")
 
 
 # -- Verified self-service email change (request a code, then confirm it) -------
@@ -14977,7 +15186,8 @@ async def request_email_confirmation(
     address = normalize_email(user.email) if (user.email or "").strip() else None
     if address is None:
         raise HTTPException(status_code=400, detail="Your account has no email address to confirm.")
-    if email_confirmation.confirmed(user):
+    from app.core import unproven_address
+    if email_confirmation.confirmed(user) and not unproven_address.can_be_proven_now(user):
         raise HTTPException(status_code=409, detail={"reason": "already_confirmed",
                                                      "message": "Your email address is confirmed already."})
     if not _smtp_configured(db):
@@ -15048,6 +15258,8 @@ async def confirm_own_email(
         raise HTTPException(status_code=409, detail=(
             "Your email address changed since the code was sent. Ask for a new code."))
     email_confirmation.confirm(user)            # the person typed the code the vault sent to this address
+    from app.core import unproven_address
+    unproven_address.proven_by_the_person(user)
     db.commit()
     try:
         AuditLogger(db).log_action(action="email_confirmed", status="success", user=user,
@@ -15099,7 +15311,8 @@ async def confirm_email_change(
         raise HTTPException(status_code=400, detail=OWN_ADDRESS_REFUSED)
     old_email = user.email
     user_id = user.id
-    user.email = new_email
+    from app.core import unproven_address
+    unproven_address.change_by_the_account(user, new_email)
     email_confirmation.confirm(user)            # the person typed the code the vault sent to this address
     try:
         db.commit()
@@ -15113,6 +15326,7 @@ async def confirm_email_change(
                                    details={"old_email": old_email, "new_email": new_email})
     except Exception:  # noqa: BLE001
         pass
+    _tell_of_a_changed_address(db, user, old_email)
     return person_details.onto(db, UserResponse.model_validate(user), user.id)
 
 
@@ -17015,6 +17229,66 @@ async def confirm_my_passkey(
     return _passkey_public(db, row, now)
 
 
+@app.get("/users/{user_id}/promotion")
+@require_endpoint_permission("USER_MANAGE")
+async def admin_before_a_promotion(
+    user_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(require_interactive_admin),
+    db: Session = Depends(get_db),
+):
+    """Admin: what making this account an administrator does to its password, where the link to a new one goes, and
+    what goes with it (_before_a_promotion), for the question the page asks first. Nothing of an account that is an
+    administrator's already."""
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if holds_admin_role(target):
+        return {"password_reset": False, "added": [], "says": ""}
+    return _before_a_promotion(db, target)
+
+
+@app.post("/users/{user_id}/promotion/link")
+@require_endpoint_permission("USER_MANAGE")
+@require_step_up("admin.user.manage")
+async def admin_promotion_link_again(
+    user_id: uuid.UUID,
+    request: Request,
+    current_user: User = Depends(require_interactive_admin),
+    db: Session = Depends(get_db),
+):
+    """Admin: show the link of a promotion again, a new one that ends those before, to the administrator who made the
+    account one and was shown the first (_promotion_link_waits, which says why this waits for nobody). 409 when the
+    link was used, the person signed in, or somebody else promoted them: then a link is made as any other
+    (POST /users/{user_id}/reset-link)."""
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    from app.core import admin_grants
+    # In the turn the use of a link and an administrator's change take, kept until the new link is written: neither
+    # comes between the look and the link, which would then be to an account that has moved on.
+    sign_in.with_a_short_wait(db, lambda: _sessions_turn(db, user_id))
+    target = db.query(User).filter(User.id == user_id).populate_existing().first()
+    if target is None or not _promotion_link_waits(target, admin_grants.of(db, [user_id]).get(user_id),
+                                                   current_user):
+        db.rollback()
+        raise HTTPException(status_code=409, detail=(
+            "This link cannot be shown again. The person has used it or signed in since, or another administrator "
+            "gave them the role. If they still need one, use Copy reset link."))
+    link = _mint_reset_link(db, target, _public_base_url(), created_by_id=current_user.id, made_by_other=True)
+    if link is None:
+        raise HTTPException(status_code=400, detail=NO_RESET_LINKS_HERE)
+    _, ttl = _password_reset_policy(db)
+    try:
+        AuditLogger(db).log_action(action="password_reset_link_minted", status="success", user=current_user,
+                                   ip_address=get_client_ip(request),
+                                   details={"target_user_id": str(user_id), "ttl_minutes": ttl, "at_promotion": True,
+                                            "again": True})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"reset_link": link, "expires_in_minutes": ttl, "username": target.username}
+
+
 @app.get("/users/{user_id}/passkeys")
 @require_endpoint_permission("USER_MANAGE")
 async def admin_list_passkeys(
@@ -18581,7 +18855,8 @@ async def update_user(
             # rule; a demotion drops the record (app/core/admin_grants.py).
             if is_admin_role(user_update.role) and not holds_admin_role(user):
                 _record_admin_grant(db, user, by=current_user)        # refuses an SSO-only account (409)
-                taken_back = _take_back_password_at_promotion(db, user, by=current_user)
+                taken_back = _take_back_password_at_promotion(db, user, by=current_user,
+                                                              remove_added=user_update.remove_added)
                 admin_granted = True
             elif not is_admin_role(user_update.role) and holds_admin_role(user):
                 from app.core import admin_grants as _grants
@@ -39362,6 +39637,10 @@ def _run_lightweight_migrations():
             # existing account's address is proved by what is stored (app/core/email_confirmation.py).
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_confirmed_at TIMESTAMP",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_confirmed_for VARCHAR(64)",
+            # An address the account itself changed to while somebody else may have known its password, and the one
+            # before (app/core/unproven_address.py). Nullable, no default.
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_unproven_at TIMESTAMP",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_unproven_before VARCHAR(255)",
             # Per-vault confidentiality tier; 'standard' = today's server-encrypted,
             # SFTP-capable vault (zero-knowledge slots in later, web-only).
             "ALTER TABLE vaults ADD COLUMN IF NOT EXISTS type VARCHAR(20) NOT NULL DEFAULT 'standard'",
@@ -39553,6 +39832,7 @@ END $$;""",
             # (credential_changes.made_as). Nullable, with no default, so an earlier release writes the tables without
             # it; a row without it is read as it stands.
             "ALTER TABLE admin_grants ADD COLUMN IF NOT EXISTS made_as JSON",
+            "ALTER TABLE admin_grants ADD COLUMN IF NOT EXISTS link_shown_at TIMESTAMP",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS made_as JSON",
             "ALTER TABLE account_invitations ADD COLUMN IF NOT EXISTS made_as JSON",
             "ALTER TABLE room_invitations ADD COLUMN IF NOT EXISTS made_as JSON",
@@ -40112,6 +40392,23 @@ END $$;""",
                 db.rollback()
                 print(f"⚠ users.password_set_by_other_ended_at skipped: {first_line(e)}")
                 recorder.record(ended_step, SchemaStep.OUTCOME_FAILED, str(e))
+
+            # Since when somebody else may have known each account's password (the same module), added and filled the
+            # same way, after the column above.
+            known_step = "conditional: users.password_known_since, filled once"
+            try:
+                from app.core import password_origin
+                db.execute(text("SET LOCAL lock_timeout = 0"))
+                known = password_origin.add_known_column_once(db)
+                db.commit()
+                recorder.record(known_step, SchemaStep.OUTCOME_APPLIED)
+                if known is not None:
+                    print(f"[OK] Password origin: {known} account(s) given the time since when somebody else may have "
+                          "known their password")
+            except Exception as e:
+                db.rollback()
+                print(f"⚠ users.password_known_since skipped: {first_line(e)}")
+                recorder.record(known_step, SchemaStep.OUTCOME_FAILED, str(e))
 
             # Case-insensitive uniqueness on users.email. Deliberately NOT a string in the list
             # above, because it is conditional: a deployment that already holds two addresses

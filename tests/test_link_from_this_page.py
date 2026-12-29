@@ -43,5 +43,5 @@ process.stdout.write(JSON.stringify([
 
 def test_both_places_that_show_a_handed_over_link_complete_it():
     assert "_lastInviteLink = _linkFromThisPage(res.invite_url) || res.token;" in APP
-    modal = APP[APP.index("function _showResetLinkModal(link, username, ttlMinutes) {"):]
+    modal = APP[APP.index("function _showResetLinkModal(link, username, ttlMinutes, again = false) {"):]
     assert modal.split("\n")[1].strip() == "link = _linkFromThisPage(link);"

@@ -21,6 +21,7 @@ PHONE = {"width": 375, "height": 812}
 
 HELD = [
     {"id": "11111111-1111-4111-8111-111111111111", "username": "bob-sso", "provider": "Contoso",
+     "user_id": "33333333-3333-4333-8333-333333333333",
      "provider_group": "vault-admins", "requested_at": "2026-06-14T09:00:00Z", "expires_at": "2026-06-21T09:00:00Z",
      "state": "held", "decided_by": None, "decided_at": None, "you_may_decide": True, "you_may_deny": True,
      "refusal": None},
@@ -29,6 +30,9 @@ HELD = [
      "state": "held", "decided_by": None, "decided_at": None, "you_may_decide": False, "you_may_deny": False,
      "refusal": "You made or approved a change to this account's sign-in details in the last 14 days."},
 ]
+
+
+QUESTION = "bob-sso's password was set by ada, who may still know it."
 
 
 @pytest.fixture
@@ -60,12 +64,16 @@ def _fake_requests(page: Page, approved: list):
         route.fulfill(status=200, content_type="application/json", body=json.dumps({"held": HELD, "decided": []}))
 
     def approve(route):
-        approved.append(route.request.url)
+        approved.append((route.request.url, route.request.post_data_json))
         route.fulfill(status=200, content_type="application/json", body=json.dumps({
             "request": dict(HELD[0], state="approved"), "username": "bob-sso",
             "handed_over": {"emailed": False, "reset_link": "/reset-password#one-time-link", "expires_in_minutes": 30}}))
     page.route("**/admin/sso/admin-requests", listing)
     page.route("**/admin/sso/admin-requests/*/approve", approve)
+    page.route("**/users/*/promotion", lambda route: route.fulfill(
+        status=200, content_type="application/json", body=json.dumps({
+            "password_reset": True, "says": QUESTION,
+            "added": [{"kind": "ssh_key", "id": "k", "says": 'SSH key "laptop" (13 June 2026)'}]})))
 
 
 @pytest.mark.parametrize("skin", ["v1", "v2"])
@@ -90,12 +98,17 @@ def test_the_card_lists_the_requests_and_an_approval_hands_the_reset_link_over(p
     modal = page.locator("#confirm-modal.active")
     expect(modal).to_be_visible(timeout=8000)
     expect(modal).to_contain_text("Make bob-sso an administrator?")
+    expect(modal).to_contain_text(QUESTION)
+    expect(modal).to_contain_text('SSH key "laptop" (13 June 2026)')
+    expect(modal.get_by_label("Remove them too")).to_be_checked()
+    modal.get_by_text("Remove them too").click()                     # kept: the approval says so
     page.click("#confirm-modal-confirm-btn")
     overlay = page.locator(".reset-link-overlay")
     expect(overlay).to_be_visible(timeout=10000)
     expect(overlay).to_contain_text("Password reset link for bob-sso")
     assert overlay.locator("input").input_value().endswith("/reset-password#one-time-link")
-    assert len(approved) == 1 and approved[0].endswith(f"/admin/sso/admin-requests/{HELD[0]['id']}/approve")
+    ((url, sent),) = approved
+    assert url.endswith(f"/admin/sso/admin-requests/{HELD[0]['id']}/approve") and sent == {"remove_added": False}
     overlay.get_by_role("button", name="Close").click()
 
 

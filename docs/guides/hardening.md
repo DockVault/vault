@@ -352,6 +352,19 @@ sign-on needs an `https` address, and an IP address serves it where the provider
   those the person did not make) and its registered devices (no page lists them: under **Activity**, each "Device added"
   of that person shows the device's id, and `DELETE /devices/{device_id}` removes it) before you unlock it. While the
   account is locked none of them signs in; after that each does again.
+- **Making somebody an administrator.** Where an administrator chose their password, or did so in the last 14 days,
+  that password stops working, and the person chooses a new one with a link sent to their email address. No email is
+  sent to an address that was put on the account from the account itself in that time: you read both addresses and the
+  day, get the link on the page, and give it to the person yourself, face to face or in a call. The same question lists
+  what was added to the account in that time (passkeys, an authenticator app, SSH keys, temporary credentials, devices,
+  a linked provider). Leave **Remove them too** ticked unless the person tells you that all of it is theirs: they are
+  told what was removed and add their own again. If they do not get to the link in time and the vault could not email
+  it, **Show their link again** on their row in Users makes a new one, for you only, until they use it.
+- **A person whose "Forgot your password?" brings no email** may have such an address. They ask an administrator for a
+  link. The page says so to everybody, whoever they are.
+- **Set up email (SMTP).** Whoever changes their own address is told of it in the app. With email set up, the address
+  before is told too, so the person hears of a change that was not theirs, and the new address has to be confirmed with
+  a code (Settings, Accounts & Access; leave that on).
 - **Roles whose passkeys must be device-bound** refuses a synced passkey for those roles when one is added and in
   a compliance step-up. Without direct attestation the authenticator's own word is taken for whether a key is
   synced.

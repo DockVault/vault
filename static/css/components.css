@@ -337,6 +337,11 @@
     color: var(--text-tertiary);
 }
 
+/* What a promotion takes away (addedMeanwhileChoice): many of them scroll, the question's buttons stay. */
+.added-meanwhile-list {
+    max-height: 9rem; overflow: auto; margin: .25rem 0 .5rem; padding-left: 1.25rem; overflow-wrap: anywhere;
+}
+
 .form-error {
     display: block;
     margin-top: var(--space-xs);

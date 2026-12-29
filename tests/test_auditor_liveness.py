@@ -592,11 +592,14 @@ def test_every_deletion_of_a_second_factor_reaches_the_grant():
     sites = {(f, fn) for f, fn, unconfirmed in _enrollment_deletions() if not unconfirmed}
     assert sites == {("api_server.py", "_take_the_second_factors"), ("api_server.py", "disable_second_factor"),
                      ("api_server.py", "confirm_authenticator_change")}
-    # What takes them all is called by a credential change, whose wrapper has the hook, and by a used reset link.
+    # What takes them is called by a credential change, whose wrapper has the hook, by a used reset link, and by a
+    # promotion that takes away what was added while somebody else may have known the password.
     callers = {node.name for node in ast.walk(ast.parse((ROOT / "app" / "api" / "api_server.py").read_text("utf-8")))
                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                and any("_take_the_second_factors(" in ast.unparse(call) for call in ast.walk(node)
                        if isinstance(call, ast.Call))}
-    assert callers == {"_make_credential_change", "take_the_factors", "do_reset"}     # the second: inside the first
+    assert callers == {"_make_credential_change", "take_the_factors", "do_reset",     # the second: inside the first
+                       "_take_what_was_added"}
+    assert ("auditor_rights", "after_credential_change") in _calls(api._take_what_was_added)
     assert ("auditor_rights", "after_own_factor_removed") in _calls(inspect.unwrap(api.do_reset))
     assert ("auditor_rights", "after_own_factor_removed") in _calls(inspect.unwrap(api.confirm_authenticator_change))

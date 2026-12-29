@@ -174,7 +174,7 @@ _IDENTIFIER_KEYS = (
     "updated_fields", "completed", "chunked", "forced", "minted", "rotated", "sealed", "same_for_all",
     "encrypted", "password_protected", "require_otp", "require_password", "has_expiry", "email_sent", "is_temporary",
     "job", "table", "superseded", "cleared", "is_active",
-    "at_promotion", "added_by_left_because", "link_made_by_other", "locked", "was_locked",
+    "at_promotion", "again", "added_by_left_because", "link_made_by_other", "locked", "was_locked",
     # a zero-knowledge key change: the operation, and how it was proved ("key" or "absent"), never the proof;
     # and what a member's browser found when it checked the vault key it holds (one of KEY_CHECK_FINDINGS)
     "op", "proof", "finding",

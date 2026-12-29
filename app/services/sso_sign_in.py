@@ -789,7 +789,7 @@ def _password_is_nobodys(user, now) -> None:
     one, where an administrator must type it at every sign-in; and until the person has chosen one, the account
     approves no held change. The mark goes when the person sets a password of their own."""
     from app.core import password_origin
-    password_origin.set_by_other(user, None, now)
+    password_origin.set_by_other(user, None, now, known=False)
     password_origin.mark_nobody_knows(user)       # and nobody can type it: the account is asked for none
 
 
@@ -899,7 +899,8 @@ def _email_match(db, row, answer: ProviderAnswer, policy: dict):
         # The reason says that, in words that fit anyone the vault does not link: the restriction's own sentence
         # told an administrator in the admitted tenant that the vault was not open to their tenant.
         raise Refusal(LINK_FROM_YOUR_ACCOUNT, f"{PRIVILEGED_ACCOUNT}:{kind}", about=user)
-    if not email_confirmation.confirmed(user):
+    from app.core import unproven_address
+    if not email_confirmation.confirmed(user) or unproven_address.stands(user):
         raise Refusal(NO_ACCOUNT, ADDRESS_NOT_CONFIRMED)
     from app.services import sso_freshness
     if sso_freshness.held_to_a_provider(db, user) is not None:

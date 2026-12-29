@@ -36,6 +36,14 @@ _REQUIRED_TOKEN = {"email_change": "action.code",
 _ALSO_REQUIRED = {"ssh_keys_adder_left": ("action.change",)}
 
 
+def test_what_each_email_is_called_and_said_to_be_fits_the_table():
+    """PostgreSQL refuses a longer one, and with it every row of a start's seeding; SQLite does not."""
+    from app.core.models import EmailAction
+    for action in ea.ACTION_CATALOG:
+        for column in ("key", "name", "description"):
+            assert len(action[column]) <= getattr(EmailAction, column).type.length, (action["key"], column)
+
+
 def test_every_action_has_a_default_template():
     assert set(ea.DEFAULT_TEMPLATES) == _ACTION_KEYS
     for key, spec in ea.DEFAULT_TEMPLATES.items():

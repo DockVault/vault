@@ -48,7 +48,7 @@ def _password_is_nobodys(user) -> None:
     the account is sent a link to choose one; and until the person has chosen one, it approves no held change.
     The mark goes when the person sets a password of their own."""
     from app.core import password_origin
-    password_origin.set_by_other(user, None)
+    password_origin.set_by_other(user, None, known=False)
     password_origin.mark_nobody_knows(user)
 
 

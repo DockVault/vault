@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Optional
 
 from fastapi import Depends, HTTPException, Query, Request
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.route import api_router
@@ -98,7 +99,7 @@ def list_admin_requests(current_user: User = Depends(require_interactive_admin),
             "decided": [_public(db, r, current_user, now=now) for r in decided[:50]]}
 
 
-def _decide(db, request_id, current_user, request: Request, *, approve: bool):
+def _decide(db, request_id, current_user, request: Request, *, approve: bool, remove_added: bool = True):
     # A temporary administrator is refused before the request is judged, with the sentence that says who can (the
     # approver rules alone would refuse it as an administrator of less than 14 days).
     run_admins.refuse_sign_in_settings(current_user)
@@ -132,7 +133,7 @@ def _decide(db, request_id, current_user, request: Request, *, approve: bool):
         raise HTTPException(status_code=409, detail={"reason": "changed", "message": "The request changed meanwhile; look again."})
     if approve:
         try:
-            outcome = sso_groups.approve(db, row, current_user, http_request=request)
+            outcome = sso_groups.approve(db, row, current_user, http_request=request, remove_added=remove_added)
         except HTTPException as refused:
             if _for_want_of_a_place(refused):   # no user place left (the approval was rolled back)
                 _no_place(db, current_user, client_ip, row, target_name)
@@ -169,11 +170,17 @@ def _decision_audit(db, approve: bool, *, user, ip, status_: str, row, details: 
                resource_id=str(row.id), details=details)
 
 
+class ApproveAdminRequest(BaseModel):
+    # As at PATCH /users/{user_id}: what was added while somebody else may have known the password goes with it.
+    remove_added: bool = True
+
+
 @router.post("/admin/sso/admin-requests/{request_id}/approve")
-def approve_admin_request(request_id: str, request: Request, current_user: User = Depends(require_interactive_admin),
-                          db: Session = Depends(get_db)):
+def approve_admin_request(request_id: str, request: Request, body: Optional[ApproveAdminRequest] = None,
+                          current_user: User = Depends(require_interactive_admin), db: Session = Depends(get_db)):
     """Grant the administrator role the request asks for, as a promotion by the approver."""
-    return _decide(db, request_id, current_user, request, approve=True)
+    return _decide(db, request_id, current_user, request, approve=True,
+                   remove_added=body.remove_added if body is not None else True)
 
 
 @router.post("/admin/sso/admin-requests/{request_id}/deny")

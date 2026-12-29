@@ -240,6 +240,7 @@ def _asks_the_rule(fn, depth=2):
 CHANGES_AN_ACCOUNT = {
     ("POST", "/users/{user_id}/reset-link"),
     ("POST", "/users/{user_id}/send-reset-link"),
+    ("POST", "/users/{user_id}/promotion/link"),
     ("PATCH", "/users/{user_id}"),
     ("POST", "/users/{user_id}/ssh-keys"),
     ("DELETE", "/users/{user_id}/ssh-keys/{key_id}"),

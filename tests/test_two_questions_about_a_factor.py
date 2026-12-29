@@ -116,7 +116,8 @@ PLACES = {
     (API, "login._finish"): THE_KEY,                          # the one the held sign-in began with
     # what an administrator, or the server's operator, does to somebody's factors
     (API, "_make_credential_change"): BOTH,             # a removal asks what was owed
-    (API, "_take_the_second_factors"): EVERY_KEY,       # a reset takes every key, also with a password or a link
+    (API, "_take_the_second_factors"): BOTH,            # a reset takes every key; a promotion some: is one still owed?
+    ("app/core/added_meanwhile.py", "found"): ONLY_SHOWS,           # and names them first
     (API, "_the_factors_held"): ONLY_SHOWS,             # what such a change takes, for whoever approves it
     (API, "admin_reset_second_factor"): EVERY_KEY,
     (API, "admin_list_passkeys"): ONLY_SHOWS,

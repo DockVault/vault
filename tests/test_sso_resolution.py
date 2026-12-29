@@ -314,6 +314,22 @@ def test_a_tenant_the_issuer_names_makes_and_links_no_account_at_a_sign_in(monke
     assert made is not None and made.created is True
 
 
+def test_an_address_changed_while_somebody_else_knew_the_password_links_no_account(monkeypatch):
+    """The account changed its own address then, and a code typed from the new mailbox confirmed it: that says no more
+    of whose it is than the change did (app/core/unproven_address.py)."""
+    from app.services import sso_sign_in as sso
+    bob = _user("bob", email_unproven_at=datetime.utcnow(), email_unproven_before="bob@before.test")
+    p = _provider(policy=JIT)
+    h = Resolving(monkeypatch, [bob], [p], account_policy={"email_requirement": "optional"})
+    said = sso.ProviderAnswer(claims={}, subject="s-bob", issuer=p.issuer, tenant_id=None, email=bob.email,
+                              email_verified=True, display_name=None, auth_time=None, groups=[])
+    with pytest.raises(sso.Refusal) as refused:
+        sso._email_match(h.db, p, said, sso.policy_of(p))
+    assert refused.value.code == sso.NO_ACCOUNT
+    bob.email_unproven_at = bob.email_unproven_before = None
+    assert sso._email_match(h.db, p, said, sso.policy_of(p)) is bob
+
+
 def test_the_administrators_are_told_of_a_first_sign_in_that_met_an_unconfirmed_address(monkeypatch):
     """The address on that account may be the person's own, or somebody typed a colleague's on theirs. Nobody is
     given a second account either way, and nobody is left to find out alone: the administrators can correct it."""

@@ -240,6 +240,12 @@ class User(Base):
     # The address that mark was given for, as a digest of it in lower case: the mark counts only while the account
     # holds that address, so an address changed where the listener does not run leaves no confirmation behind.
     email_confirmed_for = Column(String(64), nullable=True)
+    # When the account itself changed to the address it holds now while somebody else may have known its password, and
+    # the address it had before (NULL: none): no link to choose a password is mailed there
+    # (app/core/unproven_address.py). NULL when nothing says so. Cleared by every change of the address, as the mark
+    # above. Nullable and added by the boot DDL, so an earlier release reads the table without them.
+    email_unproven_at = Column(DateTime, nullable=True)
+    email_unproven_before = Column(String(255), nullable=True)
     # The account signs in only through its linked identity provider: it has no usable password (the
     # stored hash is of random bytes, never given out) and the password form, SFTP password sign-in and
     # self-service reset refuse it. Set for an account created at its first provider sign-in, or when
@@ -276,6 +282,11 @@ class User(Base):
     # (app/core/rooms.py), and making it an administrator resets its password. Nullable, no default, added by the boot
     # DDL, which fills it once for the accounts there already; an earlier release reads and writes the table without it.
     password_set_by_other_ended_at = Column(DateTime, nullable=True)
+    # Since when somebody else may have known a password of the account, without 14 days of the person's own between
+    # (app/core/password_origin.py, known_since): what was added to the account from then on may be somebody else's,
+    # and is taken away when it is made an administrator's. It counts only while the columns above say that such a time
+    # runs. Nullable and added by the boot DDL, so an earlier release reads the table without it.
+    password_known_since = Column(DateTime, nullable=True)
 
     # How many times the account's sessions were ended as a whole (a new password, a second-factor reset, a
     # sign-out everywhere, a lock or a deactivation). A sign-in notes the count it read with the account, and is
@@ -4683,6 +4694,9 @@ class AdminGrant(Base):
     # Who made them one, and who could have signed in as that administrator then, as users.made_as. NULL: the host
     # operator, or a record from before 0.42.0.
     made_as = Column(JSON(none_as_null=True), nullable=True)
+    # When whoever made them one was shown the link that chooses their new password, because no email could carry it
+    # (api_server._hand_over_promotion_reset): they may be shown it again until it is used. Nullable, boot DDL.
+    link_shown_at = Column(DateTime, nullable=True)
 
 
 class SignInLockout(Base):

@@ -663,6 +663,8 @@ ROUTES = {
     "GET /users/{user_id}/passkeys": ADMIN,
     "DELETE /users/{user_id}/passkeys/{passkey_id}": ADMIN,
     "DELETE /users/{user_id}/photo": ADMIN,
+    "GET /users/{user_id}/promotion": ADMIN,
+    "POST /users/{user_id}/promotion/link": ADMIN,
     "POST /users/{user_id}/reset-link": ADMIN,
     "POST /users/{user_id}/second-factor/reset": ADMIN,
     "POST /users/{user_id}/send-reset-link": ADMIN,

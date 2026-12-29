@@ -167,7 +167,6 @@ def test_the_notice_of_a_confirmation_reads_whether_a_code_can_be_sent_and_wheth
     """What the owner reads, in the app and by email, follows the vault: mail and an address to send the code to, or
     neither; and the account: a key for zero-knowledge vaults that the confirmation holds, or none."""
     from app.core import envelope_hold
-    UserKeyPair.__table__.create(db.get_bind())
     ada, bob = _user(db, "ada", RoleEnum.ADMIN), _user(db, "bob")
     pair = UserKeyPair(user_id=bob.id, public_key="pk", fingerprint="f" * 64, encrypted_private_key="sealed")
     db.add(pair)

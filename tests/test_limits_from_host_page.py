@@ -194,7 +194,8 @@ out(saved);
     assert got["standard"] == {"asLoaded": {"role": "user"}, "changed": {"role": "user", "storage_quota_gb": 6}}
     assert got["personal"] == {"asLoaded": {"role": "user"}, "changed": {"role": "user"}}, \
         "no limit is sent where the host sets them, even one changed in the dialog"
-    save = APP[APP.index("const changes = { email: email.trim() ? email.trim() : null, role, is_active: isActive };"):]
+    save = APP[APP.index("const changes = { email: email.trim() ? email.trim() : null, role, is_active: isActive, "
+                         "...promotion };"):]
     assert "addQuotaChange(changes);" in save[:400] and save.index("addQuotaChange(changes);") < \
         save.index("JSON.stringify(changes)")
     opens = _function("showEditUserModal")

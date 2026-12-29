@@ -94,3 +94,6 @@ def address_changed(target, value, oldvalue, initiator) -> None:
     if _folded(new) != _folded(old):
         target.email_confirmed_at = None
         target.email_confirmed_for = None
+        # And what was noted of the one before (app/core/unproven_address.py) says nothing of this one.
+        target.email_unproven_at = None
+        target.email_unproven_before = None
