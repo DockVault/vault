@@ -825,7 +825,15 @@ const MediaRoom = (() => {
          *  which it notices by itself only after 12 to 15 seconds. It is closed as soon as the sound stops: a second
          *  network beside the one in use changes nothing, and some networks go a moment after the browser's word. */
         async moved() {
-            if (this.again) { this.tries = 0; this.enters(); return; }       // it waits for its next try: now
+            // It waits for its next try: now. While the network comes and goes all the time the pauses grow as before,
+            // and there is an end to it: the vault counts the tries too, and would let the page wait for a minute.
+            if (this.again) {
+                if (!this.may()) return;
+                if (!this.cuts.length) this.tries = 0;
+                this.cuts.push(performance.now());
+                this.enters();
+                return;
+            }
             this.movedAt = performance.now();
             // While the room is being entered there is nothing yet that could go on.
             if (this.state !== 'on' || this.moving) return;
@@ -846,9 +854,14 @@ const MediaRoom = (() => {
 
         /** Closes the client's line to the vault: it opens another, and looks for new ways to the media server. */
         renews() {
+            if (this.state === 'on' && this.may() && cut && cut()) this.cuts.push(performance.now());
+        }
+
+        /** Whether the page may open another passage because the network changed: ten a minute at most. */
+        may() {
             const now = performance.now();
             this.cuts = this.cuts.filter((one) => now - one < CUTS_MS);
-            if (this.state === 'on' && this.cuts.length < CUTS_AT_MOST && cut && cut()) this.cuts.push(now);
+            return this.cuts.length < CUTS_AT_MOST;
         }
 
         /** How many packets of this one came so far. */

@@ -836,6 +836,25 @@ out([two, it.live.lines.slice(0, 4).map((l) => l.closed), many, it.closed.length
     assert closed == [1, 1, 1, 1] and many == 10 and later == 11
 
 
+def test_a_network_that_comes_and_goes_does_not_use_up_the_passages_of_a_room_that_is_not_entered():
+    """The vault opens twenty passages a minute for one session. The next one waits for the first to be a minute old."""
+    often, pause = run("""
+Math.random = () => 0.5;
+const { room, lists } = makes();
+LiveRoom.refuses = true;
+lists('me', 'ada');
+await goes(30000);
+let from = lives.length;
+for (let k = 0; k < 40; k += 1) { room.moved(); await goes(1500); }
+const often = lives.length - from;
+await goes(61000);
+from = lives.length;
+room.moved();
+await goes(3000);                                               // the pauses begin anew too
+out([often, lives.length - from]);""")
+    assert often <= 20 and pause == 3, (often, pause)
+
+
 def test_a_change_of_network_while_the_room_is_entered_closes_nothing_and_ends_a_pause():
     got = run("""
 const { room, lists } = makes();
