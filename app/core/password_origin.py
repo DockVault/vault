@@ -447,17 +447,18 @@ def add_ended_column_once(db, now: Optional[datetime] = None) -> Optional[int]:
 
 # --------------------------------------------------------------------------- since when, at the upgrade
 
-def _known_from_audit(db) -> dict:
+def _known_from_audit(db, *, first: bool = False) -> dict:
     """{account id (str): since when somebody else may have known its password}, as known_since means it, from the
     audit rows in the table: from the first password somebody else set, with no ENDED_WINDOW_DAYS of the person's own
-    between it and the next one."""
+    between it and the next one. ``first``: from the first such password of all, whatever came between."""
     since, ended = {}, {}
     for account, kind, _setter, when in _events(db, _ACTIONS + ("password_reset_at_promotion",)):
         if when is None:
             continue
         if kind != OTHER:
             ended.setdefault(account, when)
-        elif account not in since or when - ended.get(account, when) > timedelta(days=ENDED_WINDOW_DAYS):
+        elif account not in since or (
+                not first and when - ended.get(account, when) > timedelta(days=ENDED_WINDOW_DAYS)):
             since[account] = when
         if kind == OTHER:
             ended.pop(account, None)
@@ -471,7 +472,8 @@ def fill_known_at_upgrade(db, now: Optional[datetime] = None) -> int:
 
     And where the rows show that the account changed its own address in that time, and that nobody else gave it an
     address since (which confirms it, email_confirmation), that is noted as app/core/unproven_address.py notes it from
-    now on, with the address before where the row names it."""
+    now on, with the address before where the row names it. An address the account changed to when that time was over,
+    or whose time is over by now, is noted as one it chose (unproven_address.chosen_by_the_account)."""
     from app.core.models import AuditLog, User
     audit, moved, last = _known_from_audit(db), {}, {}
     for account, action, details, when in (
@@ -497,6 +499,15 @@ def fill_known_at_upgrade(db, now: Optional[datetime] = None) -> int:
         own = [move for move in moved.get(user.id, ()) if shown is not None and move[0] >= shown]
         if own and (user.email_confirmed_at is None or user.email_confirmed_at <= last[user.id]):
             user.email_unproven_at, user.email_unproven_before = own[-1][0], own[0][1]
+    first = _known_from_audit(db, first=True)
+    for account, moves in moved.items():
+        user, shown = db.get(User, account), first.get(str(account))
+        if user is None or shown is None or not user.email or user.email_unproven_at is not None:
+            continue
+        own = [move for move in moves if move[0] >= shown]
+        if (own and (own[0][1] or "").lower() != user.email.lower()
+                and (user.email_confirmed_at is None or user.email_confirmed_at <= last[account])):
+            user.email_unproven_before = own[0][1] or ""
     db.flush()
     return filled
 

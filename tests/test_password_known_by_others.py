@@ -684,6 +684,35 @@ def test_accounts_from_before_get_the_time_and_the_address_from_the_log(db, worl
     assert people.bob.email_unproven_before is None, "the first of the two moves did not name the address before"
 
 
+@pytest.mark.parametrize("again", [False, True], ids=["a password of their own", "and another set by somebody else"])
+def test_an_address_chosen_long_before_the_upgrade_is_asked_about_too(db, world, people, again):
+    """bob's moved in that time and cid's after it, both long over. dan has one an administrator gave him since, eve's
+    password was only ever her own, and fay's address is the one she began with."""
+    ada, bob = people.ada, people.bob
+    cid, dan, eve, fay = (_user(db, name) for name in ("cid", "dan", "eve", "fay"))
+    bob.email, bob.email_confirmed_at = NEW, None
+    for person, days in ((bob, 58), (cid, 40), (dan, 58), (eve, 58), (fay, 58)):
+        person.password_known_since = person.password_set_by_other_at = person.password_set_by_other_ended_at = None
+        if person is not eve:
+            _row(db, "user_created", person, 60, by=ada.id, target_username=person.username)
+            _row(db, "self_account_update", person, 59, fields=["password"])
+        _row(db, "email_change_confirmed", person, days, new_email=person.email,
+             old_email=person.email.upper() if person is fay else FIRST)
+        if again:
+            _row(db, "user_updated", person, 5, by=ada.id, changes={"password": True}, target_username=person.username)
+            person.password_set_by_other_at = datetime.utcnow() - timedelta(days=5)
+    dan.email_confirmed_at = datetime.utcnow() - timedelta(days=1)
+    db.commit()
+    po.fill_known_at_upgrade(db)
+    db.commit()
+    assert {u.username for u in db.query(m.User).all() if unproven_address.chosen_by_the_account(u)} == {"bob", "cid"}
+    assert not any(unproven_address.stands(u) for u in db.query(m.User).all()), "a code still confirms, and links go on"
+    says = api._before_a_promotion(db, bob)["says"]
+    assert f"from {FIRST} to {bob.email} by whoever was signed in to it." in says
+    assert api._promotion_reset_destination(db, bob) is None
+    assert api._promotion_reset_destination(db, fay)[0] == fay.email
+
+
 def test_the_time_at_the_upgrade_is_the_first_of_a_row_with_no_14_days_between(db, world, people):
     bob, cid, ada = people.bob, _user(db, "cid"), people.ada
     for person, days in ((bob, (40, 30, 20)), (cid, (40, 30, 5))):
