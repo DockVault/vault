@@ -1091,6 +1091,11 @@ says that the media server is alive and 0.2 s later still nothing has come, or w
 line in the middle of that often took a Chromium's own sound away for another two and a half seconds; a Firefox closes
 it at once, since a new line costs it next to nothing and its question would go out over the lost connection.
 
+A page that hears nobody, since everybody else is muted, knows of the silence only by the answers. The last of them may
+be 0.7 s old when the media server stands still, so that page asks half a second later. Else the vault, which waits one
+second for the media server, takes one that stands still for two seconds for one that is gone, and a call of up to six
+then goes on between the browsers for good.
+
 Only when the client is back on a new line and that has brought no sound for five seconds the line is closed once more.
 Such a silence goes on over the new line: where the vault is reached and the media server is not, the page says that no
 sound comes. While the answers come it is the only other person who is gone, and nothing is done: in a meeting where one

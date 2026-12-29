@@ -1082,8 +1082,8 @@ out([it.closed, it.asked.map((at) => at - it.from)]);""")
 
 
 @pytest.mark.parametrize("off", [False, True], ids=["speaks", "is muted too"])
-def test_one_whom_nobody_with_a_microphone_on_is_with_comes_back_as_soon(off):
-    """Nobody else's sound comes that could stop, but the media server's answers do."""
+def test_one_whom_nobody_with_a_microphone_on_is_with_comes_back_half_a_second_later(off):
+    """Nobody else's sound comes that could stop, but the media server's answers do, about twice a second."""
     calm, closed, asked = run(TALKS + f"""
 const it = await talks();
 it.line.bytes = 1e9;                                            // each connection is counted by itself
@@ -1099,7 +1099,37 @@ it.answers = false;
 await goes(4000);
 out([calm, it.closed, it.asked.length]);""")
     assert calm == [0, 0], "somebody's silence was taken for another network"
-    assert len(closed) == 1 and 1250 <= closed[0] <= 2250 and asked == 1, (closed, asked)
+    assert len(closed) == 1 and 1750 <= closed[0] <= 2750 and asked == 1, (closed, asked)
+
+
+@pytest.mark.parametrize("phase", [0, 130, 260, 390])            # when the answers come, against the stand still
+def test_one_who_speaks_alone_does_not_ask_the_vault_too_early(phase):
+    """The vault asks the media server for one second, and a call of up to six goes on between the browsers for good
+    when that says nothing. One who hears nobody knows of the silence only by the answers, the last of which came up to
+    0.7 s before it: asked 1.5 s after that, the vault took a media server that stood still for two seconds for one that
+    is gone."""
+    closed, words, asked = run(TALKS + f"""
+const words = [];
+let till = Infinity;
+const it = await talks({{ silent: async () => {{
+    const rest = Math.max(0, till - clock());
+    await new Promise((go) => {{ setTimeout(go, Math.min(1000, rest)); }});
+    words.push(rest <= 1000);
+    return {{ alive: rest <= 1000, path: 'server' }};
+}} }});
+it.ada.isMuted = true;
+it.live.says('trackMuted', it.ada, {{ identity: 'ada' }});
+it.flows = false;
+await goes(3000 + {phase});
+it.answers = false;                                             // one of them is late
+await goes(500);
+till = clock() + 2000;
+await goes(2000);
+it.mine.back += 60;                                             // what waited meanwhile comes at once
+it.answers = true;
+await goes(4000);
+out([it.closed, words, it.asked.map((at) => at - till + 2000)]);""")
+    assert closed == [] and words == [True] and asked[0] >= 1000, (closed, words, asked)
 
 
 def test_a_way_over_which_nothing_has_come_yet_is_not_taken_for_one_that_went():

@@ -57,6 +57,8 @@ const MediaRoom = (() => {
     // Nothing arrived for so long while somebody's sound is on: the vault is asked, and again so often.
     const SILENT_MS = 1500;
     const SILENT_AGAIN_MS = 5000;
+    // Its answers come only about twice a second: by them alone a silence looks that much longer than it is.
+    const ANSWERS_MS = 500;
     // Longer than the vault itself waits for the media server (HEALTH_SECONDS in app/core/media_server.py): without a
     // word by then, the vault is not reached either.
     const WORD_MS = 1250;
@@ -796,7 +798,7 @@ const MediaRoom = (() => {
                 this.theirs = await this.counts(this.theirs, this.sounds());
                 this.answers = await this.counts(this.answers, this.speaks());
             } catch (_) { /* closed meanwhile */ } finally { this.looking = false; }
-            if (this.silence < SILENT_MS) return;
+            if (this.silence < SILENT_MS + (this.theirs ? 0 : ANSWERS_MS)) return;
             // Often the browser says nothing of another network. While the answers come, it is the only other person
             // who is gone, else this device's own way or the media server. A line asked for in this silence is left
             // alone, since the client is trying already, until the client is back on it and still no sound came for a
