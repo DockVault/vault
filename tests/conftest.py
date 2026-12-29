@@ -3042,24 +3042,30 @@ def _finish_the_sign_in(route):
                   headers={"Set-Cookie": side.finishing_answer.headers["Set-Cookie"]})
 
 
-def finish_sign_ins_in_browsers(item, monkeypatch):
-    """Every browser context of ``item``, one with a profile of its own on the disk too, finishes its sign-in
-    (_finish_the_sign_in), at the administration and at the web address, on a deployment whose administration asks
-    every account for a code. A test that answers /auth/login for its page itself is asked first, as a page's route
-    is."""
+def finish_sign_ins_in(context):
+    """``context`` finishes its sign-ins (_finish_the_sign_in), at the administration and at the web address, on a
+    deployment whose administration asks every account for a code. Asked for by a test that starts a browser with a
+    profile of its own on the disk: not done for each of those, a route turns the browser's cache off, and what a
+    second visit takes out of that cache is what tests/test_ui_files_fetched_once.py is about."""
     if deployment_kind() != PERSONAL or not ADMIN_SURFACE_URL:
         return
-    from playwright.sync_api import Browser, BrowserType
+    for address in (ADMIN_SURFACE_URL, BASE_URL):
+        context.route(f"{address}/auth/login", _finish_the_sign_in)
 
-    def finishing(made):
-        def make(browser, *args, **kwargs):
-            context = made(browser, *args, **kwargs)
-            for address in (ADMIN_SURFACE_URL, BASE_URL):
-                context.route(f"{address}/auth/login", _finish_the_sign_in)
-            return context
-        return make
-    monkeypatch.setattr(Browser, "new_context", finishing(Browser.new_context))
-    monkeypatch.setattr(BrowserType, "launch_persistent_context", finishing(BrowserType.launch_persistent_context))
+
+def finish_sign_ins_in_browsers(item, monkeypatch):
+    """Every browser context of ``item`` finishes its sign-in (finish_sign_ins_in). A test that answers /auth/login
+    for its page itself is asked first, as a page's route is."""
+    if deployment_kind() != PERSONAL or not ADMIN_SURFACE_URL:
+        return
+    from playwright.sync_api import Browser
+    made = Browser.new_context
+
+    def new_context(browser, *args, **kwargs):
+        context = made(browser, *args, **kwargs)
+        finish_sign_ins_in(context)
+        return context
+    monkeypatch.setattr(Browser, "new_context", new_context)
 
 
 REOPENED_FOR_MINUTES = 60

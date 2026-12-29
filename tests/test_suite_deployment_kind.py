@@ -1125,7 +1125,7 @@ def test_the_suites_codes_are_replaced_from_the_host_when_their_step_up_is_refus
 
 
 def test_a_browser_finishes_its_sign_in_at_both_addresses_there_and_at_none_elsewhere(monkeypatch, kind):
-    """A context with a profile on the disk is one too. Mutation: that one left out of conftest: caught."""
+    """A browser with a profile on the disk keeps its cache, which a route would turn off: there a test asks for it."""
     from playwright.sync_api import Browser, BrowserType
     monkeypatch.setattr(conftest, "ADMIN_SURFACE_URL", "http://admin.test:8611")
     monkeypatch.setattr(conftest, "BASE_URL", "http://web.test")
@@ -1140,9 +1140,11 @@ def test_a_browser_finishes_its_sign_in_at_both_addresses_there_and_at_none_else
         with monkeypatch.context() as patched:
             conftest.finish_sign_ins_in_browsers(_Node("tests/test_ui_a.py::test_x[chromium]"), patched)
             assert Browser.new_context(None, locale="en") is context
-            assert routes == expected, value
             assert BrowserType.launch_persistent_context(None, "a profile", locale="en") is context
-        assert routes == expected * 2, value
+        assert routes == expected, value
+        routes.clear()
+        conftest.finish_sign_ins_in(context)
+        assert routes == expected, value
         routes.clear()
 
 

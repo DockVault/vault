@@ -6,7 +6,7 @@ import json
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import personal, unique
+from conftest import finish_sign_ins_in, personal, unique
 from test_ui_e2e import _login
 from test_ui_what_the_browser_remembers import _on_the_disk
 
@@ -131,6 +131,7 @@ def test_neither_the_password_nor_the_open_receipt_reaches_the_disk(playwright, 
     how = {"channel": "chromium"} if browser_name == "chromium" else {}
     profile = tmp_path / "profile"
     context = kind.launch_persistent_context(str(profile), base_url=base_url, **how, **browser_type_launch_args)
+    finish_sign_ins_in(context)
     try:
         page = context.new_page()
         page.goto(base_url)
