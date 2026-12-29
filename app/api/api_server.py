@@ -9646,6 +9646,17 @@ def _take_back_password_at_promotion(db, user, *, by, remove_added: bool = True)
             **({"removed": added_meanwhile.said(added)} if added and remove_added else {})}
 
 
+def _promotion_reset_destination(db, user):
+    """Where the link of a promotion is mailed: the address the account holds, or None where whoever promotes gets the
+    link to hand over. None too in the 14 days after an administrator changed that address, when "Forgot your
+    password?" goes to the one before: that one may be mistyped, or never have been the person's, and the link is one
+    to an administrator's account. Handing it over gives an administrator nothing they lack: whoever promotes could
+    have set the password instead, and one chosen with a link that somebody was handed counts as set by them
+    (app/core/password_origin.py)."""
+    destination = _self_service_reset_destination(db, user)
+    return destination if destination is not None and destination[0] and not destination[1] else None
+
+
 def _before_a_promotion(db, user) -> dict:
     """What the administrator who is about to make ``user`` one is told first, for the page's question: ``says``,
     whose password is taken back and where the link to a new one goes, or whose address nobody knows; and ``added``,
@@ -9690,8 +9701,8 @@ def _before_a_promotion(db, user) -> dict:
         said.append(f"No email can go to {name} here. You get the link to a new password, and give it to them in "
                     "person.")
     elif to[1]:
-        said.append(f"They choose a new one with a link sent to {to[0]}, the address the account had before an "
-                    f"administrator changed it to {address or 'none'} on {_cc_date(moves[0].applied_at)}.")
+        said += [f"An administrator changed the email address on the account from {to[0]} to {address or 'none'} on "
+                 f"{_cc_date(moves[0].applied_at)}. The vault cannot tell which of the two belongs to {name}.", here]
     else:
         said.append(f"They choose a new one with a link sent to {to[0]}, the address on the account. Ask {name} if it "
                     "is theirs. If it is not, they change it themselves first.")
@@ -9723,9 +9734,8 @@ def _promotion_link_waits(user, grant, by) -> bool:
 
 def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]:
     """After the commit of a promotion whose password was taken back (``taken``, from
-    _take_back_password_at_promotion; None: nothing to do). Send the person a reset link the way a
-    self-service one goes (_self_service_reset_destination: their address, or for 14 days after an
-    administrator changed it, the one before), so only their inbox chooses the new password. When no email
+    _take_back_password_at_promotion; None: nothing to do). Send the person a reset link to the address on the
+    account (_promotion_reset_destination), so only their inbox chooses the new password. When no email
     can go (email not set up, no address to send to or none known to be theirs, the send failed), ``by`` gets a link to
     hand over, and may be shown it again (_promotion_link_waits),
     which is judged again when it is used (_reset_link_refusal); the password it sets then counts as set by
@@ -9745,11 +9755,10 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
     removed = ("" if not taken.get("removed") else
                " These were added while somebody else may have known your password, and were removed: "
                f"{taken['removed']}. Add again what is yours.")
-    destination = _self_service_reset_destination(db, user)
-    if destination is not None and destination[0] and _smtp_configured(db):
+    destination = _promotion_reset_destination(db, user)
+    if destination is not None and _smtp_configured(db):
         import html as _html
-        note = (f"<p><small>{why}: choose a new one with this link.{_html.escape(removed)}</small></p>"
-                + destination[1])
+        note = f"<p><small>{why}: choose a new one with this link.{_html.escape(removed)}</small></p>"
         if _mint_and_send_reset(db, user, base_url, created_by_id=None, to=destination[0], note_html=note):
             try:
                 AuditLogger(db).log_action(action="password_reset_link_sent", status="success", user=None,

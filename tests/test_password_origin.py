@@ -371,11 +371,11 @@ def test_a_promotion_whose_link_cannot_be_made_says_what_was_done(db, world, mon
 
 
 @pytest.mark.parametrize("route", sorted(PROMOTE))
-def test_a_promotion_link_goes_to_the_address_before_an_administrators_recent_change(db, world, route):
+def test_a_promotion_link_is_handed_over_after_an_administrators_recent_change_of_the_address(db, world, route):
     ada, carol, bob = _user(db, "ada", RoleEnum.ADMIN), _user(db, "carol", RoleEnum.ADMIN), _user(db, "bob")
     po.set_by_other(bob, ada.id)
-    # Within 14 days an administrator moved the address: the link goes to the one before, as a self-service
-    # one would, so whoever controls the new address cannot choose the new administrator's password.
+    # Within 14 days an administrator moved the address. A self-service link goes to the one before. The one to an
+    # administrator's account goes to neither: the new one waits its days, and the one before may be mistyped.
     row = cc.record_made(db, kind=cc.EMAIL, target_id=bob.id, requester_id=ada.id, requester_name="ada",
                          now=cc.utcnow() - timedelta(days=3))
     row.payload = cc.applied_email_payload({"old_email": "bob@example.com", "new_email": "bob@new.example.org"})
@@ -383,11 +383,9 @@ def test_a_promotion_link_goes_to_the_address_before_an_administrators_recent_ch
     db.commit()
     world.smtp = True
     answer = _answer(PROMOTE[route](db, carol, bob))
-    ((who, created_by, to, note, made_by_other),) = world.sent
-    assert (who, created_by, to, made_by_other) == ("bob", None, "bob@example.com", False)
-    assert "You were made an administrator" in note
-    assert "An administrator changed this account's email address" in note
-    assert answer == {"emailed": True, "reset_link": None, "expires_in_minutes": None}
+    assert world.sent == [] and answer["emailed"] is False and answer["reset_link"]
+    (row,) = _audit(db, "password_reset_link_minted")
+    assert row.user_id == carol.id
 
 
 def test_a_link_goes_to_the_promoting_administrator_when_the_address_was_just_changed(db, world, monkeypatch):

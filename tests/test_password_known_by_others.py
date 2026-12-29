@@ -174,6 +174,24 @@ def test_an_administrators_change_of_any_other_address_stays_as_it_was(db, world
     assert api._self_service_reset_destination(db, people.bob)[0] == FIRST
 
 
+@pytest.mark.parametrize("route,together", [*((one, False) for one in sorted(PROMOTE)), ("PATCH /users/{id}", True)])
+def test_a_promotion_after_a_corrected_address_hands_the_link_over(db, world, people, route, together, monkeypatch):
+    """The address before may be mistyped, a stranger's, or of whoever made the account. The administrator reads why
+    no email is sent, and can be shown the link again."""
+    right = "bob@corrected.example"
+    monkeypatch.setattr(api, "_public_base_url", lambda: "https://vault.example.com")
+    if together:
+        answer = _answer(_patch(db, people.carol, people.bob, email=right, role=ADMIN))
+    else:
+        _patch(db, people.ada, people.bob, email=right)
+        db.refresh(people.bob)
+        says = api._before_a_promotion(db, people.bob)["says"]
+        assert f"from {FIRST} to {right} on " in says and "which of the two belongs to bob. So no email is sent." in says
+        answer = _answer(PROMOTE[route](db, people.carol, people.bob))
+    assert world.sent == [] and answer["emailed"] is False and answer["reset_link"]
+    assert admin_grants.of(db, [people.bob.id])[people.bob.id].link_shown_at is not None
+
+
 def _forgotten(db, monkeypatch, identifier):
     """The public "Forgot your password?", its background work done at once. What it answered."""
     from app.core import database, rate_limiter
