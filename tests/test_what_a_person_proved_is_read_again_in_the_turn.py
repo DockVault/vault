@@ -468,7 +468,8 @@ def test_a_password_somebody_set_in_the_moment_of_a_promotion_is_taken_back(worl
         user = db.get(User, world.user_id)
         assert not password_origin.is_set_by_other(user)
         S._record_admin_grant(db, user, by=None)
-        assert S._take_back_password_at_promotion(db, user, by=None) == {"user_id": world.user_id}
+        assert S._take_back_password_at_promotion(db, user, by=None, choose_new_password=False) == {
+            "user_id": world.user_id, "why": "set_by_other"}
         assert password_origin.nobody_knows(user)
         db.rollback()
 

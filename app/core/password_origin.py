@@ -26,8 +26,9 @@ chose it for themselves.
 What follows from it: when such an account is made an administrator, the password becomes unusable, its
 sessions end, and the person sets a new one through a link to their own inbox (app/api/api_server.py,
 _take_back_password_at_promotion), and so too when the account held such a password within the last 14 days
-(lately_set_by_other); and an administrator whose current password someone else set may not approve a held change
-(credential_changes.refusal_reason).
+(lately_set_by_other). Whoever promotes may leave the new password out for any other account, and not for these
+(app/core/password_at_promotion.py). And an administrator whose current password someone else set may not approve a
+held change (credential_changes.refusal_reason).
 
 ``users.password_set_by_other_ended_at`` records when a password someone else set last stopped being the
 account's: the person replaced it with one of their own (whoever was signed in as them: the one who set it could

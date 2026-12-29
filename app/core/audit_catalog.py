@@ -161,8 +161,10 @@ ACTIONS: Tuple[AuditAction, ...] = (
     AuditAction("email_confirmation_requested", "accounts", "A code to confirm the account's own address requested", "info"),
     # By its owner with a code, or by an administrator: the row's method says which.
     AuditAction("email_confirmed", "accounts", "Email address confirmed", "notice"),
-    # An account whose password someone else set was made an administrator: the password was made
-    # unusable and its sessions ended, and the person sets a new one with a reset link.
+    # An account was made an administrator: its password was made unusable and its sessions ended, and the person sets
+    # a new one with a reset link. Or whoever made it one said that no new password is needed. The row's reason says
+    # which rule asked for it (app/core/password_at_promotion.py).
+    AuditAction("password_kept_at_promotion", "accounts", "Password kept at promotion", "notice"),
     AuditAction("password_reset_at_promotion", "accounts", "Password taken back at promotion", "notice"),
     AuditAction("password_reset_completed", "accounts", "Password changed with a reset link", "notice"),
     AuditAction("password_reset_link_minted", "accounts", "Password reset link created", "notice"),

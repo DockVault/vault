@@ -80,7 +80,7 @@ def test_a_delegates_link_made_before_a_promotion_does_not_work_after_it(admin, 
     manager, as_manager = delegate
     token = _link(as_manager, dave["id"])
     assert psql(f"SELECT made_by_other FROM password_reset_tokens WHERE user_id = '{dave['id']}'") == "t"
-    r = admin.patch(f"/users/{dave['id']}", json={"role": "admin"})
+    r = admin.patch(f"/users/{dave['id']}", json={"role": "admin", "choose_new_password": False})
     assert r.status_code == 200 and admin.get(f"/users/{dave['id']}").json()["role"] == "admin", r.text
 
     use = _use(token)

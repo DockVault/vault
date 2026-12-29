@@ -26,7 +26,7 @@ from test_two_at_once_pg import _at_once, _bare, _person, _request, engine  # no
 from app.api import api_server as api, compliance_router, ecc_router, user_management_api as um  # noqa: E402
 from app.config.effective import set_brand_overrides  # noqa: E402
 from app.core import admin_grants, auditor_rights, host_compliance, models as m, rooms, settings_store  # noqa: E402
-from app.core import password_origin, sign_in_lockout  # noqa: E402
+from app.core import credential_changes as cc, password_origin, sign_in_lockout  # noqa: E402
 from app.services import sso_groups  # noqa: E402
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -476,19 +476,19 @@ def test_a_sign_in_through_a_provider_does_not_undo_a_promotion(sessions, engine
         assert db.get(m.User, who).role == m.RoleEnum.ADMIN and said == [None]
 
 
-def _role(route, who, role, by):
+def _role(route, who, role, by, **answers):
     """``by`` gives ``who`` the ``role``, by one of the three routes that can; or approves that a group of a provider
-    gives it ("approval")."""
+    gives it ("approval"). ``answers``: what they said to the question before a promotion."""
     async def ask(db):
         me, wanted = db.get(m.User, by), m.RoleEnum(role)
         if route == "approval":
-            sso_groups.approve(db, SimpleNamespace(user_id=who), me)
+            sso_groups.approve(db, SimpleNamespace(user_id=who), me, **answers)
         elif route == "PATCH role":
-            await _bare(um.change_user_role)(who, um.ChangeRoleRequest(new_role=wanted), me, db, _request())
+            await _bare(um.change_user_role)(who, um.ChangeRoleRequest(new_role=wanted, **answers), me, db, _request())
         elif route == "PUT":
-            await _bare(um.update_user)(who, um.UserUpdateRequest(role=wanted), _request(), me, db)
+            await _bare(um.update_user)(who, um.UserUpdateRequest(role=wanted, **answers), _request(), me, db)
         else:
-            await _bare(api.update_user)(who, api.UserUpdate(role=wanted), None, None, me, db, _request())
+            await _bare(api.update_user)(who, api.UserUpdate(role=wanted, **answers), None, None, me, db, _request())
         return role
     return ask
 
@@ -561,6 +561,46 @@ def test_a_password_that_became_the_persons_own_as_they_are_promoted_is_taken_ba
         f"UPDATE users SET password_hash = 'y', password_set_by = '{by}', password_set_by_other_ended_at = :now "
         f"WHERE id = '{who}'"), {"now": promoting.now}))
     assert said == ["admin"] and promoting.taken(who) == (True, ["password_replaced_at"])
+
+
+@pytest.mark.parametrize("route", ["PATCH", "PUT", "PATCH role", "approval"])
+@pytest.mark.parametrize("meanwhile, reason", [
+    ("nothing", None), ("somebody else set the password", "set_by_other"),
+    ("the account moved its address", "address_changed"),
+    ("an administrator moved it on", "address_changed")])
+def test_a_password_that_was_to_stay_goes_for_what_happens_as_they_are_promoted(sessions, engine,  # noqa: F811
+                                                                                  promoting, route, meanwhile, reason):
+    """The question was asked, the tick for a new password taken away, and then the account changes. What it says once
+    the promotion has its turn decides. Mutation: whose the address is not read again there (caught by the approval),
+    or the correction not looked for."""
+    long_ago = promoting.now - timedelta(days=60)
+    by = _person(sessions, m.RoleEnum.ADMIN)
+    who = _person(sessions, email=f"{uuid.uuid4().hex}@example.com", password_set_by=by,
+                  password_known_since=long_ago, password_set_by_other_ended_at=long_ago)
+
+    def then(on):
+        if meanwhile == "somebody else set the password":
+            on.execute(text(f"UPDATE users SET password_set_by_other_at = :now WHERE id = '{who}'"),
+                       {"now": promoting.now})
+        elif meanwhile == "the account moved its address":
+            on.execute(text(f"UPDATE users SET email_unproven_before = email, email = '{who.hex}@new.example' "
+                            f"WHERE id = '{who}'"))
+        elif meanwhile == "an administrator moved it on":
+            with sessions(bind=on) as db:
+                row = cc.record_made(db, kind=cc.EMAIL, target_id=who, requester_id=by, requester_name="x")
+                row.payload = cc.applied_email_payload({"old_email": "a@x.example", "new_email": "b@x.example",
+                                                        "old_chosen": True})
+                db.flush()
+                db.commit()
+    said = _at_once(sessions, engine, _turn_of(who), _role(route, who, "admin", by, choose_new_password=False),
+                    then=then)
+    assert said == ["admin"]
+    with sessions() as db:
+        rows = db.query(m.AuditLog).filter(m.AuditLog.resource_id == str(who), m.AuditLog.action.in_(
+            ["password_reset_at_promotion", "password_kept_at_promotion"])).all()
+        assert [(row.action, row.details["reason"]) for row in rows] == [
+            ("password_reset_at_promotion", reason) if reason else ("password_kept_at_promotion", "asked")]
+        assert password_origin.nobody_knows(db.get(m.User, who)) is bool(reason)
 
 
 def _turn_of(who):

@@ -531,7 +531,8 @@ def test_a_demoted_placer_no_longer_releases_the_hold_alone(admin, admins, vault
         else:
             assert r.status_code == 403 and r.json()["detail"]["reason"] == "not_able", r.text
     finally:
-        admin.patch(f"/api/user-management/users/{ada['id']}/role", json={"new_role": "admin"})
+        admin.patch(f"/api/user-management/users/{ada['id']}/role", json={
+            "new_role": "admin", "choose_new_password": False})
     assert psql(f"SELECT count(*) FROM legal_hold_vaults WHERE case_id = '{case_id}' AND released_at IS NULL") == "1"
     assert psql(f"SELECT status FROM compliance_cases WHERE id = '{case_id}'") == "hold_only"
     released = psql(f"SELECT status || '|' || (details::jsonb ->> 'reason') FROM audit_logs WHERE action = "

@@ -22,16 +22,19 @@ TAKEN = "Former-Admin-Pw0rd!7"
 ADMIN_ONLY = ["USER_MANAGE", "USER_VIEW"]
 
 
+KEPT = {"choose_new_password": False}         # the accounts here go on with the password they have at a promotion
+
+
 def _demote_patch_users(admin, user_id, role):
-    return admin.patch(f"/users/{user_id}", json={"role": role})
+    return admin.patch(f"/users/{user_id}", json={"role": role, **KEPT})
 
 
 def _demote_put_user_management(admin, user_id, role):
-    return admin.put(f"/api/user-management/users/{user_id}", json={"role": role})
+    return admin.put(f"/api/user-management/users/{user_id}", json={"role": role, **KEPT})
 
 
 def _demote_patch_role(admin, user_id, role):
-    return admin.patch(f"/api/user-management/users/{user_id}/role", json={"new_role": role})
+    return admin.patch(f"/api/user-management/users/{user_id}/role", json={"new_role": role, **KEPT})
 
 
 ROUTES = {
@@ -47,7 +50,7 @@ def accounts(admin):
     made = []
 
     def make(role="user"):
-        # A password of the account's own, which a promotion keeps (the one an administrator chose is
+        # A password of the account's own, which a promotion may keep (the one an administrator chose is
         # taken back: test_password_origin_live.py).
         account = own_password(admin.create_user(role=role), long_ago=True)
         made.append(account["id"])

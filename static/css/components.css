@@ -337,10 +337,19 @@
     color: var(--text-tertiary);
 }
 
-/* What a promotion takes away (addedMeanwhileChoice): many of them scroll, the question's buttons stay. */
-.added-meanwhile-list {
+/* The question before a promotion (promotionQuestion). Its two buttons stay in view however long it gets, and a long
+   list above a tick scrolls by itself, so that the tick stays near its words. */
+#confirm-modal:has(.promotion-question) .modal-footer {
+    position: sticky; bottom: 0; z-index: 1; background: var(--surface-0);
+}
+#confirm-modal:has(.promotion-question) .modal-content { scroll-padding-bottom: 5rem; }
+.promotion-question > * { margin-top: var(--space-md); }
+.promotion-question p { overflow-wrap: anywhere; }
+.promotion-address { font-weight: 600; }
+.promotion-list {
     max-height: 9rem; overflow: auto; margin: .25rem 0 .5rem; padding-left: 1.25rem; overflow-wrap: anywhere;
 }
+.promotion-rest .promotion-list { max-height: none; }
 
 .form-error {
     display: block;

@@ -484,6 +484,9 @@ OTHERS = {
     "POST /email/profiles", "POST /email/profiles/test", "PUT /email/profiles/{profile_id}",
     "POST /room-invitations/accept",
     "POST /compliance/cases",                   # "password_override": whether it reads a vault without its password
+    # "choose_new_password": whether somebody who is made an administrator chooses a new one.
+    "PUT /api/user-management/users/{user_id}", "PATCH /api/user-management/users/{user_id}/role",
+    "POST /admin/sso/admin-requests/{request_id}/approve",
 }
 
 

@@ -1733,8 +1733,12 @@ class UserUpdate(BaseModel):
     # in the same change to their sign-in details.
     remove_second_factors: Optional[bool] = None
     role: Optional[RoleEnum] = None
-    # With a role that makes the account an administrator: what was added to it while somebody else may have known its
-    # password goes too, unless this is false (GET /users/{user_id}/promotion names it).
+    # With a role that makes the account an administrator: the person chooses a new password, unless this is false. It
+    # counts only where the vault itself has no reason to ask (app/core/password_at_promotion.py); the answer's
+    # promotion_password_reset says what was done.
+    choose_new_password: bool = True
+    # And what was added to the account while somebody else may have known its password goes too, unless this is false
+    # (GET /users/{user_id}/promotion names it).
     remove_added: bool = True
     is_active: Optional[bool] = None
     is_locked: Optional[bool] = None
@@ -1904,7 +1908,7 @@ class UserResponse(BaseModel):
     # The password is the account's own, but one that someone else set ended within the last 14 days ({by: their
     # username or None, ended_at}), or None. Filled in there too, for the same warning.
     password_lately_set_by_other: Optional[Dict[str, Any]] = None
-    # A promotion took back a password someone else had set: {emailed, reset_link, expires_in_minutes}
+    # The person has to choose a new password after a promotion: {emailed, reset_link, expires_in_minutes, why, says}
     # (_hand_over_promotion_reset). Only in the answer to the change that made the account an administrator.
     promotion_password_reset: Optional[Dict[str, Any]] = None
     # The passkeys that go on signing the account in without the password ({label, created_at} each), oldest first.
@@ -8757,13 +8761,15 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
             raise HTTPException(status_code=400, detail="That email address is already in use.")
         from app.core import unproven_address
         old_email, unproven = target.email, unproven_address.stands(target)
+        chosen = unproven_address.chosen_by_the_account(target)
         if for_someone_else:
             target.email = new_email
         else:
             unproven_address.change_by_the_account(target, new_email)
         email_confirmation.confirm(target)      # an administrator (or the host operator) set it
         target.updated_at = datetime.now(timezone.utc)
-        return {"old_email": old_email, "new_email": new_email, **({"old_unproven": True} if unproven else {})}
+        return {"old_email": old_email, "new_email": new_email, **({"old_unproven": True} if unproven else {}),
+                **({"old_chosen": True} if chosen else {})}
     if kind == cc.SSH_KEY:
         # An approval of a key asked for before the deployment took a profile that offers no SFTP adds nothing
         # (app/core/deployment_profile.py).
@@ -9535,9 +9541,10 @@ def _record_admin_grant(db, user, *, by, by_name=None, inherited=None, invited_a
     # knowing the new administrator's password. What the caller has changed on the account stays as it is
     # (sso_only.read_again), and the role is not read at all: a caller may have set it already, and read again it
     # would come back as it was committed, the promotion undone with no word.
-    from app.core import password_origin
+    from app.core import password_origin, unproven_address
     from app.core.sso_only import read_again
-    read_again(db, user, ["sso_only", *password_origin.COLUMNS])
+    # Whose the address is, too: one the account moved in that moment asks for a new password as well.
+    read_again(db, user, ["sso_only", *password_origin.COLUMNS, *unproven_address.COLUMNS])
     refusal = auditor_rights.promotion_refusal(db, user)
     if refusal is not None:
         raise HTTPException(status_code=409, detail=refusal)
@@ -9598,55 +9605,69 @@ def _take_what_was_added(db, user, since, *, actor_id, actor_name) -> list:
     return gone
 
 
-def _take_back_password_at_promotion(db, user, *, by, remove_added: bool = True) -> Optional[dict]:
+def _who_set_the_password(db, user) -> Optional[str]:
+    """The name of the account that set the password of ``user``, or None: the server's operator did, it is gone, or
+    nobody else did."""
+    if user.password_set_by is None:
+        return None
+    return db.query(User.username).filter(User.id == user.password_set_by).scalar()
+
+
+def _take_back_password_at_promotion(db, user, *, by, remove_added: bool = True,
+                                     choose_new_password: bool = True) -> Optional[dict]:
     """``user`` is being made an administrator by ``by`` (a User; None for the host operator): call it with
-    _record_admin_grant, on a promotion, in the caller's transaction. When their current password was set
-    by someone else (app/core/password_origin.py), whoever set it still knows it and could sign in as the
-    new administrator: make it unusable, end their sessions, record it, and return what
-    _hand_over_promotion_reset does after the commit. A password of their own that took the place of
-    such a one within the last 14 days goes the same way. None when the password is their own for longer, or always was.
+    _record_admin_grant, on a promotion, in the caller's transaction. Make their password unusable, end their
+    sessions, record it, and return what _hand_over_promotion_reset does after the commit: they choose a new one.
+
+    ``choose_new_password`` false leaves the password as it is and returns None, but only where nothing but whoever
+    promotes asks for a new one (app/core/password_at_promotion.py). When it was set by someone else
+    (app/core/password_origin.py), whoever set it still knows it and could sign in as the new administrator, and one
+    of their own that took the place of such a one within the last 14 days goes the same way, as does one of an
+    account that changed its own email address: whoever is signed in there may have chosen both.
 
     ``remove_added``: what was added to the account while somebody else may have known the password goes with it
     (_take_what_was_added), as the administrator was told and left ticked (_before_a_promotion). Kept, it is recorded.
 
     Only the person's inbox cuts the one who knows it out, so after the commit they get a reset link there
-    (the promoting administrator gets one to hand over when no email can go). The account stays marked
-    until they set a password of their own, so until then it may not approve a held change either."""
+    (the promoting administrator gets one to hand over when no email can go). An account whose password somebody else
+    set stays marked until they set a password of their own, so until then it may not approve a held change either."""
+    from app.core import added_meanwhile, password_at_promotion, password_origin
     from app.core import credential_changes as cc
-    from app.core import password_origin
     from app.core.security import hash_nobody_knows
-    replaced_at = user.password_set_by_other_ended_at if password_origin.lately_set_by_other(user) else None
-    if replaced_at is not None:
-        password_origin.count_as_set_by_other(user)
-    if not password_origin.is_set_by_other(user):
-        return None
-    set_by = (db.query(User.username).filter(User.id == user.password_set_by).scalar()
-              if user.password_set_by is not None else None)
-    from app.core import added_meanwhile
+    why = password_at_promotion.why(db, user)
     by_name = by.username if by is not None else cc.HOST_OPERATOR
+    row = {"status": "success", "user": by, "username": None if by is not None else cc.HOST_OPERATOR,
+           "resource_type": "user", "resource_id": str(user.id)}
+    details = {"target_username": user.username, "reason": why}
+    if why == password_at_promotion.ASKED and not choose_new_password:
+        db.add(AuditLogger(db).build_row(action="password_kept_at_promotion", details=details, **row))
+        return None
+    set_by, replaced = _who_set_the_password(db, user), password_origin.lately_set_by_other(user)
+    if replaced:
+        password_origin.count_as_set_by_other(user)
+    others = password_origin.is_set_by_other(user)
     since = password_origin.known_since(user)
     added = ([] if since is None else added_meanwhile.found(db, user, since) if not remove_added else
              _take_what_was_added(db, user, since, actor_id=by.id if by is not None else None, actor_name=by_name))
     password_origin.note_it_was_known(user)                          # it has had a password: recorded for good
     user.password_hash = hash_nobody_knows()
     password_origin.mark_nobody_knows(user)
-    # Kept on the account, which no room is handed to for 14 days after (app/core/rooms.py): the audit row below may
-    # be deleted sooner.
-    password_origin.taken_back(user, all_gone=remove_added)
+    if others:
+        # Kept on the account, which no room is handed to for 14 days after (app/core/rooms.py): the audit row below
+        # may be deleted sooner. A password of the person's own leaves no such mark: nobody else held it. One chosen
+        # with a link that somebody was handed does (do_reset).
+        password_origin.taken_back(user, all_gone=remove_added)
     user.updated_at = datetime.now(timezone.utc)
     _revoke_sessions(db, user_id=user.id, actor_username=by_name, why="password")
     sign_in.spend_sign_ins_under_way(db, user.id)
-    db.add(AuditLogger(db).build_row(
-        action="password_reset_at_promotion", status="success", user=by,
-        username=None if by is not None else cc.HOST_OPERATOR,
-        resource_type="user", resource_id=str(user.id),
-        details={"target_username": user.username, "password_set_by": set_by,
-                 # When that one was set, or when the person's own took its place.
-                 ("password_set_at" if replaced_at is None else "password_replaced_at"):
-                     user.password_set_by_other_at.isoformat() + "Z",
-                 **({("removed" if remove_added else "kept"): [f"{one.kind} {one.id}" for one in added]}
-                    if added else {})}))
-    return {"user_id": user.id, **({"replaced": True} if replaced_at is not None else {}),
+    if others:
+        # When that one was set, or when the person's own took its place.
+        details |= {"password_set_by": set_by, ("password_replaced_at" if replaced else "password_set_at"):
+                    user.password_set_by_other_at.isoformat() + "Z"}
+    if added:
+        details["removed" if remove_added else "kept"] = [f"{one.kind} {one.id}" for one in added]
+    db.add(AuditLogger(db).build_row(action="password_reset_at_promotion", details=details, **row))
+    return {"user_id": user.id, "why": why, **({"set_by": set_by} if set_by and others else {}),
             **({"removed": added_meanwhile.said(added)} if added and remove_added else {})}
 
 
@@ -9665,66 +9686,72 @@ def _promotion_reset_destination(db, user):
     return destination if destination is not None and destination[0] and not destination[1] else None
 
 
-def _before_a_promotion(db, user) -> dict:
-    """What the administrator who is about to make ``user`` one is told first, for the page's question: ``says``,
-    whose password is taken back and where the link to a new one goes, or whose address nobody knows; and ``added``,
-    what came to the account while somebody else may have known the password, which goes with it unless they keep it.
-    Read as the account stands: the promotion decides again."""
-    from app.core import added_meanwhile, password_origin, unproven_address
+def _address_at_promotion(db, user) -> str:
+    """What whoever makes ``user`` an administrator is told of the address on the account: that whoever was signed in
+    to it put it there, or that an administrator changed it in the last 14 days. "" where there is nothing to say."""
+    from app.core import password_at_promotion, unproven_address
     from app.core import credential_changes as cc
     name, address = user.username, (user.email or "").strip()
-    moved = ""
     if unproven_address.chosen_by_the_account(user):
         before = (user.email_unproven_before or "").strip()
-        moved = ((f"The email address on the account was changed from {before} to {address or 'none'}" if before else
-                  f"The email address {address} was put on the account")
-                 + (f" on {_cc_date(user.email_unproven_at)}, from the account itself, when somebody else may have "
-                    "known its password." if unproven_address.stands(user) else " by whoever was signed in to it."))
-    since = password_origin.known_since(user)
-    held = password_origin.is_set_by_other(user)
-    if not held and not password_origin.lately_set_by_other(user):
-        said = [f"{moved} Ask {name} if it is theirs."] if moved else []
-        if unproven_address.stands(user):
-            said.append("A link from \"Forgot your password?\" is sent there only after they confirm the address under "
-                        "Your account.")
-        # Their own password for longer than the 14 days stays, and so does what was added before: named, not removed.
-        older = added_meanwhile.of_the_time_before(db, user)
-        if older:
-            said.append(f"Added to the account when somebody else may have known its password, and still there: "
-                        f"{added_meanwhile.said(older)}. Ask {name} if all of it is theirs. If not, remove it from the "
-                        "account first.")
-        return {"password_reset": False, "added": [], "says": " ".join(said)}
-    by = (db.query(User.username).filter(User.id == user.password_set_by).scalar()
-          if user.password_set_by is not None else None) or "someone else"
-    reset = f"Making {name} an administrator makes {{}} password unusable and signs them out everywhere."
-    if held and since is None:
-        said = [f"{name} has no password of their own yet, and an administrator needs one."]
-    elif held:
-        said = [f"{name}'s password was set by {by}, who may still know it.", reset.format("that")]
-    else:
-        said = [f"In the last 14 days {name} may have had a password set by {by}.", reset.format("the present")]
+        on = f" on {_cc_date(user.email_unproven_at)}" if unproven_address.stands(user) else ""
+        moved = (f"was changed from {before} to {address}" if before and address else
+                 f"{before} was taken off the account" if before else f"{address} was put on the account")
+        return (f"The email address {moved}{on}, by whoever was signed in to the account. Ask {name} if "
+                + ("it is theirs." if address else "they did that."))
     moves = cc.email_changes_in_window(db, user.id)
-    to = None if moved else _self_service_reset_destination(db, user)
-    here = f"So no email is sent. You get the link to a new password here, and give it to {name} in person."
-    if moved:
-        said += [moved, here]
-    elif to is None and moves and any((move.payload or {}).get("old_unproven") for move in moves):
-        said += [f"An administrator changed the email address on the account to {address or 'none'} on "
-                 f"{_cc_date(moves[-1].applied_at)}. The one before, "
-                 f"{(moves[-1].payload or {}).get('previous_email') or 'none'}, had been put there from the account "
-                 "itself, when somebody else may have known its password.", here]
-    elif to is None or not to[0] or not _smtp_configured(db) or not _public_base_url():
-        said.append(f"No email can go to {name} here. You get the link to a new password, and give it to them in "
-                    "person.")
-    elif to[1]:
-        said += [f"An administrator changed the email address on the account from {to[0]} to {address or 'none'} on "
-                 f"{_cc_date(moves[0].applied_at)}. The vault cannot tell which of the two belongs to {name}.", here]
-    else:
-        said.append(f"They choose a new one with a link sent to {to[0]}, the address on the account. Ask {name} if it "
-                    "is theirs. If it is not, they change it themselves first.")
-    return {"password_reset": True, "says": " ".join(said), "added": [
-        {"kind": one.kind, "id": str(one.id), "says": one.in_words()}
-        for one in (added_meanwhile.found(db, user, since) if since is not None else [])]}
+    latest = (moves[-1].payload or {}) if moves else {}
+    if not moves or (latest.get("new_email", address) or "").strip().lower() != address.lower():
+        return ""                                   # none, or the person has changed it again themselves since
+    before = ((moves[0].payload or {}).get("previous_email") or "").strip()
+    changed = ("An administrator " + (
+        f"changed the email address from {before} to {address}" if before and address else
+        f"took the email address {before} off the account" if before else
+        f"put the email address {address} on the account") + f" on {_cc_date(moves[-1].applied_at)}.")
+    if password_at_promotion.corrected_lately(db, user):
+        return f"{changed} The one before had been put there by whoever was signed in to the account."
+    return f"{changed} The vault cannot tell whether it is {name}'s." if address else changed
+
+
+def _before_a_promotion(db, user) -> dict:
+    """What the administrator who is about to make ``user`` one is told first, for the page's question. Read as the
+    account stands: the promotion decides again.
+
+    ``new_password``: "needed", they choose a new one whatever the administrator says; "asked", they do unless the
+    administrator says it is not needed; "first", the account has none anybody can type and gets its first one.
+    ``why`` says which of these and because of whom, ``link`` where the link to the new one goes, ``address`` what is
+    to be known of the account's email address ("": nothing). ``added``: what came to the account while somebody else
+    may have known the password, which goes with it unless they keep it; ``older``: everything else that signs in to
+    it, which stays, with ``then`` where it came in such a time that is over."""
+    from app.core import added_meanwhile, password_origin
+    from app.core import password_at_promotion as at_promotion
+    name, by = user.username, _who_set_the_password(db, user) or "somebody else"
+    why = at_promotion.why(db, user)
+    says = {
+        at_promotion.SET_BY_OTHER: f"This is needed: {by} set the present password and may still know it.",
+        at_promotion.LATELY_SET_BY_OTHER:
+            f"This is needed: in the last 14 days {name} may have had a password that {by} set.",
+        at_promotion.ADDRESS_CHANGED:
+            "This is needed: whoever was signed in to the account changed its email address.",
+        at_promotion.NO_PASSWORD: f"{name} has no password of their own, and an administrator needs one.",
+    }.get(why, "Take the tick away only if nobody else can know their password.")
+    to = _promotion_reset_destination(db, user)
+    new = "one" if why == at_promotion.NO_PASSWORD else "a new one"
+    link = (f"A link to choose {new} is sent to {to[0]}. Ask {name} first if that address is theirs."
+            if to is not None and _smtp_configured(db) and _public_base_url() else
+            f"You get a link here to choose {new}, and give it to {name} in person.")
+    since = password_origin.known_since(user)
+    added = added_meanwhile.found(db, user, since) if since is not None else []
+
+    def listed(one):
+        return {"kind": one.kind, "id": str(one.id), "says": one.in_words(),
+                **({"provider_id": str(one.provider)} if one.provider else {})}
+    return {"new_password": ("needed" if why in at_promotion.NEEDED else
+                             "first" if why == at_promotion.NO_PASSWORD else "asked"),
+            "why": says, "link": link, "address": _address_at_promotion(db, user),
+            "added": [listed(one) for one in added],
+            "older": [{**listed(one), **({"then": True} if then else {})}
+                      for one, then in added_meanwhile.the_rest(db, user, added)]}
 
 
 def _promotion_link_waits(user, grant, by) -> bool:
@@ -9744,8 +9771,7 @@ def _promotion_link_waits(user, grant, by) -> bool:
     seen = user.last_login
     if seen is not None and seen.tzinfo is not None:
         seen = seen.astimezone(timezone.utc).replace(tzinfo=None)
-    return (password_origin.is_set_by_other(user) and password_origin.nobody_knows(user)
-            and (seen is None or seen <= grant.granted_at))
+    return password_origin.nobody_knows(user) and (seen is None or seen <= grant.granted_at)
 
 
 def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]:
@@ -9756,7 +9782,8 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
     hand over, and may be shown it again (_promotion_link_waits),
     which is judged again when it is used (_reset_link_refusal); the password it sets then counts as set by
     them. Tells the person either way. Returns what the promoting route answers under
-    ``promotion_password_reset``: {"emailed", "reset_link", "expires_in_minutes"}."""
+    ``promotion_password_reset``: {"emailed", "reset_link", "expires_in_minutes", "why", "says"}; ``why`` as
+    app/core/password_at_promotion.py names it, ``says`` what was done, in words for whoever promoted."""
     if not taken:
         return None
     user = db.get(User, taken["user_id"])
@@ -9764,9 +9791,34 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
         return None
     base_url = _public_base_url()
     by_name = by.username if by is not None else None
-    why = ("You were made an administrator. " + (
-        "In the last 14 days your account may have had a password that someone else set, so yours was reset"
-        if taken.get("replaced") else "Your password had been set by someone else, so it was reset"))
+    from app.core import password_at_promotion as at_promotion
+    because = taken.get("why") or at_promotion.SET_BY_OTHER
+    why = "You were made an administrator. " + {
+        at_promotion.LATELY_SET_BY_OTHER:
+            "In the last 14 days your account may have had a password that someone else set, so yours was reset",
+        at_promotion.ADDRESS_CHANGED:
+            "The email address on your account had been changed by whoever was signed in to it, so your password was "
+            "reset",
+        at_promotion.ASKED: "Whoever becomes one chooses a new password, so yours was reset",
+        at_promotion.NO_PASSWORD: "An administrator needs a password, and you had none of your own",
+    }.get(because, "Your password had been set by someone else, so it was reset")
+    first = because == at_promotion.NO_PASSWORD
+    new = "one" if first else "a new one"
+    signed_out = why + (". You were" if first else " and you were") + " signed out everywhere."
+
+    def answer(link_went, **more):
+        name, setter = user.username, taken.get("set_by") or "somebody else"
+        gone = {
+            at_promotion.SET_BY_OTHER: f"{setter} had set {name}'s password, so it no longer works.",
+            at_promotion.LATELY_SET_BY_OTHER: (f"In the last 14 days {name} may have had a password that {setter} set, "
+                                               "so the present one no longer works."),
+            at_promotion.ADDRESS_CHANGED: (f"Whoever was signed in to {name}'s account had changed its email address, "
+                                           "so the password no longer works."),
+            at_promotion.NO_PASSWORD: f"{name} had no password of their own.",
+        }.get(because, f"{name}'s old password no longer works.")
+        return {"emailed": False, "reset_link": None, "expires_in_minutes": None, **more,
+                "why": because, "says": f"{gone} {link_went}"}
+
     # Said in the app and by email: whoever added one of these finds it gone, and the person adds theirs again.
     removed = ("" if not taken.get("removed") else
                " These were added while somebody else may have known your password, and were removed: "
@@ -9774,7 +9826,7 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
     destination = _promotion_reset_destination(db, user)
     if destination is not None and _smtp_configured(db):
         import html as _html
-        note = f"<p><small>{why}: choose a new one with this link.{_html.escape(removed)}</small></p>"
+        note = f"<p><small>{why}: choose {new} with this link.{_html.escape(removed)}</small></p>"
         if _mint_and_send_reset(db, user, base_url, created_by_id=None, to=destination[0], note_html=note):
             try:
                 AuditLogger(db).log_action(action="password_reset_link_sent", status="success", user=None,
@@ -9784,9 +9836,9 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
                 pass
             _notify_account_change(
                 db, user, ntype="account_changed", title="Your password was reset",
-                change=(f"{why} and you were signed out everywhere. A link to choose a new one was sent to your "
-                        f"email address.{removed}"), by=_actor_text(by_name), target=account_targets.SIGN_IN)
-            return {"emailed": True, "reset_link": None, "expires_in_minutes": None}
+                change=f"{signed_out} A link to choose {new} was sent to your email address.{removed}",
+                by=_actor_text(by_name), target=account_targets.SIGN_IN)
+            return answer(f"A link to choose {new} was emailed to them.", emailed=True)
     try:
         link = _mint_reset_link(db, user, base_url, created_by_id=by.id if by is not None else None,
                                 made_by_other=by is not None)
@@ -9809,13 +9861,15 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
     from app.core import unproven_address
     _notify_account_change(
         db, user, ntype="account_changed", title="Your password was reset",
-        change=(f"{why} and you were signed out everywhere. " + (
-                    "The administrator who made you one has a link for you to choose a new one."
-                    if link else "Ask an administrator to set a new one.") + removed), by=_actor_text(by_name),
+        change=(f"{signed_out} " + (
+                    f"The administrator who made you one has a link for you to choose {new}."
+                    if link else f"Ask an administrator to set {new}.") + removed), by=_actor_text(by_name),
         # Not to an address nobody knows to be theirs: to the one before, if there was one.
         email=(user.email_unproven_before or "") if unproven_address.stands(user) else None,
         target=account_targets.SIGN_IN)
-    return {"emailed": False, "reset_link": link, "expires_in_minutes": ttl if link else None}
+    if not link:
+        return answer(f"No link to choose {new} could be made: set a password for them.")
+    return answer(f"Give them the link to choose {new} in person.", reset_link=link, expires_in_minutes=ttl)
 
 
 def _announce_admin_granted(db, user, *, by_name, how) -> int:
@@ -17264,14 +17318,14 @@ async def admin_before_a_promotion(
     current_user: User = Depends(require_interactive_admin),
     db: Session = Depends(get_db),
 ):
-    """Admin: what making this account an administrator does to its password, where the link to a new one goes, and
-    what goes with it (_before_a_promotion), for the question the page asks first. Nothing of an account that is an
-    administrator's already."""
+    """Admin: what making this account an administrator does to its password, where the link to a new one goes, what
+    goes with it and what stays (_before_a_promotion), for the question the page asks first. Nothing of an account
+    that is an administrator's already (``new_password`` null)."""
     target = db.query(User).filter(User.id == user_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
     if holds_admin_role(target):
-        return {"password_reset": False, "added": [], "says": ""}
+        return {"new_password": None, "why": "", "link": "", "address": "", "added": [], "older": []}
     return _before_a_promotion(db, target)
 
 
@@ -18882,8 +18936,9 @@ async def update_user(
             # rule; a demotion drops the record (app/core/admin_grants.py).
             if is_admin_role(user_update.role) and not holds_admin_role(user):
                 _record_admin_grant(db, user, by=current_user)        # refuses an SSO-only account (409)
-                taken_back = _take_back_password_at_promotion(db, user, by=current_user,
-                                                              remove_added=user_update.remove_added)
+                taken_back = _take_back_password_at_promotion(
+                    db, user, by=current_user, remove_added=user_update.remove_added,
+                    choose_new_password=user_update.choose_new_password)
                 admin_granted = True
             elif not is_admin_role(user_update.role) and holds_admin_role(user):
                 from app.core import admin_grants as _grants

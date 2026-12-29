@@ -68,7 +68,7 @@ class Grouping(Resolving):
         monkeypatch.setattr(S, "_record_admin_grant",
                             lambda db, user, *, by, by_name=None, inherited=None: self.grants_recorded.append((user.username, by.username)))
         monkeypatch.setattr(S, "_take_back_password_at_promotion",
-                            lambda db, user, *, by, remove_added=True: {"user_id": user.id})
+                            lambda db, user, *, by, **answers: {"user_id": user.id})
         monkeypatch.setattr(S, "_hand_over_promotion_reset", lambda db, taken, *, by, request=None: self.handed.append(taken) or None)
         monkeypatch.setattr(S, "_announce_admin_granted",
                             lambda db, user, *, by_name, how: self.announced.append((user.username, by_name, how)))
@@ -433,11 +433,12 @@ def _grant(h, admin, granted_at, lineage=(), granted_by_id=None):
                                                            granted_by_id=granted_by_id, granted_by_name="x"))
 
 
-@pytest.mark.parametrize("body, removed", [(None, True), ({}, True), ({"remove_added": True}, True),
-                                           ({"remove_added": False}, False)])
-def test_an_approval_says_whether_what_was_added_meanwhile_goes_with_the_password(monkeypatch, body, removed):
-    """As a promotion on the Users page: what came to the account while somebody else may have known its password is
-    removed, unless the administrator who approves keeps it."""
+@pytest.mark.parametrize("body, removed, anew", [
+    (None, True, True), ({}, True, True), ({"remove_added": True}, True, True), ({"remove_added": False}, False, True),
+    ({"choose_new_password": False}, True, False), ({"choose_new_password": True}, True, True)])
+def test_an_approval_carries_both_answers_of_the_administrator(monkeypatch, body, removed, anew):
+    """As a promotion on the Users page: the person chooses a new password, and what came to the account while somebody
+    else may have known the present one is removed. Both hold where nothing is said of them."""
     bob, root = _user("bob", password_set_by_other_at=None), _user("root", role="admin", password_set_by_other_at=None)
     p = _provider(policy={"sso_admin_mapping": True})
     h = Grouping(monkeypatch, [bob, root], [p])
@@ -445,9 +446,10 @@ def test_an_approval_says_whether_what_was_added_meanwhile_goes_with_the_passwor
     h.mapping(p, "admins", role="admin")
     request, asked = _request_for(h, p, bob), []
     monkeypatch.setattr(h.S, "_take_back_password_at_promotion",
-                        lambda db, user, *, by, remove_added=None: asked.append(remove_added))
+                        lambda db, user, *, by, remove_added=None, choose_new_password=None: asked.append(
+                            (remove_added, choose_new_password)))
     status, said, _ = _call(h.S, "POST", f"/admin/sso/admin-requests/{request.id}/approve", body)
-    assert status == 200 and asked == [removed], said
+    assert status == 200 and asked == [(removed, anew)], said
 
 
 def test_the_request_is_decided_by_another_administrator_under_the_approver_rules(monkeypatch):

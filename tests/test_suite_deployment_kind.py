@@ -842,7 +842,8 @@ def test_a_person_signs_in_by_email_where_the_deployment_asks_for_it(stack):
 
 def test_a_role_other_than_user_is_given_at_the_administration(stack):
     made = _signed_in().create_user(username="pat", role="admin")
-    assert ("PATCH", f"{ADMINISTRATION}/users/id-pat", {"role": "admin"}) in stack["web"]
+    assert ("PATCH", f"{ADMINISTRATION}/users/id-pat", {
+        "role": "admin", "choose_new_password": False}) in stack["web"]
     assert made["role"] == "admin"
 
 

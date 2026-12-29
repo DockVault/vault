@@ -71,6 +71,7 @@ def told(monkeypatch):
     monkeypatch.setattr(api, "_notify_account_change",
                         lambda db, user, **kw: notices.append((user.username, kw["title"], kw["change"])))
     monkeypatch.setattr(api, "_announce_admin_granted", lambda *a, **k: None)
+    monkeypatch.setattr(api, "_smtp_configured", lambda db: False)       # a promotion hands its link over
     monkeypatch.setattr(api, "_enforce_step_up", lambda *a, **k: None)
     monkeypatch.setattr(api, "removes_last_admin", lambda db, target: False)
     monkeypatch.setattr(um, "removes_last_admin", lambda db, target: False)

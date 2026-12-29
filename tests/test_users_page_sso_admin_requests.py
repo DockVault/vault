@@ -24,8 +24,8 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
 _SHIPPED = ("parseServerTime", "formatServerTime", "_el", "loadSsoAdminRequests", "_ssoAdminDecidedText",
-            "renderSsoAdminRequests", "decideSsoAdminRequest", "serverSaid", "passkeysInWords", "passkeysAtPromotion",
-            "addedMeanwhileChoice", "beforeAPromotion", "confirmPromotion")
+            "renderSsoAdminRequests", "decideSsoAdminRequest", "serverSaid", "promotionQuestion", "beforeAPromotion",
+            "confirmPromotion", "tellOfPromotion")
 
 
 def _function(js, name):
@@ -61,10 +61,28 @@ const choices = [];
 const showConfirm = async (message, title, input, label, choice) => {
     confirms.push([message, title, label || null]);
     choices.push(choice || null);
-    if (choice && untick) choice.querySelectorAll('input')[0].checked = false;
+    if (choice) choice.querySelectorAll('input').forEach((box) => {
+        if (!untick || box.disabled) return;
+        box.checked = false;
+        box.dispatch('change');
+    });
     return confirmAnswer;
 };
 let untick = false;
+// The question as it is read: its words from top to bottom, its ticks, and what is behind "What else is on this
+// account".
+const read = (choice) => {
+    const rest = choice.querySelector('details');
+    const words = (el) => el.querySelectorAll('p, li, span').filter((n) => !n.hidden).map((n) => n.textContent);
+    const behind = rest ? words(rest) : [];
+    return { said: words(choice).slice(0, words(choice).length - behind.length), behind, open: !!(rest && rest.open),
+             summary: rest && rest.querySelector('summary').textContent,
+             ticks: choice.querySelectorAll('label').map((l) => { const box = l.querySelector('input');
+                 return [l.textContent, box.checked, !!box.disabled]; }) };
+};
+// What the server says of an account before a promotion (GET /users/{id}/promotion).
+const told = (more) => Object.assign({ new_password: 'asked', why: 'Why.', link: 'The link.', address: '', added: [],
+    older: [] }, more);
 const showSuccess = (m) => toasts.push(['success', m]);
 const showError = (m) => toasts.push(['error', m]);
 const _showResetLinkModal = (link, username, ttl) => links.push([link, username, ttl]);
@@ -167,83 +185,116 @@ out({ shown, approve: !!button('Approve gus'), posts: asked.filter((a) => a.meth
     assert got["toasts"] == [["success", "gus was not made an administrator; they are told."]]
 
 
-def test_whoever_makes_an_administrator_reads_which_passkeys_the_account_has():
-    """A passkey somebody else added to an ordinary account opens an administrator's from the promotion on. Before it,
-    on the page of an account and at a group's request, the administrator reads how many there are, and since when.
-    Mutations: the passkeys left out of the question; a passkey that is of no use counted; nothing said when they
-    could not be read."""
+def test_every_promotion_asks_for_a_new_password_with_a_tick_that_is_set():
+    """On the page of an account and at a group's request. Where the vault itself asks for one the tick stays; where
+    the person has no password there is none, only the words. The answer goes with the promotion, and nothing of a tick
+    that was not shown. Mutations: the tick not set, free where it is needed, or shown for a first password; its
+    answer not sent; the link's sentence left standing once no link is made."""
     got = _node(r"""
-answers['/users/u-1/passkeys'] = { passkeys: [
-    { label: 'Mac', created_at: '2026-06-03T09:00:00Z', usable: true, asked_after_password: false },
-    { label: 'Old phone', created_at: '2025-06-03T09:00:00Z', usable: false },
-    { label: '', created_at: '2026-06-14T09:00:00Z', usable: true, asked_after_password: true }] };
-answers['/users/u-2/passkeys'] = { passkeys: [{ label: 'Mac', created_at: '2026-06-03T09:00:00Z', usable: true }] };
-answers['/users/u-3/passkeys'] = { passkeys: [] };
-answers[PATH] = { held: [Object.assign({ user_id: 'u-1' }, HELD[0])], decided: [] };
-for (const id of ['u-1', 'u-3']) answers[`/users/${id}/promotion`] = { password_reset: false, says: '', added: [] };
+const cases = { asked: told(), needed: told({ new_password: 'needed', why: 'This is needed: erin set it.' }),
+    first: told({ new_password: 'first', why: 'bob has no password of their own.' }) };
+answers[PATH] = { held: [Object.assign({ user_id: 'u-1', provider_id: 'p-1' }, HELD[0])], decided: [] };
+answers[PATH + '/r-1/approve'] = { username: 'bob', handed_over: null };
 await loadSsoAdminRequests();
-button('Approve bob').click();
-await tick(); await tick(); await tick();
-const group = confirms.splice(0);
-const done = [];
-done.push(await confirmPromotion({ id: 'u-1', username: 'bob' }));
-answers['/users/u-2/promotion'] = { password_reset: true, says: "bob's password was set by erin.", added: [] };
-done.push(await confirmPromotion({ id: 'u-2', username: 'bob' }));
-done.push(await confirmPromotion({ id: 'u-3', username: 'bob' }));
-delete answers['/users/unread/promotion'];
-done.push(await confirmPromotion({ id: 'unread', username: 'bob' }));
+const seen = {};
+for (const [name, says] of Object.entries(cases)) for (untick of [false, true]) {
+    answers['/users/u-1/promotion'] = says;
+    choices.length = confirms.length = asked.length = 0;
+    const body = await confirmPromotion({ id: 'u-1', username: 'bob' });
+    button('Approve bob').click();
+    for (let i = 0; i < 6; i++) await tick();
+    seen[name + (untick ? ', unticked' : '')] = { body, reads: choices.map(read), titles: confirms.map((c) => c[1]),
+        sent: asked.filter((a) => a.method === 'POST').map((a) => JSON.parse(a.body)) };
+}
 confirmAnswer = false;
-done.push(await confirmPromotion({ id: 'u-1', username: 'bob' }));
-out({ group, one: confirms, done });
+out({ seen, declined: await confirmPromotion({ id: 'u-1', username: 'bob' }), first: confirms[0] });
 """)
-    two = "2 passkeys: “Mac” (added on June 3, 2026) and one without a name (added on June 14, 2026)."
-    ((message, title, label),) = got["group"]
-    assert title == "Approve the administrator role?" and f"bob has {two}" in message and "Old phone" not in message
-    assert "Each of them can be used to sign in as this administrator." in message
-    plain, both, unread, refused = [m for m, _t, _l in got["one"]]                    # none of them: nothing asked
-    assert plain == (f"bob has {two} Each of them can be used to sign in as this administrator. Ask bob if they are all "
-                     "theirs. If one is not, remove it first, on their row in Users.")
-    assert both == ("bob's password was set by erin. bob has 1 passkey: “Mac” (added on June 3, 2026). It can be used "
-                    "to sign in as this administrator. Ask bob if it is theirs. If it is not, remove it first, on "
-                    "their row in Users.")
-    assert unread == ("Whether somebody else knows the password of bob could not be read. If so, it stops working, and "
-                      "what was added to the account meanwhile is removed. Which passkeys bob has could not be read. "
-                      "Look at them on their row in Users.")
-    assert refused == plain and got["done"] == [{}, {}, {}, {}, False]
+    tick = "Ask them to choose a new password"
+    for name, ticks, body in (
+            ("asked", [[tick, True, False]], {"choose_new_password": True}),
+            ("asked, unticked", [[tick, False, False]], {"choose_new_password": False}),
+            ("needed", [[tick, True, True]], {"choose_new_password": True}),
+            ("needed, unticked", [[tick, True, True]], {"choose_new_password": True}),
+            ("first", [], {}), ("first, unticked", [], {})):
+        one = got["seen"][name]
+        assert one["body"] == body and one["sent"] == [body], name
+        assert one["titles"] == ["Make bob an administrator?", "Approve the administrator role?"]
+        for read in one["reads"]:
+            assert read["ticks"] == ticks, name
+            assert ("The link." in read["said"]) is (name != "asked, unticked"), name
+            assert read["behind"] == ["Their links, shares and rooms stay."] and not read["open"]
+            assert read["summary"] == "What else is on this account"
+    assert got["seen"]["needed"]["reads"][0]["said"] == [tick, "This is needed: erin set it.", "The link."]
+    assert got["seen"]["first"]["reads"][0]["said"] == ["bob has no password of their own.", "The link."]
+    assert got["declined"] is False
+    assert got["first"] == ["bob can then change every account here. They are signed out everywhere, and the other "
+                            "administrators are told.", "Make bob an administrator?", "Make administrator"]
 
 
-def test_what_was_added_meanwhile_is_named_with_one_tick_and_the_answer_goes_with_the_promotion():
-    """The server says what came to the account while somebody else may have known its password. The question lists it
-    under one tick, set by itself; the answer goes with the promotion, from the page of an account and for a group's
-    request. A passkey named there is not named a second time. Mutations: no tick; the tick not set; its answer not
-    sent; the passkey said twice."""
+def test_what_was_added_meanwhile_is_named_with_one_tick_and_the_rest_behind_a_fold():
+    """The vault says what came to the account while somebody else may have known its password, and everything else that
+    signs in to it. The first is listed under one tick, set by itself. The rest stays, and is behind "What else is on
+    this account", which stands open where something of it came in such a time long over. At a provider's own request
+    whoever approves reads that the sign-in it came through goes too. Mutations: no tick; its answer not sent; the
+    older things left out, or the fold shut over one that matters; the provider's sentence at another provider."""
     got = _node(r"""
-answers['/users/u-1/passkeys'] = { passkeys: [
-    { id: 'k-1', label: 'Mac', created_at: '2026-06-03T09:00:00Z', usable: true },
-    { id: 'k-2', label: 'Old', created_at: '2026-01-03T09:00:00Z', usable: true }] };
-answers['/users/u-1/promotion'] = { password_reset: true, says: 'The password goes.', added: [
+answers['/users/u-1/promotion'] = told({ address: 'The email address was changed from a@x to b@x.', added: [
     { kind: 'passkey', id: 'k-1', says: 'passkey "Mac" (3 June 2026)' },
-    { kind: 'ssh_key', id: 's-1', says: 'SSH key "<b>laptop</b>" (4 June 2026)' }] };
-answers[PATH] = { held: [Object.assign({ user_id: 'u-1' }, HELD[0])], decided: [] };
+    { kind: 'provider', id: 'i-1', says: 'sign-in through "Contoso" (3 June 2026)', provider_id: 'p-1' },
+    { kind: 'ssh_key', id: 's-1', says: 'SSH key "<b>laptop</b>" (4 June 2026)' }], older: [
+    { kind: 'device', id: 'd-1', says: 'device "Desktop" (1 May 2026)' }] });
+answers['/users/u-2/promotion'] = told({ older: [{ kind: 'device', id: 'd-1', says: 'device "Desktop" (1 May 2026)' },
+    { kind: 'ssh_key', id: 's-9', says: 'SSH key "old" (1 April 2026)', then: true }] });
 answers[PATH + '/r-1/approve'] = { username: 'bob', handed_over: null };
 const done = [];
 for (untick of [false, true]) {
     done.push(await confirmPromotion({ id: 'u-1', username: 'bob' }));
-    await loadSsoAdminRequests();
-    button('Approve bob').click();
-    for (let i = 0; i < 6; i++) await tick();
+    for (const provider_id of ['p-1', 'p-2']) {
+        answers[PATH] = { held: [Object.assign({ user_id: 'u-1', provider_id }, HELD[0])], decided: [] };
+        await loadSsoAdminRequests();
+        button('Approve bob').click();
+        for (let i = 0; i < 6; i++) await tick();
+    }
 }
-const shown = choices[0];
-out({ done, confirms: confirms.map((c) => c[0]), bodies: asked.filter((a) => a.method === 'POST').map((a) => a.body),
-      items: shown.querySelectorAll('li').map((li) => li.textContent), boxes: choices.map((c) => c
-          .querySelectorAll('input').length), label: shown.querySelectorAll('label')[0].textContent });
+await confirmPromotion({ id: 'u-2', username: 'dan' });
+out({ done, bodies: asked.filter((a) => a.method === 'POST').map((a) => JSON.parse(a.body)), reads: choices.map(read),
+      address: choices[0].children[0].textContent });
 """)
-    assert got["done"] == [{"remove_added": True}, {"remove_added": False}]
-    assert [json.loads(b) for b in got["bodies"]] == [{"remove_added": True}, {"remove_added": False}]
-    assert got["items"] == ['passkey "Mac" (3 June 2026)', 'SSH key "<b>laptop</b>" (4 June 2026)']
-    assert got["boxes"] == [1, 1, 1, 1] and got["label"] == "Remove them too"
-    for said in got["confirms"]:
-        assert "The password goes. bob has 1 passkey: “Old”" in said and "Mac" not in said
+    assert got["done"] == [{"choose_new_password": True, "remove_added": True},
+                           {"choose_new_password": False, "remove_added": False}]
+    assert got["bodies"] == [got["done"][0]] * 2 + [got["done"][1]] * 2
+    page, its_own, another = got["reads"][:3]
+    assert got["address"] == "The email address was changed from a@x to b@x.", "a line of its own, and the first"
+    assert page["said"] == [
+        got["address"], "Ask them to choose a new password", "Why.", "The link.",
+        "Added while somebody else may have known the password:", 'passkey "Mac" (3 June 2026)',
+        'sign-in through "Contoso" (3 June 2026)', 'SSH key "<b>laptop</b>" (4 June 2026)', "Remove them too",
+        "What stays lets whoever added it sign in as this administrator. bob is told what was removed, and adds again "
+        "what is theirs."]
+    assert its_own["said"] == page["said"] + [
+        "Their sign-in through Contoso goes too. They link it again under Your account. Until then, taking them out of "
+        "the group there does not take the role away here."]
+    assert another["said"] == page["said"]
+    assert page["summary"] == "What else is on this account (1)" and not page["open"]
+    assert page["behind"] == ['device "Desktop" (1 May 2026)', "It is used to sign in to this account, and stays. Ask "
+                              "bob if it is theirs. If not, remove it before you go on.",
+                              "Their links, shares and rooms stay."]
+    long_over = got["reads"][-1]
+    assert long_over["open"] and long_over["summary"] == "What else is on this account (2)"
+    assert long_over["behind"][1:3] == [
+        'SSH key "old" (1 April 2026), added when somebody else may have known the password',
+        "They are used to sign in to this account, and stay. Ask dan if all of them are theirs. If one is not, remove "
+        "it before you go on."]
+
+
+def test_where_the_account_could_not_be_read_nothing_is_offered_and_the_safe_way_is_taken():
+    got = _node(r"""
+const body = await confirmPromotion({ id: 'unread', username: 'bob' });
+out({ body, text: choices[0].textContent, ticks: choices[0].querySelectorAll('input').length });
+""")
+    assert got == {"body": {}, "ticks": 0, "text": (
+        "What is on the account of bob could not be read. They have to choose a new password, and what was added while "
+        "somebody else may have known the present one is removed.")}
 
 
 def test_the_form_of_an_account_sends_the_answer_and_stops_when_it_is_declined():
@@ -302,8 +353,8 @@ out({ declined, confirm: confirms[1], posts: asked.filter((a) => a.method === 'P
 """)
     assert got["declined"] == 0
     assert got["confirm"] == ["Make bob an administrator? Their sign-in through Contoso put them in a group mapped to "
-                              "the administrator role. They and the other administrators are told.",
-                              "Approve the administrator role?", "Approve"]
+                              "the administrator role. They are signed out everywhere, and the other administrators "
+                              "are told.", "Approve the administrator role?", "Approve"]
     assert got["posts"] == ["/admin/sso/admin-requests/r-1/approve"]
     assert got["toasts"] == [["success", "bob is now an administrator."]]
     assert got["links"] == [["/reset-password?token=abc", "bob", 30]]
@@ -315,8 +366,8 @@ def test_an_approval_that_emailed_the_link_or_could_make_none_says_so():
 answers[PATH] = { held: HELD, decided: [] };
 await loadSsoAdminRequests();
 const said = {};
-for (const [name, handed] of [['emailed', { emailed: true, reset_link: null, expires_in_minutes: null }],
-                              ['none', { emailed: false, reset_link: null, expires_in_minutes: null }],
+for (const [name, handed] of [['emailed', { emailed: true, reset_link: null, expires_in_minutes: null, says: 'Sent.' }],
+                              ['none', { emailed: false, reset_link: null, expires_in_minutes: null, says: 'None.' }],
                               ['own', null]]) {
     answers[PATH + '/r-1/approve'] = { username: 'bob', handed_over: handed };
     toasts.length = 0;
@@ -327,10 +378,9 @@ for (const [name, handed] of [['emailed', { emailed: true, reset_link: null, exp
 out(said);
 """)
     assert got["emailed"] == [["success", "bob is now an administrator."],
-                              ["success", "Their password was reset: a link to choose a new one was emailed to them."]]
+                              ["success", "Sent."]], "in the vault's own words"
     assert got["none"] == [["success", "bob is now an administrator."],
-                           ["error", "Their password was reset, and no reset link could be made: set a new password "
-                                     "for them."]]
+                           ["error", "None."]]
     assert got["own"] == [["success", "bob is now an administrator."]]
 
 

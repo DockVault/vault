@@ -1143,7 +1143,8 @@ function writeConfirmProblem(problem) {
     why.hidden = !problem;
 }
 
-// `choice`: an element that stands under the message, a tick with its words (factorsTooChoice).
+// `choice`: an element that stands under the message, a tick with its words (factorsTooChoice). The keyboard starts on
+// Cancel then: on the tick, a space meant for the button would change the answer unseen.
 function showConfirm(message, title = 'Are you sure?', requireInput = null, confirmLabel = null, choice = null) {
     return new Promise((resolve) => {
         const modal = document.getElementById('confirm-modal');
@@ -1160,6 +1161,7 @@ function showConfirm(message, title = 'Are you sure?', requireInput = null, conf
         
         writeConfirmModal(title, message, confirmLabel);
         if (choice) document.getElementById('confirm-modal-message').after(choice);
+        cancelBtn.autofocus = !!choice;          // dialogs.js looks for it as the dialog opens
         
         // Show/hide input
         if (requireInput) {
@@ -1209,6 +1211,7 @@ function showConfirm(message, title = 'Are you sure?', requireInput = null, conf
             modal.classList.remove('active');
             writeConfirmModal('', '');           // what was asked about often has a file's name in it
             if (choice) choice.remove();
+            cancelBtn.autofocus = false;
             // Clear here as well as in showPrompt, so "the field is empty once a dialog closes"
             // holds for both primitives rather than one. Today's requireInput callers pass a
             // username to type back, not a secret — but the two functions share one input, and an
@@ -10439,30 +10442,22 @@ function renderSsoAdminRequests(data) {
 
 async function decideSsoAdminRequest(req, approve, btn) {
     const name = req.username || 'this account';
-    const first = approve && req.user_id ? await beforeAPromotion(req.user_id, name) : { said: '', body: {} };
+    const first = approve && req.user_id
+        ? await beforeAPromotion(req.user_id, name, { id: req.provider_id, name: req.provider }) : null;
     const asked = approve
         ? ['Make ' + name + ' an administrator? Their sign-in through ' + req.provider + ' put them in a group mapped '
-            + 'to the administrator role. They and the other administrators are told.'
-            + (first.said ? ' ' + first.said : ''),
+            + 'to the administrator role. They are signed out everywhere, and the other administrators are told.',
             'Approve the administrator role?', 'Approve']
         : [name + ' stays as they are, and is told the administrator role was not granted.', 'Deny the administrator role?', 'Deny'];
-    if (!await showConfirm(asked[0], asked[1], null, asked[2], first.choice)) return;
+    if (!await showConfirm(asked[0], asked[1], null, asked[2], first && first.el)) return;
     if (btn) btn.disabled = true;
     const path = '/admin/sso/admin-requests/' + encodeURIComponent(req.id) + (approve ? '/approve' : '/deny');
     try {
-        const r = await apiRequest(path, { method: 'POST', ...(approve ? { body: JSON.stringify(first.body) } : {}) });
+        const r = await apiRequest(path, { method: 'POST', ...(first ? { body: JSON.stringify(first.body()) } : {}) });
         if (approve) {
             const who = (r && r.username) || name;
             showSuccess(who + ' is now an administrator.');
-            // A password someone else had set was taken back at the promotion: its reset link, as any promotion's.
-            const handed = r && r.handed_over;
-            if (handed && handed.reset_link) {
-                _showResetLinkModal(handed.reset_link, who, handed.expires_in_minutes, true);
-            } else if (handed && handed.emailed) {
-                showSuccess('Their password was reset: a link to choose a new one was emailed to them.');
-            } else if (handed) {
-                showError('Their password was reset, and no reset link could be made: set a new password for them.');
-            }
+            tellOfPromotion(r && r.handed_over, who);
         } else {
             showSuccess(name + ' was not made an administrator; they are told.');
         }
@@ -10951,7 +10946,7 @@ function _showResetLinkModal(link, username, ttlMinutes, again = false) {
     document.querySelectorAll('.reset-link-overlay').forEach(o => o.remove());
     const warn = _el('p', 'text-secondary text-sm');
     warn.style.margin = '0';
-    warn.textContent = 'Copy this link and give it to ' + username + ' over a trusted channel. It '
+    warn.textContent = 'Copy this link and give it to ' + username + ' in person. It '
         + (again ? '' : 'is shown only once, ')
         + (ttlMinutes ? ('expires in about ' + ttlMinutes + ' minutes, ') : '')
         + 'can be used only once, and signs the account out everywhere when used.'
@@ -11324,68 +11319,112 @@ function passkeysThatStay(name, keys, before) {
                 + 'makes it.');
 }
 
-// Before somebody is made an administrator: the passkeys their account has already. One that a stranger added to an
-// ordinary account opens an administrator's from then on, and only the person can say whose each is.
-// `named`: the ids of those the question names already.
-async function passkeysAtPromotion(userId, name, named = []) {
-    let keys;
-    try {
-        keys = (await apiRequest('/users/' + encodeURIComponent(userId) + '/passkeys', { silent: true })).passkeys
-            .filter((key) => key.usable && !named.includes(String(key.id)));
-    } catch (_) {
-        return 'Which passkeys ' + name + ' has could not be read. Look at them on their row in Users.';
+// The question before somebody is made an administrator: what the server says is to be known of the account
+// (GET /users/{id}/promotion), and the two ticks. `el` goes under the message, `body()` is what the change carries of
+// the answers. `asking`: at the approval of a provider's request, {id, name} of that provider.
+function promotionQuestion(told, name, asking) {
+    const el = _el('div', 'promotion-question');
+    // A tick with its lines of help. `fixed`: it cannot be taken away, and the first line says why.
+    const tick = (cls, words, fixed, lines) => {
+        const label = _el('label', 'checkbox-label');
+        const box = _el('input', cls + '-box');
+        box.type = 'checkbox';
+        box.checked = true;
+        box.disabled = !!fixed;
+        label.append(box, _el('span', null, words));
+        const help = lines.filter(Boolean).map((line, i) => {
+            const p = _el('p', 'form-help', line);
+            p.id = cls + '-why-' + i;
+            return p;
+        });
+        box.setAttribute('aria-describedby', help.map((p) => p.id).join(' '));
+        return { label, box, help };
+    };
+    if (told.address) el.appendChild(_el('p', 'promotion-address', told.address));
+    const body = {};
+    let anew = null;
+    if (told.new_password === 'first') {
+        el.append(_el('p', null, told.why), _el('p', null, told.link));
+    } else if (told.new_password) {
+        const part = _el('div', 'form-group');
+        anew = tick('choose-new-password', 'Ask them to choose a new password', told.new_password === 'needed',
+            [told.why, told.link]);
+        const link = anew.help[1];
+        anew.box.addEventListener('change', () => { link.hidden = !anew.box.checked; });
+        part.append(anew.label, ...anew.help);
+        el.appendChild(part);
     }
-    if (!keys.length) return '';
-    const one = keys.length === 1;
-    return name + ' has ' + passkeysInWords(keys) + '. ' + (one ? 'It' : 'Each of them') + ' can be used to sign in as '
-        + 'this administrator. Ask ' + name + (one ? ' if it is theirs. If it is not, remove it first'
-            : ' if they are all theirs. If one is not, remove it first') + ', on their row in Users.';
-}
-
-// What came to the account while somebody else may have known its password (`added`, in the server's words), with the
-// tick that takes it away. Ticked by itself: what stays signs whoever added it in as this administrator.
-function addedMeanwhileChoice(added, name) {
-    const el = _el('div', 'form-group added-meanwhile');
-    const list = _el('ul', 'form-help added-meanwhile-list');
-    added.forEach((one) => list.appendChild(_el('li', null, one.says)));
-    const label = _el('label', 'checkbox-label');
-    const box = _el('input', 'added-meanwhile-box');
-    box.type = 'checkbox';
-    box.checked = true;
-    label.append(box, _el('span', null, 'Remove them too'));
-    const why = _el('p', 'form-help', 'What stays lets whoever added it sign in as this administrator. ' + name
-        + ' adds again what is theirs, and is told what was removed.');
-    why.id = 'added-meanwhile-why';
-    box.setAttribute('aria-describedby', why.id);
-    el.append(_el('p', 'form-help', 'Added to the account while somebody else may have known the password:'), list,
-        label, why);
-    return { el, wanted: () => box.checked };
-}
-
-// What an administrator reads before they make somebody one: `said`, as the server says it (whose password goes, where
-// the link to a new one goes, whose address nobody knows) and as the account's other passkeys say it; `choice`, the
-// tick for what was added meanwhile, or null; and `body`, what the request carries of it.
-async function beforeAPromotion(userId, name) {
-    let told;
-    try {
-        told = await apiRequest('/users/' + encodeURIComponent(userId) + '/promotion', { silent: true });
-    } catch (_) {
-        told = { says: 'Whether somebody else knows the password of ' + name + ' could not be read. If so, it stops '
-            + 'working, and what was added to the account meanwhile is removed.' };
+    const named = (items) => {
+        const list = _el('ul', 'form-help promotion-list');
+        items.forEach((one) => list.appendChild(_el('li', null, one.says + (one.then
+            ? ', added when somebody else may have known the password' : ''))));
+        return list;
+    };
+    let added = null;
+    if (told.added.length) {
+        const part = _el('div', 'form-group');
+        const asked = asking && told.added.some((one) => one.provider_id === asking.id);
+        added = tick('added-meanwhile', 'Remove them too', false, [
+            'What stays lets whoever added it sign in as this administrator. ' + name + ' is told what was removed, '
+                + 'and adds again what is theirs.',
+            asked ? 'Their sign-in through ' + asking.name + ' goes too. They link it again under Your account. Until '
+                + 'then, taking them out of the group there does not take the role away here.' : '']);
+        part.append(_el('p', null, 'Added while somebody else may have known the password:'), named(told.added),
+            added.label, ...added.help);
+        el.appendChild(part);
     }
-    const added = told.added || [];
-    const passkeys = await passkeysAtPromotion(userId, name, added.map((one) => one.id));
-    const tick = added.length ? addedMeanwhileChoice(added, name) : null;
-    return { said: [told.says, passkeys].filter(Boolean).join(' '), choice: tick && tick.el,
-        get body() { return tick ? { remove_added: tick.wanted() } : {}; } };
+    // Everything else that signs in stays. Open by itself where something of it came when somebody else may have known
+    // a password, in a time that is over.
+    const rest = _el('details', 'promotion-rest');
+    const older = told.older;
+    rest.appendChild(_el('summary', null, 'What else is on this account' + (older.length ? ' (' + older.length + ')'
+        : '')));
+    if (older.length) {
+        rest.append(named(older), _el('p', 'form-help', older.length === 1
+            ? 'It is used to sign in to this account, and stays. Ask ' + name + ' if it is theirs. If not, remove it '
+                + 'before you go on.'
+            : 'They are used to sign in to this account, and stay. Ask ' + name + ' if all of them are theirs. If one '
+                + 'is not, remove it before you go on.'));
+        rest.open = older.some((one) => one.then);
+    }
+    rest.appendChild(_el('p', 'form-help', 'Their links, shares and rooms stay.'));
+    el.appendChild(rest);
+    return { el, body() {
+        if (anew) body.choose_new_password = anew.box.checked;
+        if (added) body.remove_added = added.box.checked;
+        return body;
+    } };
 }
 
-// Making somebody an administrator: what is to be known first, in one question. What goes into the change, or false
-// when it is not to be done.
+// What an administrator reads and answers before they make somebody one (promotionQuestion). Where the account could
+// not be read, nothing is offered: the vault does what is safe by itself.
+async function beforeAPromotion(userId, name, asking) {
+    try {
+        return promotionQuestion(await apiRequest('/users/' + encodeURIComponent(userId) + '/promotion',
+            { silent: true }), name, asking);
+    } catch (_) {
+        return { el: _el('p', null, 'What is on the account of ' + name + ' could not be read. They have to choose a '
+            + 'new password, and what was added while somebody else may have known the present one is removed.'),
+            body: () => ({}) };
+    }
+}
+
+// Making somebody an administrator, asked in one question. What goes into the change, or false when it is not to be
+// done.
 async function confirmPromotion(u) {
     const first = await beforeAPromotion(u.id, u.username);
-    if (first.said && !await showConfirm(first.said, 'Make an administrator?', null, null, first.choice)) return false;
-    return first.body;
+    if (!await showConfirm(u.username + ' can then change every account here. They are signed out everywhere, and the '
+        + 'other administrators are told.', 'Make ' + u.username + ' an administrator?', null, 'Make administrator',
+        first.el)) return false;
+    return first.body();
+}
+
+// What became of the password at a promotion, for whoever made it: the link to hand over, or the server's words.
+function tellOfPromotion(taken, name) {
+    if (!taken) return;
+    if (taken.reset_link) _showResetLinkModal(taken.reset_link, name, taken.expires_in_minutes, true);
+    else if (taken.emailed) showSuccess(taken.says);
+    else showError(taken.says);
 }
 
 function renderUserPasskeys(userId, keys, root = document) {
@@ -35021,15 +35060,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (r && r.held_changes) showHeldChange(r);
                 else showSuccess('User updated successfully');
                 closeModal();
-                // A promotion that took back a password someone else set: the link, when none was emailed.
-                const taken = r && r.promotion_password_reset;
-                if (taken && taken.reset_link) {
-                    _showResetLinkModal(taken.reset_link, r.username, taken.expires_in_minutes, true);
-                } else if (taken && taken.emailed) {
-                    showSuccess('Their password was reset: a link to choose a new one was emailed to them');
-                } else if (taken) {
-                    showError('Their password was reset, and no reset link could be made: set a new password for them');
-                }
+                tellOfPromotion(r && r.promotion_password_reset, r && r.username);
                 loadUsers();
             } catch (error) {
                 showError(error.sentence || failedTo('update user', error));

@@ -3216,7 +3216,8 @@ def invite_person(maker, username=None, email=GENERATE_EMAIL, password=None, rol
     if role != "user":
         side = maker.administration()
         assert side is not None, f"{role} {username} is given at the administration, which did not let its maker in"
-        given = side.patch(f"/users/{out['id']}", json={"role": role})
+        # They go on with the password they chose at the invitation, which the promotion would end otherwise.
+        given = side.patch(f"/users/{out['id']}", json={"role": role, "choose_new_password": False})
         assert given.status_code == 200, f"the administration did not make {username} {role}: {given.text[:300]}"
         out["role"] = role
         # A session from before the promotion has ended: the person signs in again, so later people of the file
@@ -3238,7 +3239,7 @@ def administrator_without_an_authenticator(admin):
         if personal():
             side = admin.administration()
             assert side is not None, "the administration did not let the maker in"
-            given = side.patch(f"/users/{account['id']}", json={"role": "admin"})
+            given = side.patch(f"/users/{account['id']}", json={"role": "admin", "choose_new_password": False})
             assert given.status_code == 200, f"not made an administrator: {given.text[:300]}"
             account["role"] = "admin"
         client = ApiClient()

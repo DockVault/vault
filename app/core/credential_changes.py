@@ -263,6 +263,10 @@ def applied_email_payload(result: dict) -> dict:
         # The address before was put there by the account while somebody else may have known its password
         # (app/core/unproven_address.py): no link goes back there.
         kept["old_unproven"] = True
+    if result.get("old_chosen"):
+        # Put there by the account itself, whenever that was: whoever is made an administrator in the window chooses a
+        # new password (app/core/password_at_promotion.py).
+        kept["old_chosen"] = True
     return kept
 
 

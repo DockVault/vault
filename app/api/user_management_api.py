@@ -210,8 +210,8 @@ class UserDetailResponse(BaseModel):
         from_attributes = True
 
 class UserUpdateResponse(UserDetailResponse):
-    """The account after an update. ``promotion_password_reset`` where the update made it an administrator and took
-    back a password somebody else had set: {emailed, reset_link, expires_in_minutes}."""
+    """The account after an update. ``promotion_password_reset`` where the update made it an administrator and the
+    person has to choose a new password: {emailed, reset_link, expires_in_minutes, why, says}."""
     promotion_password_reset: Dict[str, Any] = {}
 
 class UserUpdateHeldResponse(UserUpdateResponse, HeldChanges):
@@ -222,7 +222,9 @@ class UserUpdateRequest(BaseModel):
     email: Optional[EmailStr] = None
     role: Optional[RoleEnum] = None
     is_active: Optional[bool] = None
-    # As at PATCH /users/{user_id}: what was added while somebody else may have known the password goes at a promotion.
+    # Both as at PATCH /users/{user_id}, at a promotion: a new password, and what was added while somebody else may have
+    # known the present one.
+    choose_new_password: bool = True
     remove_added: bool = True
 
 class TempCredentialListItem(BaseModel):
@@ -757,9 +759,10 @@ async def update_user(
         if is_admin_role(update_data.role) and not holds_admin_role(user):
             from app.api.api_server import _record_admin_grant, _take_back_password_at_promotion
             _record_admin_grant(db, user, by=current_user)
-            # A password someone else set is taken back, and the person sets their own (after the commit).
-            taken_back = _take_back_password_at_promotion(db, user, by=current_user,
-                                                          remove_added=update_data.remove_added)
+            # The person chooses a new password (after the commit), unless it may be left out and is.
+            taken_back = _take_back_password_at_promotion(
+                db, user, by=current_user, remove_added=update_data.remove_added,
+                choose_new_password=update_data.choose_new_password)
             admin_granted = True
         elif not is_admin_role(update_data.role) and holds_admin_role(user):
             from app.core import admin_grants
@@ -825,8 +828,7 @@ async def update_user(
         user_id=user_id, request=request, current_user=current_user, db=db
     )
     if handed_over is not None and not held:
-        # The promotion took back a password someone else set: say what became of it (a link to hand
-        # over, when none could be emailed).
+        # The promotion ended the password: say what became of it (a link to hand over, when none could be emailed).
         raw = getattr(detail, "body", b"") or b""
         body = json.loads(raw) if raw else {"id": str(user_id)}
         body["promotion_password_reset"] = handed_over
@@ -1324,7 +1326,8 @@ class RoleDefinition(BaseModel):
 class ChangeRoleRequest(BaseModel):
     """Request to change user role"""
     new_role: RoleEnum
-    # As at PATCH /users/{user_id}.
+    # Both as at PATCH /users/{user_id}.
+    choose_new_password: bool = True
     remove_added: bool = True
 
 
@@ -1335,7 +1338,7 @@ class ChangeRoleResponse(BaseModel):
     username: str
     old_role: str
     new_role: str
-    # A promotion took back a password someone else had set: {emailed, reset_link, expires_in_minutes}.
+    # The person has to choose a new password after a promotion: {emailed, reset_link, expires_in_minutes, why, says}.
     promotion_password_reset: Optional[Dict[str, Any]] = None
 
 
@@ -1460,9 +1463,10 @@ async def change_user_role(
     if admin_granted:
         from app.api.api_server import _record_admin_grant, _take_back_password_at_promotion
         _record_admin_grant(db, target_user, by=current_user)
-        # A password someone else set is taken back, and the person sets their own (after the commit).
-        taken_back = _take_back_password_at_promotion(db, target_user, by=current_user,
-                                                      remove_added=request.remove_added)
+        # The person chooses a new password (after the commit), unless it may be left out and is.
+        taken_back = _take_back_password_at_promotion(
+            db, target_user, by=current_user, remove_added=request.remove_added,
+            choose_new_password=request.choose_new_password)
     elif is_admin_role(old_role):
         from app.core import admin_grants
         admin_grants.forget(db, target_user.id)

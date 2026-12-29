@@ -119,7 +119,9 @@ def test_a_password_a_delegate_set_is_taken_back_when_its_account_is_made_an_adm
         assert row == d_account["_username"]
         assert _mark(uma["id"]) == (d_account["id"], True), "marked until they set their own"
         if real:
-            assert taken == {"emailed": True, "reset_link": None, "expires_in_minutes": None}
+            assert taken == {"emailed": True, "reset_link": None, "expires_in_minutes": None, "why": "set_by_other",
+                             "says": f"{d_account['_username']} had set {uma['_username']}'s password, so it no "
+                                     "longer works. A link to choose a new one was emailed to them."}
             html = _reset_link_in_mail(uma["email"])
             assert html is not None, "no email"
             assert "You were made an administrator" in html
@@ -145,7 +147,8 @@ def test_no_link_goes_to_an_address_changed_while_somebody_else_knew_the_passwor
         asked = [requests.post(f"{BASE_URL}/auth/forgot-password", json={"identifier": who}, timeout=20)
                  for who in (uma["_username"], "nobody-" + uma["_username"])]
         assert asked[0].status_code == asked[1].status_code == 202 and asked[0].json() == asked[1].json()
-        assert admin.get(f"/users/{uma['id']}/promotion").json()["says"].count(moved) == 1
+        asked = admin.get(f"/users/{uma['id']}/promotion").json()
+        assert asked["address"].count(moved) == 1 and asked["new_password"] == "needed", asked
         assert admin.post(f"/users/{uma['id']}/send-reset-link").status_code == 409
         r = admin.patch(f"/users/{uma['id']}", json={"role": "admin"})
         assert r.status_code == 200, r.text
@@ -214,14 +217,22 @@ def test_a_promotion_takes_back_a_password_that_lately_replaced_one_an_administr
     assert client.get("/users/me").status_code == 401, "the session made with it ended"
 
 
-def test_a_promotion_leaves_a_password_of_the_persons_own(admin, uma):
+@pytest.mark.parametrize("said, stays", [({}, False), ({"choose_new_password": False}, True)],
+                         ids=["nothing said", "no new one"])
+def test_a_password_of_the_persons_own_ends_unless_the_administrator_says_it_may_stay(admin, uma, said, stays):
     _set_own_password(uma)
     # Whoever made the account chose its first password: that one ended 15 days ago.
     psql(f"UPDATE users SET password_set_by_other_ended_at = now() - interval '15 days' WHERE id = '{uma['id']}'")
-    r = admin.patch(f"/api/user-management/users/{uma['id']}/role", json={"new_role": "admin"})
+    asked = admin.get(f"/users/{uma['id']}/promotion").json()
+    assert (asked["new_password"], asked["address"], asked["added"]) == ("asked", "", []), asked
+    r = admin.patch(f"/api/user-management/users/{uma['id']}/role", json={"new_role": "admin", **said})
     assert r.status_code == 200, r.text
-    assert r.json()["promotion_password_reset"] is None
-    assert _signs_in(uma["_username"], OWN)
+    taken = r.json()["promotion_password_reset"]
+    assert (taken is None) is stays and (stays or taken["why"] == "asked"), taken
+    assert _signs_in(uma["_username"], OWN) is stays
+    row = psql("SELECT action || ' ' || (details::json ->> 'reason') FROM audit_logs WHERE action LIKE "
+               f"'password_%_at_promotion' AND resource_id = '{uma['id']}'")
+    assert row == ("password_kept_at_promotion asked" if stays else "password_reset_at_promotion asked")
 
 
 def test_an_administrator_holding_a_password_another_chose_may_not_approve(admin, uma):

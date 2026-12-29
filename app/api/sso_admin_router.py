@@ -99,7 +99,8 @@ def list_admin_requests(current_user: User = Depends(require_interactive_admin),
             "decided": [_public(db, r, current_user, now=now) for r in decided[:50]]}
 
 
-def _decide(db, request_id, current_user, request: Request, *, approve: bool, remove_added: bool = True):
+def _decide(db, request_id, current_user, request: Request, *, approve: bool, remove_added: bool = True,
+            choose_new_password: bool = True):
     # A temporary administrator is refused before the request is judged, with the sentence that says who can (the
     # approver rules alone would refuse it as an administrator of less than 14 days).
     run_admins.refuse_sign_in_settings(current_user)
@@ -133,7 +134,8 @@ def _decide(db, request_id, current_user, request: Request, *, approve: bool, re
         raise HTTPException(status_code=409, detail={"reason": "changed", "message": "The request changed meanwhile; look again."})
     if approve:
         try:
-            outcome = sso_groups.approve(db, row, current_user, http_request=request, remove_added=remove_added)
+            outcome = sso_groups.approve(db, row, current_user, http_request=request, remove_added=remove_added,
+                                         choose_new_password=choose_new_password)
         except HTTPException as refused:
             if _for_want_of_a_place(refused):   # no user place left (the approval was rolled back)
                 _no_place(db, current_user, client_ip, row, target_name)
@@ -171,7 +173,9 @@ def _decision_audit(db, approve: bool, *, user, ip, status_: str, row, details: 
 
 
 class ApproveAdminRequest(BaseModel):
-    # As at PATCH /users/{user_id}: what was added while somebody else may have known the password goes with it.
+    # Both as at PATCH /users/{user_id}: a new password, and what was added while somebody else may have known the
+    # present one.
+    choose_new_password: bool = True
     remove_added: bool = True
 
 
@@ -179,8 +183,9 @@ class ApproveAdminRequest(BaseModel):
 def approve_admin_request(request_id: str, request: Request, body: Optional[ApproveAdminRequest] = None,
                           current_user: User = Depends(require_interactive_admin), db: Session = Depends(get_db)):
     """Grant the administrator role the request asks for, as a promotion by the approver."""
-    return _decide(db, request_id, current_user, request, approve=True,
-                   remove_added=body.remove_added if body is not None else True)
+    body = body or ApproveAdminRequest()
+    return _decide(db, request_id, current_user, request, approve=True, remove_added=body.remove_added,
+                   choose_new_password=body.choose_new_password)
 
 
 @router.post("/admin/sso/admin-requests/{request_id}/deny")

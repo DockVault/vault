@@ -277,19 +277,20 @@ def test_a_password_nobody_knows_is_marked_for_its_own_hash_only():
 
 # --------------------------------------------------------------------------- at promotion
 
-def _patch_users(db, actor, target):
-    return run_coroutine(api.update_user(user_id=target.id, user_update=api.UserUpdate(role=RoleEnum.ADMIN),
+def _patch_users(db, actor, target, **more):
+    return run_coroutine(api.update_user(user_id=target.id, user_update=api.UserUpdate(role=RoleEnum.ADMIN, **more),
                                          current_user=actor, db=db, request=_request()))
 
 
-def _put_user_management(db, actor, target):
-    return run_coroutine(um.update_user(user_id=target.id, update_data=um.UserUpdateRequest(role=RoleEnum.ADMIN),
-                                        request=_request(), current_user=actor, db=db))
+def _put_user_management(db, actor, target, **more):
+    return run_coroutine(um.update_user(user_id=target.id, request=_request(), current_user=actor, db=db,
+                                        update_data=um.UserUpdateRequest(role=RoleEnum.ADMIN, **more)))
 
 
-def _patch_role(db, actor, target):
-    return run_coroutine(um.change_user_role(user_id=target.id, request=um.ChangeRoleRequest(new_role=RoleEnum.ADMIN),
-                                             current_user=actor, db=db, http_request=_request()))
+def _patch_role(db, actor, target, **more):
+    return run_coroutine(um.change_user_role(
+        user_id=target.id, request=um.ChangeRoleRequest(new_role=RoleEnum.ADMIN, **more), current_user=actor, db=db,
+        http_request=_request()))
 
 
 PROMOTE = {"PATCH /users/{id}": _patch_users, "PUT /api/user-management/users/{id}": _put_user_management,
@@ -322,11 +323,14 @@ def test_a_promotion_takes_back_a_password_someone_else_set_and_emails_a_link(db
     (row,) = _audit(db, "password_reset_at_promotion")
     assert (row.user_id, row.resource_id, row.status) == (carol.id, str(bob.id), "success")
     assert row.details["target_username"] == "bob" and row.details["password_set_by"] == "ada"
+    assert row.details["reason"] == "set_by_other"
     # A link of the self-service kind to their own address: only their inbox chooses the new password.
     ((who, created_by, to, note, made_by_other),) = world.sent
     assert (who, created_by, to, made_by_other) == ("bob", None, "bob@example.com", False)
     assert "You were made an administrator" in note
-    assert answer == {"emailed": True, "reset_link": None, "expires_in_minutes": None}
+    assert answer == {"emailed": True, "reset_link": None, "expires_in_minutes": None, "why": "set_by_other",
+                      "says": "ada had set bob's password, so it no longer works. A link to choose a new one was "
+                              "emailed to them."}
     (change,) = [n[2] for n in world.notices if n[:2] == ("bob", "Your password was reset")]
     assert "A link to choose a new one was sent to your email address." in change
 
@@ -362,7 +366,10 @@ def test_a_promotion_whose_link_cannot_be_made_says_what_was_done(db, world, mon
     def ran_out(*a, **k):
         raise sa.exc.OperationalError("SELECT pg_advisory_xact_lock", {}, Exception("lock timeout"))
     monkeypatch.setattr(api, "_add_reset_token", ran_out)
-    assert _answer(PROMOTE[route](db, carol, bob)) == {"emailed": False, "reset_link": None, "expires_in_minutes": None}
+    assert _answer(PROMOTE[route](db, carol, bob)) == {
+        "emailed": False, "reset_link": None, "expires_in_minutes": None, "why": "set_by_other",
+        "says": "ada had set bob's password, so it no longer works. No link to choose a new one could be made: set a "
+                "password for them."}
     db.expire_all()
     assert db.get(User, of_bob).role == RoleEnum.ADMIN
     assert _audit(db, "password_reset_link_minted") == []
@@ -422,14 +429,16 @@ def test_a_promotion_takes_back_a_password_that_lately_replaced_one_set_by_someo
     assert _marked(db, bob) == (ada.id, True), "marked until they set their next one"
     assert after.password_set_by_other_ended_at >= before, "and the 14 days count from the promotion"
     (row,) = _audit(db, "password_reset_at_promotion")
-    assert row.details == {"target_username": "bob", "password_set_by": "ada",
+    assert row.details == {"target_username": "bob", "reason": "lately_set_by_other", "password_set_by": "ada",
                            "password_replaced_at": replaced.isoformat() + "Z"}
     ((who, created_by, to, note, made_by_other),) = world.sent
     assert (who, created_by, to, made_by_other) == ("bob", None, "bob@example.com", False)
     said = ("You were made an administrator. In the last 14 days your account may have had a password that someone "
             "else set, so yours was reset")
     assert f"{said}: choose a new one with this link." in note
-    assert answer == {"emailed": True, "reset_link": None, "expires_in_minutes": None}
+    assert answer == {"emailed": True, "reset_link": None, "expires_in_minutes": None, "why": "lately_set_by_other",
+                      "says": "In the last 14 days bob may have had a password that ada set, so the present one no "
+                              "longer works. A link to choose a new one was emailed to them."}
     (change,) = [n[2] for n in world.notices if n[:2] == ("bob", "Your password was reset")]
     assert change == (f"{said} and you were signed out everywhere. A link to choose a new one was sent to your email "
                       "address.")
@@ -455,15 +464,20 @@ def test_without_email_the_link_for_such_a_password_is_handed_over_and_a_second_
 
 @pytest.mark.parametrize("before", ["never one set by someone else", "one that ended 14 days ago"])
 @pytest.mark.parametrize("route", sorted(PROMOTE))
-def test_a_promotion_leaves_a_password_of_the_persons_own(db, world, route, before):
+def test_a_promotion_leaves_a_password_of_the_persons_own_where_it_is_told_to(db, world, route, before):
+    """The administrator took the tick away: the password stays, and the log says that and by whom. Their sessions end
+    as at every promotion (_record_admin_grant)."""
     carol, bob = _user(db, "carol", RoleEnum.ADMIN), _user(db, "bob")
     if before == "one that ended 14 days ago":
         _own_after_one_set_by(db, bob, carol.id, timedelta(days=14, minutes=1))
-    answer = _answer(PROMOTE[route](db, carol, bob))
+    answer = _answer(PROMOTE[route](db, carol, bob, choose_new_password=False))
     assert answer is None
     assert verify_password(OLD, db.get(User, bob.id).password_hash)
     assert po.nobody_knows(db.get(User, bob.id)) is False
     assert _audit(db, "password_reset_at_promotion") == [] and world.sent == []
+    (row,) = _audit(db, "password_kept_at_promotion")
+    assert (row.user_id, row.resource_id) == (carol.id, str(bob.id))
+    assert row.details == {"target_username": "bob", "reason": "asked"} and bob.id in world.revoked
 
 
 def test_the_users_list_says_whose_password_it_is(db, world, monkeypatch):
@@ -847,7 +861,8 @@ def test_a_password_taken_back_at_a_promotion_leaves_the_record_that_the_account
     db.commit()
     assert bob.had_a_password_at is None and bob.password_set_by_other_ended_at is None
     before = datetime.utcnow()
-    assert api._take_back_password_at_promotion(db, bob, by=ada) == {"user_id": bob.id}
+    assert api._take_back_password_at_promotion(db, bob, by=ada) == {"user_id": bob.id, "why": "set_by_other",
+                                                                          "set_by": "ada"}
     db.commit()
     assert po.nobody_knows(bob) and bob.had_a_password_at is not None and po.has_had_one(bob)
     assert before <= _ended(db, bob) <= datetime.utcnow() and po.is_set_by_other(db.get(User, bob.id))

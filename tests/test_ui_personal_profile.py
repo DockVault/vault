@@ -297,7 +297,7 @@ def test_on_the_administration_limits_are_left_to_the_host_and_no_account_is_mad
     # signs in at the administration at once, and is given an authenticator there, which this one must not hold.
     manager = admin.create_user()
     side = admin.administration()
-    given = side.patch(f"/users/{manager['id']}", json={"role": "admin"})
+    given = side.patch(f"/users/{manager['id']}", json={"role": "admin", "choose_new_password": False})
     assert given.status_code == 200, given.text[:300]
     held = side.get(f"/users/{manager['id']}")
     assert held.status_code == 200, held.text[:300]

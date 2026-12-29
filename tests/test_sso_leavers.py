@@ -958,7 +958,7 @@ def test_an_account_made_at_a_first_sign_in_is_promoted_and_then_chooses_a_passw
     assert turns[0] == (alice.id, True)                 # the account's turn, before the account was changed
     assert revoked == [alice.id] and spent == [alice.id]            # her sessions end with the promotion
     assert password_origin.nobody_knows(alice) and password_origin.is_set_by_other(alice)
-    assert S._take_back_password_at_promotion(db, alice, by=root) == {"user_id": alice.id}
+    assert S._take_back_password_at_promotion(db, alice, by=root) == {"user_id": alice.id, "why": "no_password"}
     assert revoked == [alice.id, alice.id]
     # Held by a provider whose people hold no password: an administrator needs one, so the setting changes first.
     bob, q, j, db2 = _world(policy={"sso_password_login": "disabled"}, username="bob", sso_only=True)

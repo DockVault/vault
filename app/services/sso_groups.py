@@ -642,18 +642,21 @@ def denial_refusal(db, request, approver, *, now: Optional[datetime] = None) -> 
     return Conflict(why, REFUSAL_TEXTS.get(why, "You may not decide this request.")) if why is not None else None
 
 
-def approve(db, request, approver, *, http_request=None, remove_added: bool = True) -> dict:
+def approve(db, request, approver, *, http_request=None, remove_added: bool = True,
+            choose_new_password: bool = True) -> dict:
     """Grant the role the request asks for, through the promotion path: the grant recorded with the approver as the
-    grantor, a password set by someone else taken back, the permissions reset to the role's defaults; then the
-    announcements. ``remove_added``: what was added to the account while somebody else may have known its password goes
-    with that password. The caller checked :func:`decision_refusal` first."""
+    grantor, a new password asked for, the permissions reset to the role's defaults; then the announcements.
+    ``remove_added``: what was added to the account while somebody else may have known its password goes with that
+    password. ``choose_new_password`` as at every promotion (api_server._take_back_password_at_promotion). The caller
+    checked :func:`decision_refusal` first."""
     from app.core.models import RoleEnum, User
     api = _api()
     user = db.query(User).filter(User.id == request.user_id).first()
     now = datetime.utcnow()
     old_role = getattr(user.role, "value", user.role)
     api._record_admin_grant(db, user, by=approver)
-    taken = api._take_back_password_at_promotion(db, user, by=approver, remove_added=remove_added)
+    taken = api._take_back_password_at_promotion(db, user, by=approver, remove_added=remove_added,
+                                                 choose_new_password=choose_new_password)
     removed = api._set_role(db, user, RoleEnum.ADMIN, actor=approver)
     from app.core import admin_grants
     grant = admin_grants.of(db, [user.id]).get(user.id)
