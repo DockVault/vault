@@ -1551,6 +1551,7 @@ PERSONAL_SKIPS = {
     "tests/test_ui_group_call_buttons_stay_free.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls_connections.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_group_calls_encrypted.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls_screen.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_group_calls_setup.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_one_ring.py::test_open_files_put_no_line_around_a_conversation": CALLS_AND_ROOMS_PINNED,
