@@ -1067,6 +1067,20 @@ out([closed, it.asked.length]);""")
     assert 1700 <= first <= 2250 and 1700 <= third <= 2250, closed
 
 
+def test_while_the_answers_come_the_vault_is_asked_every_five_seconds_at_most():
+    """The only other person comes and goes, over and over: that is not a new silence of this device's own each time."""
+    closed, waits = run(TALKS + """
+const it = await talks();
+for (let k = 0; k < 6; k += 1) {
+    it.flows = false;
+    await goes(2000);
+    it.flows = true;
+    await goes(300);
+}
+out([it.closed, it.asked.map((at) => at - it.from)]);""")
+    assert closed == [] and len(waits) == 3 and all(b - a >= 5000 for a, b in zip(waits, waits[1:])), (closed, waits)
+
+
 @pytest.mark.parametrize("off", [False, True], ids=["speaks", "is muted too"])
 def test_one_whom_nobody_with_a_microphone_on_is_with_comes_back_as_soon(off):
     """Nobody else's sound comes that could stop, but the media server's answers do."""
