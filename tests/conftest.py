@@ -1497,6 +1497,7 @@ PERSONAL_SKIPS = {
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_call_quality.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_call_quality_pages.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_call_waiting_room.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_check.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_heard.py": CALLS_AND_ROOMS_PINNED,
