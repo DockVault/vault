@@ -612,7 +612,7 @@ def test_a_line_of_pictures_ends_only_once_all_that_was_made_of_it_has_come_to_t
         return ["empties", "video", [[sent, came] for sent, came in numbers], needs]
 
     out = _link(empties((7, 5), (8, 6), (9, 8), (9, 9)), ["beat"])
-    assert out["emptied"] == [[5, 200]] and out["said"] == []
+    assert out["emptied"] == [[13, 600]] and out["said"] == []
     # It stays off, although the page still wants the camera on it and a beat came as it ended: of a track put back on
     # before the line has ended, Firefox makes one more picture, counts it and throws it away.
     assert out["on"][-2:] == [["video", "cam"], ["video", None]] and out["stands"][-2:] == [True, True]
@@ -622,7 +622,10 @@ def test_a_line_of_pictures_ends_only_once_all_that_was_made_of_it_has_come_to_t
     assert out["on"][-2:] == [["video", None], ["video", "cam"]] and out["stands"][-3:] == [True, False, True]
     assert out["shows"] == [False, True] and out["said"] == []
     # Nothing on its way.
-    assert _link(empties((9, 9)))["emptied"] == [[3, 100]]
+    assert _link(empties((9, 9)))["emptied"] == [[11, 500]]
+    # A busy Firefox counted its last picture 132 ms after the one before: no line ends in such a pause.
+    late = _link(empties(*[(9, 9)] * 4, (10, 9), (10, 10)))
+    assert late["emptied"] == [[15, 700]] and late["said"] == []
     # A device that needs half a second for a picture: the browser counts the last ones only then.
     slow = _link(empties(*[(9, 9)] * 12, (10, 9), (10, 10), needs=500))
     assert slow["emptied"] == [[53, 2600]] and slow["said"] == []

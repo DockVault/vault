@@ -48,9 +48,10 @@
     // Sound past the worker shows at some looks only. What was seen counts until so many looks in a row have fitted.
     const FORGETS = 100;
     // The last pictures of a line that is to end: how often they are looked for, for how long none may have come, which
-    // is also four times what the browser needs for one, and when a device is too slow for this.
+    // is also four times what the browser needs for one, and when a device is too slow for this. On a very busy machine
+    // Firefox was seen to count one more after 132 ms without any.
     const EMPTY_LOOK_MS = 50;
-    const EMPTY_QUIET_MS = 100;
+    const EMPTY_QUIET_MS = 500;
     const EMPTY_MS = 8000;
     // Until the browser has counted anew it is asked again after this pause, and not more often than this.
     const COUNT_MS = 10;
