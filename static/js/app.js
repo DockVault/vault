@@ -30467,7 +30467,9 @@ async function deleteVault(vaultId) {
                 { method: 'POST', ...(password ? { body: JSON.stringify({ password }) } : {}) });
             VaultReceipts.forget(vaultId);
             showSuccess('Vault deleted successfully');
-            loadVaults();
+            // Deleted from its own settings: the page it stood on is no page any more.
+            if (isOpenVault({ id: vaultId })) closeVault();
+            else loadVaults();
         } catch (error) {
             if (VAULT_PASSWORD_REFUSED.test(error.message || '')) {
                 asks = true;

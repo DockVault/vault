@@ -6,7 +6,7 @@ import json
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import unique
+from conftest import personal, unique
 from test_ui_e2e import _login
 from test_ui_what_the_browser_remembers import _on_the_disk
 
@@ -75,6 +75,18 @@ def _enter(page: Page, admin_creds, vault, seconds=None):
     page.evaluate("(id) => { openVault(id); }", vault["id"])
     _give(page)
     _is_open(page)
+
+
+def _ask_to_delete(page, vault_id):
+    """By its card, and where the card shows that to nobody (at the web address of a personal vault an administrator
+    acts as a person) in the settings of the open vault."""
+    if personal():
+        page.click('[data-vault-tab="settings"]')
+        page.click("#delete-vault-from-settings-btn")
+    else:
+        page.click('.sidebar-item[data-section="vaults"]')
+        page.locator(f'.delete-vault-btn[data-vault-id="{vault_id}"]').click()
+    page.click("#confirm-modal-confirm-btn")
 
 
 def _is_open(page):
@@ -356,11 +368,11 @@ def test_a_password_in_any_letters_from_opening_to_deleting(page: Page, admin, a
     page.set_input_files("#file-upload-input", files=[
         {"name": "more.txt", "mimeType": "text/plain", "buffer": b"more"}])
     expect(page.locator(".file-name", has_text="more.txt").first).to_be_visible(timeout=15000)
-    page.click('.sidebar-item[data-section="vaults"]')
-    page.locator(f'.delete-vault-btn[data-vault-id="{made["id"]}"]').click()
-    page.click("#confirm-modal-confirm-btn")
+    _ask_to_delete(page, made["id"])
     _give(page, greek)
-    expect(page.locator(f'.delete-vault-btn[data-vault-id="{made["id"]}"]')).to_have_count(0, timeout=15000)
+    expect(page.locator(".toast-success", has_text="Vault deleted")).to_be_visible(timeout=15000)
+    page.click('.sidebar-item[data-section="vaults"]')
+    expect(page.locator(f'.vault-card[data-vault-id="{made["id"]}"]')).to_have_count(0, timeout=15000)
     assert admin.get(f"/vaults/{made['id']}").status_code in (403, 404)
 
 
@@ -392,9 +404,7 @@ def test_the_passwords_a_page_of_an_earlier_version_kept_are_given_once(page: Pa
 
 def test_deleting_asks_for_the_password_and_after_a_typing_error_again(page: Page, admin, admin_creds, vault):
     _enter(page, admin_creds, vault)
-    page.click('.sidebar-item[data-section="vaults"]')
-    page.locator(f'.delete-vault-btn[data-vault-id="{vault["id"]}"]').click()
-    page.click("#confirm-modal-confirm-btn")
+    _ask_to_delete(page, vault["id"])
     _give(page, "a typing error")
     expect(page.locator("#confirm-modal")).to_contain_text("not the password", timeout=15000)
     assert admin.get(f"/vaults/{vault['id']}").status_code == 200

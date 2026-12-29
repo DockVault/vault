@@ -1125,12 +1125,14 @@ def test_the_suites_codes_are_replaced_from_the_host_when_their_step_up_is_refus
 
 
 def test_a_browser_finishes_its_sign_in_at_both_addresses_there_and_at_none_elsewhere(monkeypatch, kind):
-    from playwright.sync_api import Browser
+    """A context with a profile on the disk is one too. Mutation: that one left out of conftest: caught."""
+    from playwright.sync_api import Browser, BrowserType
     monkeypatch.setattr(conftest, "ADMIN_SURFACE_URL", "http://admin.test:8611")
     monkeypatch.setattr(conftest, "BASE_URL", "http://web.test")
     routes = []
     context = type("Context", (), {"route": lambda _self, url, answer: routes.append((url, answer))})()
     monkeypatch.setattr(Browser, "new_context", lambda self, **kw: context)
+    monkeypatch.setattr(BrowserType, "launch_persistent_context", lambda self, profile, **kw: context)
     for value, expected in ((DEFAULT, []), (PERSONAL, [
             ("http://admin.test:8611/auth/login", conftest._finish_the_sign_in),
             ("http://web.test/auth/login", conftest._finish_the_sign_in)])):
@@ -1138,7 +1140,10 @@ def test_a_browser_finishes_its_sign_in_at_both_addresses_there_and_at_none_else
         with monkeypatch.context() as patched:
             conftest.finish_sign_ins_in_browsers(_Node("tests/test_ui_a.py::test_x[chromium]"), patched)
             assert Browser.new_context(None, locale="en") is context
-        assert routes == expected, value
+            assert routes == expected, value
+            assert BrowserType.launch_persistent_context(None, "a profile", locale="en") is context
+        assert routes == expected * 2, value
+        routes.clear()
 
 
 def test_the_second_administrator_of_a_mail_step_up_signs_in_at_the_address_that_asked(monkeypatch):

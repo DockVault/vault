@@ -275,6 +275,8 @@ def test_late_storage_numbers_are_not_drawn_in_another_vault(page, admin_creds, 
 
 @pytest.mark.parametrize("switched", [False, True], ids=["its vault is open", "another vault is open"])
 def test_the_vault_the_question_names_is_deleted(page, admin, admin_creds, two, watched, switched):
+    """The page of the deleted vault is left with it, and the one that was opened meanwhile stays. Mutation: only the
+    list read again after it: caught."""
     first, second = two
     _login(page, admin_creds["username"], admin_creds["password"])
     _open(page, first)
@@ -293,6 +295,12 @@ def test_the_vault_the_question_names_is_deleted(page, admin, admin_creds, two, 
     assert watched == [("POST", f"{first['id']}/delete")]
     assert admin.get(f"/vaults/{first['id']}").status_code == 404
     assert admin.get(f"/vaults/{second['id']}").status_code == 200
+    if switched:
+        expect(page.locator("#vault-view-section")).to_be_visible()
+        assert page.evaluate("() => state.currentVault.id") == second["id"]
+    else:
+        expect(page.locator("#vault-view-section")).to_be_hidden()
+        assert page.evaluate("() => state.currentVault") is None
 
 
 # What is done to the things in a vault: how it is asked for, how the question is answered, what goes to the vault.
