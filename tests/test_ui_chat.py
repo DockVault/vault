@@ -59,7 +59,13 @@ def errors(page: Page):
     browser's own notice, at a layout that settles a frame later): that text alone."""
     quiet = "ResizeObserver loop completed with undelivered notifications."
     seen = []
-    page.on("console", lambda m: seen.append(m.text) if m.type == "error" else None)
+
+    # A message deleted for oneself: the vault tells one's own pages, which ask for it again and take it away when it
+    # is gone (readMessage in chat.js). Where that comes before the deletion's own answer, the browser notes the 404.
+    def gone(m):
+        return "404" in m.text and re.search(r"/chat/messages/[0-9a-f-]{36}$", (m.location or {}).get("url", ""))
+
+    page.on("console", lambda m: seen.append(m.text) if m.type == "error" and not gone(m) else None)
     page.on("pageerror", lambda e: None if str(e) == quiet else seen.append(str(e)))
     return seen
 
