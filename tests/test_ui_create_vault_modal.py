@@ -177,7 +177,8 @@ def test_the_form_says_why_zero_knowledge_is_unavailable(logged_in: Page, case):
     expect(page.locator("#zk-unavailable-note")).to_have_text(reason)
     assert page.evaluate("effectiveVaultType()") == "standard"
     # Nor is one named under the password.
-    expect(page.locator("#vault-password-group")).not_to_contain_text("zero-knowledge")
+    under = page.locator("#vault-password-group").inner_text()
+    assert "at least 8 characters" in under and "zero-knowledge" not in under, under
 
 
 @pytest.mark.parametrize("most, service, said", [

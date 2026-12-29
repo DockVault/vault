@@ -19314,6 +19314,14 @@ function closeContextMenu(opts) {
     }
     _ctxOpener = null;
 }
+// Why the greyed "Public link" makes none: the server's reason to a person whose account does not include public links
+// (no setting would help them), otherwise the setting that is missing.
+function _publicLinkHint() {
+    const policy = state._pflPolicy || {};
+    return (policy.entitled === false && policy.reason)
+        || 'Enable Files/Folders on a Link tag (Settings → Public Links) to create public links';
+}
+
 function openContextMenu(item, x, y, opener) {
     if (!item) return;
     if (_ctxMenuEl && !_ctxMenuEl.hidden) closeContextMenu({ keepFocus: true });
@@ -19337,7 +19345,7 @@ function openContextMenu(item, x, y, opener) {
     // When public file/folder links are ENABLED as a feature but no Link tag permits files/folders,
     // the create action is hidden — surface it as a disabled hint so the setup gap is discoverable.
     const pflFeatureOn = !!(state._pflPolicy && state._pflPolicy.enabled);
-    const pflHintTitle = 'Enable Files/Folders on a Link tag (Settings → Public Links) to create public links';
+    const pflHintTitle = _publicLinkHint();
     const fixed = isFolder && !!item.system_role;   // Shared, Downloads: never renamed, moved or deleted
     if (isFolder) {
         add('Open', 'folder', 'open-folder');

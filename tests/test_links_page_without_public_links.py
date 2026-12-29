@@ -8,7 +8,7 @@ reaches them.
     for nobody who may make none and has none; only the "New upload link" control follows the link types they may use,
     and the reason the server gave is said beside it;
   * the note's Public tile is not offered to such a person, and says the server's reason; the create dialogs say it
-    where they would offer a type;
+    where they would offer a type, and so does the greyed "Public link" in the menu of a file;
   * a link paused because of the account shows "Paused" with the reason on its status, keeps Revoke and Delete, and is
     offered no control the server refuses for it (Extend, a new address).
 
@@ -28,10 +28,9 @@ pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parent.parent
 APP_JS = ROOT / "static" / "js" / "app.js"
-_FUNCTIONS = ("_el", "refreshReceiverAvailability", "_askReceiverPolicy", "_showReceiverCreateControl", "openNoteShare",
-              "_pausedByPlanTip", "_noteLinkCard", "_noteName", "renderReceiverVaults",
-              "renderMyReceivers", "_rcEl", "_mbFromBytes",
-              "_mbShown", "_rcExpiryText")
+_FUNCTIONS = ("_el", "_publicLinkHint", "refreshReceiverAvailability", "_askReceiverPolicy",
+              "_showReceiverCreateControl", "openNoteShare", "_pausedByPlanTip", "_noteLinkCard", "_noteName",
+              "renderReceiverVaults", "renderMyReceivers", "_rcEl", "_mbFromBytes", "_mbShown", "_rcExpiryText")
 _CONSTANTS = ("_NOTE_LINK_STATUS_LABEL", "_RC_STATUS_LABEL")
 REASON = "Your account does not include public links. The links you made stay paused, and work again if it does."
 TIP = "Paused: your account does not include public links. It works again if it does."
@@ -155,6 +154,16 @@ out(seen);
     # The vault was busy: not known, which is not "switched off". Nothing is decided until it is asked again.
     assert got["busy"]["decided"] == [] and got["busy"]["asked"] == ["GET /receiver-policy"]
     assert "made" not in got["busy"], got["busy"]
+
+
+def test_the_greyed_public_link_of_a_file_names_the_account_and_no_setting():
+    got = page_node(r"""
+const hint = (policy) => { state._pflPolicy = policy; return _publicLinkHint(); };
+out({ not_included: hint({ enabled: true, tags: [], entitled: false, reason: '""" + REASON + r"""' }),
+      no_type: hint({ enabled: true, tags: [], entitled: true, reason: null }), not_known: hint(null) });
+""")
+    assert got["not_included"] == REASON
+    assert got["no_type"] == got["not_known"] and "Settings" in got["no_type"], got
 
 
 def test_the_notes_public_tile_is_not_offered_and_says_why():
