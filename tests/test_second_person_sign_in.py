@@ -305,7 +305,8 @@ def test_the_approval_goes_through_for_who_nobody_signed_in_as(db, people, kind,
     monkeypatch.setattr(api, "_approve_credential_change",
                         lambda db_, change, target, *, approver, request=None: made.append(approver.username) or {})
     monkeypatch.setattr(sso_groups, "approve",
-                        lambda db_, row, approver, *, http_request=None: made.append(approver.username) or {})
+                        lambda db_, row, approver, *, http_request=None, remove_added=True: made.append(
+                            approver.username) or {})
     waiting.approve(db, people.bob)
     if kind in (ASignInChange, ADirectoryRequest):
         assert made == ["bob"]
