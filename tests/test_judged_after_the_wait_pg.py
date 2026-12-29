@@ -583,8 +583,8 @@ def test_a_password_that_was_to_stay_goes_for_what_happens_as_they_are_promoted(
             on.execute(text(f"UPDATE users SET password_set_by_other_at = :now WHERE id = '{who}'"),
                        {"now": promoting.now})
         elif meanwhile == "the account moved its address":
-            on.execute(text(f"UPDATE users SET email_unproven_before = email, email = '{who.hex}@new.example' "
-                            f"WHERE id = '{who}'"))
+            on.execute(text(f"UPDATE users SET email_unproven_before = email, email = '{who.hex}@new.example', "
+                            f"email_by_account_at = :now WHERE id = '{who}'"), {"now": promoting.now})
         elif meanwhile == "an administrator moved it on":
             with sessions(bind=on) as db:
                 row = cc.record_made(db, kind=cc.EMAIL, target_id=who, requester_id=by, requester_name="x")

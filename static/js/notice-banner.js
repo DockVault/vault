@@ -2,7 +2,8 @@
  * A banner across the top of the app after sign-in, for a notice the signed-in user has to read: shown until they
  * say they have read it. NoticeBanner.show({ id, text, linkText, href, onOpen, onRead }) puts one up (one per id):
  * its link opens ``href`` in a new tab, or, with ``onOpen``, calls it instead (a page inside the app);
- * NoticeBanner.hide(id) takes it down. Built with createElement and textContent only.
+ * NoticeBanner.hide(id) takes it down. ``readText`` stands on its button in place of "I've read it". Built with
+ * createElement and textContent only.
  *
  * Compliance access uses it too (static/js/compliance.js): a vault's owner sees it while a notice about access to
  * their vaults is unread.
@@ -56,7 +57,7 @@
             }
             banner.appendChild(link);
         }
-        const read = el('button', 'btn btn-sm btn-primary notice-banner-read', "I've read it");
+        const read = el('button', 'btn btn-sm btn-primary notice-banner-read', opts.readText || "I've read it");
         read.type = 'button';
         read.addEventListener('click', async () => {
             read.disabled = true;

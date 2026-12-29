@@ -323,7 +323,8 @@ SIGNED_IN = ["signed-in", str(ACCOUNT), 43]
 ROW = {
     "admin_run_id": None, "chat_show_online": None,
     "created_at": "2026-01-02 03:04:05", "created_by": None, "email": "alice@example.test",
-    "email_confirmed_at": None, "email_confirmed_for": None, "email_unproven_at": None, "email_unproven_before": None,
+    "email_by_account_at": None, "email_confirmed_at": None, "email_confirmed_for": None, "email_given_for": None,
+    "email_unproven_at": None, "email_unproven_before": None, "email_waits_from": None, "email_waits_told_at": None,
     "failed_login_attempts": 0, "file_size_limit_bytes": None,
     "findable_by": None, "group_addable_by": None, "had_a_password_at": None,
     "id": str(ACCOUNT), "is_active": True, "is_locked": False,

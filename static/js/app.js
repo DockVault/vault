@@ -3283,6 +3283,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         // The changes only this browser can make to the account's stored data (static/js/client_tasks.js).
         clientTasksAt('sign-in');
         window.PasskeyOffer?.afterSignIn();
+        window.AddressQuestion?.afterSignIn();
 
     } catch (error) {
         console.error('Login error:', errorKind(error));
@@ -6062,6 +6063,7 @@ function logout(how, reason) {
     resetNotifications();
     window.KeyReminder?.reset();
     window.PasskeyOffer?.reset();
+    window.AddressQuestion?.reset();
     window.VaultGroups?.reset();
 
     // Tear down any open vault session + its watchers.
@@ -10477,8 +10479,11 @@ async function confirmUserEmail(userId, btn) {
     const name = u ? u.username : 'this user';
     const address = (u && u.email) || 'the address';
     if (!await confirmCredentialChange(u, 'The address is confirmed',
-        'You confirm that ' + address + ' belongs to ' + name + '. A sign-in through your organisation’s provider '
-        + 'with that address is then linked to this account. It counts as a change to their sign-in details: for 14 '
+        'You confirm that ' + address + ' belongs to ' + name + '. ' + (u && u.email_waits
+            ? 'Ask them in person first: the vault then sends links for a new password to that address again, and '
+              + 'whoever reads that mailbox can sign in as this administrator. '
+            : 'A sign-in through your organisation’s provider with that address is then linked to this account. ')
+        + 'It counts as a change to their sign-in details: for 14 '
         + 'days another change needs a second administrator, and their zero-knowledge vaults ask for a code sent to '
         + 'that address for as long as this vault holds keys after such a change, 14 days at most (where this vault '
         + 'sends no email, only the person who runs the server can lift that).',
@@ -10705,7 +10710,9 @@ function fillCredentialChangeNotes() {
             // person can confirm it themselves is whether the vault sends email (GET /settings, read after the
             // list is drawn: the notes are filled again then).
             const smtp = currentSettings && currentSettings.smtp_configured;
-            lines.push('Email address not confirmed, so your organisation’s sign-in does not find this account by it.'
+            lines.push((u.email_waits
+                ? 'Email address not confirmed, so the vault sends this administrator no link for a new password there.'
+                : 'Email address not confirmed, so your organisation’s sign-in does not find this account by it.')
                 + (smtp === true ? ' They can confirm it under Your account with a code sent to it, or you can, with Confirm address.'
                     : smtp === false ? ' This vault sends no email, so they cannot confirm it themselves; you can, with Confirm address.'
                         : ' You can confirm it with Confirm address.'));
@@ -34149,6 +34156,7 @@ async function enterAuthedSession() {
     // The changes only this browser can make to the account's stored data (static/js/client_tasks.js).
     clientTasksAt('sign-in');
     window.PasskeyOffer?.afterSignIn();
+    window.AddressQuestion?.afterSignIn();
 }
 
 // Pull the current user's server-saved UI preferences and apply them, so their

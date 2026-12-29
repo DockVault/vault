@@ -1884,6 +1884,9 @@ class UserResponse(BaseModel):
     # Whether confirming the address would let a provider's sign-in find the account (some provider links by
     # email, and the account is one such a link may reach): the Users page offers the confirmation then.
     email_confirm_wanted: bool = False
+    # An administrator's address that is still to be shown to be theirs: no link to choose a password is mailed there.
+    # GET /users/me says more of it (_the_address_waits); the admin users list, for an administrator, only that it is.
+    email_waits: Optional[Dict[str, Any]] = None
     # Why the viewer may not change this account's sign-in details, or None: a temporary administrator on a personal
     # deployment changes nobody's but its own (app/core/run_admins.py no_sign_in_details_here), so the Users page
     # offers none of those changes and says this instead. Filled in by the admin users list and GET /users/{id}.
@@ -7795,6 +7798,8 @@ async def _accept_invite(token: str, payload, request: Request, db: Session):
         # The administrator wrote this address into the invitation: the vault's own word that it is the person's.
         # An address the person typed here is their claim, and stays unconfirmed.
         email_confirmation.confirm(user)
+        from app.core import unproven_address
+        unproven_address.give(user)
     db.add(user)
     try:
         db.flush()  # surfaces users.username/email UNIQUE conflicts before we claim the invite
@@ -8201,8 +8206,8 @@ def _add_reset_token(db: Session, user, *, created_by_id, expires_at: datetime,
 
 # Said where a link is to be emailed to an address nobody knows to be the person's (app/core/unproven_address.py).
 NO_LINK_TO_THAT_ADDRESS = (
-    "The email address of this account was changed from the account itself, when somebody else may have known its "
-    "password. No link is sent there. Use Copy reset link, and give the link to the person yourself.")
+    "Nobody has shown yet that the email address of this account is the person's, so no link is sent there. "
+    "Use Copy reset link, and give the link to the person yourself.")
 
 # Said where a link is asked for and the vault can make none.
 NO_RESET_LINKS_HERE = "Password reset is not configured on this deployment (LOG_TOKEN_PEPPER is unset)."
@@ -8262,10 +8267,10 @@ def _self_service_reset_destination(db: Session, user):
     If the person changed the address again themselves since (which asks for their password), their own
     choice stands and the link goes there.
 
-    None too for an address the account itself changed to while somebody else may have known its password
-    (app/core/unproven_address.py), and for the days after an administrator corrected such a one: that change says
-    nothing of whose the mailbox is, before or after. Whoever asks is answered as always, and an administrator hands
-    the person a link.
+    None too for an address the account itself changed to while somebody else may have known its password, for one of an
+    administrator that is still to be shown to be theirs (app/core/unproven_address.py), and for the days after an
+    administrator corrected such a one: that change says nothing of whose the mailbox is, before or after. Whoever asks
+    is answered as always, and an administrator hands the person a link.
 
     None too, in those 14 days, for the account of an administrator: the address before may have been mistyped when
     the account was made, or never have been the person's, and whoever reads it would be an administrator then.
@@ -8297,13 +8302,15 @@ def _mint_and_send_reset_async(user_id, base_url: str) -> None:
     """Fire-and-forget the self-service reset mint+send on a daemon thread in its OWN session, so a
     resolved identifier doesn't respond measurably slower than an unknown one (a timing enumeration
     oracle). The 202 has already been returned by the time this runs. Where the link goes is decided
-    here, off the request path too (_self_service_reset_destination)."""
+    here, off the request path too (_self_service_reset_destination), and in the account's turn, which a promotion
+    and every change of the address take: read before one of them, a link went to an address it no longer goes to."""
     def _run():
         try:
             from app.core.database import get_db_context
             with get_db_context() as s:
+                _sessions_turn(s, user_id)
                 u = s.query(User).filter(User.id == user_id).first()
-                if u is not None:
+                if u is not None and u.is_active and not getattr(u, "sso_only", False):
                     destination = _self_service_reset_destination(s, u)
                     if destination is not None:
                         _mint_and_send_reset(s, u, base_url, created_by_id=None, to=destination[0],
@@ -8409,7 +8416,9 @@ def _revoke_reset_links_outranked_by(db: Session, user, *, actor) -> int:
     """``user`` is being made an administrator: revoke, in the caller's transaction, every open reset
     link for them that someone who could not make one for an administrator made (a user given the
     permission to manage users), with an audit row each, and return how many. Using one would be refused
-    anyway (_reset_link_refusal); revoking it here takes it out of anyone's hands at once."""
+    anyway (_reset_link_refusal); revoking it here takes it out of anyone's hands at once. Where nothing is mailed to
+    the address any more (unproven_address.waits) every open link goes, whoever asked for it: no row says whether its
+    link was mailed there or copied."""
     from types import SimpleNamespace
     from app.core import credential_changes as cc
     from app.core.models import PasswordResetToken
@@ -8420,10 +8429,14 @@ def _revoke_reset_links_outranked_by(db: Session, user, *, actor) -> int:
                     PasswordResetToken.expires_at > now)
             .order_by(PasswordResetToken.created_at)
             .with_for_update().all())
-    as_administrator = SimpleNamespace(id=user.id, role=RoleEnum.ADMIN, username=user.username)
+    as_administrator = SimpleNamespace(id=user.id, role=RoleEnum.ADMIN, username=user.username,
+                                       email_waits_from=user.email_waits_from)
+    from app.core import unproven_address
     revoked = 0
     for r in rows:
         reason = _reset_link_refusal(db, r, as_administrator)
+        if reason is None and unproven_address.waits(as_administrator):
+            reason = "address_not_shown_to_be_theirs"
         if reason is None:
             continue
         maker_name = (db.query(User.username).filter(User.id == r.created_by).scalar()
@@ -8654,6 +8667,8 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         # unless an administrator set their own through an administrator's route.
         if for_someone_else:
             password_origin.set_by_other(target, actor_id)
+            from app.core import unproven_address
+            unproven_address.waits_again(target)
         else:
             password_origin.set_by_self(target)
         # A stolen session must not outlive the response to a suspected compromise.
@@ -8716,6 +8731,9 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         # Copied, not emailed: with no public address configured the link is relative, and the
         # administrator's page completes it from its own address.
         taken = take_the_factors()
+        if for_someone_else:
+            from app.core import unproven_address
+            unproven_address.waits_again(target)            # in the commit that makes the link
         link = _mint_reset_link(db, target, base_url, created_by_id=maker_id, made_by_other=made_by_other,
                                 removes_factors=takes_factors)
         if not link:
@@ -8735,14 +8753,16 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         if held_now is None or held_now != normalize_email(payload.get("email")):
             raise HTTPException(status_code=409, detail=(
                 "The account's email address changed since this was asked; nothing was confirmed."))
-        from app.core import privileged_accounts
-        if privileged_accounts.kind(db, target) is not None:
+        from app.core import privileged_accounts, unproven_address
+        if privileged_accounts.kind(db, target) is not None and not unproven_address.waits(target):
             # Asked for while the account was an ordinary one, applied (approved) after it became an
             # administrator's or was given the auditor right: the same refusal as at the request.
             raise HTTPException(status_code=409, detail=(
                 "This account is an administrator's, or holds the auditor right, by now: it is never linked to a "
                 "provider by its email address, and nothing was confirmed."))
         email_confirmation.confirm(target)
+        if unproven_address.waits(target):
+            unproven_address.shown_to_be_theirs(target)     # an administrator's word: links go there again
         target.updated_at = datetime.now(timezone.utc)
         # The record names the address that was vouched for, and who vouched (the one who asked; an approval
         # has its own row): an account, or the server's operator.
@@ -8764,6 +8784,7 @@ def _make_credential_change(db, kind, target, payload, *, actor_id, actor_name, 
         chosen = unproven_address.chosen_by_the_account(target)
         if for_someone_else:
             target.email = new_email
+            unproven_address.give(target, by=db.get(User, actor_id) if actor_id is not None else None)
         else:
             unproven_address.change_by_the_account(target, new_email)
         email_confirmation.confirm(target)      # an administrator (or the host operator) set it
@@ -8953,7 +8974,9 @@ def _confirmation_refusal(db, user, *, is_self: bool, is_admin: bool, named, bec
     address the administrator read (``named``), or nothing; and never for an account that is never linked to a
     provider by its address: an administrator's, a holder of the auditor right, or one the same request makes
     an administrator. For those a confirmation would change nothing it is for, and would still count as a change
-    to the account's sign-in details (its keys held, an auditor's right suspended)."""
+    to the account's sign-in details (its keys held, an auditor's right suspended). An administrator whose address is
+    still to be shown to be theirs is confirmed: links to choose a password go there again
+    (app/core/unproven_address.py)."""
     if is_self:
         return HTTPException(status_code=400, detail=(
             "Confirm your own email address from account settings, with the code sent to it."))
@@ -8964,7 +8987,9 @@ def _confirmation_refusal(db, user, *, is_self: bool, is_admin: bool, named, bec
     if normalize_email(named) != normalize_email(user.email):
         return HTTPException(status_code=409, detail={"reason": "address_changed", "message": (
             "This account holds another email address now. Read the list again before you confirm.")})
-    from app.core import privileged_accounts
+    from app.core import privileged_accounts, unproven_address
+    if unproven_address.waits(user):
+        return None
     if becomes_administrator or privileged_accounts.kind(db, user) is not None:
         return HTTPException(status_code=400, detail=(
             "An administrator's account, and one that holds the auditor right, is never linked to a provider "
@@ -9544,7 +9569,8 @@ def _record_admin_grant(db, user, *, by, by_name=None, inherited=None, invited_a
     from app.core import password_origin, unproven_address
     from app.core.sso_only import read_again
     # Whose the address is, too: one the account moved in that moment asks for a new password as well.
-    read_again(db, user, ["sso_only", *password_origin.COLUMNS, *unproven_address.COLUMNS])
+    read_again(db, user, ["sso_only", "email", "email_confirmed_at", "email_confirmed_for", *password_origin.COLUMNS,
+                          *unproven_address.COLUMNS])
     refusal = auditor_rights.promotion_refusal(db, user)
     if refusal is not None:
         raise HTTPException(status_code=409, detail=refusal)
@@ -9570,8 +9596,10 @@ def _record_admin_grant(db, user, *, by, by_name=None, inherited=None, invited_a
     admin_grants.record(db, user.id, granted_by_id=by.id if by is not None else None,
                         granted_by_name=by_name or (by.username if by is not None else cc.HOST_OPERATOR),
                         inherited=inherited, invited_as=invited_as)
+    # Nothing is mailed to an address nobody else gave the account until the person has shown that it is theirs.
+    unproven_address.becomes_an_administrator(user)
     # Open reset links for them that a user who manages users made would be refused when used; they are
-    # revoked now (_revoke_reset_links_outranked_by).
+    # revoked now, and so is every other one where such an address waits (_revoke_reset_links_outranked_by).
     _revoke_reset_links_outranked_by(db, user, actor=by)
 
 
@@ -9673,36 +9701,41 @@ def _take_back_password_at_promotion(db, user, *, by, remove_added: bool = True,
 
 def _promotion_reset_destination(db, user):
     """Where the link of a promotion is mailed: the address the account holds, or None where whoever promotes gets the
-    link to hand over. None too for an address the account itself changed to (app/core/unproven_address.py
-    chosen_by_the_account), and in the 14 days after an administrator changed it, when "Forgot your password?" goes to
-    the one before: that one may be mistyped, or never have been the person's, and the link is one to an
-    administrator's account. Handing it over gives an administrator nothing they lack: whoever promotes could
-    have set the password instead, and one chosen with a link that somebody was handed counts as set by them
-    (app/core/password_origin.py)."""
+    link to hand over. None for any address but one that somebody else gave the account (app/core/unproven_address.py),
+    whoever set the password and however long ago the account chose it, and in the 14 days after an administrator
+    changed it, when "Forgot your password?" goes to the one before: that one may be mistyped, or never have been the
+    person's, and the link is one to an administrator's account. Handing it over gives an administrator nothing they
+    lack: whoever promotes could have set the password instead, and one chosen with a link that somebody was handed
+    counts as set by them (app/core/password_origin.py)."""
     from app.core import unproven_address
-    if unproven_address.chosen_by_the_account(user):
+    if not unproven_address.given_by_somebody_else(user):
         return None
     destination = _self_service_reset_destination(db, user)
     return destination if destination is not None and destination[0] and not destination[1] else None
 
 
 def _address_at_promotion(db, user) -> str:
-    """What whoever makes ``user`` an administrator is told of the address on the account: that whoever was signed in
-    to it put it there, or that an administrator changed it in the last 14 days. "" where there is nothing to say."""
+    """What whoever makes ``user`` an administrator is told of the address on the account: that the account changed to
+    it itself, and when; that an administrator changed it in the last 14 days; or that the vault has no record of who
+    gave it. "" where there is nothing to say."""
     from app.core import password_at_promotion, unproven_address
     from app.core import credential_changes as cc
     name, address = user.username, (user.email or "").strip()
     if unproven_address.chosen_by_the_account(user):
         before = (user.email_unproven_before or "").strip()
-        on = f" on {_cc_date(user.email_unproven_at)}" if unproven_address.stands(user) else ""
-        moved = (f"was changed from {before} to {address}" if before and address else
-                 f"{before} was taken off the account" if before else f"{address} was put on the account")
-        return (f"The email address {moved}{on}, by whoever was signed in to the account. Ask {name} if "
-                + ("it is theirs." if address else "they did that."))
+        when = user.email_by_account_at or user.email_unproven_at
+        return (f"{name} " + (
+            f"changed the email address from {before} to {address}" if before and address else
+            f"took the email address {before} off the account" if before else
+            f"put the email address {address} on the account" if address else
+            "took the email address off the account") + f" themselves on {_cc_date(when)}. "
+            + ("No link is sent there. " if address else "") + f"Ask {name} if that was them.")
     moves = cc.email_changes_in_window(db, user.id)
     latest = (moves[-1].payload or {}) if moves else {}
     if not moves or (latest.get("new_email", address) or "").strip().lower() != address.lower():
-        return ""                                   # none, or the person has changed it again themselves since
+        # None, or the account holds another one since.
+        return ("" if not address or unproven_address.given_by_somebody_else(user) else
+                f"The vault cannot tell whether {address} is {name}'s, so no link is sent there.")
     before = ((moves[0].payload or {}).get("previous_email") or "").strip()
     changed = ("An administrator " + (
         f"changed the email address from {before} to {address}" if before and address else
@@ -9732,7 +9765,8 @@ def _before_a_promotion(db, user) -> dict:
         at_promotion.LATELY_SET_BY_OTHER:
             f"This is needed: in the last 14 days {name} may have had a password that {by} set.",
         at_promotion.ADDRESS_CHANGED:
-            "This is needed: whoever was signed in to the account changed its email address.",
+            f"This is needed: the email address was changed from the account itself, by {name} or by somebody else who "
+            "knew the password.",
         at_promotion.NO_PASSWORD: f"{name} has no password of their own, and an administrator needs one.",
     }.get(why, "Take the tick away only if nobody else can know their password.")
     to = _promotion_reset_destination(db, user)
@@ -9865,7 +9899,7 @@ def _hand_over_promotion_reset(db, taken, *, by, request=None) -> Optional[dict]
                     f"The administrator who made you one has a link for you to choose {new}."
                     if link else f"Ask an administrator to set {new}.") + removed), by=_actor_text(by_name),
         # Not to an address nobody knows to be theirs: to the one before, if there was one.
-        email=(user.email_unproven_before or "") if unproven_address.stands(user) else None,
+        email=None if unproven_address.given_by_somebody_else(user) else user.email_unproven_before or "",
         target=account_targets.SIGN_IN)
     if not link:
         return answer(f"No link to choose {new} could be made: set a password for them.")
@@ -14737,7 +14771,7 @@ async def list_users(
     nothing.
     """
     page = paging.asked(page)
-    from app.core import run_admins
+    from app.core import run_admins, unproven_address
     # Full names kept back from whoever asks are not searched for them either: a search that finds the account by its
     # name tells it, a letter at a time.
     query = _users_narrowed(db, db.query(User), search=search, role=role,
@@ -14823,6 +14857,8 @@ async def list_users(
             item.promotion_link_waits = True
         item.email_confirmed = email_confirmation.confirmed(user)
         item.email_confirm_wanted = user.id in confirm_wanted
+        if unproven_address.waits(user) and (user.email or "").strip() and holds_admin_role(current_user):
+            item.email_waits, item.email_confirm_wanted = {}, True
         item.sign_in_details_refused = run_admins.no_sign_in_details_here(current_user, user)
         item.sso_providers = provider_names.get(user.id, [])
         block = blocks.get(user.id)
@@ -14865,7 +14901,58 @@ OWNER_NUMBERS = frozenset({"storage_quota_bytes", "vault_limit", "file_size_limi
 OWNER_DETAILS = frozenset(person_details.Details._fields)
 
 # And the owner's email address, with whether it is confirmed: a credential may have been given to someone else.
-OWNER_ADDRESS = frozenset({"email", "email_confirmed"})
+OWNER_ADDRESS = frozenset({"email", "email_confirmed", "email_waits"})
+
+
+def _tell_administrators_whose_address_waits() -> None:
+    """At a start: each administrator who changed their address before they became one, and whose links go on for some
+    days since the upgrade (unproven_address.fill_at_upgrade), hears of it in the app and by email, at the address
+    before too, and the other administrators in the app. Once each, whatever they do with the notice and however often
+    the vault starts. Never raises, and never stops a start."""
+    try:
+        from app.core import unproven_address
+        from app.core.database import get_db_context
+        with get_db_context() as db:
+            waiting = unproven_address.to_be_told(db)
+            if not waiting:
+                return
+            everyone = {str(admin.id) for admin in _active_admins(db)}
+            can_send = _smtp_configured(db)
+        for user_id, name, address, before, changed, until in waiting:
+            on = f" on {_cc_date(changed)}" if changed else ""
+            said = (f"You changed the email address on your account yourself{on}, before you became an administrator. "
+                    f"From {_cc_date(until)} on, the vault sends no link for a new password there until you have "
+                    "confirmed it. Sign in and confirm it under Your account.")
+            if _notify_users([str(user_id)], "account_changed", title="Confirm your email address", body=said,
+                             target=account_targets.PROFILE, dedup_prefix="email_waits", once=True) and can_send:
+                _email_about_the_sign_in(None, address, name, said)
+                _email_about_the_sign_in(None, before, name, (
+                    f"The email address on your account was changed from this one to {_mask_email(address)}{on}, "
+                    "before you became an administrator. If you did not do this, tell another administrator at once."))
+            _notify_users(sorted(everyone - {str(user_id)}), "account_changed",
+                          title=f"{name} has an email address to confirm",
+                          body=(f"{name} changed the email address on their account themselves{on}, before they became "
+                                f"an administrator. From {_cc_date(until)} on, the vault sends no link for a new "
+                                f"password there until {name} has confirmed it. Ask {name} in person whether it is "
+                                "theirs. If it is not, change it on the Users page."),
+                          target="#users", dedup_prefix=f"email_waits_of:{user_id}", once=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ administrators whose address waits were not told: {type(e).__name__}")
+
+
+def _the_address_waits(db, user) -> Optional[dict]:
+    """For the pages of an administrator whose address is still to be shown to be theirs (app/core/unproven_address.py):
+    the day they changed to it (None: not known), from when no link is sent there (None: already), whether a code can
+    be sent, and whether the page asks now by itself: once, and only where people can have a link mailed ("Forgot your
+    password?" is on). None for anybody else."""
+    from app.core import unproven_address
+    if not (unproven_address.waits(user) and (user.email or "").strip()):
+        return None
+    can_send, starts = _smtp_configured(db), user.email_waits_from
+    return {"changed_at": user.email_by_account_at.isoformat() + "Z" if user.email_by_account_at else None,
+            "from": starts.isoformat() + "Z" if starts > datetime.utcnow() else None,
+            "can_send": can_send,
+            "ask": can_send and user.email_waits_told_at is None and _password_reset_policy(db)[0]}
 
 
 @app.get("/users/me", response_model=UserResponse)
@@ -14879,6 +14966,7 @@ async def get_current_user_info(current_user: User = Depends(get_current_user), 
     from app.core import unproven_address
     answer.email_confirmed = (email_confirmation.confirmed(current_user)
                               and not unproven_address.can_be_proven_now(current_user))
+    answer.email_waits = _the_address_waits(db, current_user)
     if getattr(current_user, "_is_temp_session", False):
         return JSONResponse(content=jsonable_encoder(answer,
                                                      exclude=set(OWNER_NUMBERS | OWNER_DETAILS | OWNER_ADDRESS)))
@@ -15071,6 +15159,7 @@ async def update_own_account(
         if "email" in changes:
             _tell_of_a_changed_address(db, user, address_before)
         answer = person_details.onto(db, UserResponse.model_validate(user), user.id)
+        answer.email_waits = _the_address_waits(db, user)
         if "password" in changes:
             # As after a reset by link: the new password left the account's passkeys and SSH keys where they were. (The
             # very same password again is no news.)
@@ -15095,8 +15184,11 @@ def _tell_of_a_changed_address(db, user, before) -> None:
         if (before or "").strip().lower() == now_at.lower():
             return                                               # the same address, in other letters
         whom = _whom_to_tell(db, user)
-        links = ('"Forgot your password?" sends no link to the new address yet. If you need one, ask an administrator. '
-                 if unproven_address.no_link_by_mail(user) else "")
+        links = ("" if not unproven_address.no_link_by_mail(user) else
+                 '"Forgot your password?" sends no link to the new address until you confirm it under Your account. '
+                 if unproven_address.can_be_proven_now(user) else
+                 '"Forgot your password?" sends no link to the new address yet. '
+                 "If you need one, ask an administrator. ")
         _notify_users([str(user.id)], "account_changed", title="Your email address was changed",
                       body=(f"The email address on your account was changed from {before or '(none)'} to "
                             f"{now_at or '(none)'}. {links}If you did not do this, change your password and tell "
@@ -15300,6 +15392,22 @@ async def request_email_confirmation(
     return JSONResponse(status_code=202, content={"sent": True, "expires_in_minutes": ttl})
 
 
+@app.put("/users/me/email/question", status_code=204)
+async def the_question_about_my_address_was_shown(request: Request, _a_token: None = Depends(a_token_of_this_vault),
+                                                  current_user: User = Depends(get_current_user),
+                                                  db: Session = Depends(get_db)):
+    """The page asked the person, an administrator, whether the address on their account is theirs, and they answered
+    it: it does not ask again by itself, and from now on no link to choose a password is mailed there until they
+    confirm it under Your account (app/core/unproven_address.py)."""
+    if getattr(current_user, "_is_temp_session", False):
+        raise HTTPException(status_code=403, detail="Temporary credentials cannot change account settings.")
+    from app.core import unproven_address
+    user = _account_in_its_turn(db, current_user, request)
+    unproven_address.told(user)
+    db.commit()
+    return Response(status_code=204)
+
+
 def _the_code_is_used_up():
     """What the two steps below answer when the account's turn did not come in time: the code was spent before the
     wait, so the usual answer, which says to try again, would send the person back with a code that is not valid."""
@@ -15393,7 +15501,7 @@ async def confirm_email_change(
     old_email = user.email
     user_id = user.id
     from app.core import unproven_address
-    unproven_address.change_by_the_account(user, new_email)
+    unproven_address.change_by_the_account(user, new_email, by_code=True)
     email_confirmation.confirm(user)            # the person typed the code the vault sent to this address
     try:
         db.commit()
@@ -18856,7 +18964,8 @@ async def update_user(
                                         becomes_administrator=is_admin_role(user_update.role))
         if refusal is not None:
             raise refusal
-        if not email_confirmation.confirmed(user):
+        from app.core import unproven_address
+        if not email_confirmation.confirmed(user) or unproven_address.waits(user):
             outcome = _credential_change(
                 db, current_user, user, "email",
                 summary=_request_summary("email", new_email=user.email, confirm=True),
@@ -39720,7 +39829,7 @@ def _run_lightweight_migrations():
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_confirmed_at TIMESTAMP",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_confirmed_for VARCHAR(64)",
             # An address the account itself changed to while somebody else may have known its password, and the one
-            # before (app/core/unproven_address.py). Nullable, no default.
+            # before (app/core/unproven_address.py, which adds and fills its other columns below). Nullable, no default.
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_unproven_at TIMESTAMP",
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_unproven_before VARCHAR(255)",
             # Per-vault confidentiality tier; 'standard' = today's server-encrypted,
@@ -40491,6 +40600,23 @@ END $$;""",
                 db.rollback()
                 print(f"⚠ users.password_known_since skipped: {first_line(e)}")
                 recorder.record(known_step, SchemaStep.OUTCOME_FAILED, str(e))
+
+            # Who gave each account the address it holds (app/core/unproven_address.py), added and filled the same way,
+            # after the column above, which the filling reads.
+            address_step = "conditional: users.email_given_for and what goes with it, filled once"
+            try:
+                from app.core import unproven_address
+                db.execute(text("SET LOCAL lock_timeout = 0"))
+                chosen = unproven_address.add_columns_once(db)
+                db.commit()
+                recorder.record(address_step, SchemaStep.OUTCOME_APPLIED)
+                if chosen is not None:
+                    print(f"[OK] Email addresses: {chosen} account(s) changed to the address they hold themselves, "
+                          "from the audit log")
+            except Exception as e:
+                db.rollback()
+                print(f"⚠ users.email_given_for and what goes with it skipped: {first_line(e)}")
+                recorder.record(address_step, SchemaStep.OUTCOME_FAILED, str(e))
 
             # Case-insensitive uniqueness on users.email. Deliberately NOT a string in the list
             # above, because it is conditional: a deployment that already holds two addresses
@@ -41542,6 +41668,8 @@ async def lifespan(app: FastAPI):
             _record_whether_addresses_are_kept(_admin_bootstrap_status)
             # A run of the administration on demand another start left open is closed (app/core/admin_run.py).
             _close_an_administration_left_open()
+            # Administrators whose address is still to be shown to be theirs since the upgrade are told, once.
+            _tell_administrators_whose_address_waits()
             # While this release holds state an earlier one would open again (the records just written, .env, the
             # settings, the people's rows), an earlier release must not start on this data
             # (app/core/rollback_markers.py). Never raises; the pruner's passes check it again.

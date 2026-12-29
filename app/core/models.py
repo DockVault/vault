@@ -240,12 +240,19 @@ class User(Base):
     # The address that mark was given for, as a digest of it in lower case: the mark counts only while the account
     # holds that address, so an address changed where the listener does not run leaves no confirmation behind.
     email_confirmed_for = Column(String(64), nullable=True)
-    # When the account itself changed to the address it holds now while somebody else may have known its password, and
-    # the address it had before (NULL: none): no link to choose a password is mailed there
-    # (app/core/unproven_address.py). NULL when nothing says so. Cleared by every change of the address, as the mark
-    # above. Nullable and added by the boot DDL, so an earlier release reads the table without them.
+    # Who gave the account the address it holds now, for the links to choose a password that are mailed there
+    # (app/core/unproven_address.py): a digest of the address somebody else gave it; the day the account changed to it
+    # itself, and that day again where somebody else may have known its password then; and the address before the first
+    # such change (NULL: none, or not known). All NULL: the vault has no record of it.
+    email_given_for = Column(String(64), nullable=True)
+    email_by_account_at = Column(DateTime, nullable=True)
     email_unproven_at = Column(DateTime, nullable=True)
     email_unproven_before = Column(String(255), nullable=True)
+    # An administrator's address that is still to be shown to be theirs: from when no such link is mailed there, and
+    # when the page asked them. All but the digest are cleared by every change of the address, as the mark above.
+    # Nullable and added at the start, so an earlier release reads the table without them.
+    email_waits_from = Column(DateTime, nullable=True)
+    email_waits_told_at = Column(DateTime, nullable=True)
     # The account signs in only through its linked identity provider: it has no usable password (the
     # stored hash is of random bytes, never given out) and the password form, SFTP password sign-in and
     # self-service reset refuse it. Set for an account created at its first provider sign-in, or when

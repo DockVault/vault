@@ -28,7 +28,7 @@ set_bare_api_env()
 
 from app.api import api_server as api  # noqa: E402
 from app.core import account_authority as aa  # noqa: E402
-from app.core import password_reset  # noqa: E402
+from app.core import password_reset, unproven_address  # noqa: E402
 from app.core.models import (AdminGrant, AuditLog, CredentialChange, PasswordResetToken, RoleEnum, User,  # noqa: E402
                              UserEndpointPermission)
 
@@ -96,6 +96,7 @@ def resetting(monkeypatch):
 def _user(db, name, role=RoleEnum.USER, manages_users=False):
     u = User(username=name, email=f"{name}@example.com", password_hash="old-hash", role=role,
              is_active=True, is_locked=False)
+    unproven_address.give(u)                                # an administrator wrote it, as they made the account
     db.add(u)
     db.commit()
     if manages_users:
@@ -377,6 +378,21 @@ def test_a_promotion_keeps_a_link_an_administrator_or_the_person_made(db, maker_
     db.commit()
     assert _open_links(db, carol) == 1
     assert _audit(db, "password_reset_link_revoked") == []
+
+
+@pytest.mark.parametrize("maker_kind", ["administrator", "self", "operator"])
+def test_it_keeps_none_where_nobody_knows_the_address_to_be_the_persons(db, maker_kind):
+    """Any of them may have been mailed there: to an address the account chose itself (app/core/unproven_address.py)."""
+    ada = _user(db, "ada", RoleEnum.ADMIN)
+    carol = _user(db, "carol")
+    unproven_address.change_by_the_account(carol, "carol@elsewhere.example")
+    token = _mint(db, carol, {"administrator": ada, "self": carol, "operator": None}[maker_kind])
+    api._record_admin_grant(db, carol, by=ada)
+    carol.role = RoleEnum.ADMIN
+    db.commit()
+    (row,) = _audit(db, "password_reset_link_revoked")
+    assert row.details["reason"] == "address_not_shown_to_be_theirs"
+    assert _refused(lambda: _use(db, token)) == (404, UNKNOWN)
 
 
 def test_both_are_catalogued():

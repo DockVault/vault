@@ -70,6 +70,7 @@ ROUTES = {
     "POST /users/me/confirm-email-change": BOTH,
     "POST /users/me/email/confirmation": BOTH,
     "POST /users/me/email/confirmation/request": BOTH,
+    "PUT /users/me/email/question": BOTH,       # a new administrator was asked for it (app/core/unproven_address.py)
     "GET /users/me/identities": BOTH,
     "POST /users/me/identities/finish": BOTH,
     "POST /users/me/identities/reauth/finish": BOTH,

@@ -2,7 +2,8 @@
 
 While somebody else may know an account's password (app/core/password_origin.py, known_since), a change made from the
 account says nothing of who made it. So an address put there in that time is mailed no link to choose a password
-(app/core/unproven_address.py), what was added in that time goes with the password unless the administrator keeps it
+(app/core/unproven_address.py; test_an_administrators_address_waits.py has what a promotion makes of any address the
+account chose itself), what was added in that time goes with the password unless the administrator keeps it
 (app/core/added_meanwhile.py), and a change of the account's own address is told to the person and to the address
 before. Offline; the routes run with the stand-ins of test_password_origin.py.
 """
@@ -26,7 +27,15 @@ pytestmark = pytest.mark.unit
 ADMIN = m.RoleEnum.ADMIN
 NEW = "bob@elsewhere.example"
 FIRST = "bob@example.com"
+MOVED = ("This is needed: the email address was changed from the account itself, by {} or by somebody else who knew "
+         "the password.")
 HERE = "You get a link here to choose a new one, and give it to {} in person."      # no email goes
+
+
+def _moved(name, before, to, when):
+    """What whoever promotes ``name`` reads of an address the account changed to itself."""
+    did = f"changed the email address from {before} to {to}" if before else f"put the email address {to} on the account"
+    return (f"{name} {did} themselves on {api._cc_date(when)}. No link is sent there. Ask {name} if that was them.")
 
 
 def _bare(route):
@@ -224,38 +233,12 @@ def test_forgot_password_sends_nothing_there_and_answers_as_it_answers_everybody
     assert [(who, to) for who, _by, to, _note, _other in world.sent][1:] == [("bob", NEW)]
 
 
-def test_an_administrators_account_waits_until_the_person_confirms_the_address(db, world, people, monkeypatch):
-    """Whoever has that mailbox could wait for the days to pass and ask for a link to an administrator's account then.
-    A code typed in that time proves nothing; after it, the person's own."""
-    bob = people.bob
-    _own_address(db, bob, NEW)
-    _patch(db, people.carol, bob, role=ADMIN)
-    db.refresh(bob)
-    monkeypatch.setattr(api, "_email_confirmation_limit", lambda *a, **k: None)
-    seen = []
-    monkeypatch.setattr("app.core.email_actions.send_action_email", lambda *a, **k: seen.append(k["recipient"]))
-
-    def confirm():
-        run_coroutine(api.request_email_confirmation(request=_request(), current_user=bob, db=db))
-        code = otp_service.issue(db, purpose="email_confirm", user_id=bob.id, destination=NEW, ttl_minutes=5,
-                                 pepper=api.settings.jwt_secret_key)
-        run_coroutine(api.confirm_own_email(body=api.EmailConfirmationCode(code=code), request=_request(),
-                                            current_user=bob, db=db))
-        db.refresh(bob)
-    confirm()
-    assert email_confirmation.confirmed(bob) and unproven_address.no_link_by_mail(bob)
-    _his_own_since(db, bob, days=30)
-    assert api._self_service_reset_destination(db, bob) is None
-    confirm()                                   # confirmed already, and asked for again now that it says something
-    assert api._self_service_reset_destination(db, bob) == (NEW, "") and [r["email"] for r in seen] == [NEW, NEW]
-
-
 @pytest.mark.parametrize("before", [FIRST, None], ids=["another before", "none before"])
 @pytest.mark.parametrize("when", ["in that time, confirmed later", "after it"])
 def test_a_promotion_asks_of_an_address_the_account_chose_long_ago_too(db, world, people, before, when):
-    """After the 14 days an address is the account's own word, and "Forgot your password?" goes there. The question
-    names the one before all the same, and the new password is needed: no link to it goes to that address, and what an
-    administrator says of it changes nothing."""
+    """After the 14 days "Forgot your password?" goes to such an address, for an ordinary account. The question at a
+    promotion names the one before and the day all the same, and the new password is needed: no link to it goes there,
+    whatever an administrator says of it."""
     bob = people.bob
     bob.email = before
     db.commit()
@@ -269,13 +252,8 @@ def test_a_promotion_asks_of_an_address_the_account_chose_long_ago_too(db, world
         db.commit()
     assert not unproven_address.stands(bob) and api._self_service_reset_destination(db, bob) == (NEW, "")
     asked = api._before_a_promotion(db, bob)
-    assert asked["address"] == (
-        (f"The email address was changed from {FIRST} to {NEW}" if before else
-         f"The email address {NEW} was put on the account")
-        + ", by whoever was signed in to the account. Ask bob if it is theirs.")
-    assert (asked["new_password"], asked["why"], asked["link"]) == (
-        "needed", "This is needed: whoever was signed in to the account changed its email address.",
-        HERE.format("bob"))
+    assert asked["address"] == _moved("bob", before, NEW, bob.email_by_account_at)
+    assert (asked["new_password"], asked["why"], asked["link"]) == ("needed", MOVED.format("bob"), HERE.format("bob"))
     answer = _answer(_patch(db, people.carol, bob, role=ADMIN, choose_new_password=False))
     assert world.sent == [] and answer["reset_link"] and answer["why"] == "address_changed"
     assert po.nobody_knows(db.get(m.User, bob.id))
@@ -283,12 +261,18 @@ def test_a_promotion_asks_of_an_address_the_account_chose_long_ago_too(db, world
     assert not unproven_address.chosen_by_the_account(bob)
 
 
-def test_of_an_account_whose_password_was_only_ever_its_own_nothing_is_noted(db, world):
+def test_an_address_changed_under_a_password_nobody_else_ever_set_is_asked_about_too(db, world, people):
+    """Somebody who learnt it could have changed the address as well as eve. Until she is made an administrator her
+    links go there."""
     eve = _user(db, "eve")
     _own_address(db, eve, NEW)
-    assert not unproven_address.chosen_by_the_account(eve)
+    assert unproven_address.chosen_by_the_account(eve) and not unproven_address.stands(eve)
+    assert api._self_service_reset_destination(db, eve) == (NEW, "")
     asked = api._before_a_promotion(db, eve)
-    assert (asked["new_password"], asked["address"], asked["added"], asked["older"]) == ("asked", "", [], [])
+    assert (asked["new_password"], asked["why"], asked["link"]) == ("needed", MOVED.format("eve"), HERE.format("eve"))
+    assert asked["address"] == _moved("eve", "eve@example.com", NEW, datetime.utcnow())
+    _own_address(db, eve, "eve@example.com")
+    assert api._before_a_promotion(db, eve)["new_password"] == "asked"
 
 
 def test_an_administrator_cannot_send_a_link_there(db, world, people, monkeypatch):
@@ -312,16 +296,12 @@ def test_the_question_names_both_addresses_and_the_day_and_where_the_link_goes(d
     assert ask() == {**needed, "address": "", "link": "A link to choose a new one is sent to bob@example.com. Ask bob "
                                                       "first if that address is theirs."}
     _own_address(db, people.bob, NEW)
-    today = api._cc_date(people.bob.email_unproven_at)
-    moved = (f"The email address was changed from {FIRST} to {NEW} on {today}, by whoever was signed in to the "
-             "account. Ask bob if it is theirs.")
+    moved = _moved("bob", FIRST, NEW, people.bob.email_unproven_at)
     assert ask() == {**needed, "address": moved, "link": HERE.format("bob")}
     _his_own_since(db, people.bob, days=3)
     assert ask()["why"] == "This is needed: in the last 14 days bob may have had a password that ada set."
     _his_own_since(db, people.bob, days=15)
-    late = ask()                                            # his own password by now; the address is nobody's word yet
-    assert late["new_password"] == "needed" and late["why"].endswith("changed its email address.")
-    assert late["address"].startswith(f"The email address was changed from {FIRST} to {NEW} on ")
+    assert ask() == {**needed, "why": MOVED.format("bob"), "address": moved, "link": HERE.format("bob")}
     world.smtp = False
     dan, eve = _set_by(db, _user(db, "dan"), people.ada), _user(db, "eve")
     assert ask(dan)["link"] == HERE.format("dan")
@@ -691,6 +671,14 @@ def _row(db, action, who, days, by=None, **details):
     db.commit()
 
 
+def _upgraded(db):
+    """What a start after the upgrade fills in, in its order (_run_lightweight_migrations)."""
+    known = po.fill_known_at_upgrade(db)
+    chosen = unproven_address.fill_at_upgrade(db)
+    db.commit()
+    return known, chosen
+
+
 def test_accounts_from_before_get_the_time_and_the_address_from_the_log(db, world, people):
     """bob's address changed in the time, cid's before it, dan's after an administrator gave him one, and eve's
     password was only ever her own."""
@@ -704,22 +692,23 @@ def test_accounts_from_before_get_the_time_and_the_address_from_the_log(db, worl
     _row(db, "email_change_confirmed", people.bob, 2, old_email="second@example.com", new_email=NEW)
     _row(db, "self_account_update", cid, 6, fields=["email"])
     _row(db, "self_account_update", dan, 3, fields=["email"])
-    dan.email_confirmed_at = datetime.utcnow() - timedelta(days=1)       # an administrator set or vouched for one since
+    dan.email_confirmed_at = datetime.utcnow() - timedelta(days=1)       # an administrator gave him one since
+    dan.email_confirmed_for = email_confirmation.mark_for(dan.email)
+    _row(db, "user_updated", dan, 1, by=ada.id, changes={"email": {"old": NEW, "new": dan.email}})
     _row(db, "self_account_update", eve, 3, fields=["email"])
     db.commit()
-    assert po.fill_known_at_upgrade(db) == 3
-    db.commit()
-    noted = {u.username: (u.password_known_since is not None, unproven_address.stands(u))
-             for u in db.query(m.User).all()}
-    assert noted == {"ada": (False, False), "carol": (False, False), "eve": (False, False), "bob": (True, True),
-                     "cid": (True, False), "dan": (True, False)}
+    assert _upgraded(db) == (3, 3)
+    noted = {u.username: (u.password_known_since is not None, unproven_address.chosen_by_the_account(u),
+                          unproven_address.stands(u)) for u in db.query(m.User).all()}
+    assert noted == {"ada": (False, False, False), "carol": (False, False, False), "eve": (False, True, False),
+                     "bob": (True, True, True), "cid": (True, True, False), "dan": (True, False, False)}
     assert people.bob.email_unproven_before is None, "the first of the two moves did not name the address before"
 
 
 @pytest.mark.parametrize("again", [False, True], ids=["a password of their own", "and another set by somebody else"])
 def test_an_address_chosen_long_before_the_upgrade_is_asked_about_too(db, world, people, again):
-    """bob's moved in that time and cid's after it, both long over. dan has one an administrator gave him since, eve's
-    password was only ever her own, and fay's address is the one she began with."""
+    """bob's moved in that time and cid's after it, both long over, and eve's under a password that was only ever her
+    own. dan has one an administrator gave him since, and fay's address is the one she began with."""
     ada, bob = people.ada, people.bob
     cid, dan, eve, fay = (_user(db, name) for name in ("cid", "dan", "eve", "fay"))
     bob.email, bob.email_confirmed_at = NEW, None
@@ -734,13 +723,14 @@ def test_an_address_chosen_long_before_the_upgrade_is_asked_about_too(db, world,
             _row(db, "user_updated", person, 5, by=ada.id, changes={"password": True}, target_username=person.username)
             person.password_set_by_other_at = datetime.utcnow() - timedelta(days=5)
     dan.email_confirmed_at = datetime.utcnow() - timedelta(days=1)
+    dan.email_confirmed_for = email_confirmation.mark_for(dan.email)
     db.commit()
-    po.fill_known_at_upgrade(db)
-    db.commit()
-    assert {u.username for u in db.query(m.User).all() if unproven_address.chosen_by_the_account(u)} == {"bob", "cid"}
+    _upgraded(db)
+    assert {u.username for u in db.query(m.User).all() if unproven_address.chosen_by_the_account(u)} == {
+        "bob", "cid", "eve"}
     assert not any(unproven_address.stands(u) for u in db.query(m.User).all()), "a code still confirms, and links go on"
     asked = api._before_a_promotion(db, bob)
-    assert f"from {FIRST} to {bob.email}, by whoever was signed in to the account." in asked["address"]
+    assert asked["address"] == _moved("bob", FIRST, NEW, datetime.utcnow() - timedelta(days=58))
     assert asked["new_password"] == "needed"
     assert api._promotion_reset_destination(db, bob) is None
     assert api._promotion_reset_destination(db, fay)[0] == fay.email
@@ -756,6 +746,6 @@ def test_the_time_at_the_upgrade_is_the_first_of_a_row_with_no_14_days_between(d
         person.password_known_since, person.password_set_by_other_at = None, datetime.utcnow() - timedelta(days=again)
         person.password_set_by = ada.id
     db.commit()
-    po.fill_known_at_upgrade(db)
+    _upgraded(db)
     age = {u.username: round((datetime.utcnow() - u.password_known_since).total_seconds() / 86400) for u in (bob, cid)}
     assert age == {"bob": 40, "cid": 5}

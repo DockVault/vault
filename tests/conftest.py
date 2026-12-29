@@ -1488,6 +1488,8 @@ PERSONAL_SKIPS = {
     "tests/test_api_vault_groups.py::test_a_temporary_credential_is_told_none_and_changes_none":
         NO_TEMPORARY_CREDENTIALS,
     "tests/test_email_triggers.py::test_temp_credential_issued_delivered_to_owner": NO_TEMPORARY_CREDENTIALS,
+    "tests/test_ui_password_origin.py::test_what_was_added_goes_with_the_password_and_the_link_is_shown_again":
+        EMAIL_CHANGE_PINNED,
     "tests/test_ui_temp_creds_rights.py": NO_TEMPORARY_CREDENTIALS,
     "tests/test_ui_call_quality.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_call_quality_pages.py": CALLS_AND_ROOMS_PINNED,
@@ -2132,6 +2134,10 @@ PERSONAL_SKIPS = {
     "tests/test_sftp_versions_live.py::test_a_web_container_started_on_its_own_never_answers_that_sftp_is_off": NO_SFTP,
     "tests/test_sftp_versions_live.py::test_a_row_its_process_stopped_refreshing_counts_for_about_a_minute_only":
         NO_SFTP,
+    "tests/test_password_origin_live.py::test_no_link_goes_to_an_address_changed_while_somebody_else_knew_the_"
+    "password": EMAIL_CHANGE_PINNED,
+    "tests/test_password_origin_live.py::test_the_earlier_address_is_told_when_the_account_moves_its_own":
+        EMAIL_CHANGE_PINNED,
     "tests/test_password_reset.py::test_temp_credential_cannot_send_reset_link": NO_TEMPORARY_CREDENTIALS,
     "tests/test_temp_cred_admin_escalation.py::test_deactivated_temp_cred_is_401_on_dashboard":
         NO_TEMPORARY_CREDENTIALS,
@@ -2547,6 +2553,7 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_log_token_usage.py": "Settings, Log access",
     "tests/test_ui_notice_targets_live.py": "Settings",
     "tests/test_ui_password_origin.py": "Users",
+    "tests/test_ui_an_administrators_address_waits.py::test_the_users_page_says_so_and_asks_first": "Users",
     "tests/test_ui_password_policy_save.py": "Settings, Password policy",
     "tests/test_ui_password_rule_on_admin_forms.py": "Users",
     "tests/test_ui_person_erase.py": "Settings, erase a person",

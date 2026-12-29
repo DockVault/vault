@@ -584,15 +584,23 @@
             box.appendChild(cost);
             return box;
         }
+        box.append(...codeByEmail(email.address, 'us-email-confirm', renderAccount));
+        return box;
+    }
+
+    // The address an account holds, confirmed with a code sent to it: a button that sends one, and the field for it.
+    // ``id`` begins the ids of what is made here; ``done`` runs once the vault took the code. Used under Your account
+    // too, for an administrator's address (static/js/address-question.js).
+    function codeByEmail(address, id, done) {
         const send = _el('button', 'btn btn-secondary btn-sm', 'Send me a code');
         send.type = 'button';
-        send.id = 'us-email-confirm-send';
+        send.id = id + '-send';
         const row = _el('div', 'flex items-center gap-sm mt-sm');
-        row.id = 'us-email-confirm-row';
+        row.id = id + '-row';
         row.style.display = 'none';
         const code = document.createElement('input');
         code.type = 'text';
-        code.id = 'us-email-confirm-code';
+        code.id = id + '-code';
         code.className = 'form-input';
         code.autocomplete = 'off';                // read in the clear, and good for minutes
         code.inputMode = 'text';                  // letters and digits
@@ -603,7 +611,7 @@
         code.setAttribute('aria-label', 'The code sent to your email address');
         const confirm = _el('button', 'btn btn-primary btn-sm', 'Confirm');
         confirm.type = 'button';
-        confirm.id = 'us-email-confirm-submit';
+        confirm.id = id + '-submit';
         row.append(code, confirm);
         send.addEventListener('click', async () => {
             send.disabled = true;
@@ -611,7 +619,7 @@
                 await apiRequest('/users/me/email/confirmation/request', { method: 'POST' });
                 row.style.display = '';
                 send.textContent = 'Send another code';
-                showSuccess('A code was sent to ' + email.address + '.');
+                showSuccess('A code was sent to ' + address + '.');
                 code.focus();
             } catch (e) { showError((e && e.message) || 'The code could not be sent.'); }
             send.disabled = false;
@@ -623,15 +631,14 @@
             try {
                 await apiRequest('/users/me/email/confirmation', { method: 'POST', body: JSON.stringify({ code: typed }) });
                 showSuccess('Your email address is confirmed.');
-                renderAccount();
+                done();
                 return;
             } catch (e) { showError((e && e.message) || 'That code was not accepted.'); }
             confirm.disabled = false;
         };
         confirm.addEventListener('click', submit);
         code.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
-        box.append(send, row);
-        return box;
+        return [send, row];
     }
 
     function reset() {
@@ -645,6 +652,6 @@
     window.Sso = {
         available, takeReturn, reasonText, renderButtons, startSignIn, startQuiet, startLink, startTest, startConfirm, leaves,
         confirmers, resume,
-        unlinkConfirmed, renderAccount, reset, leaveToSignOut,
+        unlinkConfirmed, renderAccount, reset, leaveToSignOut, codeByEmail,
     };
 })();

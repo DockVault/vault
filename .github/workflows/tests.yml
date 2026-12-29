@@ -1071,7 +1071,8 @@ jobs:
           done
           VAULT_MAILPIT_URL=http://127.0.0.1:8025 VAULT_MAILPIT_SMTP_HOST=mailpit VAULT_MAILPIT_SMTP_PORT=1025 \
             python -m pytest --maxfail=5 --junitxml=mail-junit.xml \
-            tests/test_account_change_notices_live.py tests/test_api_mailpit_email.py \
+            tests/test_account_change_notices_live.py tests/test_an_administrators_address_waits_live.py \
+            tests/test_api_mailpit_email.py \
             tests/test_email_actions.py tests/test_email_locked_actions_live.py \
             tests/test_email_profiles.py tests/test_email_send_flow.py tests/test_email_triggers.py \
             tests/test_password_reset.py tests/test_ssh_key_provenance_live.py \
@@ -1079,7 +1080,8 @@ jobs:
             tests/test_ui_zk_passphrase_and_hold.py tests/test_zk_envelope_hold_live.py \
             tests/test_zk_notices_live.py
           python .github/scripts/tests_ran.py mail-junit.xml \
-            tests/test_account_change_notices_live.py tests/test_api_mailpit_email.py \
+            tests/test_account_change_notices_live.py tests/test_an_administrators_address_waits_live.py \
+            tests/test_api_mailpit_email.py \
             tests/test_email_actions.py tests/test_email_locked_actions_live.py \
             tests/test_email_profiles.py tests/test_email_send_flow.py tests/test_email_triggers.py \
             tests/test_password_reset.py tests/test_ssh_key_provenance_live.py \

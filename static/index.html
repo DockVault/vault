@@ -4283,6 +4283,8 @@
                                     </span>
                                     <p class="form-help us-row-note" id="us-email-kept" hidden>You sign in through your organisation, so only an administrator can change this address.</p>
                                 </div>
+                                <!-- An administrator's address, until confirmed (static/js/address-question.js). -->
+                                <div class="us-credential" id="us-email-waits" hidden></div>
                                 <form id="us-email-form" method="post" class="us-form us-credential" novalidate hidden>
                                     <div id="us-email-step">
                                         <div class="form-group">
@@ -5061,7 +5063,7 @@
     <script src="/static/js/person-card.js?h=7a9e7e277114c6a5" integrity="sha384-ep5+J3EUxqXp1aMBS6X4KPgL8Kk0we9OnF3d1ZoSNllvj25UNuI6vs4AaSWKHtpu"></script>
     <script src="/static/js/tables.js?h=dacc1f6b060f6fa9" integrity="sha384-2swfawYPb6nzue5KBnhYxUWKtpYxZ1WOjbyCyYMF/UFzXF8RC3YUxjidlwzuEJJM"></script>
     <script src="/static/js/passkeys.js?h=547ad88915ec7303" integrity="sha384-VHrYiRXscwPyUrbiiNcfOi5vAbC05lyxyLwugyTFFLuhOaiS1Ip2Hiva9stSXggd"></script>
-    <script src="/static/js/sso.js?h=a772f4f28ea3304d" integrity="sha384-p3L08o6jME1zk+1S/D6dVmzmzgula92+eDOi5//nZDiPnXBp7VbLH2veBulLDsfX"></script>
+    <script src="/static/js/sso.js?h=1945d82001e05845" integrity="sha384-GUXYIAHgWEWqC9qrHGxWYjBCU/sOD5ezolR5XMZcOo5xhgESdaJm6iqVaJSPqs4j"></script>
     <script src="/static/js/client_tasks.js?h=0ad67ced09a80f5d" integrity="sha384-CtZ87QmoD139iwcqcl4hlpWCveKaNu30AKg9O7/8kkCa/WZoteyGbKeoGi1q0uVh"></script>
     <script src="/static/js/client_task_views.js?h=df7a8caec3cf1d07" integrity="sha384-33qMrsPPHQeinmvZKbHUhBjJ8LyLlZ48mZGQH0NhKobYAOGJqRHyw6u/kTYWuQa0"></script>
     <script src="/static/js/client_task_admin.js?h=b78455fc4e87c691" integrity="sha384-t4RV/E6HxpHUSxcvn4DsjXrk+WYfE5TXgtaoC0gUOU7RT5j+biz/jRmI6Qe0vZKx"></script>
@@ -5073,7 +5075,7 @@
     <script src="/static/js/vault-receipts.js?h=e3d8bedf53152431" integrity="sha384-49i+31MVJDEF4g4Mzhht/b259eILh9fRxoArm2iSlmFckD/0LH93tVejJXapb3vJ"></script>
     <script src="/static/js/long-folder.js?h=aa0f1f6ff86e4819" integrity="sha384-qg8fb/huSBkjzmJgSQBtEZagH42J9sbtJaGnHq5tudDF/msuwt5Sibqdy55IY+LT"></script>
     <script src="/static/js/side-menu.js?h=e75b9b21a93d8bff" integrity="sha384-51ubIak9i/9PaoEiAcGoj6/Pi3kP7gyvtyqT2tMChfKuCrSQNitViVKE2Aq00w+8"></script>
-    <script src="/static/js/app.js?h=c461cbb7bd38ef08" integrity="sha384-xGHLt7047wi3bsUx//mcKSa6y1XRLzJnC2fFVCciNNfQvlwEVtnzBpWaqzzfXHY9"></script>
+    <script src="/static/js/app.js?h=5c67d661bd9ec57d" integrity="sha384-XGfWYb2exX1k2UvPfU640XQbAEfC2nDvoTlvQVkA523Tfq8jttqJxl5pAhirBFIX"></script>
     <script src="/static/js/between-vaults.js?h=646989e55487c019" integrity="sha384-ZGmJ5VSHwBkOWm3kEsqYqqzOEtdMp77oNPrs30LD7jX9ONvVm7//aT3lRoJHvwZw"></script>
     <script src="/static/js/follow.js?h=101a9446962b286c" integrity="sha384-EBqURpYrKGyXTnqDd+jkAA/sKq0KtUXvuaB76KvNJIEMMuxWAOs0nJ+A1hoJDcDn"></script>
     <script src="/static/js/dashboard-actions.js?h=cd1a46578e44c210" integrity="sha384-zRpGV45EwhBWKa1iUNjXUhE7s2gmyJXmlq4hSrpw5RjGMPXkE2fX81Q112WEO4AF"></script>
@@ -5095,12 +5097,13 @@
     <script src="/static/js/settings-integrity.js?h=2b0ad1f33cba6db6" integrity="sha384-KwrR8zy6bbZKSkrYTIrTS/5gTSla5S+aOnStl0P49rczTgP4hMD2O5tF7obi0+YX"></script>
     <script src="/static/js/settings-levels.js?h=52388be094f5dcc7" integrity="sha384-UjiL4JT13Memf1CIhQVbRiSyj7JcMO26c8OqIk/ltRKXwtS5UmitEMD2KgAwlAa9"></script>
     <script src="/static/js/settings-menu.js?h=64c12245b198a83c" integrity="sha384-ZMEiRbGYqDz467IynagW6m7MH+H4+qHdNMkmLAKLKxczCPaiivwasA8kZz8fYxU7"></script>
-    <script src="/static/js/notice-banner.js?h=e82cd645bb82c723" integrity="sha384-6CzWRbuCxyM8LRcyc3RzetfvGArrKXdDaQGQIYbMHWmpW20kyxOM2P2YjjvJuS+U"></script>
+    <script src="/static/js/notice-banner.js?h=ba433001d6795a0b" integrity="sha384-ukMwAdZ5WgvnJrzTjH6WRKwZWVysZ0J9nh1oFER4VlWKUWQ0+j8FaVUGHwvdb+lq"></script>
     <script src="/static/js/welcome-tour.js?h=b35bc500502edf7d" integrity="sha384-s1vFAFAu330PLi6jZ+eiWzxicEE3C72lkHBGWQH2ZlomQC8zbNJsBJxAlayvMvo5"></script>
     <script src="/static/js/account-menu.js?h=27e6d5a54dc0c5d5" integrity="sha384-J+bVpU3AxdU3p+P219ARIRMiIyj+RgFAxd61k5Zo18zFyl5T/+x2ZRKDiWce35E2"></script>
     <script src="/static/js/account-pages.js?h=4271a81b036fa276" integrity="sha384-QnGoGwNvonYOojOjD0+MeALjZLt8fInshOuF6rcHhpzNktaYCwSTTl/5mbFPL5co"></script>
     <!-- "Your account", its tabs and forms. -->
-    <script src="/static/js/account-window.js?h=d40b518fe1fc41d1" integrity="sha384-1AtRj+H8QdGqXJe7O+CISLnE5IIzSzzlBxa859VhC5utkLh+jsczwrkLCqlw7fQP"></script>
+    <script src="/static/js/address-question.js?h=005e79e782ead555" integrity="sha384-AF5554Lq1VWbalRBMadFQujvlD9PIbOTNo829BP+S89RxTFtTzDvQ5bYDMIkN7bJ"></script>
+    <script src="/static/js/account-window.js?h=bdcddb9fefc14d39" integrity="sha384-vc3bn+/BTTkmwRVpVXIC2GXi0vONy7eMkbNjN079DvdvxfhuTJtsKjPqszS5p/Ma"></script>
     <script src="/static/js/compliance.js?h=83e0fe757ad60697" integrity="sha384-g+D+dXrWBpeXh1fDbEoyVEgopWsXb4gWLjyvoR6hbmJ8A4fBvCxooHXVtUz3pnQ4"></script>
     <script src="/static/js/settings-decoys.js?h=6e0d60571e2cc57a" integrity="sha384-bg1gVx4sxXqGO9FmXWiXbCWSW1rGdLeWtfsJghbWzG2RtDj0pWl56lapj6kcBnB8"></script>
     <script src="/static/js/main-vault.js?h=cffe11bbac698c40" integrity="sha384-z/4Ru6xpjEDWwlc8idCg/8zrpmq6fxQ/rq7YVw9hhYPhsmZxUkv/1fo9Bmj98FW+"></script>

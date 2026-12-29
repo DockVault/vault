@@ -24,7 +24,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from app.api import api_server as api  # noqa: E402
-from app.core import email_actions  # noqa: E402
+from app.core import email_actions, unproven_address  # noqa: E402
 from app.core.models import (AccountInvitation, AdminGrant, AuditLog, CredentialChange,  # noqa: E402
                              PasswordResetToken, RoleEnum, SystemSetting, User)
 
@@ -77,6 +77,7 @@ def _forged_request():
 
 def _user(db, name, role=RoleEnum.ADMIN, email=None):
     u = User(username=name, email=email, password_hash="x", role=role, is_active=True, is_locked=False)
+    unproven_address.give(u)
     db.add(u)
     db.commit()
     return u

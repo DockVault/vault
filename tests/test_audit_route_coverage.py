@@ -138,6 +138,8 @@ NOT_RECORDED = {
         "the person's own display preference: the release they last opened Settings at, for its New marks",
     ("app/api/api_server.py", "POST /users/me/welcome-tour/seen"):
         "the person's own display preference: when they first closed the welcome tour",
+    ("app/api/api_server.py", "PUT /users/me/email/question"):
+        "the person answered the question whether the address on their account is theirs; confirming it is recorded",
     ("app/api/passkey_offer_router.py", "POST /users/me/passkeys/offer"):
         "says whether a passkey is offered and gives the offer's ticket; the passkey is recorded when it is made",
     ("app/api/passkey_offer_router.py", "PUT /users/me/passkeys/offer"):

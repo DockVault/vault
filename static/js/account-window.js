@@ -430,6 +430,7 @@
         currentUser.email = user.email || null;
         if (window.PersonCard) PersonCard.forget(currentUser.id);
         el('us-email-display').textContent = user.email || 'Not set';
+        if (window.AddressQuestion) AddressQuestion.draw(user);
     }
 
     function saveEmail(e) {
@@ -694,6 +695,9 @@
                 if (me[field] !== undefined && !AccountSaves.changedSince(field, asked)) currentUser[field] = me[field];
             });
         drawLines();
+        if (window.AddressQuestion && !temporary && !AccountSaves.changedSince('email', asked)) {
+            AddressQuestion.draw(me);
+        }
         if (!kept) {
             drawSwitches();
             taken(SWITCHES.map(([id]) => el(id)));

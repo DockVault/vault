@@ -1,6 +1,7 @@
 """A promotion that takes back a password somebody else knew, and the link of it shown again, beside what happens to the
 account in the same moment. On a real PostgreSQL in a throwaway container (docker). Offline and without a second person:
 test_password_known_by_others.py."""
+import asyncio
 import uuid
 from datetime import datetime, timedelta
 
@@ -11,7 +12,7 @@ from sqlalchemy import text
 from test_judged_after_the_wait_pg import _role, _turn_of, promoting, sessions  # noqa: F401 -- fixtures, by name
 from test_two_at_once_pg import _at_once, _bare, _person, _request, engine  # noqa: F401
 from app.api import api_server as api
-from app.core import models as m, password_origin
+from app.core import models as m, password_origin, unproven_address
 from app.core.session_hash_utils import hash_session_token
 
 pytestmark = [pytest.mark.unit, pytest.mark.docker]
@@ -102,17 +103,61 @@ def test_a_temporary_credential_asked_for_as_they_are_promoted_is_not_made(sessi
 
 
 @pytest.mark.parametrize("route", ["PATCH", "PUT", "PATCH role", "approval"])
+@pytest.mark.parametrize("meanwhile", ["the account moved it", "nothing"])
 def test_an_address_the_account_moves_as_they_are_promoted_gets_no_link(sessions, engine, account, route,  # noqa: F811
-                                                                        monkeypatch):
-    """Where the link goes is read after the promotion. Mutation: whose the address is not asked there."""
+                                                                        meanwhile, monkeypatch):
+    """Where the link goes is read after the promotion, and whether the address waits from then on is judged with the
+    turn held. Mutation: whose the address is not asked, or not read again: the next link goes there."""
     who, by, *_ = account
+    with sessions() as db:
+        unproven_address.give(db.get(m.User, who))
+        db.commit()
     sent = []
     monkeypatch.setattr(api, "_smtp_configured", lambda db: True)
     monkeypatch.setattr(api, "_mint_and_send_reset", lambda *a, **k: sent.append(k["to"]) or True)
+    moved = meanwhile != "nothing"
     said = _at_once(sessions, engine, _turn_of(who), _role(route, who, "admin", by), then=lambda on: on.execute(text(
-        f"UPDATE users SET email = '{who.hex}@new.example', email_unproven_at = :now, email_unproven_before = email "
-        f"WHERE id = '{who}'"), {"now": datetime.utcnow()}))
-    assert said == ["admin"] and sent == []
+        f"UPDATE users SET email = '{who.hex}@new.example', email_by_account_at = :now, email_unproven_at = :now, "
+        f"email_unproven_before = email, email_given_for = NULL WHERE id = '{who}'"),
+        {"now": datetime.utcnow()}) if moved else None)
+    with sessions() as db:
+        assert unproven_address.no_link_by_mail(db.get(m.User, who)) is moved
+        assert (said, len(sent)) == (["admin"], 0 if moved else 1)
+
+
+@pytest.mark.parametrize("meanwhile", ["made an administrator", "nothing"])
+def test_a_link_asked_for_by_mail_as_they_are_promoted_is_not_sent(sessions, engine, account, meanwhile,  # noqa: F811
+                                                                   monkeypatch):
+    """"Forgot your password?" reads the account in its turn, which the promotion holds. Mutation: read before it: the
+    link goes to an address that gets none once they are an administrator, and opens the account."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from app.core import database
+    who, *_ = account
+    with sessions() as db:                                  # moved long ago, with a password of their own since
+        user = db.get(m.User, who)
+        user.password_set_by_other_at = user.password_known_since = None
+        unproven_address.change_by_the_account(user, f"{who.hex}@new.example")
+        db.commit()
+    sent = []
+    monkeypatch.setattr(api, "_mint_and_send_reset", lambda *a, **k: sent.append(k["to"]) or True)
+    monkeypatch.setattr(api, "threading", SimpleNamespace(
+        Thread=lambda target, daemon: SimpleNamespace(start=target)))
+
+    async def forgotten(db):
+        @contextmanager
+        def context():
+            yield db
+        monkeypatch.setattr(database, "get_db_context", context)
+        await asyncio.to_thread(api._mint_and_send_reset_async, who, "https://vault.example.com")
+        return "answered"
+
+    def promoted(on):
+        if meanwhile != "nothing":
+            on.execute(text(f"UPDATE users SET role = 'ADMIN', email_waits_from = :now WHERE id = '{who}'"),
+                       {"now": datetime.utcnow()})
+    assert _at_once(sessions, engine, _turn_of(who), forgotten, then=promoted) == ["answered"]
+    assert sent == ([] if meanwhile != "nothing" else [f"{who.hex}@new.example"])
 
 
 @pytest.mark.parametrize("meanwhile", ["used", "signed in", "nothing"])
@@ -150,18 +195,32 @@ def test_a_link_used_as_it_is_asked_for_again_is_not_made_again(sessions, engine
 
 
 def test_the_upgrade_reads_since_when_from_the_log(sessions, engine, account):  # noqa: F811
-    """As a start on an earlier release's database, in one transaction that is not kept: when the time began, and the
-    address the account changed in it. The start after that reads nothing again."""
-    who, _by, *_ = account
+    """As a start on an earlier release's database, in one transaction that is not kept: when the time began, the
+    address the account changed to in it, and from when an administrator who did that gets no links there. The start
+    after that reads nothing again."""
+    who, by, *_ = account
     with sessions() as db:
-        db.execute(text("ALTER TABLE users DROP COLUMN password_known_since"))
-        user = db.query(m.User.password_set_by_other_at, m.User.email).filter(m.User.id == who).one()
-        db.add(m.AuditLog(user_id=who, action="email_change_confirmed", status="success", timestamp=datetime.utcnow(),
-                          details={"old_email": "first@example.com", "new_email": user.email}))
+        db.execute(text("ALTER TABLE users DROP COLUMN password_known_since, DROP COLUMN email_given_for, "
+                        "DROP COLUMN email_by_account_at, DROP COLUMN email_waits_from, "
+                        "DROP COLUMN email_waits_told_at"))
+        at, address = db.query(m.User.password_set_by_other_at, m.User.email).filter(m.User.id == who).one()
+        changed = datetime.utcnow()
+        db.add(m.AuditLog(user_id=who, action="email_change_confirmed", status="success", timestamp=changed,
+                          details={"old_email": "first@example.com", "new_email": address}))
+        db.add(m.AuditLog(user_id=by, resource_id=str(by), action="email_change_confirmed", status="success",
+                          timestamp=changed - timedelta(days=9),
+                          details={"old_email": "theirs@example.com", "new_email": f"{by.hex}@new.example"}))
+        db.execute(text(f"UPDATE users SET email = '{by.hex}@new.example' WHERE id = '{by}'"))
+        db.query(m.AdminGrant).filter(m.AdminGrant.user_id == by).delete()
+        db.add(m.AdminGrant(user_id=by, granted_at=changed - timedelta(days=5), granted_by_name="somebody"))
         db.flush()
         assert password_origin.add_known_column_once(db) >= 1
-        now = db.query(m.User.password_known_since, m.User.email_unproven_at, m.User.email_unproven_before).filter(
-            m.User.id == who).one()
-        assert now[0] == user.password_set_by_other_at and now[1] is not None and now[2] == "first@example.com"
-        assert password_origin.add_known_column_once(db) is None
+        assert unproven_address.add_columns_once(db) >= 2
+        names = (m.User.password_known_since, m.User.email_by_account_at, m.User.email_unproven_at,
+                 m.User.email_unproven_before, m.User.email_waits_from)
+        assert db.query(*names).filter(m.User.id == who).one() == (at, changed, changed, "first@example.com", None)
+        _known, moved, _unproven, before, waits = db.query(*names).filter(m.User.id == by).one()
+        assert (moved, before) == (changed - timedelta(days=9), "theirs@example.com")
+        assert timedelta(days=13) < waits - changed < timedelta(days=15)
+        assert password_origin.add_known_column_once(db) is None and unproven_address.add_columns_once(db) is None
         db.rollback()

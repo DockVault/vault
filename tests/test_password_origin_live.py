@@ -140,12 +140,15 @@ def test_no_link_goes_to_an_address_changed_while_somebody_else_knew_the_passwor
     """The earlier address is told of the change; the administrator is handed the link, and gets it again until it is
     used. "Forgot password" answers as it answers everybody and sends nothing."""
     chosen_by_its_maker(admin, uma)
+    held = admin.get("/settings").json()["password_reset_enabled"]
     first, moved = uma["email"], f"moved-{uma['_username']}@example.com"
     r = signed_in(uma).patch("/users/me", json={"email": moved, "current_password": uma["_password"]})
     assert r.status_code == 200, r.text
     with mail_sink(admin) as real:
+        admin.put("/settings", json={"password_reset_enabled": True})
         asked = [requests.post(f"{BASE_URL}/auth/forgot-password", json={"identifier": who}, timeout=20)
                  for who in (uma["_username"], "nobody-" + uma["_username"])]
+        admin.put("/settings", json={"password_reset_enabled": held})
         assert asked[0].status_code == asked[1].status_code == 202 and asked[0].json() == asked[1].json()
         asked = admin.get(f"/users/{uma['id']}/promotion").json()
         assert asked["address"].count(moved) == 1 and asked["new_password"] == "needed", asked

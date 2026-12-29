@@ -591,6 +591,9 @@ class AuthService:
             from app.core import credential_changes, email_confirmation
             email_confirmation.confirm(user)
             user.made_as = credential_changes.made_as(self.db, created_by, credential_changes.utcnow())
+        # An administrator wrote the address, or whoever set the server up; or a user who manages users.
+        from app.core import unproven_address
+        unproven_address.give(user, by=self.db.get(User, created_by) if created_by is not None else None)
         
         self.db.add(user)
         self.db.flush()

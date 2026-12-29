@@ -33,6 +33,7 @@ from app.core import credential_changes as cc  # noqa: E402
 from app.core import endpoint_permissions as ep  # noqa: E402
 from app.core import password_origin as po  # noqa: E402
 from app.core import password_reset  # noqa: E402
+from app.core import unproven_address  # noqa: E402
 from app.core.models import (AdminGrant, AuditLog, PasswordResetToken, RoleEnum, User)
 from app.core.security import hash_password, verify_password  # noqa: E402
 
@@ -86,9 +87,10 @@ def world(monkeypatch):
 
 
 def _user(db, name, role=RoleEnum.USER):
-    """An account holding the password OLD, as its own."""
+    """An account holding the password OLD, as its own, at an address an administrator gave it."""
     u = User(username=name, email=f"{name}@example.com", password_hash=hash_password(OLD), role=role,
              is_active=True, is_locked=False)
+    unproven_address.give(u)
     db.add(u)
     db.commit()
     ep.grant_default_permissions_for_role(str(u.id), role, db)

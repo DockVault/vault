@@ -97,7 +97,8 @@ def test_what_was_added_goes_with_the_password_and_the_link_is_shown_again(page:
         _login(page, admin_creds["username"], admin_creds["password"])
         confirm = _ask(page, bob)
         # A line of its own, and the first.
-        expect(confirm.locator(".promotion-question > p").first).to_contain_text(f"was changed from {first} to {moved}")
+        expect(confirm.locator(".promotion-question > p").first).to_contain_text(
+            f"changed the email address from {first} to {moved} themselves on")
         expect(confirm).to_contain_text("You get a link here to choose a new one")
         expect(confirm).to_contain_text('SSH key "old laptop"')
         expect(confirm.get_by_label("Remove them too")).to_be_checked()
@@ -181,11 +182,12 @@ def test_a_password_of_their_own_may_stay_where_the_tick_is_taken_away(page: Pag
 
 MUCH = {
     "new_password": "needed",
-    "why": "This is needed: whoever was signed in to the account changed its email address.",
+    "why": "This is needed: the email address was changed from the account itself, by a.rather.long.name or by "
+           "somebody else who knew the password.",
     "link": "You get a link here to choose a new one, and give it to them in person.",
-    "address": "The email address was changed from a.rather.long.name@first-company.example to "
-               "another.rather.long.name@second-company.example on December 20, 2026, by whoever was signed in to the "
-               "account. Ask them if it is theirs.",
+    "address": "a.rather.long.name changed the email address from a.rather.long.name@first-company.example to "
+               "another.rather.long.name@second-company.example themselves on December 20, 2026. No link is sent "
+               "there. Ask a.rather.long.name if that was them.",
     "added": [{"kind": "ssh_key", "id": f"s-{n}",
                "says": f'SSH key "a laptop with a long name {n}" (December 2{n}, 2026)'} for n in range(4)],
     "older": [{"kind": "ssh_key", "id": f"o-{n}", "says": f'SSH key "an older laptop {n}" (June 1{n}, 2026)'}

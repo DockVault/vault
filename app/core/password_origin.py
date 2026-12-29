@@ -448,18 +448,17 @@ def add_ended_column_once(db, now: Optional[datetime] = None) -> Optional[int]:
 
 # --------------------------------------------------------------------------- since when, at the upgrade
 
-def _known_from_audit(db, *, first: bool = False) -> dict:
+def _known_from_audit(db) -> dict:
     """{account id (str): since when somebody else may have known its password}, as known_since means it, from the
     audit rows in the table: from the first password somebody else set, with no ENDED_WINDOW_DAYS of the person's own
-    between it and the next one. ``first``: from the first such password of all, whatever came between."""
+    between it and the next one."""
     since, ended = {}, {}
     for account, kind, _setter, when in _events(db, _ACTIONS + ("password_reset_at_promotion",)):
         if when is None:
             continue
         if kind != OTHER:
             ended.setdefault(account, when)
-        elif account not in since or (
-                not first and when - ended.get(account, when) > timedelta(days=ENDED_WINDOW_DAYS)):
+        elif account not in since or when - ended.get(account, when) > timedelta(days=ENDED_WINDOW_DAYS):
             since[account] = when
         if kind == OTHER:
             ended.pop(account, None)
@@ -469,48 +468,26 @@ def _known_from_audit(db, *, first: bool = False) -> dict:
 def fill_known_at_upgrade(db, now: Optional[datetime] = None) -> int:
     """For each account whose password somebody else set, or lately had set, before the vault kept since when: the time
     the audit rows give, else the time that password was set, else the account's beginning. In the caller's
-    transaction; returns how many accounts got a time.
-
-    And where the rows show that the account changed its own address in that time, and that nobody else gave it an
-    address since (which confirms it, email_confirmation), that is noted as app/core/unproven_address.py notes it from
-    now on, with the address before where the row names it. An address the account changed to when that time was over,
-    or whose time is over by now, is noted as one it chose (unproven_address.chosen_by_the_account)."""
-    from app.core.models import AuditLog, User
-    audit, moved, last = _known_from_audit(db), {}, {}
-    for account, action, details, when in (
-            db.query(AuditLog.user_id, AuditLog.action, AuditLog.details, AuditLog.timestamp)
-            .filter(AuditLog.action.in_(("self_account_update", "email_change_confirmed", "email_confirmed")),
-                    AuditLog.status == "success", AuditLog.user_id.isnot(None), AuditLog.timestamp.isnot(None))
-            .order_by(AuditLog.timestamp, AuditLog.id).yield_per(2000)):
-        details = details if isinstance(details, dict) else {}
-        if action == "email_change_confirmed" or "email" in (details.get("fields") or []):
-            moved.setdefault(account, []).append((when, details.get("old_email")))
-            last[account] = when
-        elif action == "email_confirmed" and details.get("method") == "code":
-            last[account] = when                            # their own word for it: it tells no more than the change
-    filled = 0
-    for user in db.query(User).filter(User.password_set_by_other_at.isnot(None)
-                                      | User.password_set_by_other_ended_at.isnot(None)).all():
+    transaction; returns how many accounts got a time. Reads these columns alone: at the upgrade some that the accounts
+    have by now are only added after it (app/core/unproven_address.py)."""
+    from types import SimpleNamespace
+    from app.core.models import User
+    db.flush()
+    audit, filled = _known_from_audit(db), []
+    names = ("id", "created_at", "password_hash", "password_nobody_knows", "password_set_by",
+             "password_set_by_other_at", "password_set_by_other_ended_at")
+    for row in db.query(*(getattr(User, name) for name in names)).filter(
+            User.password_set_by_other_at.isnot(None) | User.password_set_by_other_ended_at.isnot(None)).all():
+        user = SimpleNamespace(**dict(zip(names, row)))
         random_only = nobody_knows(user) and user.password_set_by_other_ended_at is None
         if random_only or not (is_set_by_other(user) or lately_set_by_other(user, now)):
             continue
-        shown = audit.get(str(user.id)) or user.password_set_by_other_at
-        user.password_known_since = shown or user.created_at
-        filled += 1
-        own = [move for move in moved.get(user.id, ()) if shown is not None and move[0] >= shown]
-        if own and (user.email_confirmed_at is None or user.email_confirmed_at <= last[user.id]):
-            user.email_unproven_at, user.email_unproven_before = own[-1][0], own[0][1]
-    first = _known_from_audit(db, first=True)
-    for account, moves in moved.items():
-        user, shown = db.get(User, account), first.get(str(account))
-        if user is None or shown is None or not user.email or user.email_unproven_at is not None:
-            continue
-        own = [move for move in moves if move[0] >= shown]
-        if (own and (own[0][1] or "").lower() != user.email.lower()
-                and (user.email_confirmed_at is None or user.email_confirmed_at <= last[account])):
-            user.email_unproven_before = own[0][1] or ""
-    db.flush()
-    return filled
+        filled.append({"id": user.id, "password_known_since":
+                       audit.get(str(user.id)) or user.password_set_by_other_at or user.created_at})
+    for start in range(0, len(filled), 1000):
+        db.bulk_update_mappings(User, filled[start:start + 1000])
+    db.expire_all()
+    return len(filled)
 
 
 def known_column_exists(db) -> bool:
@@ -521,7 +498,7 @@ def known_column_exists(db) -> bool:
 
 def add_known_column_once(db, now: Optional[datetime] = None) -> Optional[int]:
     """As add_ended_column_once, for ``users.password_known_since`` (fill_known_at_upgrade), after that one, whose
-    column the filling reads, and after the two columns of app/core/unproven_address.py."""
+    column the filling reads."""
     if known_column_exists(db):
         return None
     db.execute(text("SET LOCAL lock_timeout = 0"))

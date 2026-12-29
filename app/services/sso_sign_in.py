@@ -756,6 +756,8 @@ def _create_account(db, row, answer: ProviderAnswer, policy: dict):
                 failed_login_attempts=0, sftp_enabled=True, sso_only=sso_only, sftp_password_auth=not sso_only,
                 sftp_password_off_by_admin=sso_only)        # by the provider's rule (app/core/sftp_switches.py)
     _password_is_nobodys(user, now)
+    from app.core import unproven_address
+    unproven_address.give(user)                 # the organisation's word, verified by its provider
     db.add(user)
     try:
         db.flush()
@@ -1093,6 +1095,8 @@ def accept_invitation(db, row, answer: ProviderAnswer, invitation_id, *, usernam
         # the provider's word, not the vault's, and stays unconfirmed.
         from app.core import email_confirmation
         email_confirmation.confirm(user, now=now)
+    from app.core import unproven_address
+    unproven_address.give(user)                 # the administrator's word, or the organisation's
     db.add(user)
     try:
         db.flush()             # surfaces a username or address taken meanwhile before the invitation is claimed

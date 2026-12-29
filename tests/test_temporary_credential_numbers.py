@@ -114,7 +114,8 @@ def test_the_owners_address_is_left_out_for_a_temporary_credential(db, monkeypat
     assert run_coroutine(api.get_user_permissions(ada.id, current_user=ada, db=db)).email == "ada@example.com"
     _as_temporary(ada)
     body = json.loads(run_coroutine(api.get_current_user_info(current_user=ada, db=db)).body)
-    assert set(api.OWNER_ADDRESS) == {"email", "email_confirmed"} and not set(api.OWNER_ADDRESS) & set(body)
+    assert set(api.OWNER_ADDRESS) == {"email", "email_confirmed", "email_waits"}
+    assert not set(api.OWNER_ADDRESS) & set(body)
     held = run_coroutine(api.get_user_permissions(ada.id, current_user=ada, db=db))
     assert held.email is None and held.granted_groups == ["VAULT_VIEW"], "what the page draws its buttons from stays"
 

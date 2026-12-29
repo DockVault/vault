@@ -29,7 +29,7 @@ set_bare_api_env()
 
 import _schema_0_33_5 as older  # noqa: E402
 from app.core import models as m  # noqa: E402
-from app.core import password_origin  # noqa: E402
+from app.core import password_origin, unproven_address  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -58,19 +58,21 @@ def _start():
 def _start_statements() -> list:
     """The statements the start's migrations hold: the literals inside _run_lightweight_migrations, the
     module-level statements it names (AUDIT_ROW_COLUMNS_DDL), and the users' columns it adds through
-    password_origin.add_columns_once, add_ended_column_once and add_known_column_once."""
+    password_origin.add_columns_once, add_ended_column_once and add_known_column_once, and through
+    unproven_address.add_columns_once."""
     tree, func = _start()
     named = {n.id for n in ast.walk(func) if isinstance(n, ast.Name)}
     out = _strings(func)
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in named for t in node.targets):
             out += _strings(node.value)
-    called = {n.func.attr for n in ast.walk(func) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-              and getattr(n.func.value, "id", "") == "password_origin"}
-    for helper, statement in (("add_columns_once", password_origin.COLUMNS_DDL),
-                              ("add_ended_column_once", password_origin.ENDED_DDL),
-                              ("add_known_column_once", password_origin.KNOWN_DDL)):
-        if helper in called:
+    called = {(getattr(n.func.value, "id", ""), n.func.attr) for n in ast.walk(func)
+              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)}
+    for module, helper, statement in (("password_origin", "add_columns_once", password_origin.COLUMNS_DDL),
+                                      ("password_origin", "add_ended_column_once", password_origin.ENDED_DDL),
+                                      ("password_origin", "add_known_column_once", password_origin.KNOWN_DDL),
+                                      ("unproven_address", "add_columns_once", unproven_address.DDL)):
+        if (module, helper) in called:
             out.append(statement)
     return out
 
@@ -111,7 +113,7 @@ def test_the_guard_sees_the_columns_it_is_about():
                    ("credential_changes", "envelope_released_at"),
                    ("user_keypairs", "registered_after_admin_change"), ("vaults", "rotation_owed_epoch"),
                    ("audit_logs", "case_id"), ("users", "password_set_by_other_at"),
-                   ("users", "password_set_by_other_ended_at")):
+                   ("users", "password_set_by_other_ended_at"), ("users", "email_waits_from")):
         assert column in new and column in _added_at_start(), column
     for column in ("asked_after_password", "asked_told_at"):        # a table of 0.36.0, with columns from after it
         assert ("webauthn_credentials", column) in _added_at_start(), column
@@ -173,6 +175,8 @@ def test_the_start_runs_what_the_guard_reads():
     assert "AUDIT_ROW_COLUMNS_DDL" in body and "password_origin.add_columns_once(db)" in body
     assert "password_origin.add_ended_column_once(db)" in body
     assert "password_origin.add_known_column_once(db)" in body
+    assert "unproven_address.add_columns_once(db)" in body
+    assert "db.execute(text(DDL))" in Path(unproven_address.__file__).read_text(encoding="utf-8")
     helpers = Path(password_origin.__file__).read_text(encoding="utf-8")
     assert "db.execute(text(COLUMNS_DDL))" in helpers and "db.execute(text(ENDED_DDL))" in helpers
 
