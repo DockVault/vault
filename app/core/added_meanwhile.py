@@ -70,6 +70,19 @@ def found(db, user, since: datetime) -> List[Added]:
                      i.linked_at) for i, p in linked])
 
 
+def of_the_time_before(db, user) -> List[Added]:
+    """What came to the account while somebody else may have known its password and is still there, once that time is
+    over (password_origin.known_since says None): until 14 days after the person's first password of their own."""
+    from datetime import timedelta
+    from app.core import password_origin
+    since = getattr(user, "password_known_since", None)
+    ended = getattr(user, "password_set_by_other_ended_at", None)
+    if since is None or ended is None or password_origin.known_since(user) is not None:
+        return []
+    until = ended + timedelta(days=password_origin.ENDED_WINDOW_DAYS)
+    return [one for one in found(db, user, since) if one.at is None or one.at <= until]
+
+
 def hold(db, user) -> None:
     """The rows a removal writes, locked before the account's sessions end, in the order the ends of a device and of a
     credential take them (app/services/sign_in.py, the order of the locks): the account's, its devices', its temporary

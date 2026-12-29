@@ -9648,11 +9648,15 @@ def _take_back_password_at_promotion(db, user, *, by, remove_added: bool = True)
 
 def _promotion_reset_destination(db, user):
     """Where the link of a promotion is mailed: the address the account holds, or None where whoever promotes gets the
-    link to hand over. None too in the 14 days after an administrator changed that address, when "Forgot your
-    password?" goes to the one before: that one may be mistyped, or never have been the person's, and the link is one
-    to an administrator's account. Handing it over gives an administrator nothing they lack: whoever promotes could
+    link to hand over. None too for an address the account itself changed to (app/core/unproven_address.py
+    chosen_by_the_account), and in the 14 days after an administrator changed it, when "Forgot your password?" goes to
+    the one before: that one may be mistyped, or never have been the person's, and the link is one to an
+    administrator's account. Handing it over gives an administrator nothing they lack: whoever promotes could
     have set the password instead, and one chosen with a link that somebody was handed counts as set by them
     (app/core/password_origin.py)."""
+    from app.core import unproven_address
+    if unproven_address.chosen_by_the_account(user):
+        return None
     destination = _self_service_reset_destination(db, user)
     return destination if destination is not None and destination[0] and not destination[1] else None
 
@@ -9666,18 +9670,26 @@ def _before_a_promotion(db, user) -> dict:
     from app.core import credential_changes as cc
     name, address = user.username, (user.email or "").strip()
     moved = ""
-    if unproven_address.stands(user):
+    if unproven_address.chosen_by_the_account(user):
         before = (user.email_unproven_before or "").strip()
         moved = ((f"The email address on the account was changed from {before} to {address or 'none'}" if before else
                   f"The email address {address} was put on the account")
-                 + f" on {_cc_date(user.email_unproven_at)}, from the account itself, when somebody else may have "
-                 "known its password.")
+                 + (f" on {_cc_date(user.email_unproven_at)}, from the account itself, when somebody else may have "
+                    "known its password." if unproven_address.stands(user) else " by whoever was signed in to it."))
     since = password_origin.known_since(user)
     held = password_origin.is_set_by_other(user)
     if not held and not password_origin.lately_set_by_other(user):
-        return {"password_reset": False, "added": [], "says": moved and (
-            f"{moved} Ask {name} if it is theirs. A link from \"Forgot your password?\" is sent there only after they "
-            "confirm the address under Your account.")}
+        said = [f"{moved} Ask {name} if it is theirs."] if moved else []
+        if unproven_address.stands(user):
+            said.append("A link from \"Forgot your password?\" is sent there only after they confirm the address under "
+                        "Your account.")
+        # Their own password for longer than the 14 days stays, and so does what was added before: named, not removed.
+        older = added_meanwhile.of_the_time_before(db, user)
+        if older:
+            said.append(f"Added to the account when somebody else may have known its password, and still there: "
+                        f"{added_meanwhile.said(older)}. Ask {name} if all of it is theirs. If not, remove it from the "
+                        "account first.")
+        return {"password_reset": False, "added": [], "says": " ".join(said)}
     by = (db.query(User.username).filter(User.id == user.password_set_by).scalar()
           if user.password_set_by is not None else None) or "someone else"
     reset = f"Making {name} an administrator makes {{}} password unusable and signs them out everywhere."

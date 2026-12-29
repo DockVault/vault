@@ -186,7 +186,8 @@ def test_a_promotion_after_a_corrected_address_hands_the_link_over(db, world, pe
         _patch(db, people.ada, people.bob, email=right)
         db.refresh(people.bob)
         says = api._before_a_promotion(db, people.bob)["says"]
-        assert f"from {FIRST} to {right} on " in says and "which of the two belongs to bob. So no email is sent." in says
+        assert f"from {FIRST} to {right} on " in says
+        assert "which of the two belongs to bob. So no email is sent." in says
         answer = _answer(PROMOTE[route](db, people.carol, people.bob))
     assert world.sent == [] and answer["emailed"] is False and answer["reset_link"]
     assert admin_grants.of(db, [people.bob.id])[people.bob.id].link_shown_at is not None
@@ -245,6 +246,43 @@ def test_an_administrators_account_waits_until_the_person_confirms_the_address(d
     assert api._self_service_reset_destination(db, bob) is None
     confirm()                                   # confirmed already, and asked for again now that it says something
     assert api._self_service_reset_destination(db, bob) == (NEW, "") and [r["email"] for r in seen] == [NEW, NEW]
+
+
+@pytest.mark.parametrize("before", [FIRST, None], ids=["another before", "none before"])
+@pytest.mark.parametrize("when", ["in that time, confirmed later", "after it"])
+def test_a_promotion_asks_of_an_address_the_account_chose_long_ago_too(db, world, people, before, when):
+    """After the 14 days an address is the account's own word, and "Forgot your password?" goes there. The question
+    names the one before all the same, and with a password somebody else set again the link is handed over."""
+    bob = people.bob
+    bob.email = before
+    db.commit()
+    if when == "after it":
+        _his_own_since(db, bob, days=15)
+        _own_address(db, bob, NEW)
+    else:
+        _own_address(db, bob, NEW)
+        _his_own_since(db, bob, days=15)
+        unproven_address.proven_by_the_person(bob)
+        db.commit()
+    assert not unproven_address.stands(bob) and api._self_service_reset_destination(db, bob) == (NEW, "")
+    asked = api._before_a_promotion(db, bob)
+    assert asked["password_reset"] is False and asked["says"] == (
+        (f"The email address on the account was changed from {FIRST} to {NEW}" if before else
+         f"The email address {NEW} was put on the account")
+        + " by whoever was signed in to it. Ask bob if it is theirs.")
+    _set_by(db, bob, people.ada)
+    assert "So no email is sent. You get the link" in api._before_a_promotion(db, bob)["says"]
+    answer = _answer(_patch(db, people.carol, bob, role=ADMIN))
+    assert world.sent == [] and answer["reset_link"]
+    bob.email = "bob@third.example"
+    assert not unproven_address.chosen_by_the_account(bob)
+
+
+def test_of_an_account_whose_password_was_only_ever_its_own_nothing_is_noted(db, world):
+    eve = _user(db, "eve")
+    _own_address(db, eve, NEW)
+    assert not unproven_address.chosen_by_the_account(eve)
+    assert api._before_a_promotion(db, eve) == {"password_reset": False, "added": [], "says": ""}
 
 
 def test_an_administrator_cannot_send_a_link_there(db, world, people, monkeypatch):
@@ -401,6 +439,29 @@ def test_what_was_added_in_that_time_goes_with_the_password_and_the_rest_stays(d
     for words in (said, note.replace("&quot;", '"')):
         assert "were added while somebody else may have known your password, and were removed: " in words
         assert all(one["says"] in words for one in asked) and "Add again what is yours." in words
+
+
+def test_what_was_added_in_a_time_long_over_is_named_and_stays(db, world, people):
+    """Made an administrator a month after the account was made: the password is the person's own by then, and so is
+    what they added later. What came before is named, for the administrator to ask about."""
+    bob = people.bob
+    early = _add(db, bob, datetime.utcnow() - timedelta(hours=2), "early")
+    _his_own_since(db, bob, days=0)
+    for table, column in ((m.WebAuthnCredential, "created_at"), (m.UserSSHKey, "created_at"), (m.Device, "created_at"),
+                          (m.TemporaryCredential, "created_at"), (m.ExternalIdentity, "linked_at")):
+        db.query(table).update({column: datetime.utcnow() - timedelta(days=30, hours=2)})
+    bob.password_known_since = datetime.utcnow() - timedelta(days=31)
+    bob.password_set_by_other_ended_at = datetime.utcnow() - timedelta(days=30)
+    db.commit()
+    late = _add(db, bob, datetime.utcnow() - timedelta(days=2), "late")
+    asked = api._before_a_promotion(db, bob)
+    assert asked["password_reset"] is False and asked["added"] == []
+    assert asked["says"].startswith("Added to the account when somebody else may have known its password, and still "
+                                    'there: passkey "early key" (')
+    assert "late" not in asked["says"] and asked["says"].endswith(
+        "Ask bob if all of it is theirs. If not, remove it from the account first.")
+    _patch(db, people.carol, bob, role=ADMIN)
+    assert _there(db, bob) == set(early.items()) | set(late.items())
 
 
 @pytest.mark.parametrize("route", sorted(PROMOTE))
