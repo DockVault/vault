@@ -1019,6 +1019,27 @@ out(it.closed);""")
     assert len(closed) == 1 and 1500 <= closed[0] <= 2000, closed
 
 
+@pytest.mark.parametrize("name", [
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36 "
+    "Edg/151.0.0.0",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 "
+    "Safari/605.1.15",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/153.0 "
+    "Mobile/15E148 Safari/605.1.15",
+], ids=["Chrome", "Edge", "Safari", "Firefox on an iPhone"])
+def test_every_other_browser_waits_for_the_word_of_the_vault(name):
+    """By the names that they really give themselves. All of them say that they are like Gecko, and the Firefox of an
+    iPhone is a Safari inside."""
+    closed = run(f"""
+Object.defineProperty(globalThis, 'navigator', {{ configurable: true, value: {{ userAgent: {json.dumps(name)} }} }});
+""" + TALKS + STANDS + """
+const it = await still(2000);
+await goes(4000);
+out(it.closed);""")
+    assert closed == [], closed
+
+
 def test_the_word_of_the_vault_counts_for_one_silence():
     """The vault is asked every five seconds in one silence, and anew in the next one: another network, which it found
     out, then a server that stands still, then another network again."""
