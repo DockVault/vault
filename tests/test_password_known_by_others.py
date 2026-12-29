@@ -441,6 +441,34 @@ def test_what_was_added_in_that_time_goes_with_the_password_and_the_rest_stays(d
         assert all(one["says"] in words for one in asked) and "Add again what is yours." in words
 
 
+def test_the_person_is_told_what_went_also_when_the_link_is_handed_over(db, world, told, people, monkeypatch):
+    """No email carries the link then: the notice in the app, and its email, are all the person hears of it."""
+    monkeypatch.setattr(api, "_revoke_sessions", lambda db, **kw: 0)
+    monkeypatch.setattr(api, "_public_base_url", lambda: "https://vault.example.com")
+    _own_address(db, people.bob, NEW)
+    _add(db, people.bob, datetime.utcnow() - timedelta(hours=2), "new")
+    asked = api._before_a_promotion(db, people.bob)["added"]
+    answer = _answer(_patch(db, people.carol, people.bob, role=ADMIN))
+    assert world.sent == [] and answer["reset_link"] and len(asked) == 5
+    (said,) = [change for who, title, change in world.notices if (who, title) == ("bob", "Your password was reset")]
+    assert "has a link for you to choose a new one. These were added while somebody else may have known" in said
+    assert all(one["says"] in said for one in asked) and said.endswith("Add again what is yours.")
+
+
+@pytest.mark.parametrize("between", ["nothing", "a password of their own"])
+def test_another_password_somebody_else_sets_does_not_begin_the_time_anew(db, people, between):
+    """What came to the account under the first of them is named also after the second."""
+    bob = people.bob
+    first = po.known_since(bob)
+    key = _add(db, bob, datetime.utcnow() - timedelta(hours=2), "new")["ssh_key"]
+    if between != "nothing":
+        po.set_by_self(bob, datetime.utcnow() - timedelta(hours=1))
+    po.set_by_other(bob, people.carol.id)
+    db.commit()
+    assert po.known_since(bob) == first < datetime.utcnow() - timedelta(hours=20)
+    assert ("ssh_key", str(key)) in {(one["kind"], one["id"]) for one in api._before_a_promotion(db, bob)["added"]}
+
+
 def test_what_was_added_in_a_time_long_over_is_named_and_stays(db, world, people):
     """Made an administrator a month after the account was made: the password is the person's own by then, and so is
     what they added later. What came before is named, for the administrator to ask about."""
