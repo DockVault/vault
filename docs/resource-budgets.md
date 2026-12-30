@@ -1273,17 +1273,22 @@ against 85 and 270 ms with nothing due. The container held 247 MiB at most, agai
 
 **A reminder is told at one place at least, and nowhere twice.** What a person is to be told is written down first, and
 with it that nobody knows yet that they were told. That second mark goes once a page in front of the person has shown
-the reminder, or right before the first of their devices is sent to. As long as it stands, the look of each minute
-offers the reminder again to the person's pages and devices, with the words that are right by then: for an hour after
-its moment, and no later than five minutes after the event has begun. Where a device's push service did not take the
-notice the mark comes back, and that device is asked again, but no device that has got it. A page that has shown a
-reminder does not show it a second time, also after it was loaded anew. A web server that ends tells nobody anything
+the reminder, and it is put aside right before the first of their devices is sent to. As long as it stands, the look of
+each minute offers the reminder again to the person's pages and devices, with the words that are right by then: for an
+hour after its moment, and no later than five minutes after the event has begun. Where a device's push service did not
+take the notice the mark comes back, and that device is asked again, but no device that has got it. What a page has
+shown to somebody it does not show a second time, also after it was loaded anew. What stood there while nobody was at
+the page does not count as told: it is shown again once they are back. A web server that ends tells nobody anything
 more, and one that starts waits 65 seconds before its first look, so that the pages it had are back by then.
 
 A reminder is lost where
 
-- a web server is killed after it took the mark away and before the push service answered. Sending first and taking the
-  mark away afterwards would tell people twice after that;
+- a web server is killed after it put the mark aside and before the push service answered. Sending first and putting the
+  mark aside afterwards would tell people twice after that;
+- a device's push service did not take the notice, and the database cannot be reached for the next quarter of a minute:
+  the mark then stays aside. It is tried four times to bring it back;
+- the person's only device is at a push service that took more than a second to fail several times. It is asked less and
+  less often then, every 10 minutes in the end, and the event may have begun before the next time;
 - no web server ran at the moment it was due, nor in the hour after it, or the event began more than five minutes
   before the next look;
 - in all that time no page was in front of the person, and none of their devices gets notices or could be reached;
@@ -1296,8 +1301,12 @@ A reminder is lost where
   its moment and never once its time has begun;
 - somebody has not answered: they are told of an event once, whatever number of times it has.
 
-A device says a reminder twice only where the cache was emptied between two tries, as the cache keeps which devices have
-got it, or where the vault did not hear from a page on that device, at two looks in a row, that it had shown it.
+A device says a reminder twice only where
+
+- the cache was emptied between two tries, as the cache keeps which devices have got it;
+- the vault did not hear from a page on that device, at two looks, that it had shown it;
+- somebody comes to a page on that device in the very seconds in which the reminder goes out: the page shows it, and the
+  notice is on its way already.
 
 ## When people are busy
 

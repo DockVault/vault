@@ -140,16 +140,27 @@ second short session, and so is one whose address the rule refuses at send time.
 **Reminders of events are tried again** (app/core/calendar_reminders.py). Every other notice is sent once or not at all.
 A reminder that no page in front of the person has shown and no device has got is offered again by the look of each
 minute, for an hour after its moment and no later than five minutes after the event has begun. While a page is in front
-of the person it is left to that page, which says so once it has shown it (`POST /calendar/events/{id}/reminded`). A
-page that has not said so at two looks holds the devices back no longer: they are told at the third. The devices are
-sent to one person after the other, and right before the first of a person's the reminder counts as told. Where a push
-service then answers 429 or an error of its own, or cannot be reached, it is written down again as still to be told, and
-the next look asks that device alone: the cache keeps for two hours which devices have got which reminder (`push:soon:`
-in docs/data-inventory.md). One that takes longer than a second to fail is asked again for that device after 30 seconds,
-and then after a wait that doubles up to 10 minutes, so that a service that does not answer does not hold up everybody
-else's reminders each minute. Where the notice went out and only the answer did not come, the device may have it: it is
-not asked again, but a page may still show the reminder. When a reminder is lost all the same is in
-docs/resource-budgets.md, "Reminders of events".
+of the person it is left to that page, which says so once it has shown it (`POST /calendar/events/{id}/reminded`).
+Where that word is missing at two looks, the devices are held back no longer: they are told at the next. A page with
+nobody at it shows the reminder once and says nothing of it, or shows nothing where its browser gets the notice itself.
+Once somebody is back it shows it, and says so then.
+
+The notices go out for one person after the other. Right before the first device of a person is asked, the reminder is
+put out of the looks' sight and counts as told. Where a push service then answers 429 or an error of its own, or cannot
+be reached, it comes back in sight, unless a page has said meanwhile that it showed it. The next look asks that device
+alone: the cache keeps for two hours which devices have got which reminder (`push:soon:` in docs/data-inventory.md).
+Where the notice went out and only the answer did not come, the device may have it: it is not asked again, but a page
+may still show the reminder.
+
+A push service that takes longer than a second to fail would hold up everybody whose reminders come after. So, for
+reminders alone, the device it was asked for is asked again after 30 seconds, and then after a wait that doubles up to
+10 minutes. The service itself is left alone for 30 seconds, which is until the next look, once it failed like that for
+the devices of three people within a minute and took no notice in between. People are counted and not devices, and one
+notice taken ends the wait and the count, so that a service that works is not left alone because of one person's devices
+that do not. The service's wait does not grow: once it is back, the devices it was not asked for meanwhile are told at
+the next look or two, and the few it was asked for when their own wait is over.
+
+When a reminder is lost all the same is in docs/resource-budgets.md, "Reminders of events".
 
 **Read elsewhere** (from 0.41.0, `after_read`). Reading a conversation hands a `read` job to the messages' lane. It is
 put aside for 20 seconds for each person and sign-in, so that what is read in a row goes in one push, and a second
