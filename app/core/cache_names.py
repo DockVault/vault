@@ -33,10 +33,10 @@ BEGINNINGS = (
     # What waits for a next step, or says that something is so for a while.
     "activity:transfers:", "chat:online:", "denylist:session:", "device_reuse_alert:", "operation:", "otp:",
     "passkey_offer:ticket:", "publiclink:grant:", "push:closes:", "push:group:", "push:here:", "push:once:",
-    "push:rang:", "push:rate:", "push:read:", "push:told:", "session:ended:", "sftp_held_off:", "share:opened:",
-    "signin:code:", "sso:handover:", "sso:logged-out-since", "sso:logged-out:", "sso:logout-hint:", "sso:logout_jti:",
-    "sso:quiet-over:", "sso:reauth:", "sso:started:", "sso:state:", "tripwire:heartbeat:", "upload_marker:", "vault:",
-    "webauthn:chal:",
+    "push:rang:", "push:rate:", "push:read:", "push:soon:", "push:told:", "session:ended:", "sftp_held_off:",
+    "share:opened:", "signin:code:", "sso:handover:", "sso:logged-out-since", "sso:logged-out:", "sso:logout-hint:",
+    "sso:logout_jti:", "sso:quiet-over:", "sso:reauth:", "sso:started:", "sso:state:", "tripwire:heartbeat:",
+    "upload_marker:", "vault:", "webauthn:chal:",
     # Written by earlier releases only.
     "notelink:fail:", "publiclink:fail:", "receiver:fail:", "session:", "temp_cred:",
 )

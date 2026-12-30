@@ -20,17 +20,19 @@ Where an event gave the server only its months nobody is reminded.
 - When: as the person set it for the event, else as their calendar says, always one of AHEAD. A whole day has no
   moment: it is counted from when the person begins to work (CalendarBook), in the time zone they gave, and without one
   the server cannot know their day and does not remind them of it.
-- Once: what is told is written down first (the notice ledger, one row for each person, time and choice), and the
-  person's open pages hear of it at once. For their devices a second row says that it has not gone there yet (unsent):
-  whoever takes that row away is the one who sends it, right before the first device is asked. So two processes, a
-  restart or a slow minute never tell anybody twice, and what found no room, or was still waiting when its process
-  ended, is there at the next look: it goes out with the words that are right by then, while it is of use. Only what is
-  on its way at the very moment a process is killed is lost: it is not sent twice either (docs/resource-budgets.md).
+- Once, and at one place at least: what is told is written down first (the notice ledger, one row for each person, time
+  and choice), and the person's open pages hear of it at once. A second row says that nobody knows of anywhere where
+  it was told (unsent). A page in front of the person takes that row away once it has shown the reminder (shown), and
+  whoever sends it to their devices does so right before the first of them is asked. While the row is there, each look
+  offers the reminder again, to the pages and to the devices, with the words that are right by then and for as long as
+  it is of use: whether a page was closed, no room was found, the process ended, or the person comes only now. A page
+  that has shown it lets it pass (``once``), so two processes, a restart or a slow minute tell nobody twice. Only what
+  is on its way at the very moment a process is killed is lost: it is not sent twice either (docs/resource-budgets.md).
 - Not late: after a pause what was missed is told while it is of use: at most LATE after its moment, and not later than
   AFTER_BEGIN after the event began. An event made or moved after its moment is not told: those in it learn that it
   was.
 - After a start the first look waits PAGES_BACK seconds: the pages of a vault that was restarted come back one after
-  another, and what is told before is told to nobody. What fell due meanwhile is told then, once.
+  another, and what is told before reaches none of them. What fell due meanwhile is told then, once.
 - A vote about to end: those who have no answer to the times it has now are told once, a day before its end, or an hour
   before where it was opened, or changed, less than two days before (votes). In the bell too: it asks for something.
 - Many at once: they are told in handfuls of HANDFUL, with a pause of SPREAD seconds between two while the minute lasts.
@@ -42,6 +44,7 @@ What was looked at last, and since when something is held back, is remembered on
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import threading
 import time
 import uuid
@@ -77,7 +80,7 @@ A_DAY, AN_HOUR = timedelta(days=1), timedelta(hours=1)
 # second (A_BIT).
 BETWEEN, A_BIT = timedelta(minutes=15), timedelta(seconds=30)
 FIRST = "first"                      # what the ledger has for somebody who has not answered, in place of a time
-UNSENT = f"{KEY}:unsent"             # before an event and one time of it: the reminder has not gone to the devices yet
+UNSENT = f"{KEY}:unsent"             # before an event and one time of it: nobody knows yet that it was told anywhere
 # "Tomorrow" is wrong once it is: how long a browser's push service may keep such a word at most.
 KEPT = timedelta(hours=6)
 
@@ -106,15 +109,25 @@ class Due(NamedTuple):
     def unsent(self) -> Tuple[uuid.UUID, str]:
         return self.user_id, unsent(self.event_id, cf.seconds(self.starts_at))
 
+    @property
+    def once(self) -> str:
+        return once(self.event_id, cf.seconds(self.starts_at), self.ahead)
+
 
 def _of(whole_id) -> str:
     return f"{KEY}:{whole_id}"
 
 
 def unsent(event_id, starts: int) -> str:
-    """What the ledger has until a reminder of that time goes to the person's devices, whatever they wished: of two
-    that wait the later one is sent."""
+    """What the ledger has until a reminder of that time was shown by a page or goes to the person's devices, whatever
+    they wished: of two that wait the later one is told."""
     return f"{UNSENT}:{event_id}:{starts}"
+
+
+def once(event_id, starts: int, ahead: int) -> str:
+    """What a page and the cache know a reminder by when it comes again. It says nothing of the event or of when it
+    is."""
+    return hashlib.sha256(f"{event_id}:{starts}:{ahead}".encode()).hexdigest()[:16]
 
 
 def on() -> bool:
@@ -301,8 +314,8 @@ def _there_still(db, about: Set[Tuple[uuid.UUID, uuid.UUID, int]]) -> Set[Tuple[
 # --------------------------------------------------------------------------- telling
 
 class Told:
-    """When some people were told of which events, and how long ahead, not long before ``now``, and which of that has
-    not gone to their devices."""
+    """When some people were told of which events, and how long ahead, not long before ``now``, and of which of that
+    nobody knows yet that it was told anywhere."""
 
     def __init__(self, db, people, keys, now: datetime):
         from sqlalchemy import or_
@@ -331,7 +344,7 @@ class Told:
 
 class Claimed(NamedTuple):
     now: List[Due]                   # to be told now, and written down as told
-    again: List[Due]                 # told by an earlier look, but not sent to their devices since
+    again: List[Due]                 # offered by an earlier look, but not shown by a page or sent to a device since
     held: List[Due]                  # held back: the person was told of the event less than BETWEEN before
 
 
@@ -340,7 +353,6 @@ def _claim(db, some: List[Due], first: datetime, now: datetime) -> Claimed:
     by itself. Whose moment came by ``first`` is told only if it was held back then. The accounts are held so that one
     deleted meanwhile is left out and takes nobody else's word with it."""
     from sqlalchemy import tuple_, update
-    from app.core import push_settings
     from app.core.models import NoticeLedger, User
     people = {user.id for user in db.query(User).filter(User.id.in_({one.user_id for one in some})).order_by(
         User.id).with_for_update(read=True, key_share=True) if cal.refusal(user) is None}
@@ -381,12 +393,12 @@ def _claim(db, some: List[Due], first: datetime, now: datetime) -> Claimed:
         new = which(db.execute(rows((one.user_id, key) for one in mine for key in one.keys).on_conflict_do_nothing(
             ).returning(*where)))
         mine = [one for one in mine if all((one.user_id, key) in new for key in one.keys)]
-    if mine and push_settings.enabled():
+    if mine:
         # One that waits still, of a wish for another time ahead, is this one from now on.
         db.execute(rows({one.unsent for one in mine}).on_conflict_do_update(
             index_elements=where, set_={"created_at": now}))
     if again:
-        # Only what is there still: whoever sends it meanwhile has taken it away.
+        # Only what is there still: whoever shows or sends it meanwhile has taken it away.
         there = which(db.execute(update(NoticeLedger).where(
             tuple_(*where).in_([one.unsent for one in again]), NoticeLedger.created_at < now - A_BIT).values(
             created_at=now).returning(*where).execution_options(synchronize_session=False)))
@@ -394,14 +406,12 @@ def _claim(db, some: List[Due], first: datetime, now: datetime) -> Claimed:
     return Claimed(mine, again, held)
 
 
-def _any_unsent(db, now: datetime) -> bool:
-    """Whether a look before this one left something that has not gone to the devices: no room was there for it, or its
-    process ended."""
-    from app.core import push_settings
+def _waiting(db, now: datetime) -> Set[Tuple[uuid.UUID, str]]:
+    """What the looks before this one offered and nobody has shown or sent since (Due.unsent)."""
     from app.core.models import NoticeLedger
-    return push_settings.enabled() and db.query(NoticeLedger.id).filter(
+    return {(cal.as_id(user_id), key) for user_id, key in db.query(NoticeLedger.user_id, NoticeLedger.dedup_key).filter(
         NoticeLedger.created_at > now - LATE, NoticeLedger.created_at < now - A_BIT,
-        NoticeLedger.dedup_key.like(f"{UNSENT}:%")).first() is not None
+        NoticeLedger.dedup_key.like(f"{UNSENT}:%"))}
 
 
 def _unsent_rows(db, about: Iterable[Tuple[str, str, int]], written: datetime):
@@ -427,18 +437,26 @@ def take(db, about: Iterable[Tuple[str, str, int]], written: datetime) -> bool:
     return bool(about) and _unsent_rows(db, about, written).delete(synchronize_session=False) > 0
 
 
-def _tell(some: List[Due], again: List[Due], now: datetime) -> None:
-    """``some`` are told on their open pages and on their devices, ``again`` on their devices alone. Whatever finds no
-    room there stays unsent."""
+def shown(db, user_id, event_id, starts: int) -> None:
+    """A page in front of the person has shown them the reminder of that time: it goes nowhere else any more."""
+    from app.core.models import NoticeLedger
+    db.query(NoticeLedger).filter(NoticeLedger.user_id == user_id,
+                                  NoticeLedger.dedup_key == unsent(event_id, starts)).delete(synchronize_session=False)
+    db.commit()
+
+
+def _tell(some: List[Due], now: datetime) -> None:
+    """``some`` are told on their open pages and on their devices. Whatever no page shows and finds no room there stays
+    unsent."""
     from app.core import push_notices
     cal.publish({"event_id": str(one.event_id), "starts_at": cf.seconds(one.starts_at), "says": one.says,
-                 "owner_user_id": str(one.user_id)} for one in some)
+                 "once": one.once, "owner_user_id": str(one.user_id)} for one in some)
     alike: Dict[tuple, List[Due]] = {}
-    for one in some + again:
-        alike.setdefault((one.says, one.until), []).append(one)
-    for (says, until), ones in alike.items():
+    for one in some:
+        alike.setdefault((one.says, one.until, one.ahead), []).append(one)
+    for (says, until, ahead), ones in alike.items():
         push_notices.after_event_soon(says, until, [(str(one.user_id), str(one.event_id), cf.seconds(one.starts_at))
-                                                    for one in ones], now)
+                                                    for one in ones], now, ahead)
 
 
 class Swept(NamedTuple):
@@ -449,8 +467,8 @@ class Swept(NamedTuple):
 
 def sweep_once(now: Optional[datetime] = None, since: Optional[datetime] = None, held: Optional[datetime] = None, *,
                wait=time.sleep) -> Swept:
-    """Tell everybody whose moment came since ``since`` (at most LATE ago), whom the look before held back, and whose
-    devices have not been told. ``wait`` is the pause between two handfuls: it answers True where the server is ending,
+    """Tell everybody whose moment came since ``since`` (at most LATE ago), whom the look before held back, and who has
+    not been told anywhere yet. ``wait`` is the pause between two handfuls: it answers True where the server is ending,
     and then the rest is left to the first look after the next start."""
     from app.core.database import get_db_context
     if not on():
@@ -459,16 +477,20 @@ def sweep_once(now: Optional[datetime] = None, since: Optional[datetime] = None,
     first = max(now - LATE, since - OVERLAP) if since is not None else now - LATE
     count, back, began = 0, [], time.monotonic()
     with get_db_context() as db:
-        look_from = min(first, held - A_BIT) if held is not None else first
-        for some in due(db, now - LATE if _any_unsent(db, now) else max(now - LATE, look_from), now):
-            mine, again, later = _claim(db, some, first, now)
+        look_from = max(now - LATE, min(first, held - A_BIT) if held is not None else first)
+        waiting = _waiting(db, now)
+        for some in due(db, now - LATE if waiting else look_from, now):
+            # Of what came before that, only what waits is looked at.
+            mine, again, later = _claim(db, [one for one in some if one.moment > look_from or one.unsent in waiting],
+                                        first, now)
             db.commit()                       # written down before anybody is told
             back += [one.moment for one in later]
             if mine or again:
-                _tell(mine, again, now)
+                _tell(mine + again, now)
                 count += len(mine)
-                # Not between the two above: who is written down is told at once.
-                if len(some) == HANDFUL and time.monotonic() - began < SPREAD_MOST and wait(SPREAD):
+                # Not between the two above: who is written down is told at once. What waits holds up nothing new: the
+                # pages that have shown it let it pass.
+                if mine and len(some) == HANDFUL and time.monotonic() - began < SPREAD_MOST and wait(SPREAD):
                     break
     return Swept(count, min(back, default=None))
 

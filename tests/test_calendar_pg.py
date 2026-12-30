@@ -525,10 +525,12 @@ def test_two_processes_tell_each_person_once(w):
     assert _second_waits_for_first(w, _claims(some, now), _claims(some[::-1], now)) == ({w.ada, w.bob}, set())
 
 
-@pytest.mark.parametrize("sent_first", [True, False])
-def test_a_reminder_is_sent_by_whoever_has_it_or_by_whoever_takes_it_up(w, monkeypatch, sent_first):
-    """The devices of ada and bob wait for theirs in one process, and the look of another finds that they do. Mutation:
-    what is taken up is written anew rather than changed: caught, as bob is told twice."""
+@pytest.mark.parametrize("shown", [True, False], ids=["a page shows it", "a device is told"])
+@pytest.mark.parametrize("first", [True, False], ids=["first", "second"])
+def test_a_reminder_is_told_by_whoever_has_it_or_by_whoever_takes_it_up(w, monkeypatch, first, shown):
+    """Ada and bob are still to be told in one process, and the look of another finds that they are. What a page of
+    bob's says it showed goes to no device, whichever of the two has it. Mutation: what is taken up is written anew
+    rather than changed: caught, as bob is told twice."""
     monkeypatch.setattr(push_settings, "enabled", lambda: True)
     _long_ago(w, core._create(w, w.ada, w.bob).id)
     now = core.NINE[0] - timedelta(minutes=10)
@@ -537,15 +539,21 @@ def test_a_reminder_is_sent_by_whoever_has_it_or_by_whoever_takes_it_up(w, monke
         assert _claims(some, now)(db) == {w.ada, w.bob}
     bobs = [(str(one.user_id), str(one.event_id), cf.seconds(one.starts_at)) for one in some if one.user_id == w.bob]
 
-    def sends(db):
-        its_turn = rem.take(db, bobs, now)
+    def sends(db, written=now):
+        its_turn = rem.take(db, bobs, written)
         db.commit()
         return its_turn
-    takes_up = _claims(some, now + timedelta(minutes=2), again=True)
-    if sent_first:
-        assert _second_waits_for_first(w, sends, takes_up) == (True, {w.ada})
+
+    def shows(db):
+        rem.shown(db, w.bob, *bobs[0][1:])
+    told, later = shows if shown else sends, now + timedelta(minutes=2)
+    takes_up = _claims(some, later, again=True)
+    if first:
+        assert _second_waits_for_first(w, told, takes_up) == (None if shown else True, {w.ada})
     else:
-        assert _second_waits_for_first(w, takes_up, sends) == ({w.ada, w.bob}, False)
+        assert _second_waits_for_first(w, takes_up, told) == ({w.ada, w.bob}, None if shown else False)
+        with w.factory() as db:
+            assert sends(db, later) is not shown
 
 
 def test_an_account_deleted_while_it_is_told_leaves_the_others_told(w):

@@ -54,7 +54,8 @@ APP = """([name, id]) => {
         document.getElementById('toast-container').append(box);
         return box;
     };
-    window.Live = { chime() {}, setCount(section, n) {
+    window.chimes = 0;
+    window.Live = { chime() { window.chimes += 1; }, there: () => !window.idle, setCount(section, n) {
         const at = document.getElementById(`nav-${section}-count`);
         at.hidden = !n;
         at.textContent = n || '';
@@ -845,9 +846,16 @@ def test_a_move_with_others_in_it_offers_no_undo_because_it_asks_first(people): 
 
 # ---- something begins soon ----
 
-def _reminds(page, id_, says="in 10 minutes", start=at("2027-03-01", "09:00") // 1000):
+def _reminds(page, id_, says="in 10 minutes", start=at("2027-03-01", "09:00") // 1000, once="a" * 16):
     page.page.evaluate("(frame) => Calendar.onEvent(frame)", {
-        "type": "calendar", "event_id": id_, "starts_at": start, "says": says, "owner_user_id": people_id(page)})
+        "type": "calendar", "event_id": id_, "starts_at": start, "says": says, "once": once,
+        "owner_user_id": people_id(page)})
+
+
+def _it_said(page, id_):
+    """What the page has told the server since the last call that it showed."""
+    page.page.wait_for_load_state("networkidle")
+    return page.asked(f"/calendar/events/{id_}/reminded")
 
 
 def people_id(page):
@@ -866,6 +874,61 @@ def test_what_begins_soon_is_said_with_its_title_wherever_the_person_is(people, 
     page.titled("Lunch")
     expect(toast).to_have_count(0)
     assert people.page.evaluate("() => window.said") == ["to calendar"]
+
+
+def test_a_reminder_that_comes_again_is_shown_once_also_after_the_page_was_loaded_anew(people):  # noqa: F811
+    """And each time the page says that it was shown: its word may not have come through the time before. Another
+    reminder is another one. Mutations: nothing kept, kept in the page alone, or a repeat not answered: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob")
+    start = at("2027-03-01", "09:00") // 1000
+    corner = people.page.locator(".toast")
+    for _ in range(2):
+        _reminds(page, id_)
+        _corner(page, "Lunch, in 10 minutes")
+        assert [body for _path, body in _it_said(page, id_)] == [{"starts_at": start}]
+        expect(corner).to_have_count(1)
+    assert people.page.evaluate("() => window.chimes") == 1
+    people.page.evaluate("() => { Calendar.reset(); document.querySelector('.toast').remove(); }")
+    page = Page(people, "bob")
+    _reminds(page, id_, says="in 9 minutes")
+    assert len(_it_said(page, id_)) == 1
+    expect(corner).to_have_count(0)
+    _reminds(page, id_, says="in 5 minutes", once="b" * 16)
+    _corner(page, "Lunch, in 5 minutes")
+    assert people.page.evaluate("() => window.chimes") == 1
+
+
+def test_only_the_last_reminders_that_were_shown_are_remembered_and_nothing_of_the_event(people):  # noqa: F811
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob")
+    for n in range(52):
+        _reminds(page, id_, once=f"{n:016x}")
+        expect(people.page.locator(".toast")).to_have_count(n + 1)
+    people.page.evaluate("() => Calendar.reset()")
+    kept = people.page.evaluate("(place) => JSON.parse(localStorage.getItem(place))",
+                                f"dv-calendar-seen:{people.id['bob']}")
+    assert dict(kept)["said"].split(" ") == [f"{n:016x}" for n in range(2, 52)]
+
+
+def test_a_page_nobody_is_at_shows_it_and_leaves_the_devices_to_be_told(people):  # noqa: F811
+    """Where this browser is one of them it shows nothing: the person hears it from the notice, and once. Whoever comes
+    back to the page is taken to have seen it. Mutations: the page answers though nobody is at it, or shows what this
+    browser's own notice says: each caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob")
+    people.page.evaluate("() => { window.idle = true; window.Push = { on: () => true }; }")
+    _reminds(page, id_)
+    assert _it_said(page, id_) == []
+    expect(people.page.locator(".toast")).to_have_count(0)
+    people.page.evaluate("() => { window.Push = { on: () => false }; }")
+    _reminds(page, id_)
+    _corner(page, "Lunch, in 10 minutes")
+    assert _it_said(page, id_) == []
+    people.page.evaluate("() => { window.idle = false; }")
+    _reminds(page, id_)
+    assert len(_it_said(page, id_)) == 1
+    expect(people.page.locator(".toast")).to_have_count(1)
 
 
 def test_a_line_in_the_bell_opens_its_event_where_that_is(people):  # noqa: F811

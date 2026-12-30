@@ -26,7 +26,8 @@ from app.api import calendar_router  # noqa: E402
 from app.core import body_limit  # noqa: E402
 from app.core import calendar as cal  # noqa: E402
 from app.core import calendar_format as cf  # noqa: E402
-from app.core import calendar_lists, calendar_read, database, readers, settings_registry, socket_frames  # noqa: E402
+from app.core import (  # noqa: E402
+    calendar_lists, calendar_read, calendar_reminders, database, readers, settings_registry, socket_frames)
 from app.core import models as m  # noqa: E402
 from app.core.rate_limiter import RateLimiterUnavailable, rate_limiter  # noqa: E402
 
@@ -331,6 +332,7 @@ def test_without_a_calendar_every_route_refuses(r):
              ("PUT", f"/calendar/events/{id_}/answer", {**_saw(r, id_, 1), "answer": "yes"}),
              ("GET", f"/calendar/events/{id_}/notes", None), ("POST", f"/calendar/events/{id_}/leave", None),
              ("POST", f"/calendar/events/{id_}/come-back", None), ("GET", "/calendar/left", None),
+             ("POST", f"/calendar/events/{id_}/reminded", {"starts_at": START}),
              ("GET", "/calendar/waiting", None),
              ("PUT", f"/calendar/events/{id_}/way-back", {"person": str(r.bob), "open": False}),
              ("PUT", f"/calendar/events/{id_}/keep-time", {"person": str(r.bob), "number": 1}),
@@ -627,6 +629,22 @@ def test_events_are_brought_in_one_request_at_a_time_beside_the_event_loop(r, mo
     assert r.ask(r.ada, "POST", "/calendar/events/bring-in", {"events": _of_a_file(r, 1)})[0] == 429
 
 
+def test_a_page_says_that_it_has_shown_a_reminder(r):
+    """Its own person's alone, and the answer is the same whether anything waited."""
+    id_ = _made(r, r.bob)
+    with r.factory() as db:
+        key = calendar_reminders.unsent(id_, START)
+        db.add_all(m.NoticeLedger(user_id=who, dedup_key=key) for who in (r.ada, r.bob))
+        db.commit()
+    where = ("POST", f"/calendar/events/{id_}/reminded")
+    for who, begins in ((r.eve, START), (r.bob, START + 60), (r.bob, START), (r.bob, START)):
+        assert r.ask(who, *where, {"starts_at": begins}) == (200, {"status": "saved"})
+        assert {row["user_id"] for row in _rows(r, "notice_ledger")} == (
+            {r.ada, r.bob} if (who, begins) != (r.bob, START) else {r.ada})
+    for wrong in ({}, {"starts_at": "soon"}, {"starts_at": START, "says": "x"}):
+        assert r.ask(r.bob, *where, wrong)[0] == 422
+
+
 def test_each_kind_of_request_has_a_limit_of_its_own(r):
     """Reading does not use up what a save, an answer or a key from the vault has."""
     id_ = _made(r, r.bob)
@@ -640,6 +658,7 @@ def test_each_kind_of_request_has_a_limit_of_its_own(r):
              ("calendar_answer", "calendar_again")),
             (r.bob, "POST", "/calendar/keys", {"ids": [id_]}, "calendar_keys"),
             (r.bob, "POST", "/calendar/public-keys", {"people": [str(r.ada)]}, "calendar_public_keys"),
+            (r.bob, "POST", f"/calendar/events/{id_}/reminded", {"starts_at": START}, "calendar_own"),
             (r.bob, "POST", f"/calendar/events/{id_}/leave", None, "calendar_own")):
         r.counted.clear()
         r.ask(who, method, path, body)

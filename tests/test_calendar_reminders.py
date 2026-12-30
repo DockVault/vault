@@ -41,9 +41,11 @@ def before(minutes, seconds=0):
 
 @pytest.fixture
 def told(w, monkeypatch):  # noqa: F811
-    """``w`` with the clock at a quarter to nine of the event's day: ``told.look(now)`` is one look, and gives who was
-    told, and in which words; ``told.frames`` what went to open pages, ``told.jobs`` to the devices."""
+    """``w`` with the clock at a quarter to nine of the event's day: ``told.look(now)`` is one look, and gives who heard
+    something new on a page that is open all the time, and in which words: such a page lets pass what it has shown
+    (static/js/calendar.js). ``told.frames``: what went to open pages, ``told.jobs`` to the devices."""
     w.redis, w.on, w.sent, w.jobs, w.frames, w.answer = FakeRedis(), True, [], [], [], {}
+    w.seen = set()
     from app.core import rate_limiter, redis_guard
     monkeypatch.setattr(redis_guard, "_guard_open_until", 0.0)
     monkeypatch.setattr(rate_limiter, "_cb_is_open", lambda now: False)
@@ -67,7 +69,9 @@ def told(w, monkeypatch):  # noqa: F811
         w.count, w.held = rem.sweep_once(now, since, held, wait=w.pauses.append)
         w.now = now
         names = {str(getattr(w, name)): name for name in ("ada", "bob", "cyd", "dan", "eve")}
-        return sorted((names[frame["owner_user_id"]], frame["says"]) for frame in w.frames)
+        new = [frame for frame in w.frames if (frame["owner_user_id"], frame["once"]) not in w.seen]
+        w.seen |= {(frame["owner_user_id"], frame["once"]) for frame in new}
+        return sorted((names[frame["owner_user_id"]], frame["says"]) for frame in new)
     w.look = look
 
     def deliver(now=None):
@@ -134,6 +138,7 @@ def test_everybody_who_did_not_say_no_is_told_ten_minutes_before_unless_they_sai
     assert told.look(before(11)) == []
     assert told.look(before(10)) == [("ada", "in 10 minutes"), ("bob", "in 10 minutes"), ("dan", "in 10 minutes")]
     assert told.frames[0] == {"event_id": str(id_), "starts_at": cf.seconds(AT), "says": "in 10 minutes",
+                              "once": rem.once(id_, cf.seconds(AT), 10),
                               "owner_user_id": told.frames[0]["owner_user_id"]}
 
 
@@ -557,7 +562,8 @@ def test_a_whole_day_is_told_at_each_persons_own_moment_and_never_for_what_was_m
 def test_nobody_is_told_twice_whatever_was_looked_at_last(told):
     _event(told, told.bob)
     assert len(told.look(before(10))) == 2
-    assert told.look(before(9)) == told.look(before(10)) == told.look(before(2), before(10)) == []
+    for look in ((before(9),), (before(10),), (before(2), before(10))):
+        assert told.look(*look) == [] and told.count == 0
     assert {row["dedup_key"].split(":")[0] for row in _rows(told, "notice_ledger")} == {"calendar"}
 
 
@@ -623,31 +629,144 @@ def test_a_look_goes_back_an_hour_or_to_a_little_before_the_last_one(told):
     assert _row(told, first) is not None
 
 
-def test_what_is_told_is_saved_first_so_an_end_in_between_tells_nobody_twice(told, monkeypatch):
+def test_what_is_told_is_saved_first_and_an_end_right_after_that_loses_nothing(told, monkeypatch):
+    """Mutation: the next look offers it to the devices alone: caught."""
     _event(told, told.bob)
 
     def broken(*_what):
-        # Another connection reads it already: two of them bob's, and for each that their devices wait for it.
+        # Another connection reads it already: two of them bob's, and for each that nobody knows of a place yet.
         assert (len(_rows(told, "notice_ledger")), len(_unsent(told))) == (5, 2)
         raise RuntimeError("the process ends")
     with monkeypatch.context() as patch:
         patch.setattr(rem, "_tell", broken)
         with pytest.raises(RuntimeError):
             told.look(before(10))
-    assert len(_rows(told, "notice_ledger")) == 5
+    assert told.look(before(9), before(10)) == [("ada", "in 10 minutes"), ("bob", "in 10 minutes")]
+    assert told.count == 0 and len(_rows(told, "notice_ledger")) == 5
 
 
 def _unsent(w):  # noqa: F811
     return [row for row in _rows(w, "notice_ledger") if row["dedup_key"].startswith("calendar:unsent:")]
 
 
+def _shown(w, who, id_, at=AT):  # noqa: F811
+    """A page in front of ``who`` has shown the reminder of that time, and says so."""
+    with w.factory() as db:
+        rem.shown(db, who, id_, cf.seconds(at))
+
+
+def _bobs(w, **more):  # noqa: F811
+    """An event of which bob alone is told."""
+    id_ = _event(w, w.bob, **more)
+    _mine(w, w.ada, id_, rem.NOT_AT_ALL)
+    return id_
+
+
+def _bodies(w, phone):  # noqa: F811
+    return [notice["body"] for notice in _to(w, phone)]
+
+
+@pytest.mark.parametrize("when", ["no room was found", "the process ended", "the look and the sending"])
+def test_a_page_that_comes_to_the_front_only_then_hears_what_was_told_nowhere(told, when):
+    """At the first look no page of bob's was open, and then one is in front, so that no device is told either. It
+    shows the reminder at the next look, says so, and that was all. Mutations: a page in front takes away what waits,
+    or what waits goes to the devices alone: each caught."""
+    id_ = _bobs(told)
+    phone = _phone(told, told.bob)
+    told.look(before(10))
+    if when != "the look and the sending":
+        told.jobs.clear()
+    pn.mark_here(told.bob, "a" * 16, True)
+    told.deliver()
+    assert told.sent == [] and len(_unsent(told)) == 1
+    told.look(before(9), before(10))
+    assert [(frame["event_id"], frame["says"]) for frame in told.frames] == [(str(id_), "in 10 minutes")]
+    _shown(told, told.bob, id_)
+    told.deliver()
+    for minutes in (8, 7, 3):
+        told.look(before(minutes), before(minutes + 1))
+        told.deliver()
+        assert told.frames == [], minutes
+    assert _to(told, phone) == [] and _unsent(told) == []
+
+
+def test_a_page_that_is_closed_as_its_devices_are_passed_over_leaves_the_reminder_to_them(told):
+    id_ = _bobs(told)
+    phones = [_phone(told, told.bob) for _ in range(2)]
+    told.look(before(10))
+    pn.mark_here(told.bob, "a" * 16, True)
+    told.deliver()
+    assert told.sent == []
+    pn.mark_here(told.bob, "a" * 16, False)
+    told.look(before(9), before(10))
+    told.deliver()
+    assert [_bodies(told, phone) for phone in phones] == [["You have an event in 10 minutes"]] * 2
+    _shown(told, told.bob, id_)
+    told.look(before(8), before(9))
+    assert told.frames == told.jobs == []
+
+
+def test_a_page_in_front_that_never_says_it_showed_it_keeps_the_devices_waiting_for_two_looks(told):
+    """It may have lost its way to the vault. Two events are two reminders, and each is counted once at each look.
+    Mutations: the devices wait for as long as a page is in front, or each event by itself: both caught."""
+    _bobs(told), _bobs(told)
+    phone, heard = _phone(told, told.bob), []
+    for minutes in (10, 9, 8, 7):
+        told.look(before(minutes), before(minutes + 1))
+        pn.mark_here(told.bob, "a" * 16, True)
+        told.deliver()
+        heard.append(len(_to(told, phone)))
+    assert heard == [0, 0, 1, 1] and _unsent(told) == []
+
+
+@pytest.mark.parametrize("notices", [True, False], ids=["", "notices are off"])
+def test_whoever_has_neither_a_page_nor_a_device_hears_it_on_the_first_one_that_comes(told, notices):
+    """Also where the vault sends no notices at all."""
+    told.on = notices
+    id_ = _bobs(told)
+    told.look(before(10))
+    for minutes in range(9, 5, -1):
+        told.deliver()
+        told.look(before(minutes), before(minutes + 1))
+        assert [frame["says"] for frame in told.frames] == [
+            "in 10 minutes" if minutes == 9 else f"in {minutes} minutes"]
+    if notices:
+        phone = _phone(told, told.bob)
+    else:
+        _shown(told, told.bob, id_)
+    told.deliver()
+    assert not notices or _bodies(told, phone) == ["You have an event in 6 minutes"]
+    told.look(before(5), before(6))
+    assert told.frames == told.jobs == [] == _unsent(told)
+
+
+def test_what_nobody_heard_is_offered_until_five_minutes_after_it_began_or_for_an_hour(told):
+    _bobs(told)
+    day = _event(told)
+    _mine(told, told.ada, day, 1440)
+    offered = [minutes for minutes in (*range(1445, 1370, -5), *range(15, -15, -5))
+               if (told.look(before(minutes), before(minutes + 5)), told.frames)[1]]
+    assert offered == [*range(1440, 1440 - 60, -5), 10, 5, 0]
+
+
+def test_a_page_says_only_for_its_own_person_and_that_time_what_it_showed(told):
+    id_ = _event(told, told.bob, times=WEEKLY)
+    told.look(before(10))
+    _shown(told, told.bob, id_, at=WEEKLY[1][0])
+    _shown(told, told.bob, uuid.uuid4())
+    _shown(told, told.cyd, id_)
+    assert len(_unsent(told)) == 2
+    _shown(told, told.bob, id_)
+    assert [row["user_id"] for row in _unsent(told)] == [told.ada]
+
+
 @pytest.mark.parametrize("since", [None, 10])
 def test_what_waited_for_the_devices_when_its_process_ended_goes_out_once_with_the_right_words(told, since):
     """The pages heard it before. ``since``: another process that runs on looks next, or one that has just started.
     Mutations: the next look takes nothing up, or the first process sends what the second has taken up: each caught."""
-    _event(told, told.bob)
+    _bobs(told)
     phone = _phone(told, told.bob)
-    assert len(told.look(before(10))) == 2 and len(_unsent(told)) == 2
+    assert len(told.look(before(10))) == len(_unsent(told)) == 1
     from_the_first = list(told.jobs)
     told.jobs.clear()
     assert told.look(before(10, 20), before(10)) == [] and told.jobs == [], "the first may be at it still"
@@ -663,14 +782,14 @@ def test_what_waited_for_the_devices_when_its_process_ended_goes_out_once_with_t
 
 def test_a_reminder_that_finds_no_room_goes_out_at_the_next_look_and_nobody_hears_it_twice(told, monkeypatch, capsys):
     """And what people are told of an event otherwise takes no room from it."""
-    _event(told, told.bob)
+    _bobs(told)
     phone = _phone(told, told.bob)
     lanes = {name: queue.Queue(maxsize=1) for name in ("events", "reminders")}
     for lane in lanes.values():
         lane.put("full")
     monkeypatch.setattr(pn, "_lanes", lanes)
     monkeypatch.setattr(pn, "later", LATER)
-    assert len(told.look(before(10))) == 2
+    assert len(told.look(before(10))) == 1
     assert "waits for the next look" in capsys.readouterr().out
     lanes["reminders"].get_nowait()
     assert told.look(before(9), before(10)) == []
@@ -680,26 +799,22 @@ def test_a_reminder_that_finds_no_room_goes_out_at_the_next_look_and_nobody_hear
     assert told.look(before(8), before(9)) == [] and lanes["reminders"].empty()
 
 
-@pytest.mark.parametrize("why", ["no device", "a page is in front", "they said no", "it has begun"])
-def test_nothing_waits_any_more_for_somebody_who_gets_no_notice(told, monkeypatch, why):
-    id_ = _event(told, told.bob)
-    _mine(told, told.ada, id_, -1)
-    if why != "no device":
-        _phone(told, told.bob)
+@pytest.mark.parametrize("why", ["they said no", "it has begun"])
+def test_nothing_waits_any_more_for_somebody_who_is_not_to_be_told(told, monkeypatch, why):
+    id_ = _bobs(told)
+    _phone(told, told.bob)
     told.look(before(10))
     assert len(_unsent(told)) == 1
-    if why == "a page is in front":
-        pn.mark_here(told.bob, "a" * 16, True)
-    elif why == "they said no":
+    if why == "they said no":
         _answer(told, told.bob, id_, 1, "no")
-    elif why == "it has begun":
+    else:
         (job,) = told.jobs
         monkeypatch.setattr(pn.time, "time", lambda: job.until - 0.5)
     assert told.deliver() == [] and _unsent(told) == []
 
 
 def test_a_reminder_waits_while_the_push_service_asked_to_be_left_alone(told):
-    _event(told, told.bob)
+    _bobs(told)
     phone = _phone(told, told.bob)
     told.look(before(10))
     pn._backoff[phone.endpoint] = pn._monotonic() + 600, 600
@@ -709,12 +824,6 @@ def test_a_reminder_waits_while_the_push_service_asked_to_be_left_alone(told):
     told.look(before(8), before(9))
     told.deliver()
     assert len(_to(told, phone)) == 1 and _unsent(told) == []
-
-
-def test_where_nobody_gets_notices_nothing_is_written_down_to_be_sent(told):
-    told.on = False
-    _event(told, told.bob)
-    assert len(told.look(before(10))) == 2 and _unsent(told) == []
 
 
 def test_of_two_wishes_that_wait_the_later_one_goes_out(told):

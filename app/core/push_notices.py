@@ -115,6 +115,11 @@ TOLD_KEY = "push:told:"
 TOLD_SECONDS = 24 * 3600
 CLOSES_KEY = "push:closes:"
 READ_KEY = "push:read:"
+# What became of a reminder of an event that may be offered again (app/core/calendar_reminders.py), for as long as it
+# may be: that it went to the page in front of the person (_pages_stay_silent).
+SOON_KEY = "push:soon:"
+SOON_SECONDS = 2 * 3600
+PAGE_LOOKS = 2
 READ_DAY_SECONDS = 24 * 3600
 READ_WAIT_SECONDS = 20
 READ_MOST = 15               # conversations in one push: what its size holds
@@ -696,6 +701,7 @@ class Job(NamedTuple):
     until: float = 0.0           # of no use from then on (time.time()); 0: no such moment
     about: tuple = ()            # for each recipient the event and which time of it: (person, event, seconds)
     written: Optional[datetime] = None   # a reminder: the look that wrote it down as still to be sent
+    ahead: int = 0               # and how long before, in minutes, they wished to be told
 
 
 def _brand_name(db) -> str:
@@ -931,13 +937,29 @@ def _joined(db, call_id, *, inside: bool = False) -> set:
     return {str(r[0]) for r in q.distinct().all()}
 
 
+def _soon_keys(job: Job, uid: str) -> list:
+    """What the cache knows the reminders in ``job`` for ``uid`` by (calendar_reminders.once)."""
+    from app.core import calendar_reminders
+    return [f"{SOON_KEY}{uid}:{calendar_reminders.once(event, starts, job.ahead)}"
+            for person, event, starts in job.about if person == uid]
+
+
+def _pages_stay_silent(job: Job, uid: str) -> bool:
+    """Whether the reminder in ``job`` went to the page in front of ``uid`` at PAGE_LOOKS looks, and is still here to be
+    sent: that page does not hear the vault, or it would have said that it showed it (POST
+    /calendar/events/.../reminded). Each look counts once."""
+    keys = _soon_keys(job, uid)
+    return not any(any([_first_in(f"{key}:{n}", SOON_SECONDS) for key in keys]) for n in range(PAGE_LOOKS))
+
+
 def due(job: Job, uid: str, now_s: Optional[float] = None) -> bool:
     """Whether ``uid``, who has a device for it, gets ``job``'s notice now: not while a page of theirs is in front of
-    them (all but a missed call), each conversation at most once in RATE_SECONDS for a message and in
-    GROUP_START_EVERY for a group call's start, each call once for each person and kind; an answer or a decline
-    elsewhere only to the devices that got the incoming call's notice (_plan)."""
+    them (all but a missed call, and a reminder of an event that such a page does not show: _pages_stay_silent), each
+    conversation at most once in RATE_SECONDS for a message and in GROUP_START_EVERY for a group call's start, each
+    call once for each person and kind; an answer or a decline elsewhere only to the devices that got the incoming
+    call's notice (_plan)."""
     if job.kind in (MESSAGE, RING, GROUP_STARTED, *EVENT_KINDS) and someone_here(uid, now_s):
-        return False
+        return job.kind == EVENT_SOON and _pages_stay_silent(job, uid)
     allowance = _allowance(job, uid)
     if allowance is not None:
         return _first_in(*allowance)
@@ -1028,7 +1050,8 @@ def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
     if reminder:
         # What another process or a later look has taken up is theirs to send.
         job = job._replace(about=tuple(calendar_reminders.still_unsent(db, job.about, job.written)))
-    devices = _devices(db, _still_told(db, job), now, second_factor_only=False, reminder=reminder)
+    wanted = _still_told(db, job)
+    devices = _devices(db, wanted, now, second_factor_only=False, reminder=reminder)
     told = {uid for uid in sorted({str(d.user_id) for d, _alive in devices}) if due(job, uid)}
     allowances = {uid: _allowance(job, uid)[0] for uid in told if _allowance(job, uid) is not None}
     try:
@@ -1052,9 +1075,9 @@ def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
         raise
     ttl, urgency = (int(job.until - time.time()), "high") if reminder else _ttl_and_urgency(job.kind)
     if reminder:
-        # Whoever has no device to tell, or is not to be told, waits for nothing more.
-        sent_to = {item.user_id for item in sends} if ttl > 0 else set()
-        calendar_reminders.take(db, [one for one in job.about if one[0] not in sent_to], job.written)
+        # Whoever is not to be told any more waits for nothing, and nobody does once it is of no use. Whoever has a
+        # page in front of them, or no device, waits on: the next look offers it again to the pages they have then.
+        calendar_reminders.take(db, [one for one in job.about if ttl <= 0 or one[0] not in wanted], job.written)
     return _Plan(sends, ttl, urgency, allowances) if sends and ttl > 0 else None
 
 
@@ -1643,12 +1666,13 @@ def after_message(conversation_id, actor_id, recipients) -> None:
     later(Job(MESSAGE, str(conversation_id), str(actor_id), _ids(recipients)))
 
 
-def after_event_soon(says: str, until: datetime, about, written: datetime) -> None:
+def after_event_soon(says: str, until: datetime, about, written: datetime, ahead: int) -> None:
     """Events begin ``says`` ("in 10 minutes"); ``about``: who is told, of which event and which time of it. Of no use
-    from ``until`` (naive UTC) on. ``written``: the look that wrote them down as still to be sent."""
+    from ``until`` (naive UTC) on. ``written``: the look that wrote them down as still to be sent. ``ahead``: how long
+    before, in minutes, they wished to be told."""
     about = tuple(about)
     later(Job(EVENT_SOON, "", None, _ids(dict.fromkeys(person for person, _event, _starts in about)), says=says,
-              until=until.replace(tzinfo=timezone.utc).timestamp(), about=about, written=written))
+              until=until.replace(tzinfo=timezone.utc).timestamp(), about=about, written=written, ahead=ahead))
 
 
 def after_event(kind: str, actor_id, event_id, people) -> None:

@@ -8,8 +8,9 @@
  * What this browser remembers, for each account by itself: of each event the last number and the beginning of its hash,
  * so that an older state shown again is noticed, and whether administrators could read it; and whose key this person
  * said yes to or somebody's events came with, as the account's id and the key's hash; and the beginnings of hashes of
- * what people without a key had answered by the time an event was wrapped for one. No name, no word and no time of an
- * event. It stays at a sign-out: what a server could have emptied by ending the session would notice nothing.
+ * what people without a key had answered by the time an event was wrapped for one; and of the last reminders shown
+ * here what the server calls each, the beginning of a hash too. No name, no word and no time of an event. It stays at a
+ * sign-out: what a server could have emptied by ending the session would notice nothing.
  */
 (function () {
     'use strict';
@@ -543,19 +544,30 @@
         return b;
     }
     // Something begins soon. This page knows what, where it can open it; a page nobody looks at says nothing: whoever
-    // is away from every page gets the notice on their devices.
-    async function remind({ event_id: id, starts_at: begins, says }) {
-        if (document.visibilityState !== 'visible') return;
+    // is away from every page gets the notice on their devices, and this browser may be one of them.
+    // The same reminder comes again each minute until the server knows that it was told. A page the person is at says
+    // so to the server. What was shown in this browser is not shown there again, also after a page was loaded anew.
+    const SAID = 'said';
+    const MOST_SAID = 50;
+    const shownHere = () => String(C.memory.get(SAID) || '').split(' ').filter(Boolean);
+    async function remind({ event_id: id, starts_at: begins, says, once }) {
+        const there = () => Boolean(window.Live && window.Live.there());
+        if (document.visibilityState !== 'visible' || (!there() && window.Push && window.Push.on())) return;
         if (!C.config) await start();
         if (!offered()) return;
         const { generation } = C;
         sitDown();
-        const has = C.sheets && C.sheets.get(id);
-        const sheet = has ? has.sheet : await C.desk.readOne(id).catch(() => null);
-        if (generation !== C.generation) return;
-        const title = sheet && sheet.words && sheet.words.title;
-        offer(title ? `${title}, ${says}` : `You have an event ${says}`, 'info', 'Open', () => openEvent(id, begins));
-        if (window.Live) window.Live.chime();
+        if (!shownHere().includes(once)) {
+            const has = C.sheets && C.sheets.get(id);
+            const sheet = has ? has.sheet : await C.desk.readOne(id).catch(() => null);
+            if (generation !== C.generation) return;
+            const title = sheet && sheet.words && sheet.words.title;
+            offer(title ? `${title}, ${says}` : `You have an event ${says}`, 'info', 'Open',
+                () => openEvent(id, begins));
+            C.memory.set(SAID, [...shownHere().slice(1 - MOST_SAID), once].join(' '));
+            if (window.Live) window.Live.chime();
+        }
+        if (there()) api('POST', `/calendar/events/${id}/reminded`, { starts_at: begins }).catch(() => {});
     }
     // One's own event was moved by hand, which is saved at once and happens by accident too. The way back is offered in
     // the corner, and by the keys everybody knows for it. The focus goes back to the event with it.

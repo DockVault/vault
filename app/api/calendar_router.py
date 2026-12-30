@@ -211,6 +211,10 @@ class Mine(Body):
     reminder_minutes: Optional[RemindAt]
 
 
+class Reminded(Body):
+    starts_at: Seconds
+
+
 class SealedBook(Body):
     revision: Annotated[StrictInt, Field(ge=0, le=2 ** 31 - 2)]
     text_sha384: Optional[Sha384]
@@ -580,6 +584,15 @@ def come_back_to_event(event_id: uuid.UUID, current_user: User = Depends(get_cur
     """The caller, who left the event, is in it again. 404 where they cannot come back, whatever the reason."""
     return _told(_run(db, current_user, OWN_LIMIT, lambda: cal.come_back(
         db, current_user, event_id, scope=_scope(db))))
+
+
+@router.post("/calendar/events/{event_id}/reminded")
+def reminded_of_event(event_id: uuid.UUID, body: Reminded, current_user: User = Depends(get_current_user),
+                      db: Session = Depends(get_db)):
+    """A page in front of the caller has shown the reminder of the time of the event that begins at ``starts_at``: it
+    goes to none of their devices, and to no page again. The same answer where nothing waited."""
+    _run(db, current_user, OWN_LIMIT, lambda: calendar_reminders.shown(db, current_user.id, event_id, body.starts_at))
+    return {"status": "saved"}
 
 
 @router.post("/calendar/leave-all")
