@@ -242,6 +242,8 @@ def _note_text(note: dict, event: dict) -> str:
     if note["proposes"]:
         said += f"{' ' if said else ''}(suggests {_time(note['proposes'], event['all_day'])})"
     gone = f", {_gone(note)}" if note.get("removed_why") else ""
+    if note.get("left_at"):
+        gone += f", was in it until {_day(note['left_at'])}"
     return f"{INDENT}{_name(note['username'])} wrote ({_answers([note], event)}{gone}): {said}"
 
 

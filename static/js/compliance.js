@@ -2718,6 +2718,10 @@
     const noteText = (n, e) => (n.why ? (NOTE_NO_WORDS[n.why] || 'could not be opened') + (n.why === 'cannot_read' ? ' (note ' + n.id + ')' : '')
         : [n.text, n.proposes && 'suggests ' + timeText(n.proposes, e.all_day)].filter(Boolean).join(' · '));
 
+    // When and why a note that a legal hold kept went, and when its writer left the event or was taken out of it.
+    const noteGone = (n) => (n.removed_why === 'replaced' ? 'written over ' : 'deleted ') + when(n.removed_at)
+        + (n.left_at ? ', was in it until ' + when(n.left_at) : '');
+
     // An answer to the whole event, or to one of its times: "yes", "no for 3 May 2027, 09:00 to 10:00".
     function answersText(answers, e) {
         if (!answers.length) return 'no answer';
@@ -2859,7 +2863,7 @@
                 return one;
             }), ...(out.notes || []).map((n) => {
                 const line = el('div', 'cmp-calendar-note cmp-calendar-kept-note text-sm');
-                const gone = (n.removed_why === 'replaced' ? 'written over ' : 'deleted ') + when(n.removed_at);
+                const gone = noteGone(n);
                 if (n.why === 'outside') {
                     line.appendChild(el('strong', null, 'A note, not shown'));
                     line.appendChild(el('span', null, ' (' + gone

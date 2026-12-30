@@ -871,7 +871,7 @@ def _notes_kept_of(case, person: uuid.UUID, organisers: Dict[uuid.UUID, tuple], 
     text says that it takes place outside the case's dates (not ``within``), and the kept ones that were theirs and
     lie within the dates as far as the vault was told (_judged asks the text of those it was told the months of). A
     note to a version nobody kept, one of before the hold, goes with the version shown, if that is within the dates and
-    not older: nothing says where that one took place."""
+    not older: nothing says where that one took place. Of an event they are in no more, none that went after them."""
     from sqlalchemy import and_, func, not_, or_, select, tuple_
     from app.core.models import HeldCalendarAnswer as KA, HeldCalendarEvent as K
     # Of thousands of versions each is looked at once, not once for each of thousands of notes: PostgreSQL looks a note
@@ -881,6 +881,8 @@ def _notes_kept_of(case, person: uuid.UUID, organisers: Dict[uuid.UUID, tuple], 
     told = its.in_(versions.where(_theirs_kept(case, person)[1]))
     shown = or_(*(and_(KA.event_id == e.id, KA.revision == e.revision) for e in events if e.id in organisers))
     later = [and_(KA.event_id == e.id, KA.revision > e.revision) for e in events if e.version is not None]
+    later += [and_(KA.event_id == e.id, KA.kept_at > e.until + case_events.SAME_MOMENT)
+              for e in events if e.until is not None]
     organised = [id_ for id_, (organiser, _series) in organisers.items() if organiser == person]
     return [KA.sealed_note.isnot(None), KA.event_id.in_(list(organisers)),
             or_(KA.user_id == person, KA.event_id.in_(organised)), *([not_(or_(*later))] if later else []),
@@ -888,28 +890,44 @@ def _notes_kept_of(case, person: uuid.UUID, organisers: Dict[uuid.UUID, tuple], 
 
 
 def _with_notes(events: List[Theirs]) -> List[Theirs]:
-    """Of ``events``, those whose kept notes the case reads: they are in it, or were when it was deleted, and it, or a
-    version a legal hold kept, takes place within the dates."""
-    return [e for e in events if e.until is None and e.moved is None]
+    """Of ``events``, those whose kept notes the case reads: it, or a version a legal hold kept, takes place within the
+    dates. Also where they are in it no more: who leaves takes their notes out of the event, not out of the case."""
+    return [e for e in events if e.moved is None]
+
+
+def _left_when(db, person: uuid.UUID, theirs: Theirs, organiser, writers: Iterable[uuid.UUID]
+               ) -> Dict[uuid.UUID, datetime]:
+    """{who: when they left the event or were taken out} of ``writers``, who wrote its notes and are, or were when it
+    was deleted, in it no more. Of somebody else only its ``organiser`` is told that, and so is their calendar alone."""
+    from app.core.models import CalendarPastPerson as L, HeldCalendarPastPerson as KL
+    if theirs.until is not None:
+        return {person: theirs.until}
+    if organiser != person or theirs.removed is not None and theirs.removed[0] is None:
+        return {}
+    table, at = (L, []) if theirs.removed is None else (KL, [KL.kept_at == theirs.removed[0]])
+    return {row.user_id: row.since for row in db.query(table.user_id, table.since).filter(
+        table.event_id == theirs.id, table.user_id.in_(list(writers)), *at)}
 
 
 @_uncompiled
 def kept_notes(db, case, person: uuid.UUID, theirs: Theirs, limit: int, *, offset: int = 0,
                within: bool = True) -> List[Tuple[dict, Sealed, Optional[int]]]:
     """``limit`` of [(what stands beside the note, the note, the version it was written to)] that a legal hold kept of
-    an event (written over, or deleted with an answer or the event), as sealed_notes gives them, each with when and why
-    it went, the first kept first, from ``offset``. ``within``: whether the version shown lies within the dates."""
+    an event (written over, or deleted with an answer, its writer's place or the event), as sealed_notes gives them,
+    each with when and why it went and when its writer left the event (_left_when), the first kept first, from
+    ``offset``. ``within``: whether the version shown lies within the dates."""
     from app.core.models import HeldCalendarAnswer as KA
     organisers = _organisers(db, _with_notes([theirs]))
     if not organisers or limit <= 0:
         return []
-    series = organisers[theirs.id][1]
+    organiser, series = organisers[theirs.id]
+    rows = db.query(KA).filter(*_notes_kept_of(case, person, organisers, [theirs], within)).order_by(
+        KA.kept_at, KA.id).offset(offset).limit(limit).all()
+    left = _left_when(db, person, theirs, organiser, {a.user_id for a in rows}) if rows else {}
     return [({"id": str(a.id), "person": str(a.user_id), "answer": a.answer, "time": cf.seconds(a.time_at),
-              "removed_at": ca._iso(a.kept_at), "removed_why": a.kept_reason},
+              "removed_at": ca._iso(a.kept_at), "removed_why": a.kept_reason, "left_at": ca._iso(left.get(a.user_id))},
              Sealed(cs.ANSWER, a.id, a.number, a.readers or readers.NOBODY, a.sealed_note, a.user_id,
-                    (a.event_id,) if series is None else (a.event_id, series), kept=True), a.revision)
-            for a in db.query(KA).filter(*_notes_kept_of(case, person, organisers, [theirs], within)).order_by(
-                KA.kept_at, KA.id).offset(offset).limit(limit)]
+                    (a.event_id,) if series is None else (a.event_id, series), kept=True), a.revision) for a in rows]
 
 
 @_uncompiled
@@ -967,8 +985,8 @@ def _told_kept(db, case, user, notes: list, outside: Dict[int, bool]) -> List[Tu
     out = []
     for beside, s, _revision in notes:
         which = beside["id"], beside["removed_at"]
-        note = {**beside, "person": None, "username": None, "answer": None, "time": None, "text": None,
-                "proposes": None, "why": OUTSIDE} if which in not_told else told.get(which)
+        note = {**beside, "person": None, "username": None, "answer": None, "time": None, "left_at": None,
+                "text": None, "proposes": None, "why": OUTSIDE} if which in not_told else told.get(which)
         if note is not None:
             out.append((s, note))
     return out

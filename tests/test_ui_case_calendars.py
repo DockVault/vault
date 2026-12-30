@@ -492,7 +492,8 @@ for id_, who in given["left"]:
     db.add(m.CalendarPastPerson(event_id=uuid.UUID(id_), user_id=uuid.UUID(who), answer_no=0, left_with=uuid.UUID(id_),
                                 since=datetime.utcnow()))
     db.flush()
-    db.query(m.CalendarPerson).filter_by(event_id=uuid.UUID(id_), user_id=uuid.UUID(who)).delete()
+    for table in (m.CalendarPerson, m.CalendarAnswer):
+        db.query(table).filter_by(event_id=uuid.UUID(id_), user_id=uuid.UUID(who)).delete()
 db.commit()
 for e in given["saved"]:
     id_, text = uuid.UUID(e["id"]), base64.b64decode(e["text"])
@@ -551,7 +552,8 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
     lunch = _event(otto["id"], olga["id"], at=soon + timedelta(hours=6), title="Lunch")
     trip = _event(otto["id"], olga["id"], at=soon + timedelta(hours=4), title="Trip", text="Bring the tickets")
     mine, said = [plans, gone, trip, lunch], _answer(gone, olga["id"], "yes", "Count me in")
-    in_api_container(SEED.format(given=json.dumps({"events": mine, "answers": [said]})))
+    late = _answer(lunch, olga["id"], "maybe", "Keep me a seat")
+    in_api_container(SEED.format(given=json.dumps({"events": mine, "answers": [said, late]})))
     first = HERE.replace(day=1, hour=0)
     last = (first + timedelta(days=32)).replace(day=1) - timedelta(seconds=1)
     case = approved_case(world["admins"], (uma, uma_c, codes), [], hold=True,
@@ -612,6 +614,11 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
         expect(left.locator(".cmp-calendar-kept")).to_have_text(
             f"Shown as the last version that {olga['_username']} saw and the legal hold kept.")
         expect(left).not_to_contain_text("without her")
+        # What she wrote with her answer went with her, and the case has it still.
+        left.locator(".cmp-calendar-earlier-open").click()
+        expect(left.locator(".cmp-calendar-kept-note")).to_have_text(re.compile(
+            olga["_username"] + r" \(maybe, deleted .*20\d\d.*, was in it until .*20\d\d.*\): Keep me a seat"),
+            timeout=15000)
         expect(deleted).not_to_contain_text("Had left it")
         page.locator(f'.cmp-calendar-item[data-person-id="{otto["id"]}"]').click()
         expect(_row(page, lunch)).to_contain_text("Lunch, without her", timeout=15000)
@@ -621,7 +628,7 @@ def test_what_a_legal_hold_kept_of_a_calendar_is_read_on_the_page(browser: Brows
     finally:
         _close(page)
         forget_grants(uma["id"])
-        _forget(case, mine, said)
+        _forget(case, mine, said, late)
 
 
 def test_an_event_given_another_time_outside_the_dates_names_the_versions_kept_of_it(browser: Browser, admin, world):

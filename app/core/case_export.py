@@ -677,7 +677,10 @@ What it holds
                                      .json) and the notes written over or deleted stand with it, in the .json and the
                                      .txt; one with very many goes on in the next part, marked "goes_on" in the .json,
                                      and is counted once. A note is here when the version it was written to is: one
-                                     written to a version outside the dates says so ("outside") or is not counted.
+                                     written to a version outside the dates says so ("outside") or is not counted. The
+                                     notes of somebody who left an event or was taken out of it are here too, where a
+                                     legal hold kept them, and say when that was ("was in it until", "left_at" in the
+                                     .json).
                                      An event found to take place outside the case's dates once it was open is here all
                                      the same where a legal hold kept earlier versions of it that may lie within them:
                                      without what it says and who is in it ("outside" in the .json), and with those

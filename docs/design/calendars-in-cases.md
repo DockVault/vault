@@ -103,6 +103,12 @@ Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows wh
   months of a version, its text is opened before the notes to it: if it lies outside the dates, the note stands there
   as the version does, without its words, who wrote it and what they answered, and its key is not opened. A note to a
   version that nobody kept, one of before the hold, goes with the version shown, unless that lies outside the dates.
+- **Whoever leaves an event, or is taken out of it, takes no note out of the case.** What they wrote with their answers
+  goes from the event with them; what a legal hold kept of it stays, on the page and in the export, and says when they
+  left (`left_at`; "was in it until"). Their own calendar has the notes they wrote themselves until then; the
+  organiser's has everybody's, and says of each writer who is in the event no more when they went. The people of the
+  event are told nothing of it, as of all that a hold keeps. Without a hold a note is gone with the person who leaves,
+  and the case has none.
 - Which versions are the person's goes by each time they were in the event: one that stood while they were away was
   never theirs, nor one that went before they came in. Where the record does not know their last version, none is shown.
 - An event counts within the case's dates when any version kept from the person's time in it took place within them.

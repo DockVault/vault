@@ -20,6 +20,7 @@ from test_case_calendar_read import (AT, FAR, HOUR, IN_MAY, MAY, _again, _answer
                                      _gone, _month, _why)
 from test_cases import _rows, people, settings  # noqa: F401
 
+from app.core import calendar as cal
 from app.core import case_access as ca
 from app.core import case_calendar_access as cca
 from app.core import kept_calendar as kc
@@ -222,6 +223,32 @@ def test_an_event_given_another_time_within_its_month_under_a_hold_is_not_lost(d
     assert kept["more"] == 1 and db.query(m.HeldCalendarAnswer).count() == 2
     kept = cca.earlier(db, case.id, people.uma, people.olga.id, event.id, offset=1)
     assert ([n["text"] for n in kept["notes"]], kept["more"]) == (["I will be there"], None)
+
+
+@pytest.mark.parametrize("how", ("leaves", "is taken out"))
+def test_who_leaves_an_event_under_a_hold_takes_no_note_out_of_the_case(db, people, how):  # noqa: F811
+    """The whole way, by what the triggers keep, for the person's own calendar and the organiser's. Mutation: no notes
+    of an event they are in no more: caught."""
+    event = _event(db, people.otto, people.olga)
+    _answer(db, event, people.olga, text="I may be late")
+    case = _case(db, people, people.olga, people.otto)
+    db.add(m.LegalHoldVault(case_id=case.id, vault_id=uuid.uuid4(), placed_by_username="ada", placed_at=AT))
+    db.query(m.ComplianceCaseEvent).update({"since": datetime(2020, 1, 1)})     # before the clock's own now
+    db.commit()
+    if how == "leaves":
+        cal.leave(db, db.get(m.User, people.olga.id), event.id)
+    else:                               # by a save of the organiser's, which makes a new version first
+        _saves(db, event)
+        cal._out(db, db.query(m.CalendarPerson).filter_by(event_id=event.id, user_id=people.olga.id).all())
+        db.commit()
+    since = ca._iso(db.query(m.CalendarPastPerson).filter_by(event_id=event.id).one().since)
+    for who in (people.olga, people.otto):
+        (shown,) = _month(db, case, people, who)["events"]
+        assert (shown["title"], shown["kept_notes"], bool(shown["left_at"])) == ("Budget", 1, who is people.olga)
+        (note,) = cca.earlier(db, case.id, people.uma, who.id, event.id, offset=shown["earlier_count"])["notes"]
+        assert (note["username"], note["text"], note["why"]) == ("olga", "I may be late", None)
+        assert note["left_at"] == (shown["left_at"] if who is people.olga else since)
+        assert cca.kept_beside(db, case.id, people.uma, who.id, event.id, 10, notes=True) == [note]
 
 
 @pytest.mark.parametrize("seed", range(4, 8))

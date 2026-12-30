@@ -8,12 +8,15 @@ import json
 import os
 import uuid
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from test_case_calendar_read import (AT, HOUR, MAY, WORDS, _answer, _case, _event, _month, _seal, _why)
 from test_case_events import WHY, _gone
 from test_cases import _rows, db, people, settings, told  # noqa: F401
+
+from test_person_card_page import _node
 
 from app.api import compliance_router as cr
 from app.core import calendar_format as cf
@@ -852,19 +855,106 @@ def test_a_note_that_came_in_while_a_version_was_opened_is_not_told(db, people, 
     assert done and [(n["text"], n["why"]) for n in read] == [("On the tenth", None), (None, cca.OUTSIDE)]
 
 
-def test_their_own_kept_notes_of_an_event_they_had_left_are_not_told(db, people):  # noqa: F811
-    """As those that stand are not. Mutation: the kept notes told also of an event they had left: caught."""
-    left, there = _event(db, people.otto, people.olga), _event(db, people.otto, people.olga, at=(AT + HOUR,))
-    for event in (left, there):
-        note = db.get(m.CalendarAnswer, _answer(db, event, people.olga, text="Late"))
-        db.add(m.HeldCalendarAnswer(**{c.name: getattr(note, c.name) for c in m.CalendarAnswer.__table__.columns},
-                                    kept_at=KEPT, kept_reason="replaced"))
-    _gone(db, left, people.olga, since=KEPT + HOUR)
-    case = _case(db, people, people.olga)
-    shown = {e["id"]: (e["left_at"] is not None, e["kept_notes"])
-             for e in _month(db, case, people, people.olga)["events"]}
-    assert shown == {str(left.id): (True, 0), str(there.id): (False, 1)}
-    for event, texts in ((left, []), (there, ["Late"])):
-        page = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
-        read = cca.kept_beside(db, case.id, people.uma, people.olga.id, event.id, 10, notes=True)
-        assert [n["text"] for n in page["notes"]] == [n["text"] for n in read] == texts
+def _note_goes(db, event, who, *, kept_at, why="deleted"):
+    """The note of ``who`` goes from ``event``, and a hold keeps it."""
+    note = db.query(m.CalendarAnswer).filter_by(event_id=event.id, user_id=who.id).one()
+    db.add(m.HeldCalendarAnswer(**{c.name: getattr(note, c.name) for c in m.CalendarAnswer.__table__.columns},
+                                kept_at=kept_at, kept_reason=why))
+    db.delete(note)
+    db.commit()
+
+
+def _notes_of(db, people, case, event, who):  # noqa: F811
+    """[(whose, the note, when they left)] of the notes a hold kept of ``event``, as the calendar of ``who`` has them,
+    and how the export's text says each: the page and the export say the same, and as many as are counted."""
+    entry = next(e for e in _month(db, case, people, who)["events"] if e["id"] == str(event.id))
+    page = cca.earlier(db, case.id, people.uma, who.id, event.id, offset=entry["earlier_count"])["notes"]
+    read = cca.kept_beside(db, case.id, people.uma, who.id, event.id, 10, notes=True)
+    assert read == page and len(page) == entry["kept_notes"]
+    return [(n["username"], n["text"], n["left_at"]) for n in page], [
+        text_of.kept_text("notes", n, entry) for n in read]
+
+
+@pytest.mark.parametrize("left", (True, False), ids=("left", "taken out"))
+def test_the_notes_of_somebody_who_left_stay_in_the_case_with_the_day_they_left(db, people, left):  # noqa: F811
+    """What a person wrote stays in a case that a legal hold keeps it for.
+    Their own calendar has their own notes, the organiser's has everybody's, and each says when its writer went.
+    Mutations: none of an event they are in no more, everybody's told to who left, no day, the day of who is still in
+    it: caught."""
+    event, went = _event(db, people.otto, people.olga, people.bob), KEPT + HOUR
+    _note_kept(db, event, people.olga, "I may be late", 1)
+    _answer(db, event, people.olga, "no", text="I cannot come")
+    _note_goes(db, event, people.olga, kept_at=went)
+    _note_kept(db, event, people.bob, "Me too", 1, kept_at=KEPT + 2 * HOUR)
+    if not left:                        # the organiser's save, which is a new version without her
+        _version(db, event, 1, kept_at=went)
+        _now(db, event, 2)
+    _gone(db, event, people.olga, since=went, left=left)
+    case, day = _case(db, people, people.olga, people.otto), went.isoformat() + "Z"
+    if not left:
+        _parts(db, case, event, people.olga, (AT, went, 1, 1))
+    (hers,) = _month(db, case, people, people.olga)["events"]
+    assert (hers["title"], hers["left_at"], hers["people"]) == ("Budget", day, None)
+    told, said = _notes_of(db, people, case, event, people.olga)
+    assert told == [("olga", "I may be late", day), ("olga", "I cannot come", day)]
+    assert said[1] == ("    olga wrote (no, deleted 2027-05-20 13:00 UTC, kept by a legal hold, was in it until "
+                       "2027-05-20 13:00 UTC): I cannot come\n")
+    told, said = _notes_of(db, people, case, event, people.otto)
+    assert told == [("olga", "I may be late", day), ("olga", "I cannot come", day), ("bob", "Me too", None)]
+    assert ["was in it until" in one for one in said] == [True, True, False]
+
+
+def test_the_page_says_with_a_kept_note_when_its_writer_left():
+    """Mutation: the note as any other: caught."""
+    js = (Path(__file__).resolve().parent.parent / "static" / "js" / "compliance.js").read_text(encoding="utf-8")
+    says = "const noteGone = " + js.split("    const noteGone = ", 1)[1].split(";\n", 1)[0] + ";"
+    got = _node("""{
+const when = (iso) => 'on ' + iso;
+%s
+out([{ removed_why: 'deleted', removed_at: 'Monday', left_at: 'Monday' },
+     { removed_why: 'replaced', removed_at: 'Sunday', left_at: null }].map(noteGone));
+}""" % says)
+    assert got == ["deleted on Monday, was in it until on Monday", "written over on Sunday"]
+    shown = js.split("function eventEarlier(", 1)[1].split("\n    }\n", 1)[0]
+    assert "gone = noteGone(n)" in shown and "answersText([n], e) + ', ' + gone + '): '" in shown
+
+
+def test_the_notes_of_who_had_left_a_deleted_or_changed_event_are_told_too(db, people):  # noqa: F811
+    """Shown by the version they saw, with their own notes; the organiser's calendar says of a deleted one when they
+    went as the hold kept it. Of somebody who came back nothing says that they left. Mutation: asked only of the events
+    that are still there: caught."""
+    went, saved = KEPT + HOUR, KEPT + 2 * HOUR
+    changed, deleted, back = (_event(db, people.otto, people.olga) for _n in range(3))
+    for event in (changed, deleted, back):
+        _answer(db, event, people.olga, text="Late")
+        _note_goes(db, event, people.olga, kept_at=went)
+    for event in (changed, deleted):
+        _gone(db, event, people.olga, since=went)
+    case = _case(db, people, people.olga, people.otto)
+    _version(db, changed, 1, kept_at=saved, title="As she saw it")
+    _now(db, changed, 2, title="Without her")
+    _deleted(db, deleted, at=saved)
+    db.query(m.ComplianceCaseEvent).filter_by(event_id=deleted.id, through_id=people.olga.id).update(
+        {"last_revision": 1})
+    db.commit()
+    day = went.isoformat() + "Z"
+    shown = {e["id"]: (e["title"], e["left_at"]) for e in _month(db, case, people, people.olga)["events"]}
+    assert shown == {str(changed.id): ("As she saw it", day), str(deleted.id): ("Budget", day),
+                     str(back.id): ("Budget", None)}
+    for event, when in ((changed, day), (deleted, day), (back, None)):
+        for who in (people.olga, people.otto):
+            assert _notes_of(db, people, case, event, who)[0] == [("olga", "Late", when)], (event.id, who.username)
+
+
+def test_an_organiser_who_is_gone_has_the_notes_kept_until_then_and_none_after(db, people):  # noqa: F811
+    """What was written to an event after somebody was in it no more was never theirs to read. Mutation: every note of
+    the version shown: caught."""
+    event, went = _event(db, people.otto, people.olga), KEPT + HOUR
+    case = _case(db, people, people.otto)
+    _version(db, event, 1, kept_at=went + timedelta(minutes=5), title="As he left it")
+    _now(db, event, 2, title="Later")
+    _parts(db, case, event, people.otto, (AT, went, 1, 1))
+    _note_kept(db, event, people.olga, "While he was there", 1)
+    _note_kept(db, event, people.olga, "Once he had gone", 1, kept_at=went + timedelta(minutes=5))
+    told, _said_ = _notes_of(db, people, case, event, people.otto)
+    assert told == [("olga", "While he was there", None)]
