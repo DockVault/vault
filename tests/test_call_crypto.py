@@ -178,6 +178,89 @@ def test_a_page_that_cannot_encrypt_a_call_makes_none_and_says_why(without, why)
     assert said is None if why is None else why in said
 
 
+# A call that ends, by a clock of its own: when the worker is told and when it is let go, and who hears what it says.
+ENDS = """
+const fs = require('fs');
+const vm = require('vm');
+const type = (...names) => { const T = class {}; names.forEach((n) => { T.prototype[n] = null; }); return T; };
+const turn = () => new Promise((done) => { setImmediate(done); });
+const window = { RTCRtpScriptTransform: type(), RTCRtpSender: type('transform'), RTCRtpReceiver: type('transform'),
+    RTCRtpTransceiver: type('setCodecPreferences'), RTCCertificate: type('getFingerprints'),
+    RTCPeerConnection: Object.assign(type(), { generateCertificate() {} }),
+    CallPrimitives: { ready: async () => {} } };
+let now = 0;
+let timers = [];
+const passes = async (ms) => {
+    for (const until = now + ms; now < until;) {
+        now += 1;
+        const due = timers.filter((t) => t.at <= now);
+        timers = timers.filter((t) => t.at > now);
+        due.forEach((t) => t.run());
+        if (due.length) await turn();
+    }
+};
+const at = [];
+class Worker {
+    constructor() { Worker.last = this; }
+    postMessage({ id, op }) {
+        if (op === 'end') at.push(['end', now]);
+        const answer = { op: 'answer', id, ok: true, format: 1, messages: 1 };
+        if (op === 'try') setImmediate(() => this.onmessage({ data: answer }));
+    }
+    terminate() { at.push(['gone', now]); }
+}
+window.Worker = Worker;
+const context = vm.createContext({ window, Worker, navigator: {}, CallKeys: {}, performance: { now: () => now },
+    setTimeout: (run, ms) => { timers.push({ run, at: now + ms }); return timers.at(-1); },
+    clearTimeout: (t) => { timers = timers.filter((one) => one !== t); }, setInterval: () => 1, clearInterval() {} });
+vm.runInContext(fs.readFileSync('static/js/call_crypto.js', 'utf8'), context);
+const said = [];
+const makes = () => window.CallCrypto.Seal.make({ trouble: (why) => said.push(why) });
+(async () => {
+%s
+    process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+def _ends(script):
+    node = shutil.which("node")
+    assert node, "these tests need Node"
+    done = subprocess.run([node, "-e", ENDS % script], capture_output=True, text=True, encoding="utf-8", cwd=ROOT,
+                          timeout=60, check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_the_worker_is_ended_a_second_after_the_call():
+    """Ended at once, or a moment too early, Firefox writes an error of its own into the page's log now and then."""
+    out = _ends("""
+    const seal = await makes();
+    await passes(500);
+    seal.end();
+    await passes(3000);
+    const out = at;""")
+    assert out == [["end", 500], ["gone", 1500]]
+
+
+def test_what_a_worker_says_once_the_call_is_over_reaches_nobody():
+    """It lives on for a moment and may break in it. While the call goes on both are heard."""
+    out = _ends("""
+    const seal = await makes();
+    const worker = Worker.last;
+    const link = seal.link({});
+    link.said = () => said.push('paused');
+    const says = () => { worker.onmessage({ data: { op: 'paused' } }); worker.onerror({}); };
+    says();
+    const heard = said.splice(0);
+    const open = seal.frames.tell({ op: 'alive' });
+    seal.end();
+    says();
+    // Neither the one that waited nor one asked now waits for an answer.
+    const out = [heard, said, await open, await seal.frames.tell({ op: 'alive' })];""")
+    assert out == [["paused", "worker"], [], None, None]
+
+
 # Whether a call can be made here, tried: the worker answers as it is told to, and the cryptography has checked itself
 # or not. What is said to the person, and whether the worker was told to drop its keys, and let go after that.
 TRIED = """
