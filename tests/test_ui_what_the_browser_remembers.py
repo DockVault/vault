@@ -6,6 +6,7 @@ import os
 import pytest
 from playwright.sync_api import Page, expect
 
+from conftest import BASE_URL, finish_sign_ins_in, personal
 from test_ui_busy_once_costs_nothing import _sign_in, _sign_in_here, wrong               # noqa: F401 -- a fixture
 
 pytestmark = pytest.mark.ui
@@ -103,30 +104,33 @@ def test_a_passphrase_shown_while_it_is_typed_never_reaches_the_disk(playwright,
 
 
 def test_nobody_elses_name_is_kept_from_the_administrators_forms(playwright, browser_name, browser_type_launch_args,
-                                                                 base_url, admin, admin_creds, tmp_path):
+                                                                 admin, admin_creds, tmp_path):
     """An administrator makes an account and gives another a new password: the browser keeps neither name nor password,
-    not among its passwords either. Mutation: "new-password" on the new account's password, or no word on its name:
-    caught."""
+    not among its passwords either. On a personal deployment accounts are made from the host, so there it is the new
+    password alone. Mutation: "new-password" on the new account's password, or no word on its name: caught."""
     if browser_name != "chromium":
         pytest.skip("the browser with a store of its own that notes the name before a password")
     name, address = "zz-somebody-else-51", "zz-somebody-53@example.com"
     first, second, control = "Somebodys-First-52-!", "Somebodys-Second-55-!", "Written-as-a-control 54 ladders"
+    typed = [second] if personal() else [name, address, first, second]
     profile = tmp_path / "profile"
-    made = None
+    made = admin.create_user(role="user")["id"] if personal() else None
     context = playwright.chromium.launch_persistent_context(str(profile), channel="chromium",
                                                             **browser_type_launch_args)
     try:
+        finish_sign_ins_in(context)
         page = context.new_page()
-        page.goto(base_url)
+        page.goto(BASE_URL)
         _sign_in_here(page, {"_username": admin_creds["username"], "_password": admin_creds["password"]})
-        page.evaluate("() => { showCreateUser(); }")
-        for field, text in (("username", name), ("email", address), ("password", first)):
-            page.click(f"#new-{field}")
-            page.keyboard.type(text)
-        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/users")) as answer:
-            page.click('#create-user-form button[type="submit"]')
-        made = answer.value.json()["id"]
-        expect(page.locator("#create-user-modal")).to_be_hidden()
+        if not made:
+            page.evaluate("() => { showCreateUser(); }")
+            for field, text in (("username", name), ("email", address), ("password", first)):
+                page.click(f"#new-{field}")
+                page.keyboard.type(text)
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/users")) as answer:
+                page.click('#create-user-form button[type="submit"]')
+            made = answer.value.json()["id"]
+            expect(page.locator("#create-user-modal")).to_be_hidden()
         page.evaluate("(id) => { showChangePasswordModal(id); }", made)
         for field in ("new", "confirm"):
             page.click(f"#change-password-{field}")
@@ -146,4 +150,4 @@ def test_nobody_elses_name_is_kept_from_the_administrators_forms(playwright, bro
         context.close()
         if made:
             admin.delete_user(made)
-    assert _on_the_disk(profile, [name, address, first, second]) == set()
+    assert _on_the_disk(profile, typed) == set()

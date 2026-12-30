@@ -1500,6 +1500,7 @@ PERSONAL_SKIPS = {
     "tests/test_ui_call_waiting_room.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_check.py": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_calls_encrypted.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_heard.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_keep_signed_in.py": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_calls_phone_and_laptop.py": CALLS_AND_ROOMS_PINNED,
@@ -1641,6 +1642,14 @@ PERSONAL_SKIPS = {
         CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_chat_answers_lost.py::test_what_is_still_on_its_way_stays_unread[chromium-rooms]":
         CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chat_answers_lost.py::test_what_is_sent_while_the_vault_is_away_says_so_and_goes_out_again"
+    "[chromium-rooms-v1]": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chat_answers_lost.py::test_what_is_sent_while_the_vault_is_away_says_so_and_goes_out_again"
+    "[chromium-rooms-v2]": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chat_answers_lost.py::test_what_is_sent_while_the_vault_is_away_says_so_and_goes_out_again"
+    "[chromium-a file in a room-v1]": CALLS_AND_ROOMS_PINNED,
+    "tests/test_ui_chat_answers_lost.py::test_what_is_sent_while_the_vault_is_away_says_so_and_goes_out_again"
+    "[chromium-a file in a room-v2]": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_chats_hold_still.py::test_the_buttons_over_a_channel_do_not_move": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_chats_hold_still.py::test_leave_is_offered_where_the_server_takes_it": CALLS_AND_ROOMS_PINNED,
     "tests/test_ui_chats_hold_still.py::test_leave_comes_and_goes_with_the_role": CALLS_AND_ROOMS_PINNED,
@@ -1837,6 +1846,8 @@ PERSONAL_SKIPS = {
     "tests/test_ui_key_reminder.py::test_allowed_later_or_set_up_elsewhere_it_follows_with_no_request_of_its_own":
         ZERO_KNOWLEDGE_PINNED,
     "tests/test_ui_key_reminder.py::test_the_line_waits_for_a_dialog_and_lets_a_notice_go_first":
+        ZERO_KNOWLEDGE_PINNED,
+    "tests/test_ui_key_reminder.py::test_a_new_event_opens_the_set_up_and_then_the_event[chromium-without]":
         ZERO_KNOWLEDGE_PINNED,
     "tests/test_api_share_audience_revocation.py::test_department_removal_cuts_live_share_access": NO_SHARE_BY_LINK,
     "tests/test_api_share_authz.py::test_disabling_sharing_org_wide_cuts_existing_access": SHARING_PINNED,
@@ -2701,8 +2712,12 @@ ADMINISTRATION_PAGES = {
     "tests/test_ui_sign_out_replaces_the_page.py::test_a_copied_link_opens_after_a_two_factor_sign_in": "Activity",
     "tests/test_ui_sign_out_replaces_the_page.py::test_a_copied_link_pasted_into_the_sign_in_screen_opens_after_the_"
     "sign_in": "Activity",
+    "tests/test_ui_sign_out_replaces_the_page.py::test_a_link_in_a_browser_that_says_nothing_of_how_the_address_moved"
+    "[chromium-tapped]": "Activity",
     "tests/test_ui_sign_out_replaces_the_page.py::test_an_answer_that_comes_after_the_sign_out_does_nothing_on_the_"
     "page": "Settings",
+    "tests/test_ui_what_the_browser_remembers.py::test_nobody_elses_name_is_kept_from_the_administrators_forms":
+        "Users",
     "tests/test_ui_whats_new_pointer.py::test_the_advanced_settings_are_hidden_again_unless_the_setting_was_used":
         "Settings",
     "tests/test_ui_whats_new_pointer.py::test_on_a_low_window_the_words_leave_a_settings_name_in_sight": "Settings",
@@ -2798,7 +2813,7 @@ OWN_BROWSER_CONTEXT = {"tests/test_ui_activity_case_unlock.py", "tests/test_ui_a
                        "tests/test_ui_case_calendars.py", "tests/test_ui_case_chats.py",
                        "tests/test_ui_case_export_download.py", "tests/test_ui_compliance.py",
                        "tests/test_ui_page_follows_its_notice.py", "tests/test_ui_settings_two_administrators.py",
-                       "tests/test_ui_zk_rekey_notice.py"}
+                       "tests/test_ui_what_the_browser_remembers.py", "tests/test_ui_zk_rekey_notice.py"}
 
 
 def place_the_browser(item, on_teardown=None):
