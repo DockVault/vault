@@ -81,13 +81,13 @@ class BrandingConfig(BaseSettings):
     )
     
     app_tagline: str = Field(
-        default="Encrypted SFTP with Zero-Knowledge Architecture",
+        default="Encrypted file vault with SFTP",
         description="Marketing tagline"
     )
     
     app_description: str = Field(
-        default="Enterprise-grade secure file transfer with end-to-end encryption, "
-                "vault-based organization, and SFTP access.",
+        default="A self-hosted file vault with a web app and SFTP. Every file is encrypted, and what is in a "
+                "zero-knowledge vault only its members can open.",
         description="Detailed product description"
     )
     

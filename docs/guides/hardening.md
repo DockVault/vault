@@ -94,9 +94,9 @@ For those who want to know:
 
 It does not cover the code that does the encrypting. Each time you open the vault in a browser, the server sends
 the web code (the pages and their scripts) that asks for your passphrase and encrypts and decrypts your files and
-notes. A server that somebody changed, or anything placed between you and it, could send code that keeps a copy
-of your passphrase or of the files you open. Your browser cannot tell, on its own, that the code it received is not
-what DockVault released.
+notes. A server that somebody changed, whoever runs it included, or anything placed between you and it, could send
+code that keeps a copy of your passphrase or of the files you open. Your browser cannot tell, on its own, that the
+code it received is not what DockVault released.
 
 Three things help you check:
 

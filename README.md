@@ -2,8 +2,8 @@
 
 A self-hosted **encrypted file vault**: a web app and an SFTP server over the same storage, with one
 PostgreSQL and one Redis behind them. Every file is encrypted. In a **standard** vault your server opens
-files for the people you let in, which makes SFTP and previews possible. In a **zero-knowledge** vault
-only its members can open them.
+files for the people you let in, which SFTP needs. In a **zero-knowledge** vault only its members can
+open them.
 
 ![](static/assets/dockvault-hero.webp)
 
