@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Page, expect
 
-from conftest import ApiClient, BASE_URL, unique
+from conftest import ApiClient, BASE_URL, personal, unique
 
 pytestmark = pytest.mark.ui
 
@@ -69,7 +69,10 @@ def test_the_dashboard_shows_what_the_lists_show(page: Page, admin):
         assert len(vaults) >= 3
         for name in names:
             expect(page.locator("#lane-recent")).to_contain_text(name)
-        expect(page.locator("#dashboard-temp-creds-count")).to_have_text("0")
+        if personal():      # it offers no temporary credentials: their card is not there, and nothing is counted
+            expect(page.locator("#dashboard-temp-creds-count")).to_be_hidden()
+        else:
+            expect(page.locator("#dashboard-temp-creds-count")).to_have_text("0")
         expect(page.locator("#lane-attention")).to_contain_text("Nothing needs your attention")
     finally:
         admin.delete_user(who["id"])
