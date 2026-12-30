@@ -153,7 +153,8 @@ def test_someone_from_outside_sees_only_their_rooms(page: Page, people, errors, 
         "n => { const l = [...n.querySelectorAll('.nav-group-label')].find(e => e.textContent === 'Collaborate');"
         " let s = l.nextElementSibling; const run = [];"
         " while (s && !s.classList.contains('nav-group-label')) { run.push(s.dataset.section); s = s.nextElementSibling; }"
-        " return run; }") == ["chats", "rooms"]
+        " return run; }") == ["chats", "rooms", "calendar"]
+    # Of these they are shown their rooms alone: people from outside have no calendar.
     visible = page.evaluate("""() => [...document.querySelectorAll('.sidebar-item[data-section]')]
         .filter((n) => getComputedStyle(n).display !== 'none').map((n) => n.dataset.section)""")
     assert visible == ["rooms"], visible
