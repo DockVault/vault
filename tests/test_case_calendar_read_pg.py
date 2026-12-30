@@ -248,7 +248,7 @@ def test_who_leaves_an_event_under_a_hold_takes_no_note_out_of_the_case(db, peop
         (note,) = cca.earlier(db, case.id, people.uma, who.id, event.id, offset=shown["earlier_count"])["notes"]
         assert (note["username"], note["text"], note["why"]) == ("olga", "I may be late", None)
         assert note["left_at"] == (shown["left_at"] if who is people.olga else since)
-        assert cca.kept_beside(db, case.id, people.uma, who.id, event.id, 10, notes=True) == [note]
+        assert cca.kept_beside(db, case.id, people.uma, who.id, {event.id: 10}, notes=True) == {event.id: [note]}
 
 
 def test_a_note_opens_for_the_case_after_its_event_became_one_for_its_people_only(db, people):  # noqa: F811

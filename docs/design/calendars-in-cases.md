@@ -152,7 +152,9 @@ without. Under `calendars/` each has three files, made from one reading of its e
 A long calendar goes on in further files ("part 2"), so the export's memory stays bounded and each key is opened once.
 What a hold kept of one event may be longer than a part: it is read 50 versions or notes at a time, each put into the
 files before the next are opened, and a part may end between two of them. The next part then begins with the event's id,
-marked in the `.json` as `goes_on`, and the rest of its versions or notes; the event counts once.
+marked in the `.json` as `goes_on`, and the rest of its versions or notes; the event counts once. Most events have only
+one or two: those of several events are read together, up to 50 in all, checked at once and recorded once, with the ids
+of these events.
 
 **An event only its people can read is never copied out**, not even as it is encrypted, and neither is a key of
 anybody. A copy outside the vault would open for whoever has a key of one of its people one day, long after the event

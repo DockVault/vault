@@ -670,17 +670,18 @@ def _shown(db, case, person: uuid.UUID, events: List[Theirs]) -> Tuple[List[dict
     return out, sealed
 
 
-def _earlier(db, person: uuid.UUID, theirs: Theirs, versions: List[Version]) -> Tuple[List[dict], List[Sealed]]:
-    """``versions`` of one event as ``person`` saw each, but for the words: its times, state, who organised it (the
-    event's own entry does not say it where it lies outside the dates), and its people where it showed them."""
+def _earlier(db, person: uuid.UUID, versions: List[Tuple[Theirs, Version]]) -> Tuple[List[dict], List[Sealed]]:
+    """``versions``, each beside the event it is one of, as ``person`` saw it, but for the words: its times, state, who
+    organised it (the event's own entry does not say it where it lies outside the dates), and its people where it showed
+    them."""
     from app.core import chat
     if not versions:
         return [], []
-    wanted = [_which(theirs.id, v) for v in versions]
+    wanted = [_which(theirs.id, v) for theirs, v in versions]
     rows, then = _versions(db, wanted), _kept_people(db, wanted)
     names = chat._usernames(db, {p for some in then.values() for p in some} | {r.made_by for r in rows.values()})
     out, sealed = [], []
-    for v in versions:
+    for theirs, v in versions:
         row = rows[_which(theirs.id, v)]
         all_of = theirs.until is None and (row.organiser_id == person or bool(row.people_visible))
         out.append({"revision": v.revision, "until": ca._iso(v.kept_at), "state": row.state,
@@ -789,11 +790,11 @@ def read(db, case_id, user, person: uuid.UUID, ids: List[uuid.UUID], *, month: O
     return Read(shown, len(entries) - len(shown))
 
 
-def _inside(db, case_id, user, person: uuid.UUID, event: uuid.UUID, now) -> Optional[int]:
-    """The revision of the text shown of ``event``, where that text says that it takes place within the dates: asked
-    where the vault was told only the months of it. The caller has recorded the read."""
-    return next((s.number for entry, s in read(db, case_id, user, person, [event], now=now).shown
-                 if s is not None and entry["why"] != OUTSIDE), None)
+def _inside(db, case_id, user, person: uuid.UUID, events: List[uuid.UUID], now) -> Dict[uuid.UUID, int]:
+    """{event: the revision of the text shown of it} of those of ``events`` whose text says that they take place within
+    the dates: asked where the vault was told only the months of them. The caller has recorded the read."""
+    return {s.id: s.number for entry, s in read(db, case_id, user, person, events, now=now).shown
+            if s is not None and entry["why"] != OUTSIDE} if events else {}
 
 
 def _record(db, case, user, person: uuid.UUID, now, **details) -> None:
@@ -960,29 +961,33 @@ def _placed_by_text(db, case, person: uuid.UUID, event: uuid.UUID, revisions: It
                    kept=True) for row in rows.values()]
 
 
-def _judged(db, case_id, user, person: uuid.UUID, event: uuid.UUID, look, now) -> Tuple[object, tuple, Dict[int, bool]]:
-    """What ``look(case)`` finds of ``event`` as of one moment, ending with some of its kept notes (kept_notes), and
-    {version: whether it takes place outside the case's dates} of the versions those were written to. Where the vault
-    was told only the months of one, its text is opened first, which ends the moment: then it is looked again. A note
-    whose version is not among the judged came in between, and is not told. The caller has recorded the read."""
+def _judged(db, case_id, user, person: uuid.UUID, look, now) -> Tuple[object, tuple, Dict[tuple, bool]]:
+    """What ``look(case)`` finds as of one moment, ending with {event: (the version shown of it, some of its kept notes
+    (kept_notes))}, and {(event, version): whether it takes place outside the case's dates} of the versions those notes
+    were written to. Where the vault was told only the months of one, its text is opened first, which ends the moment:
+    then it is looked again. A note whose version is not among the judged came in between, and is not told. The caller
+    has recorded the read."""
     case = _again(db, case_id, user, person, now)
-    found = look(case)
-    outside = {revision: False for _beside, _s, revision in found[-1]}
-    texts = _placed_by_text(db, case, person, event, [r for r in outside if r != found[0].revision])
+    found, outside, texts = look(case), {}, []
+    for event, (shown, some) in found[-1].items():
+        revisions = {revision for _beside, _s, revision in some}
+        outside.update({(event, revision): False for revision in revisions})
+        texts += _placed_by_text(db, case, person, event, revisions - {shown})
     if texts:
         dates = _dates(case)
-        for (_id, revision), words in opened(db, case, user, texts).items():
-            outside[revision] = _outside(dates, _tell({}, words))
+        for which, words in opened(db, case, user, texts).items():
+            outside[which] = _outside(dates, _tell({}, words))
         case = _again(db, case_id, user, person, now)
         found = look(case)
     return case, found, outside
 
 
-def _told_kept(db, case, user, notes: list, outside: Dict[int, bool]) -> List[Tuple[Sealed, dict]]:
+def _told_kept(db, case, user, notes: list, outside: Dict[tuple, bool]) -> List[Tuple[Sealed, dict]]:
     """[(the sealed note, the note as it is told)] of ``notes`` (kept_notes), as told_notes has them. One written to a
-    version that takes place ``outside`` the dates stands among them without its words, who wrote it and what they
-    answered, and its key is not opened: it was counted before that version was open."""
-    not_told = {(beside["id"], beside["removed_at"]) for beside, _s, revision in notes if outside.get(revision, True)}
+    version that takes place ``outside`` the dates (_judged) stands among them without its words, who wrote it and what
+    they answered, and its key is not opened: it was counted before that version was open."""
+    not_told = {(beside["id"], beside["removed_at"]) for beside, s, revision in notes
+                if outside.get((s.of[0], revision), True)}
     open_ = [(beside, s) for beside, s, _r in notes if (beside["id"], beside["removed_at"]) not in not_told]
     told = {(note["id"], note["removed_at"]): note for note in _said(
         db, open_, opened(db, case, user, [s for _beside, s in open_]))} if open_ else {}
@@ -1038,7 +1043,7 @@ def notes(db, case_id, user, person_id, event_id, *, after=None, now=None) -> di
         return {"notes": [], "more": None}
     _record(db, case, user, person, now, events=1, notes=min(many, NOTES_PAGE), item_ids=[str(wanted)])
     # Where the vault was told only the months, only its text says whether it is within the dates: that same text, then.
-    inside = None if theirs.times else _inside(db, case_id, user, person, wanted, now)
+    inside = None if theirs.times else _inside(db, case_id, user, person, [wanted], now).get(wanted)
     case = _again(db, case_id, user, person, now)
     theirs = _open_to_notes(db, case, person, [wanted]).get(wanted)
     if theirs is None or not theirs.times and theirs.revision != inside:
@@ -1062,7 +1067,8 @@ def earlier(db, case_id, user, person_id, event_id, *, offset: int = 0, now=None
     inside = None
 
     def page_of(case, judge: bool = True) -> tuple:
-        """(the event, how many of its versions this page has, how many there are of both, its notes on this page)."""
+        """(the event, how many of its versions this page has, how many there are of both, its notes on this page, as
+        _judged asks for them)."""
         theirs = standing(db, case, person, [wanted]).get(wanted) if wanted is not None else None
         if theirs is None or theirs.moved is not None:
             raise ca.Refused(NO_SUCH_EVENT)
@@ -1070,18 +1076,20 @@ def earlier(db, case_id, user, person_id, event_id, *, offset: int = 0, now=None
         versions = min(EARLIER_PAGE, max(0, theirs.earlier - offset))
         every = theirs.earlier + _kept_note_counts(db, case, person, [theirs], within=within).get(wanted, 0)
         noted = 0 if versions else min(EARLIER_PAGE, max(0, every - offset))
-        return theirs, versions, every, kept_notes(
-            db, case, person, theirs, noted, offset=max(0, offset - theirs.earlier), within=within)
-    theirs, some, every, notes_ = page_of(case, judge=False)
+        return theirs, versions, every, {wanted: (theirs.revision, kept_notes(
+            db, case, person, theirs, noted, offset=max(0, offset - theirs.earlier), within=within))}
+    theirs, some, every, beside = page_of(case, judge=False)
+    notes_ = beside[wanted][1]
     if not some + len(notes_):
         return {"earlier": [], "notes": [], "more": None}
     _record(db, case, user, person, now, events=1, earlier=some, notes=len(notes_), item_ids=[str(wanted)],
             kept_version_ids=[str(wanted)])
     if every > theirs.earlier and not theirs.times:
-        inside = _inside(db, case_id, user, person, wanted, now)
-    case, (theirs, some, every, notes_), outside = _judged(db, case_id, user, person, wanted, page_of, now)
-    entries, sealed = _earlier(db, person, theirs,
-                               earlier_versions(db, case, person, wanted, some, offset=offset))
+        inside = _inside(db, case_id, user, person, [wanted], now).get(wanted)
+    case, (theirs, some, every, beside), outside = _judged(db, case_id, user, person, page_of, now)
+    notes_ = beside[wanted][1]
+    entries, sealed = _earlier(db, person, [(theirs, v) for v in earlier_versions(
+        db, case, person, wanted, some, offset=offset)])
     end = offset + len(entries) + len(notes_)
     # A page has versions or notes, never both, and the keys of either are opened once.
     return {"earlier": _told_earlier(case, entries, sealed, opened(db, case, user, sealed)) if entries else [],
@@ -1108,31 +1116,39 @@ def whole(db, case_id, user, person: uuid.UUID, ids: List[uuid.UUID], *, now=Non
         got.outside)
 
 
-def kept_beside(db, case_id, user, person: uuid.UUID, event: uuid.UUID, limit: int, *, offset: int = 0,
-                notes: bool = False, now=None) -> List[dict]:
-    """``limit`` of what a legal hold kept of ``event`` beside the version shown, from ``offset``, the first kept first:
-    its earlier versions or, with ``notes``, the notes. Judged as of one moment, as read() is; the caller has recorded
-    it. Raises ca.Refused as read() does."""
+def kept_beside(db, case_id, user, person: uuid.UUID, events: Dict[uuid.UUID, int], *, offset: int = 0,
+                notes: bool = False, now=None) -> Dict[uuid.UUID, List[dict]]:
+    """Of each of ``events`` as many as it says of what a legal hold kept of it beside the version shown, from
+    ``offset``, the first kept first: its earlier versions or, with ``notes``, the notes. All of them judged as of one
+    moment, as read() is, and their keys opened with one record; the caller has recorded the read. Raises ca.Refused as
+    read() does."""
+    out: Dict[uuid.UUID, List[dict]] = {id_: [] for id_ in events}
+
+    def there(case) -> Dict[uuid.UUID, Theirs]:
+        return {id_: theirs for id_, theirs in standing(db, case, person, list(events)).items() if theirs.moved is None}
     if notes:
+        # Asked of the text only where the vault was told no time: ``inside`` is the revision that was opened then.
+        untold = [id_ for id_, theirs in there(_again(db, case_id, user, person, now)).items() if not theirs.times]
+        inside = _inside(db, case_id, user, person, untold, now)
+
+        def some_of(case, theirs: Theirs) -> list:
+            return kept_notes(db, case, person, theirs, events[theirs.id], offset=offset,
+                              within=bool(theirs.times) or theirs.revision == inside.get(theirs.id))
+
         def look(case) -> tuple:
-            theirs = standing(db, case, person, [event]).get(event)
-            if theirs is None or theirs.moved is not None:
-                return theirs, []
-            return theirs, kept_notes(db, case, person, theirs, limit, offset=offset,
-                                      within=bool(theirs.times) or theirs.revision == inside)
-        # Asked of the text only where the vault was told no time: _inside answers for the revision it opened.
-        theirs = standing(db, _again(db, case_id, user, person, now), person, [event]).get(event)
-        inside = None if theirs is None or theirs.moved is not None or theirs.times else _inside(
-            db, case_id, user, person, event, now)
-        case, (_theirs, some), outside = _judged(db, case_id, user, person, event, look, now)
-        return [_named(note, its) for its, note in _told_kept(db, case, user, some, outside)]
+            return ({id_: (theirs.revision, some_of(case, theirs)) for id_, theirs in there(case).items()},)
+        case, (found,), outside = _judged(db, case_id, user, person, look, now)
+        for its, note in _told_kept(db, case, user, [one for _shown, some in found.values() for one in some], outside):
+            out[its.of[0]].append(_named(note, its))
+        return out
     case = _again(db, case_id, user, person, now)
-    theirs = standing(db, case, person, [event]).get(event)
-    if theirs is None or theirs.moved is not None:
-        return []
-    entries, sealed = _earlier(db, person, theirs, earlier_versions(
-        db, case, person, event, min(limit, theirs.earlier - offset), offset=offset))
-    return _told_earlier(case, entries, sealed, opened(db, case, user, sealed))
+    versions = [(theirs, v) for id_, theirs in there(case).items() for v in earlier_versions(
+        db, case, person, id_, min(events[id_], theirs.earlier - offset), offset=offset)]
+    entries, sealed = _earlier(db, person, versions)
+    told = _told_earlier(case, entries, sealed, opened(db, case, user, sealed))
+    for (theirs, _v), entry in zip(versions, told):
+        out[theirs.id].append(entry)
+    return out
 
 
 def _told_earlier(case, entries: List[dict], sealed: List[Sealed], words: dict) -> List[dict]:

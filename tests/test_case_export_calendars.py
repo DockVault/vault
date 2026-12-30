@@ -468,7 +468,7 @@ def test_thousands_of_earlier_versions_are_read_a_page_at_a_time_and_a_part_may_
     monkeypatch.setattr(ce, "KEPT_AT_ONCE", 2)
     monkeypatch.setattr(ce, "CALENDAR_PART_BYTES", 20_000)
     asked, was = [], cca.kept_beside
-    monkeypatch.setattr(cca, "kept_beside", lambda *a, **kw: asked.append((kw["notes"], kw["offset"], a[5]))
+    monkeypatch.setattr(cca, "kept_beside", lambda *a, **kw: asked.append((kw["notes"], kw["offset"], *a[4].values()))
                         or was(*a, **kw))
     _out, archive = _export(db, people, case, whose=[people.olga])
     assert asked == [(True, 0, 2), (True, 2, 1), (False, 0, 2), (False, 2, 2), (False, 4, 1)]
@@ -495,6 +495,41 @@ def test_thousands_of_earlier_versions_are_read_a_page_at_a_time_and_a_part_may_
     from app.core import case_events
     (read,) = case_events.read_of(db, case, people.olga.id)
     assert (read["events"], read["earlier"], read["exported"]) == (2, 5, True)
+
+
+def test_what_a_hold_kept_beside_several_events_is_read_together(db, people, codes, monkeypatch):
+    """Most events have a version or two that a legal hold kept: those of several are read and recorded at once, as many
+    as one read holds, and each stands with its own event. One that has more is read by itself. Mutations: each event
+    read by itself, and more of them at once than one read holds: caught."""
+    from test_case_calendar_kept import KEPT, _now, _version
+    many = (1, 2, 0, 1, 5, 2, 1)
+    events = [_event(db, people.olga, people.otto, at=(AT + n * DAY,), title=f"Event {n}") for n in range(len(many))]
+    case = _covers(db, people, people.olga)
+    for n, (event, versions) in enumerate(zip(events, many)):
+        for revision in range(1, versions + 1):
+            _version(db, event, revision, at=(AT + n * DAY,), kept_at=KEPT + revision * HOUR,
+                     title=f"{n} as {revision}")
+        _now(db, event, versions + 1, at=(AT + n * DAY,), title=f"Event {n}")
+    for n in (0, 3):
+        note = db.get(m.CalendarAnswer, _answer(db, events[n], people.otto, text=f"To {n}"))
+        db.add(m.HeldCalendarAnswer(**{c.name: getattr(note, c.name) for c in m.CalendarAnswer.__table__.columns},
+                                    kept_at=KEPT, kept_reason="replaced"))
+    db.commit()
+    monkeypatch.setattr(ce, "KEPT_AT_ONCE", 4)
+    _out, archive = _export(db, people, case, whose=[people.olga])
+    whole, text, _ics = _three(archive)
+    assert [[v["title"] for v in e["earlier"]] for e in whole["events"]] == [
+        [f"{n} as {revision}" for revision in range(1, versions + 1)] for n, versions in enumerate(many)]
+    assert [[n["text"] for n in e["notes"] if n.get("removed_why")] for e in whole["events"]] == [
+        ["To 0"], [], [], ["To 3"], [], [], []]
+    places = [text.index(f'"{title}"') for n, versions in enumerate(many) for title in (
+        f"Event {n}", *(f"{n} as {revision}" for revision in range(1, versions + 1)))]
+    assert places == sorted(places), "in the text too, each beside its own event"
+    ids = [str(e.id) for e in events]
+    rows = db.query(m.AuditLog).filter_by(action="case_calendar_exported").order_by(m.AuditLog.timestamp).all()
+    assert [(r.details.get("notes"), r.details.get("earlier"), r.details["item_ids"]) for r in rows[1:]] == [
+        (2, None, [ids[0], ids[3]]), (None, 4, [ids[0], ids[1], ids[3]]), (None, 4, [ids[4]]), (None, 1, [ids[4]]),
+        (None, 3, [ids[5], ids[6]])]
 
 
 def test_a_case_that_ends_between_two_pages_of_earlier_versions_stops_the_export(db, people, codes, monkeypatch):
@@ -544,7 +579,7 @@ def test_a_calendar_that_leaves_the_case_between_its_earlier_versions_stops_the_
             cases.narrow(db, case, by=people.uma, calendars=_calendars(people.otto))
             db.commit()
         read.append(kw["offset"])
-        return [] if leaves == "between two pages" else was(*a, **kw)
+        return {event.id: []} if leaves == "between two pages" else was(*a, **kw)
     monkeypatch.setattr(cca, "kept_beside", narrowed)
     stream = _stream(db, people, case, people.olga)
     with pytest.raises(ce.Stopped) as stopped:

@@ -78,8 +78,9 @@ MAX_CHATS = 2_000
 EVENTS_AT_ONCE = 200
 CALENDAR_PART_BYTES = 8 * 1024 * 1024
 # What a legal hold kept beside one event, its earlier versions and notes, may be thousands: so many are read at once,
-# and a part of the calendar may end between them.
+# and a part of the calendar may end between them. Most events have one or two: those of several are read together.
 KEPT_AT_ONCE = 50
+KEPT_BESIDE = (("notes", "kept_notes"), ("earlier", "earlier_count"))   # what, and where an event says how many
 # While one file streams, the case is checked again once this many seconds have passed since the last check: a long
 # file stops soon after the case's access ends, not at its own end.
 RECHECK_SECONDS = 10
@@ -1011,30 +1012,56 @@ class ExportStream:
                 db.close()
             yield page
 
-    def _kept_pages(self, calendar: Calendar, event: dict) -> Iterator[Tuple[str, List[dict]]]:
-        """What a legal hold kept beside ``event``, KEPT_AT_ONCE at a time: (``notes``, some of its notes), then
-        (``earlier``, some of its earlier versions), as many as ``event`` says. Each page is checked and recorded as a
-        page of events is, before a key is opened, and is let go before the next is read."""
+    def _read_kept(self, calendar: Calendar, what: str, some: Dict[uuid.UUID, int], offset: int = 0
+                   ) -> Dict[uuid.UUID, List[dict]]:
+        """{event: as many as ``some`` says of its ``what`` (KEPT_BESIDE), from ``offset``}: checked and recorded as a
+        page of events is, before a key is opened."""
         from app.core.models import User
-        person = uuid.UUID(calendar.id)
-        for what, many in (("notes", event["kept_notes"]), ("earlier", event["earlier_count"])):
-            for at in range(0, many, KEPT_AT_ONCE):
-                some = min(KEPT_AT_ONCE, many - at)
-                db = self._db_factory()
-                try:
-                    now = ca.utcnow()
-                    case, user = self._whose(db, person, now), db.get(User, self.user_id)
-                    try:
-                        ca.record(db, case, user, case_events.EXPORTED, resource_type="calendar", resource_id=person,
-                                  details={"export_id": str(self.export_id), "events": 0, what: some,
-                                           "item_ids": [event["id"]]})
-                        page = calendars_of.kept_beside(db, self.case_id, user, person, uuid.UUID(event["id"]), some,
-                                                        offset=at, notes=what == "notes", now=now)
-                    except ca.Refused as refused:
-                        raise Stopped(LEFT_CASE if refused.reason == calendars_of.NO_SUCH_CALENDAR else refused.reason)
-                finally:
-                    db.close()
-                yield what, page
+        person, db = uuid.UUID(calendar.id), self._db_factory()
+        try:
+            now = ca.utcnow()
+            case, user = self._whose(db, person, now), db.get(User, self.user_id)
+            try:
+                ca.record(db, case, user, case_events.EXPORTED, resource_type="calendar", resource_id=person,
+                          details={"export_id": str(self.export_id), "events": 0, what: sum(some.values()),
+                                   "item_ids": [str(id_) for id_ in some]})
+                return calendars_of.kept_beside(db, self.case_id, user, person, some, offset=offset,
+                                                notes=what == "notes", now=now)
+            except ca.Refused as refused:
+                raise Stopped(LEFT_CASE if refused.reason == calendars_of.NO_SUCH_CALENDAR else refused.reason)
+        finally:
+            db.close()
+
+    def _kept_pages(self, calendar: Calendar, page: List[dict]) -> Callable[[dict], Iterator[Tuple[str, List[dict]]]]:
+        """Of an event of ``page``, what a legal hold kept beside it: (``notes``, some of its notes), then (``earlier``,
+        some of its earlier versions), as many as the event says. KEPT_AT_ONCE are read at a time (_read_kept): of an
+        event that has more, some after some, each let go before the next is read; of others, as many events together
+        as have no more than that among them, when the first of them has its turn, each let go with its own."""
+        together: Dict[Tuple[str, str], Dict[uuid.UUID, int]] = {}
+        read: Dict[Tuple[str, str], List[dict]] = {}
+        for what, how_many in KEPT_BESIDE:
+            some: Dict[uuid.UUID, int] = {}
+            for event in page:
+                if 0 < event[how_many] <= KEPT_AT_ONCE:
+                    if sum(some.values()) + event[how_many] > KEPT_AT_ONCE:
+                        some = {}
+                    some[uuid.UUID(event["id"])] = event[how_many]
+                    together[what, event["id"]] = some
+
+        def of(event: dict) -> Iterator[Tuple[str, List[dict]]]:
+            for what, how_many in KEPT_BESIDE:
+                which = what, event["id"]
+                if which in together:
+                    if which not in read:
+                        read.update({(what, str(id_)): its for id_, its in self._read_kept(
+                            calendar, what, together[which]).items()})
+                    yield what, read.pop(which)
+                    continue
+                id_ = uuid.UUID(event["id"])
+                for at in range(0, event[how_many], KEPT_AT_ONCE):
+                    some = min(KEPT_AT_ONCE, event[how_many] - at)
+                    yield what, self._read_kept(calendar, what, {id_: some}, at)[id_]
+        return of
 
     def _write_calendar(self, archive, sink, calendar: Calendar, taken: set) -> Iterator[bytes]:
         """The calendar's three files: every field (.json), as text (.txt) and as a calendar file (.ics). They are
@@ -1070,6 +1097,7 @@ class ExportStream:
             return ("," if count > 1 else "") + "\n" + json.dumps({**fields, name: items}, ensure_ascii=False)[:-2]
 
         for page in self._calendar_pages(calendar):
+            kept_of = self._kept_pages(calendar, page)
             if gathered is None:
                 name = safe_segment(_one_line(calendar.about["username"]), "calendar").replace(".", "_")
                 calendar.arcname = unique_path(f"calendars/{name} {calendar.id[:8]}", taken)
@@ -1084,7 +1112,7 @@ class ExportStream:
                 put("txt", as_text.event_text(event, calendar.about["username"]))
                 put("ics", *as_text.ics(event, self.now, calendar.about["username"]))
                 in_list, some_there = "notes", bool(event["notes"])
-                for what, some in self._kept_pages(calendar, event):
+                for what, some in kept_of(event):
                     if size >= CALENDAR_PART_BYTES:
                         put("json", "]}")
                         write()

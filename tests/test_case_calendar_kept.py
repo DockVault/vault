@@ -562,7 +562,7 @@ def test_an_earlier_version_that_turns_out_to_be_outside_the_dates_is_shown_with
     db.query(m.HeldCalendarTime).delete()
     _now(db, event, 3, at=(datetime(2027, 5, 10, 9),))
     page = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)["earlier"]
-    assert page == cca.kept_beside(db, case.id, people.uma, people.olga.id, event.id, 10)
+    assert page == _beside(db, case, people, people.olga, event, 10)
     assert [(v["title"], v["why"], len(v["times"])) for v in page] == [("The 11", None, 1), (None, cca.OUTSIDE, 0)]
     assert "The 20" not in json.dumps(page)
     assert [(v["people"] is None, v["state"]) for v in page] == [(False, "planned"), (True, None)]
@@ -624,7 +624,7 @@ def test_an_event_found_outside_the_dates_stays_in_the_list_for_the_earlier_vers
     assert kept == "    " + says + NOT_SAID + THEY_FOLLOW and ics == ""
     assert _why(cca.notes, db, case.id, people.uma, people.olga.id, event.id) == cca.NO_SUCH_EVENT
     page = cca.earlier(db, case.id, people.uma, people.olga.id, event.id)
-    assert page["earlier"] == cca.kept_beside(db, case.id, people.uma, people.olga.id, event.id, 10)
+    assert page["earlier"] == _beside(db, case, people, people.olga, event, 10)
     within, outside = page["earlier"]
     assert (within["title"], within["organiser"]["username"], within["why"]) == ("The 10", "otto", None)
     assert within["people"] is None if became == "left" else len(within["people"]) == 3
@@ -727,6 +727,13 @@ def _note_kept(db, event, who, text, revision, *, kept_at=KEPT):
     db.commit()
 
 
+def _beside(db, case, people, who, event, limit, **notes):  # noqa: F811
+    """What an export reads of ``event`` beside the version shown, by itself."""
+    read = cca.kept_beside(db, case.id, people.uma, who.id, {event.id: limit}, **notes)
+    assert list(read) == [event.id]
+    return read[event.id]
+
+
 def _kept_of(db, people, case, event, who):  # noqa: F811
     """What the entry of ``event`` counts of kept versions and notes, those told, page by page, as (revision or None,
     title or text, why), and the notes as an export reads them. The two are the same."""
@@ -735,7 +742,7 @@ def _kept_of(db, people, case, event, who):  # noqa: F811
     while offset is not None:
         got = cca.earlier(db, case.id, people.uma, who.id, event.id, offset=offset)
         versions, notes, offset = versions + got["earlier"], notes + got["notes"], got["more"]
-    read = cca.kept_beside(db, case.id, people.uma, who.id, event.id, 100, notes=True)
+    read = _beside(db, case, people, who, event, 100, notes=True)
     assert [{k: n[k] for k in note} for n, note in zip(read, notes)] == notes and len(read) == len(notes)
     assert (len(versions), len(notes)) == (entry["earlier_count"], entry["kept_notes"])
     return entry, [(v["revision"], v["title"], v["why"]) for v in versions], [(n["text"], n["why"]) for n in notes]
@@ -786,7 +793,43 @@ def test_a_note_kept_of_an_event_found_outside_the_dates_is_told_with_the_versio
     assert notes == [("Before the hold", None), ("On the tenth", None), (None, cca.OUTSIDE), ("Of now", None)]
     assert _month(db, case, people, people.olga)["outside"] == 1
     assert cca.earlier(db, case.id, people.uma, people.olga.id, alone.id)["notes"] == []
-    assert cca.kept_beside(db, case.id, people.uma, people.olga.id, alone.id, 10, notes=True) == []
+    assert _beside(db, case, people, people.olga, alone, 10, notes=True) == []
+
+
+def test_what_was_kept_beside_several_events_is_read_together_as_each_is_read_alone(  # noqa: F811
+        db, people, monkeypatch):
+    """An export reads the few versions and notes of many events at once: judged by the version each was written to, of
+    its own event, and their keys opened with one record of each kind. Mutations: the notes of one event judged by the
+    versions of another, one record for each event, and more than the event says: caught."""
+    outside, inside = (_event(db, people.olga, people.otto, at=_days(10), months=[MAY, MAY]) for _ in range(2))
+    told, moved, none = (_event(db, people.olga, people.otto, at=_days(day)) for day in (12, 13, 14))
+    case = _case(db, people, people.olga, **SHORT)
+    # The third version of each was written to on another side of the case's dates.
+    for event, days, last in ((outside, (10, 20), 22), (inside, (20, 10), 14)):
+        for n, day in enumerate(days):
+            _version(db, event, n + 2, at=_days(day), kept_at=KEPT + n * HOUR, title=f"The {day}")
+        _now(db, event, 4, at=_days(last), title="Now")
+        for revision in (2, 3):
+            _note_kept(db, event, people.otto, f"To {revision}", revision, kept_at=KEPT + revision * HOUR)
+        _months_alone(db, event)
+    for event, day in ((told, 12), (moved, 20)):
+        _version(db, event, 1, at=_days(day), title=f"The {day}")
+        _now(db, event, 2, at=_days(day), title="Now")
+        _note_kept(db, event, people.otto, "To 1", 1)
+    events = [e.id for e in (outside, inside, told, moved, none)]
+    for notes in (False, True):
+        opened = len(_rows(db, "item_copies_opened"))
+        read = cca.kept_beside(db, case.id, people.uma, people.olga.id, {id_: 5 for id_ in events}, notes=notes)
+        opened, asked = len(_rows(db, "item_copies_opened")) - opened, 3 if notes else 1
+        assert list(read) == events and opened == asked, "a note's version is opened first, where only it says when"
+        assert read == {id_: cca.kept_beside(db, case.id, people.uma, people.olga.id, {id_: 5}, notes=notes)[id_]
+                        for id_ in events}
+        said = [[(one["text"] if notes else one["title"], one["why"]) for one in read[id_]] for id_ in events]
+        a, b = ("To 2", "To 3") if notes else ("The 10", "The 10")
+        assert said == [[(a, None), (None, cca.OUTSIDE)], [(None, cca.OUTSIDE), (b, None)],
+                        [("To 1" if notes else "The 12", None)], [], []]
+        some = cca.kept_beside(db, case.id, people.uma, people.olga.id, {outside.id: 1, inside.id: 2}, notes=notes)
+        assert [len(its) for its in some.values()] == [1, 2]
 
 
 def test_a_note_written_while_an_event_was_out_of_the_dates_is_not_told_once_it_is_back(db, people):  # noqa: F811
@@ -851,7 +894,7 @@ def test_a_note_that_came_in_while_a_version_was_opened_is_not_told(db, people, 
             _note_kept(db, event, people.otto, "On the twentieth", 2, kept_at=KEPT + 5 * HOUR)
         return texts
     monkeypatch.setattr(cca, "_placed_by_text", opens)
-    read = cca.kept_beside(db, case.id, people.uma, people.olga.id, event.id, 10, notes=True)
+    read = _beside(db, case, people, people.olga, event, 10, notes=True)
     assert done and [(n["text"], n["why"]) for n in read] == [("On the tenth", None), (None, cca.OUTSIDE)]
 
 
@@ -869,7 +912,7 @@ def _notes_of(db, people, case, event, who):  # noqa: F811
     and how the export's text says each: the page and the export say the same, and as many as are counted."""
     entry = next(e for e in _month(db, case, people, who)["events"] if e["id"] == str(event.id))
     page = cca.earlier(db, case.id, people.uma, who.id, event.id, offset=entry["earlier_count"])["notes"]
-    read = cca.kept_beside(db, case.id, people.uma, who.id, event.id, 10, notes=True)
+    read = _beside(db, case, people, who, event, 10, notes=True)
     assert read == page and len(page) == entry["kept_notes"]
     return [(n["username"], n["text"], n["left_at"]) for n in page], [
         text_of.kept_text("notes", n, entry) for n in read]
