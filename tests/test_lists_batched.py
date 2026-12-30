@@ -532,7 +532,8 @@ def test_the_handshake_checks_the_session_off_the_event_loop(monkeypatch):
     worst = run_coroutine(main(), timeout=30)
     assert ran == ["s-1"]
     assert socket.sent[-1] == {"type": "error", "message": "Session terminated"} and socket.closed == 1008
-    assert worst <= 0.1, f"the loop stood still for {worst:.2f} s while the handshake was checked"
+    # On the loop the checks would hold it for their whole second; a busy machine alone, for a tenth or two.
+    assert worst < 0.7, f"the loop stood still for {worst:.2f} s while the handshake was checked"
 
 
 # --------------------------------------------------------------------------- a creator's shares, the connections

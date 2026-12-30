@@ -17,7 +17,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
-from test_contacts import _befriend, _own, _policy, _raw, _req, town  # noqa: E402,F401
+from test_contacts import _befriend, _hold_the_windows, _own, _policy, _raw, _req, town  # noqa: E402,F401
 from test_contacts_reach import cast, ids_as_text  # noqa: E402,F401
 from test_host_accounts import _insert, _person, _vault, world  # noqa: E402,F401
 from test_person_card import (CHOICES, FULL, PHONE, SWITCHES, VIEWERS, _card, _change, _department, _room,  # noqa: E402
@@ -297,7 +297,7 @@ def _statements(w, ask):
 
 
 @pytest.mark.parametrize("where", ["the share dialogs", "the chats", "a room", "the administrators"])
-def test_a_list_of_many_people_asks_the_database_as_often_as_a_list_of_one(square, open_doors, where):
+def test_a_list_of_many_people_asks_the_database_as_often_as_a_list_of_one(square, open_doors, where, monkeypatch):
     w = square
     _policy(w, directory_discovery="prefix")
     _vault(w, w.ada, "ada's")
@@ -323,6 +323,7 @@ def test_a_list_of_many_people_asks_the_database_as_often_as_a_list_of_one(squar
         }[where]
         with _as(w, who):
             return _people_of(_json("GET", path, query=query.encode())[1])
+    _hold_the_windows(monkeypatch)
     ask("many")                                 # whatever is read once and kept
     one, first = _statements(w, lambda: ask("one"))
     many, second = _statements(w, lambda: ask("many"))

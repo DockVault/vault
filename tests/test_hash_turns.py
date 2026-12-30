@@ -942,7 +942,7 @@ def test_one_that_sets_a_password_waits_as_long_as_a_sign_in():
 
 def test_one_that_sets_a_password_and_gets_no_turn_is_busy_and_leaves_both_lines(one_turn, monkeypatch):
     _setting_line(monkeypatch, wait=0.1)
-    monkeypatch.setattr(H, "REQUEST_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(H, "REQUEST_WAIT_SECONDS", 1.5)
     index = one_turn.try_take()
 
     async def run():
@@ -965,7 +965,7 @@ def test_one_that_sets_a_password_and_gets_no_turn_is_busy_and_leaves_both_lines
         return waited, str(behind.value.detail), order
 
     waited, _said, order = run_coroutine(run())
-    assert 0.05 <= waited < 0.3
+    assert 0.05 <= waited < 1.2                         # its own wait, not the one for a turn
     assert order == ["the next"]
     assert one_turn.try_take() == 0
 

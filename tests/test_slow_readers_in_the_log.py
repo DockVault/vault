@@ -123,25 +123,37 @@ def test_a_failure_while_an_answer_is_made_keeps_its_traceback(served, caplog):
 
 
 def test_the_minutes_go_on_while_there_are_more_and_end_with_the_loop(monkeypatch, caplog):
-    """(counted on for ever after a loop that ended; a line for a minute without any)"""
+    """(counted on for ever after a loop that ended; a line for a minute without any)
+
+    A minute is over here when the test says so, not by the clock: on a busy machine a short one ends too early."""
     caplog.set_level("INFO", "uvicorn.error")
-    monkeypatch.setattr(ll, "SAY_AGAIN_SECONDS", 0.05)
     said = ll._PutOut()
 
     async def go():
-        for count in (1, 3, 2, 0):
+        minutes = []
+        monkeypatch.setattr(asyncio.get_running_loop(), "call_later",
+                            lambda seconds, over, *its: minutes.append((seconds, over, its)), raising=False)
+
+        def the_minute_is_over():
+            [(seconds, over, its)] = minutes
+            minutes.clear()
+            assert seconds == ll.SAY_AGAIN_SECONDS
+            over(*its)
+        for count in (4, 2, 0):
             for _ in range(count):
                 said.one()
-            await asyncio.sleep(0.08 if count > 1 else 0.001)
-        await asyncio.sleep(0.12)
+            the_minute_is_over()
+        assert not minutes, "a minute without any is the last one"
+        said.one()                                          # the next one is a first one again
+        assert len(minutes) == 1
 
     async def cut_short():
         said.one()
         said.one()
     run_coroutine(go())
     lines = [record.getMessage() for record in _lines(caplog)]
-    assert len(lines) in (2, 3) and "A client took" in lines[0]
-    assert sum(int(line.rstrip(".").rpartition(" ")[2]) for line in lines[1:]) == 5
+    assert ["A client took" in line for line in lines] == [True, False, False, True]
+    assert [int(line.rstrip(".").rpartition(" ")[2]) for line in lines[1:3]] == [3, 2]
     caplog.clear()
     run_coroutine(cut_short())
     run_coroutine(cut_short())

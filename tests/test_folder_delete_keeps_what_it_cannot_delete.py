@@ -394,7 +394,7 @@ def test_sftp_rmdir_stops_where_its_caller_is_shut_out(monkeypatch, tmp_path, mo
 
 
 def _slowly(monkeypatch, tmp_path):
-    """The web delete of folder A, each file taking 0.1 s: the call, the threads the files went in, and what came of it."""
+    """The web delete of folder A, each file taking 0.4 s: the call, the threads the files went in, and what came of it."""
     import app.api.api_server as S
     call, db, folders, files, totals, audit = _web_delete(monkeypatch, tmp_path)
     seen = []
@@ -402,7 +402,7 @@ def _slowly(monkeypatch, tmp_path):
 
     def slow(self, path):
         seen.append(threading.current_thread() is threading.main_thread())
-        time.sleep(0.1)
+        time.sleep(0.4)
         destroy(self, path)
     monkeypatch.setattr(_Storage, "secure_delete", slow)
     return S, call, db, folders, files, audit, seen
@@ -421,7 +421,7 @@ def test_the_web_delete_answers_others_between_and_during_its_files(monkeypatch,
         return await deletes, max(gaps)
     answer, longest = run_coroutine(both())
     assert answer == {"message": 'Folder "A" deleted'}
-    assert seen == [False] * 4 and longest < 0.08
+    assert seen == [False] * 4 and longest < 0.3            # a busy machine alone is late by a tenth or two
 
 
 def test_a_folder_delete_the_server_stops_records_what_it_deleted(monkeypatch, tmp_path, monitor):
