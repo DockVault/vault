@@ -610,6 +610,42 @@ def test_an_event_made_or_moved_after_its_moment_is_not_told_and_one_saved_just_
     assert told.look(before(6)) == []
 
 
+def _saved_again(told, id_, at, **more):
+    """ada saves the event at ``at``, with everybody who is in it."""
+    with told.factory() as db:
+        began, people = db.query(m.CalendarEvent.revision).filter_by(id=id_).scalar(), [
+            row.user_id for row in db.query(m.CalendarPerson).filter_by(event_id=id_) if row.user_id != told.ada]
+    _change(told, told.ada, id_, began, *people, **more)
+    _saved(told, id_, at, people=False)
+
+
+LONGER = ((NINE[0], NINE[1] + timedelta(minutes=30), 0),)
+
+
+@pytest.mark.parametrize("saved, says", [({"words": "Lunch in the park"}, [("ada", "in 6 minutes")]),
+                                         ({"times": LONGER}, [])])
+def test_other_words_after_its_moment_take_no_reminder_away(told, saved, says):
+    """The look at that moment did not come, as the vault was off. Mutations: the last save counts whatever it was; or
+    no save does: both caught."""
+    id_ = _event(told)
+    _saved_again(told, id_, before(7), **saved)
+    assert told.look(before(6)) == says
+
+
+@pytest.mark.parametrize("saved", [{"words": "Lunch in the park"}, {"times": LONGER}])
+def test_what_waits_to_be_told_waits_on_when_the_event_is_saved_again(told, saved):
+    """Also with another end, which is another time to whoever answered. Mutation: what waits is left out as what is
+    late is: caught."""
+    id_ = _event(told)
+    phone = _phone(told, told.ada)
+    told.answer[phone.endpoint] = wp.FAILED
+    _minutes(told, 10)
+    _saved_again(told, id_, before(7), **saved)
+    told.answer.clear()
+    _minutes(told, 6)
+    assert _bodies(told, phone)[-1] == "You have an event in 6 minutes" and _unsent(told) == []
+
+
 def test_what_comes_from_a_file_reminds_only_of_what_is_still_to_come(told):
     """Events of the past, and one whose moment to be reminded has passed, stay silent; the others follow the usual
     rule, each at its own moment and not all of them at once."""

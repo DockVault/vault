@@ -52,7 +52,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
-from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import AbstractSet, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
 
 from app.core import calendar as cal
@@ -66,7 +66,8 @@ NOT_AT_ALL = -1
 UNLESS_SAID = 10
 LATE = timedelta(minutes=60)
 AFTER_BEGIN = timedelta(minutes=5)
-# An event saved this long after a reminder's moment is still told: the look at that moment may not have come yet.
+# An event that is made, or gets another time, this long after a reminder's moment is still told: the look at that
+# moment may not have come yet (_there_in_time).
 JUST_SAVED = timedelta(minutes=2)
 OVERLAP = timedelta(minutes=2)
 HANDFUL = 50
@@ -198,7 +199,8 @@ def _those(db, *more):
     ahead = func.coalesce(CalendarPerson.reminder_minutes, CalendarBook.reminder_minutes, UNLESS_SAID)
     rows = with_answers(db.query(
         CalendarTime.starts_at, CalendarPerson.event_id, CalendarPerson.user_id, CalendarPerson.added_at,
-        CalendarEvent.changed_at, answered.label("answered"), CalendarBook.zone,
+        CalendarEvent.changed_at, CalendarEvent.revision, CalendarEvent.asked_revision, answered.label("answered"),
+        CalendarBook.zone,
         func.coalesce(CalendarEvent.series_id, CalendarEvent.id).label("whole_id")).select_from(CalendarTime).join(
         CalendarEvent, CalendarEvent.id == CalendarTime.event_id).join(
         CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).outerjoin(
@@ -224,8 +226,9 @@ def _in_handfuls(rows) -> Iterable[list]:
         after = page[-1].starts_at, page[-1].event_id, page[-1].user_id
 
 
-def due(db, first: datetime, now: datetime) -> Iterable[List[Due]]:
-    """What is due after ``first`` and up to ``now``, the soonest events first, in handfuls."""
+def due(db, first: datetime, now: datetime, waiting: AbstractSet = frozenset()) -> Iterable[List[Due]]:
+    """What is due after ``first`` and up to ``now``, the soonest events first, in handfuls. ``waiting``: what an
+    earlier look found due and nobody has been told yet (_waiting)."""
     from app.core.models import CalendarEvent, CalendarTime
     days = _their_days(db)
     for ahead in AHEAD:
@@ -239,12 +242,16 @@ def due(db, first: datetime, now: datetime) -> Iterable[List[Due]]:
                        soon(row.starts_at, now, ahead, _zone(row.zone)),
                        min(row.starts_at + AFTER_BEGIN, now + kept), row.whole_id, row.starts_at - before,
                        row.starts_at, row.answered)
-                   for row in some if _there_in_time(row, row.starts_at - before)]
-        yield from _whole_days(db, days, ahead, first, now)
+                   for row in some if _there_in_time(row, row.starts_at - before, waiting)]
+        yield from _whole_days(db, days, ahead, first, now, waiting)
 
 
-def _there_in_time(row, moment: datetime) -> bool:
-    return max(row.added_at, row.changed_at) <= moment + JUST_SAVED
+def _there_in_time(row, moment: datetime, waiting: AbstractSet) -> bool:
+    """Whether the person was in the event, and it was at that time, when they were to be told. Not everything saved
+    later takes a reminder away: other words leave the time as it was (CalendarEvent.asked_revision), and what waits
+    already was in time when it was found due."""
+    since = max(row.added_at, row.changed_at) if row.asked_revision == row.revision else row.added_at
+    return since <= moment + JUST_SAVED or (row.user_id, unsent(row.event_id, cf.seconds(row.starts_at))) in waiting
 
 
 def _their_days(db) -> List[Tuple[str, ZoneInfo, int]]:
@@ -267,7 +274,7 @@ def _zone(name: Optional[str]) -> Optional[ZoneInfo]:
         return None
 
 
-def _whole_days(db, days, ahead: int, first: datetime, now: datetime) -> Iterable[List[Due]]:
+def _whole_days(db, days, ahead: int, first: datetime, now: datetime, waiting: AbstractSet) -> Iterable[List[Due]]:
     """A day before is the day before, at the hour they begin to work: 23 or 25 hours, where the clocks change."""
     from app.core.models import CalendarBook, CalendarEvent, CalendarTime
     whole, rest = ahead // 1440, timedelta(minutes=ahead % 1440)
@@ -287,7 +294,8 @@ def _whole_days(db, days, ahead: int, first: datetime, now: datetime) -> Iterabl
                 wanted == ahead, CalendarEvent.all_day.is_(True), CalendarBook.zone == name,
                 CalendarBook.work_from == minute, CalendarTime.starts_at == datetime(day.year, day.month, day.day))):
             yield [Due(row.user_id, row.event_id, row.starts_at, ahead, in_days((day - today).days), over,
-                       row.whole_id, moment, over, row.answered) for row in some if _there_in_time(row, moment)]
+                       row.whole_id, moment, over, row.answered)
+                   for row in some if _there_in_time(row, moment, waiting)]
 
 
 def _day_there(moment: datetime, zone: ZoneInfo) -> date:
@@ -493,7 +501,7 @@ def sweep_once(now: Optional[datetime] = None, since: Optional[datetime] = None,
     with get_db_context() as db:
         look_from = max(now - LATE, min(first, held - A_BIT) if held is not None else first)
         waiting = _waiting(db, now)
-        for some in due(db, now - LATE if waiting else look_from, now):
+        for some in due(db, now - LATE if waiting else look_from, now, waiting):
             # Of what came before that, only what waits is looked at.
             mine, again, later = _claim(db, [one for one in some if one.moment > look_from or one.unsent in waiting],
                                         first, now)
