@@ -1310,8 +1310,8 @@ class _Lines(queue.Queue):
     nobody is left out for what somebody else's device did. Of one person's devices one is asked at a time.
 
     Whose turn has not come by the next look is offered anew by that one, in the words that are right by then, and
-    comes before those who had theirs. A job is planned before the next device is asked. All of this is per process, in
-    memory; what is still to be told is in the database (app/core/calendar_reminders.py)."""
+    comes before those whose event is as soon and who had theirs. A job is planned before the next device is asked. All
+    of this is per process, in memory; what is still to be told is in the database (app/core/calendar_reminders.py)."""
 
     def __init__(self, most: int = 0):
         super().__init__()

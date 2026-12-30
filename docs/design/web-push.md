@@ -169,8 +169,8 @@ is free, it is chosen anew whom it asks next (`push_notices._Lines`):
   left alone because some devices there do not work.
 - Of one person's devices one is asked at a time.
 - Whoever has had no turn by the next look is offered the reminder anew by that one, in the words that are right by
-  then, and comes before those who had theirs. The log says how many there were and how many devices did not take
-  theirs, and names nobody.
+  then, and comes before those whose event is as soon and who had theirs. The log says how many there were and how many
+  devices did not take theirs, and names nobody.
 
 One push service may have several requests on their way while no other waits. One at a time would not do for a service
 that delivers but answers too late: each person there costs it the whole 8 seconds, and the last of many would hear only
