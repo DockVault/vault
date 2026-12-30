@@ -144,9 +144,11 @@ REMINDER_QUEUE_SIZE = 200
 REMINDER_WORKERS = 4
 # A device that did not take its last reminder, FAILED_LATELY seconds ago at most, has its turn as if its event began
 # FAILED_COMES_LATER seconds later than it does (_Lines). A reminder ten minutes before an event is of use for so long;
-# and so it comes after everybody else whose event begins then, but before those who have five minutes more.
+# and so it comes after everybody else whose event begins then, but before those who have five minutes more. Of the
+# lane's threads at most FAILED_AT_ONCE ask such devices while anybody else waits.
 FAILED_LATELY = 900
 FAILED_COMES_LATER = 290
+FAILED_AT_ONCE = REMINDER_WORKERS - 1
 RING_QUEUE_SIZE = 200
 RING_WORKERS = 2
 # The limit on the routes a page calls (per account): subscribing and its settings, and the "in front" heartbeat.
@@ -1304,10 +1306,11 @@ class _Lines(queue.Queue):
     hold a thread for as long as a send may take, and at nine o'clock many people wait at once. So whom a free thread
     asks next is chosen each time (_next): whose event begins soonest, as whoever has more time can wait. Where a device
     did not take its last reminder, its event counts as one a little later: it comes after everybody else's that begins
-    then, but before those who have five minutes more, as it may work again. Of those who are alike in that, somebody
-    at the push service with the fewest requests on their way, so that one that is away holds up nobody at another; then
-    whose failure is the longest ago; then in an order that is another at each look. So everybody's turn comes, and
-    nobody is left out for what somebody else's device did. Of one person's devices one is asked at a time.
+    then, but before those who have five minutes more, as it may work again. One thread is kept for the others while any
+    of them waits: many such devices would hold them all until their events are over. Of those who are alike in that,
+    somebody at the push service with the fewest requests on their way, so that one that is away holds up nobody at
+    another; then whose failure is the longest ago; then in an order that is another at each look. So everybody's turn
+    comes, and nobody is left out for what somebody else's device did. Of one person's devices one is asked at a time.
 
     Whose turn has not come by the next look is offered anew by that one, in the words that are right by then, and
     comes before those whose event is as soon and who had theirs. A job is planned before the next device is asked. All
@@ -1325,11 +1328,16 @@ class _Lines(queue.Queue):
     def _next(self) -> _Turn:
         on_way, now = Counter(one.item.host for one in self.asked), _monotonic()
 
+        def failed(one) -> Optional[float]:
+            when = _failed.get(one.item.subscription.endpoint)
+            return None if when is None or now - when > FAILED_LATELY else when
+        enough = sum(failed(one) is not None for one in self.asked) >= FAILED_AT_ONCE
+
         def place(one):
-            failed = _failed.get(one.item.subscription.endpoint)
-            if failed is None or now - failed > FAILED_LATELY:
-                return one.of.job.until, on_way[one.item.host], 0.0, one.mixed
-            return one.of.job.until + FAILED_COMES_LATER, on_way[one.item.host], failed, one.mixed
+            when, until = failed(one), one.of.job.until
+            if when is None:
+                return False, until, on_way[one.item.host], 0.0, one.mixed
+            return enough, until + FAILED_COMES_LATER, on_way[one.item.host], when, one.mixed
         return min(self._free(), key=place)
 
     def _free(self) -> list:

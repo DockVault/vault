@@ -162,7 +162,8 @@ is free, it is chosen anew whom it asks next (`push_notices._Lines`):
 - Where a device did not take its last reminder, in the last quarter of an hour, its event counts as one that begins
   almost five minutes later. So it comes after everybody else whose event is as soon, wherever they are, but before
   those who have five minutes more: it may work again, and its owner has little time. Any notice it takes, that of a
-  message or of a call too, ends that at once.
+  message or of a call too, ends that at once. One of the four threads is kept for everybody else while any of them
+  waits, as many devices that do not answer would hold all four until their events are over.
 - Of those who are alike in this, next is somebody at the push service (its host) with the fewest requests on their way.
   So one that is away holds up nobody at another. Then the device that failed the longest ago; the others in an order
   that is mixed anew at each look. Nobody is passed over for what somebody else's device did, and no push service is

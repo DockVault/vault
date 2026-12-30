@@ -1097,6 +1097,17 @@ def test_whose_event_begins_now_is_not_told_after_those_who_have_time(told, monk
     assert max(heard[one][0] for one in now) < 60 * ("not" in once) + 5 * 8
 
 
+def test_many_devices_that_fail_do_not_hold_up_those_who_have_more_time(told, monkeypatch):
+    """Whose event begins soonest is next, but a thread is kept for the others while devices that failed are asked
+    again. Mutation: none is kept: caught, they hear as their event begins."""
+    _ids, away = _people_with_a_phone(told, lambda n: False, 40, begins=5)
+    _ids, good = _people_with_a_phone(told, lambda n: False, 20)
+    heard = _while_the_lane_sends(
+        told, monkeypatch, lambda endpoint, _second: (8, wp.FAILED) if endpoint in away else (0.2, wp.SENT), minutes=10)
+    assert {endpoint: len(times) for endpoint, times in heard.items()} == dict.fromkeys(good, 1)
+    assert max(times[0] for times in heard.values()) < 3 * 60
+
+
 def test_a_push_service_that_works_does_not_wait_for_many_that_are_away(told, monkeypatch):
     """Also where it says no to some at once. Mutation: a push service where a device failed comes after the others, and
     a device that failed only after those at its own: caught."""
@@ -1127,12 +1138,15 @@ def _waits(lane, who, host, mixed, sooner=0, **of):
     ({"bob": 5, "cyd": 5}, {}, "bob cyd dan eve ada"),
     ({}, {"ada": 3, "bob": 5}, "cyd dan eve bob ada"),
     ({"ada": 5, "bob": 4}, {"ada": 3, "bob": 5}, "ada dan cyd eve bob"),
+    (dict.fromkeys(("ada", "bob", "cyd", "dan"), 10), {"ada": 3, "bob": 5, "cyd": 4, "dan": 2}, "bob dan cyd eve ada"),
     ({}, {"ada": 16, "bob": 20}, "ada dan bob eve cyd"),
-], ids=["they are alike", "some begin sooner", "two failed", "two that failed begin sooner", "that was long ago"])
+], ids=["they are alike", "some begin sooner", "two failed", "two that failed begin sooner",
+        "many that failed begin sooner", "that was long ago"])
 def test_whom_a_free_thread_asks_next(told, monkeypatch, sooner, failed, order):
     """Whose event begins soonest; where the device failed in the last quarter of an hour, it counts as one that begins
-    almost five minutes later. Then somebody at the push service with the fewest on their way, and whose failure is the
-    longest ago. Mutation: any of these left out: caught."""
+    almost five minutes later, and is not next while three such are asked and another waits. Then somebody at the push
+    service with the fewest on their way, and whose failure is the longest ago. Mutation: any of these left out:
+    caught."""
     lane = pn._Lines()
     monkeypatch.setattr(pn, "_monotonic", lambda: 10_000.0)
     for mixed, (who, host) in enumerate([("ada", "one"), ("bob", "one"), ("cyd", "one"), ("dan", "two"),
