@@ -251,6 +251,29 @@ def test_who_leaves_an_event_under_a_hold_takes_no_note_out_of_the_case(db, peop
         assert cca.kept_beside(db, case.id, people.uma, who.id, event.id, 10, notes=True) == [note]
 
 
+def test_a_note_opens_for_the_case_after_its_event_became_one_for_its_people_only(db, people):  # noqa: F811
+    """The whole way: the save gives up the vault's copy of the note's key, the trigger keeps it, and the case reads the
+    note while it stands as it does once the event is deleted. Mutation: only live copies asked: caught."""
+    event = _event(db, people.otto, people.olga)
+    _answer(db, event, people.olga, text="I may be late")
+    case = _case(db, people, people.olga)
+    db.add(m.LegalHoldVault(case_id=case.id, vault_id=uuid.uuid4(), placed_by_username="ada", placed_at=AT))
+    db.query(m.ComplianceCaseEvent).update({"since": datetime(2020, 1, 1)})     # before the clock's own now
+    db.commit()
+    _saves(db, event, readers_="nobody", title="For us alone")
+    cal._drop_note_copies(db, event.id)
+    db.commit()
+    assert db.query(m.ItemKeyCopy).filter_by(kind="answer").count() == 0
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    assert (shown["title"], shown["why"]) == (None, cca.PEOPLE_ONLY)
+    (note,) = cca.notes(db, case.id, people.uma, people.olga.id, event.id)["notes"]
+    assert (note["text"], note["why"]) == ("I may be late", None)
+    _deletes(db, event)
+    (shown,) = _month(db, case, people, people.olga)["events"]
+    page = cca.earlier(db, case.id, people.uma, people.olga.id, event.id, offset=shown["earlier_count"])
+    assert [n["text"] for n in page["notes"]] == ["I may be late"]
+
+
 @pytest.mark.parametrize("seed", range(4, 8))
 def test_the_database_picks_as_the_rule_says(db, people, seed):  # noqa: F811
     pick.test_the_database_and_the_second_look_say_the_same_as_the_rule(db, people, seed)

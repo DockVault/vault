@@ -459,8 +459,8 @@ def listing(db, case_id, user, *, now=None) -> dict:
 
 class Sealed(NamedTuple):
     """A text beside what it is bound to: whose it is, and which event it may be of (an answer to a series that went
-    along to the event of one of its times is still the series'). ``kept``: a version a legal hold kept, whose key may
-    be the copy it kept."""
+    along to the event of one of its times is still the series'). ``kept``: its key may be the copy that a legal hold
+    kept: of a version it kept, or of a note that stands and whose own copy the vault gave up."""
     kind: str
     id: uuid.UUID
     number: int
@@ -843,16 +843,20 @@ def page(db, case_id, user, person_id, month: int, *, after: Optional[Tuple[date
 def sealed_notes(db, person: uuid.UUID, events: List[uuid.UUID], *, after=None,
                  limit: Optional[int] = None) -> list:
     """[(what stands beside the note, the note)] of ``events`` that ``person`` can read: to their organiser every one,
-    to anybody else in them their own. Which event a note is with: the first it may be ``of``."""
-    from sqlalchemy import or_
-    from app.core.models import CalendarAnswer as A, CalendarEvent as E
-    query = db.query(A, E.series_id).join(E, E.id == A.event_id).filter(
+    to anybody else in them their own. Which event a note is with: the first it may be ``of``. When an event that
+    administrators could open becomes one for its people only, the vault gives up its copies of the keys to the notes
+    written until then: one that a legal hold kept opens them, as it does once the note is gone."""
+    from sqlalchemy import exists, or_
+    from app.core.models import CalendarAnswer as A, CalendarEvent as E, ItemKeyCopy as C
+    copy = exists().where(C.kind == cs.ANSWER, C.item_id == A.id, C.number == A.number, C.holder == readers.SERVER)
+    query = db.query(A, E.series_id, copy).join(E, E.id == A.event_id).filter(
         A.event_id.in_(events), A.sealed_note.isnot(None), or_(E.organiser_id == person, A.user_id == person),
         *([A.id > after] if after is not None else [])).order_by(A.id)
     return [({"id": str(a.id), "person": str(a.user_id), "answer": a.answer, "time": cf.seconds(a.time_at)},
              Sealed(cs.ANSWER, a.id, a.number, a.readers or readers.NOBODY, a.sealed_note, a.user_id,
-                    (a.event_id,) if series is None else (a.event_id, series)))
-            for a, series in (query.limit(limit) if limit is not None else query)]
+                    (a.event_id,) if series is None else (a.event_id, series),
+                    kept=a.readers == readers.SERVER and not copied))
+            for a, series, copied in (query.limit(limit) if limit is not None else query)]
 
 
 def _organisers(db, events: List[Theirs]) -> Dict[uuid.UUID, tuple]:

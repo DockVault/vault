@@ -109,6 +109,9 @@ Under a legal hold (section 3.1 of `chat-holds-and-export.md`) the case shows wh
   organiser's has everybody's, and says of each writer who is in the event no more when they went. The people of the
   event are told nothing of it, as of all that a hold keeps. Without a hold a note is gone with the person who leaves,
   and the case has none.
+- **A note keeps opening for the case after its event became one for "Nobody else".** The vault gives up its copies of
+  the keys to the notes written until then. Where a legal hold kept them, the notes open by those, while they stand as
+  once they are gone. What the event says from then on, and the notes written since, only its people can read.
 - Which versions are the person's goes by each time they were in the event: one that stood while they were away was
   never theirs, nor one that went before they came in. Where the record does not know their last version, none is shown.
 - An event counts within the case's dates when any version kept from the person's time in it took place within them.

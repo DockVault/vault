@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from test_case_calendar_read import (AT, HOUR, MAY, WORDS, _answer, _case, _event, _month, _seal, _why)
+from test_case_calendar_read import (AT, HOUR, MAY, WORDS, _again, _answer, _case, _event, _month, _seal, _why)
 from test_case_events import WHY, _gone
 from test_cases import _rows, db, people, settings, told  # noqa: F401
 
@@ -958,3 +958,34 @@ def test_an_organiser_who_is_gone_has_the_notes_kept_until_then_and_none_after(d
     _note_kept(db, event, people.olga, "Once he had gone", 1, kept_at=went + timedelta(minutes=5))
     told, _said_ = _notes_of(db, people, case, event, people.otto)
     assert told == [("olga", "While he was there", None)]
+
+
+def test_the_notes_of_an_event_that_became_one_for_its_people_open_by_the_copies_a_hold_kept(db, people):  # noqa: F811
+    """The vault gives up its copies of the keys to the notes when the event becomes one that administrators cannot
+    open, and the hold keeps them for the case: they open while the note stands too, not only once it is gone. One
+    whose copy nobody kept does not open, and one written since is for its people only. Mutations: only live copies
+    asked, the copies of the notes gone not told from the others: caught."""
+    event = _event(db, people.otto, people.olga, people.bob, people.uma)
+    mine = _answer(db, event, people.olga, text="I may be late")
+    lost = _answer(db, event, people.bob, "maybe", text="Not kept")
+    case = _case(db, people, people.otto, people.olga)
+    copy = db.query(m.ItemKeyCopy).filter_by(kind="answer", item_id=mine).one()
+    db.add(m.HeldItemKeyCopy(id=uuid.uuid4(), kind="answer", item_id=mine, number=1, holder="server", event_id=event.id,
+                             sealed_key=copy.sealed_key, kept_at=KEPT, kept_reason="replaced"))
+    _again(db, event, (AT, AT + HOUR, 0), readers_="nobody", title="For us alone")
+    db.query(m.ItemKeyCopy).filter(m.ItemKeyCopy.item_id.in_([mine, lost])).delete()
+    db.commit()
+    _answer(db, event, people.uma, "no", text="Said since", readers_="nobody", revision=2)
+
+    def told(who):
+        (shown,) = _month(db, case, people, who)["events"]
+        page = cca.notes(db, case.id, people.uma, who.id, event.id)["notes"]
+        ((entry, _text),) = cca.whole(db, case.id, people.uma, who.id, [event.id]).shown
+        assert shown["why"] == entry["why"] == cca.PEOPLE_ONLY
+        said = {n["username"]: (n["text"], n["why"]) for n in page}
+        assert said == {n["username"]: (n["text"], n["why"]) for n in entry["notes"]}
+        return said
+    assert told(people.olga) == {"olga": ("I may be late", None)}
+    assert _rows(db, "item_copies_opened")[-1].details["kept"] == 1, "the record says whose copy opened it"
+    assert told(people.otto) == {"olga": ("I may be late", None), "bob": (None, cca.CANNOT_OPEN),
+                                 "uma": (None, cca.PEOPLE_ONLY)}
