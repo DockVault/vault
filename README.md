@@ -1,9 +1,9 @@
 # DockVault
 
-A self-hostable, end-to-end **encrypted file vault** — a modern web UI **and** an SFTP
-server backed by one PostgreSQL + Redis. Store files in encrypted "vaults," share access
-with temporary scoped credentials, and (optionally) run **zero-knowledge** vaults where the
-server only ever holds ciphertext it cannot read.
+A self-hosted **encrypted file vault**: a web app and an SFTP server over the same storage, with one
+PostgreSQL and one Redis behind them. Every file is encrypted. In a **standard** vault your server opens
+files for the people you let in, which makes SFTP and previews possible. In a **zero-knowledge** vault
+only its members can open them.
 
 ![](static/assets/dockvault-hero.webp)
 
@@ -14,14 +14,14 @@ Licensed under **AGPL-3.0** — self-host it freely.
 - **Web UI and SFTP** over the same storage — work in the browser or with any SFTP client.
 - **Encryption at rest** (AES-256-GCM): each file in a standard vault is encrypted under its own key,
   derived from the deployment's `ENCRYPTION_KEY`, and file and folder names, MIME types, vault names and note
-  text are sealed too. A vault password decides who may open a vault; it does not change how its files are
-  encrypted.
+  text are sealed too. A vault password decides who may open a vault. The files are encrypted the same way with
+  or without one.
 - **Notes the server cannot read** (optional): a note is encrypted in its owner's browser before it is saved, and so
   is the copy behind a public link to it, or one sent to somebody in the vault. An administrator offers it
   (`NOTES_ENCRYPTION`), and each person chooses.
-- **Zero-knowledge vaults** (optional) — files are encrypted in the browser, so the server
-  stores ciphertext it cannot decrypt. The encrypting code is sent by the server; what that means, and how to
-  check it, is in the [hardening guide](docs/guides/hardening.md#what-zero-knowledge-covers-and-what-it-does-not).
+- **Zero-knowledge vaults** (optional): only the members can open the files, not the people who run the server.
+  Files are encrypted in the browser. How to check the web app a server sends you is in the
+  [hardening guide](docs/guides/hardening.md#what-zero-knowledge-covers-and-what-it-does-not).
 - **Temporary, scoped credentials** — hand out time-limited, least-privilege access to a
   vault or path.
 - **Chats, secure rooms and calls**: messages and files between people of the vault, rooms with people from
@@ -292,7 +292,7 @@ that prompt, and resolve the deployment/environment pairing before retrying. Kee
 profile reconciliation: it is unnecessary on `compose rm`, and `compose down -v` removes the named
 data volumes.
 
-**Know the trade-offs of combined mode:**
+**How combined mode behaves:**
 
 - The container **healthcheck covers both halves**: it asks the web app's `/health`, which reads the
   SFTP server's **heartbeat**, so an SFTP half that stops turning (a hung server, or an upload stuck on
@@ -646,7 +646,7 @@ The keys keep working until someone removes them. What remains, and is accepted:
 several administrator accounts and waits 14 days can approve their own changes through them, in full
 view of those notices; and so can someone who keeps another administrator's account for 14 days, or who
 changes the mail settings, or another administrator's email address, where that administrator has no second
-factor (see [SECURITY.md](.github/SECURITY.md#accepted-residuals)): every administrator is told when the
+factor (see [SECURITY.md](.github/SECURITY.md#what-approval-by-two-people-covers)): every administrator is told when the
 mail settings are changed. On a deployment with one administrator, or when no administrator may approve
 (with two of them, for 14 days after one was given a new password and chose their own), whoever runs the
 server acts from the host instead.
@@ -1004,40 +1004,37 @@ off it (`.audit-chain-key.previous.<set>`, the key the chain is still under whil
 `lock` names each of them. Finish the change (`python dockvault.py audit rekey --old-key-file <file>`) and remove
 the file once the rekey says its key is no longer needed, or keep it off the host until then.
 
-**What this protects — and what it does not.** Sealing guards `.env` only while it is **locked/off**
-(a stolen disk, a backup, a snapshot). A **running** stack always uses the plaintext `.env`, so for a
-box that stays up, **host full-disk encryption is the real control**. There is deliberately **no
-unattended auto-unlock** — that would put the key on the same host a thief already has. Full rationale
-and threat model: [`docs/design/credential-lock-and-lifecycle.md`](docs/design/credential-lock-and-lifecycle.md).
+**When the lock counts.** A locked `.env` cannot be read without your passphrase or the recovery key, on a
+server that is off or in a copy of its disk. A running deployment needs `.env` open, so for a server that stays
+up, encrypt the whole disk. The tool never unlocks by itself, because the key would then have to be kept on the
+same server. The reasons in full are in
+[`docs/design/credential-lock-and-lifecycle.md`](docs/design/credential-lock-and-lifecycle.md).
 
 > ⚠️ Lose **both** the passphrase and the recovery key and `.env.enc` — hence `ENCRYPTION_KEY` — is
 > gone, and every stored file becomes permanently unrecoverable. Back them up.
 
 ### What is encrypted at rest — and the host disk-encryption prerequisite
 
-DockVault encrypts **file contents** (AES-256-GCM, per-file keys derived from the deployment key) and
-**file/folder names + MIME types** at rest, so a raw read of the storage volume yields ciphertext, not
-your files or their names. Note text is sealed under that key too, unless the note's owner chose to have their notes
-encrypted in the browser: those the server cannot open.
+DockVault encrypts **file contents** (AES-256-GCM, with a key for each file derived from the deployment's key),
+**file and folder names, MIME types, vault names and note text**. Notes that their owner has encrypted in the
+browser cannot be opened by the server at all.
 
-It does **not** encrypt the rest of the database. Vault names and note text are sealed, but the Postgres
-volume (`vault_pg_data`) holds usernames, emails, and audit records (usernames, client IPs, user agents)
-in **plaintext**, recoverable by anyone who can mount that volume — no password required. All
-server-side at-rest protection also derives from the single `ENCRYPTION_KEY`; there is no per-tenant key
-separation, so that key plus the volumes is total compromise.
+Usernames, email addresses and the audit log (with network addresses and browser names) can be read in the
+database (volume `vault_pg_data`), because the vault works with them. One key, `ENCRYPTION_KEY`, opens all
+standard vaults: whoever has it and the volumes can open them. A backup made with `dockvault.py` holds both, so
+seal it (`backup --lock`) or keep it where only you can reach it.
 
 Every place a deployment keeps personal data — database tables, cache keys, files, logs, emails,
 exports — with its fields, purpose, retention and how it is erased, is listed in
 [docs/data-inventory.md](docs/data-inventory.md), written for an operator's record of processing.
 
-**Host full-disk encryption (LUKS/dm-crypt, BitLocker, FileVault, or an encrypted cloud volume) is
-therefore a prerequisite — not an optional extra — for protecting the database and at-rest metadata.**
-It is the same control that protects a running deployment's `.env`. Run DockVault on an encrypted disk.
+**Run DockVault on an encrypted disk.** Full-disk encryption (LUKS/dm-crypt, BitLocker, FileVault, or an encrypted
+cloud volume) is a prerequisite: it covers what the vault leaves readable in the database, and the `.env` of a
+running deployment.
 
-**Zero-knowledge vaults** additionally seal names and contents in the browser (the server holds no key),
-but the on-disk layout still reveals **structure** — vault/file/folder counts, each encrypted file's
-size (to within the format's fixed overhead), and modification times. That residual metadata channel is
-an explicit non-goal; host full-disk encryption is again the control against a volume reader.
+**Zero-knowledge vaults** encrypt names and contents in the browser, and the server holds no key. The number of
+files and folders, the size of each file and when it was changed can be seen on the disk, in a zero-knowledge
+vault too. Disk encryption covers that.
 
 ## Container logs
 
@@ -1374,8 +1371,8 @@ finding without a title or a fix.
 The validator recomputes every vector's score and refuses a severity that does not match it, requires
 an advisory to be listed on every release from the first it affects up to its fix, and refuses a
 `fixed_in` that has not been released. **An issue is normally listed only once a release fixes it** —
-this is a public repository, so listing an unpatched vulnerability here would disclose it to an
-attacker. The one exception is an advisory with no fix yet (`fixed_in` null), which is accepted only
+this is a public repository, so listing a vulnerability here before its fix would make it known before anybody
+can update. The one exception is an advisory with no fix yet (`fixed_in` null), which is accepted only
 with a mitigation: it is published when operators need to act before a fix exists.
 
 `dockvault.py update` shows, beside each release it offers, how many known vulnerabilities it has by

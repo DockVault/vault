@@ -84,7 +84,7 @@ def settings_class():
 def test_the_policy_has_the_section_and_the_readme_points_to_it(policy, readme):
     for heading in ("### Traffic: a post-quantum key exchange by default",
                     "### Stored data: zero-knowledge keys are still wrapped classically",
-                    "### Formats read before they are written", "### What we do not claim"):
+                    "### Formats read before they are written", "### Standards and validation"):
         assert heading + "\n" in policy, heading
     said = _flat(readme)
     assert "**What stays classical.** The key exchange protects traffic, not stored data." in said

@@ -370,7 +370,14 @@ def test_the_readme_says_what_a_standard_vaults_files_are_encrypted_under():
     for retired in ("per-vault keys", "each vault has its own key", "per-vault key material"):
         assert retired not in readme, retired
     assert "derived from the deployment" in readme
-    assert "A vault password decides who may open a vault; it does not change how its files are encrypted." in readme
+    assert ("A vault password decides who may open a vault. The files are encrypted the same way with or without one."
+            in readme)
+    # What the first lines say of the whole product holds for every vault: only some can be opened by their members
+    # alone, so it is not called end-to-end encrypted.
+    first = readme.split("## Features")[0]
+    assert "end-to-end" not in first
+    assert "In a **standard** vault your server opens files for the people you let in" in first
+    assert "In a **zero-knowledge** vault only its members can open them." in first
     assert "`vault_keys` (the SFTP server's host key and the audit log's chain head)" in readme
 
 

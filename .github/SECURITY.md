@@ -50,7 +50,7 @@ release of that line. `:latest`, and GitHub's "latest release", name the highest
 so a patch release of an older line never moves them. A line that has reached its end keeps its
 images and tags: nothing is removed, and no new release is made from it.
 
-### Accepted residuals
+### What approval by two people covers
 
 Four ways remain in which one administrator can be both people of an approval by two:
 
@@ -135,23 +135,15 @@ exports), with its retention and how it is erased, is listed in
 [docs/data-inventory.md](../docs/data-inventory.md).
 
 When you **upgrade an existing deployment**, the boot migrations seal the rows that were
-written in the clear by an older version, in place. This is an important caveat for a
-raw-volume threat model:
+written in the clear by an older version, in place. After that, older copies of these rows can
+stay in PostgreSQL's files for a while:
 
-- **Postgres does not erase the old plaintext when a row is sealed in place.** An in-place
-  update writes a new row version and keeps the old one as a *dead tuple* until `VACUUM`
-  reclaims it, and records the change (including the old value) in the write-ahead log
-  (`pg_wal`) regardless. So for a while after an upgrade, the raw data volume can still
-  contain the pre-seal plaintext — recoverable only by someone who can read the raw
-  Postgres files or a filesystem-level backup/snapshot, **not** through the application.
-- **A fresh install never accumulates this residue** — it writes sealed from the first row.
-- To actually retire the residue on an upgraded deployment, use **host full-disk
-  encryption** (which protects the whole volume regardless), or **dump and restore onto a
-  fresh volume** after upgrading (a new data directory + WAL that never held the plaintext).
-
-If your threat model does not include an attacker obtaining the raw data volume (disk
-image, filesystem backup, or storage snapshot), this residue is not reachable and no
-action is needed.
+- **Where they are.** PostgreSQL writes a changed row anew and keeps the one from before until
+  `VACUUM` clears it, and its write-ahead log (`pg_wal`) holds both for a time. The app never shows
+  them. Whoever can read PostgreSQL's own files, or a backup or snapshot of the disk made then, can.
+- **A fresh install has none of this:** it writes sealed from the first row.
+- **An encrypted disk covers them.** A **dump and a restore onto a new volume** after the upgrade
+  removes them.
 
 ## Zero-knowledge key changes need proof of the key
 
@@ -160,7 +152,7 @@ name-index key each carry a proof, made in the person's browser over a one-time 
 the exact request, that they hold their own encryption key, the vault's current key and any key
 the change puts in place. The server refuses a change without a proof (428) or with a wrong one
 (403), and changes nothing when it refuses. Signing in as someone — as an administrator who reset
-their password can, or anyone holding a stolen session — is therefore no longer enough to change
+their password can, or anybody who has one of their sessions — is therefore no longer enough to change
 the key of a zero-knowledge vault they hold. The protocol is specified in
 [docs/design/vault-zk-key-proof-v1.md](../docs/design/vault-zk-key-proof-v1.md).
 
@@ -192,7 +184,7 @@ the key of a zero-knowledge vault they hold. The protocol is specified in
   is accepted by servers at least one minor release before any client sends it, and a new format of
   the stored material ships its reader at least one minor release before its writer.
 
-What this does not cover:
+What rests outside this proof:
 
 - **A weak zero-knowledge passphrase.** This bounds every zero-knowledge guarantee. Someone who can
   sign in as a person can download their passphrase-encrypted key and try to guess the passphrase
@@ -341,7 +333,7 @@ What this means, and its limits:
   for a person who has a post-quantum key). Whoever has a copy can try to
   guess a weak passphrase offline with ordinary computers, today, and a guessed passphrase opens every
   wrap made to that person, whatever algorithm wraps it. This is not a quantum problem, and a
-  post-quantum wrap will not change it: use a long passphrase (see "What this does not cover" above).
+  post-quantum wrap will not change it: use a long passphrase (see "What rests outside this proof" above).
 - **Standard vaults use no public-key cryptography at rest.** The server encrypts their files with
   AES-256-GCM and seals their keys with symmetric cryptography: what protects them is `ENCRYPTION_KEY`
   (and a vault's password, where it has one), not a key exchange. The server can read them by design.
@@ -377,7 +369,7 @@ writing it can be rolled back to one that reads it. The private-key envelope bel
   reads and writes them, and nothing in the web app asks it to yet: every wrap a vault is given is still the
   classical one described above, for a person who has such a key too.
 
-### What we do not claim
+### Standards and validation
 
 - We do not call the vault quantum-proof or quantum-safe. Its stored zero-knowledge wraps are classical,
   as above, and a post-quantum key exchange protects the keys of a connection, nothing stored.

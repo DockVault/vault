@@ -7,7 +7,7 @@ where the product's protection ends.
 ## Where the line is
 
 DockVault protects what passes through the application: who may sign in, who may open which vault, what is
-recorded and who is told. It cannot protect against whoever runs the server:
+recorded and who is told. What rests with whoever runs the server:
 
 - **The operator can read Standard vaults outside the app.** `ENCRYPTION_KEY` opens every Standard vault's files
   and names; anyone with it and the volumes can read them without the app, and nothing is recorded or told.
@@ -67,11 +67,11 @@ key and passphrase: the server stores them and cannot read them. Six things to t
 **"Vault" and "Nobody else".** An item that is encrypted in the browser outside a zero-knowledge vault says who can open
 it. With "Nobody else", only its people hold the key. With "Vault", the server keeps a copy of the key, sealed under a
 key derived from `ENCRYPTION_KEY`, so that a compliance case, a search, or a person who has no key can read the item
-through it. That protects against a dump of the database or a stolen disk of it, not against whoever runs the server or
-holds a whole backup, because a backup carries `ENCRYPTION_KEY`. When an item is changed to "Nobody else" the copy is
-deleted (under a legal hold it is kept for the case, with what the item said until then), but older backups may still
-open the item as it was. If `ENCRYPTION_KEY` is another than the one the copies were made under (a restore with another
-`.env`), they do not open and the vault says so; the people's own keys go on working.
+through it. The database alone does not open such an item. Whoever runs the server, or has a whole backup, can, because
+a backup carries `ENCRYPTION_KEY`. When an item is changed to "Nobody else" the copy is deleted (under a legal hold it
+is kept for the case, with what the item said until then), but older backups may still open the item as it was. If
+`ENCRYPTION_KEY` is another than the one the copies were made under (a restore with another `.env`), they do not open
+and the vault says so; the people's own keys go on working.
 A person's own labels in the calendar (what they call their kinds of event, and which event has which) never have a
 copy, whatever is chosen: only that person can read them, and a compliance case cannot.
 
@@ -94,9 +94,9 @@ For those who want to know:
 
 It does not cover the code that does the encrypting. Each time you open the vault in a browser, the server sends
 the web code (the pages and their scripts) that asks for your passphrase and encrypts and decrypts your files and
-notes. A server that has been changed, by an attacker or by whoever runs it, or anything placed between you and it,
-could send code that keeps a copy of your passphrase or of the files you open. Your browser cannot tell, on its
-own, that the code it received is not what DockVault released.
+notes. A server that somebody changed, or anything placed between you and it, could send code that keeps a copy
+of your passphrase or of the files you open. Your browser cannot tell, on its own, that the code it received is not
+what DockVault released.
 
 Three things help you check:
 
