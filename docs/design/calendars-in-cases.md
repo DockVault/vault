@@ -204,8 +204,9 @@ or the calendar leaves the case, and is recorded as stopped. Each page is record
   the case, and nothing says that it was moved, unless a legal hold kept the version within them.
 - What a legal hold keeps of a calendar has no limit and counts for nobody's storage: every save keeps the version
   before it whole. How much that can be, and where it is shown, is in section 3.1 of `chat-holds-and-export.md`.
-- Calendars of a case are read one after the other, in the line and the memory of the calendar's own long answers. When
-  others wait there too, the page waits its turn.
+- The calendars of cases are read one after the other, in a line of their own: an auditor waits for no one who looks at
+  their own calendar, and they for no auditor. Whoever may not read the case is refused before they come into that line.
+  The memory is the one the calendar's own long answers share. When it is taken, the page waits its turn.
 - The digest of a text says nothing about what is in it. It proves that a text is the same one, not who wrote it.
 - Where a deployment has no compliance cases, none of this is reachable.
 

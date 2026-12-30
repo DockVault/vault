@@ -18,6 +18,7 @@ from app.core import case_access as ca
 from app.core import case_calendar_access as cca
 from app.core import case_context
 from app.core import case_events as ce
+from app.core import case_rules as rules
 from app.core import cases
 from app.core import models as m
 from app.core import owner_access as oa
@@ -688,9 +689,63 @@ def test_the_routes_answer_and_refuse(db, people):  # noqa: F811
         assert refused.value.status_code == status
 
 
-def test_a_case_reads_calendars_in_the_line_of_the_calendars_long_answers(db, people, monkeypatch):  # noqa: F811
-    """One at a time in a process and in the memory they share: a calendar of hundreds of thousands of times, read in
-    two windows at once, was more than a small server has."""
+def _reads(case, person, event, **with_):
+    """Each of the four reads of a case's calendars."""
+    return (cr.case_calendar_list(case, **with_),
+            cr.case_calendar_month(case, person, month=MAY, after=None, **with_),
+            cr.case_calendar_notes(case, person, event, after=None, **with_),
+            cr.case_calendar_earlier(case, person, event, offset=0, **with_))
+
+
+def test_who_may_not_read_the_case_never_stands_in_the_line(db, people, monkeypatch):  # noqa: F811
+    """An administrator who is not the case's auditor, the person whose calendar it is, and the auditor for a case that
+    is not there are refused before the line, each recorded. Mutation: the right asked for after the turn alone:
+    caught."""
+    from fastapi import HTTPException
+
+    from app.core import calendar_lists
+    event, case = _event(db, people.olga), _case(db, people, people.olga)
+    monkeypatch.setattr(calendar_lists.Line, "turn", lambda _line, _account: pytest.fail("stood in the line"))
+    before = len(_rows(db, "case_access_refused"))
+    for who, asked, reason in ((people.carl, case.id, ca.NOT_AUDITOR), (people.olga, case.id, ca.NO_CASE),
+                               (people.uma, uuid.uuid4(), ca.NO_CASE)):
+        for call in _reads(asked, people.olga.id, event.id, current_user=who, db=db):
+            with pytest.raises(HTTPException) as refused:
+                run_coroutine(call)
+            assert refused.value.detail["reason"] == reason
+    assert len(_rows(db, "case_access_refused")) - before == 12
+
+
+def test_a_case_that_ends_while_its_reader_waits_is_not_read(db, people, monkeypatch):  # noqa: F811
+    """Mutation: the right asked for before the line alone: caught."""
+    import contextlib
+
+    from fastapi import HTTPException
+
+    from app.core import calendar_lists
+    event, case = _event(db, people.olga), _case(db, people, people.olga)
+    case_id = case.id
+
+    @contextlib.asynccontextmanager
+    async def turn(_line, _account):
+        db.query(m.ComplianceCase).filter_by(id=case_id).update({"access_ends_at": datetime(2020, 1, 1)})
+        db.commit()
+        yield
+    monkeypatch.setattr(calendar_lists.Line, "turn", turn)
+    ends = case.access_ends_at
+    for call in _reads(case_id, people.olga.id, event.id, current_user=people.uma, db=db):
+        db.query(m.ComplianceCase).filter_by(id=case_id).update({"access_ends_at": ends})
+        db.commit()
+        with pytest.raises(HTTPException) as refused:
+            run_coroutine(call)
+        assert refused.value.detail["reason"] == rules.ACCESS_ENDED
+
+
+def test_a_case_reads_calendars_in_a_line_of_their_own_and_in_the_memory_they_share(
+        db, people, monkeypatch):  # noqa: F811
+    """One at a time in a process, never two calendars of cases at once, beside those who look at their own; and in the
+    memory of the calendar's long answers: a calendar of hundreds of thousands of times, read in two windows at once,
+    was more than a small server has."""
     from app.core import calendar_lists
     event, asked = _event(db, people.olga), []
     case, kept = _case(db, people, people.olga), calendar_lists.answer
@@ -703,7 +758,10 @@ def test_a_case_reads_calendars_in_the_line_of_the_calendars_long_answers(db, pe
     run_coroutine(cr.case_calendar_list(case.id, **with_))
     run_coroutine(cr.case_calendar_month(case.id, people.olga.id, month=MAY, after=None, **with_))
     run_coroutine(cr.case_calendar_notes(case.id, people.olga.id, event.id, after=None, **with_))
-    assert asked == [(people.uma.id, size, None) for size in (cca.LISTING_BYTES, cca.PAGE_BYTES, cca.PAGE_BYTES)]
+    run_coroutine(cr.case_calendar_earlier(case.id, people.olga.id, event.id, offset=0, **with_))
+    assert asked == [(people.uma.id, size, calendar_lists.OF_CASES)
+                     for size in (cca.LISTING_BYTES, cca.PAGE_BYTES, cca.PAGE_BYTES, cca.PAGE_BYTES)]
+    assert calendar_lists.OF_CASES not in (calendar_lists.ANSWERS, calendar_lists.BUSY, calendar_lists.BROUGHT_IN)
 
 
 def test_the_routes_record_what_they_refuse(db, people):  # noqa: F811

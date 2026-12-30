@@ -1393,17 +1393,21 @@ def case_chat_page(case_id: uuid.UUID, chat_id: uuid.UUID, response: Response,
 
 async def _calendar_answer(db, case_id, user, size: int, make, *, person_id=None) -> Response:
     """What ``make()`` reads of a case's calendars, made as the calendar's own long answers are: one at a time in a
-    process, and in the memory they share (app/core/calendar_lists.py). A refusal is recorded in the same thread."""
-    from app.core import calendar_lists, case_access
+    process, in the memory they share (app/core/calendar_lists.py) and in a line of its own. Whoever may not read the
+    case is refused before they come into it; ``make`` asks again once the turn has come, as the case may have ended
+    meanwhile. A refusal is recorded in the thread it is found in."""
+    from app.core import calendar_lists, case_access, off_loop
 
-    def calendar_read_of_the_case() -> dict:
+    def calendar_read_of_the_case(read):
         limit_statements(db)
         try:
-            return make()
+            return read()
         except case_access.Refused as refused:
             _read_refused(db, case_id, user, refused, **(
                 {"resource_type": "calendar", "resource_id": person_id} if person_id is not None else {}))
-    answer = await calendar_lists.answer(db, user.id, size, calendar_read_of_the_case)
+    await off_loop.run_to_end(lambda: calendar_read_of_the_case(lambda: case_access.case_for(db, case_id, user)))
+    answer = await calendar_lists.answer(db, user.id, size, lambda: calendar_read_of_the_case(make),
+                                         calendar_lists.OF_CASES)
     answer.headers["Cache-Control"] = "no-store"
     return answer
 
