@@ -21446,8 +21446,7 @@ async def create_note_link(
         if not is_encrypted:
             _refuse_encrypting_a_note(db, current_user)
         _refuse_another_key(db, current_user, payload.sealed.key_sha384)
-        copy = _checked_sealed(db, payload.sealed, _most_note_characters(db, note, is_encrypted),
-                               more=_LINK_MESSAGE_MAX, header=note_encryption.LINK_WRAP_HEADER)
+        most = _most_note_characters(db, note, is_encrypted)
         title, text = note_encryption.PLACEHOLDER_TITLE, note_encryption.PLACEHOLDER_LINK_BODY
     elif is_encrypted:
         raise _note_refused("note_encrypted", "Only you can read this note. Reload the page to share it by a link.")
@@ -21482,6 +21481,9 @@ async def create_note_link(
     except note_link_policy.PolicyViolation as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    # Of whoever may make such a link, and nobody else, the encrypted text is read.
+    if payload.sealed is not None:
+        copy = await _checked_sealed_aside(payload.sealed, most, _LINK_MESSAGE_MAX, note_encryption.LINK_WRAP_HEADER)
     password_hash = (await _hash_off_the_loop(hash_password, pol["secret_value"])
                      if pol["secret_value"] is not None else None)
     expires_at = (now + timedelta(hours=pol["ttl_hours"])) if pol["ttl_hours"] else None
@@ -27099,12 +27101,11 @@ def _refuse_another_key(db, user, key_sha384: str, **more) -> None:
                                                 "Reload the page.", **more)
 
 
-def _checked_sealed(db, sealed: NoteSealed, most: Optional[int] = None, more: int = 0, header: Optional[bytes] = None):
+def _checked_sealed(sealed: NoteSealed, most: int, more: int = 0, header: Optional[bytes] = None) -> tuple:
     """What the browser encrypted, as it is kept, or the refusal of what no browser wrote. ``most``: how many characters
-    the text may have, when not what the setting says; ``more``: how many something beside it may; ``header``: of the
-    key, when not a note's."""
+    the text may have; ``more``: how many something beside it may; ``header``: of the key, when not a note's. Routes
+    ask _checked_sealed_aside."""
     from app.core import note_encryption
-    most = _note_max_chars(db) if most is None else most
     try:
         return (*note_encryption.checked(sealed.key, sealed.text, most + _NOTE_TITLE_MAX + more,
                                          header or note_encryption.WRAP_HEADER), sealed.key_sha384)
@@ -27119,11 +27120,11 @@ def _checked_sealed(db, sealed: NoteSealed, most: Optional[int] = None, more: in
 _LONG_SEALED_TEXT = 64 * 1024
 
 
-async def _checked_sealed_aside(sealed: NoteSealed, most: int) -> tuple:
+async def _checked_sealed_aside(sealed: NoteSealed, most: int, more: int = 0, header: Optional[bytes] = None) -> tuple:
     """_checked_sealed for a route on the event loop: a long text is read in a thread (app/core/off_loop.py)."""
     if len(sealed.text) <= _LONG_SEALED_TEXT:
-        return _checked_sealed(None, sealed, most)
-    return await off_loop.run_to_end(_checked_sealed, None, sealed, most)
+        return _checked_sealed(sealed, most, more, header)
+    return await off_loop.run_to_end(_checked_sealed, sealed, most, more, header)
 
 
 def _most_note_characters(db, note, is_encrypted: bool) -> int:
@@ -27633,6 +27634,11 @@ async def adopt_note(
         raise HTTPException(status_code=403, detail="Notes are not available for temporary sessions")
     if body is not None and [body.sealed is None] * 2 != [body.title is not None, body.body is not None]:
         raise _note_refused("note_two_texts", _NOTE_TWO_TEXTS, status.HTTP_400_BAD_REQUEST)
+    sealed = None
+    if body is not None and body.sealed is not None:
+        # Whose note it is, and how long it is, before anything of the text is read; and that without the note's lock.
+        most = _most_note_characters(db, _get_owned_note(db, current_user, note_id), True)
+        sealed = await _checked_sealed_aside(body.sealed, most)
     n = _get_owned_note(db, current_user, note_id, to_change=True)
     if n.sealed_at is not None and note_encryption.is_copy(n.sealed_key):
         if body is None:
@@ -27647,7 +27653,6 @@ async def adopt_note(
             _drop_sealed(n)
             n.revision += 1
         else:
-            sealed = _checked_sealed(db, body.sealed, _most_note_characters(db, n, True))
             _refuse_another_key(db, current_user, body.sealed.key_sha384, revision=n.revision)
             n.revision += 1
             _make_encrypted(n, *sealed)
@@ -27664,7 +27669,7 @@ async def adopt_note(
     return out
 
 
-def _checked_copy(db, sender, src, recipient, copy: NoteCopy) -> tuple:
+async def _checked_copy(db, sender, src, recipient, copy: NoteCopy) -> tuple:
     """What a sender's browser made of their encrypted note ``src`` for ``recipient``, as it is kept, or the refusal of
     it: the form of a copy, of the note as it is now, from the sender's key for the recipient's."""
     from app.core import note_encryption, note_encryption_settings
@@ -27684,8 +27689,8 @@ def _checked_copy(db, sender, src, recipient, copy: NoteCopy) -> tuple:
     if note_copies.key_of(db, sender.id) != copy.sender_key_sha384:
         raise _note_refused("note_key_changed", "Your encryption key is another one by now. Nothing was sent. "
                                                 "Reload the page.")
-    return _checked_sealed(db, copy.sealed, _most_note_characters(db, src, True),
-                           header=note_encryption.COPY_WRAP_HEADER)
+    return await _checked_sealed_aside(copy.sealed, _most_note_characters(db, src, True),
+                                       header=note_encryption.COPY_WRAP_HEADER)
 
 
 @app.post("/notes/{note_id}/send")
@@ -27730,7 +27735,7 @@ async def send_note(
         if _note_id_used(db, made.id):
             raise _note_refused("note_id_taken", _NOTE_ID_TAKEN)
         copy.id, copy.revision = made.id, 1
-        _make_encrypted(copy, *_checked_copy(db, current_user, src, recipient, made))
+        _make_encrypted(copy, *await _checked_copy(db, current_user, src, recipient, made))
     db.add(copy)
     try:
         db.commit()

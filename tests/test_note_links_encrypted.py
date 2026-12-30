@@ -2,6 +2,7 @@
 section 6), offline: what the server takes, keeps and gives to whom. It never gets the key in the address, and nothing
 here opens. What a page does with it is in tests/test_note_link_page_js.py."""
 import base64
+import threading
 import uuid
 
 import pytest
@@ -13,9 +14,9 @@ from test_notes_encrypted import ann, ask, encrypted, person, readable, reason, 
 import _sealed_notes as sn
 
 from app.api import api_server as api
+from app.core import live_session, rate_limiter
 from app.core import models as m
 from app.core import note_encryption as ne
-from app.core import rate_limiter
 
 pytestmark = pytest.mark.unit
 
@@ -170,6 +171,35 @@ def test_a_note_from_before_the_setting_was_lowered_is_shared_whole(w, ann, kind
     got = _shares(w, ann, note, whole)
     assert got[0] == 200, got
     assert reason(_shares(w, ann, note, whole + 3 * ne.BLOCK_STEP), 400) == "note_too_long"
+
+
+def test_a_long_copy_is_read_aside_and_only_of_whoever_may_make_the_link(w, ann, monkeypatch):      # noqa: F811
+    """Mutations: read on the event loop; read before the type of link is asked for or how many one has: all caught."""
+    note, read, checked = encrypted(w, ann), [], ne.checked
+
+    def seen(*given, **more):
+        read.append(threading.current_thread().name)
+        return checked(*given, **more)
+    monkeypatch.setattr(ne, "checked", seen)
+
+    async def signed_in(_authorization):                # asked before a body this long is read
+        return live_session.LIVE
+    monkeypatch.setattr(live_session, "caller_state", signed_in)
+    long = 32 * ne.BLOCK_STEP
+    with w.factory() as db:
+        closed = m.NoteLinkTag(id=uuid.uuid4(), name="Closed", auto_enroll_new_users=False)
+        db.add(closed)
+        db.commit()
+        closed = str(closed.id)
+    copy = {"note_id": note, "sealed": sealed(text=sn.b64(sn.text(long)))}
+    for tag, most, status in ((str(uuid.uuid4()), 5, 404), (closed, 5, 403), (w.tag, 0, 409)):
+        monkeypatch.setattr(api.note_link_policy, "public_note_link_user_cap", lambda blob, most=most: most)
+        got = ask(w, ann, "POST", "/note-links", id=str(uuid.uuid4()), tag_id=tag, **copy)
+        assert got[0] == status and read == [], got
+    monkeypatch.setattr(api.note_link_policy, "public_note_link_user_cap", lambda blob: 5)
+    assert _shares(w, ann, note, long)[0] == 200
+    (thread,) = read
+    assert thread.startswith("stored-bytes")
 
 
 def test_an_id_in_use_is_nobodys_to_take(w, ann):                                                   # noqa: F811

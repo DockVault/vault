@@ -4,6 +4,7 @@ That a copy opens for that person alone is in tests/test_note_copies_js.py; who 
 all others, in tests/test_contacts_reach.py."""
 import ast
 import base64
+import threading
 import uuid
 from pathlib import Path
 
@@ -392,6 +393,28 @@ def test_what_was_opened_is_what_is_added(town):
     assert row(town, one) == before
     assert add(town, one, **good)[0] == 200
     assert reason(add(town, one, **good)) == "note_added"           # by another page, or an answer was lost
+
+
+def test_a_long_copy_is_read_aside_when_it_is_sent_and_when_it_is_added(town, monkeypatch):
+    """And nothing is read for a note that is not one's own. Mutations: either of the two reads it on the event loop;
+    the note is looked for after its text was read: each caught."""
+    read, checked, long = [], ne.checked, 32 * ne.BLOCK_STEP
+
+    def seen(*given, **more):
+        read.append(threading.current_thread().name)
+        return checked(*given, **more)
+    monkeypatch.setattr(ne, "checked", seen)
+
+    def aside():
+        (thread,) = read
+        read.clear()
+        return thread.startswith("stored-bytes")
+    one, copy = sent(town, block=long)
+    assert aside()
+    own = {"revision": 1, "was_sha256": digest(copy["sealed"]),
+           "sealed": sn.sealed(long, key_sha384=town.keys[town.ben])}
+    assert ask(town, town.ann, "POST", f"/notes/{one}/adopt", **own)[0] == 404 and read == []
+    assert add(town, one, **own)[0] == 200 and aside()
 
 
 def test_a_readable_note_is_added_as_before(town):
