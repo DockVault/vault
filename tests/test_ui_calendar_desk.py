@@ -10,8 +10,11 @@ import pytest
 
 from _calendar_page import ROOT
 from _calendar_people import Failed, at, pair, people, plain, r, w, world  # noqa: F401
+from fastapi import HTTPException
 from test_host_accounts import _insert
 
+from app.api import calendar_router
+from app.core import calendar as cal
 from app.core import calendar_read
 from app.core import models as m
 
@@ -1412,6 +1415,35 @@ def test_cancelling_a_series_takes_its_single_events_along(people):  # noqa: F81
     people.do("ada", "desk.readOne(a).then((s) => desk.cancel(s, b))", id_)
     for one in (id_, alone):
         assert people.read("bob", one)["words"]["state"] == "cancelled"
+
+
+def test_cancelling_a_series_cancels_all_of_it_before_anything_is_saved(people, monkeypatch):  # noqa: F811
+    """Whoever has changed much in the last hour saves no more: each event is cancelled all the same, and nobody comes
+    to one that does not take place. Too many cancelled in a minute: the page waits. Mutations: each is cancelled and
+    saved in turn; or the page gives up at the minute's limit: both caught."""
+    id_ = _series(people)
+    alone = [_alone(people, id_, NINE + weeks * WEEK, title=f"Moved {weeks}") for weeks in (1, 2)]
+    was, left = cal.cancel, [2]
+
+    def busy(db, user, event_id):
+        if str(event_id) == alone[1] and left[0]:
+            left[0] -= 1
+            raise HTTPException(429, "Too many requests.")
+        return was(db, user, event_id)
+
+    def spent(*args, **more):
+        raise HTTPException(429, "Try again in a while.")
+    monkeypatch.setattr(calendar_router.cal, "cancel", busy)
+    monkeypatch.setattr(calendar_router.cal, "change", spent)
+    people.page.evaluate("""() => {
+        const { api } = window.parts.ada;
+        window.desks.ada = CalendarDesk.make({ ...window.parts.ada, api: (...a) => api(...a).catch((e) => {
+            throw Object.assign(e, { retryAfterMs: 300 }); }) });
+    }""")
+    failed = _failed(people.run, "ada", "desk.readOne(a).then((s) => desk.cancel(s, {}))", id_)
+    assert failed.status == 429 and left == [0]
+    for one in (id_, *alone):
+        assert _doubts(people.read("bob", one)) == ["cancelled"]
 
 
 def test_a_key_is_given_later_without_a_new_state(people):  # noqa: F811

@@ -807,14 +807,16 @@
         }
 
         // Cancelled for everybody at once, by the vault; then in the organiser's own words where they can be sealed. A
-        // series takes along the events that stand for its times.
+        // series takes along the events that stand for its times: all of them are cancelled before the first is saved,
+        // as saving has a limit for the hour and cancelling none but for the minute, which is waited for.
         async function cancel(sheet, said = {}) {
             const { event, words } = sheet;
-            if (event.state !== 'cancelled') {
-                await api('POST', `/calendar/events/${event.id}/cancel`);
-                changed(event.id);
+            const moved = (event.moved || []).map(([, id]) => id);
+            for (const id of event.state === 'cancelled' ? moved : [event.id, ...moved]) {
+                await patient(() => api('POST', `/calendar/events/${id}/cancel`), {});
+                changed(id);
             }
-            for (const [, id] of event.moved || []) {
+            for (const id of moved) {
                 const got = await cancel(await readOne(id), said);
                 if (got.asks) return got;
             }
