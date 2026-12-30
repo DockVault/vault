@@ -7,6 +7,7 @@ import json
 import queue
 import re
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1008,7 +1009,7 @@ def _while_the_lane_sends(told, monkeypatch, takes, minutes):
     def now():
         return before(10) + timedelta(seconds=clock.now)
     monkeypatch.setattr(pn, "_monotonic", lambda: clock.now)
-    monkeypatch.setattr(pn.time, "time", lambda: now().replace(tzinfo=timezone.utc).timestamp())
+    own_names(monkeypatch, pn, "time", time=lambda: now().replace(tzinfo=timezone.utc).timestamp())
     monkeypatch.setattr(pn, "later", lane.put_nowait)
 
     def send(sub, *_args, answer, **_kwargs):
@@ -1286,7 +1287,7 @@ def test_what_changes_until_a_device_has_its_turn_counts(told, monkeypatch, mean
     lane.take_up(job, now=told.now)
     later = time.monotonic() + pn.RECHECK_SECONDS
     monkeypatch.setattr(pn, "_monotonic", lambda: later)
-    monkeypatch.setattr(pn.time, "time", lambda: job.until - 90.5)
+    own_names(monkeypatch, pn, "time", time=lambda: job.until - 90.5)
     if meanwhile == "notices are switched off":
         told.on = False
     elif meanwhile == "the calendar is switched off":
@@ -1298,7 +1299,7 @@ def test_what_changes_until_a_device_has_its_turn_counts(told, monkeypatch, mean
             db.query(m.PushSubscription).delete()
             db.commit()
     elif meanwhile == "it is of no use any more":
-        monkeypatch.setattr(pn.time, "time", lambda: job.until)
+        own_names(monkeypatch, pn, "time", time=lambda: job.until)
     lane.take_up(lane.get_nowait(), now=told.now, send=told.send)
     assert [ttl for _e, _notice, ttl, _u in told.sent] == [90] * (meanwhile == "nothing") and lane.empty()
     assert len(_unsent(told)) == (meanwhile != "nothing") and len(_to(told, phone)) == (meanwhile == "nothing")
@@ -1527,7 +1528,7 @@ def test_what_no_device_took_is_written_down_again_also_after_the_database_was_a
     """For a quarter of a minute. Mutation: it is tried once: caught."""
     waited = []
     monkeypatch.setattr(pn, "_told_to_wait", lambda *what: None)
-    monkeypatch.setattr(pn.time, "sleep", waited.append)
+    own_names(monkeypatch, pn, "time", sleep=waited.append)
     _bobs(told)
     phone = _phone(told, told.bob)
     told.answer[phone.endpoint] = wp.FAILED
