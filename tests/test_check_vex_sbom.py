@@ -214,18 +214,24 @@ def _busybox_image(arch: str, release: str) -> dict:
                    for name in ("busybox", "busybox-binsh", "ssl_client", "zlib")))
 
 
-def test_the_committed_template_pins_nothing_and_passes_against_both_images(tmp_path, capsys):
-    """The committed template holds no statement, so it pins no package version: the check passes for either
-    platform's image, and still refuses an SBOM that lists no package (above). Its last four statements, bound
-    to BusyBox 1.37.0-r32 on aarch64, ended when Alpine built the fixed 1.37.0-r35 for arm64 as well."""
+def test_the_committed_template_pins_the_packages_it_was_reviewed_for(tmp_path, capsys):
+    """The committed template's statement is bound to BusyBox 1.37.0-r35 (busybox, busybox-binsh and ssl_client) on both
+    platforms: the check passes for either image, each against its own three, and fails once an image has moved on, so
+    the statement is looked at again instead of being carried forward."""
     committed = json.loads(_TEMPLATE.read_text(encoding="utf-8"))
-    assert committed["statements"] == []
-    assert _CHECK.vex_pins(committed) == []
+    pins = [(finding, pin) for finding, pin, _ in _CHECK.vex_pins(committed)]
+    assert pins == [("CVE-2026-157324", f"pkg:apk/alpine/{name}@1.37.0-r35?arch={arch}")
+                    for arch in ("x86_64", "aarch64") for name in ("busybox", "busybox-binsh", "ssl_client")]
     sbom = tmp_path / "sbom.json"
     for arch in ("aarch64", "x86_64"):
         sbom.write_text(json.dumps(_busybox_image(arch, "r35")), encoding="utf-8")
         assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 0
-        assert "(0 checked)" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert out.count("is for another architecture's image; not checked against this one") == 3
+        assert "every package version the VEX names for this image is in it (3 checked)" in out
+        sbom.write_text(json.dumps(_busybox_image(arch, "r36")), encoding="utf-8")
+        assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 1
+        assert "CVE-2026-157324" in capsys.readouterr().out
 
 
 def test_the_image_scan_checks_the_vex_against_the_image_before_scanning():

@@ -220,10 +220,11 @@ module absent rather than broken, and every other extension module of the standa
 (but `_tkinter`, which the base ships without the Tk library it needs).
 
 The reviewed OpenVEX template, `security/vex.openvex.json`, holds the findings the maintainers have
-reviewed as not affecting the image, each with its justification. It holds no statements now. Nineteen
-statements were removed once they were bound to package versions the image no longer contained: the four of
-December 2026, for BusyBox's findings `CVE-2026-38754`, `CVE-2026-38753`, `CVE-2026-38755` and
-`CVE-2026-124747` in Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r32 on arm64, which nothing in
+reviewed as not affecting the image, each with its justification. It holds one statement now, for
+BusyBox's finding `CVE-2026-157324` in Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r35 (its
+paragraph is below). Nineteen statements were removed once they were bound to package versions the image
+no longer contained: the four of December 2026, for BusyBox's findings `CVE-2026-38754`, `CVE-2026-38753`,
+`CVE-2026-38755` and `CVE-2026-124747` in Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r32 on arm64, which nothing in
 the image reached (no shell runs on input anyone else supplies, the vault runs no awk and nothing runs wget),
 removed when Alpine built the fixed 1.37.0-r35 for arm64 as well and published only with 0.39.1; one for
 `CVE-2026-119170`, a regression in Python 3.14.10 in how the `hashlib` module enforces the algorithms
@@ -253,7 +254,7 @@ one statement. OpenVEX requires a document to hold at least one, so a release wi
 exception has no VEX to publish: the renderer writes no file and the release attaches none, and the
 release is refused before it is created if any file it does list is missing. The scans still apply
 the document they render for the image they scan; with no statement it suppresses nothing, and it is
-never published.
+never published. While the template holds the statement below, a release attaches its VEX.
 
 Each statement names the exact package versions it was reviewed for, so an image that has moved on
 (a newer base image, or a newer Alpine package from the build's `apk upgrade`) is no longer covered
@@ -273,6 +274,20 @@ platforms' SBOMs before it scans either image, and refuses besides a statement b
 neither image has. A practice run of it fails there, before the tag is made. The run of a tag prints the
 same as warnings and goes on: a statement the images have moved past hides nothing from the scans, and a
 tag that is made cannot be moved.
+
+The statement for `CVE-2026-157324`, of 30 December 2026, is about BusyBox's web server, httpd: a request
+can set the variable `HTTP_PROXY` of the CGI script it reaches through a `Proxy` header. The finding names
+BusyBox 1.31.0 through 1.38.0, no fixed version is known, and a scanner reports it for every BusyBox of
+those versions, with the web server or without it. The image has none. Alpine builds httpd into a package
+of its own, `busybox-extras`, which the image does not install, and builds the BusyBox the image carries
+without it. That was looked at in the image built for each platform: `busybox --list` does not name httpd,
+`busybox httpd` answers "applet not found", the program file does not contain the word, and no file or link
+is named httpd. BusyBox's inetd and tcpsvd, which could start one, are not in it either, and the entrypoint,
+the launcher, the health check and the preview renderer start only Python. So the finding is reviewed with
+the `vulnerable_code_not_present` justification. The statement binds `busybox`, `busybox-binsh` and
+`ssl_client` 1.37.0-r35 with `?arch=x86_64` and `?arch=aarch64`, and is published from 0.42.1. It ends when
+the image is built with a BusyBox that Alpine has fixed, or when the vulnerability database no longer names
+this one.
 
 ### Base-package patching: a deliberate reproducibility exception
 

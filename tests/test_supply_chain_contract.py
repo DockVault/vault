@@ -561,6 +561,45 @@ def test_every_image_the_release_workflow_runs_is_named_by_digest():
         "moby/buildkit", "registry", "registry", "tonistiigi/binfmt"]
 
 
+# The committed exception, as the template, the release and the document give it.
+_REVIEWED = ["CVE-2026-157324"]
+
+
+def _bound_to(names, version) -> list:
+    """The products of a statement about Alpine packages of both platforms' images."""
+    subs = [{"@id": f"pkg:apk/alpine/{name}@{version}?arch={arch}"} for arch in ("x86_64", "aarch64") for name in names]
+    return [{"@id": "pkg:oci/vault@__IMAGE_DIGEST__?repository_url=ghcr.io/dockvault/vault", "subcomponents": subs},
+            {"@id": "__IMAGE_REFERENCE__", "subcomponents": subs}]
+
+
+_HTTPD = (
+    "CVE-2026-157324 is an environment variable injection in BusyBox's web server, httpd (networking/httpd.c, "
+    "in BusyBox 1.31.0 through 1.38.0): a request can set the variable HTTP_PROXY of the CGI script it reaches "
+    "through a Proxy header. The image has no such web server. Alpine builds httpd into a package of its own, "
+    "busybox-extras, which the image does not install, and builds the BusyBox the image carries without it: in "
+    "the image built for each platform, busybox --list does not name httpd, busybox httpd answers \"applet not "
+    "found\", the program file does not contain the word, and no file or link is named httpd. BusyBox's inetd "
+    "and tcpsvd, which could start one, are not in it either, and the entrypoint, the launcher, the health "
+    "check and the preview renderer start only Python. The statement is bound to BusyBox 1.37.0-r35 on x86_64 "
+    "and aarch64 (the busybox, busybox-binsh and ssl_client packages), for which no fixed version is known. It "
+    "ends when the image is built with a BusyBox that Alpine has fixed, or when the vulnerability database no "
+    "longer names this one. Verified for source revision __SOURCE_REVISION__.")
+_HTTPD_PARAGRAPH = (
+    "The statement for `CVE-2026-157324`, of 30 December 2026, is about BusyBox's web server, httpd: a request "
+    "can set the variable `HTTP_PROXY` of the CGI script it reaches through a `Proxy` header. The finding "
+    "names BusyBox 1.31.0 through 1.38.0, no fixed version is known, and a scanner reports it for every "
+    "BusyBox of those versions, with the web server or without it. The image has none. Alpine builds httpd "
+    "into a package of its own, `busybox-extras`, which the image does not install, and builds the BusyBox the "
+    "image carries without it. That was looked at in the image built for each platform: `busybox --list` does "
+    "not name httpd, `busybox httpd` answers \"applet not found\", the program file does not contain the word, "
+    "and no file or link is named httpd. BusyBox's inetd and tcpsvd, which could start one, are not in it "
+    "either, and the entrypoint, the launcher, the health check and the preview renderer start only Python. So "
+    "the finding is reviewed with the `vulnerable_code_not_present` justification. The statement binds "
+    "`busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r35 with `?arch=x86_64` and `?arch=aarch64`, and is "
+    "published from 0.42.1. It ends when the image is built with a BusyBox that Alpine has fixed, or when the "
+    "vulnerability database no longer names this one.")
+
+
 def test_scanner_exceptions_are_code_backed_narrow_and_documented():
     assert "only-fixed" not in _RELEASE
     assert "severity-cutoff: high" in _RELEASE
@@ -569,19 +608,30 @@ def test_scanner_exceptions_are_code_backed_narrow_and_documented():
     vex = json.loads(
         (_ROOT / "security" / "vex.openvex.json").read_text(encoding="utf-8")
     )
-    # No reviewed exception: the scan applies the document and it suppresses nothing. The last four statements,
-    # for BusyBox 1.37.0-r32 on arm64, ended when Alpine built the fixed 1.37.0-r35 for arm64 as well;
-    # check_vex_sbom.py fails the image scan on such a pin. An exception is a deliberate, reviewed addition: its
-    # statement, its entry here and its paragraph in the evidence document, together.
-    assert vex["statements"] == []
+    # One reviewed exception, for the web server BusyBox 1.37.0-r35 is built without. An exception is a deliberate,
+    # reviewed addition: its statement, its entry here and its paragraph in the evidence document, together.
+    # check_vex_sbom.py fails the image scan once the image carries another version than a pin names.
+    assert vex["statements"] == [
+        {"vulnerability": {"name": "CVE-2026-157324"},
+         "products": _bound_to(("busybox", "busybox-binsh", "ssl_client"), "1.37.0-r35"), "status": "not_affected",
+         "justification": "vulnerable_code_not_present",
+         "impact_statement": _HTTPD, "timestamp": "__GENERATED_AT__"},
+    ]
+    assert [statement["vulnerability"]["name"] for statement in vex["statements"]] == _REVIEWED
+    for statement in vex["statements"]:
+        assert statement["impact_statement"].endswith(" Verified for source revision __SOURCE_REVISION__.")
+        assert "on x86_64 and aarch64" in statement["impact_statement"]
     assert vex["@id"].endswith("/__SOURCE_REVISION__")
 
     evidence = (_ROOT / "docs" / "supply-chain-controls.md").read_text(encoding="utf-8")
     assert "There is no blanket `only-fixed` bypass" in evidence
     assert "fails for every unexcepted vulnerability" in evidence
-    assert "It holds no statements now." in evidence
+    assert "It holds no statements now." not in evidence
     flat = " ".join(evidence.split())
-    assert "It holds one statement now" not in flat and "It holds four statements now" not in flat
+    assert ("It holds one statement now, for BusyBox's finding `CVE-2026-157324` in Alpine's `busybox`, `busybox-binsh` "
+            "and `ssl_client` 1.37.0-r35 (its paragraph is below).") in flat
+    assert "It holds four statements now" not in flat
+    assert _HTTPD_PARAGRAPH in flat
     # The record of every statement that was removed, the BusyBox and the Python ones included.
     assert ("the four of December 2026, for BusyBox's findings `CVE-2026-38754`, `CVE-2026-38753`, `CVE-2026-38755` "
             "and `CVE-2026-124747` in Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r32 on arm64, "
@@ -607,8 +657,7 @@ def test_scanner_exceptions_are_code_backed_narrow_and_documented():
     assert "the five findings of OpenSSL's advisories of 17 and 24 November" not in flat
     assert "Nineteen statements were removed" in flat
     assert "`pkg:generic/python@3.14.10` subcomponent" not in flat
-    assert "While the template holds the statement below" not in flat
-    assert "While the template holds the statement" not in flat
+    assert "While the template holds the statement below, a release attaches its VEX." in flat
     assert "The four statements of December 2026 are bound to one platform." not in flat
     assert ("The GitHub Release publishes the rendered VEX beside the SBOMs only when the template "
             "holds at least one statement.") in flat
@@ -666,20 +715,26 @@ def _template_without_statements(tmp_path) -> Path:
     return path
 
 
-def test_the_committed_vex_renders_with_no_statements(tmp_path):
-    """No reviewed exception today: for a scan, the committed template renders to a document bound to the
-    source revision, with an empty statement list, which the scan applies and which suppresses nothing."""
+def test_the_committed_vex_renders_its_statements_bound_to_the_image(tmp_path):
+    """For a scan, the committed template renders to a document bound to the source revision, the image's digest and
+    its reference, each statement naming the revision it was verified for."""
     output = tmp_path / "scan.openvex.json"
     revision = "b" * 40
     document = _RENDERER.render(
         _ROOT / "security" / "vex.openvex.json",
         output,
         image_digest=f"sha256:{'a' * 64}",
-        image_reference="ghcr.io/dockvault/vault:v0.40.0-arm64",
+        image_reference="ghcr.io/dockvault/vault:v0.42.1-arm64",
         source_revision=revision,
         generated_at="2026-10-16T00:00:00Z",
     )
-    assert document["statements"] == []
+    assert [statement["vulnerability"]["name"] for statement in document["statements"]] == _REVIEWED
+    for statement in document["statements"]:
+        assert [product["@id"] for product in statement["products"]] == [
+            f"pkg:oci/vault@sha256:{'a' * 64}?repository_url=ghcr.io/dockvault/vault",
+            "ghcr.io/dockvault/vault:v0.42.1-arm64"]
+        assert statement["impact_statement"].endswith(f"Verified for source revision {revision}.")
+        assert statement["timestamp"] == "2026-10-16T00:00:00Z"
     assert document["@id"] == f"https://github.com/DockVault/vault/security/vex/{revision}"
     assert document["timestamp"] == "2026-10-16T00:00:00Z"
     assert "__" not in output.read_text(encoding="utf-8")
@@ -718,20 +773,22 @@ def test_a_release_publishes_no_vex_without_a_statement(tmp_path):
     assert not output.exists(), "a file left at the output path would be attached as the release VEX"
 
 
-def test_a_release_publishes_no_vex_from_the_committed_template(tmp_path):
-    """The committed template holds no statement, so a release renders no VEX for the published digest and
-    attaches none."""
-    output = tmp_path / "dockvault-v0.40.0.openvex.json"
+def test_a_release_publishes_the_vex_from_the_committed_template(tmp_path):
+    """The committed template holds a statement, so a release renders its VEX for the published digest and attaches
+    it."""
+    output = tmp_path / "dockvault-v0.42.1.openvex.json"
     _RENDERER.render(
         _ROOT / "security" / "vex.openvex.json",
         output,
         image_digest=f"sha256:{'c' * 64}",
-        image_reference="ghcr.io/dockvault/vault:v0.40.0",
+        image_reference="ghcr.io/dockvault/vault:v0.42.1",
         source_revision="b" * 40,
         generated_at="2026-10-16T00:00:00Z",
         publish=True,
     )
-    assert not output.exists()
+    published = json.loads(output.read_text(encoding="utf-8"))
+    assert [statement["vulnerability"]["name"] for statement in published["statements"]] == _REVIEWED
+    assert "__" not in output.read_text(encoding="utf-8")
 
 
 def test_a_release_publishes_the_vex_when_it_holds_a_statement(tmp_path):

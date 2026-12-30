@@ -4,5 +4,63 @@
   "author": "DockVault maintainers",
   "timestamp": "__GENERATED_AT__",
   "version": 1,
-  "statements": []
+  "statements": [
+    {
+      "vulnerability": {
+        "name": "CVE-2026-157324"
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/vault@__IMAGE_DIGEST__?repository_url=ghcr.io/dockvault/vault",
+          "subcomponents": [
+            {
+              "@id": "pkg:apk/alpine/busybox@1.37.0-r35?arch=x86_64"
+            },
+            {
+              "@id": "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64"
+            },
+            {
+              "@id": "pkg:apk/alpine/ssl_client@1.37.0-r35?arch=x86_64"
+            },
+            {
+              "@id": "pkg:apk/alpine/busybox@1.37.0-r35?arch=aarch64"
+            },
+            {
+              "@id": "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=aarch64"
+            },
+            {
+              "@id": "pkg:apk/alpine/ssl_client@1.37.0-r35?arch=aarch64"
+            }
+          ]
+        },
+        {
+          "@id": "__IMAGE_REFERENCE__",
+          "subcomponents": [
+            {
+              "@id": "pkg:apk/alpine/busybox@1.37.0-r35?arch=x86_64"
+            },
+            {
+              "@id": "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=x86_64"
+            },
+            {
+              "@id": "pkg:apk/alpine/ssl_client@1.37.0-r35?arch=x86_64"
+            },
+            {
+              "@id": "pkg:apk/alpine/busybox@1.37.0-r35?arch=aarch64"
+            },
+            {
+              "@id": "pkg:apk/alpine/busybox-binsh@1.37.0-r35?arch=aarch64"
+            },
+            {
+              "@id": "pkg:apk/alpine/ssl_client@1.37.0-r35?arch=aarch64"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "CVE-2026-157324 is an environment variable injection in BusyBox's web server, httpd (networking/httpd.c, in BusyBox 1.31.0 through 1.38.0): a request can set the variable HTTP_PROXY of the CGI script it reaches through a Proxy header. The image has no such web server. Alpine builds httpd into a package of its own, busybox-extras, which the image does not install, and builds the BusyBox the image carries without it: in the image built for each platform, busybox --list does not name httpd, busybox httpd answers \"applet not found\", the program file does not contain the word, and no file or link is named httpd. BusyBox's inetd and tcpsvd, which could start one, are not in it either, and the entrypoint, the launcher, the health check and the preview renderer start only Python. The statement is bound to BusyBox 1.37.0-r35 on x86_64 and aarch64 (the busybox, busybox-binsh and ssl_client packages), for which no fixed version is known. It ends when the image is built with a BusyBox that Alpine has fixed, or when the vulnerability database no longer names this one. Verified for source revision __SOURCE_REVISION__.",
+      "timestamp": "__GENERATED_AT__"
+    }
+  ]
 }
