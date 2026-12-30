@@ -80,7 +80,7 @@ import threading
 import time
 import urllib.parse
 import uuid
-from collections import Counter
+from collections import Counter, deque
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, NamedTuple, Optional
 
@@ -142,6 +142,11 @@ EVENT_QUEUE_SIZE = 200
 EVENT_WORKERS = 2
 REMINDER_QUEUE_SIZE = 200
 REMINDER_WORKERS = 4
+# A device that did not take its last reminder, FAILED_LATELY seconds ago at most, has its turn as if its event began
+# FAILED_COMES_LATER seconds later than it does (_Lines). A reminder ten minutes before an event is of use for so long;
+# and so it comes after everybody else whose event begins then, but before those who have five minutes more.
+FAILED_LATELY = 900
+FAILED_COMES_LATER = 290
 RING_QUEUE_SIZE = 200
 RING_WORKERS = 2
 # The limit on the routes a page calls (per account): subscribing and its settings, and the "in front" heartbeat.
@@ -1255,7 +1260,7 @@ class _Reminders:
         if got:
             _taken(host, endpoint)
         elif outcome == web_push.FAILED:
-            _did_not_take(host, endpoint)
+            _did_not_take(endpoint)
         elif outcome == web_push.BUSY:
             _told_to_wait(host, endpoint, answer.get("retry_after"))
         may_have_it = got or answer.get("perhaps")
@@ -1297,11 +1302,12 @@ class _Turn(NamedTuple):
 class _Lines(queue.Queue):
     """The lane of the reminders of events. A push service that cannot be reached, and a device that does not answer,
     hold a thread for as long as a send may take, and at nine o'clock many people wait at once. So whom a free thread
-    asks next is chosen each time (_next). Each push service has a line of its own: next is the one with the fewest
-    requests on their way, so one that is away holds up nobody at another. In a line those who took the last one, or
-    were never asked, come first, in an order that is another at each look; then those who did not, the longest ago
-    first. So everybody's turn comes, and nobody is left out for what somebody else's device did. Of one person's
-    devices one is asked at a time.
+    asks next is chosen each time (_next): whose event begins soonest, as whoever has more time can wait. Where a device
+    did not take its last reminder, its event counts as one a little later: it comes after everybody else's that begins
+    then, but before those who have five minutes more, as it may work again. Of those who are alike in that, somebody
+    at the push service with the fewest requests on their way, so that one that is away holds up nobody at another; then
+    whose failure is the longest ago; then in an order that is another at each look. So everybody's turn comes, and
+    nobody is left out for what somebody else's device did. Of one person's devices one is asked at a time.
 
     Whose turn has not come by the next look is offered anew by that one, in the words that are right by then, and
     comes before those who had theirs. A job is planned before the next device is asked. All of this is per process, in
@@ -1317,17 +1323,21 @@ class _Lines(queue.Queue):
         self.closed = False
 
     def _next(self) -> _Turn:
-        on_way = Counter(one.item.host for one in self.asked)
-        return min(self._free(), key=lambda one: (
-            on_way[one.item.host], _failed.get(one.item.host, 0.0),
-            _failed.get(one.item.subscription.endpoint, 0.0), one.mixed))
+        on_way, now = Counter(one.item.host for one in self.asked), _monotonic()
 
-    def _free(self):
+        def place(one):
+            failed = _failed.get(one.item.subscription.endpoint)
+            if failed is None or now - failed > FAILED_LATELY:
+                return one.of.job.until, on_way[one.item.host], 0.0, one.mixed
+            return one.of.job.until + FAILED_COMES_LATER, on_way[one.item.host], failed, one.mixed
+        return min(self._free(), key=place)
+
+    def _free(self) -> list:
         people = {one.item.user_id for one in self.asked}
-        return (one for one in self.turns if one.item.user_id not in people)
+        return [one for one in self.turns if one.item.user_id not in people]
 
     def _qsize(self) -> int:
-        return len(self.queue) or int(any(True for _one in self._free()))
+        return len(self.queue) or len(self._free())
 
     def _put(self, one) -> None:
         if one is _STOP:
@@ -1342,7 +1352,7 @@ class _Lines(queue.Queue):
             self.queue.append(one)
 
     def _get(self):
-        if self.queue:
+        if self.queue and (self.queue[0] is not _STOP or not self._free()):
             return self.queue.popleft()
         turn = self._next()
         self.turns.remove(turn)
@@ -1398,17 +1408,17 @@ class _Lines(queue.Queue):
             print(f"⚠ push: reminders that were not taken, and are offered again at the next look: {', '.join(why)}")
 
     def close(self) -> int:
-        """The process ends: nobody gets a turn any more, so that what is on its way can end. Whoever waits is told
-        after the next start. Gives how many."""
+        """The process ends, and its time is up: nobody gets a turn any more. Whoever waits is told after the next
+        start. Gives how many."""
         with self.mutex:
             self.closed, waited = True, len(self.queue) + len(self.turns)
-            self.queue.clear()
             self.turns.clear()
-        return waited
+            self.queue = deque(one for one in self.queue if one is _STOP)
+            return waited - len(self.queue)
 
     def leave(self) -> None:
-        """... and it ends now. A device that is still being asked may show the notice: it is not asked again, but the
-        person's other devices and their pages are."""
+        """... and what is on its way does not end in time. A device that is still being asked may show the notice: it
+        is not asked again, but the person's other devices and their pages are."""
         for one in list(self.asked):
             one.of.heard(one.item, web_push.FAILED, {"perhaps": True})
             one.of.back(one.item.user_id, ())
@@ -1441,7 +1451,7 @@ BACKOFF_KEPT_MOST = 5000
 _backoff_lock = threading.Lock()
 _backoff: dict = {}            # endpoint, or ("host", host) -> (until, the last wait)
 _busy_seen: dict = {}          # host -> {endpoint: when it last answered 429}
-_failed: dict = {}             # endpoint or host -> when it last did not take a reminder, until it takes a notice
+_failed: dict = {}             # endpoint -> when it last did not take a reminder, until it takes a notice
 
 
 def _monotonic() -> float:
@@ -1487,19 +1497,18 @@ def _told_to_wait(host: str, endpoint: str, asked: Optional[int]) -> None:
             _busy_seen.clear()
 
 
-def _did_not_take(host: str, endpoint: str) -> None:
+def _did_not_take(endpoint: str) -> None:
     """Others are asked before them the next time (_Lines)."""
     with _backoff_lock:
         if len(_failed) > BACKOFF_KEPT_MOST:
             _failed.clear()
-        _failed[host] = _failed[endpoint] = _monotonic()
+        _failed[endpoint] = _monotonic()
 
 
 def _taken(host: str, endpoint: Optional[str] = None) -> None:
     with _backoff_lock:
         _backoff.pop(("host", host), None)
-        for one in (host, endpoint):
-            _failed.pop(one, None)
+        _failed.pop(endpoint, None)
         if endpoint is not None:
             _backoff.pop(endpoint, None)
             seen = _busy_seen.get(host)
@@ -1873,8 +1882,8 @@ def stop(seconds: float = STOP_WAIT_SECONDS) -> None:
     """Stop this process's push workers (the server's end, and each test's): each lane's jobs are sent first, what
     waits aside for a ring among them (still after its ring: deliver waits for it as long as the job's own wait has
     left), then each thread takes the stop mark and returns, and so does the push-held thread; waits for them, at most
-    ``seconds``. What was not sent by then is lost with the process, and said in the log. Of the reminders of events no
-    more are sent (_Lines.close): they go out after the next start, while they are of use."""
+    ``seconds``. What was not sent by then is lost with the process, and said in the log; but the reminders of events
+    that are left go out after the next start, while they are of use (_Lines.close)."""
     global _stopping
     with _lanes_lock:
         lanes = dict(_lanes)
@@ -1893,7 +1902,6 @@ def stop(seconds: float = STOP_WAIT_SECONDS) -> None:
         _rings_lock.notify_all()
     end = time.monotonic() + seconds
     lines = [lane for lane in lanes.values() if isinstance(lane, _Lines)]
-    left = sum(lane.close() for lane in lines)
     for name, lane in lanes.items():
         for _ in threads.get(name, ()):
             try:
@@ -1905,6 +1913,7 @@ def stop(seconds: float = STOP_WAIT_SECONDS) -> None:
             t.join(max(0.0, end - time.monotonic()))
     if holder is not None:
         holder.join(max(0.0, end - time.monotonic()))
+    left = sum(lane.close() for lane in lines)
     for lane in lines:
         lane.leave()
     left += sum(t.is_alive() for mine in threads.values() for t in mine)         # each still sends one
