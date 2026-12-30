@@ -87,6 +87,7 @@ RETRY_AFTER_MOST = 3600  # a wait the service asks for, at most an hour
 # this many are, so a resolver that hangs cannot pile up threads. Counted for each lane of notices on its own
 # (in_lane): a lane whose sends all hang never stops another's.
 SENDS_LATE_MOST = 8
+CAPS_KEPT_MOST = 200
 
 
 class PushRuleError(ValueError):
@@ -359,8 +360,9 @@ _here = threading.local()
 
 
 def in_lane(name: str) -> None:
-    """The sends this thread makes from now on count against the cap of late sends of the lane ``name`` (a thread of
-    the notices' lanes says so once, as it starts)."""
+    """The sends this thread makes from now on count against the cap of late sends of the lane ``name``: a thread of
+    the notices' lanes says so once, as it starts, and one that sends reminders of events for each push service it turns
+    to, so that one whose name nobody can look up stops the sends to no other."""
     _here.lane = name
 
 
@@ -371,6 +373,8 @@ def _late_cap() -> threading.BoundedSemaphore:
     with _lane_late_lock:
         cap = _lane_late.get(name)
         if cap is None:
+            if len(_lane_late) >= CAPS_KEPT_MOST:      # a send that is late keeps hold of its own
+                _lane_late.clear()
             cap = _lane_late[name] = threading.BoundedSemaphore(SENDS_LATE_MOST)
         return cap
 

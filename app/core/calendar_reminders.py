@@ -23,7 +23,7 @@ Where an event gave the server only its months nobody is reminded.
 - Once, and at one place at least: what is told is written down first (the notice ledger, one row for each person, time
   and choice), and the person's open pages hear of it at once. A second row says that nobody knows of anywhere where
   it was told (unsent). A page in front of the person takes that row away once it has shown the reminder (shown), and
-  whoever sends it to their devices puts it out of the looks' sight right before the first of them is asked (take).
+  whoever sends it to their devices puts it out of the looks' sight right before one of them is asked (take).
   While the row is in sight, each look offers the reminder again, to the pages and to the devices, with the words that
   are right by then and for as long as it is of use: whether a page was closed, no room was found, the process ended,
   or the person comes only now. Where a device's push service did not take it the row comes back in sight (put_back),

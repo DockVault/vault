@@ -317,6 +317,18 @@ def test_a_lane_whose_sends_all_wait_on_the_network_never_stops_another_lanes_se
     assert getattr(wp._here, "lane", None) is None                 # the test's own thread is in no lane
 
 
+def test_the_caps_of_late_sends_do_not_grow_with_the_push_services_there_are(monkeypatch):
+    """One for each that reminders of events went to. A send that is late still counts where it began."""
+    import threading
+    monkeypatch.setattr(wp, "_lane_late", {})
+    monkeypatch.setattr(wp, "_here", threading.local())
+    monkeypatch.setattr(wp, "CAPS_KEPT_MOST", 3)
+    for n in range(10):
+        wp.in_lane(f"reminders {n}")
+        assert wp._late_cap() is wp._late_cap()
+        assert len(wp._lane_late) <= 3
+
+
 def test_a_redirect_is_never_followed_and_drops_the_address(tmp_path, monkeypatch):
     with push_service(tmp_path, monkeypatch) as service:
         assert wp.send(_sub(Browser(), "redirect/x"), _notice(), ttl=60) == wp.REFUSED

@@ -74,11 +74,13 @@ from __future__ import annotations
 import hashlib
 import hmac
 import queue
+import random
 import re
 import threading
 import time
 import urllib.parse
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, NamedTuple, Optional
 
@@ -121,8 +123,7 @@ READ_KEY = "push:read:"
 SOON_KEY = "push:soon:"
 SOON_SECONDS = 2 * 3600
 PAGE_LOOKS = 2
-SLOW_SECONDS = 1.0           # a push service that takes longer than this to fail holds up others (_Reminders)
-PUT_BACK_WAITS = (1, 3, 10)  # seconds between two tries to write down that a reminder waits again (_Reminders.end)
+PUT_BACK_WAITS = (1, 3, 10)  # seconds between two tries to write down that a reminder waits again (_Reminders.back)
 READ_DAY_SECONDS = 24 * 3600
 READ_WAIT_SECONDS = 20
 READ_MOST = 15               # conversations in one push: what its size holds
@@ -140,7 +141,7 @@ CALL_WORKERS = 2
 EVENT_QUEUE_SIZE = 200
 EVENT_WORKERS = 2
 REMINDER_QUEUE_SIZE = 200
-REMINDER_WORKERS = 2
+REMINDER_WORKERS = 4
 RING_QUEUE_SIZE = 200
 RING_WORKERS = 2
 # The limit on the routes a page calls (per account): subscribing and its settings, and the "in front" heartbeat.
@@ -1071,9 +1072,8 @@ def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
     wanted = _still_told(db, job)
     devices = _devices(db, wanted, now, second_factor_only=False, reminder=reminder)
     if reminder:
-        # Not to a device that has got it, and one person after the other (_Reminders).
-        devices = sorted((one for one in devices if not _has_them(job, str(one[0].user_id), one[0].id)),
-                         key=lambda one: str(one[0].user_id))
+        # Not to a device that has got it.
+        devices = [one for one in devices if not _has_them(job, str(one[0].user_id), one[0].id)]
     told = {uid for uid in sorted({str(d.user_id) for d, _alive in devices}) if due(job, uid)}
     allowances = {uid: _allowance(job, uid)[0] for uid in told if _allowance(job, uid) is not None}
     try:
@@ -1194,73 +1194,224 @@ def _ours_to_send(job: Job, uid: str) -> bool:
 
 
 class _Reminders:
-    """The reminders in a job on their way, one person after the other. Those of a person count as told right before the
-    first of their devices is asked (_ours_to_send). Where a device did not take them, or none has them for sure, they
-    are written down again right after the last: the next look asks those devices once more, and no other.
+    """The reminders of one job on their way: each device by itself (ask), when its turn has come (_Lines). ``read``:
+    when its devices were read (_monotonic)."""
 
-    A push service that takes its time to fail holds up everybody whose reminders come after. The device it was asked
-    for is asked again after BACKOFF_FIRST and then after a wait that doubles. The service itself is left alone for
-    BACKOFF_FIRST, which is until the next look, once it failed so for the devices of HOST_BUSY_DEVICES people within
-    HOST_BUSY_WINDOW and took nothing in between. So no service is left alone because of one person's devices, however
-    many, and one that takes other people's notices for a look or two at most. All of this is for reminders alone."""
-
-    def __init__(self, job: Job, sends: list):
-        self.job, self.uid, self.taken, self.asked_at = job, None, False, 0.0
-        self.missing: dict = {}   # person -> those of their devices that have still to get it
+    def __init__(self, job: Job, sends: list, read: float):
+        self.job, self.read, self.since = job, read, 0
+        self.alive = {item.device_id: True for item in sends}      # as planned; later as in _still_reachable
+        self.devices = list(self.alive)
+        self.about: dict = {}                  # person -> what the job has for them
+        self.missing: dict = {}                # person -> those of their devices that have still to get it
+        for one in job.about:
+            self.about.setdefault(one[0], []).append(one)
         for item in sends:
             self.missing.setdefault(item.user_id, set()).add(item.device_id)
 
-    @staticmethod
-    def _slow(item: _Send) -> tuple:
-        """What a push service, and a device of it, is left alone by (_waiting_on) for reminders and nothing else."""
-        return f"{EVENT_SOON} {item.host}", f"{EVENT_SOON} {item.subscription.endpoint}"
+    def _still(self, now: datetime) -> dict:
+        """The job's devices that still get a notice, read again as those of every other fan-out are (_send_all)."""
+        self.since += 1
+        read = _monotonic()
+        if self.since > RECHECK_SENDS or read - self.read >= RECHECK_SECONDS:
+            self.alive = _still_reachable(self.devices, now, self.job)
+            self.read, self.since = read, 1
+        return self.alive
 
-    def ours(self, item: _Send) -> bool:
-        """Whether ``item`` is to be sent now, and this process's to send. False where its device or its push service is
-        left alone, a page has shown the person's reminders, or another process or a later look has them."""
-        if _waiting_on(*self._slow(item)):
-            return False
-        if item.user_id != self.uid:
-            self.end()
-            self.uid, self.taken = item.user_id, True     # if the database does not say so, they are written back (end)
-            self.taken = _ours_to_send(self.job, item.user_id)
-        self.asked_at = _monotonic()
-        return self.taken
+    def ask(self, item: _Send, now: datetime, send) -> Optional[str]:
+        """What became of ``item``; None: it was not sent, as it is of no use any more, the device or the person is not
+        to be told, a page has shown it, or another process or a later look has it. The person's reminders count as told
+        right before the device is asked (_ours_to_send) and wait again right after (back), where it did not take them,
+        another one of theirs has still to be asked, or none has them for sure."""
+        job, uid = self.job, item.user_id
+        if not _still_worth_sending(job):
+            return None
+        alive = self._still(now).get(item.device_id)
+        if alive is None:
+            return None
+        if _waiting_on(None, item.subscription.endpoint):
+            return web_push.BUSY
+        ours, answer = True, {}                # where the database does not say so, they are written back
+        try:
+            ours = _ours_to_send(job, uid)
+            if not ours:
+                return None
+            outcome = send(item.subscription, item.body if alive else item.ended_body,
+                           ttl=max(0, int(job.until - time.time())), urgency="high",
+                           private_key=web_push.derive_private_key(), answer=answer)
+            self.heard(item, outcome, answer)
+        finally:
+            if ours:
+                self.back(uid)
+        if outcome in (web_push.GONE, web_push.REFUSED):
+            from app.core import database
+            with database.get_db_context() as db:
+                _delete(db, [item.device_id])
+        return outcome
 
-    def asked(self, item: _Send, outcome: str, perhaps: bool) -> None:
-        """``perhaps``: it went out, and no answer came. The device is not asked again, as it may show it; nor does
-        that say that the person has heard it."""
-        got = outcome == web_push.SENT
+    def heard(self, item: _Send, outcome: str, answer: dict) -> None:
+        """``answer["perhaps"]``: it went out, and no answer came. The device is not asked again, as it may show it; nor
+        does that say that the person has heard it."""
+        host, endpoint, got = item.host, item.subscription.endpoint, outcome == web_push.SENT
         if got:
-            _taken(*self._slow(item), item.user_id)
-        elif outcome == web_push.FAILED and _monotonic() - self.asked_at > SLOW_SECONDS:
-            _told_to_wait(*self._slow(item), None, item.user_id)
-        if got or perhaps or outcome in (web_push.GONE, web_push.REFUSED):
+            _taken(host, endpoint)
+        elif outcome == web_push.FAILED:
+            _did_not_take(host, endpoint)
+        elif outcome == web_push.BUSY:
+            _told_to_wait(host, endpoint, answer.get("retry_after"))
+        may_have_it = got or answer.get("perhaps")
+        if may_have_it or outcome in (web_push.GONE, web_push.REFUSED):
             self.missing[item.user_id].discard(item.device_id)
-        keys = _soon_keys(self.job, item.user_id, item.device_id) if got or perhaps else []
+        keys = _soon_keys(self.job, item.user_id, item.device_id) if may_have_it else []
         for key in keys + (_soon_keys(self.job, item.user_id) if got else []):
             _first_in(key, SOON_SECONDS)
 
-    def end(self) -> None:
-        """What is left of the last person's waits again, for a page of theirs too, and what is done is forgotten. What
-        waits is tried a few times (PUT_BACK_WAITS): nobody else would write it down."""
-        uid, taken, self.uid, self.taken = self.uid, self.taken, None, False
-        if not taken:
-            return
+    def back(self, uid: str, tries: tuple = PUT_BACK_WAITS) -> None:
+        """What is left of a person's waits again, for a page of theirs too, and what is done is forgotten. What waits
+        is tried a few times more (``tries``): nobody else would write it down."""
         from app.core import calendar_reminders, database
-        about = [one for one in self.job.about if one[0] == uid]
         done = time.time() >= self.job.until or (not self.missing[uid] and _has_them(self.job, uid))
         write, why = calendar_reminders.forget if done else calendar_reminders.put_back, ""
-        for wait in (0, *(() if done else PUT_BACK_WAITS)):
+        for wait in (0, *(() if done else tries)):
             time.sleep(wait)
             try:
                 with database.get_db_context() as db:
-                    write(db, about, self.job.written)
+                    write(db, self.about[uid], self.job.written)
                 return
             except Exception as exc:  # noqa: BLE001 -- the others are told all the same
                 why = type(exc).__name__
         if not done:
             print(f"⚠ push: a reminder that was not taken does not wait for the next look ({why})")
+
+
+# What became of a device that is not asked again for that reminder; None: it was not to be asked (_Reminders.ask).
+_DONE_WITH = (None, web_push.SENT, web_push.GONE, web_push.REFUSED)
+
+
+class _Turn(NamedTuple):
+    """A device that waits for its reminder."""
+    item: _Send
+    of: _Reminders
+    mixed: float                 # the person's place among the others, another one at each look
+
+
+class _Lines(queue.Queue):
+    """The lane of the reminders of events. A push service that cannot be reached, and a device that does not answer,
+    hold a thread for as long as a send may take, and at nine o'clock many people wait at once. So whom a free thread
+    asks next is chosen each time (_next). Each push service has a line of its own: next is the one with the fewest
+    requests on their way, so one that is away holds up nobody at another. In a line those who took the last one, or
+    were never asked, come first, in an order that is another at each look; then those who did not, the longest ago
+    first. So everybody's turn comes, and nobody is left out for what somebody else's device did. Of one person's
+    devices one is asked at a time.
+
+    Whose turn has not come by the next look is offered anew by that one, in the words that are right by then, and
+    comes before those who had theirs. A job is planned before the next device is asked. All of this is per process, in
+    memory; what is still to be told is in the database (app/core/calendar_reminders.py)."""
+
+    def __init__(self, most: int = 0):
+        super().__init__()
+        self.most = most                       # so many jobs wait at most; 0: any number
+        self.turns: list = []                  # those that wait
+        self.asked: list = []                  # those whose device a thread asks now
+        self.look: Optional[datetime] = None   # the last look a job came from
+        self.became = Counter()                # what became of its turns
+        self.closed = False
+
+    def _next(self) -> _Turn:
+        on_way = Counter(one.item.host for one in self.asked)
+        return min(self._free(), key=lambda one: (
+            on_way[one.item.host], _failed.get(one.item.host, 0.0),
+            _failed.get(one.item.subscription.endpoint, 0.0), one.mixed))
+
+    def _free(self):
+        people = {one.item.user_id for one in self.asked}
+        return (one for one in self.turns if one.item.user_id not in people)
+
+    def _qsize(self) -> int:
+        return len(self.queue) or int(any(True for _one in self._free()))
+
+    def _put(self, one) -> None:
+        if one is _STOP:
+            self.queue.append(one)
+        elif self.closed:
+            return
+        elif isinstance(one, _Turn):
+            self.turns.append(one)
+        elif self.most and len(self.queue) >= self.most:
+            raise queue.Full
+        else:
+            self.queue.append(one)
+
+    def _get(self):
+        if self.queue:
+            return self.queue.popleft()
+        turn = self._next()
+        self.turns.remove(turn)
+        self.asked.append(turn)
+        return turn
+
+    def take_up(self, one, *, now: Optional[datetime] = None, send=None) -> Optional[str]:
+        """What a thread got: a job, whose devices get in line, or a turn, whose device is asked. Gives what became of
+        that one (_Reminders.ask), or the kind of an error."""
+        now = now or datetime.utcnow()
+        if isinstance(one, Job):
+            return self._in_line(one, now)
+        try:
+            outcome = one.of.ask(one.item, now, send or web_push.send)
+        except Exception as exc:  # noqa: BLE001 -- the others are told all the same
+            outcome = type(exc).__name__
+        finally:
+            with self.mutex:
+                self.asked.remove(one)
+        with self.mutex:
+            self.became[outcome] += 1
+            last = not (self.queue or self.turns or self.asked)
+        if last:
+            self._say()
+        return outcome
+
+    def _in_line(self, job: Job, now: datetime) -> None:
+        from app.core import database
+        read = _monotonic()
+        with database.get_db_context() as db:
+            plan = _plan(db, job, now)
+        with self.mutex:
+            new, late, again = self.look is None or job.written > self.look, len(self.turns), set(job.about)
+            if new:
+                self.look = job.written
+            self.turns = [one for one in self.turns if not again.issuperset(one.of.about[one.item.user_id])]
+        if new:
+            self._say(late)
+        if plan is not None:
+            of, mixed = _Reminders(job, plan.sends, read), {}
+            for item in plan.sends:
+                self.put(_Turn(item, of, mixed.setdefault(item.user_id, random.random())))
+
+    def _say(self, late: int = 0) -> None:
+        """In the log: how many devices were not told at the last look (``late``: had not had their turn by this one),
+        and why."""
+        with self.mutex:
+            became, self.became = self.became, Counter()
+        why = [f"{n} {what}" for what, n in became.items() if what not in _DONE_WITH]
+        if late:
+            why.append(f"{late} had no turn")
+        if why:
+            print(f"⚠ push: reminders that were not taken, and are offered again at the next look: {', '.join(why)}")
+
+    def close(self) -> int:
+        """The process ends: nobody gets a turn any more, so that what is on its way can end. Whoever waits is told
+        after the next start. Gives how many."""
+        with self.mutex:
+            self.closed, waited = True, len(self.queue) + len(self.turns)
+            self.queue.clear()
+            self.turns.clear()
+        return waited
+
+    def leave(self) -> None:
+        """... and it ends now. A device that is still being asked may show the notice: it is not asked again, but the
+        person's other devices and their pages are."""
+        for one in list(self.asked):
+            one.of.heard(one.item, web_push.FAILED, {"perhaps": True})
+            one.of.back(one.item.user_id, ())
 
 
 def _still_worth_sending(job: Job) -> bool:
@@ -1281,8 +1432,7 @@ def _still_worth_sending(job: Job) -> bool:
 # whose service limits it holds back no other device of the same service. Only when the same service answers 429 for
 # HOST_BUSY_DEVICES different devices within HOST_BUSY_WINDOW seconds is it left alone for every device, for the
 # longest of those waits (at most BACKOFF_MOST). A notice taken ends the device's wait and the service's. Per
-# process; a notice meanwhile is not sent, and a reminder of an event waits for the next look. Reminders wait like this
-# also for a service that takes its time to fail, by waits of their own and counted by people (_Reminders).
+# process; a notice meanwhile is not sent, and a reminder of an event waits for the next look.
 BACKOFF_FIRST = 30
 BACKOFF_MOST = 600
 HOST_BUSY_DEVICES = 3
@@ -1290,14 +1440,16 @@ HOST_BUSY_WINDOW = 60
 BACKOFF_KEPT_MOST = 5000
 _backoff_lock = threading.Lock()
 _backoff: dict = {}            # endpoint, or ("host", host) -> (until, the last wait)
-_busy_seen: dict = {}          # host -> {endpoint, or for reminders the person: when it last made them wait}
+_busy_seen: dict = {}          # host -> {endpoint: when it last answered 429}
+_failed: dict = {}             # endpoint or host -> when it last did not take a reminder, until it takes a notice
 
 
 def _monotonic() -> float:
     return time.monotonic()
 
 
-def _waiting_on(host: str, endpoint: Optional[str] = None) -> bool:
+def _waiting_on(host: Optional[str], endpoint: Optional[str] = None) -> bool:
+    """``host`` None: whether the device is, whatever its service."""
     now = _monotonic()
     with _backoff_lock:
         for key in (("host", host), endpoint):
@@ -1315,9 +1467,7 @@ def _set_wait(key, asked: Optional[int], now: float) -> int:
     return wait
 
 
-def _told_to_wait(host: str, endpoint: str, asked: Optional[int], person: Optional[str] = None) -> None:
-    """``person``: whose device it is, where people are counted and not devices, and the service waits no longer than
-    BACKOFF_FIRST (_Reminders)."""
+def _told_to_wait(host: str, endpoint: str, asked: Optional[int]) -> None:
     now = _monotonic()
     with _backoff_lock:
         if len(_backoff) > BACKOFF_KEPT_MOST:
@@ -1325,24 +1475,31 @@ def _told_to_wait(host: str, endpoint: str, asked: Optional[int], person: Option
                 del _backoff[k]
         wait = _set_wait(endpoint, asked, now)
         seen = _busy_seen.setdefault(host, {})
-        seen[person or endpoint] = now
+        seen[endpoint] = now
         for e in [e for e, t in seen.items() if t <= now - HOST_BUSY_WINDOW]:
             del seen[e]
         if len(seen) > BACKOFF_KEPT_MOST:
             seen.clear()
         if len(seen) >= HOST_BUSY_DEVICES:
             longest = max([wait] + [_backoff.get(e, (0.0, 0))[1] for e in seen])
-            _set_wait(("host", host), longest if person is None else BACKOFF_FIRST, now)
+            _set_wait(("host", host), longest, now)
         if len(_busy_seen) > BACKOFF_KEPT_MOST:
             _busy_seen.clear()
 
 
-def _taken(host: str, endpoint: Optional[str] = None, person: Optional[str] = None) -> None:
-    """``person``: as in _told_to_wait. The service can be reached, so nobody it kept waiting before counts any more."""
+def _did_not_take(host: str, endpoint: str) -> None:
+    """Others are asked before them the next time (_Lines)."""
+    with _backoff_lock:
+        if len(_failed) > BACKOFF_KEPT_MOST:
+            _failed.clear()
+        _failed[host] = _failed[endpoint] = _monotonic()
+
+
+def _taken(host: str, endpoint: Optional[str] = None) -> None:
     with _backoff_lock:
         _backoff.pop(("host", host), None)
-        if person is not None:
-            _busy_seen.pop(host, None)
+        for one in (host, endpoint):
+            _failed.pop(one, None)
         if endpoint is not None:
             _backoff.pop(endpoint, None)
             seen = _busy_seen.get(host)
@@ -1490,8 +1647,15 @@ def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
     """Send ``job``'s notices now: returns counts by outcome. No database transaction is held while the push services
     are called: the devices and the notices are read in one short session, closed before the first send; a device
     whose service answered 404 or 410, or whose address the rule now refuses, is deleted afterwards in another.
-    Nothing records when a device was sent a notice."""
+    Nothing records when a device was sent a notice. A reminder of an event: as the reminders' lane does, but in this
+    thread alone."""
     from app.core import database
+    if job.kind == EVENT_SOON:
+        lines, became = _Lines(), Counter()
+        lines.put(job)
+        while not lines.empty():
+            became[lines.take_up(lines.get(), now=now, send=send)] += 1
+        return became
     send = send or web_push.send
     # The plan's own time counts: a plan that took longer than RECHECK_SECONDS reads the devices again before its
     # first send.
@@ -1510,13 +1674,10 @@ def _deliver(job: Job, *, now: Optional[datetime] = None, send=None) -> dict:
         return counts
     gone = []
     reached = set()
-    reminders = _Reminders(job, plan.sends) if job.kind == EVENT_SOON else None
     try:
         key = web_push.derive_private_key()
-        _send_all(job, plan, key, send, counts, gone, reached, now, t0, reminders)
+        _send_all(job, plan, key, send, counts, gone, reached, now, t0)
     finally:
-        if reminders is not None:
-            reminders.end()
         for uid, allowance in plan.allowances.items():
             if uid not in reached:
                 _give_back(allowance)
@@ -1534,7 +1695,7 @@ RECHECK_SENDS = 20
 
 
 def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reached: set, now: datetime,
-              t0: float, reminders: Optional[_Reminders] = None) -> None:
+              t0: float) -> None:
     """``plan``'s sends. ``now`` and ``t0`` (_monotonic()) were read together, before the plan was read: the time
     since counts towards the next read again."""
     started = checked = t0
@@ -1566,15 +1727,11 @@ def _send_all(job: Job, plan: _Plan, key, send, counts: dict, gone: list, reache
         slot = READ_KEY + str(item.device_id) if item.closes else None
         if slot is not None and not _first_in(slot, READ_DAY_SECONDS):
             continue                      # told once today already
-        if reminders is not None and not reminders.ours(item):
-            continue
         since_check += 1
         answer: dict = {}
         outcome = send(item.subscription, body, ttl=plan.ttl, urgency=plan.urgency, private_key=key,
                        answer=answer)
         counts[outcome] = counts.get(outcome, 0) + 1
-        if reminders is not None:
-            reminders.asked(item, outcome, bool(answer.get("perhaps")))
         if slot is not None and outcome != web_push.SENT:
             _give_back(slot)
         if outcome in (web_push.GONE, web_push.REFUSED):
@@ -1606,9 +1763,9 @@ def _sent(job: Job, item: _Send) -> None:
 # call's notice, and the answer or decline that replaces it (one person each, urgent, worth sending for 45 seconds),
 # never wait behind a fan-out; a missed call's and a group call's notices (a group's fan-out can be long) never wait
 # behind a message's; a burst of messages never costs a call's notice. Reminders of events, which come for many people
-# in the same minute, have a lane of their own: nobody's message or call waits for them. What people are told of an
-# event otherwise has another, so that neither takes room from the other. A reminder that finds its lane full is not
-# lost: it stays written down as unsent (app/core/calendar_reminders.py).
+# in the same minute, have a lane of their own (_Lines): nobody's message or call waits for them. What people are told
+# of an event otherwise has another, so that neither takes room from the other. A reminder that finds its lane full is
+# not lost: it stays written down as unsent (app/core/calendar_reminders.py).
 RING_KINDS = frozenset({RING, ANSWERED, DECLINED})
 CALL_KINDS = frozenset({MISSED, GROUP_STARTED, GROUP_MISSED})
 _lanes: dict = {}
@@ -1646,6 +1803,11 @@ def _worker(lane: queue.Queue, name: str = "") -> None:
         if job is _STOP:
             return
         try:
+            if isinstance(lane, _Lines):
+                if isinstance(job, _Turn):
+                    web_push.in_lane(f"{name} {job.item.host}")
+                lane.take_up(job)
+                continue
             if _hold(lane, job):
                 continue
             counts = deliver(job)
@@ -1665,7 +1827,7 @@ def _lane(name: str) -> queue.Queue:
         if lane is None:
             _started_again()
             size, workers = _lane_size(name)
-            lane = queue.Queue(maxsize=size)
+            lane = _Lines(size) if name == "reminders" else queue.Queue(maxsize=size)
             threads = [threading.Thread(target=_worker, args=(lane, name), name=f"push-{name}-{n}", daemon=True)
                        for n in range(workers)]
             for t in threads:
@@ -1711,8 +1873,8 @@ def stop(seconds: float = STOP_WAIT_SECONDS) -> None:
     """Stop this process's push workers (the server's end, and each test's): each lane's jobs are sent first, what
     waits aside for a ring among them (still after its ring: deliver waits for it as long as the job's own wait has
     left), then each thread takes the stop mark and returns, and so does the push-held thread; waits for them, at most
-    ``seconds``. What was not sent by then is lost with the process, and said in the log; a reminder goes out after the
-    next start, while it is of use."""
+    ``seconds``. What was not sent by then is lost with the process, and said in the log. Of the reminders of events no
+    more are sent (_Lines.close): they go out after the next start, while they are of use."""
     global _stopping
     with _lanes_lock:
         lanes = dict(_lanes)
@@ -1730,6 +1892,8 @@ def stop(seconds: float = STOP_WAIT_SECONDS) -> None:
         holder = _held_thread
         _rings_lock.notify_all()
     end = time.monotonic() + seconds
+    lines = [lane for lane in lanes.values() if isinstance(lane, _Lines)]
+    left = sum(lane.close() for lane in lines)
     for name, lane in lanes.items():
         for _ in threads.get(name, ()):
             try:
@@ -1741,7 +1905,9 @@ def stop(seconds: float = STOP_WAIT_SECONDS) -> None:
             t.join(max(0.0, end - time.monotonic()))
     if holder is not None:
         holder.join(max(0.0, end - time.monotonic()))
-    left = sum(t.is_alive() for mine in threads.values() for t in mine)          # each still sends one
+    for lane in lines:
+        lane.leave()
+    left += sum(t.is_alive() for mine in threads.values() for t in mine)         # each still sends one
     for lane in lanes.values():
         with lane.mutex:
             left += sum(job is not _STOP for job in lane.queue)

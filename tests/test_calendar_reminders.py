@@ -2,6 +2,7 @@
 what goes to their devices (app/core/push_notices.py) and to their open pages. The minute's look is run by the test,
 with a clock of its own. tests/test_calendar_pg.py: two processes at once, and what the database reads for a look.
 """
+import heapq
 import json
 import queue
 import re
@@ -56,6 +57,7 @@ def told(w, monkeypatch):  # noqa: F811
     monkeypatch.setattr(pn, "_brand_name", lambda db: "Team Vault")
     monkeypatch.setattr(pn, "_backoff", {})
     monkeypatch.setattr(pn, "_busy_seen", {})
+    monkeypatch.setattr(pn, "_failed", {})
     monkeypatch.setattr(pn, "later", w.jobs.append)
     monkeypatch.setattr(cal, "publish", lambda frames: w.frames.extend(frames))
     w.pauses = []
@@ -76,7 +78,7 @@ def told(w, monkeypatch):  # noqa: F811
         names = {str(getattr(w, name)): name for name in ("ada", "bob", "cyd", "dan", "eve")}
         new = [frame for frame in w.frames if (frame["owner_user_id"], frame["once"]) not in w.seen]
         w.seen |= {(frame["owner_user_id"], frame["once"]) for frame in new}
-        return sorted((names[frame["owner_user_id"]], frame["says"]) for frame in new)
+        return sorted((names.get(frame["owner_user_id"], "somebody"), frame["says"]) for frame in new)
     w.look = look
 
     def deliver(now=None):
@@ -825,7 +827,7 @@ def test_a_reminder_that_finds_no_room_goes_out_at_the_next_look_and_nobody_hear
     """And what people are told of an event otherwise takes no room from it."""
     _bobs(told)
     phone = _phone(told, told.bob)
-    lanes = {name: queue.Queue(maxsize=1) for name in ("events", "reminders")}
+    lanes = {"events": queue.Queue(maxsize=1), "reminders": pn._Lines(1)}
     for lane in lanes.values():
         lane.put("full")
     monkeypatch.setattr(pn, "_lanes", lanes)
@@ -934,34 +936,50 @@ def test_whoever_has_it_on_one_device_waits_for_nothing_where_no_other_is_to_be_
     assert (_unsent(told) == []) is (then != "they say no")     # and that row is not looked at any more
 
 
-def test_a_push_service_that_takes_its_time_to_fail_is_asked_less_and_less_often(told, monkeypatch):
-    """Everybody whose reminders come after it would wait each time. One that says no at once is asked each minute.
-    Mutations: every failure waits, or none does; or the wait of one device holds for another: each caught."""
-    clock, send = [0.0], told.send
-    monkeypatch.setattr(pn, "_monotonic", lambda: clock[0])
-    _bobs(told)
-    quick, slow = (_phone(told, told.bob) for _ in range(2))
-    told.answer.update({quick.endpoint: wp.FAILED, slow.endpoint: wp.FAILED})
+# ---- whose turn it is, where push services are slow, or do not answer ----
 
-    def takes_long(sub, *args, **kwargs):
-        clock[0] += 8 * (sub.endpoint == slow.endpoint)
-        return send(sub, *args, **kwargs)
-    told.send = takes_long
-    asked = []
-    for minutes in range(10, 2, -1):
-        clock[0] = 60.0 * (10 - minutes)
-        _minutes(told, minutes)
-        asked.append([len(_to(told, phone)) for phone in (quick, slow)])
-    assert asked == [[1, 1], [2, 2], [3, 2], [4, 3], [5, 3], [6, 3], [7, 4], [8, 4]]
+class _Clock:
+    """Several threads of which one runs at a time: whoever waits gives the turn to whoever wakes next."""
+
+    def __init__(self):
+        self.now, self.waiting, self.n = 0.0, [], 0
+
+    def wakes(self, at):
+        self.n += 1
+        heapq.heappush(self.waiting, (at, self.n, threading.Event()))
+        return next(event for _at, n, event in self.waiting if n == self.n)
+
+    def sleep(self, seconds):
+        mine = self.wakes(self.now + seconds)
+        self.go_on()
+        mine.wait()
+
+    def go_on(self):
+        if self.waiting:
+            self.now, _n, event = heapq.heappop(self.waiting)
+            event.set()
+
+    def runs(self, does):
+        mine = self.wakes(self.now)
+
+        def run():
+            mine.wait()
+            try:
+                does()
+            finally:
+                self.go_on()
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread
 
 
 def _people_with_a_phone(w, at_another_service, how_many):  # noqa: F811
-    """``how_many`` more people of one event, each with a device, in the order in which they are sent to. Those whose
-    number ``at_another_service`` says have it at a push service of its own."""
+    """``how_many`` more people of one event, each with a device. Those whose number ``at_another_service`` says have it
+    at a push service of its own."""
     with w.factory() as db:
         like = db.get(m.User, w.bob)
         same = {c.name: getattr(like, c.name) for c in m.User.__table__.c if c.name not in ("id", "username", "email")}
-        ids = sorted((_person(w, f"p{n}") for n in range(how_many)), key=str)
+        ids = [_person(w, f"p{n}") for n in range(how_many)]
         db.query(m.User).filter(m.User.id.in_(ids)).update(same)
         db.commit()
     id_ = _event(w, *ids)
@@ -976,85 +994,376 @@ def _people_with_a_phone(w, at_another_service, how_many):  # noqa: F811
     return ids, phones
 
 
-def _while_one_thread_sends(told, monkeypatch, takes, minutes=17):
-    """A look at each full minute from ten before the event on, and meanwhile one thread that sends what they find.
+def _while_the_lane_sends(told, monkeypatch, takes, minutes):
+    """A look at each full minute from ten before the event on, and meanwhile the lane's threads send what they find.
     ``takes``: how long a push service takes for a device at that second, and how that ends. The clock goes on by
     that alone. Gives when each device was told, in seconds after the first look."""
-    clock, looked, heard = [0.0], [0], {}
+    clock, lane, heard, over = _Clock(), pn._Lines(pn.REMINDER_QUEUE_SIZE), {}, []
 
     def now():
-        return before(10) + timedelta(seconds=clock[0])
-    monkeypatch.setattr(pn, "_monotonic", lambda: clock[0])
+        return before(10) + timedelta(seconds=clock.now)
+    monkeypatch.setattr(pn, "_monotonic", lambda: clock.now)
     monkeypatch.setattr(pn.time, "time", lambda: now().replace(tzinfo=timezone.utc).timestamp())
+    monkeypatch.setattr(pn, "later", lane.put_nowait)
+
+    def send(sub, *_args, answer, **_kwargs):
+        seconds, got = takes(sub.endpoint, clock.now)
+        clock.sleep(seconds)
+        if got in (wp.SENT, PERHAPS):
+            heard.setdefault(sub.endpoint, []).append(clock.now)
+        answer["perhaps"] = got == PERHAPS
+        return wp.FAILED if got == PERHAPS else got
 
     def looks():
-        while 60 * looked[0] <= clock[0]:
-            rem.sweep_once(before(10 - looked[0]), before(11 - looked[0]) if looked[0] else None, wait=lambda _s: None)
-            looked[0] += 1
+        try:
+            for minute in range(minutes):
+                clock.sleep(60 * minute - clock.now)
+                rem.sweep_once(before(10 - minute), before(11 - minute) if minute else None, wait=clock.sleep)
+            clock.sleep(60 * minutes - clock.now)
+        finally:
+            over.append(True)
 
-    def send(sub, *_args, **_kwargs):
-        seconds, answer = takes(sub.endpoint, clock[0])
-        clock[0] += seconds
-        looks()
-        if answer == wp.SENT:
-            heard.setdefault(sub.endpoint, []).append(clock[0])
-        return answer
-    while clock[0] < 60 * minutes:
-        looks()
-        if told.jobs:
-            pn.deliver(told.jobs.pop(0), send=send, now=now())
-        else:
-            clock[0] = 60.0 * looked[0]
+    def sends():
+        while not over:
+            if lane.empty():
+                clock.sleep(0.1)
+            else:
+                lane.take_up(lane.get_nowait(), now=now(), send=send)
+    threads = [clock.runs(looks), *(clock.runs(sends) for _ in range(pn.REMINDER_WORKERS))]
+    clock.go_on()
+    for thread in threads:
+        thread.join(300)
+        assert not thread.is_alive()
     return heard
 
 
-def test_a_push_service_that_cannot_be_reached_costs_nobody_else_a_reminder(told, monkeypatch):
-    """Half of the people have their device at one that does not answer for some minutes. Everybody else hears within
-    the first minutes, and those people soon after it is back. Mutations: each device waits by itself alone, or the
-    service waits as long as its devices do, or until one of them was told: each caught."""
+@pytest.mark.parametrize("other", ["is away", "takes its time"])
+def test_a_push_service_that_is_away_or_slow_holds_up_nobody_at_another(told, monkeypatch, other):
+    """Half of the people have their device at one that does not answer for some minutes, or that takes a while for
+    each. Everybody else hears at once, and those people soon after it is back. Mutation: the next is whoever is next,
+    wherever the others are asked: caught."""
     _ids, phones = _people_with_a_phone(told, lambda n: n % 2, 60)
-    away = 6 * 60
+    away = 2 * 60
 
     def takes(endpoint, second):
-        return (8, wp.FAILED) if "other." in endpoint and second < away else (0.2, wp.SENT)
-    heard = _while_one_thread_sends(told, monkeypatch, takes)
+        if "other." not in endpoint:
+            return 0.2, wp.SENT
+        return (8, wp.FAILED) if other == "is away" and second < away else (3, wp.SENT)
+    heard = _while_the_lane_sends(told, monkeypatch, takes, minutes=5)
     assert {endpoint: len(times) for endpoint, times in heard.items()} == dict.fromkeys(phones, 1)
-    assert max(heard[one][0] for one in phones[::2]) < 2 * 60
-    assert max(heard[one][0] for one in phones[1::2]) < away + 3 * 60
+    assert max(heard[one][0] for one in phones[::2]) < 15
+    assert max(heard[one][0] for one in phones[1::2]) < away + 2 * 60
 
 
-@pytest.mark.parametrize("broken, by", [("one person's", 60), ("some, and others between them", 60),
-                                        ("some in a row", 3 * 60)])
-def test_devices_that_do_not_work_keep_nobody_waiting_at_a_push_service_that_does(told, monkeypatch, broken, by):
-    """One person has five of them, or three people one each. Only where nobody else was asked in between does the
-    service look as if it were away: the others hear at the next look or the one after it. Mutations: devices are
-    counted and not people, or what the service took meanwhile ends nothing: each caught."""
-    ids, phones = _people_with_a_phone(told, lambda n: False, 12)
-    bad = {"one person's": [0], "some, and others between them": [0, 2, 4], "some in a row": [0, 1, 2]}[broken]
-    dead = {phones[n] for n in bad}
-    if broken == "one person's":
-        dead |= {_phone(told, ids[0]).endpoint for _ in range(4)}
+def test_a_push_service_that_answers_too_late_is_asked_for_everybody_once(told, monkeypatch):
+    """The notices arrive. Mutation: such a service is asked for one after the other alone: caught."""
+    _ids, phones = _people_with_a_phone(told, lambda n: False, 60)
+    heard = _while_the_lane_sends(told, monkeypatch, lambda _endpoint, _second: (8, PERHAPS), minutes=4)
+    assert {endpoint: len(times) for endpoint, times in heard.items()} == dict.fromkeys(phones, 1)
+    assert max(times[0] for times in heard.values()) < 3 * 60
 
-    def takes(endpoint, _second):
-        return (8, wp.FAILED) if endpoint in dead else (0.2, wp.SENT)
-    heard = _while_one_thread_sends(told, monkeypatch, takes)
+
+@pytest.mark.parametrize("whose", ["one person's", "half of all people's"])
+def test_devices_that_do_not_work_cost_nobody_else_a_reminder(told, monkeypatch, whose):
+    """At a push service that does: everybody whose device works hears within two minutes, wherever their turn is.
+    Mutation: a push service is left alone for what some devices there did: caught."""
+    ids, phones = _people_with_a_phone(told, lambda n: False, 60)
+    if whose == "one person's":
+        dead = {phones[0], *(_phone(told, ids[0]).endpoint for _ in range(9))}
+    else:
+        dead = set(phones[:30])
+    heard = _while_the_lane_sends(
+        told, monkeypatch, lambda endpoint, _second: (8, wp.FAILED) if endpoint in dead else (0.2, wp.SENT), minutes=3)
     assert {endpoint: len(times) for endpoint, times in heard.items()} == dict.fromkeys(set(phones) - dead, 1)
-    assert max(times[0] for times in heard.values()) < by
+    assert max(times[0] for times in heard.values()) < 2 * 60
 
 
-def test_a_push_service_reminders_leave_alone_is_asked_for_every_other_notice(told, monkeypatch):
-    """A call has to ring there all the same. Mutation: the waits of reminders are those of all notices: caught."""
-    _ids, phones = _people_with_a_phone(told, lambda n: False, 5)
+def _waits(lane, who, host, mixed, **of):
+    """``who`` has a device at ``host`` that waits for its turn."""
+    item = pn._Send(who, f"{who}'s", host, wp.Subscription(f"https://{host}/{who}", "", ""), b"", None)
+    lane.put(pn._Turn(item, SimpleNamespace(**of), mixed))
+
+
+@pytest.mark.parametrize("failed, order", [
+    ({}, "ada dan bob eve cyd"),
+    ({"https://one/ada": 3, "https://one/bob": 5}, "cyd dan eve ada bob"),
+    ({"https://one/ada": 5, "https://one/bob": 3}, "cyd dan eve bob ada"),
+    ({"one": 9}, "dan ada eve bob cyd"),
+], ids=["nobody failed", "ada longest ago", "bob longest ago", "one service"])
+def test_whom_a_free_thread_asks_next(told, failed, order):
+    """Somebody at the push service with the fewest on their way; of two, at the one that did not fail lately; in its
+    line whoever did not fail, and then whose failure is the longest ago. Mutation: any of these left out: caught."""
+    lane = pn._Lines()
+    for mixed, (who, host) in enumerate([("ada", "one"), ("bob", "one"), ("cyd", "one"), ("dan", "two"),
+                                         ("eve", "two")]):
+        _waits(lane, who, host, mixed)
+    pn._failed.update(failed)
+    assert " ".join(lane.get_nowait().item.user_id for _ in range(5)) == order
+
+
+def test_of_one_persons_devices_one_is_asked_at_a_time(told):
+    """Whichever push services they are at, and until then another person's comes first. Mutation: caught."""
+    lane, asked = pn._Lines(), []
+    _waits(lane, "ada", "one", 0, ask=lambda *what: asked.append("ada"))
+    _waits(lane, "ada", "two", 0)
+    _waits(lane, "bob", "one", 1)
+    ada, bob = lane.get_nowait(), lane.get_nowait()
+    assert (ada.item.host, bob.item.user_id) == ("one", "bob") and lane.empty()
+    with pytest.raises(queue.Empty):
+        lane.get_nowait()
+    lane.take_up(ada)
+    assert asked == ["ada"] and lane.get_nowait().item.host == "two"
+
+
+def test_the_order_is_another_one_at_each_look(told):
+    """Mutation: people are asked in the order the database gives them: caught."""
+    ids, _phones = _people_with_a_phone(told, lambda n: False, 12)
+    for who in ids:
+        _phone(told, who)
+    orders = []
+    for _ in range(3):
+        lane = pn._Lines()
+        told.look(before(10))
+        (job,) = told.jobs
+        lane.take_up(job, now=told.now)
+        places = {(one.item.user_id, one.mixed) for one in lane.turns}
+        assert len(lane.turns) == 24 and len(places) == 12, "a person's devices are at one place"
+        orders.append([who for who, _mixed in sorted(places, key=lambda one: one[1])])
+    assert orders[0] != orders[1] != orders[2]
+
+
+def test_a_device_that_did_not_take_a_reminder_gets_every_other_notice_and_that_ends_it(told):
+    """A call has to ring there all the same. Mutations: a device that failed is asked later for all notices; or only a
+    reminder it takes ends that: each caught."""
+    id_ = _event(told, told.bob)
+    phones = [_phone(told, who, lives=True) for who in (told.ada, told.bob)]
+    told.answer.update({phone.endpoint: wp.FAILED for phone in phones})
+    _minutes(told, 10, 9, 8)
+    assert set(pn._failed) == {phones[0].endpoint, phones[1].endpoint, pn._host(phones[0].endpoint)}
+    assert pn._backoff == pn._busy_seen == {}
+    told.answer.clear()
+    told.sent.clear()
+    pn.after_event("calendar_invited", told.ada, id_, [told.bob])
+    told.deliver()
+    assert len(_to(told, phones[1])) == 1 and set(pn._failed) == {phones[0].endpoint}
+
+
+def test_a_push_service_that_limits_some_devices_is_asked_for_the_others_all_the_same(told, monkeypatch):
+    """And those are left alone for as long as it says. Other notices leave the whole service alone, as ever. Mutation:
+    so do reminders: caught."""
+    _ids, phones = _people_with_a_phone(told, lambda n: False, 10)
     asked = []
 
     def takes(endpoint, _second):
         asked.append(endpoint)
-        return 8, wp.FAILED
-    _while_one_thread_sends(told, monkeypatch, takes, minutes=0.5)
-    assert asked == phones[:3]
-    monkeypatch.setattr(pn, "_monotonic", lambda: 25.0)
-    assert pn._waiting_on(f"{pn.EVENT_SOON} {pn._host(phones[4])}")
-    assert not any(pn._waiting_on(pn._host(endpoint), endpoint) for endpoint in phones)
+        return 0.2, wp.BUSY if endpoint in phones[:4] else wp.SENT
+    monkeypatch.setattr(pn, "_failed", dict.fromkeys(phones[4:], 1.0))       # so that they come last
+    heard = _while_the_lane_sends(told, monkeypatch, takes, minutes=1)
+    assert set(heard) == set(phones[4:]) and sorted(asked) == sorted(phones)
+    for phone in phones[:3]:
+        pn._told_to_wait("push.test", phone, 600)
+    assert pn._waiting_on("push.test", phones[5]) and not pn._waiting_on(None, phones[5])
+
+
+@pytest.mark.parametrize("handful", [50, 1])
+def test_who_had_no_turn_by_the_next_look_comes_first_then_with_the_words_of_that_one(
+        told, monkeypatch, capsys, handful):
+    """And the log says how many they were, and nothing of who. ``handful`` 1: the look comes to them one by one, and
+    whoever it has not come to yet keeps their place. Mutations: what waits of the look before is sent too, or nobody
+    waits any more: each caught."""
+    monkeypatch.setattr(rem, "HANDFUL", handful)
+    _ids, phones = _people_with_a_phone(told, lambda n: False, 4)
+    lane, asked = pn._Lines(), []
+    monkeypatch.setattr(pn, "later", lane.put)
+
+    def send(sub, *args, **kwargs):
+        asked.append(sub.endpoint)
+        return wp.FAILED if len(asked) == 1 else told.send(sub, *args, **kwargs)
+
+    def plans(how_many=99):
+        while lane.queue and how_many:
+            lane.take_up(lane.get_nowait(), now=told.now)
+            how_many -= 1
+    told.look(before(10))
+    plans()
+    lane.take_up(lane.get_nowait(), now=told.now, send=send)
+    assert len(lane.turns) == 3 and capsys.readouterr().out == ""
+    told.look(before(8), before(9))
+    plans(1)
+    assert "1 failed, 3 had no turn" in capsys.readouterr().out
+    assert len(lane.turns) == (4 if handful == 50 else 3 + (lane.turns[-1].item.subscription.endpoint == asked[0]))
+    plans()
+    assert len(lane.turns) == 4
+    while not lane.empty():
+        lane.take_up(lane.get_nowait(), now=told.now, send=send)
+    assert asked[-1] == asked[0] and sorted(asked[:4]) == sorted(phones)
+    assert [notice["body"] for _e, notice, _t, _u in told.sent] == ["You have an event in 8 minutes"] * 4
+    assert _unsent(told) == [] and "wait" not in capsys.readouterr().out
+
+
+def test_a_lane_that_is_full_takes_no_more_jobs_and_every_device_of_those_it_has(told):
+    lane = pn._Lines(2)
+    told.look(before(10))
+    _bobs(told)
+    _phone(told, told.bob)
+    told.look(before(10))
+    (job,) = told.jobs
+    lane.put_nowait(job)
+    lane.put_nowait(job)
+    with pytest.raises(queue.Full):
+        lane.put_nowait(job)
+    for n in range(3):
+        _waits(lane, f"p{n}", "one", n)
+    assert len(lane.turns) == 3
+
+
+@pytest.mark.parametrize("meanwhile", ["notices are switched off", "the calendar is switched off", "they say no",
+                                       "they take the device away", "it is of no use any more", "nothing"])
+def test_what_changes_until_a_device_has_its_turn_counts(told, monkeypatch, meanwhile):
+    """Mutations: a device is asked as it was when the look came; or the push service is told to keep the notice for
+    as long as it was then: each caught."""
+    id_ = _bobs(told)
+    phone, lane = _phone(told, told.bob), pn._Lines()
+    told.look(before(10))
+    (job,) = told.jobs
+    lane.take_up(job, now=told.now)
+    later = time.monotonic() + pn.RECHECK_SECONDS
+    monkeypatch.setattr(pn, "_monotonic", lambda: later)
+    monkeypatch.setattr(pn.time, "time", lambda: job.until - 90.5)
+    if meanwhile == "notices are switched off":
+        told.on = False
+    elif meanwhile == "the calendar is switched off":
+        monkeypatch.setattr(calendar_settings, "enabled", lambda: False)
+    elif meanwhile == "they say no":
+        _answer(told, told.bob, id_, 1, "no")
+    elif meanwhile == "they take the device away":
+        with told.factory() as db:
+            db.query(m.PushSubscription).delete()
+            db.commit()
+    elif meanwhile == "it is of no use any more":
+        monkeypatch.setattr(pn.time, "time", lambda: job.until)
+    lane.take_up(lane.get_nowait(), now=told.now, send=told.send)
+    assert [ttl for _e, _notice, ttl, _u in told.sent] == [90] * (meanwhile == "nothing") and lane.empty()
+    assert len(_unsent(told)) == (meanwhile != "nothing") and len(_to(told, phone)) == (meanwhile == "nothing")
+
+
+def test_an_error_at_one_device_stops_nobody_elses_turn(told, monkeypatch, capsys):
+    """Nobody knows whether it was written down that they are being sent to: they are offered theirs at the next look.
+    Mutations: they count as sent; or the error ends the line: each caught."""
+    _ids, _phones = _people_with_a_phone(told, lambda n: False, 5)
+    saves, cut = pn._ours_to_send, []
+
+    def the_line_is_cut_once(*what):
+        assert saves(*what)
+        if not cut:
+            cut.append(what)
+            raise ConnectionError
+        return True
+    monkeypatch.setattr(pn, "_ours_to_send", the_line_is_cut_once)
+    told.look(before(10))
+    told.deliver()
+    assert len(told.sent) == 4 and len(_unsent(told)) == 1
+    assert "offered again at the next look: 1 ConnectionError" in capsys.readouterr().out
+    _minutes(told, 9, 8)
+    assert len({endpoint for endpoint, *_ in told.sent}) == len(told.sent) == 5 and _unsent(told) == []
+
+
+def test_nothing_is_held_of_the_database_while_a_push_service_is_asked(told, monkeypatch):
+    """A slow one would keep it from everybody. Mutation: the device is asked where it is read: caught."""
+    from contextlib import contextmanager
+
+    from app.core import database
+    real, open_, send = database.get_db_context, [], told.send
+
+    @contextmanager
+    def counted():
+        with real() as db:
+            open_.append(db)
+            try:
+                yield db
+            finally:
+                open_.remove(db)
+
+    def asks(*args, **kwargs):
+        assert open_ == []
+        return send(*args, **kwargs)
+    monkeypatch.setattr(database, "get_db_context", counted)
+    told.send = asks
+    _people_with_a_phone(told, lambda n: False, 3)
+    _minutes(told, 10)
+    assert len(told.sent) == 3 and _unsent(told) == []
+
+
+@pytest.fixture
+def lane(told, monkeypatch):
+    """The real hand-over, with one thread, that asks through ``told.send``."""
+    monkeypatch.setattr(pn, "_lanes", {})
+    monkeypatch.setattr(pn, "_lane_threads", {})
+    monkeypatch.setattr(pn, "_stopping", False)
+    monkeypatch.setattr(pn, "later", LATER)
+    monkeypatch.setattr(pn, "REMINDER_WORKERS", 1)
+    monkeypatch.setattr(wp, "send", lambda *args, **kwargs: told.send(*args, **kwargs))
+    return told
+
+
+@pytest.mark.parametrize("answers", [True, False], ids=["it answers in time", "it does not answer"])
+def test_when_the_server_stops_whoever_waits_is_told_after_the_start_and_nobody_twice(
+        lane, request, monkeypatch, capsys, answers):
+    """A device that is being asked when the process ends may have the notice; the person's other device has it not.
+    Mutations: the lane goes on asking until its time is up; what is being asked is lost for the other device too; or
+    is asked again: each caught."""
+    told, asked, entered, gate, send = lane, [], threading.Event(), threading.Event(), lane.send
+    request.addfinalizer(gate.set)
+    ids, phones = _people_with_a_phone(told, lambda n: False, 3)
+    phones += [_phone(told, who, kept=3650).endpoint for who in ids]
+    with told.factory() as db:
+        db.query(m.PushSubscription).update({"reminders_until": datetime(2060, 1, 1)})
+        db.commit()
+
+    def asks(sub, *args, **kwargs):
+        asked.append(sub.endpoint)
+        entered.set()
+        assert gate.wait(60)
+        return send(sub, *args, **kwargs)
+    told.send = asks
+    told.look(before(10))
+    assert entered.wait(20)
+    (thread,) = pn._lane_threads["reminders"]
+    capsys.readouterr()
+    if answers:
+        threading.Timer(0.2, gate.set).start()
+    began = time.monotonic()
+    pn.stop(10 if answers else 0.3)
+    assert time.monotonic() - began < 5 and thread.is_alive() is not answers
+    assert f"stopped before {5 if answers else 6} notice(s) were sent" in capsys.readouterr().out
+    assert len(told.sent) == answers and len(_unsent(told)) == 3
+    told.sent.clear()
+    told.send = send
+    monkeypatch.setattr(pn, "later", told.jobs.append)      # the next process; the thread of the first goes on no more
+    _minutes(told, 8, 7)
+    assert sorted(endpoint for endpoint, *_ in told.sent) == sorted(set(phones) - set(asked)) and len(asked) == 1
+    assert _unsent(told) == []
+    gate.set()
+    thread.join(20)
+
+
+def test_the_sends_that_hang_are_counted_for_each_push_service(lane):
+    """So that one whose name nobody can look up stops the reminders at no other. Mutation: caught."""
+    told, seen, both = lane, set(), threading.Event()
+
+    def asks(sub, *_args, **_kwargs):
+        seen.add((wp._here.lane, pn._host(sub.endpoint)))
+        if len(seen) == 2:
+            both.set()
+        return wp.SENT
+    told.send = asks
+    _people_with_a_phone(told, lambda n: n % 2, 2)
+    with told.factory() as db:
+        db.query(m.PushSubscription).update({"reminders_until": datetime(2060, 1, 1)})
+        db.commit()
+    told.look(before(10))
+    assert both.wait(20)
+    assert seen == {(f"reminders {host}", host) for host in ("push.test", "other.push.test")}
 
 
 def test_no_device_is_asked_again_once_the_reminder_is_of_no_use(told):
@@ -1069,13 +1378,14 @@ def test_no_device_is_asked_again_once_the_reminder_is_of_no_use(told):
 def test_what_is_told_elsewhere_while_others_are_sent_theirs_is_not_sent_too(told, meanwhile):
     """Mutation: what the plan found unsent is sent whatever became of it since: caught for both."""
     id_ = _event(told, told.bob)
-    first, second = sorted((told.ada, told.bob), key=str)
-    phones, send = [_phone(told, who) for who in (first, second)], told.send
+    people = {_phone(told, who): who for who in (told.ada, told.bob)}
+    phones, send = [], told.send
 
     def takes_long(sub, *args, **kwargs):
-        if sub.endpoint == phones[0].endpoint and meanwhile == "a page shows it":
-            _shown(told, second, id_)
-        elif sub.endpoint == phones[0].endpoint:
+        phones.extend(sorted(people, key=lambda phone: phone.endpoint != sub.endpoint))
+        if meanwhile == "a page shows it":
+            _shown(told, people[phones[1]], id_)
+        else:
             told.look(before(9), before(10))
         return send(sub, *args, **kwargs)
     told.send = takes_long
@@ -1156,23 +1466,6 @@ def test_what_no_device_took_is_written_down_again_also_after_the_database_was_a
     assert len(_to(told, phone)) == 1 + comes_back
 
 
-def test_whoever_the_database_did_not_let_be_sent_to_is_offered_theirs_at_the_next_look(told, monkeypatch):
-    """Nobody knows whether it was written down that they are being sent to. Mutation: they count as sent: caught."""
-    _bobs(told)
-    phone, saves = _phone(told, told.bob), pn._ours_to_send
-
-    def then_the_line_is_cut(*what):
-        assert saves(*what)
-        raise ConnectionError
-    monkeypatch.setattr(pn, "_ours_to_send", then_the_line_is_cut)
-    told.look(before(10))
-    with pytest.raises(ConnectionError):
-        told.deliver()
-    monkeypatch.setattr(pn, "_ours_to_send", saves)
-    _minutes(told, 9)
-    assert len(_to(told, phone)) == 1
-
-
 def test_what_no_device_took_waits_for_a_page_also_where_notices_are_switched_off_meanwhile(told):
     _bobs(told)
     phone, send = _phone(told, told.bob), told.send
@@ -1187,7 +1480,7 @@ def test_what_no_device_took_waits_for_a_page_also_where_notices_are_switched_of
 
 
 def test_a_process_that_ends_while_it_sends_leaves_the_others_their_reminders(told):
-    """Person by person: who was told before is told once, and who came after waits as before. Mutation: all are taken
+    """Device by device: who was told before is told once, and who came after waits as before. Mutation: all are taken
     before the first is asked: caught."""
     _event(told, told.bob, told.cyd)
     phones = {phone.endpoint: phone for phone in (_phone(told, who) for who in (told.ada, told.bob, told.cyd))}
