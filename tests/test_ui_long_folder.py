@@ -305,8 +305,10 @@ def test_the_keys_that_scroll_get_where_they_should(page: Page, folder):
 
 def test_a_file_that_comes_or_goes_moves_nothing_on_the_screen(page: Page, folder):
     folder.open()
-    # All within one minute: with the next one every row may say another time, and is made anew.
+    # All within one minute: with the next one every row may say another time, and is made anew. One may have begun
+    # since the folder was opened, so the list is asked for once more first.
     page.evaluate("() => { const now = Date.now(); Date.now = () => now; }")
+    folder.again()
     before = folder.to(0.5)
     third = before[3]
     row = page.locator(f"{TABLE} tr", has_text=third[1])
