@@ -1168,6 +1168,19 @@ out([heard[0], ada.stopped, ada.stopped ? performance.now() - heard[1] : 0, ada.
     assert 75000 <= got[2] < 85000 if stops else True
 
 
+def test_so_it_does_where_the_call_was_just_leaving_the_media_server_for_the_browsers():
+    got = run("""
+const [ada] = await join('ada', 'ben');
+let waits = null;
+ada.mesh.seal.end = (left) => { waits = left; };
+const left = new Promise(() => {});
+ada.mesh.room = { close: () => left };
+ada.mesh.between({ people: [] });
+ada.mesh.close();
+out([waits === left, ada.mesh.room === null]);""")
+    assert got == [True, True]
+
+
 def test_the_worker_of_a_call_that_ends_waits_for_the_way_out_of_the_media_server():
     got = run("""
 const [ada, ben] = await join('ada', 'ben');

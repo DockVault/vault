@@ -114,7 +114,8 @@
             Object.assign(this, {
                 page, seal: null, tab: null, list: null, all: [], over: false, ones: new Map(), devices: new Map(),
                 early: new Map(), ahead: [], heardAt: 0, beatAt: 0,
-                wokeAt: -Infinity, timer: null, room: null, going: false, fell: false, moving: null, ending: false,
+                wokeAt: -Infinity, timer: null, room: null, leaving: null, going: false, fell: false, moving: null,
+                ending: false,
             });
         }
 
@@ -214,7 +215,8 @@
                 // Nobody's offer is taken before the way through the media server has ended here: it is kept.
                 this.ending = true;
                 this.room = null;
-                await room.close();
+                this.leaving = room.close();
+                await this.leaving;
                 // What they had before the media server is over on one side or the other, so all of it is made anew.
                 for (const one of this.ones.values()) {
                     Object.values(one.timers).forEach(clearTimeout);
@@ -831,7 +833,7 @@
             this.ones.forEach((one) => { Object.values(one.timers).forEach(clearTimeout); });
             clearTimeout(this.moving);
             if (this.list) this.list.close();
-            const left = this.room && this.room.close();
+            const left = this.room ? this.room.close() : this.leaving;
             if (this.seal) this.seal.end(left);
         }
 
