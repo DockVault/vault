@@ -107,7 +107,7 @@ EVERYONE, ADMINISTRATORS = whats_new.EVERYONE, whats_new.ADMINISTRATORS
 MEANT = {
     "calendar": (EVERYONE, ["calendar"]), "event-readers": (EVERYONE, ["calendar-choice"]),
     "free-time": (EVERYONE, ["calendar"]), "calendar-file": (EVERYONE, ["calendar"]),
-    "own-notes": (EVERYONE, ["notes-encryption"]), "calendar-rule": (ADMINISTRATORS, ["calendar"]),
+    "own-notes": (EVERYONE, ["notes-encryption"]), "calendar-rule": (ADMINISTRATORS, ["calendar-readers"]),
     "notes-rule": (ADMINISTRATORS, []), "calendar-case": (ADMINISTRATORS, ["calendar"]),
     "calls-encrypted": (EVERYONE, ["calls"]), "files-between-vaults": (EVERYONE, ["zero-knowledge", "vault-groups"]),
     "one-touch": (EVERYONE, ["passkey-offer"]), "large-folders": (EVERYONE, []), "stay-signed-in": (EVERYONE, []),

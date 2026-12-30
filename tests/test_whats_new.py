@@ -20,7 +20,7 @@ from _async_run import run_coroutine
 from _route_walk import served_routes
 from app.api import whats_new_router as routes
 from app.api.user_management_api import get_current_user
-from app.core import (account_limits, admin_power, calendar, calendar_settings, chat, data_requirements,
+from app.core import (account_limits, admin_power, calendar, calendar_settings, chat, config, data_requirements,
                       deployment_profile, group_calls, note_encryption_settings, profile_photo_settings, push_settings,
                       readers, rooms, settings_store, sftp_versions, surfaces, webauthn_settings, whats_new)
 from app.core import endpoint_permissions, models as m
@@ -448,6 +448,12 @@ PASSKEY_OFFER = ("enabled", "offers", "passkeys_can_be_made")
     *[("calendar-choice", [(calendar, "refusal", lambda u, no=no: no), (calendar_settings, "enabled", lambda: False),
                            (readers, "for_page", lambda kind, who, n=n: {"choices": ["one"] * n})], {}, state)
       for no, n, state in ((None, 2, ON), (None, 1, ABSENT), (NO, 2, OFF))],
+    *[("calendar-readers", [(calendar, "refusal", lambda u, no=no: no), (calendar_settings, "enabled", lambda: False),
+                            (config.settings, "settings_locked_keys", locked),
+                            (config.settings, "deployment_profile", profile)], {}, state)
+      for no, locked, profile, state in ((None, "", "standard", ON), (NO, "", "standard", OFF),
+                                         (None, "calendar_readers", "standard", ABSENT),
+                                         (None, "", "personal", ABSENT))],
     ("notes-encryption", [(note_encryption_settings, "offered", lambda: True)], {}, ON),
     ("notes-encryption", [(note_encryption_settings, "offered", lambda: False)], {}, OFF),
     *[("passkey-offer", [(webauthn_settings, name, lambda on=name != missing: on) for name in PASSKEY_OFFER], {},

@@ -268,6 +268,14 @@ def _calendar_choice(db, user, blob):
     return _calendar(db, user, blob)
 
 
+def _calendar_readers(db, user, blob):
+    """Saying who can open events, for the administrators of a vault whose deployment leaves that to them."""
+    from app.core import calendar_settings
+    if registry.is_locked(registry.spec_for(calendar_settings.READERS)):
+        return ABSENT
+    return _calendar(db, user, blob)
+
+
 def _notes_encryption(db, user, blob):
     """Notes that only their owner can read, where people may choose them (Settings, Accounts & Access)."""
     from app.core import note_encryption_settings
@@ -285,7 +293,8 @@ FEATURES: dict[str, Callable] = {
     "rooms": _rooms, "push": _push, "links": _links, "vault-groups": _vault_groups, "sftp": _sftp,
     "administration-on-demand": _on_demand, "post-quantum-key": _post_quantum_key,
     "zero-knowledge": _zero_knowledge, "passkey-offer": _passkey_offer,
-    "calendar": _calendar, "calendar-choice": _calendar_choice, "notes-encryption": _notes_encryption,
+    "calendar": _calendar, "calendar-choice": _calendar_choice, "calendar-readers": _calendar_readers,
+    "notes-encryption": _notes_encryption,
 }
 
 

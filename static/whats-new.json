@@ -61,7 +61,7 @@
           "text": "Let people choose for each event, or choose for everybody. You can also turn the calendar off, or have past events deleted after a while.",
           "picture": "calendar-rule",
           "for": "administrators",
-          "needs": ["calendar"],
+          "needs": ["calendar-readers"],
           "target": "setting-calendar"
         },
         {
