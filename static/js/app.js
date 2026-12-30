@@ -10486,8 +10486,9 @@ function renderSsoAdminRequests(data) {
 
 async function decideSsoAdminRequest(req, approve, btn) {
     const name = req.username || 'this account';
-    const first = approve && req.user_id
-        ? await beforeAPromotion(req.user_id, name, { id: req.provider_id, name: req.provider }) : null;
+    const reads = approve && req.user_id;
+    const first = reads ? await beforeAPromotion(req.user_id, name, { id: req.provider_id, name: req.provider }) : null;
+    if (reads && !first) return;
     const asked = approve
         ? ['Make ' + name + ' an administrator? Their sign-in through ' + req.provider + ' put them in a group mapped '
             + 'to the administrator role. They are signed out everywhere, and the other administrators are told.',
@@ -11451,12 +11452,17 @@ function promotionQuestion(told, name, asking) {
 }
 
 // What an administrator reads and answers before they make somebody one (promotionQuestion). Where the account could
-// not be read, nothing is offered: the vault does what is safe by itself.
+// not be read, nothing is offered: the vault does what is safe by itself. Null where the vault says that this
+// administrator makes nobody one: its words are shown, and there is nothing to ask.
 async function beforeAPromotion(userId, name, asking) {
     try {
         return promotionQuestion(await apiRequest('/users/' + encodeURIComponent(userId) + '/promotion',
             { silent: true }), name, asking);
-    } catch (_) {
+    } catch (e) {
+        if (e && e.status === 403) {
+            showPermissionDenied(e.message);
+            return null;
+        }
         return { el: _el('p', null, 'What is on the account of ' + name + ' could not be read. They have to choose a '
             + 'new password, and what was added while somebody else may have known the present one is removed.'),
             body: () => ({}) };
@@ -11467,6 +11473,7 @@ async function beforeAPromotion(userId, name, asking) {
 // done.
 async function confirmPromotion(u) {
     const first = await beforeAPromotion(u.id, u.username);
+    if (!first) return false;
     if (!await showConfirm(u.username + ' can then change every account here. They are signed out everywhere, and the '
         + 'other administrators are told.', 'Make ' + u.username + ' an administrator?', null, 'Make administrator',
         first.el)) return false;

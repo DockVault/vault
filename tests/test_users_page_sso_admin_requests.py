@@ -85,6 +85,7 @@ const told = (more) => Object.assign({ new_password: 'asked', why: 'Why.', link:
     older: [] }, more);
 const showSuccess = (m) => toasts.push(['success', m]);
 const showError = (m) => toasts.push(['error', m]);
+const showPermissionDenied = (m) => toasts.push(['refused', m]);
 const _showResetLinkModal = (link, username, ttl) => links.push([link, username, ttl]);
 const loadUsers = async () => { reloads.push(1); };
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -295,6 +296,22 @@ out({ body, text: choices[0].textContent, ticks: choices[0].querySelectorAll('in
     assert got == {"body": {}, "ticks": 0, "text": (
         "What is on the account of bob could not be read. They have to choose a new password, and what was added while "
         "somebody else may have known the present one is removed.")}
+
+
+def test_who_makes_nobody_an_administrator_reads_that_at_once_and_is_asked_nothing():
+    """The vault refuses to say what it would do (403), in words that say who can. Mutations: a refusal is taken for an
+    account that could not be read; or any other error for a refusal (above): both caught."""
+    got = _node(r"""
+answers['/users/u-1/promotion'] = Object.assign(new Error('An administrator with an account can.'), { status: 403 });
+answers[PATH] = { held: [Object.assign({ user_id: 'u-1', provider_id: 'p-1' }, HELD[0])], decided: [] };
+const body = await confirmPromotion({ id: 'u-1', username: 'bob' });
+await loadSsoAdminRequests();
+button('Approve bob').click();
+for (let i = 0; i < 6; i++) await tick();
+out({ body, toasts, asked: confirms.length, sent: asked.filter((a) => a.method === 'POST').length });
+""")
+    assert got == {"body": False, "asked": 0, "sent": 0,
+                   "toasts": [["refused", "An administrator with an account can."]] * 2}
 
 
 def test_the_form_of_an_account_sends_the_answer_and_stops_when_it_is_declined():
