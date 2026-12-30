@@ -301,7 +301,8 @@ def test_the_form_of_an_account_sends_the_answer_and_stops_when_it_is_declined()
     form = APP_JS.read_text(encoding="utf-8")
     form = form[form.index("const promotion = u && role === 'admin' && u.role !== 'admin' ? await "
                            "confirmPromotion(u) : {};"):]
-    assert form.split("\n")[1].strip() == "if (!promotion) return;" and "...promotion };" in form[:1200]
+    assert form.split("\n")[1].strip() == "if (!promotion) return;"
+    assert "...promotion };" in form[:form.index("method: 'PATCH'")]
     # Shown again only where the server says the link still waits, and by its own route.
     app = APP_JS.read_text(encoding="utf-8")
     row = app[app.index("${u.promotion_link_waits\n"):]

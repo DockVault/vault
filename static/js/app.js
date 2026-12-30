@@ -12731,8 +12731,8 @@ function showChangePasswordModal(userId) {
     }
 }
 
-// What becomes of the coming calendar events an account organises for others, said before it is deleted or disabled:
-// '' where there are none.
+// What becomes of the coming calendar events an account organises for others, said before it is deleted, disabled or
+// made external: '' where there are none.
 async function comingEventsLine(userId, username, becomes) {
     let count;
     try {
@@ -35114,6 +35114,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     + KEYS_LOST_WHEN_DISABLED + await comingEventsLine(userId, u.username, EVENTS_STAY),
                     `Disable ${u.username}?`, null, 'Disable');
                 if (!ok) return;
+            } else if (u && role === 'external' && u.role !== 'external') {
+                // An account from outside has no calendar; what it organises for others stays, as above.
+                const events = await comingEventsLine(userId, u.username, EVENTS_STAY);
+                if (events && !await showConfirm(
+                    `${u.username} then has no calendar here, and nobody else can change or cancel what they organise. `
+                    + 'What should not take place is best cancelled by them first.' + events,
+                    `Make ${u.username} external?`, null, 'Make external')) return;
             }
 
             // Clearing the box CLEARS the address, so send an explicit null rather

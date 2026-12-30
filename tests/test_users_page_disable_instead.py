@@ -130,6 +130,53 @@ out(saves);
     assert [(o["asked"], o["sent"]) for o in others] == [([], [True]), ([], [True]), ([], [False])]
 
 
+def test_the_edit_dialog_says_what_becomes_of_the_events_before_it_makes_an_account_external():
+    """Asked only for that change of role, and only where they organise coming events with others or nobody can say;
+    declined, nothing is sent. An account that is disabled in the same step is asked about once."""
+    js = APP_JS.read_text(encoding="utf-8")
+    start = js.index("        editUserForm.addEventListener('submit', async (e) => {")
+    handler = js[start:js.index("\n        });\n", start) + len("\n        });\n")]
+    got = _node(r"""
+const window = {};
+const fields = { 'edit-user-id': { value: 'u-cy' }, 'edit-user-email': { value: '' },
+                 'edit-user-role': { value: 'user' }, 'edit-user-active': { checked: true } };
+const document = { getElementById: (id) => fields[id] };
+const usersView = { users: [{ id: 'u-cy', username: 'cy', email: null, role: 'user', is_active: true }] };
+const askFirst = () => false, addQuotaChange = () => {}, closeModal = () => {};
+let submit;
+const editUserForm = { addEventListener: (_what, f) => { submit = f; } };
+""" + handler + r"""
+const saves = [];
+const save = async (was, becomes, count, yes, active = true) => {
+    usersView.users[0].role = was; fields['edit-user-role'].value = becomes; confirming = [yes];
+    fields['edit-user-active'].checked = active;
+    coming = count;
+    asked.length = 0; confirms.length = 0;
+    await submit({ preventDefault() {} });
+    saves.push({ asked: confirms.slice(), sent: asked.filter((a) => a.method === 'PATCH').map((a) => a.body.role) });
+};
+await save('user', 'external', 2, false);
+await save('user', 'external', 1, true);
+await save('user', 'external', null, true);
+await save('user', 'external', 2, true, false);
+await save('user', 'external', 0, false);
+await save('external', 'external', 2, false);
+await save('external', 'user', 2, false);
+out(saves);
+""")
+    declined, one, unread, disabled, *others = got
+    (question,), (single,), (unknown,), (once,) = (g["asked"] for g in (declined, one, unread, disabled))
+    assert (question["title"], question["label"]) == ("Make cy external?", "Make external")
+    assert question["message"] == (
+        "cy then has no calendar here, and nobody else can change or cancel what they organise. What should not take "
+        "place is best cancelled by them first. cy organises 2 coming events with others. They stay as planned.")
+    assert "cy organises 1 coming event with others. It stays as planned." in single["message"]
+    assert "How many coming events with others they organise could not be read." in unknown["message"]
+    assert once["title"] == "Disable cy?" and "2 coming events with others. They stay as planned." in once["message"]
+    assert [g["sent"] for g in (declined, one, unread, disabled)] == [[], ["external"], ["external"], ["external"]]
+    assert [(o["asked"], o["sent"]) for o in others] == [([], ["external"]), ([], ["external"]), ([], ["user"])]
+
+
 def test_an_administrator_who_may_disable_is_offered_disable_instead_and_it_disables_the_account():
     got = _node(r"""
 answers['POST /users/u-cy/delete'] = refused({ may_disable: true, cases: [{ id: 'c1', number: 'C-2026-0041' }] });
