@@ -609,6 +609,30 @@ def test_the_order_of_the_locks_names_the_rows_of_an_auditor_right_after_the_tur
         < table.index("5. a row of credential_changes or of auditor_grants")
 
 
+def test_the_order_of_the_locks_names_the_devices_as_a_promotion_takes_them(db):
+    """Beside test_a_promotion_takes_what_was_added_pg, which forces the two sides. Mutations: the item left out or put
+    after the credentials; a promotion takes the credentials first, or the devices in no order: each caught."""
+    from sqlalchemy.dialects import postgresql
+    from app.core import added_meanwhile
+    from app.core.models import Device, TemporaryCredential
+    alice, later = _user(db, "alice"), datetime.utcnow() + timedelta(days=1)
+    db.add_all([Device(id=uuid.uuid4(), user_id=alice.id, label="Laptop", secret_hash="d" * 64, is_active=True),
+                TemporaryCredential(id=uuid.uuid4(), user_id=alice.id, temp_username="t", credential_hash="x",
+                                    expires_at=later, deactivate_at=later, is_active=True)])
+    db.commit()
+    asked = []
+    sa.event.listen(db, "do_orm_execute", lambda run: asked.append(
+        " ".join(str(run.statement.compile(dialect=postgresql.dialect())).split())))
+    added_meanwhile.hold(db, alice)
+    held = [one for one in asked if " FOR " in one]
+    assert [one.split(" FROM ")[1].split()[0] for one in held] == ["users", "devices", "temporary_credentials"]
+    assert all("ORDER BY" in one for one in held[1:])
+    text = Path(sign_in.__file__).read_text(encoding="utf-8")
+    table = text[text.index("# The order of the locks."):text.index("# Any of them may be skipped")]
+    assert table.index("4. the account's row (users)") < table.index("the rows of the account's devices (devices)") \
+        < table.index("a temporary credential's row") < table.index("5. a row of credential_changes")
+
+
 def test_an_account_that_loses_its_standing_has_its_row_locked_before_the_rows_of_its_standing():
     """The order of the locks puts the account's row before a row of its requests or of its auditor right. Where
     an account is locked, turned off, demoted or deleted, those rows are locked first by what withdraws and

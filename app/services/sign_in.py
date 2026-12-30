@@ -130,10 +130,15 @@ ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up a
 #       (app/core/last_admin.py removes_last_admin, which goes on to lock every administrator's row), and by a save of
 #       the general settings (before_a_settings_save: after the departments' turn, before the row of the settings);
 #   4. the account's row (users), read under a lock or written;
-#   4a. a temporary credential's row, before the rows of its sessions (app/core/temp_cred_slot.py
+#   4a. the rows of the account's devices (devices), in ascending id order, before the temporary credentials made for
+#       them: all that are active where a promotion takes a password back (app/core/added_meanwhile.py hold), and one
+#       where it is revoked, held back, restored or given a credential (api_server.revoke_device and what is beside
+#       it). Those begin with the device: a row they write that names the account waits for none of the locks of item 4
+#       that leave the row's key free;
+#   4b. a temporary credential's row, before the rows of its sessions (app/core/temp_cred_slot.py
 #       before_their_sessions): where it is changed or deleted, where a connection of its closes, a sign-out or the
 #       sweep ends a session of its, and where its account is deleted;
-#   4b. the key components of a person or a vault (user_key_components, vault_team_key_components), in ascending id
+#   4c. the key components of a person or a vault (user_key_components, vault_team_key_components), in ascending id
 #       order, FOR SHARE to read them and FOR UPDATE to change them: after the account's row, in the writes of 2c;
 #   5. a row of credential_changes or of auditor_grants, read under a lock or written (an account that loses
 #      its standing has its open requests and its auditor right locked: after its turn, on every route);
