@@ -688,25 +688,26 @@ def test_a_socket_that_cannot_be_judged_loses_the_signal_and_the_check_goes_on(w
 
 
 def test_the_socket_closes_at_its_tokens_end(world, monkeypatch):
-    """At the token's end itself, not at the next check: no check runs meanwhile here. The token lives long enough to
-    be good yet as the socket opens, on a slow machine too, and ends long before the first check."""
+    """At the token's end itself, not at the next check: no check runs meanwhile here. The token is made once the other
+    socket stands, so that only its own socket has to open while it is good, on a slow machine too, and it ends long
+    before the first check."""
     monkeypatch.setattr(live_feed, "CHECK_SECONDS", 30.0)
     from app.core.security import create_access_token
-    person = world.sessions.person()
-    person.token = create_access_token({"sub": person.user_id, "username": person.username,
-                                        "session_token": person.session_token, "is_temporary": False},
-                                       expires_delta=timedelta(seconds=5))
-    other = world.sessions.person()
+    person, other = world.sessions.people(2)
 
     async def scenario():
         loop = asyncio.get_running_loop()
+        stays = (await world.open([other]))[0]
         opened = loop.time()
-        sockets = await world.open([person, other])
-        assert await until(lambda: sockets[0].closed is not None, 20)
-        assert sockets[0].closed == 1000 and loop.time() - opened < 15
+        person.token = create_access_token({"sub": person.user_id, "username": person.username,
+                                            "session_token": person.session_token, "is_temporary": False},
+                                           expires_delta=timedelta(seconds=5))
+        ends = (await world.open([person]))[0]
+        assert await until(lambda: ends.closed is not None, 20)
+        assert ends.closed == 1000 and loop.time() - opened < 15
         assert world.hub().checks == 0
-        assert sockets[1].closed is None
-        await leave_all(sockets)
+        assert stays.closed is None
+        await leave_all([ends, stays])
 
     world.run(scenario)
 
