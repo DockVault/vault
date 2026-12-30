@@ -53,8 +53,10 @@ def _forget_when_it_was(p) -> None:
             some = [id_ for (id_,) in db.query(CalendarEvent.id).filter(
                 CalendarEvent.was_at.isnot(None), _over(CalendarEvent, p.now)).limit(
                 p.batch_rows).with_for_update(skip_locked=True)]
-            db.query(CalendarEvent).filter(CalendarEvent.id.in_(some)).update({"was_at": None},
-                                                                              synchronize_session=False)
+            # Asked again, now that the rows are held, as the deletion does (retention.Pass.delete_in_batches): an event
+            # that was moved to a time to come while they were looked for is not over.
+            db.query(CalendarEvent).filter(CalendarEvent.id.in_(some), _over(CalendarEvent, p.now)).update(
+                {"was_at": None}, synchronize_session=False)
         if len(some) < p.batch_rows:
             return
 

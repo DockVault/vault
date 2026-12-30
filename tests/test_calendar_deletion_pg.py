@@ -158,3 +158,30 @@ def test_an_event_that_got_a_time_to_come_while_the_clean_up_looked_stays(w, mon
     p.job_name = "calendar_events"
     assert calendar_retention.prune(p).deleted == 1 and recorded == [1]
     assert (core._row(w, moved) is not None, core._row(w, over)) == (True, None)
+
+
+def test_an_event_moved_while_the_clean_up_looked_still_says_when_it_was(w, monkeypatch):
+    """The same for the time an event had before it was moved, which the clean-up forgets of one that is over."""
+    from sqlalchemy import event
+    with w.engine.begin() as c:
+        c.execute(text("DELETE FROM calendar_events"))
+    monkeypatch.setattr(person_erase, "rule_waits", lambda db, now: None)
+    moved, over = (core._create(w, w.ada, w.bob).id for _ in range(2))
+    with w.engine.begin() as c:
+        c.execute(text("UPDATE calendar_events SET was_at = :t"), {"t": core.NINE[0]})
+    p = retention.Pass(w.factory, now=core.NINE[1] + timedelta(hours=1), batch_rows=100)
+    p.job_name = "calendar_events"
+    seen = []
+
+    @event.listens_for(w.engine, "before_cursor_execute")
+    def meanwhile(conn, cursor, statement, parameters, context, many):
+        if statement.startswith("UPDATE calendar_events SET was_at") and not seen:
+            seen.append(statement)
+            with w.engine.begin() as c:
+                c.execute(text("UPDATE calendar_times SET starts_at = starts_at + interval '300 days', "
+                               "ends_at = ends_at + interval '300 days' WHERE event_id = :e"), {"e": moved})
+    try:
+        calendar_retention._forget_when_it_was(p)
+    finally:
+        event.remove(w.engine, "before_cursor_execute", meanwhile)
+    assert seen and core._row(w, moved).was_at == core.NINE[0] and core._row(w, over).was_at is None
