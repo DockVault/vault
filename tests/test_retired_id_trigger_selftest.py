@@ -25,7 +25,8 @@ import pytest
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
-ALL = ["trg_files_retire", "trg_folders_retire", "trg_vaults_retire", "trg_calendar_events_retire"]
+ALL = ["trg_files_retire", "trg_folders_retire", "trg_vaults_retire", "trg_calendar_events_retire",
+       "trg_notes_retire"]
 
 
 def _verifier():
@@ -51,7 +52,8 @@ class _Db:
     """The one call the verifier makes, and a way to make it answer wrongly."""
 
     RELATION = {"trg_files_retire": "files", "trg_folders_retire": "folders",
-                "trg_vaults_retire": "vaults", "trg_calendar_events_retire": "calendar_events"}
+                "trg_vaults_retire": "vaults", "trg_calendar_events_retire": "calendar_events",
+                "trg_notes_retire": "notes"}
 
     def __init__(self, present=None, raises=None, rows=None):
         self._present = present if present is not None else []
@@ -95,7 +97,8 @@ def test_a_disabled_trigger_does_not_count_as_present():
     rows = [("trg_files_retire", "files", "D"),
             ("trg_folders_retire", "folders", "O"),
             ("trg_vaults_retire", "vaults", "O"),
-            ("trg_calendar_events_retire", "calendar_events", "O")]
+            ("trg_calendar_events_retire", "calendar_events", "O"),
+            ("trg_notes_retire", "notes", "O")]
     with pytest.raises(RuntimeError) as caught:
         _verifier()(_Db(rows=rows))
     assert "trg_files_retire" in str(caught.value)
@@ -110,7 +113,8 @@ def test_a_trigger_on_the_wrong_table_does_not_count():
     rows = [("trg_files_retire", "some_other_table", "O"),
             ("trg_folders_retire", "folders", "O"),
             ("trg_vaults_retire", "vaults", "O"),
-            ("trg_calendar_events_retire", "calendar_events", "O")]
+            ("trg_calendar_events_retire", "calendar_events", "O"),
+            ("trg_notes_retire", "notes", "O")]
     with pytest.raises(RuntimeError) as caught:
         _verifier()(_Db(rows=rows))
     assert "trg_files_retire" in str(caught.value)

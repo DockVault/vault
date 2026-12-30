@@ -4304,6 +4304,7 @@ class RetiredObjectId(Base):
     KIND_FOLDER = 2
     KIND_VAULT = 3
     KIND_CALENDAR_EVENT = 4
+    KIND_NOTE = 5
 
     id = Column(UUID(as_uuid=True), primary_key=True)
     kind = Column(Integer, nullable=False)

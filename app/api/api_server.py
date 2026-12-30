@@ -27022,6 +27022,16 @@ def _note_refused(reason: str, detail: str, status_code: int = status.HTTP_409_C
 
 
 _NOTE_ID_TAKEN = "There is a note with this id already. Nothing was sent."
+_NEW_NOTE_ID_TAKEN = "There is a note with this id already. Nothing was saved."
+
+
+def _note_id_used(db, note_id) -> bool:
+    """Whether a note has, or ever had, this id. An id that was used once is used up: whoever sends a copy again under
+    its id is told the same while the other person has it and after they deleted it, and nothing comes back. In this
+    order, so that a deletion between the two questions is seen by the second."""
+    from app.core.models import Note
+    return (db.query(Note.id).filter(Note.id == note_id).first() is not None
+            or db.query(RetiredObjectId.id).filter(RetiredObjectId.id == note_id).first() is not None)
 
 
 def _note_changed(n) -> RefusedWithMore:
@@ -27318,6 +27328,8 @@ async def create_note(
             raise _note_refused("note_id_needed", "An encrypted note needs its id.", status.HTTP_400_BAD_REQUEST)
         _refuse_encrypting_a_note(db, current_user)
         _refuse_another_key(db, current_user, body.sealed.key_sha384)
+        if _note_id_used(db, body.id):
+            raise _note_refused("note_id_taken", _NEW_NOTE_ID_TAKEN)
         n = Note(id=body.id, owner_id=current_user.id, revision=1, adopted=True)
         _make_encrypted(n, *await _checked_sealed_aside(body.sealed, _note_max_chars(db)))
     else:
@@ -27330,9 +27342,9 @@ async def create_note(
         db.flush()
     except IntegrityError:
         db.rollback()
-        if body.sealed is None or db.query(Note.id).filter(Note.id == body.id).first() is None:
+        if body.sealed is None or not _note_id_used(db, body.id):
             raise
-        raise _note_refused("note_id_taken", "There is a note with this id already. Nothing was saved.")
+        raise _note_refused("note_id_taken", _NEW_NOTE_ID_TAKEN)
     db.refresh(n)
     out = _note_dict(n)
     db.commit()
@@ -27712,7 +27724,7 @@ async def send_note(
         copy.title, copy.body = title, text
     else:
         # Asked first: whoever hears nothing of a sending that went, and changed the note since, is told by this.
-        if db.query(Note.id).filter(Note.id == made.id).first() is not None:
+        if _note_id_used(db, made.id):
             raise _note_refused("note_id_taken", _NOTE_ID_TAKEN)
         copy.id, copy.revision = made.id, 1
         _make_encrypted(copy, *_checked_copy(db, current_user, src, recipient, made))
@@ -27725,7 +27737,7 @@ async def send_note(
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found") from None
         if db.query(User.id).filter(User.id == recipient_id).first() is None:       # deleted meanwhile
             raise HTTPException(status_code=404, detail="Recipient not found")
-        if made is None or db.query(Note.id).filter(Note.id == made.id).first() is None:
+        if made is None or not _note_id_used(db, made.id):
             raise
         raise _note_refused("note_id_taken", _NOTE_ID_TAKEN)
     # Best-effort in-app notification (separate session; never fails the send). The note TITLE is
@@ -39809,7 +39821,8 @@ def _run_lightweight_migrations():
         for _tbl, _kind, _vault_expr in (("files", 1, "d.vault_id"),
                                          ("folders", 2, "d.vault_id"),
                                          ("vaults", 3, "NULL::uuid"),
-                                         ("calendar_events", 4, "NULL::uuid")):
+                                         ("calendar_events", 4, "NULL::uuid"),
+                                         ("notes", 5, "NULL::uuid")):
             _retire_ddl.append(f"""
                 CREATE OR REPLACE FUNCTION dv_retire_{_tbl}_ids() RETURNS trigger
                 LANGUAGE plpgsql AS $dv$
@@ -40781,7 +40794,8 @@ def _verify_retired_object_id_triggers(db) -> None:
     expected = {"trg_files_retire": "files",
                 "trg_folders_retire": "folders",
                 "trg_vaults_retire": "vaults",
-                "trg_calendar_events_retire": "calendar_events"}
+                "trg_calendar_events_retire": "calendar_events",
+                "trg_notes_retire": "notes"}
     try:
         # Name alone is not enough, and both extra conditions were demonstrated to matter:
         # a trigger of the same name on ANY table satisfied a name-only lookup, and
@@ -40803,8 +40817,8 @@ def _verify_retired_object_id_triggers(db) -> None:
     if missing:
         raise RuntimeError(
             "Retired-object-id triggers are missing: " + ", ".join(sorted(missing)) + ". Object "
-            "ids of deleted files, folders, vaults or calendar events would silently become re-claimable. Check "
-            "the migration output above for the step that was skipped."
+            "ids of deleted files, folders, vaults, calendar events or notes would silently become re-claimable. "
+            "Check the migration output above for the step that was skipped."
         )
 
 

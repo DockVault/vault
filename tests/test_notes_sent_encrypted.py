@@ -189,6 +189,23 @@ def test_an_id_that_is_taken_is_refused_whoever_has_the_note(town):
     assert held_by(town, town.ben) == 1
 
 
+def test_an_id_that_was_used_once_is_used_up(town):
+    """Whoever sent a copy hears the same before and after the other person deleted it, and brings nothing back. The
+    trigger stands for the vault's own (tests/test_notes_sent_pg.py). Mutations: the ids of deleted notes not asked for
+    by a sending, or by a new note: each caught."""
+    with town.engine.begin() as on:
+        on.exec_driver_sql("CREATE TRIGGER used AFTER DELETE ON notes BEGIN INSERT INTO retired_object_ids "
+                           "(id, kind, spent_at) VALUES (OLD.id, 5, '2026-01-01 00:00:00.000000'); END")
+    one, copy = sent(town)
+    before = send(town, copy)
+    assert reason(before) == "note_id_taken"
+    assert ask(town, town.ben, "DELETE", f"/notes/{one}")[0] == 200
+    assert send(town, copy) == before and held_by(town, town.ben) == 0
+    mine = sn.sealed(key_sha384=town.keys[town.ann])
+    assert reason(ask(town, town.ann, "POST", "/notes", id=one, sealed=mine)) == "note_id_taken"
+    sent(town)
+
+
 def test_a_copy_that_went_is_said_to_be_there_also_when_the_note_was_changed_since(town):
     """Whoever heard no answer sends it once more. Mutation: the revision looked at first, which says "Nothing was
     sent": caught."""

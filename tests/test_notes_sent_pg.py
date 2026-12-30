@@ -3,8 +3,10 @@ moment, and an account that is deleted meanwhile. Another transaction holds a ro
 import uuid
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import text
 
+from test_deleted_vault_dirs_pg import _retire_trigger_statements
 from test_two_at_once_pg import _at_once, _person, _request, engine, sessions  # noqa: F401
 
 import _sealed_notes as sn
@@ -43,9 +45,9 @@ def town(sessions, monkeypatch):                                                
     return t
 
 
-def _send(t, copy):
+def _send(t, copy, to=None):
     async def ask(db):
-        body = api.NoteSend(recipient_user_id=t.ben, copy=copy)
+        body = api.NoteSend(recipient_user_id=to or t.ben, copy=copy)
         await api.send_note(t.note, body, request=_request(), current_user=db.get(m.User, t.ann), db=db)
         return "sent"
     return ask
@@ -96,6 +98,41 @@ def test_a_sending_that_is_repeated_makes_one_copy(sessions, engine, town):     
     assert sorted(map(str, said)) == ["409", "sent"] and town.told == [[str(town.ben)]]
     assert _row(sessions, uuid.UUID(copy["id"])) == (town.ben, *WORDS, 1, False, True,
                                                      sn.base64.b64decode(copy["sealed"]["text"]))
+
+
+def test_a_copy_that_was_deleted_does_not_come_back_under_its_id(sessions, engine, town):      # noqa: F811
+    """However it went: by itself, or with the account that had it. The database writes the id down, and a deletion
+    that is under way is waited for by nobody. Mutation: no trigger for notes: caught."""
+    with engine.begin() as on:
+        for statement in _retire_trigger_statements():
+            on.exec_driver_sql(statement)
+
+    def again(copy, to=None):
+        with sessions() as db:
+            with pytest.raises(HTTPException) as refused:
+                run_coroutine(_send(town, copy, to)(db))
+            return refused.value.status_code, refused.value.more["reason"]
+    copy, other = _copy(town), _copy(town)
+    for one in (copy, other):
+        with sessions() as db:
+            assert run_coroutine(_send(town, one)(db)) == "sent"
+    there = again(copy)
+    with sessions() as db:
+        assert run_coroutine(_delete(town, uuid.UUID(copy["id"]))(db)) == "deleted"
+    assert again(copy) == there == (409, "note_id_taken")
+    town.told.clear()
+    with sessions() as db:
+        cy, public = _person(sessions), sn.account_key()
+        db.add(m.UserKeyPair(user_id=cy, public_key=public[0], encrypted_private_key="e", fingerprint="f" * 64))
+        db.commit()
+        db.execute(text("DELETE FROM users WHERE id = :b"), {"b": town.ben})
+        db.commit()
+    for_cy = {**sn.copy(public[1], town.keys[town.ann]), "id": other["id"]}
+    assert again(for_cy, cy) == there and town.told == []
+    with sessions() as db:
+        spent = db.query(m.RetiredObjectId.kind).filter(
+            m.RetiredObjectId.id.in_([uuid.UUID(one["id"]) for one in (copy, other)])).all()
+        assert spent == [(m.RetiredObjectId.KIND_NOTE,)] * 2
 
 
 def test_somebody_whose_account_goes_meanwhile_is_sent_nothing(sessions, engine, town):       # noqa: F811
