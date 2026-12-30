@@ -1088,6 +1088,104 @@ def test_what_is_told_elsewhere_while_others_are_sent_theirs_is_not_sent_too(tol
     assert _unsent(told) == []
 
 
+@pytest.mark.parametrize("answer", [wp.FAILED, wp.BUSY, PERHAPS])
+def test_what_a_page_shows_while_a_device_is_asked_goes_to_no_device_again(told, monkeypatch, answer):
+    """The page's word comes before the push service's. Mutation: what was not taken waits again whatever the page
+    said: caught."""
+    monkeypatch.setattr(pn, "_told_to_wait", lambda *what: None)
+    id_ = _bobs(told)
+    phone, send = _phone(told, told.bob), told.send
+    told.answer[phone.endpoint] = answer
+
+    def asks(*args, **kwargs):
+        _shown(told, told.bob, id_)
+        return send(*args, **kwargs)
+    told.send = asks
+    _minutes(told, 10)
+    told.send = send
+    _minutes(told, 9, 8)
+    assert len(_to(told, phone)) == 1 and told.frames == told.jobs == _unsent(told) == []
+
+
+def test_a_look_does_not_find_what_is_being_sent_at_that_moment(told):
+    """Mutation: a look takes up again what another process has just taken to send: caught."""
+    _bobs(told)
+    phone, send = _phone(told, told.bob), told.send
+
+    def asks(*args, **kwargs):
+        for seconds in (40, 70):
+            told.look(before(10, seconds), before(10))
+            assert told.frames == told.jobs == []
+        return send(*args, **kwargs)
+    told.send = asks
+    _minutes(told, 10)
+    told.send = send
+    _minutes(told, 8, 7)
+    assert len(_to(told, phone)) == 1 and _unsent(told) == []
+
+
+def _database_away(monkeypatch, name, times):
+    """The next ``times`` that ``rem``'s ``name`` is saved, the database cannot be reached."""
+    does, left = getattr(rem, name), [times]
+
+    def fails(db, *what):
+        done = does(db, *what)
+        if left[0]:
+            left[0] -= 1
+            raise ConnectionError("no database")
+        return done
+    monkeypatch.setattr(rem, name, fails)
+
+
+@pytest.mark.parametrize("away, comes_back", [(1, True), (3, True), (4, False)])
+def test_what_no_device_took_is_written_down_again_also_after_the_database_was_away(
+        told, monkeypatch, capsys, away, comes_back):
+    """For a quarter of a minute. Mutation: it is tried once: caught."""
+    waited = []
+    monkeypatch.setattr(pn, "_told_to_wait", lambda *what: None)
+    monkeypatch.setattr(pn.time, "sleep", waited.append)
+    _bobs(told)
+    phone = _phone(told, told.bob)
+    told.answer[phone.endpoint] = wp.FAILED
+    _database_away(monkeypatch, "put_back", away)
+    _minutes(told, 10)
+    assert waited == [0, *pn.PUT_BACK_WAITS][:away + 1] and sum(waited) < 15
+    assert ("does not wait for the next look (ConnectionError)" in capsys.readouterr().out) is not comes_back
+    told.answer.clear()
+    _minutes(told, 9, 8)
+    assert len(_to(told, phone)) == 1 + comes_back
+
+
+def test_whoever_the_database_did_not_let_be_sent_to_is_offered_theirs_at_the_next_look(told, monkeypatch):
+    """Nobody knows whether it was written down that they are being sent to. Mutation: they count as sent: caught."""
+    _bobs(told)
+    phone, saves = _phone(told, told.bob), pn._ours_to_send
+
+    def then_the_line_is_cut(*what):
+        assert saves(*what)
+        raise ConnectionError
+    monkeypatch.setattr(pn, "_ours_to_send", then_the_line_is_cut)
+    told.look(before(10))
+    with pytest.raises(ConnectionError):
+        told.deliver()
+    monkeypatch.setattr(pn, "_ours_to_send", saves)
+    _minutes(told, 9)
+    assert len(_to(told, phone)) == 1
+
+
+def test_what_no_device_took_waits_for_a_page_also_where_notices_are_switched_off_meanwhile(told):
+    _bobs(told)
+    phone, send = _phone(told, told.bob), told.send
+    told.answer[phone.endpoint] = wp.FAILED
+
+    def asks(*args, **kwargs):
+        told.on = False
+        return send(*args, **kwargs)
+    told.send = asks
+    _minutes(told, 10, 9)
+    assert [frame["says"] for frame in told.frames] == ["in 10 minutes"]
+
+
 def test_a_process_that_ends_while_it_sends_leaves_the_others_their_reminders(told):
     """Person by person: who was told before is told once, and who came after waits as before. Mutation: all are taken
     before the first is asked: caught."""

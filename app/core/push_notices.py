@@ -122,6 +122,7 @@ SOON_KEY = "push:soon:"
 SOON_SECONDS = 2 * 3600
 PAGE_LOOKS = 2
 SLOW_SECONDS = 1.0           # a push service that takes longer than this to fail holds up others (_Reminders)
+PUT_BACK_WAITS = (1, 3, 10)  # seconds between two tries to write down that a reminder waits again (_Reminders.end)
 READ_DAY_SECONDS = 24 * 3600
 READ_WAIT_SECONDS = 20
 READ_MOST = 15               # conversations in one push: what its size holds
@@ -1100,7 +1101,7 @@ def _plan_event(db, job: Job, now: datetime) -> Optional[_Plan]:
         # to be asked, and nobody does once it is of no use. Whoever has a page in front of them, or no device, waits
         # on: the next look offers it again to the pages they have then.
         waits = {uid for uid in wanted if ttl > 0 and (uid in told or not _has_them(job, uid))}
-        calendar_reminders.take(db, [one for one in job.about if one[0] not in waits], job.written)
+        calendar_reminders.forget(db, [one for one in job.about if one[0] not in waits], job.written)
     return _Plan(sends, ttl, urgency, allowances) if sends and ttl > 0 else None
 
 
@@ -1221,8 +1222,8 @@ class _Reminders:
             return False
         if item.user_id != self.uid:
             self.end()
+            self.uid, self.taken = item.user_id, True     # if the database does not say so, they are written back (end)
             self.taken = _ours_to_send(self.job, item.user_id)
-            self.uid = item.user_id
         self.asked_at = _monotonic()
         return self.taken
 
@@ -1241,17 +1242,25 @@ class _Reminders:
             _first_in(key, SOON_SECONDS)
 
     def end(self) -> None:
-        """What is left of the last person's waits again."""
+        """What is left of the last person's waits again, for a page of theirs too, and what is done is forgotten. What
+        waits is tried a few times (PUT_BACK_WAITS): nobody else would write it down."""
         uid, taken, self.uid, self.taken = self.uid, self.taken, None, False
-        all_done = not taken or (not self.missing[uid] and _has_them(self.job, uid))
-        if all_done or not _still_worth_sending(self.job):
+        if not taken:
             return
         from app.core import calendar_reminders, database
-        try:
-            with database.get_db_context() as db:
-                calendar_reminders.put_back(db, [one for one in self.job.about if one[0] == uid], self.job.written)
-        except Exception as exc:  # noqa: BLE001 -- their account may be gone; the others are told all the same
-            print(f"⚠ push: a reminder that was not taken does not wait for the next look ({type(exc).__name__})")
+        about = [one for one in self.job.about if one[0] == uid]
+        done = time.time() >= self.job.until or (not self.missing[uid] and _has_them(self.job, uid))
+        write, why = calendar_reminders.forget if done else calendar_reminders.put_back, ""
+        for wait in (0, *(() if done else PUT_BACK_WAITS)):
+            time.sleep(wait)
+            try:
+                with database.get_db_context() as db:
+                    write(db, about, self.job.written)
+                return
+            except Exception as exc:  # noqa: BLE001 -- the others are told all the same
+                why = type(exc).__name__
+        if not done:
+            print(f"⚠ push: a reminder that was not taken does not wait for the next look ({why})")
 
 
 def _still_worth_sending(job: Job) -> bool:
@@ -1332,6 +1341,8 @@ def _taken(host: str, endpoint: Optional[str] = None, person: Optional[str] = No
     """``person``: as in _told_to_wait. The service can be reached, so nobody it kept waiting before counts any more."""
     with _backoff_lock:
         _backoff.pop(("host", host), None)
+        if person is not None:
+            _busy_seen.pop(host, None)
         if endpoint is not None:
             _backoff.pop(endpoint, None)
             seen = _busy_seen.get(host)
@@ -1341,8 +1352,6 @@ def _taken(host: str, endpoint: Optional[str] = None, person: Optional[str] = No
                     _busy_seen.pop(host, None)
 
 
-        if person is not None:
-            _busy_seen.pop(host, None)
 # An incoming call's notice, or a group call's start, on its way (handed over, or being sent): the notices that replace
 # it under the same tag (WAITS_FOR_RING: an answer, a join or a decline elsewhere, a missed call) wait for it, at most
 # RING_WAIT_SECONDS, so they never reach a device before it, and an answer finds the mark a ring that reached a device

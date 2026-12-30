@@ -23,13 +23,14 @@ Where an event gave the server only its months nobody is reminded.
 - Once, and at one place at least: what is told is written down first (the notice ledger, one row for each person, time
   and choice), and the person's open pages hear of it at once. A second row says that nobody knows of anywhere where
   it was told (unsent). A page in front of the person takes that row away once it has shown the reminder (shown), and
-  whoever sends it to their devices does so right before the first of them is asked. While the row is there, each look
-  offers the reminder again, to the pages and to the devices, with the words that are right by then and for as long as
-  it is of use: whether a page was closed, no room was found, the process ended, or the person comes only now. Where a
-  device's push service did not take it the row comes back (put_back), and the next look asks that device alone
-  (push_notices._Reminders). A page that has shown it lets it pass (``once``), so two processes, a restart or a slow
-  minute tell nobody twice. Only what is on its way at the very moment a process is killed is lost: it is not sent
-  twice either (docs/resource-budgets.md).
+  whoever sends it to their devices puts it out of the looks' sight right before the first of them is asked (take).
+  While the row is in sight, each look offers the reminder again, to the pages and to the devices, with the words that
+  are right by then and for as long as it is of use: whether a page was closed, no room was found, the process ended,
+  or the person comes only now. Where a device's push service did not take it the row comes back in sight (put_back),
+  unless a page has shown the reminder meanwhile, and the next look asks that device alone (push_notices._Reminders). A
+  page that has shown it lets it pass (``once``), so two processes, a restart or a slow minute tell nobody twice. Only
+  what is on its way at the very moment a process is killed is lost: it is not sent twice either
+  (docs/resource-budgets.md).
 - Not late: after a pause what was missed is told while it is of use: at most LATE after its moment, and not later than
   AFTER_BEGIN after the event began. An event made or moved after its moment is not told: those in it learn that it
   was.
@@ -84,6 +85,8 @@ A_DAY, AN_HOUR = timedelta(days=1), timedelta(hours=1)
 BETWEEN, A_BIT = timedelta(minutes=15), timedelta(seconds=30)
 FIRST = "first"                      # what the ledger has for somebody who has not answered, in place of a time
 UNSENT = f"{KEY}:unsent"             # before an event and one time of it: nobody knows yet that it was told anywhere
+# While a device of the person is asked, that row is dated so long before its look: no look finds it there (take).
+ASKED = A_DAY
 # "Tomorrow" is wrong once it is: how long a browser's push service may keep such a word at most.
 KEPT = timedelta(hours=6)
 
@@ -411,9 +414,10 @@ def _claim(db, some: List[Due], first: datetime, now: datetime) -> Claimed:
         db.execute(_rows(db, {one.unsent for one in mine}, now).on_conflict_do_update(
             index_elements=where, set_={"created_at": now}))
     if again:
-        # Only what is there still: whoever shows or sends it meanwhile has taken it away.
+        # Only what is in sight still: whoever shows or sends it meanwhile has taken it.
         there = which(db.execute(update(NoticeLedger).where(
-            tuple_(*where).in_([one.unsent for one in again]), NoticeLedger.created_at < now - A_BIT).values(
+            tuple_(*where).in_([one.unsent for one in again]), NoticeLedger.created_at < now - A_BIT,
+            NoticeLedger.created_at > now - LATE - BETWEEN).values(
             created_at=now).returning(*where).execution_options(synchronize_session=False)))
         again = [one for one in again if one.unsent in there]
     return Claimed(mine, again, held)
@@ -427,10 +431,10 @@ def _waiting(db, now: datetime) -> Set[Tuple[uuid.UUID, str]]:
         NoticeLedger.dedup_key.like(f"{UNSENT}:%"))}
 
 
-def _unsent_rows(db, about: Iterable[Tuple[str, str, int]], written: datetime):
+def _unsent_rows(db, about: Iterable[Tuple[str, str, int]], *written: datetime):
     from sqlalchemy import tuple_
     from app.core.models import NoticeLedger
-    return db.query(NoticeLedger).filter(NoticeLedger.created_at == written, tuple_(
+    return db.query(NoticeLedger).filter(NoticeLedger.created_at.in_(written), tuple_(
         NoticeLedger.user_id, NoticeLedger.dedup_key).in_(
         [(uuid.UUID(person), unsent(event, starts)) for person, event, starts in about]))
 
@@ -445,16 +449,24 @@ def still_unsent(db, about: Iterable[Tuple[str, str, int]], written: datetime) -
 
 def take(db, about: Iterable[Tuple[str, str, int]], written: datetime) -> bool:
     """``about`` counts as sent from now on. Whether any of it was still to be sent: False where another process, or a
-    later look, has it. Does not commit."""
+    later look, has it, or a page has shown it. The rows stay, out of every look's sight, so that a page's word that
+    comes meanwhile still finds them (shown). Does not commit."""
     about = list(about)
-    return bool(about) and _unsent_rows(db, about, written).delete(synchronize_session=False) > 0
+    return bool(about) and _unsent_rows(db, about, written).update(
+        {"created_at": written - ASKED}, synchronize_session=False) > 0
 
 
 def put_back(db, about: Iterable[Tuple[str, str, int]], written: datetime) -> None:
-    """``about``, which was taken (take), is still to be told: the look after the one at ``written`` offers it again.
-    What a later look has written down stays as it is. Does not commit."""
-    db.execute(_rows(db, [(uuid.UUID(person), unsent(event, starts)) for person, event, starts in about],
-                     written).on_conflict_do_nothing())
+    """Of ``about``, which was taken (take), what no page has shown since is still to be told: the look after the one at
+    ``written`` offers it again. What a later look has written down stays as it is. Does not commit."""
+    _unsent_rows(db, about, written - ASKED).update({"created_at": written}, synchronize_session=False)
+
+
+def forget(db, about: Iterable[Tuple[str, str, int]], written: datetime) -> None:
+    """``about`` waits for nothing any more, taken or not. What a later look has written down stays. Does not commit."""
+    about = list(about)
+    if about:
+        _unsent_rows(db, about, written, written - ASKED).delete(synchronize_session=False)
 
 
 def shown(db, user_id, event_id, starts: int) -> None:

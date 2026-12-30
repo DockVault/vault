@@ -2175,8 +2175,8 @@ class NoticeLedger(Base):
     row's UNIQUE(user_id, dedup_key) alone; dismissing the notification deletes that row, so the next
     sweep or upload wrote the notice, and sent its email, again. A row here is written in the same
     savepoint as the notification and outlives its dismissal; a collision on it means "already told".
-    A reminder of an event has a second row until a page of the person has shown it or it goes to their devices, which
-    is deleted then (app/core/calendar_reminders.py).
+    A reminder of an event has a second row, which goes once a page of the person has shown it or it has reached their
+    devices (app/core/calendar_reminders.py).
     Rows hold no name or text, only the recipient and the key (the kind and id of the thing and the
     date, or the link and the hour), and the reminder sweep deletes them after 30 days. A whole new
     table, created by create_all(), so it needs no lightweight-migration entry; the user_id FK cascades

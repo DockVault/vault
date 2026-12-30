@@ -590,6 +590,30 @@ def _copies(c, id_, table, n, **other):
                       {"t": table}).scalars().all()
     its = "id" if "id" in names else "event_id"
     c.execute(text(f"INSERT INTO {table} ({', '.join(names)}) SELECT "
+@pytest.mark.parametrize("first", [True, False], ids=["the page", "the devices"])
+def test_what_a_page_showed_while_no_device_took_it_is_not_offered_again(w, monkeypatch, first):
+    """Whichever of the two is first. Mutation: what no device took is written anew: caught."""
+    monkeypatch.setattr(push_settings, "enabled", lambda: True)
+    _long_ago(w, core._create(w, w.ada, w.bob).id)
+    now = core.NINE[0] - timedelta(minutes=10)
+    some = _to_be_told(w, now)
+    bobs = [(str(one.user_id), str(one.event_id), cf.seconds(one.starts_at)) for one in some if one.user_id == w.bob]
+    with w.factory() as db:
+        assert _claims(some, now)(db) == {w.ada, w.bob}
+        assert rem.take(db, bobs, now)
+        db.commit()
+
+    def shows(db):
+        rem.shown(db, w.bob, *bobs[0][1:])
+
+    def not_taken(db):
+        rem.put_back(db, bobs, now)
+        db.commit()
+    _second_waits_for_first(w, *((shows, not_taken) if first else (not_taken, shows)))
+    with w.factory() as db:
+        assert _claims(some, now + timedelta(minutes=1), again=True)(db) == {w.ada}
+
+
                    + ", ".join(other.get(name, f"t.{name}") for name in names)
                    + f" FROM {table} t, generate_series(1, {n}) n WHERE t.{its} = :e"), {"e": id_})
 
