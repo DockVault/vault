@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy import event
 from test_calendar_core import (  # noqa: F401
     DAY, NINE, SCOPE, WEEKLY, _answer, _change, _create, _me, _move, _row, _save, _times, w)
-from test_host_accounts import _rows, world  # noqa: F401
+from test_host_accounts import _person, _rows, world  # noqa: F401
 from test_push_notices import FakeRedis, _at, _device, _sign_in, _to, _turned_on_through_the_route
 
 from app.core import calendar as cal
@@ -55,6 +55,7 @@ def told(w, monkeypatch):  # noqa: F811
     monkeypatch.setattr(wp, "extra_hosts", lambda: ("push.test",))
     monkeypatch.setattr(pn, "_brand_name", lambda db: "Team Vault")
     monkeypatch.setattr(pn, "_backoff", {})
+    monkeypatch.setattr(pn, "_busy_seen", {})
     monkeypatch.setattr(pn, "later", w.jobs.append)
     monkeypatch.setattr(cal, "publish", lambda frames: w.frames.extend(frames))
     w.pauses = []
@@ -952,6 +953,108 @@ def test_a_push_service_that_takes_its_time_to_fail_is_asked_less_and_less_often
         _minutes(told, minutes)
         asked.append([len(_to(told, phone)) for phone in (quick, slow)])
     assert asked == [[1, 1], [2, 2], [3, 2], [4, 3], [5, 3], [6, 3], [7, 4], [8, 4]]
+
+
+def _people_with_a_phone(w, at_another_service, how_many):  # noqa: F811
+    """``how_many`` more people of one event, each with a device, in the order in which they are sent to. Those whose
+    number ``at_another_service`` says have it at a push service of its own."""
+    with w.factory() as db:
+        like = db.get(m.User, w.bob)
+        same = {c.name: getattr(like, c.name) for c in m.User.__table__.c if c.name not in ("id", "username", "email")}
+        ids = sorted((_person(w, f"p{n}") for n in range(how_many)), key=str)
+        db.query(m.User).filter(m.User.id.in_(ids)).update(same)
+        db.commit()
+    id_ = _event(w, *ids)
+    _mine(w, w.ada, id_, rem.NOT_AT_ALL)
+    phones = [_phone(w, who).endpoint for who in ids]
+    for n in filter(at_another_service, range(how_many)):
+        other = phones[n].replace("https://", "https://other.")
+        with w.factory() as db:
+            db.query(m.PushSubscription).filter_by(endpoint=phones[n]).update({"endpoint": other})
+            db.commit()
+        phones[n] = other
+    return ids, phones
+
+
+def _while_one_thread_sends(told, monkeypatch, takes, minutes=17):
+    """A look at each full minute from ten before the event on, and meanwhile one thread that sends what they find.
+    ``takes``: how long a push service takes for a device at that second, and how that ends. The clock goes on by
+    that alone. Gives when each device was told, in seconds after the first look."""
+    clock, looked, heard = [0.0], [0], {}
+
+    def now():
+        return before(10) + timedelta(seconds=clock[0])
+    monkeypatch.setattr(pn, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(pn.time, "time", lambda: now().replace(tzinfo=timezone.utc).timestamp())
+
+    def looks():
+        while 60 * looked[0] <= clock[0]:
+            rem.sweep_once(before(10 - looked[0]), before(11 - looked[0]) if looked[0] else None, wait=lambda _s: None)
+            looked[0] += 1
+
+    def send(sub, *_args, **_kwargs):
+        seconds, answer = takes(sub.endpoint, clock[0])
+        clock[0] += seconds
+        looks()
+        if answer == wp.SENT:
+            heard.setdefault(sub.endpoint, []).append(clock[0])
+        return answer
+    while clock[0] < 60 * minutes:
+        looks()
+        if told.jobs:
+            pn.deliver(told.jobs.pop(0), send=send, now=now())
+        else:
+            clock[0] = 60.0 * looked[0]
+    return heard
+
+
+def test_a_push_service_that_cannot_be_reached_costs_nobody_else_a_reminder(told, monkeypatch):
+    """Half of the people have their device at one that does not answer for some minutes. Everybody else hears within
+    the first minutes, and those people soon after it is back. Mutations: each device waits by itself alone, or the
+    service waits as long as its devices do, or until one of them was told: each caught."""
+    _ids, phones = _people_with_a_phone(told, lambda n: n % 2, 60)
+    away = 6 * 60
+
+    def takes(endpoint, second):
+        return (8, wp.FAILED) if "other." in endpoint and second < away else (0.2, wp.SENT)
+    heard = _while_one_thread_sends(told, monkeypatch, takes)
+    assert {endpoint: len(times) for endpoint, times in heard.items()} == dict.fromkeys(phones, 1)
+    assert max(heard[one][0] for one in phones[::2]) < 2 * 60
+    assert max(heard[one][0] for one in phones[1::2]) < away + 3 * 60
+
+
+@pytest.mark.parametrize("broken, by", [("one person's", 60), ("some, and others between them", 60),
+                                        ("some in a row", 3 * 60)])
+def test_devices_that_do_not_work_keep_nobody_waiting_at_a_push_service_that_does(told, monkeypatch, broken, by):
+    """One person has five of them, or three people one each. Only where nobody else was asked in between does the
+    service look as if it were away: the others hear at the next look or the one after it. Mutations: devices are
+    counted and not people, or what the service took meanwhile ends nothing: each caught."""
+    ids, phones = _people_with_a_phone(told, lambda n: False, 12)
+    bad = {"one person's": [0], "some, and others between them": [0, 2, 4], "some in a row": [0, 1, 2]}[broken]
+    dead = {phones[n] for n in bad}
+    if broken == "one person's":
+        dead |= {_phone(told, ids[0]).endpoint for _ in range(4)}
+
+    def takes(endpoint, _second):
+        return (8, wp.FAILED) if endpoint in dead else (0.2, wp.SENT)
+    heard = _while_one_thread_sends(told, monkeypatch, takes)
+    assert {endpoint: len(times) for endpoint, times in heard.items()} == dict.fromkeys(set(phones) - dead, 1)
+    assert max(times[0] for times in heard.values()) < by
+
+
+def test_a_push_service_reminders_leave_alone_is_asked_for_every_other_notice(told, monkeypatch):
+    """A call has to ring there all the same. Mutation: the waits of reminders are those of all notices: caught."""
+    _ids, phones = _people_with_a_phone(told, lambda n: False, 5)
+    asked = []
+
+    def takes(endpoint, _second):
+        asked.append(endpoint)
+        return 8, wp.FAILED
+    _while_one_thread_sends(told, monkeypatch, takes, minutes=0.5)
+    assert asked == phones[:3]
+    monkeypatch.setattr(pn, "_monotonic", lambda: 25.0)
+    assert pn._waiting_on(f"{pn.EVENT_SOON} {pn._host(phones[4])}")
+    assert not any(pn._waiting_on(pn._host(endpoint), endpoint) for endpoint in phones)
 
 
 def test_no_device_is_asked_again_once_the_reminder_is_of_no_use(told):

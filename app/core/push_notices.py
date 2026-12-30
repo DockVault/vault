@@ -1195,9 +1195,13 @@ def _ours_to_send(job: Job, uid: str) -> bool:
 class _Reminders:
     """The reminders in a job on their way, one person after the other. Those of a person count as told right before the
     first of their devices is asked (_ours_to_send). Where a device did not take them, or none has them for sure, they
-    are written down again right after the last: the next look asks those devices once more, and no other. A device
-    whose push service takes its time to fail is asked again after BACKOFF_FIRST and then after a wait that doubles,
-    so that it does not hold up everybody else's reminders minute after minute."""
+    are written down again right after the last: the next look asks those devices once more, and no other.
+
+    A push service that takes its time to fail holds up everybody whose reminders come after. The device it was asked
+    for is asked again after BACKOFF_FIRST and then after a wait that doubles. The service itself is left alone for
+    BACKOFF_FIRST, which is until the next look, once it failed so for the devices of HOST_BUSY_DEVICES people within
+    HOST_BUSY_WINDOW and took nothing in between. So no service is left alone because of one person's devices, however
+    many, and one that takes other people's notices for a look or two at most. All of this is for reminders alone."""
 
     def __init__(self, job: Job, sends: list):
         self.job, self.uid, self.taken, self.asked_at = job, None, False, 0.0
@@ -1207,12 +1211,12 @@ class _Reminders:
 
     @staticmethod
     def _slow(item: _Send) -> tuple:
-        """What a device is left alone by (_waiting_on) for reminders and for nothing else, and by itself."""
-        return (f"{EVENT_SOON} {item.subscription.endpoint}",) * 2
+        """What a push service, and a device of it, is left alone by (_waiting_on) for reminders and nothing else."""
+        return f"{EVENT_SOON} {item.host}", f"{EVENT_SOON} {item.subscription.endpoint}"
 
     def ours(self, item: _Send) -> bool:
-        """Whether ``item`` is to be sent now, and this process's to send. False where its device is left alone, a page
-        has shown the person's reminders, or another process or a later look has them."""
+        """Whether ``item`` is to be sent now, and this process's to send. False where its device or its push service is
+        left alone, a page has shown the person's reminders, or another process or a later look has them."""
         if _waiting_on(*self._slow(item)):
             return False
         if item.user_id != self.uid:
@@ -1227,9 +1231,9 @@ class _Reminders:
         that say that the person has heard it."""
         got = outcome == web_push.SENT
         if got:
-            _taken(*self._slow(item))
+            _taken(*self._slow(item), item.user_id)
         elif outcome == web_push.FAILED and _monotonic() - self.asked_at > SLOW_SECONDS:
-            _told_to_wait(*self._slow(item), None)
+            _told_to_wait(*self._slow(item), None, item.user_id)
         if got or perhaps or outcome in (web_push.GONE, web_push.REFUSED):
             self.missing[item.user_id].discard(item.device_id)
         keys = _soon_keys(self.job, item.user_id, item.device_id) if got or perhaps else []
@@ -1268,7 +1272,8 @@ def _still_worth_sending(job: Job) -> bool:
 # whose service limits it holds back no other device of the same service. Only when the same service answers 429 for
 # HOST_BUSY_DEVICES different devices within HOST_BUSY_WINDOW seconds is it left alone for every device, for the
 # longest of those waits (at most BACKOFF_MOST). A notice taken ends the device's wait and the service's. Per
-# process; a notice meanwhile is not sent, and a reminder of an event waits for the next look (_Reminders).
+# process; a notice meanwhile is not sent, and a reminder of an event waits for the next look. Reminders wait like this
+# also for a service that takes its time to fail, by waits of their own and counted by people (_Reminders).
 BACKOFF_FIRST = 30
 BACKOFF_MOST = 600
 HOST_BUSY_DEVICES = 3
@@ -1276,7 +1281,7 @@ HOST_BUSY_WINDOW = 60
 BACKOFF_KEPT_MOST = 5000
 _backoff_lock = threading.Lock()
 _backoff: dict = {}            # endpoint, or ("host", host) -> (until, the last wait)
-_busy_seen: dict = {}          # host -> {endpoint: when it last answered 429}
+_busy_seen: dict = {}          # host -> {endpoint, or for reminders the person: when it last made them wait}
 
 
 def _monotonic() -> float:
@@ -1301,7 +1306,9 @@ def _set_wait(key, asked: Optional[int], now: float) -> int:
     return wait
 
 
-def _told_to_wait(host: str, endpoint: str, asked: Optional[int]) -> None:
+def _told_to_wait(host: str, endpoint: str, asked: Optional[int], person: Optional[str] = None) -> None:
+    """``person``: whose device it is, where people are counted and not devices, and the service waits no longer than
+    BACKOFF_FIRST (_Reminders)."""
     now = _monotonic()
     with _backoff_lock:
         if len(_backoff) > BACKOFF_KEPT_MOST:
@@ -1309,19 +1316,20 @@ def _told_to_wait(host: str, endpoint: str, asked: Optional[int]) -> None:
                 del _backoff[k]
         wait = _set_wait(endpoint, asked, now)
         seen = _busy_seen.setdefault(host, {})
-        seen[endpoint] = now
+        seen[person or endpoint] = now
         for e in [e for e, t in seen.items() if t <= now - HOST_BUSY_WINDOW]:
             del seen[e]
         if len(seen) > BACKOFF_KEPT_MOST:
             seen.clear()
         if len(seen) >= HOST_BUSY_DEVICES:
             longest = max([wait] + [_backoff.get(e, (0.0, 0))[1] for e in seen])
-            _set_wait(("host", host), longest, now)
+            _set_wait(("host", host), longest if person is None else BACKOFF_FIRST, now)
         if len(_busy_seen) > BACKOFF_KEPT_MOST:
             _busy_seen.clear()
 
 
-def _taken(host: str, endpoint: Optional[str] = None) -> None:
+def _taken(host: str, endpoint: Optional[str] = None, person: Optional[str] = None) -> None:
+    """``person``: as in _told_to_wait. The service can be reached, so nobody it kept waiting before counts any more."""
     with _backoff_lock:
         _backoff.pop(("host", host), None)
         if endpoint is not None:
@@ -1333,6 +1341,8 @@ def _taken(host: str, endpoint: Optional[str] = None) -> None:
                     _busy_seen.pop(host, None)
 
 
+        if person is not None:
+            _busy_seen.pop(host, None)
 # An incoming call's notice, or a group call's start, on its way (handed over, or being sent): the notices that replace
 # it under the same tag (WAITS_FOR_RING: an answer, a join or a decline elsewhere, a missed call) wait for it, at most
 # RING_WAIT_SECONDS, so they never reach a device before it, and an answer finds the mark a ring that reached a device
