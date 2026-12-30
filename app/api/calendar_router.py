@@ -31,6 +31,7 @@ from app.core import (calendar_busy, calendar_gone, calendar_lists, calendar_not
                       calendar_reminders, calendar_settings, off_loop, readers)
 from app.core import settings_registry
 from app.core.database import get_db
+from app.core.endpoint_permissions import check_endpoint_permission
 from app.core.models import User
 
 router = api_router(tags=["Calendar"])
@@ -532,9 +533,10 @@ def delete_event(event_id: uuid.UUID, current_user: User = Depends(get_current_u
 @router.get("/calendar/of/{user_id}")
 def coming_events_of(user_id: uuid.UUID, current_user: User = Depends(get_current_user),
                      db: Session = Depends(get_db)):
-    """For whoever is about to switch an account off or delete it: how many coming events with others it organises. A
-    number, and nothing of the events."""
+    """For whoever is about to switch an account off, delete it or make it external: how many coming events with others
+    it organises. A number, and nothing of the events. Theirs who may do that: an administrator's to ask."""
     from app.api.api_server import _admin_or_403
+    check_endpoint_permission(db, current_user, "USER_MANAGE")
     _admin_or_403(db, current_user, interactive=True)
     return {"coming_with_others": calendar_gone.coming_with_others(db, user_id)}
 

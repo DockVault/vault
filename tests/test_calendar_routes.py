@@ -270,10 +270,18 @@ def test_who_can_open_it_is_said_first_and_named_by_every_write(r, monkeypatch):
 
 
 def test_how_many_coming_events_an_account_organises_is_an_administrators_to_ask(r):
+    """For the permission to manage people, as the changes it is asked for, and an administrator. Mutations: either of
+    the two not asked: caught."""
+    from app.core.endpoint_permissions import grant_endpoint_permission
     _made(r, r.bob)
     _made(r)
     for who in (r.ada, r.bob):
-        assert r.ask(who, "GET", f"/calendar/of/{r.ada}")[0] == 403
+        status, said = r.ask(who, "GET", f"/calendar/of/{r.ada}")
+        assert status == 403 and said["detail"].endswith("Required permission: USER_MANAGE")
+    with r.factory() as db:
+        grant_endpoint_permission(str(r.bob), "USER_MANAGE", db)
+        db.commit()
+    assert r.ask(r.bob, "GET", f"/calendar/of/{r.ada}") == (403, {"detail": "Admin privileges required"})
     with r.factory() as db:
         db.query(m.User).filter(m.User.id == r.cyd).update({"role": m.RoleEnum.ADMIN})
         db.commit()
