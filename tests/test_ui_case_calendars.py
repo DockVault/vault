@@ -65,6 +65,7 @@ for e in given["events"]:
                 for who in e["people"]])
     if e["readers"] == "server":
         copy("event", id_, text, e["key"])
+db.flush()
 for a in given["answers"]:
     id_, note = uuid.UUID(a["id"]), base64.b64decode(a["text"])
     db.add(m.CalendarAnswer(id=id_, event_id=uuid.UUID(a["event"]), user_id=uuid.UUID(a["by"]), answer=a["answer"],
