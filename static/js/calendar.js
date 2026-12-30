@@ -571,7 +571,7 @@
             if (window.Live) window.Live.chime();
             if (!there()) { shownToNobody.add(once); return; }
             C.memory.set(SAID, [...shownHere().slice(1 - MOST_SAID), once].join(' '));
-            shownToNobody.clear();
+            shownToNobody.delete(once);
         }
         if (there()) api('POST', `/calendar/events/${id}/reminded`, { starts_at: begins }).catch(() => {});
     }

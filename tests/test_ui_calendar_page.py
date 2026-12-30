@@ -937,6 +937,28 @@ def test_a_page_nobody_is_at_shows_it_and_leaves_the_devices_to_be_told(people):
     assert people.page.evaluate("() => window.chimes") == 2
 
 
+def test_what_somebody_sees_does_not_bring_another_one_to_an_empty_desk_again(people):  # noqa: F811
+    """Two events; somebody is there for the first of them alone. Mutation: what is seen ends what is known of all that
+    an empty desk was shown: caught."""
+    lunch = people.save("ada", people.new("ada", "bob"))
+    tea = people.save("ada", people.new("ada", "bob", title="Tea"))
+    page = Page(people, "bob")
+    corner, both = people.page.locator(".toast-message"), ["Lunch, in 10 minutes", "Tea, in 10 minutes"]
+    people.page.evaluate("() => { window.idle = true; }")
+    _reminds(page, lunch)
+    _corner(page, both[0])
+    _reminds(page, tea, once="b" * 16)
+    expect(corner).to_have_text(both)
+    people.page.evaluate("() => { window.idle = false; }")
+    _reminds(page, lunch, says="in 9 minutes")
+    expect(corner).to_have_text([*both, "Lunch, in 9 minutes"])
+    people.page.evaluate("() => { window.idle = true; }")
+    _reminds(page, tea, says="in 9 minutes", once="b" * 16)
+    _reminds(page, lunch, says="in 8 minutes", once="c" * 16)         # comes up after it, had that come up
+    expect(corner).to_have_text([*both, "Lunch, in 9 minutes", "Lunch, in 8 minutes"])
+    assert people.page.evaluate("() => window.chimes") == 4
+
+
 def test_what_an_empty_desk_was_shown_is_not_remembered_as_seen(people):  # noqa: F811
     """Not by a page that is loaded anew either. Mutation: it is kept in the browser: caught."""
     id_ = people.save("ada", people.new("ada", "bob"))
