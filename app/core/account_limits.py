@@ -302,9 +302,10 @@ def storage_refusal(stored: int, room: int, size: int, *, own: bool) -> str:
 ZERO_KNOWLEDGE_NOT_INCLUDED = ("Your account does not include zero-knowledge vaults. Choose the Standard type; the "
                                "zero-knowledge vaults you have stay as they are.")
 PUBLIC_LINKS_NOT_INCLUDED = "Your account does not include public links (note, file and upload links)."
-# The reason the link policy answers give a person whose account does not include public links.
-PUBLIC_LINKS_REASON = ("Your account does not include public links. The links you made stay paused, and work again "
-                       "if it does.")
+# The reason the link policy answers give a person whose account does not include public links, and what they add for
+# somebody who has links that would work otherwise.
+PUBLIC_LINKS_REASON = "Your account does not include public links."
+PUBLIC_LINKS_PAUSED = PUBLIC_LINKS_REASON + " The links you made stay paused, and work again if it does."
 
 
 def public_links_refusal(what: str, *, own: bool) -> str:

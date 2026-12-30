@@ -743,6 +743,26 @@ def test_the_link_policy_says_whether_the_callers_account_includes_public_links_
     assert got["enabled"] is False and "turned off on this deployment" in got["reason"] and got["tags"] == []
 
 
+@pytest.mark.parametrize("kind", KINDS)
+def test_only_somebody_with_links_that_pause_is_told_that_theirs_do(links, kind):
+    """Mia never made one. Of Owen's, one that was revoked or has ended is no paused one."""
+    L = links
+    made = _make(L, kind)
+    for who in (L.owen, L.mia):
+        _own(L.w, who, public_links_entitled=False)
+
+    def told(who):
+        return _as(L.w, who, _POLICIES[kind])["reason"]
+    assert told(L.owen) == ("Your account does not include public links. The links you made stay paused, and work "
+                            "again if it does.")
+    assert told(L.mia) == "Your account does not include public links."
+    t = L.w.md.tables[_TABLES[kind]]
+    for ended in ({"revoked": True}, {"revoked": False, "expires_at": datetime.utcnow() - timedelta(hours=1)}):
+        with L.w.engine.begin() as c:
+            c.execute(t.update().where(t.c.id == uuid.UUID(made["id"])).values(**ended))
+        assert told(L.owen) == told(L.mia), ended
+
+
 # --------------------------------------------------------------------------- public links: reminders
 
 @pytest.fixture

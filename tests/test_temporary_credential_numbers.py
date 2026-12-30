@@ -425,10 +425,12 @@ def test_each_link_policy_tells_a_temporary_credential_nothing_of_the_owners_ext
     monkeypatch.setattr(api.note_link_policy, "public_note_links_enabled", lambda blob: True)
     monkeypatch.setattr(api.note_link_policy, "public_file_links_enabled", lambda blob: True)
     monkeypatch.setattr(api.receiver_policy, "public_receivers_enabled", lambda blob: True)
+    for count in ("_publiclink_active_count", "_receiver_active_count"):
+        monkeypatch.setattr(api, count, lambda db, owner_id: 1)
     asked = inspect.unwrap(getattr(api, route))
     said = {who: run_coroutine(asked(current_user=actor, db=db))
             for who, actor in (("owner", ada), ("temporary", _temp_of(ada)))}
-    assert said["owner"]["entitled"] is False and said["owner"]["reason"] == account_limits.PUBLIC_LINKS_REASON
+    assert said["owner"]["entitled"] is False and said["owner"]["reason"] == account_limits.PUBLIC_LINKS_PAUSED
     assert "entitled" not in said["temporary"], "the owner's extra is not the temporary credential's to read"
     assert said["temporary"]["reason"] == "A temporary session cannot make links."
     assert said["temporary"]["tags"] == []

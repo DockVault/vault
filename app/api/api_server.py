@@ -23,7 +23,7 @@ if __name__ == "__main__":
     warnings.filterwarnings("ignore", category=DeprecationWarning, module="__main__")
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Literal, NamedTuple, Optional, Union
+from typing import Any, Callable, Dict, List, Literal, NamedTuple, Optional, Union
 import asyncio
 import base64
 import contextlib
@@ -21580,7 +21580,8 @@ async def get_note_link_policy(
     cap = note_link_policy.public_note_link_user_cap(blob)
     entitled = _publishes_links(db, current_user, blob=blob)
     reason = _link_policy_reason(enabled, entitled, _notes_denied_for_temp(current_user),
-                                 "Public note links are turned off on this deployment.")
+                                 "Public note links are turned off on this deployment.",
+                                 lambda: _publiclink_active_count(db, current_user.id))
     if reason:
         return _without_owners_extra({"enabled": enabled, "user_cap": cap, "tags": [], "entitled": entitled,
                                       "reason": reason}, current_user)
@@ -21608,15 +21609,17 @@ async def get_note_link_policy(
                                  current_user)
 
 
-def _link_policy_reason(enabled: bool, entitled: bool, temporary: bool, switched_off: str) -> Optional[str]:
+def _link_policy_reason(enabled: bool, entitled: bool, temporary: bool, switched_off: str,
+                        active: Callable[[], int] = lambda: 0) -> Optional[str]:
     """Why a link policy answer offers no tag, for the web app to show, or None: the deployment's switch is off
-    (``switched_off``), the caller's account does not include public links, or the caller is a temporary session."""
+    (``switched_off``), the caller's account does not include public links, or the caller is a temporary session.
+    ``active``: how many links the caller has that would work otherwise. Only then they are told that those pause."""
     if not enabled:
         return switched_off
     if temporary:
         return "A temporary session cannot make links."
     if not entitled:
-        return account_limits.PUBLIC_LINKS_REASON
+        return account_limits.PUBLIC_LINKS_PAUSED if active() else account_limits.PUBLIC_LINKS_REASON
     return None
 
 
@@ -22836,7 +22839,8 @@ async def get_public_link_policy(
     cap = note_link_policy.public_note_link_user_cap(blob)
     entitled = _publishes_links(db, current_user, blob=blob)
     reason = _link_policy_reason(enabled, entitled, getattr(current_user, "_is_temp_session", False),
-                                 "Public file links are turned off on this deployment.")
+                                 "Public file links are turned off on this deployment.",
+                                 lambda: _publiclink_active_count(db, current_user.id))
     if reason:
         return _without_owners_extra({"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [],
                                       "entitled": entitled, "reason": reason}, current_user)
@@ -24235,7 +24239,8 @@ async def get_receiver_policy(
     entitled = _publishes_links(db, current_user, blob=blob)
     counted = account_limits.drop_vaults_counted()
     reason = _link_policy_reason(enabled, entitled, getattr(current_user, "_is_temp_session", False),
-                                 "Upload links are turned off on this deployment.")
+                                 "Upload links are turned off on this deployment.",
+                                 lambda: _receiver_active_count(db, current_user.id))
     reason = reason or _no_standard_vault_for_a_link(db, current_user)
     if reason:
         return _without_owners_extra({"enabled": enabled, "user_cap": cap, "remaining": 0, "tags": [],

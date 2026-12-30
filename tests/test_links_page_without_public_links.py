@@ -32,7 +32,8 @@ _FUNCTIONS = ("_el", "_publicLinkHint", "refreshReceiverAvailability", "_askRece
               "_showReceiverCreateControl", "openNoteShare", "_pausedByPlanTip", "_noteLinkCard", "_noteName",
               "renderReceiverVaults", "renderMyReceivers", "_rcEl", "_mbFromBytes", "_mbShown", "_rcExpiryText")
 _CONSTANTS = ("_NOTE_LINK_STATUS_LABEL", "_RC_STATUS_LABEL")
-REASON = "Your account does not include public links. The links you made stay paused, and work again if it does."
+NOT_INCLUDED = "Your account does not include public links."
+REASON = NOT_INCLUDED + " The links you made stay paused, and work again if it does."
 TIP = "Paused: your account does not include public links. It works again if it does."
 
 
@@ -125,7 +126,7 @@ const seen = {};
 seen.may_make = await ask({ enabled: true, tags: [TAG], entitled: true, reason: null });
 seen.not_included = await ask({ enabled: true, tags: [], entitled: false, reason: '""" + REASON + r"""' },
                               { receivers: [{ id: 'r1' }] });
-seen.not_included_none = await ask({ enabled: true, tags: [], entitled: false, reason: '""" + REASON + r"""' },
+seen.not_included_none = await ask({ enabled: true, tags: [], entitled: false, reason: '""" + NOT_INCLUDED + r"""' },
                                    { receivers: [] });
 seen.switched_off_with_links = await ask({ enabled: false, tags: [], entitled: true,
                                            reason: 'Upload links are turned off on this deployment.' },
@@ -143,7 +144,7 @@ out(seen);
     # is nothing on it for them.
     assert got["not_included"] == {"made": False, "nav": "", "newHidden": True, "why": REASON,
                                    "asked": ["GET /receiver-policy", "GET /receivers"], "decided": ["uploadlinks"]}
-    assert got["not_included_none"] == {**got["not_included"], "nav": "none"}
+    assert got["not_included_none"] == {**got["not_included"], "nav": "none", "why": NOT_INCLUDED}
     assert got["switched_off_with_links"]["nav"] == "" and got["switched_off_with_links"]["newHidden"] is True
     assert got["switched_off_with_links"]["asked"] == ["GET /receiver-policy", "GET /receivers"]
     assert got["switched_off_with_links"]["why"] == "Upload links are turned off on this deployment."
