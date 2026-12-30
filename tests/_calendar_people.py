@@ -19,6 +19,8 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from _calendar_page import ROOT, at  # noqa: E402
+from _held_clock import hold, hold_page  # noqa: E402
+from test_calendar_core import ASK, FILLED, NOW  # noqa: E402
 from test_calendar_routes import r  # noqa: E402,F401
 from test_host_accounts import _insert, _person, world  # noqa: E402,F401
 
@@ -198,6 +200,7 @@ class People:
 @pytest.fixture
 def plain(world, monkeypatch):  # noqa: F811
     """The accounts and their keys, with the texts the pages write instead of a test's own."""
+    hold(monkeypatch, NOW, *ASK, *FILLED)
     monkeypatch.setattr(cf, "READY", True)
     monkeypatch.setattr(settings, "settings_locked_keys", "")
     world.key, world.made = {}, {}
@@ -222,6 +225,7 @@ def w(plain):
 
 @pytest.fixture
 def people(r, page):  # noqa: F811
+    hold_page(page, at(*NOW.isoformat().split("T"), "UTC"))
     return at_desks(People(r, page), "https://calendar.test/")
 
 

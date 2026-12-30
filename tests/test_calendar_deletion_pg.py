@@ -23,6 +23,7 @@ set_bare_api_env()
 import test_calendar_core as core  # noqa: E402
 import test_calendar_pg as pg  # noqa: E402
 from _async_run import run_coroutine  # noqa: E402
+from _held_clock import hold  # noqa: E402
 from test_calendar_pg import engine  # noqa: E402,F401
 from app.api import api_server as api, ecc_router  # noqa: E402
 from app.core import calendar as cal, calendar_format as cf, calendar_gone, calendar_retention  # noqa: E402
@@ -43,6 +44,7 @@ def triggers(engine):  # noqa: F811
 
 @pytest.fixture
 def w(engine, triggers, monkeypatch, tmp_path):  # noqa: F811
+    hold(monkeypatch, core.NOW, *core.ASK, *core.FILLED)
     monkeypatch.setattr(cf, "READY", True)
     monkeypatch.setattr(cf, "check_text", core.Toy.check)
     monkeypatch.setattr(cf, "open_event", core.Toy.open)

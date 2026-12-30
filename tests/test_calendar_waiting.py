@@ -21,7 +21,7 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
-def at(monkeypatch):
+def at(w, monkeypatch):  # noqa: F811
     """Sets the clock that says what is still to come."""
     def set_(now):
         monkeypatch.setattr(calendar_read, "datetime", type("Clock", (datetime,), {

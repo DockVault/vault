@@ -11,6 +11,7 @@ import pytest
 from _calendar_page import _answer as page_files
 from _calendar_page import at
 from _calendar_people import ROOT, Failed, People, at_desks, pair, plain, r, w, world  # noqa: F401
+from _held_clock import hold_page
 from playwright.sync_api import expect
 from test_host_accounts import _insert, _person
 
@@ -133,6 +134,7 @@ def _names(world_):
 def people(r, page):  # noqa: F811
     _names(r)
     page.set_viewport_size({"width": 360, "height": 760})
+    hold_page(page, NOW)
     here = at_desks(People(r, page), "https://calendar.test/", page_files)
     for script in MORE:
         page.add_script_tag(path=str(ROOT / script))

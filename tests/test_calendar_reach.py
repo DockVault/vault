@@ -14,7 +14,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 from test_calendar_core import (  # noqa: E402,F401
-    DAY, NINE, PAIRS, POINT, SCOPE, WEEKLY, Toy, _answer, _change, _create, _insert, _leaves, _listed, _me,
+    DAY, NINE, NOW, PAIRS, POINT, SCOPE, WEEKLY, Toy, _answer, _change, _create, _insert, _leaves, _listed, _me,
     _move, _one, _read, _refused, _row, _rows, _save, _seen, _times, _window, _wraps, w, world, wrap_for)
 
 from app.core import calendar as cal  # noqa: E402
@@ -790,7 +790,7 @@ def test_an_event_says_when_it_was_changed_last(w):  # noqa: F811
             db.commit()
         change()
         changed = datetime.fromisoformat(_one(w, w.bob, done.id)["changed_at"].rstrip("Z"))
-        assert abs(changed - datetime.utcnow()) < timedelta(minutes=5)
+        assert timedelta(0) <= changed - NOW < timedelta(minutes=5)
 
 
 def _cancelled(w, id_):  # noqa: F811
@@ -826,7 +826,7 @@ def test_invitations_are_counted_as_they_are_sent(w, monkeypatch):  # noqa: F811
     _create(w, w.cyd, w.dan)                                    # each person's own
     with w.factory() as db:                                     # and the next day begins anew
         db.query(m.CalendarBook).filter(m.CalendarBook.user_id == w.ada).update(
-            {"invited_on": datetime.utcnow().date() - timedelta(days=1)})
+            {"invited_on": NOW.date() - timedelta(days=1)})
         db.commit()
     _create(w, w.ada, w.dan)
 
@@ -843,7 +843,7 @@ def test_one_person_cannot_fill_anothers_calendar(w, monkeypatch):  # noqa: F811
     assert _refused(_create, w, w.ada, w.bob)[1] == "not_invited"
     # What is over waits for no answer; what is still to come this month does.
     with w.factory() as db:
-        now = cal.month_of(datetime.utcnow())
+        now = cal.month_of(NOW)
         db.query(m.CalendarEvent).update({"month_to": now, "month_from": now})
         db.commit()
     assert _refused(_create, w, w.ada, w.bob)[1] == "not_invited"
@@ -964,7 +964,7 @@ def test_the_notes_of_one_person_to_one_event_have_an_end_together(w, monkeypatc
 
 
 def test_no_event_is_longer_farther_or_shorter_than_an_event_can_be(w):  # noqa: F811
-    ahead = datetime.utcnow().year * 100 + 1
+    ahead = NOW.year * 100 + 1
     for wrong, code in (({"times": (), "months": (ahead, ahead + 1100)}, "too_far"),
                         ({"times": (), "months": (ahead - 500, ahead + 600)}, "too_far"),
                         ({"times": ((DAY, DAY, 0),), "all_day": True}, "not_a_time"),

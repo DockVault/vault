@@ -11,12 +11,13 @@ import pytest
 from _calendar_page import _answer as page_files
 from _calendar_page import at
 from _calendar_people import ROOT, People, at_desks, plain, r, w, world  # noqa: F401
+from _held_clock import hold
 from playwright.sync_api import expect
+from test_calendar_core import ASK, FILLED
 from test_host_accounts import _rows as _rows_of
 from test_ui_calendar_window import ANSWER, MORE, _names, _series
 
 from app.core import calendar_format as cf
-from app.core import calendar_read
 from app.core.config import settings
 
 APP = """([name, id]) => {
@@ -126,8 +127,7 @@ class Page:
 @pytest.fixture
 def people(r, page, monkeypatch):  # noqa: F811
     _names(r)
-    monkeypatch.setattr(calendar_read, "datetime", type("Clock", (datetime,), {
-        "utcnow": classmethod(lambda cls: datetime(2027, 3, 1, 6))}))           # the server's clock is the page's
+    hold(monkeypatch, datetime(2027, 3, 1, 6), *ASK, *FILLED)                   # the server's clock is the page's
     page.set_viewport_size({"width": 1280, "height": 900})
     page.clock.set_fixed_time(at("2027-03-01", "08:00") / 1000)
     page.set_default_timeout(6000)

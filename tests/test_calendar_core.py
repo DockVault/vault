@@ -21,6 +21,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from _held_clock import hold  # noqa: E402
 from test_host_accounts import _insert, _person, _rows, world  # noqa: E402,F401
 
 from app.core import calendar as cal  # noqa: E402
@@ -36,6 +37,12 @@ pytestmark = pytest.mark.unit
 
 SCOPE = "deployment"
 KEY = b"k" * 32
+# What the calendar takes for now, whatever day it is: in the modules that ask for the time, and in the columns that
+# fill themselves with it (tests/_held_clock.py).
+NOW = datetime(2026, 12, 21, 12)
+ASK = (cal, look, gone)
+FILLED = (m.CalendarEvent.created_at, m.CalendarPerson.added_at, m.CalendarPastPerson.since,
+          m.CalendarAnswer.answered_at, m.CalendarBook.changed_at)
 DAY = datetime(2027, 3, 1)
 NINE = (DAY + timedelta(hours=9), DAY + timedelta(hours=10), 0)
 WEEKLY = tuple((NINE[0] + timedelta(weeks=n), NINE[1] + timedelta(weeks=n), 0) for n in range(4))
@@ -79,6 +86,7 @@ def wrap_for(person, words="a key", kind=cf.EVENT):
 
 @pytest.fixture
 def w(world, monkeypatch):  # noqa: F811
+    hold(monkeypatch, NOW, *ASK, *FILLED)
     monkeypatch.setattr(cf, "READY", True)
     monkeypatch.setattr(cf, "check_text", Toy.check)
     monkeypatch.setattr(cf, "open_event", Toy.open)

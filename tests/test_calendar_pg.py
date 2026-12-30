@@ -45,6 +45,7 @@ from _bare_api_env import set_bare_api_env
 set_bare_api_env()
 
 import test_calendar_core as core  # noqa: E402
+from _held_clock import hold  # noqa: E402
 from _throwaway_pg import reclaim_stale  # noqa: E402
 from test_deleted_vault_dirs_pg import _retire_trigger_statements  # noqa: E402
 from app.core import calendar as cal  # noqa: E402
@@ -128,6 +129,13 @@ def w(engine, monkeypatch):
     monkeypatch.setattr(cf, "open_note", core.Toy.open)
     monkeypatch.setattr(settings_registry._cache, "rows", {})
     return World(engine)
+
+
+@pytest.fixture(autouse=True)
+def the_calendars_clock(monkeypatch):
+    """For the tests of this file, and not in ``w``: others take that one too, and compare when the calendar wrote
+    something with the database's own clock, which nobody holds (tests/test_kept_calendar_pg.py)."""
+    hold(monkeypatch, core.NOW, *core.ASK, *core.FILLED)
 
 
 def _run(work, out):
@@ -619,7 +627,7 @@ def test_what_waits_is_found_without_the_times_that_are_over_or_are_others(w):
     PostgreSQL may put the two steps into one and work the times out three times: each caught."""
     with w.engine.begin() as c:
         c.execute(text("DELETE FROM calendar_events"))
-    coming = datetime.utcnow().replace(second=0, microsecond=0) + timedelta(days=1)
+    coming = core.NOW + timedelta(days=1)
     mine = core._create(w, w.ada, w.bob, times=((coming, coming + timedelta(hours=1), 0),)).id
     theirs = core._create(w, w.cyd, times=((coming, coming + timedelta(hours=1), 0),)).id
     with w.engine.begin() as c:
