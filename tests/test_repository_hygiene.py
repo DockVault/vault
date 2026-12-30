@@ -125,6 +125,19 @@ def test_tracked_text_contract_is_explicit_and_bytes_are_clean():
     assert not errors, "\n".join(errors)
 
 
+def test_a_library_put_into_the_source_brings_no_list_of_its_authors_tools():
+    """Its package.json is there so that a bill of materials names it (docs/supply-chain-controls.md). With the lists of
+    dependencies left in, GitHub and image scanners read the tools its authors work with as parts of this vault."""
+    manifests = [path for path in _tracked_relative_paths()
+                 if path.name == "package.json" and path.parts[:2] == ("docs", "third-party")]
+    assert len(manifests) >= 13
+    for path in manifests:
+        manifest = json.loads((ROOT / path).read_text(encoding="utf-8"))
+        assert {"name", "version", "license"} <= set(manifest), path
+        assert set(manifest) <= {"name", "version", "description", "author", "authors", "license", "homepage",
+                                 "repository"}, path
+
+
 def test_version_is_exact_ascii_semver_with_one_lf():
     data = (ROOT / "VERSION").read_bytes()
     assert SEMVER_LF.fullmatch(data), (

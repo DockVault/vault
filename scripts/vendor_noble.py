@@ -23,7 +23,8 @@ served file carries its own licence. ``docs/third-party/noble/`` keeps the licen
 records the versions, the integrity values, the bundler's version, and of each bundle its SHA-384 and the packages'
 files it was made from; nothing under ``static/`` but the bundle is added, since every file there is served and listed
 in the signed list of web files. The ``package.json`` of each package in the served bundle is kept there too, in a
-folder of its own: a bill of materials made from the image finds a JavaScript package by that file.
+folder of its own and without its lists of dependencies and scripts: a bill of materials made from the image finds a
+JavaScript package by that file.
 ``tests/test_noble_vendor_js.py`` checks the committed bundles against the record. The same pinned inputs give the
 same bytes, so anyone can run this and compare.
 """
@@ -139,6 +140,18 @@ def notice(licences: dict[str, str]) -> str:
     return body + "\n*/\n"
 
 
+# What is kept of a package's own package.json: what a bill of materials says of it.
+MANIFEST_KEEPS = ("name", "version", "description", "author", "authors", "license", "homepage", "repository")
+
+
+def manifest_of(released: bytes) -> bytes:
+    """A package's package.json without its lists of dependencies and scripts. They name the tools its authors build
+    and test it with; none of them is here, and whoever reads such a list reports their advisories as this vault's."""
+    whole = json.loads(released)
+    kept = {key: whole[key] for key in MANIFEST_KEEPS if key in whole}
+    return (json.dumps(kept, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
 def sha384(data: bytes) -> str:
     return "sha384-" + base64.b64encode(hashlib.sha384(data).digest()).decode("ascii")
 
@@ -177,8 +190,8 @@ def build(local: Path | None) -> dict[Path, bytes]:
             out[bundle["out"]] = (notice({name: licences[name] for name in held}) + built).encode("utf-8")
         for name in packages_of(used["web"]):
             # Below the top level, where the image's build leaves package.json out.
-            out[RECORD_OUT / name.removeprefix("@noble/") / "package.json"] = (
-                work / "node_modules" / name / "package.json").read_bytes()
+            out[RECORD_OUT / name.removeprefix("@noble/") / "package.json"] = manifest_of(
+                (work / "node_modules" / name / "package.json").read_bytes())
     record = {
         "schema": "dockvault-vendored-v1",
         "purpose": "ML-KEM-1024 and SHA-3 for the browser, which not every browser's WebCrypto offers",

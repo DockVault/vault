@@ -35,7 +35,9 @@ proof of a hosted setting.
   without that file fails the audit. That database says nothing of a package that does not exist either, so the npm
   registry has to have each version with the integrity value named there, and a version known to have an advisory has to
   be reported in the same run: one of the package itself where there is one. The audit names the packages of which no
-  release ever had an advisory, as that cannot be shown for them. The bill of materials names the packages from their `package.json` files beside it.
+  release ever had an advisory, as that cannot be shown for them. The bill of materials names the packages from their
+  `package.json` files beside it. Those keep a package's name, version, licence and origin, not the lists of tools its
+  authors build and test it with: none of these is in the vault, and a reader of the lists would report their advisories.
 - The browser's part of LiveKit, for group calls through a media server, is the file LiveKit released, with a comment of
   licences before it. `scripts/vendor_livekit.py` takes it from the pinned npm packages, and with `--check` it makes the
   file again and compares it with the committed one. `docs/third-party/livekit/vendor.json` names the packages the

@@ -17,9 +17,10 @@ another one, or another version, is refused until its pin and licence are added 
 
 ``docs/third-party/livekit/`` keeps the licence files and ``vendor.json``, which records the versions, the integrity
 values, the file's SHA-384 before and after, and what was left out; ``tests/test_livekit_vendor_js.py`` checks the
-committed file against the record. The ``package.json`` of each package is kept there too, in a folder of its own: a
-bill of materials made from the image finds a JavaScript package by that file. The media server's image and this client
-are pinned together and change only in a release of the vault (app/core/media_passage.py reads their messages).
+committed file against the record. The ``package.json`` of each package is kept there too, in a folder of its own and
+without its lists of dependencies and scripts: a bill of materials made from the image finds a JavaScript package by
+that file. The media server's image and this client are pinned together and change only in a release of the vault
+(app/core/media_passage.py reads their messages).
 """
 from __future__ import annotations
 
@@ -137,6 +138,18 @@ def notice(texts: dict[str, str]) -> str:
     return "\n".join(line.replace("*/", "* /") for line in lines).rstrip() + "\n*/\n"
 
 
+# What is kept of a package's own package.json: what a bill of materials says of it.
+MANIFEST_KEEPS = ("name", "version", "description", "author", "authors", "license", "homepage", "repository")
+
+
+def manifest_of(released: bytes) -> bytes:
+    """A package's package.json without its lists of dependencies and scripts. They name the tools its authors build
+    and test it with; none of them is here, and whoever reads such a list reports their advisories as this vault's."""
+    whole = json.loads(released)
+    kept = {key: whole[key] for key in MANIFEST_KEEPS if key in whole}
+    return (json.dumps(kept, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
 def sha384(data: bytes) -> str:
     return "sha384-" + base64.b64encode(hashlib.sha384(data).digest()).decode("ascii")
 
@@ -156,8 +169,7 @@ def make(local: Path | None) -> dict[Path, bytes]:
     out: dict[Path, bytes] = {}
     for name, text in texts.items():
         out[RECORD_OUT / f"LICENSE-{short(name)}"] = text.encode("utf-8")
-        # Some end without a line feed, which every text file of this repository has.
-        out[RECORD_OUT / short(name) / "package.json"] = member(tarballs[name], "package.json").rstrip(b"\n") + b"\n"
+        out[RECORD_OUT / short(name) / "package.json"] = manifest_of(member(tarballs[name], "package.json"))
     released = member(tarballs[CLIENT], TAKEN)
     body = SOURCE_MAP.sub("", released.decode("utf-8")) + "\n"
     out[OUT] = (notice(texts) + body).encode("utf-8")
