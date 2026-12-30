@@ -12,6 +12,8 @@ import subprocess
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import pytest
 import requests
@@ -22,9 +24,6 @@ pytestmark = pytest.mark.integration
 
 DB = os.environ.get("VAULT_DB_CONTAINER", "vault-db")
 TURN_CLASS = 0x5354          # app/core/sign_in_lockout.py _SESSIONS_TURN_LOCK_CLASS (a unit test pins the value there)
-HOLD = 2.5                   # seconds the turn is held: well under the connections' lock_timeout (5 s)
-WAITED = HOLD - 1.0          # what a call that waited for the turn took at least
-QUICK = HOLD - 1.5           # what a call that did not wait took at most
 
 
 def _psql(sql):
@@ -34,20 +33,28 @@ def _psql(sql):
     return out.stdout.strip()
 
 
-def _hold_the_turn(user_id):
-    """A transaction that takes the account's turn and keeps it for HOLD seconds. Returns once the lock is held."""
-    account = str(uuid.UUID(str(user_id)))
-    sql = (f"BEGIN; SELECT pg_advisory_xact_lock({TURN_CLASS}, hashtext('{account}')); "
-           f"SELECT pg_sleep({HOLD}); COMMIT;")
-    holder = subprocess.Popen(["docker", "exec", DB, "psql", "-U", "sftp_user", "-d", "sftp_db", "-tAc", sql],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        if _psql(f"SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid={TURN_CLASS} AND granted") != "0":
-            return holder
+def _turns(which, seconds=30):
+    """Until a session of the database has an account's turn (``which``: "granted") or waits for one ("NOT granted")."""
+    deadline = time.monotonic() + seconds
+    while _psql(f"SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid={TURN_CLASS} AND {which}") == "0":
+        assert time.monotonic() < deadline, f"no turn was ever {which}"
         time.sleep(0.05)
-    holder.kill()
-    pytest.fail("the turn was never taken")
+
+
+@contextmanager
+def _the_turn_held(user_id):
+    """A transaction of the test's own has the account's turn until this ends: no time is set, so nothing here goes by
+    how fast the machine is. A call of the vault waits for it for 5 s at most (the connections' lock_timeout)."""
+    account = str(uuid.UUID(str(user_id)))
+    holder = subprocess.Popen(["docker", "exec", "-i", DB, "psql", "-U", "sftp_user", "-d", "sftp_db", "-tA"],
+                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+    try:
+        holder.stdin.write(f"BEGIN; SELECT pg_advisory_xact_lock({TURN_CLASS}, hashtext('{account}'));\n")
+        holder.stdin.flush()
+        _turns("granted")
+        yield
+    finally:
+        holder.communicate("COMMIT;\n", timeout=30)
 
 
 def _me(token):
@@ -58,12 +65,6 @@ def _extend(token):
     return requests.post(f"{BASE_URL}/auth/session/extend", headers={"Authorization": f"Bearer {token}"}, timeout=30)
 
 
-def _timed(call):
-    began = time.monotonic()
-    answer = call()
-    return answer, time.monotonic() - began
-
-
 def _signed_in(user):
     client = ApiClient()
     client.login(user["_username"], user["_password"])
@@ -71,35 +72,39 @@ def _signed_in(user):
 
 
 def test_a_renewal_waits_for_its_accounts_turn_and_another_accounts_does_not(admin):
+    """Mutations: the renewal takes no turn (never seen waiting); one turn for all accounts (the other's renewal is not
+    answered while the turn is held)."""
     u, v = admin.create_user(role="user"), admin.create_user(role="user")
     try:
         mine, theirs = _signed_in(u), _signed_in(v)
-        holder = _hold_the_turn(u["id"])
-        waited = {}
-        runner = threading.Thread(target=lambda: waited.update(zip(("answer", "took"), _timed(lambda: _extend(mine)))))
-        runner.start()
-        other, took = _timed(lambda: _extend(theirs))
-        assert other.status_code == 200 and took < QUICK, (other.status_code, took)
-        runner.join(timeout=30)
-        holder.wait(timeout=30)
-        assert waited["answer"].status_code == 200, waited["answer"].text
-        assert waited["took"] >= WAITED, waited["took"]
+        with ThreadPoolExecutor(1) as beside:
+            with _the_turn_held(u["id"]):
+                renewal = beside.submit(_extend, mine)
+                _turns("NOT granted")
+                other = _extend(theirs)
+                assert other.status_code == 200, other.text
+                assert not renewal.done(), renewal.result().text
+            renewed = renewal.result(timeout=30)
+        assert renewed.status_code == 200, renewed.text
         # It went through once the turn was free: the new token works and the old one is dead.
-        assert _me(waited["answer"].json()["access_token"]).status_code == 200 and _me(mine).status_code == 401
+        assert _me(renewed.json()["access_token"]).status_code == 200 and _me(mine).status_code == 401
     finally:
         admin.delete_user(u["id"])
         admin.delete_user(v["id"])
 
 
 def test_a_sign_out_everywhere_waits_for_the_same_turn(admin):
+    """Mutation: the sign-out everywhere takes no turn: never seen waiting."""
     u = admin.create_user(role="user")
     try:
         token = _signed_in(u)
-        holder = _hold_the_turn(u["id"])
-        ended, took = _timed(lambda: admin.post(f"/users/{u['id']}/terminate-sessions"))
-        holder.wait(timeout=30)
+        with ThreadPoolExecutor(1) as beside:
+            with _the_turn_held(u["id"]):
+                ending = beside.submit(admin.post, f"/users/{u['id']}/terminate-sessions")
+                _turns("NOT granted")
+                assert not ending.done(), ending.result().text
+            ended = ending.result(timeout=30)
         assert ended.status_code == 200 and ended.json()["terminated_count"] >= 1, ended.text
-        assert took >= WAITED, took
         assert _me(token).status_code == 401
     finally:
         admin.delete_user(u["id"])
