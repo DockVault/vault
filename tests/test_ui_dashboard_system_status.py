@@ -136,15 +136,9 @@ def test_non_admin_does_not_see_system_status(page: Page, admin, role):
     u = admin.create_user(role=role)
     try:
         reqs = _health_requests(page)
-        if role == "external" and personal():
-            # Rooms are pinned off there, so there is no Rooms page to wait for: the page has decided what the account
-            # reaches once it has the rooms' answer, and offers no rooms.
-            with page.expect_response(lambda r: "/rooms/config" in r.url, timeout=15000) as rooms:
-                _login(page, u["_username"], u["_password"])
-            assert rooms.value.ok
-            expect(page.locator("#nav-rooms")).to_be_hidden()
-            _expect_card_hidden(page)
-        elif role == "external":    # given nothing outside rooms, they see the Rooms page alone: no dashboard at all
+        # Given nothing outside rooms, somebody from outside sees the Rooms page alone: no dashboard at all. Where rooms
+        # are off, as the personal profile holds them, that page says so.
+        if role == "external":
             _login(page, u["_username"], u["_password"])
             expect(page.locator("#rooms-section")).to_be_visible(timeout=10000)
             expect(page.locator('.sidebar-item[data-section="dashboard"]')).to_be_hidden()
