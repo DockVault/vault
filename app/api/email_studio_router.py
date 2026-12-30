@@ -1160,11 +1160,12 @@ def _pictures_of(db: Session, body_html: str) -> dict:
         picture = _load_resource(db, rid)
         if picture is None:
             continue
-        size += 4 * -(-len(picture[1]) // 3)
+        size += 4 * -(-len(picture[1]) // 3)        # as text in the message, a third more than the file
         if size > _PREVIEW_INLINE_BUDGET:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"The pictures in this template are larger than {_PREVIEW_INLINE_BUDGET // (1024 * 1024)} MB "
+                detail="The pictures in this template are larger than about "
+                       f"{_PREVIEW_INLINE_BUDGET * 3 // 4 // (1024 * 1024)} MB "
                        "together. Take some out or make them smaller, then send it.")
         found[rid] = picture
     return found

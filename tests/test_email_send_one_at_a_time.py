@@ -92,7 +92,7 @@ def test_pictures_that_are_too_much_for_one_message_are_refused_and_nothing_is_s
     the rest read all the same: caught."""
     pictures, template = mail.make(5 * MB, 5 * MB, 5 * MB // 2, 1000)
     status, said = mail.send(template)
-    assert status == 400 and "larger than 16 MB together" in said["detail"]
+    assert status == 400 and "larger than about 12 MB together" in said["detail"]
     assert _Looks.made == [] and _Looks.taken == []
     assert mail.read == [str(one) for one in pictures[:3]]
     assert not _rows(mail.w, "audit_logs", action="email_template_sent")
