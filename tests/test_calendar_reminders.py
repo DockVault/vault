@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import event
 from test_calendar_core import (  # noqa: F401
     DAY, NINE, SCOPE, WEEKLY, _answer, _change, _create, _me, _move, _row, _save, _times, w)
 from test_host_accounts import _rows, world  # noqa: F401
@@ -744,6 +745,31 @@ def test_many_are_read_in_handfuls_with_a_pause_between_and_each_is_told_once(to
         _event(told, told.bob, told.cyd)
     assert len(told.look(before(10))) == told.count == 9
     assert [len(job.about) for job in told.jobs] == [2, 2, 2, 2, 1] and told.pauses == [rem.SPREAD] * 4
+
+
+def test_what_is_due_is_read_once_and_whoever_says_no_meanwhile_is_not_told(told, monkeypatch):
+    """Mutations: what is due is read again for each handful, a page begins at a wrong row, or nobody asks again: each
+    caught."""
+    monkeypatch.setattr(rem, "HANDFUL", 2)
+    monkeypatch.setattr(rem, "PAGE", 6)
+    ids = [_event(told, told.bob, told.cyd) for _ in range(3)]
+    read = []
+
+    def keep(conn, cursor, statement, parameters, context, many):
+        if "calendar_times" in statement and re.search(r"LIMIT \?( OFFSET \?)?\s*$", statement):
+            read.append(statement)
+    event.listen(told.engine, "before_cursor_execute", keep)
+
+    def pause(_seconds):
+        for id_ in ids:                     # while the first ones are told
+            _answer(told, told.cyd, id_, 1, "no")
+    with monkeypatch.context() as patch:
+        patch.setattr(told, "pauses", SimpleNamespace(append=pause))
+        heard = told.look(before(10))
+    event.remove(told.engine, "before_cursor_execute", keep)
+    assert sorted(who for who, _says in heard if who != "cyd") == ["ada"] * 3 + ["bob"] * 3
+    assert sum(who == "cyd" for who, _says in heard) <= 1, "of the first handful at most"
+    assert len(read) == len(rem.AHEAD) + 1, "nine are two pages"
 
 
 # --------------------------------------------------------------------------- the notice

@@ -33,7 +33,9 @@ Where an event gave the server only its months nobody is reminded.
   another, and what is told before is told to nobody. What fell due meanwhile is told then, once.
 - A vote about to end: those who have no answer to the times it has now are told once, a day before its end, or an hour
   before where it was opened, or changed, less than two days before (votes). In the bell too: it asks for something.
-- Many at once: they are read in handfuls of HANDFUL, with a pause of SPREAD seconds between two while the minute lasts.
+- Many at once: they are told in handfuls of HANDFUL, with a pause of SPREAD seconds between two while the minute lasts.
+  What is due is read PAGE at a time, not anew for each handful; whether a handful is still to be told is asked again
+  right before it is, as somebody may have said no meanwhile (_there_still).
 
 What was looked at last, and since when something is held back, is remembered only to look at less; it decides nothing.
 """
@@ -63,6 +65,7 @@ AFTER_BEGIN = timedelta(minutes=5)
 JUST_SAVED = timedelta(minutes=2)
 OVERLAP = timedelta(minutes=2)
 HANDFUL = 50
+PAGE = 2000
 SPREAD = 2.0
 SPREAD_MOST = 45.0
 # How long the pages of a vault that was restarted take to come back at most (static/js/app.js, the waits between two
@@ -190,19 +193,20 @@ def _those(db, *more):
 
 
 def _in_handfuls(rows) -> Iterable[list]:
-    """``rows`` of _those in order, HANDFUL at a time, each handful asked for when the one before it is done."""
+    """``rows`` of _those in order, HANDFUL at a time. They are read PAGE at a time, each page from the last row of the
+    one before it on."""
     from sqlalchemy import tuple_
     from app.core.models import CalendarPerson, CalendarTime
     order = CalendarTime.starts_at, CalendarPerson.event_id, CalendarPerson.user_id
     after = None
     while True:
-        some = (rows if after is None else rows.filter(tuple_(*order) > tuple_(*after))).order_by(*order).limit(
-            HANDFUL).all()
-        if some:
-            yield some
-        if len(some) < HANDFUL:
+        page = (rows if after is None else rows.filter(tuple_(*order) > tuple_(*after))).order_by(*order).limit(
+            PAGE).all()
+        for n in range(0, len(page), HANDFUL):
+            yield page[n:n + HANDFUL]
+        if len(page) < PAGE:
             return
-        after = some[-1].starts_at, some[-1].event_id, some[-1].user_id
+        after = page[-1].starts_at, page[-1].event_id, page[-1].user_id
 
 
 def due(db, first: datetime, now: datetime) -> Iterable[List[Due]]:
@@ -278,15 +282,20 @@ def _day_there(moment: datetime, zone: ZoneInfo) -> date:
 def still_wanted(db, about: Iterable[Tuple[str, str, int]]) -> Set[str]:
     """Of the people in ``about`` (person, event, which time of it), those who are to be told at this moment: in the
     event, not with a no, at a time at which it still takes place, and with a calendar."""
-    from app.core.models import CalendarPerson, User
-    about = {(person, event, starts) for person, event, starts in about}
+    from app.core.models import User
+    about = {(uuid.UUID(person), uuid.UUID(event), starts) for person, event, starts in about}
     if not about or not on():
         return set()
-    rows, _wanted = _those(db, CalendarPerson.event_id.in_({uuid.UUID(event) for _p, event, _s in about}),
-                           CalendarPerson.user_id.in_({uuid.UUID(person) for person, _e, _s in about}))
-    there = {(str(row.user_id), str(row.event_id), cf.seconds(row.starts_at)) for row in rows}
-    people = {uuid.UUID(person) for person, _event, _starts in about & there}
+    people = {person for person, _event, _starts in _there_still(db, about)}
     return {str(user.id) for user in db.query(User).filter(User.id.in_(people)) if cal.refusal(user) is None}
+
+
+def _there_still(db, about: Set[Tuple[uuid.UUID, uuid.UUID, int]]) -> Set[Tuple[uuid.UUID, uuid.UUID, int]]:
+    """Of ``about`` (person, event, which time of it), what is to be told at this moment, whatever their accounts."""
+    from app.core.models import CalendarPerson
+    rows, _wanted = _those(db, CalendarPerson.event_id.in_({event for _p, event, _s in about}),
+                           CalendarPerson.user_id.in_({person for person, _e, _s in about}))
+    return about & {(row.user_id, row.event_id, cf.seconds(row.starts_at)) for row in rows}
 
 
 # --------------------------------------------------------------------------- telling
@@ -358,6 +367,9 @@ def _claim(db, some: List[Due], first: datetime, now: datetime) -> Claimed:
     else:
         from sqlalchemy.dialects.sqlite import insert
     where = NoticeLedger.user_id, NoticeLedger.dedup_key
+    if mine:
+        there = _there_still(db, {(one.user_id, one.event_id, cf.seconds(one.starts_at)) for one in mine})
+        mine = [one for one in mine if (one.user_id, one.event_id, cf.seconds(one.starts_at)) in there]
 
     def rows(those):
         return insert(NoticeLedger).values([
