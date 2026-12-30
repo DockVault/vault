@@ -19,7 +19,7 @@ graded by static/js/call_quality.js, whose rules are tested apart.
 import pytest
 from playwright.sync_api import expect
 
-from _sent_by_a_page import with_a_word_of, without_random
+from _sent_by_a_page import with_a_word_of
 from test_api_calls import calls_on  # noqa: F401
 from test_api_group_calls import group_calls_on  # noqa: F401
 from test_ui_call_quality import _reading
@@ -125,7 +125,7 @@ PAIR_PICTURE = """() => {
 
 
 def _kept(page, sent, said):
-    page.on("request", lambda r: sent.append(f"{r.url} {without_random(r.post_data)}"))
+    page.on("request", lambda r: sent.append(f"{r.url} {r.post_data or ''}"))
     page.on("console", lambda m: said.append(m.text))
 
 
