@@ -31,7 +31,16 @@ def hold(monkeypatch, now, *where):
         if isinstance(one, ModuleType):
             monkeypatch.setattr(one, "datetime", Held)
         else:
-            monkeypatch.setattr(one.default, "arg", lambda _context: ask())
+            _fill_with(monkeypatch, one.property.columns[0], lambda _context: ask())
+
+
+def _fill_with(monkeypatch, column, answer):
+    """``column`` fills itself with what ``answer`` says. SQLAlchemy keeps that beside the default, from the first row
+    written on. Without a change there a row written before would leave the real clock in place, and one written
+    meanwhile would leave this one to every test that comes after."""
+    kept = column._default_description_tuple
+    monkeypatch.setitem(vars(column), "_default_description_tuple", kept._replace(arg=answer))
+    monkeypatch.setattr(column.default, "arg", answer)
 
 
 def hold_page(page, now):
