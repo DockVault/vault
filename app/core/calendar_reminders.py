@@ -234,10 +234,10 @@ def due(db, first: datetime, now: datetime, waiting: AbstractSet = frozenset()) 
     earlier look found due and nobody has been told yet (_waiting)."""
     from app.core.models import CalendarEvent, CalendarTime
     days = _their_days(db)
+    rows, wanted = _those(db)                      # put together once: that takes longer than most of the reading
     for ahead in AHEAD:
         before = timedelta(minutes=ahead)
         kept = KEPT if before >= A_DAY else LATE + A_DAY
-        rows, wanted = _those(db)
         for some in _in_handfuls(rows.filter(
                 wanted == ahead, CalendarEvent.all_day.is_(False), CalendarTime.starts_at > first + before,
                 CalendarTime.starts_at <= now + before, CalendarTime.starts_at > now - AFTER_BEGIN)):
@@ -246,7 +246,7 @@ def due(db, first: datetime, now: datetime, waiting: AbstractSet = frozenset()) 
                        min(row.starts_at + AFTER_BEGIN, now + kept), row.whole_id, row.starts_at - before,
                        row.starts_at, row.answered)
                    for row in some if _there_in_time(row, row.starts_at - before, waiting)]
-        yield from _whole_days(db, days, ahead, first, now, waiting)
+        yield from _whole_days(rows.filter(wanted == ahead), days, ahead, first, now, waiting)
 
 
 def _there_in_time(row, moment: datetime, waiting: AbstractSet) -> bool:
@@ -277,7 +277,7 @@ def _zone(name: Optional[str]) -> Optional[ZoneInfo]:
         return None
 
 
-def _whole_days(db, days, ahead: int, first: datetime, now: datetime, waiting: AbstractSet) -> Iterable[List[Due]]:
+def _whole_days(rows, days, ahead: int, first: datetime, now: datetime, waiting: AbstractSet) -> Iterable[List[Due]]:
     """A day before is the day before, at the hour they begin to work: 23 or 25 hours, where the clocks change."""
     from app.core.models import CalendarBook, CalendarEvent, CalendarTime
     whole, rest = ahead // 1440, timedelta(minutes=ahead % 1440)
@@ -292,10 +292,9 @@ def _whole_days(db, days, ahead: int, first: datetime, now: datetime, waiting: A
         if moment <= first or day < today:              # a look that comes past midnight: that day is over
             continue
         over = work_begins(today + A_DAY, 0, zone)
-        rows, wanted = _those(db)
         for some in _in_handfuls(rows.filter(
-                wanted == ahead, CalendarEvent.all_day.is_(True), CalendarBook.zone == name,
-                CalendarBook.work_from == minute, CalendarTime.starts_at == datetime(day.year, day.month, day.day))):
+                CalendarEvent.all_day.is_(True), CalendarBook.zone == name, CalendarBook.work_from == minute,
+                CalendarTime.starts_at == datetime(day.year, day.month, day.day))):
             yield [Due(row.user_id, row.event_id, row.starts_at, ahead, in_days((day - today).days), over,
                        row.whole_id, moment, over, row.answered)
                    for row in some if _there_in_time(row, moment, waiting)]
