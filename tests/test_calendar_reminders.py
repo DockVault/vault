@@ -1098,8 +1098,8 @@ def test_whose_event_begins_now_is_not_told_after_those_who_have_time(told, monk
 
 
 def test_a_push_service_that_works_does_not_wait_for_many_that_are_away(told, monkeypatch):
-    """Also where it says no to some at once. Mutation: the others there wait for that behind all who are at a push
-    service that did not fail yet: caught."""
+    """Also where it says no to some at once. Mutation: a push service comes after the others where a device there failed,
+    and a device that failed only after those at its own: caught."""
     _ids, phones = _people_with_a_phone(told, lambda n: False, 86)
     good, no, away = phones[:20], set(phones[20:50]), phones[50:]
     with told.factory() as db:                              # three at each of twelve
