@@ -293,6 +293,43 @@ def test_the_database_picks_the_versions_a_hold_kept_as_the_rule_does(db, people
         db.commit()
 
 
+def test_of_an_event_that_is_shown_as_it_is_no_kept_version_is_looked_at(db, people):  # noqa: F811
+    """Which events a version stands for that a legal hold kept is asked for each month and each calendar of a case. An
+    event that is shown as it is needs none, so its versions are not gone through. Mutation: the versions of every event
+    ranked, and those of events shown as they are left out only then: caught."""
+    from sqlalchemy import event as happens
+    stands, gone = _event(db, people.olga, title="It stands"), _event(db, people.olga, title="It is gone")
+    case = _case(db, people, people.olga)
+    db.add(m.LegalHoldVault(case_id=case.id, vault_id=uuid.uuid4(), placed_by_username="ada", placed_at=AT))
+    db.query(m.ComplianceCaseEvent).update({"since": datetime(2020, 1, 1)})     # before the clock's own now
+    db.commit()
+    for hours in range(1, 6):
+        _again(db, stands, (AT + timedelta(hours=hours), AT + timedelta(hours=hours + 1), 0))
+    _deletes(db, gone)
+    asked = []
+
+    def keep(_conn, _cursor, sql, parameters, *_a):
+        if "held_calendar_events" in sql:
+            asked.append((sql, parameters))
+    happens.listen(db.get_bind(), "before_cursor_execute", keep)
+    try:
+        assert {id_ for _when, id_ in cca.in_view(db, case, people.olga.id, MAY)} == {stands.id, gone.id}
+        assert set(cca.stands_for(db, case, people.olga.id, [stands.id, gone.id])) == {gone.id}
+    finally:
+        happens.remove(db.get_bind(), "before_cursor_execute", keep)
+
+    def parts(node):
+        yield node
+        for one in node.get("Plans", ()):
+            yield from parts(one)
+    looked, cursor = [], db.connection().connection.cursor()
+    for sql, parameters in asked:
+        cursor.execute("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, parameters)
+        looked += [part["Actual Rows"] for part in parts(cursor.fetchone()[0][0]["Plan"])
+                   if part.get("Subplan Name") == "CTE kept"]
+    assert looked and set(looked) == {1}, "of the event that is gone alone"
+
+
 def test_a_month_of_very_many_times_is_picked_by_the_database(db, people):  # noqa: F811
     """What the page takes from the database is a page, whatever there is."""
     from sqlalchemy import event as happens

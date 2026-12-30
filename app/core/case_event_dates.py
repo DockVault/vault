@@ -95,12 +95,19 @@ def _untold(first: datetime, last: datetime, event=None, times=None) -> list:
             event.month_to >= cal.month_of(first)]
 
 
-def _seen(case, person: uuid.UUID):
-    """The ids of the events the case recorded of ``person`` and can show: they are in it, or it is as they left it."""
+def _recorded(case, person: uuid.UUID, ids: Optional[Iterable[uuid.UUID]] = None) -> list:
+    """What the case recorded of ``person`` (of those events, ``ids``)."""
+    from app.core.models import ComplianceCaseEvent as C
+    return [C.case_id == case.id, C.through_id == person, *([C.event_id.in_(list(ids))] if ids is not None else [])]
+
+
+def _seen(case, person: uuid.UUID, ids: Optional[Iterable[uuid.UUID]] = None):
+    """The ids of the events the case recorded of ``person`` (of those, ``ids``) and can show: they are in it, or it is
+    as they left it."""
     from sqlalchemy import or_, select
     from app.core.models import CalendarEvent as E, ComplianceCaseEvent as C
     return select(C.event_id).join(E, E.id == C.event_id).where(
-        C.case_id == case.id, C.through_id == person, or_(C.until.is_(None), C.last_revision >= E.revision))
+        *_recorded(case, person, ids), or_(C.until.is_(None), C.last_revision >= E.revision))
 
 
 # --------------------------------------------------------------------------- what a legal hold kept
@@ -147,18 +154,18 @@ def _theirs_kept(case, person: uuid.UUID) -> tuple:
         and_(~over, exists().where(*_of(KT, K), *_in(KT, *dates))), and_(*_untold(*dates, K, KT))))
 
 
-def _ranked(case, person: uuid.UUID, ids: Optional[Iterable[uuid.UUID]] = None):
-    """Every version a legal hold kept of the events the case recorded of ``person`` (of those, ``ids``): whether it was
-    ``theirs``, and ``inside`` the dates; which it is from the last of its event, of theirs (``of_theirs``) and of those
-    inside (``of_inside``); and how ``many`` are inside."""
+def _ranked(case, person: uuid.UUID, ids: Optional[Iterable[uuid.UUID]] = None, but: tuple = ()):
+    """Every version a legal hold kept of the events the case recorded of ``person`` (of those, ``ids``; none of
+    ``but``, queries of events): whether it was ``theirs``, and ``inside`` the dates; which it is from the last of its
+    event, of theirs (``of_theirs``) and of those inside (``of_inside``); and how ``many`` are inside."""
     from sqlalchemy import case as when_, func, select
     from app.core.models import ComplianceCaseEvent as C, HeldCalendarEvent as K
     theirs, inside = _theirs_kept(case, person)
-    of = [C.case_id == case.id, C.through_id == person, *([C.event_id.in_(list(ids))] if ids is not None else [])]
     # Worked out once for each version, though the ranks below ask for it more than once.
     kept = select(K.id, K.revision, K.kept_at, K.kept_reason, K.month_from, K.month_to, K.all_day,
                   theirs.label("theirs"), inside.label("inside")).where(
-        K.id.in_(select(C.event_id).where(*of))).cte("kept").prefix_with("MATERIALIZED", dialect="postgresql")
+        K.id.in_(select(C.event_id).where(*_recorded(case, person, ids))),
+        *(K.id.notin_(some) for some in but)).cte("kept").prefix_with("MATERIALIZED", dialect="postgresql")
 
     def rank(*beside):
         return func.row_number().over(partition_by=(kept.c.id, *beside),
@@ -174,13 +181,14 @@ def _by_kept(case, person: uuid.UUID, ids: Optional[Iterable[uuid.UUID]] = None)
     ``moved``: the last they saw takes place outside the dates."""
     from sqlalchemy import or_, select
     from app.core.models import CalendarEvent as E, CalendarTime as T
-    seen, dates = _seen(case, person), _dates(case)
-    ranked = _ranked(case, person, ids)
+    seen, dates = _seen(case, person, ids), _dates(case)
+    # Most events are shown as they are. No version of those is looked at: a hold may have kept many times more of them.
+    ranked = _ranked(case, person, ids, but=(
+        select(T.event_id).where(T.event_id.in_(seen), _counts(), *_in(T, *dates)),
+        select(E.id).where(E.id.in_(seen), *_untold(*dates))))
     return select(ranked.c.id, ranked.c.revision, ranked.c.kept_at,
                   or_(ranked.c.id.in_(seen), ranked.c.of_theirs > 1).label("moved")).where(
-        ranked.c.inside, ranked.c.of_inside == 1,
-        ranked.c.id.notin_(select(T.event_id).where(T.event_id.in_(seen), _counts(), *_in(T, *dates))),
-        ranked.c.id.notin_(select(E.id).where(E.id.in_(seen), *_untold(*dates))))
+        ranked.c.inside, ranked.c.of_inside == 1)
 
 
 def _one_of(table, versions):
