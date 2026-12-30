@@ -142,9 +142,10 @@ ADMINISTRATION_PASSKEY_SET_UP = "A passkey is added at the web address; set up a
 #      account's turn or locks its row;
 #   5b. the calendar: the rows of events (calendar_events), a series before what stands for its times and then in
 #      ascending id order, then the account's row, then the person's own calendar (calendar_books; app/core/calendar.py
-#      _held, _turn). A write to the calendar takes the account's row FOR KEY SHARE alone, which waits for none of
-#      the locks of item 4 that leave the row's key free. What takes that row whole, a deletion of the account
-#      (ecc_router.no_key_came_meanwhile, calendar_gone.person_leaves), holds the person's events before it.
+#      _held, hold_all, _turn). Whoever holds what stands for a time of a series holds the series too. A write to the
+#      calendar takes the account's row FOR KEY SHARE alone, which waits for none of the locks of item 4 that leave
+#      the row's key free. What takes that row whole, a deletion of the account (ecc_router.no_key_came_meanwhile,
+#      calendar_gone.person_leaves), holds the person's events before it, those they left too (calendar_gone.hold).
 #      The turn of who is in which event (app/core/kept_calendar.py TURN) comes from both sides: whoever comes into an
 #      event or goes takes it shared after the event's row, by the database's triggers, and a step that writes what a
 #      compliance case covers takes it alone before the events' rows. Those would close a ring, so that step waits for

@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from app.core import after_commit
-from app.core.calendar import CANCELLED, PLANNED, TAKES_PLACE, _off, in_reach, month_of, nudge
+from app.core.calendar import CANCELLED, PLANNED, TAKES_PLACE, _off, hold_all, in_reach, month_of, nudge
 
 
 def _now() -> datetime:
@@ -122,10 +122,13 @@ def key_was_made(db, user_id) -> None:
 
 
 def hold(db, user_id) -> None:
-    """The events of ``user_id``, a series before what stands for its times, as every write here holds them."""
-    from app.core.models import CalendarEvent
-    db.query(CalendarEvent.id).filter(_of(user_id)).order_by(
-        CalendarEvent.series_id.isnot(None), CalendarEvent.id).with_for_update(of=CalendarEvent).all()
+    """The events of ``user_id``, as every write here holds them (calendar.hold_all), and those they are not in any
+    more: what is written down of that goes with the account, the database holds the event for it, and somebody who
+    comes back to one holds it and then wants the account's row."""
+    from sqlalchemy import or_, select
+    from app.core.models import CalendarEvent, CalendarPastPerson
+    hold_all(db, or_(_of(user_id), CalendarEvent.id.in_(
+        select(CalendarPastPerson.event_id).where(CalendarPastPerson.user_id == user_id))))
 
 
 def _cancel(db, whose, now: datetime) -> int:

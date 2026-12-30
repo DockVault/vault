@@ -12,9 +12,10 @@ in their browser and kept as it came; who can open it is app/core/readers.py's t
 text names what its page has just shown.
 
 **One write at a time.** Whoever writes to an event holds its row first, a series' before those of the events that stand
-for its times, then their own account's, then their own calendar's (``_turn``). A change names the revision it began
-from and the hash of the text it saw, and is refused when that is not what there is: nothing written on a second device
-is lost without a word, and nothing is written over what came back with a restored database.
+for its times, then their own account's, then their own calendar's (``_turn``). Whoever holds an event that stands for
+a time of a series holds the series too, and nobody holds an event that is not theirs to write to. A change names the
+revision it began from and the hash of the text it saw, and is refused when that is not what there is: nothing written
+on a second device is lost without a word, and nothing is written over what came back with a restored database.
 
 **A series and its times.** A time is named by the moment it begins. One that has an event of its own is marked in the
 series as well, in its sealed text too; so the series is saved in the request that makes or deletes such an event, and
@@ -276,6 +277,19 @@ def _as_whom(db, user) -> None:
 def _hold(db, id_) -> None:
     from app.core.models import CalendarEvent
     db.query(CalendarEvent.id).filter(CalendarEvent.id == id_).with_for_update(of=CalendarEvent).all()
+
+
+def hold_all(db, which) -> None:
+    """The events that ``which``, a condition on them, is true of, held, and with those that stand for a time of a
+    series the series too: every series before what stands for the times of any, and by their ids. A series that
+    ``which`` is not true of may go with what is held here (calendar_gone.clear), and must not be asked for only
+    then: whoever deletes a series holds it, and wants what stands for its times next."""
+    from sqlalchemy import or_, select
+    from app.core.models import CalendarEvent
+    found, series = (select(column).where(which).correlate(None) for column in (
+        CalendarEvent.id, CalendarEvent.series_id))
+    db.query(CalendarEvent.id).filter(or_(CalendarEvent.id.in_(found), CalendarEvent.id.in_(series))).order_by(
+        CalendarEvent.series_id.isnot(None), CalendarEvent.id).with_for_update(of=CalendarEvent).all()
 
 
 def _turn(db, user):
@@ -919,15 +933,17 @@ def change(db, user, event_id, seen: Seen, save: Save, *, scope: str, drops: Ite
     require(user)
     event, _mine = _held(db, user, event_id, own=True)
     drops, tell = set(drops), set()
-    for id_ in sorted(drops):               # as a deleted account takes them (calendar_gone.hold)
-        _hold(db, id_)
-    off = _off(db, drops, user.id) if drops else []
-    for id_ in sorted(drops):
-        tell |= people_of(db, id_)
-    dropped = db.query(CalendarEvent).filter(CalendarEvent.id.in_(drops), CalendarEvent.series_id == event.id).delete(
-        synchronize_session=False) if drops else 0
-    if dropped != len(drops):
+    # Held: only what stands for a time of this one. A save can name any id, and holds nobody else's event by that.
+    its = [id_ for (id_,) in db.query(CalendarEvent.id).filter(
+        CalendarEvent.series_id == event.id, CalendarEvent.id.in_(drops)).order_by(CalendarEvent.id).with_for_update(
+        of=CalendarEvent)] if drops else []
+    if len(its) != len(drops):
         raise CalendarError(409, CHANGED, "changed")
+    off = _off(db, its, user.id) if its else []
+    for id_ in its:
+        tell |= people_of(db, id_)
+    if its:
+        db.query(CalendarEvent).filter(CalendarEvent.id.in_(its)).delete(synchronize_session=False)
     done = _save_again(db, user, event, _turn(db, user), seen, save, scope=scope)
     done.tell |= tell
     done.news += off
@@ -1275,10 +1291,10 @@ def leave_all(db, user, organiser_id) -> LeftAll:
         CalendarPerson.user_id == user.id, CalendarEvent.made_by == as_id(organiser_id)).order_by(
         CalendarEvent.series_id.isnot(None), CalendarEvent.id)
     ids = [id_ for (id_,) in theirs.with_entities(CalendarEvent.id).limit(MOST_LEFT_AT_ONCE + 1)]
-    # A series before what stands for its times, then by their ids: the order every write here holds them in. An event
-    # for one time of a series that comes with a later request is left with the series all the same (``with_``).
-    events = theirs.filter(CalendarEvent.id.in_(ids[:MOST_LEFT_AT_ONCE])).populate_existing().with_for_update(
-        of=CalendarEvent).all() if ids else []
+    # An event for one time of a series that comes with a later request is left with the series all the same (with_).
+    if ids:
+        hold_all(db, CalendarEvent.id.in_(ids[:MOST_LEFT_AT_ONCE]))
+    events = theirs.filter(CalendarEvent.id.in_(ids[:MOST_LEFT_AT_ONCE])).populate_existing().all() if ids else []
     left, tell = _leave(db, user, events, _left_with(db, user, events)) if events else ([], set())
     db.commit()
     return LeftAll(len(left), len(ids) > MOST_LEFT_AT_ONCE, tell)

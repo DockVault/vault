@@ -408,12 +408,11 @@ def test_a_change_and_an_answer_while_the_organisers_account_goes(w):
     assert (gone, answered) == ("gone", (409, "no_organiser"))
 
 
-@pytest.mark.parametrize("who, stops_at", [("bob", "series"), ("cyd", "first")])
-def test_a_series_takes_its_times_back_while_the_account_of_somebody_in_them_goes(w, monkeypatch, who, stops_at):
-    """Both hold the series first and then what stands for its times, by their ids. bob is in all of them, cyd only in
-    the two events for one time each, which have the lower ids. The account goes while the save holds the series, or the
-    first of the two, and wants the next. Mutations, in how an account's events are held: by the ids alone (bob), the
-    ids the other way round (cyd): the database ends one of the two, each caught."""
+@pytest.mark.parametrize("who", ["bob", "cyd"])
+def test_a_series_takes_its_times_back_while_the_account_of_somebody_in_them_goes(w, monkeypatch, who):
+    """Both hold the series first and then what stands for its times. bob is in all of them, cyd only in the two events
+    for one time each, which have the lower ids. The account goes while the save holds the series and wants the two.
+    Mutation: an account's events held by their ids alone: the database ends one of the two, caught for both."""
     def id_that_begins(with_):
         return uuid.UUID(with_ + uuid.uuid4().hex[1:])
     series, one, two = id_that_begins("f"), id_that_begins("0"), id_that_begins("1")
@@ -421,11 +420,11 @@ def test_a_series_takes_its_times_back_while_the_account_of_somebody_in_them_goe
     for n, id_ in ((1, one), (2, two)):
         core._move(w, w.ada, series, n, w.bob, w.cyd, in_series=[w.bob], id_=id_)
     save = core._save(w, w.ada, w.bob, before="nobody", of=series, times=core.WEEKLY)
-    seen, stop = core._seen(w, series, 3), {"series": series, "first": one}[stops_at]
+    seen = core._seen(w, series, 3)
 
     def pause(hold):
         holds = cal._hold
-        monkeypatch.setattr(cal, "_hold", lambda db, id_: (holds(db, id_), id_ == stop and hold()))
+        monkeypatch.setattr(cal, "_hold", lambda db, id_: (holds(db, id_), id_ == series and hold()))
     saved, gone = _second_waits_for_first(w, lambda db: cal.change(
         db, core._me(db, w.ada), series, seen, save, scope=core.SCOPE, drops=[one, two]),
         _account_goes(w, getattr(w, who)), pause)

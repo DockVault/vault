@@ -753,16 +753,13 @@ def test_an_event_that_stands_for_one_time_of_a_series(w):
     assert _row(w, series).revision == 2 and _row(w, one.id) is not None
 
 
-def test_one_time_goes_back_into_its_series_with_a_save_of_the_series(w, monkeypatch):
+def test_one_time_goes_back_into_its_series_with_a_save_of_the_series(w):
     series, other = _create(w, w.ada, w.bob, times=WEEKLY).id, _create(w, w.ada, w.dan).id
     one = _move(w, w.ada, series, 2, w.cyd, in_series=[w.bob]).id
     assert _refused(_change, w, w.ada, series, 2, w.bob, times=WEEKLY, drops=[one, other]) == (409, "changed")
     assert _refused(_change, w, w.ada, series, 2, w.bob, times=_times(w, series), drops=[one]) == (409, "moved_times")
-    held, hold = [], cal._hold
-    monkeypatch.setattr(cal, "_hold", lambda db, id_: held.append(id_) or hold(db, id_))
-    many = sorted((uuid.uuid4() for _ in range(4)), reverse=True)
-    assert _refused(_change, w, w.ada, series, 2, w.bob, times=WEEKLY, drops=many) == (409, "changed")
-    assert held == [series, *sorted(many)], "in the order in which a deleted account or a new key takes them"
+    many = [uuid.uuid4() for _ in range(4)]
+    assert _refused(_change, w, w.ada, series, 2, w.bob, times=WEEKLY, drops=[one, *many]) == (409, "changed")
     done = _change(w, w.ada, series, 2, w.bob, times=WEEKLY, drops=[one])
     assert done.tell == {str(w.ada), str(w.bob), str(w.cyd)} and _row(w, one) is None and _row(w, other) is not None
     assert [t[2] for t in _one(w, w.bob, series)["times"]] == [0, 0, 0, 0]
