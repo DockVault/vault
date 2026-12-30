@@ -372,13 +372,13 @@ async def calendar_window(first: datetime = Query(alias="from"), last: datetime 
 
 
 @router.get("/calendar/waiting")
-def what_waits(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+async def what_waits(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """What waits for the caller, of what is still to come: ``answers``, invitations they have not answered, and
     ``suggestions``, events of theirs for which somebody suggests another time. Each with how many there are
     (``count``) and the soonest of them as ``id`` and ``tag``."""
-    found = _run(db, current_user, READ_LIMIT, lambda: calendar_read.waiting(db, current_user))
-    return {name: {"count": its.count, "events": [one._asdict() for one in its.events]}
-            for name, its in found.items()}
+    return await _long(db, current_user, READ_LIMIT, calendar_read.waiting_size, lambda: {
+        name: {"count": its.count, "events": [one._asdict() for one in its.events]}
+        for name, its in calendar_read.waiting(db, current_user).items()}, calendar_lists.WAITS)
 
 
 @router.post("/calendar/read")
@@ -591,11 +591,12 @@ def leave_all_events(body: Whose, current_user: User = Depends(get_current_user)
 
 
 @router.get("/calendar/left")
-def events_left(after: Optional[str] = Query(None, max_length=80), current_user: User = Depends(get_current_user),
-                db: Session = Depends(get_db)):
+async def events_left(after: Optional[str] = Query(None, max_length=80),
+                      current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """The events the caller left and can come back to: whose each is, when it began and when they left it, as it was
     then. ``more``: what to send as ``after`` for the rest."""
-    return _run(db, current_user, READ_LIMIT, lambda: calendar_read.left(db, current_user, after, scope=_scope(db)))
+    return await _long(db, current_user, READ_LIMIT, lambda: calendar_read.LEFT_SHOWN * calendar_read.AN_EVENT_LEFT,
+                       lambda: calendar_read.left(db, current_user, after, scope=_scope(db)))
 
 
 @router.get("/calendar/book")

@@ -16,6 +16,7 @@
   * an event made, changed or answered while its organiser's account goes: none stays planned without an organiser;
   * a series and the events for its times are changed while the account of somebody in them goes: both are done;
   * when somebody is busy, read in several parts from more times than one part holds, as offline;
+  * what waits for somebody is found in their own events, by the times of each from a month ago on;
   * two processes look for reminders at once: each person is told once; an account deleted meanwhile is left out, and
     the others with it are told; and a look reads the times of its moment through their index, not every event;
   * a past event whose time to be kept is over goes, with the server's copy of its key, and its id is written down;
@@ -587,6 +588,39 @@ def test_a_look_for_reminders_reads_the_times_of_its_moment(w):
         assert None not in times.values(), "whether one is the first is looked up in the event's own"
         read = [node for node in plan if node.get("Relation Name", "").startswith("calendar_")]
         assert max(node["Actual Rows"] * node["Actual Loops"] for node in read) < 100, plan
+
+
+def test_what_waits_is_found_without_the_times_that_are_over_or_are_others(w):
+    """A series of years has hundreds of times that are over, and everybody else has events too. Of each event that may
+    wait, the times of the last month are read, and the next. Mutations: the times are asked for from the beginning, or
+    PostgreSQL may put the two steps into one and work the times out three times: each caught."""
+    with w.engine.begin() as c:
+        c.execute(text("DELETE FROM calendar_events"))
+    coming = datetime.utcnow().replace(second=0, microsecond=0) + timedelta(days=1)
+    mine = core._create(w, w.ada, w.bob, times=((coming, coming + timedelta(hours=1), 0),)).id
+    theirs = core._create(w, w.cyd, times=((coming, coming + timedelta(hours=1), 0),)).id
+    with w.engine.begin() as c:
+        for id_, name, events in ((mine, "mine", 50), (theirs, "theirs", 100)):
+            its = f"md5('{name}' || n)::uuid"
+            for table, names in (("calendar_events", {"id": its}), ("calendar_people", {"event_id": its}),
+                                 ("calendar_times", {"event_id": its})):
+                _copies(c, id_, table, events, **names)
+            c.execute(text("INSERT INTO calendar_times SELECT e.id, t.starts_at - week * interval '7 days', "
+                           "t.ends_at - week * interval '7 days', 0 FROM calendar_events e JOIN calendar_times t "
+                           "ON t.event_id = e.id, generate_series(1, 399) week WHERE e.organiser_id = :o"),
+                      {"o": w.ada if name == "mine" else w.cyd})
+    with w.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+        c.execute(text("ANALYZE"))
+
+    def look(who, name, count):
+        with w.factory() as db:
+            got = calendar_read.waiting(db, core._me(db, who))[name]
+        assert (got.count, len(got.events)) == (count, min(count, calendar_read.WAITING_SHOWN))
+    for who, name, count in ((w.bob, "answers", 51), (w.ada, "suggestions", 0)):
+        read = [node["Actual Loops"] * (node["Actual Rows"] + node.get("Rows Removed by Filter", 0))
+                for plan in _plans(w, lambda: look(who, name, count)) for node in plan
+                if node.get("Relation Name") == "calendar_times"]
+        assert sum(read) <= 51 * 6, (name, read)
 
 
 def test_when_many_are_busy_is_answered_without_the_rows_of_the_events_of_other_months(w):

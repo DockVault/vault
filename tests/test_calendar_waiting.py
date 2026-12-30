@@ -1,5 +1,6 @@
 """What waits for somebody in their calendar (app/core/calendar_read.py waiting): the invitations they have not
 answered, and the events of theirs for which somebody suggests another time. Of what is still to come, and only that."""
+import json
 import uuid
 from datetime import datetime, timedelta
 
@@ -14,7 +15,7 @@ from test_calendar_core import (  # noqa: E402,F401
 from test_calendar_routes import r  # noqa: E402,F401
 
 from app.core import calendar as cal  # noqa: E402
-from app.core import calendar_read  # noqa: E402
+from app.core import calendar_lists, calendar_read  # noqa: E402
 
 pytestmark = pytest.mark.unit
 
@@ -104,6 +105,15 @@ def test_a_suggestion_waits_for_the_organiser_until_the_time_or_the_answer_is_an
     assert _waits(w, w.ada) == ([], [])
 
 
+def test_what_began_long_ago_and_is_not_over_waits_still(w, at):  # noqa: F811
+    """As long as an event may last."""
+    id_ = _create(w, w.ada, w.bob, times=((NINE[0], NINE[0] + timedelta(days=cal.MOST_DAYS_LONG), 0),)).id
+    at(NINE[0] + timedelta(days=cal.MOST_DAYS_LONG, minutes=-1))
+    assert _waits(w, w.bob) == ([id_], [])
+    at(NINE[0] + timedelta(days=cal.MOST_DAYS_LONG))
+    assert _waits(w, w.bob) == ([], [])
+
+
 def test_the_soonest_come_first_and_all_are_counted(w, monkeypatch):  # noqa: F811
     monkeypatch.setattr(calendar_read, "WAITING_SHOWN", 2)
     days = [tuple(moment + timedelta(days=n) for moment in NINE[:2]) + (0,) for n in range(4)]
@@ -114,6 +124,20 @@ def test_the_soonest_come_first_and_all_are_counted(w, monkeypatch):  # noqa: F8
     assert (got.count, [uuid.UUID(one.id) for one in got.events]) == (5, [first, second])
     monkeypatch.setattr(calendar_read, "WAITING_SHOWN", 5)
     assert _waits(w, w.bob)[0][2:3] + _waits(w, w.bob)[0][-1:] == [third, months], "what tells no day comes last"
+
+
+def test_it_is_said_in_a_line_of_its_own(r, monkeypatch):  # noqa: F811
+    """One at a time, and beside the calendar's long answers."""
+    asked, real = [], calendar_lists.answer
+    monkeypatch.setattr(calendar_lists, "answer", lambda db, account, size, make, line: asked.append(
+        (account, size, line)) or real(db, account, size, make, line))
+    _create(r, r.ada, r.bob)
+    r.counted.clear()
+    status, got = r.ask(r.bob, "GET", "/calendar/waiting")
+    assert status == 200 and got["answers"]["count"] == 1 and r.counted == ["calendar_read"]
+    assert asked == [(r.bob, calendar_read.waiting_size(), calendar_lists.WAITS)]
+    assert calendar_lists.WAITS not in (calendar_lists.ANSWERS, calendar_lists.BUSY)
+    assert len(json.dumps(got)) < calendar_read.waiting_size()
 
 
 def test_a_page_knows_by_the_tag_what_it_has_read_already(r):  # noqa: F811

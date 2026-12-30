@@ -56,6 +56,7 @@ class Line:
 
 ANSWERS = Line("make a calendar answer")
 BUSY = Line("say when people are busy")                  # beside the answers: it may take longer than any of them
+WAITS = Line("say what waits")                           # beside the answers: a page asks after every change
 BROUGHT_IN = Line("bring in events")                     # beside the answers: who looks at a calendar waits for none
 OF_CASES = Line("read a calendar for a case")            # beside the answers: neither waits for the other
 

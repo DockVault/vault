@@ -369,6 +369,24 @@ def test_what_is_written_over_something_has_a_limit_for_the_hour_and_calling_off
     assert window == 3600 and limit < 60 * calendar_router.SAVE_LIMIT[0], "or it would never be met"
 
 
+def test_what_reads_much_waits_for_its_turn(r, monkeypatch):
+    """One at a time (app/core/calendar_lists.py); the others read a handful of rows. Mutation: one of them is a plain
+    route: caught."""
+    id_, lines, real = _made(r, r.bob), [], calendar_lists.answer
+
+    def answer(db, account, size, make, line=None):
+        lines.append(line or calendar_lists.ANSWERS)
+        assert account == r.ada and size >= 0
+        return real(db, account, size, make, line)
+    monkeypatch.setattr(calendar_lists, "answer", answer)
+    for method, path, body in (("GET", MARCH, None), ("POST", "/calendar/read", {"ids": [id_]}),
+                               ("POST", "/calendar/own", {}), ("GET", f"/calendar/events/{id_}/notes", None),
+                               ("GET", "/calendar/left", None), ("GET", "/calendar/waiting", None),
+                               ("POST", "/calendar/busy", {"people": [str(r.bob)], "from": START, "to": START + 60})):
+        assert r.ask(r.ada, method, path, body)[0] == 200, path
+    assert lines == [calendar_lists.ANSWERS] * 5 + [calendar_lists.WAITS, calendar_lists.BUSY]
+
+
 def test_a_flood_and_a_limiter_that_is_away(r):
     r.limiter = "spent"
     assert r.ask(r.ada, "GET", MARCH)[0] == 429 and r.ask(r.ada, "POST", "/calendar/events", _event(r))[0] == 429

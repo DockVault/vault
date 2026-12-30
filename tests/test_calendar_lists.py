@@ -28,7 +28,7 @@ class Session:
 @pytest.fixture(autouse=True)
 def places(monkeypatch):
     """A budget of 100 MiB, all of it free; and nothing left over from another test's event loop."""
-    for line in ("ANSWERS", "BROUGHT_IN"):
+    for line in ("ANSWERS", "WAITS", "BROUGHT_IN"):
         monkeypatch.setattr(lists, line, lists.Line(line))
     made = forms_in_memory.FormsInMemory(100 * lists.MiB, free=lambda: 1000 * lists.MiB)
     monkeypatch.setattr(forms_in_memory, "forms", lambda: made)
@@ -77,9 +77,9 @@ def test_one_is_made_at_a_time_and_accounts_take_turns():
     assert max(most) == 1 and order.index("bob") <= 2 and len(order) == 7 and lists.ANSWERS.of_account == {}
 
 
-def test_who_looks_waits_for_nobody_who_brings_events_in():
+def test_who_looks_waits_for_nobody_who_brings_events_in_or_asks_what_waits():
     async def scene():
-        async with lists.BROUGHT_IN.turn("ada"):
+        async with lists.BROUGHT_IN.turn("ada"), lists.WAITS.turn("ada"):
             return await asyncio.wait_for(lists.answer(Session(), "ada", 10, lambda: {"went": True}), 5)
     assert json.loads(run_coroutine(scene()).body) == {"went": True} and lists.BROUGHT_IN.of_account == {}
 

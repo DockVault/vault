@@ -33,6 +33,7 @@ READ_BYTES = 1024 * 1024            # of one answer; one event always fits
 # What an event takes of an answer, about: itself with its key, and each person, time, answer and note beside its text.
 AN_EVENT, A_PERSON, A_TIME, AN_ANSWER, A_NOTE = 4096, 240, 32, 80, 7168
 A_TAG = 128
+AN_EVENT_LEFT = 512
 AN_ID = 40
 TOO_MANY = "Ask for at most {} at once."
 
@@ -104,34 +105,46 @@ class Waiting(NamedTuple):
     events: List[Tagged]                # the soonest, WAITING_SHOWN at most
 
 
+def waiting_size() -> int:
+    """About how many bytes ``waiting`` takes at the most."""
+    return 2 * (AN_ID + WAITING_SHOWN * A_TAG)
+
+
 def waiting(db, user) -> Dict[str, Waiting]:
     """What still to come waits for ``user``: ``answers``, the events they are invited to and have said nothing to
     since it was asked last; ``suggestions``, their own in which somebody suggests another time. An answer to one time
     of a series counts as one, since they have seen what they are invited to. Nothing waits in what is cancelled, or in
     an event whose organiser has no account any more: nobody would hear the answer."""
-    from sqlalchemy import exists, or_, select
+    from sqlalchemy import and_, exists, func, or_, select
     from app.core.models import CalendarAnswer, CalendarEvent, CalendarPerson, CalendarTime
     require(user)
     now = datetime.utcnow()
-    its = select(CalendarTime.starts_at).where(CalendarTime.event_id == CalendarEvent.id)
-    ahead = its.where(CalendarTime.ends_at > now, CalendarTime.what == 0)
     valid = exists().where(CalendarAnswer.event_id == CalendarEvent.id,
                            CalendarAnswer.revision >= CalendarEvent.asked_revision)
-    soonest = ahead.order_by(CalendarTime.starts_at).limit(1).scalar_subquery()
-    open_ = db.query(CalendarEvent.id, CalendarEvent.revision, CalendarEvent.text_sha384, CalendarEvent.mark,
-                     CalendarEvent.organiser_mark, CalendarPerson.mark.label("mine")).join(
-        CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).filter(
+    # What is still to come began a month ago at most: of a long series, the many times before that are not looked at.
+    soonest = select(CalendarTime.starts_at).where(
+        CalendarTime.event_id == CalendarEvent.id, CalendarTime.what == 0, CalendarTime.ends_at > now,
+        CalendarTime.starts_at > now - timedelta(days=cal.MOST_DAYS_LONG)).order_by(
+        CalendarTime.starts_at).limit(1).scalar_subquery()
+    open_ = select(CalendarEvent.id, CalendarEvent.revision, CalendarEvent.text_sha384, CalendarEvent.mark,
+                   CalendarEvent.organiser_mark, CalendarPerson.mark.label("mine"), soonest.label("soonest")).join(
+        CalendarPerson, CalendarPerson.event_id == CalendarEvent.id).where(
         CalendarPerson.user_id == user.id, CalendarEvent.state != cal.CANCELLED,
-        CalendarEvent.month_to >= month_of(now), or_(ahead.exists(), ~its.exists()))
+        CalendarEvent.month_to >= month_of(now))
     found = {}
-    for name, query in (
-            ("answers", open_.filter(CalendarEvent.organiser_id != user.id,         # and there is one
-                                     ~valid.where(CalendarAnswer.user_id == user.id))),
-            ("suggestions", open_.filter(CalendarEvent.organiser_id == user.id,
-                                         valid.where(CalendarAnswer.suggestion == cal.MADE)))):
-        rows = query.order_by(soonest.is_(None), soonest, CalendarEvent.id).limit(WAITING_SHOWN + 1).all()
-        found[name] = Waiting(len(rows) if len(rows) <= WAITING_SHOWN else query.count(), [
-            Tagged(str(row.id), _words_of_tag(row, row.mine, name == "suggestions")) for row in rows[:WAITING_SHOWN]])
+    for name, whose in (
+            ("answers", and_(CalendarEvent.organiser_id != user.id,                 # and there is one
+                             ~valid.where(CalendarAnswer.user_id == user.id))),
+            ("suggestions", and_(CalendarEvent.organiser_id == user.id,
+                                 valid.where(CalendarAnswer.suggestion == cal.MADE)))):
+        # Worked out for this person's events once, and never for everybody's: PostgreSQL is told to keep the two steps
+        # apart. The count comes with the rows, so nothing is looked through twice.
+        its = open_.where(whose).cte("its").prefix_with("MATERIALIZED", dialect="postgresql")
+        rows = db.execute(select(its, func.count().over().label("all")).where(
+            or_(its.c.soonest.isnot(None), ~exists().where(CalendarTime.event_id == its.c.id))).order_by(
+            its.c.soonest.is_(None), its.c.soonest, its.c.id).limit(WAITING_SHOWN)).all()
+        found[name] = Waiting(rows[0].all if rows else 0, [
+            Tagged(str(row.id), _words_of_tag(row, row.mine, name == "suggestions")) for row in rows])
     return found
 
 
