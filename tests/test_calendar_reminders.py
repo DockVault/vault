@@ -7,7 +7,6 @@ import json
 import queue
 import re
 import threading
-import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event
+
+from _own_names import own_names
 from test_calendar_core import (  # noqa: F401
     DAY, NINE, SCOPE, WEEKLY, _answer, _change, _create, _me, _move, _row, _save, _times, w)
 from test_host_accounts import _person, _rows, world  # noqa: F401
@@ -1867,8 +1868,7 @@ def test_the_loop_looks_at_every_full_minute_and_goes_on_after_an_error(monkeypa
         slept.append(seconds)
         if len(slept) == 5:
             raise asyncio.CancelledError
-    monkeypatch.setattr(rem.asyncio, "sleep", sleep)
-    monkeypatch.setattr(rem.time, "time", lambda: 1_000_000_060.5)
+    own_names(monkeypatch, rem, "asyncio", sleep=sleep)
 
     def look():
         looked.append(1)
@@ -1878,7 +1878,7 @@ def test_the_loop_looks_at_every_full_minute_and_goes_on_after_an_error(monkeypa
     monkeypatch.setattr(rem, "_ending", threading.Event())
     rem._ending.set()                       # an earlier server's
     asked = []
-    monkeypatch.setattr(rem.time, "time", lambda: asked.append(rem._ending.is_set()) or 1_000_000_060.5)
+    own_names(monkeypatch, rem, "time", time=lambda: asked.append(rem._ending.is_set()) or 1_000_000_060.5)
     with pytest.raises(asyncio.CancelledError):
         run_coroutine(rem.run_forever())
     assert not any(asked) and rem._ending.is_set()

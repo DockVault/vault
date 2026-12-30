@@ -11,6 +11,7 @@ import time
 import pytest
 
 from _bare_api_env import set_bare_api_env
+from _own_names import own_names
 
 set_bare_api_env()
 
@@ -35,7 +36,7 @@ def _reset():
 def test_timed_redis_warns_on_a_slow_op_naming_the_function_not_the_key(caplog, monkeypatch):
     # Force the elapsed measurement over the threshold without real time.
     ticks = iter([100.0, 100.0 + G.SLOW_REDIS_OP_SECONDS + 0.2])
-    monkeypatch.setattr(G.time, "monotonic", lambda: next(ticks))
+    own_names(monkeypatch, G, "time", monotonic=lambda: next(ticks))
     with caplog.at_level(logging.WARNING, logger="app.core.redis_guard"):
         out = G.timed_redis("MyThing.touch", lambda: "value-for-key:secret-token")
     assert out == "value-for-key:secret-token"

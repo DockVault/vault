@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from _async_run import run_coroutine
+from _own_names import own_names
 from test_upload_stream_holds_no_connection import (_auth_world, _Pool, _raw, _receiver_world, _Request,
                                                     _StandInSession)
 
@@ -159,7 +160,7 @@ def test_a_folder_is_removed_whole_and_a_link_is_not_followed(tmp_path):
 
 def test_a_thread_that_goes_through_much_rests(monkeypatch):
     rests = []
-    monkeypatch.setattr(upload_pieces.time, "sleep", rests.append)
+    own_names(monkeypatch, upload_pieces, "time", sleep=rests.append)
     monkeypatch.setattr(upload_pieces, "WORK_SECONDS", 0.0)
     assert list(upload_pieces.unhurried(range(7))) == list(range(7)) and len(rests) == 7
 

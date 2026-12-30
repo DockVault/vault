@@ -25,6 +25,7 @@ import _key_loss_worlds as kw
 import pq_registration_reference as pr
 from _async_run import run_coroutine
 from _key_loss_worlds import NOW
+from _own_names import own_names
 
 from app.api import ecc_router, key_loss_routes  # noqa: E402
 from app.core import deployment_profile, hash_slots, key_wrap_reports  # noqa: E402
@@ -344,7 +345,7 @@ def test_a_count_that_does_not_end_in_time_is_none_and_the_vaults_are_all_named(
         kw.key_row(db, vid, me, 1)
         kw.file(db, vid)
     clock = iter([0.0, 1.0, 9.9995, 11.0])
-    monkeypatch.setattr(key_loss.time, "monotonic", lambda: next(clock))
+    own_names(monkeypatch, key_loss, "time", monotonic=lambda: next(clock))
     answer = key_loss._answer(db, me)["vaults"]
     assert [v["files"] for v in answer] == [1, None, None] and all(v["epochs"] == [1] for v in answer)
 

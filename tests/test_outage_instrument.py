@@ -16,6 +16,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 from _async_run import run_coroutine  # the one loop helper; see tests/_async_run.py
+from _own_names import own_names
 
 from app.core import rate_limiter as R
 from app.core import redis_guard as G
@@ -43,7 +44,7 @@ def test_a_slow_limiter_eval_logs_the_warning_naming_the_function_not_the_key(ca
     # Force the elapsed measurement over the threshold without real time (timed_redis reads
     # redis_guard.time.monotonic twice, around the eval).
     ticks = iter([100.0, 100.0 + G.SLOW_REDIS_OP_SECONDS + 0.2])
-    monkeypatch.setattr(G.time, "monotonic", lambda: next(ticks))
+    own_names(monkeypatch, G, "time", monotonic=lambda: next(ticks))
     rl = R.RateLimiter(_SlowEvalRedis())
     with caplog.at_level(logging.WARNING, logger="app.core.redis_guard"):
         rl._sliding_window_check("secret-key:user:42", 5, 10, fail_open=True)

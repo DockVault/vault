@@ -12,6 +12,7 @@ import re
 import pytest
 
 import conftest
+from _own_names import own_names
 
 pytestmark = pytest.mark.unit
 
@@ -76,7 +77,7 @@ def test_wait_out_breaker_cooldown_sleep_is_patchable(monkeypatch):
     # The helper must sleep via the module-level `time` so the offline fast lane can patch it away
     # instead of spending the real ~11 s cooldown. This also is that consumer of the affordance.
     slept = []
-    monkeypatch.setattr(conftest.time, "sleep", lambda s: slept.append(s))
+    own_names(monkeypatch, conftest, "time", sleep=slept.append)
     conftest.wait_out_breaker_cooldown()
     assert slept, "wait_out_breaker_cooldown did not call the module-level time.sleep (not patchable)"
     assert slept[0] >= 10, f"expected a cooldown-length sleep, got {slept}"

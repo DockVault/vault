@@ -16,6 +16,7 @@ import pytest
 
 import _mail_tls_server as certs
 from _bare_api_env import set_bare_api_env
+from _own_names import own_names
 
 pytestmark = pytest.mark.unit
 
@@ -354,9 +355,10 @@ def test_a_server_that_never_starts_tls_holds_a_call_no_longer_than_its_timeout(
 def _addresses(monkeypatch, oc, behaviour):
     """Three addresses for one name, a clock the test owns, and sockets that do what ``behaviour`` says of each
     address: "dead" lets the whole wait go by and fails, "answers" connects at once, a number lets that many
-    seconds go by and fails. Returns the clock and the list of (address, wait given) tries."""
+    seconds go by and fails. All are the module's own names: another thread that connects somewhere meanwhile is not
+    in the list, and costs no time. Returns the clock and the list of (address, wait given) tries."""
     clock = {"now": 1000.0}
-    monkeypatch.setattr(oc.time, "monotonic", lambda: clock["now"])
+    own_names(monkeypatch, oc, "time", monotonic=lambda: clock["now"])
     tried = []
 
     class _Socket:
@@ -381,8 +383,7 @@ def _addresses(monkeypatch, oc, behaviour):
         def close(self):
             pass
     addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (f"203.0.113.{n}", 443)) for n in (1, 2, 3)]
-    monkeypatch.setattr(oc.socket, "getaddrinfo", lambda *a, **k: addresses)
-    monkeypatch.setattr(oc.socket, "socket", _Socket)
+    own_names(monkeypatch, oc, "socket", getaddrinfo=lambda *a, **k: addresses, socket=_Socket)
     return clock, tried
 
 

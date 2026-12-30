@@ -13,6 +13,7 @@ import pytest
 import requests
 
 import conftest
+from _own_names import own_names
 from conftest import (ApiClient, DEFAULT, PERSONAL, PersonalAdminClient, personal_skip_reason,
                       read_deployment_kind, route_is_administration)
 
@@ -607,7 +608,7 @@ def _throttled(retry_after):
 def test_a_sign_in_the_throttle_refuses_as_the_suite_makes_a_person_is_tried_once_more_when_it_would_pass(
         monkeypatch):
     slept = []
-    monkeypatch.setattr(conftest.time, "sleep", slept.append)
+    own_names(monkeypatch, conftest, "time", sleep=slept.append)
 
     class _Person:
         def __init__(self, refusals):
@@ -629,7 +630,7 @@ def test_a_sign_in_the_throttle_refuses_as_the_suite_makes_a_person_is_tried_onc
 
 def test_a_save_of_a_setting_each_process_keeps_a_while_waits_until_the_web_address_has_it(stack, monkeypatch):
     slept = []
-    monkeypatch.setattr(conftest.time, "sleep", slept.append)
+    own_names(monkeypatch, conftest, "time", sleep=slept.append)
     client = _signed_in()
     for body in ({"max_login_attempts": 3}, {"rate_limit_api_default": 5}, {"max_file_size": 9},
                  {"invite_ttl_hours": 72}):
@@ -641,7 +642,7 @@ def test_a_save_of_a_setting_each_process_keeps_a_while_waits_until_the_web_addr
 
 def test_a_refused_save_does_not_wait(stack, monkeypatch):
     slept = []
-    monkeypatch.setattr(conftest.time, "sleep", slept.append)
+    own_names(monkeypatch, conftest, "time", sleep=slept.append)
     client = _signed_in()
     client.put("/settings", json={"max_login_attempts": 3, "refused": True})   # answered 400 there
     assert slept == []
@@ -1325,7 +1326,7 @@ class _Saver:
 
 def test_a_put_back_refused_by_the_limit_the_test_set_waits_it_out_and_tries_again(monkeypatch):
     slept = []
-    monkeypatch.setattr(conftest.time, "sleep", slept.append)
+    own_names(monkeypatch, conftest, "time", sleep=slept.append)
     saver = _Saver([(429, 50), (429, 500), (200, 0)])
     try:
         answer = conftest.put_back_or_stop(saver, {"rate_limit_api_default": 0}, "The policy")
@@ -1337,7 +1338,7 @@ def test_a_put_back_refused_by_the_limit_the_test_set_waits_it_out_and_tries_aga
 
 
 def test_a_put_back_that_cannot_be_made_stops_the_session_naming_what_was_left(monkeypatch):
-    monkeypatch.setattr(conftest.time, "sleep", lambda seconds: None)
+    own_names(monkeypatch, conftest, "time", sleep=lambda seconds: None)
     for answers, tried in (([(429, 5)] * conftest.PUT_BACK_TRIES, conftest.PUT_BACK_TRIES), ([(500, 0)], 1)):
         saver = _Saver(answers)
         with pytest.raises(pytest.exit.Exception) as stopped:

@@ -14,6 +14,7 @@ import pytest
 
 from _async_run import run_coroutine
 from _guarded_server import Server, heard
+from _own_names import own_names
 from app.core import request_guard as rg
 
 pytestmark = pytest.mark.unit
@@ -184,7 +185,8 @@ def test_a_listener_that_the_loop_refuses_leaves_no_file_open(monkeypatch):
                 raise OSError(errno.EADDRNOTAVAIL, "no")
             return await create_server(*args, **kwargs)
         monkeypatch.setattr(loop, "create_server", refuses, raising=False)
-        monkeypatch.setattr(rg.socket, "socket", Copy)
+        for module in (asyncio.base_events, rg):
+            own_names(monkeypatch, module, "socket", socket=Copy)
         try:
             server = await rg._with_door(loop, 8, 2).create_server(asyncio.Protocol, "127.0.0.1", 0)
         finally:

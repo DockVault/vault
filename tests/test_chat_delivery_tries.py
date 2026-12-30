@@ -21,6 +21,7 @@ from _bare_api_env import set_bare_api_env
 
 set_bare_api_env()
 
+from _own_names import own_names  # noqa: E402
 from test_chat_core import _befriend, _files_on, _group, room  # noqa: E402,F401
 from test_chat_references import _stored  # noqa: E402
 from test_host_accounts import _rows, world  # noqa: E402,F401
@@ -128,7 +129,7 @@ def test_the_tries_are_apart(sent, monkeypatch):
     w = sent
     waited = []
     monkeypatch.setattr(chat, "DELIVERY_PAUSES", (0.5, 3.0))
-    monkeypatch.setattr(chat.time, "sleep", waited.append)
+    own_names(monkeypatch, chat, "time", sleep=waited.append)
     _finish_breaks(w, monkeypatch, "before", times=2)
     assert chat.deliver_pending([w.of[w.bob]]) == [w.gid]
     assert waited == [0.5, 3.0] and _there(w, w.bob) == ONCE
