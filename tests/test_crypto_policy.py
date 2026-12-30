@@ -393,7 +393,7 @@ def test_the_env_example_names_what_notes_and_events_brought_and_when_to_take_it
     about = " ".join(text[text.index("# A list written before 0.43.0"):text.index("# CRYPTO_ALLOWED_SUITES=default")]
                      .replace("\n#", " ").split())
     assert re.findall(r"dv-[a-z0-9-]+", about) == list(NOTE_AND_EVENT_SUITES)
-    assert "Add them after the update, and take them out again before going back to 0.42.0" in about
+    assert "Add them after the update, and take them out again before going back to 0.42.1" in about
 
 
 def test_a_later_registry_that_adds_a_preferred_suite_or_raises_the_floor_does_not_stop_the_start(env, monkeypatch):

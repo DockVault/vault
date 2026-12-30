@@ -1,6 +1,6 @@
 """The edge into 0.43.0 (tests/_release_conditions_0_43.py), offline: its queries only read, name exactly what they are
 listed with, and read what the models have and what the release before had; what each text says is what the code does;
-0.42.0 and 0.40.0 refuse to start on the rows of the encrypted notes and of the calendar, and 0.43.0 starts; and the
+0.42.1 and 0.40.0 refuse to start on the rows of the encrypted notes and of the calendar, and 0.43.0 starts; and the
 matrix the release commit makes from this file passes the matrix's own check, the release gate's and this file's, and
 changes nothing the matrix said before."""
 import copy
@@ -58,7 +58,7 @@ def _at(version, path):
 
 
 def _before(path):
-    """The file ``path`` as the release before 0.43.0 has it: 0.42.0's, or until that has a tag the newest one's
+    """The file ``path`` as the release before 0.43.0 has it: 0.42.1's, or until that has a tag the newest one's
     before it."""
     text = _at(rc.SOURCE_FLOOR, path) or _at("0.41.0", path) or _at("0.40.0", path)
     if text is None:
@@ -94,7 +94,7 @@ def vault(monkeypatch):
 
 
 def test_the_rows_listed_are_those_0_43_0_introduced_and_they_stop_a_rollback():
-    """Mutation: a row that asks for 0.42.0, which that release would start on; a row introduced here and not listed; a
+    """Mutation: a row that asks for 0.42.1, which that release would start on; a row introduced here and not listed; a
     query asking for another key: caught."""
     from app.core import rollback_markers as rbm
     assert set(rc.ROW_KEYS) == {key for key in rbm.KEYS if rbm.BY_KEY[key].introduced == rc.INTO}
@@ -103,7 +103,7 @@ def test_the_rows_listed_are_those_0_43_0_introduced_and_they_stop_a_rollback():
         cid = rc.ROW_CONDITION[key]
         assert re.findall(r"WHERE key = '([^']+)'", rc.DETECT[cid]) == [key], cid
         assert rc.condition(cid)["blocks_rollback"] is True
-        assert "0.42.0 refuses to start, as does every older release back to 0.33.1" in rc.SUMMARY[cid], cid
+        assert "0.42.1 refuses to start, as does every older release back to 0.33.1" in rc.SUMMARY[cid], cid
         reason, undo = rbm.texts(key)
         assert f"release before {rc.INTO}" in reason and undo, key
     assert rc.BLOCKS_ROLLBACK == set(rc.ROW_CONDITION.values()) == rc.ON_UPGRADED == set(rc.DETECT)
@@ -112,10 +112,10 @@ def test_the_rows_listed_are_those_0_43_0_introduced_and_they_stop_a_rollback():
 
 
 @pytest.mark.parametrize("keys", [*((key,) for key in rc.ROW_KEYS), rc.ROW_KEYS])
-def test_0_42_0_and_0_40_0_refuse_the_rows_and_0_43_0_starts(vault, monkeypatch, keys):
+def test_0_42_1_and_0_40_0_refuse_the_rows_and_0_43_0_starts(vault, monkeypatch, keys):
     """The check each release makes at its start, given each row as a start of 0.43.0 writes it (what makes its state:
     tests/test_rollback_markers.py). 0.40.0's is asked in its own code too, that of the releases after it where they
-    have a tag. Mutation: any of the rows asking for 0.42.0: caught."""
+    have a tag. Mutation: any of the rows asking for 0.42.1: caught."""
     import dataclasses
 
     from app.core import data_requirements as dr, rollback_markers as rbm
@@ -129,8 +129,8 @@ def test_0_42_0_and_0_40_0_refuse_the_rows_and_0_43_0_starts(vault, monkeypatch,
             rbm.sync(vault, key)
         vault.commit()
     written()
-    checks = [(dr, version) for version in ("0.40.0", "0.41.0", "0.42.0", "0.42.3")]
-    for version in ("0.40.0", "0.41.0", "0.42.0"):
+    checks = [(dr, version) for version in ("0.40.0", "0.41.0", "0.42.1", "0.42.3")]
+    for version in ("0.40.0", "0.41.0", "0.42.1"):
         source = _at(version, "app/core/data_requirements.py")
         assert source or version != "0.40.0", "these tests need the release tags (a full clone with tags)"
         if source:
@@ -149,7 +149,7 @@ def test_0_42_0_and_0_40_0_refuse_the_rows_and_0_43_0_starts(vault, monkeypatch,
     assert found == {rc.ROW_CONDITION[key] for key in keys}
     now[0] = False
     written()
-    assert dr.check(vault.connection(), "0.42.0", allow=False) == [], "a vault that has none of it goes back"
+    assert dr.check(vault.connection(), "0.42.1", allow=False) == [], "a vault that has none of it goes back"
 
 
 # ------------------------------------------------------------------------------ each text says what the code does
@@ -194,7 +194,7 @@ def test_what_a_case_and_the_way_back_need_is_what_the_rows_say():
 
 
 def test_the_suites_named_are_those_a_list_from_before_leaves_out():
-    """A list that named all 0.42.0 could write: 0.43.0 says at the start what it misses, and 0.42.0 refuses a name it
+    """A list that named all 0.42.1 could write: 0.43.0 says at the start what it misses, and 0.42.1 refuses a name it
     does not know. Mutation: a name left out of the text, or one too many: caught."""
     from app.core import crypto_policy as cp
     text = rc.SUMMARY["suites-of-notes-and-events"]
@@ -209,8 +209,8 @@ def test_the_suites_named_are_those_a_list_from_before_leaves_out():
     assert missing == named and cp.allowed_problem(tuple(listed)) is None, "a start is not stopped by it"
     assert cp.allowed_mismatch((*listed, *missing)) is None, "one start names them all"
     assert 'return f"{ALLOWED_SUITES}: {name} is not a suite of the registry"' in _before("app/core/crypto_policy.py")
-    assert "0.42.0 does not start with them" in text
-    assert "take the names 0.43.0 brought out of it first" in rc.SUMMARY["going-back-to-0-42-0"]
+    assert "0.42.1 does not start with them" in text
+    assert "take the names 0.43.0 brought out of it first" in rc.SUMMARY["going-back-to-0-42-1"]
     places = {".env.example": ("A list written before 0.43.0", "=default"),
               "README.md": ("### Upgrading to 0.43.0", "### Upgrading to"),
               "docs/release-notes/0.43.0.md": ("### Before you upgrade", "###")}
@@ -220,14 +220,14 @@ def test_the_suites_named_are_those_a_list_from_before_leaves_out():
 
 
 def test_the_way_back_stops_at_the_suites_the_release_before_does_not_start_on(monkeypatch):
-    """0.42.0 stops its start at a name in CRYPTO_ALLOWED_SUITES that its registry does not have: the host's answer
+    """0.42.1 stops its start at a name in CRYPTO_ALLOWED_SUITES that its registry does not have: the host's answer
     stops the way back and names them, those of a list that has every suite 0.43.0 writes and those nothing writes yet.
     Mutation: a suite of this release left out of NEW_SUITES: caught."""
     from app.core import crypto_policy, data_requirements, host_compliance, rollback_markers
     here, there = (json.loads(text)["suites"]
                    for text in (_text("docs/crypto-suites.json"), _before("docs/crypto-suites.json")))
-    known = {suite["name"] for suite in there} | set(crypto_policy.new_suites(rc.SOURCE_FLOOR))
-    later = {name for release in crypto_policy.NEW_SUITES if release not in (rc.SOURCE_FLOOR, rc.INTO)
+    known = {suite["name"] for suite in there} | set(crypto_policy.new_suites(rc.LINE_BEFORE))
+    later = {name for release in crypto_policy.NEW_SUITES if release not in (rc.LINE_BEFORE, rc.INTO)
              for name in crypto_policy.new_suites(release)}
     new = {suite["name"] for suite in here} - known - later
     assert new == set(crypto_policy.new_suites(rc.INTO))
@@ -240,19 +240,19 @@ def test_the_way_back_stops_at_the_suites_the_release_before_does_not_start_on(m
     vault = types.SimpleNamespace(connection=lambda: None)
     for more in (written, new):
         monkeypatch.setattr(crypto_policy.registry, "resolve", lambda key, more=more: sorted(known | more))
-        (stop,) = host_compliance.downgrade_blockers(vault, "0.42.0")
+        (stop,) = host_compliance.downgrade_blockers(vault, "0.42.1")
         assert more == set(re.findall(r"dv-[a-z0-9-]+", stop["reason"])) and stop["requires_at_least"] == rc.INTO
-        assert "0.42.0 does not know them, and does not start on a list that names them." in stop["reason"]
+        assert "0.42.1 does not know them, and does not start on a list that names them." in stop["reason"]
         assert stop["undo"].startswith("Take them out of that line in .env, or set it to default, then run ")
         assert "call" not in stop["undo"], "calls need none of them"
         # A release that knows them, and one that has no such setting: nothing in the way.
         assert [host_compliance.downgrade_blockers(vault, v) for v in (rc.INTO, "0.38.0")] == [[], []]
-    # 0.41.0 knows those of 0.42.0 as little: all of them are named.
+    # 0.41.0 knows those of 0.42.1 as little: all of them are named.
     (stop,) = host_compliance.downgrade_blockers(vault, "0.41.0")
-    assert new | set(crypto_policy.new_suites(rc.SOURCE_FLOOR)) == set(re.findall(r"dv-[a-z0-9-]+", stop["reason"]))
+    assert new | set(crypto_policy.new_suites(rc.LINE_BEFORE)) == set(re.findall(r"dv-[a-z0-9-]+", stop["reason"]))
     assert stop["requires_at_least"] == rc.INTO
     monkeypatch.setattr(crypto_policy.registry, "resolve", lambda key: sorted(known))
-    assert host_compliance.downgrade_blockers(vault, "0.42.0") == []
+    assert host_compliance.downgrade_blockers(vault, "0.42.1") == []
 
 
 # --------------------------------------------------------------------------- the tool, the conditions and the matrix
@@ -264,7 +264,7 @@ def test_the_tool_goes_back_where_no_row_stands_and_shows_what_to_look_at_before
     assert up["known"] and not up["irreversible"] and up["blocked"] is None and dockvault.backup_reason(up) is None
     assert dockvault.downgrade_refusal(data, rc.INTO, rc.SOURCE_FLOOR) == (False, None)
     down = dockvault.plan_downgrade_path(data, rc.INTO, rc.SOURCE_FLOOR)
-    assert down["known"] and [c["id"] for c in down["conditions"]] == ["going-back-to-0-42-0"]
+    assert down["known"] and [c["id"] for c in down["conditions"]] == ["going-back-to-0-42-1"]
 
 
 def test_every_condition_is_listed_once_and_is_one_the_matrix_takes():
@@ -283,7 +283,7 @@ def test_a_release_made_from_this_file_passes_the_matrix_check_the_gate_and_this
     assert rc.edge_problems(data) == [] == rc.edge_problems(_matrix())
     into = data["edges"][-1]
     assert {k: v for k, v in into.items() if k != "conditions"} == {
-        "from": "0.42.0", "to": "0.43.0", "kind": "direct", "reversible": True, "requires_backup": False}
+        "from": "0.42.1", "to": "0.43.0", "kind": "direct", "reversible": True, "requires_backup": False}
     path = tmp_path / "upgrade-matrix.json"
     path.write_bytes(_script("matrix_sync").render(data))
     reason, checked = _script("release_gate")._check_upgrade_matrix(
@@ -308,7 +308,8 @@ def test_the_release_changes_nothing_the_matrix_said_before():
 @pytest.mark.parametrize("change, found", [
     (lambda e: e.update(reversible=False), "has reversible False"),
     (lambda e: e.update(requires_backup=True), "has requires_backup True"),
-    (lambda e: e.update(**{"from": "0.41.0"}), "skips 0.42.0"),
+    (lambda e: e.update(**{"from": "0.41.0"}), "skips 0.42.1"),
+    (lambda e: e.update(**{"from": "0.42.0"}), "skips 0.42.1"),
     (lambda e: e.update(kind="blocked", reason="x"), "no edge that can be taken goes into 0.43.0"),
     (lambda e: e["conditions"].pop(), "lists the conditions"),
     (lambda e: e["conditions"][1].pop("blocks_rollback"), "another text, query or flag"),

@@ -904,7 +904,7 @@ def test_a_calendar_a_hold_kept_keeps_an_earlier_release_from_starting_after_its
     rows = _rows(make)
     assert rbm.CASE_EVENTS not in rows and rows[rbm.KEPT_EVENTS] == ("0.43.0", *rbm.texts(rbm.KEPT_EVENTS))
     with pytest.raises(dr.NewerDataRefusal):
-        dr.check(db.connection(), "0.42.0", allow=False)
+        dr.check(db.connection(), "0.42.1", allow=False)
     db.query(model).delete(synchronize_session=False)       # the listener notes a deletion of kept rows
     db.commit()
     assert rbm.KEPT_EVENTS not in _rows(make)
@@ -929,14 +929,14 @@ def test_an_event_in_the_calendar_keeps_an_earlier_release_from_starting_until_t
     db.commit()
     assert _rows(make)[rbm.EVENTS] == ("0.43.0", *rbm.texts(rbm.EVENTS))
     with pytest.raises(dr.NewerDataRefusal):
-        dr.check(db.connection(), "0.42.0", allow=False)
+        dr.check(db.connection(), "0.42.1", allow=False)
     db.delete(first)
     db.commit()
     assert rbm.EVENTS in _rows(make)
     db.query(m.CalendarEvent).filter(m.CalendarEvent.id == second.id).delete(synchronize_session=False)
     db.commit()
     assert rbm.EVENTS not in _rows(make)
-    dr.check(db.connection(), "0.42.0", allow=False)
+    dr.check(db.connection(), "0.42.1", allow=False)
 
 
 def _filler(column):
@@ -956,7 +956,7 @@ def _filler(column):
 
 @pytest.mark.parametrize("row,kinds,running,before", [
     (rbm.CASE_CHATS, ("room_chats", "person_chats"), "0.40.0", "0.39.1"),
-    (rbm.CASE_EVENTS, ("person_events", "person_events"), "0.43.0", "0.42.0")])
+    (rbm.CASE_EVENTS, ("person_events", "person_events"), "0.43.0", "0.42.1")])
 def test_a_case_asking_for_chats_or_calendars_keeps_an_earlier_release_from_starting_until_it_is_closed(
         make, monkeypatch, row, kinds, running, before):
     """A case that asks for chats, or for a calendar, and is not closed holds its row: approved or held on a release

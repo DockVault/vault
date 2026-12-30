@@ -719,7 +719,7 @@ def test_a_deletion_by_another_path_during_an_approval_waits_for_its_hold_and_is
     assert _rows(w, table, id_), _kept(w, id_)
 
 
-def _unmet(w, version="0.42.0"):
+def _unmet(w, version="0.42.1"):
     with w.engine.connect() as c:
         return {r.key for r in dr.unmet(dr.read_requirements(c), version)}
 
@@ -746,7 +746,7 @@ def test_a_hold_on_a_calendar_keeps_an_earlier_release_from_starting_until_the_l
         assert _kept(w, id_)["held_calendar_events"] == 1
     with w.engine.connect() as c:
         with pytest.raises(dr.NewerDataRefusal) as refused:
-            dr.check(c, "0.42.0", allow=False)
+            dr.check(c, "0.42.1", allow=False)
         assert rbm.CASE_EVENTS in str(refused.value)
     released = datetime.utcnow()
     with w.factory() as db:
@@ -758,7 +758,7 @@ def test_a_hold_on_a_calendar_keeps_an_earlier_release_from_starting_until_the_l
     assert rbm.CASE_EVENTS not in unmet and rbm.KEPT_EVENTS in unmet
     with w.engine.connect() as c:
         with pytest.raises(dr.NewerDataRefusal) as refused:
-            dr.check(c, "0.42.0", allow=False)
+            dr.check(c, "0.42.1", allow=False)
         assert rbm.texts(rbm.KEPT_EVENTS)[0] in str(refused.value)
     after = released + timedelta(days=31)
     turns = iter((True, False))

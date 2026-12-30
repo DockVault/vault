@@ -1172,10 +1172,10 @@ able to do.
   `dv-wrap-answer-p384-gcm-v4`, `dv-wrap-book-p384-gcm-v4`, `dv-wrap-roster-p384-gcm-v4`,
   `dv-wrap-notecopy-p384-gcm-v4` and `dv-seal-item-key-v1`. Until then notes and events work, and the log has a
   line about it at each start.
-- **To go back to 0.42.0, these have to go first:** every event in the calendar, every note that only its owner can
+- **To go back to 0.42.1, these have to go first:** every event in the calendar, every note that only its owner can
   read, or only they and whoever they sent it to, every open compliance case that asks for a calendar, and what a
   legal hold kept of one. Then start 0.43.0 once more, take the eight names out of `CRYPTO_ALLOWED_SUITES`, and run
-  `python dockvault.py update --tag v0.42.0`. It names what is still there.
+  `python dockvault.py update --tag v0.42.1`. It names what is still there.
 
 How each of them goes, and what to do if you cannot wait, is under "Going back" in the [release
 notes](docs/release-notes/0.43.0.md).

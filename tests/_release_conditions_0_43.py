@@ -5,17 +5,17 @@ docs/upgrade-matrix.json; until then they live here, so the tests can check each
 release before and against the code it describes, and check the release commit's matrix against this file
 (tests/test_release_conditions_0_43.py).
 
-What 0.42.0 cannot read, or would do nothing for, is kept as four rows of data_requirements
+What 0.42.1 cannot read, or would do nothing for, is kept as four rows of data_requirements
 (app/core/rollback_markers.py): older-releases-refuse-encrypted-notes, while somebody has an encrypted note;
 cases-asking-for-calendars, while a compliance case that is not closed asks for one; calendars-kept-by-legal-holds,
-while what a hold kept of a calendar waits for its purge; and events-in-the-calendar, while there is an event. 0.42.0
+while what a hold kept of a calendar waits for its purge; and events-in-the-calendar, while there is an event. 0.42.1
 refuses to start on each, and so does every older one back to 0.33.1 (app/core/data_requirements.py, unmet).
 dockvault.py update asks the running vault for them and refuses to go back unless --force-downgrade is given. The first
 four conditions say so (blocks_rollback). The rows of version-3 wraps ask for a later release and are that one's to
 list.
 
 reversible is true: a vault where nobody made an event or encrypted a note goes back as it is, and where a row stands
-the vault itself stops the way back and says why. requires_backup is false: the update alone writes nothing 0.42.0
+the vault itself stops the way back and says why. requires_backup is false: the update alone writes nothing 0.42.1
 cannot read.
 
 The tool shows on the way back only the conditions whose text begins "Going back" (plan_downgrade_path): the fifth. The
@@ -30,13 +30,16 @@ import _release_conditions_0_42 as the_release_before
 from _later_advisories import without_later_advisories
 
 INTO = "0.43.0"
-# Every edge into INTO leaves from SOURCE_FLOOR or later: 0.42.0, the release 0.43.0 is built on.
-SOURCE_FLOOR = "0.42.0"
+# Every edge into INTO leaves from SOURCE_FLOOR or later: 0.42.1, the release 0.43.0 is built on. 0.42.0 is the same
+# release, tagged and not published, and goes through it.
+SOURCE_FLOOR = the_release_before.PUBLISHED_AS
+# What the code calls that line's release: its rows and suites name 0.42.0.
+LINE_BEFORE = the_release_before.INTO
 # The edge's own fields: a direct step that can be taken back while no row stands.
 EDGE = {"from": SOURCE_FLOOR, "to": INTO, "kind": "direct", "reversible": True, "requires_backup": False}
 SCHEMA_VERSION = 3
 
-# The rows a 0.43.0 database may hold that 0.42.0 refuses to start on and that 0.43.0 introduced
+# The rows a 0.43.0 database may hold that 0.42.1 refuses to start on and that 0.43.0 introduced
 # (app/core/rollback_markers.py, KEYS), each with the condition that lists it.
 ROW_CONDITION = {"older-releases-refuse-encrypted-notes": "older-releases-refuse-encrypted-notes",
                  "cases-asking-for-calendars": "older-releases-refuse-cases-with-calendars",
@@ -51,30 +54,30 @@ SUMMARY = {
     "older-releases-refuse-encrypted-notes": (
         "From 0.43.0 people can have their notes encrypted in their browser, once an administrator offers it "
         "(Encrypted notes in Settings, Accounts & Access, or NOTES_ENCRYPTION=offer in .env; off after an update). "
-        "While an encrypted note exists, the table data_requirements records it: 0.42.0 refuses to start, as does "
+        "While an encrypted note exists, the table data_requirements records it: 0.42.1 refuses to start, as does "
         "every older release back to 0.33.1, since it cannot show the note. To go back, each person turns the "
         "encryption of their notes off, on the page of their encryption key, or deletes them, and adds the encrypted "
         "notes that were sent to them to their own so that administrators can read them, or deletes those. The check "
         "lists the record."),
     "older-releases-refuse-cases-with-calendars": (
         "While a compliance case that is not closed asks for somebody's calendar, the table data_requirements records "
-        "it: 0.42.0 refuses to start, as does every older release back to 0.33.1, because it would record none of the "
+        "it: 0.42.1 refuses to start, as does every older release back to 0.33.1, because it would record none of the "
         "events the case covers. To go back, narrow each such case to leave its calendars out, or close it, and start "
         "0.43.0 once. Closing a case releases its legal hold. The check lists the record."),
     "older-releases-refuse-kept-calendars": (
         "What a legal hold kept of a calendar is purged COMPLIANCE_HOLD_PURGE_DELAY_DAYS after the hold's release. "
-        "Until then the table data_requirements records it: 0.42.0 refuses to start, as does every older release back "
+        "Until then the table data_requirements records it: 0.42.1 refuses to start, as does every older release back "
         "to 0.33.1, because it would keep it past that date. Nothing but the purge ends this. The check lists the "
         "record."),
     "older-releases-refuse-events": (
-        "While there is an event in the calendar, the table data_requirements records it: 0.42.0 refuses to start, as "
+        "While there is an event in the calendar, the table data_requirements records it: 0.42.1 refuses to start, as "
         "does every older release back to 0.33.1, because nobody would see their events there or be reminded of them. "
-        "To go back, everybody deletes the events they made. ALLOW_START_ON_NEWER_DATA=true starts 0.42.0 all the "
+        "To go back, everybody deletes the events they made. ALLOW_START_ON_NEWER_DATA=true starts 0.42.1 all the "
         "same: the events are kept, and are there again after the next update. The check lists the record."),
-    "going-back-to-0-42-0": (
+    "going-back-to-0-42-1": (
         "Going back, while there is no event in the calendar and no encrypted note: run python dockvault.py update "
-        "--tag v0.42.0. Where CRYPTO_ALLOWED_SUITES in .env is a list, take the names 0.43.0 brought out of it first: "
-        "0.42.0 does not start with a name it does not know. A public link to a copy of an encrypted note shows two "
+        "--tag v0.42.1. Where CRYPTO_ALLOWED_SUITES in .env is a list, take the names 0.43.0 brought out of it first: "
+        "0.42.1 does not start with a name it does not know. A public link to a copy of an encrypted note shows two "
         "lines there in place of the note. The names of people's kinds of event and their working hours stay in the "
         "database, unread, and are there again after the next update."),
     "calendar-from-the-first-start": (
@@ -93,11 +96,11 @@ SUMMARY = {
         "also names dv-wrap-note-p384-gcm-v4, dv-wrap-notelink-p384-gcm-v4, dv-wrap-event-p384-gcm-v4, "
         "dv-wrap-answer-p384-gcm-v4, dv-wrap-book-p384-gcm-v4, dv-wrap-roster-p384-gcm-v4, "
         "dv-wrap-notecopy-p384-gcm-v4 and dv-seal-item-key-v1. Notes and events work all the same. Add them after "
-        "the update: 0.42.0 does not start with them. Without the line, or with default, there is nothing to do."),
+        "the update: 0.42.1 does not start with them. Without the line, or with default, there is nothing to do."),
 }
 
 # Every condition of 0.43.0, in the order the release commit writes them on the edge.
-CONDITIONS = (*ROW_CONDITION.values(), "going-back-to-0-42-0", "calendar-from-the-first-start",
+CONDITIONS = (*ROW_CONDITION.values(), "going-back-to-0-42-1", "calendar-from-the-first-start",
               "cases-from-before-cover-no-calendar", "suites-of-notes-and-events")
 # The conditions whose rows stop the upgraded deployment going back across the edge.
 BLOCKS_ROLLBACK = set(ROW_CONDITION.values())
@@ -157,8 +160,7 @@ def edge_problems(matrix: dict) -> list:
 
 def before_the_release(matrix: dict) -> dict:
     """A copy of ``matrix`` without INTO: every release from INTO on, every edge to or from one, every line from
-    INTO's on, and every advisory fixed from INTO on with each reference to it, taken out. A matrix that does not
-    declare SOURCE_FLOOR yet gets it as its own release commit makes it (_release_conditions_0_42.py)."""
+    INTO's on, and every advisory fixed from INTO on with each reference to it, taken out."""
     out = copy.deepcopy(matrix)
     floor = _version_key(INTO)
     out["versions"] = {v: entry for v, entry in out["versions"].items() if _version_key(v) < floor}
@@ -166,7 +168,7 @@ def before_the_release(matrix: dict) -> dict:
     out["lines"] = {line: dict(entry) for line, entry in out.get("lines", {}).items()
                     if _version_key(line + ".0") < floor}
     without_later_advisories(out, INTO)
-    return out if SOURCE_FLOOR in out["versions"] else the_release_before.with_the_release(out)
+    return out
 
 
 def newest_below(matrix: dict) -> str:
