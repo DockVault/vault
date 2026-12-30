@@ -282,6 +282,22 @@ def _notes_encryption(db, user, blob):
     return _on(note_encryption_settings.offered())
 
 
+def _left_to_administrators(*keys) -> str:
+    """Nobody is told to choose what the deployment has fixed (SETTINGS_LOCKED_KEYS, or its profile)."""
+    return ABSENT if any(registry.is_locked(registry.spec_for(key)) for key in keys) else ON
+
+
+def _notes_encryption_choice(db, user, blob):
+    from app.core import note_encryption_settings
+    return _left_to_administrators(note_encryption_settings.KEY)
+
+
+def _person_card_choice(db, user, blob):
+    """What a person's card shows to others: the full name, the email address and the phone number."""
+    from app.core import person_card_settings as card
+    return _left_to_administrators(card.FULL_NAME, card.EMAIL, card.PHONE)
+
+
 def _on_demand(db, user, blob):
     from app.core import surfaces
     return _on(surfaces.deployment_mode() == surfaces.ON_DEMAND)
@@ -294,7 +310,8 @@ FEATURES: dict[str, Callable] = {
     "administration-on-demand": _on_demand, "post-quantum-key": _post_quantum_key,
     "zero-knowledge": _zero_knowledge, "passkey-offer": _passkey_offer,
     "calendar": _calendar, "calendar-choice": _calendar_choice, "calendar-readers": _calendar_readers,
-    "notes-encryption": _notes_encryption,
+    "notes-encryption": _notes_encryption, "notes-encryption-choice": _notes_encryption_choice,
+    "person-card-choice": _person_card_choice,
 }
 
 

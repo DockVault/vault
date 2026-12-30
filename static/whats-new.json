@@ -71,6 +71,7 @@
           "text": "Turn on Encrypted notes, and each person can choose it for their own. You can no longer read those notes then, and neither can a compliance case.",
           "picture": "notes-rule",
           "for": "administrators",
+          "needs": ["notes-encryption-choice"],
           "target": "setting-notes"
         },
         {
@@ -250,7 +251,7 @@
           "text": "A person's card shows a full name and an email address, and no phone number, until you choose otherwise. The switch for photos stands beside them.",
           "picture": "switches",
           "for": "administrators",
-          "needs": ["directory"],
+          "needs": ["directory", "person-card-choice"],
           "target": "setting-people-see"
         },
         {

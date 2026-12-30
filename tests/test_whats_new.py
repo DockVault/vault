@@ -454,6 +454,13 @@ PASSKEY_OFFER = ("enabled", "offers", "passkeys_can_be_made")
       for no, locked, profile, state in ((None, "", "standard", ON), (NO, "", "standard", OFF),
                                          (None, "calendar_readers", "standard", ABSENT),
                                          (None, "", "personal", ABSENT))],
+    *[(name, [(config.settings, "settings_locked_keys", locked), (config.settings, "deployment_profile", profile)],
+       {}, state)
+      for name, locked, profile, state in (
+          ("notes-encryption-choice", "", "standard", ON),
+          ("notes-encryption-choice", "notes_encryption", "standard", ABSENT),
+          ("person-card-choice", "", "standard", ON), ("person-card-choice", "people_see_phone", "standard", ABSENT),
+          ("person-card-choice", "*", "standard", ABSENT), ("person-card-choice", "", "personal", ABSENT))],
     ("notes-encryption", [(note_encryption_settings, "offered", lambda: True)], {}, ON),
     ("notes-encryption", [(note_encryption_settings, "offered", lambda: False)], {}, OFF),
     *[("passkey-offer", [(webauthn_settings, name, lambda on=name != missing: on) for name in PASSKEY_OFFER], {},
