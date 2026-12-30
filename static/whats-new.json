@@ -3,8 +3,8 @@
   "versions": [
     {
       "version": "0.43.0",
-      "name": "A calendar and notes of your own",
-      "name_says": ["calendar", "own-notes"],
+      "name": "A calendar for everybody here",
+      "name_says": ["calendar"],
       "plain_name": "What changed for you",
       "highlights": [
         {
