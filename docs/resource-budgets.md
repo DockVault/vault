@@ -1266,10 +1266,9 @@ is a state an earlier version printed a confident table for.
 
 ## Reminders of events
 
-Once a minute one process looks which events begin so soon that somebody wants to be told. With 500 people reminded of
-events in the same minute, on a vault in 512 MiB, a sign-in meanwhile took 84 ms (half of them) and 369 ms at most,
-against 85 and 270 ms with nothing due. The container held 247 MiB at most, against 238. The first notice went out after
-0.3 seconds and the last after 21: they are spread over the minute on purpose, and have threads of their own.
+Once a minute one process looks which events begin so soon that somebody wants to be told. The notices are spread over
+the minute on purpose, 50 people at a time with two seconds between, and have threads of their own. So where 500 people
+are reminded of events in the same minute, the last of them hears within half a minute, if their push services answer.
 
 **A reminder is told at one place at least, and nowhere twice.** What a person is to be told is written down first, and
 with it that nobody knows yet that they were told. That second mark goes once a page in front of the person has shown
@@ -1278,8 +1277,8 @@ each minute offers the reminder again to the person's pages and devices, with th
 hour after its moment, and no later than five minutes after the event has begun. Where a device's push service did not
 take the notice the mark comes back, and that device is asked again, but no device that has got it. What a page has
 shown to somebody it does not show a second time, also after it was loaded anew. What stood there while nobody was at
-the page does not count as told: it is shown again once they are back. A web server that ends tells nobody anything
-more, and one that starts waits 65 seconds before its first look, so that the pages it had are back by then.
+the page does not count as told: it is shown again once they are back. A web server that ends goes on telling people for
+a few seconds, and one that starts waits 65 seconds before its first look, so that the pages it had are back by then.
 
 A reminder is lost where
 
@@ -1289,10 +1288,12 @@ A reminder is lost where
 - a device's push service did not take the notice, and the database cannot be reached for the next quarter of a minute:
   the mark then stays aside. It is tried four times to bring it back;
 - the push service did not take it for the person's only device at any look of all that time, or asked the vault to wait
-  longer for that device (429) than there was time. Every look asks each device once;
-- the person's only device had no turn in all that time, because very many devices at the same push service did not
-  answer, for the first time, in those same minutes. People at other push services do not wait for them, and a device
-  that did not answer before comes after everybody else's;
+  longer for that device (429) than there was time. A look asks each device once at most;
+- the person's only device had no turn in all that time, because very many devices whose events begin as soon or sooner
+  did not answer in those same minutes. A device that did not take its last reminder comes after the others, so this
+  concerns above all those that failed for the first time, and people whose own device failed a little before;
+- the web server was stopped before the person's device had its turn, and the first look after the next start came more
+  than five minutes after the event had begun;
 - no web server ran at the moment it was due, nor in the hour after it, or the event began more than five minutes
   before the next look;
 - in all that time no page was in front of the person, and none of their devices gets notices or could be reached;

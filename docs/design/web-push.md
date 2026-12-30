@@ -157,13 +157,16 @@ Whose turn it is: a push service that cannot be reached, and a device it does no
 as a send may take (8 seconds), while many people wait. So this lane is no plain queue. Whenever one of its four threads
 is free, it is chosen anew whom it asks next (`push_notices._Lines`):
 
-- Each push service (its host) has a line of its own. Next is the one with the fewest requests on their way, and of two
-  that are alike the one that did not fail lately. So one that is away holds up nobody at another.
-- In a line those come first whose device took the last notice or was never asked, in an order that is mixed anew at
-  each look; then those whose device did not take the last reminder, the longest ago first. Nobody is passed over for
-  what somebody else's device did, and no push service is left alone because some devices there do not work. A device
-  that does not work is asked again at each look, after the others. Any notice it takes, that of a message or of a call
-  too, ends that at once.
+- Next is whoever's event begins soonest. Those who have more time can wait, and at one look some are reminded of an
+  event in ten minutes and others of one that begins now.
+- Where a device did not take its last reminder, in the last quarter of an hour, its event counts as one that begins
+  almost five minutes later. So it comes after everybody else whose event is as soon, wherever they are, but before
+  those who have five minutes more: it may work again, and its owner has little time. Any notice it takes, that of a
+  message or of a call too, ends that at once.
+- Of those who are alike in this, next is somebody at the push service (its host) with the fewest requests on their way.
+  So one that is away holds up nobody at another. Then the device that failed the longest ago; the others in an order
+  that is mixed anew at each look. Nobody is passed over for what somebody else's device did, and no push service is
+  left alone because some devices there do not work.
 - Of one person's devices one is asked at a time.
 - Whoever has had no turn by the next look is offered the reminder anew by that one, in the words that are right by
   then, and comes before those who had theirs. The log says how many there were and how many devices did not take
@@ -177,9 +180,9 @@ All of this is for reminders alone. A message or a call goes to a device that di
 and by lanes of their own. The other way round, a push service that limits three devices within a minute (429) is left
 alone for every other notice, but reminders wait only for the device it said so of.
 
-When the server stops, nobody gets a turn any more, and what is on its way has a few seconds to end. Whoever waits is
-told after the start. A device that is still being asked by then may have the notice and is not asked again; the
-person's other devices and their pages are.
+When the server stops, the threads go on for the few seconds it has for that: whose event begins soonest might be told
+too late after the start. Then nobody gets a turn any more, and whoever waits is told after the start. A device that is
+still being asked by then may have the notice and is not asked again; the person's other devices and their pages are.
 
 When a reminder is lost all the same is in docs/resource-budgets.md, "Reminders of events".
 
