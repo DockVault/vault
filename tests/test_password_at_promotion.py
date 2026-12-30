@@ -6,15 +6,20 @@ email address: whoever was signed in may be somebody else. A request that says n
 Offline; the routes run with the stand-ins of test_password_origin.py. The words on the page:
 tests/test_users_page_sso_admin_requests.py; two at once: tests/test_judged_after_the_wait_pg.py.
 """
+import inspect
+import uuid
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 
 from test_password_known_by_others import (ADMIN, HERE, NEW, _his_own_since, _own_address, _patch,  # noqa: F401
                                            no_code_asked_for, people)
 from test_password_origin import (OLD, PROMOTE, _answer, _audit, _use, _user, api, db, po, world)  # noqa: F401
 
-from app.core import models as m, password_at_promotion as at_promotion
+from _async_run import run_coroutine
+from app.core import models as m, password_at_promotion as at_promotion, run_admins
 from app.core.security import verify_password
 
 pytestmark = pytest.mark.unit
@@ -150,3 +155,21 @@ def test_what_is_kept_and_what_ended_is_in_the_list_of_the_log():
     from app.core import audit_catalog
     named = {one.name: one.severity for one in audit_catalog.ACTIONS}
     assert named["password_kept_at_promotion"] == named["password_reset_at_promotion"] == "notice"
+
+
+def test_a_temporary_administrator_is_told_nothing_of_what_is_on_an_account(db, world, people):
+    """It makes nobody an administrator, and the names people gave their devices are kept from it elsewhere too. It
+    hears the same of every id. Mutation: the question answered for whoever is an administrator: caught."""
+    db.add(m.Device(id=uuid.uuid4(), user_id=people.bob.id, label="The blue laptop", secret_hash="x", is_active=True))
+    db.commit()
+
+    def asks(who, user_id):
+        return run_coroutine(inspect.unwrap(api.admin_before_a_promotion)(user_id=user_id, request=None,
+                                                                         current_user=who, db=db))
+    told = asks(people.carol, people.bob.id)
+    assert "The blue laptop" in str(told["added"] + told["older"])
+    temporary = SimpleNamespace(id=uuid.uuid4(), admin_run_id=uuid.uuid4(), role=m.RoleEnum.ADMIN)
+    for user_id in (people.bob.id, people.carol.id, uuid.uuid4()):
+        with pytest.raises(HTTPException) as refused:
+            asks(temporary, user_id)
+        assert (refused.value.status_code, refused.value.detail) == (403, run_admins.NO_ADMINISTRATOR)

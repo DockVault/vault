@@ -17430,7 +17430,10 @@ async def admin_before_a_promotion(
 ):
     """Admin: what making this account an administrator does to its password, where the link to a new one goes, what
     goes with it and what stays (_before_a_promotion), for the question the page asks first. Nothing of an account
-    that is an administrator's already (``new_password`` null)."""
+    that is an administrator's already (``new_password`` null). Not for a temporary administrator, who makes nobody
+    one: the answer has the names people gave their devices and keys, and their address at a provider."""
+    from app.core import run_admins
+    run_admins.refuse_promotion(current_user)
     target = db.query(User).filter(User.id == user_id).first()
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
