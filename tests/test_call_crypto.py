@@ -191,6 +191,7 @@ const window = { RTCRtpScriptTransform: type(), RTCRtpSender: type('transform'),
 let now = 0;
 let timers = [];
 const passes = async (ms) => {
+    await turn();
     for (const until = now + ms; now < until;) {
         now += 1;
         const due = timers.filter((t) => t.at <= now);
@@ -241,6 +242,18 @@ def test_the_worker_is_ended_a_second_after_the_call():
     await passes(3000);
     const out = at;""")
     assert out == [["end", 500], ["gone", 1500]]
+
+
+@pytest.mark.parametrize("how", ["done", "refuse"])
+def test_the_worker_outlives_a_connection_that_closes_slowly(how):
+    """The way out of a media server takes up to a second. The keys do not wait for it, the worker does."""
+    out = _ends("""
+    const seal = await makes();
+    const left = new Promise((done, refuse) => { timers.push({ run: () => %s(), at: 900 }); });
+    seal.end(left);
+    await passes(3000);
+    const out = at;""" % how)
+    assert out == [["end", 0], ["gone", 1900]]
 
 
 def test_what_a_worker_says_once_the_call_is_over_reaches_nobody():

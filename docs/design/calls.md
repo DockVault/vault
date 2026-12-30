@@ -782,8 +782,9 @@ way.
 | The browser sent more pictures than came to the worker, or more sound than it sealed | "The call ended: somebody outside it could have heard a part of it. Call again." |
 
 At the end of a call the worker is told so first: it drops every key at once and lets nothing more through, also what it
-was working on. The page ends the worker itself a second later. Cut off while the browser still hands it frames,
-Firefox (seen in 153) now and then wrote an error of its own into the page's log.
+was working on. The page ends the worker itself a second after the connections are closed. Leaving the media server may
+take up to a second, and that is waited for. Cut off while the browser still hands it frames, Firefox (seen in 153) now
+and then wrote an error of its own into the page's log.
 
 The counts are compared every two seconds for as long as the call lasts, as totals, so one frame in many that went past
 the worker is found too. Frames the worker sealed and the browser then threw away (a network that is gone) leave room in

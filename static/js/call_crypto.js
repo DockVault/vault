@@ -245,13 +245,16 @@
             });
         }
 
-        stop() {
+        /** ``closed``: a promise for the end of the connections, for a page that has to wait for it. */
+        stop(closed = null) {
             if (this.stopped) return;
             this.stopped = true;
-            // The keys go now and nothing passes any more. The worker itself is ended a moment later: cut off while the
-            // browser still hands it frames, Firefox now and then writes an error of its own into the page's log.
+            // The keys go now and nothing passes any more. The worker itself is ended a moment after the connections:
+            // cut off while the browser still hands it frames, Firefox now and then writes an error of its own into the
+            // page's log.
             this.worker.postMessage({ op: 'end', id: ++this.count });
-            setTimeout(() => this.worker.terminate(), END_MS);
+            const ends = () => { setTimeout(() => this.worker.terminate(), END_MS); };
+            Promise.resolve(closed).then(ends, ends);
             const open = Array.from(this.open.values());
             this.open.clear();
             open.forEach((take) => take(null));
@@ -752,13 +755,13 @@
             if (this.on.trouble) this.on.trouble(why);
         }
 
-        /** The call is over for this tab: nothing goes out, and the keys are dropped. */
-        end() {
+        /** The call is over for this tab: nothing goes out, and the keys are dropped. ``closed``: as in Frames.stop. */
+        end(closed = null) {
             if (this.over) return;
             this.over = true;
             clearInterval(this.timer);
             this.links.forEach((link) => link.quiet());
-            this.frames.stop();
+            this.frames.stop(closed);
             if (this.tab) this.tab.leave().catch(() => {});
         }
     }

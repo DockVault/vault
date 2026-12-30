@@ -823,7 +823,7 @@
             this.page.stop(why);
         }
 
-        /** The call is over for this tab: the keys are dropped with the worker. */
+        /** The call is over for this tab: the keys go now, and the worker a second after the room is left. */
         close() {
             if (this.over) return;
             this.over = true;
@@ -831,8 +831,8 @@
             this.ones.forEach((one) => { Object.values(one.timers).forEach(clearTimeout); });
             clearTimeout(this.moving);
             if (this.list) this.list.close();
-            if (this.room) this.room.close();
-            if (this.seal) this.seal.end();
+            const left = this.room && this.room.close();
+            if (this.seal) this.seal.end(left);
         }
 
         // ---- what the page shows
