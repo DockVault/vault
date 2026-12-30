@@ -722,10 +722,10 @@ administrators could read it; the same number and hash for the list of whom an e
 person's own calendar; for each person whose key they said yes to, that person's id and the key's hash; for each
 organiser of an event they were invited to, the organiser's id and the hashes of the keys their events came with; and
 for each person who answered an event of theirs without a key and was given one since, that person's id and the event's
-with the first 32 hex digits of a hash of each answer. And for the last 50 reminders that were shown there, the
-beginning of a hash of the event, its time and how long before the person is told: the same reminder is not shown there
-again. At most 4,000 entries, those not used for longest go first. It holds no title, no time, no name and nothing else
-of an event. Signing out leaves it: what the server could have
+with the first 32 hex digits of a hash of each answer. And for the last 50 reminders that the person was shown there,
+the beginning of a hash of the event, its time and how long before the person is told: the same reminder is not shown
+there again. At most 4,000 entries, those not used for longest go first. It holds no title, no time, no name and nothing
+else of an event. Signing out leaves it: what the server could have
 emptied by ending the sign-in would notice nothing. The opened events themselves are in the page's memory only, and go
 when the key is locked and at sign-out.
 

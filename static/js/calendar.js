@@ -546,10 +546,13 @@
     // Something begins soon. This page knows what, where it can open it; a page nobody looks at says nothing: whoever
     // is away from every page gets the notice on their devices, and this browser may be one of them.
     // The same reminder comes again each minute until the server knows that it was told. A page the person is at says
-    // so to the server. What was shown in this browser is not shown there again, also after a page was loaded anew.
+    // so to the server. What they were shown in this browser is not shown there again, also after a page was loaded
+    // anew. What stood there while nobody was at the page they have not seen: it is shown again once they are back, and
+    // the server hears only then that it was. Until they are, it comes up, and sounds, once and not each minute.
     const SAID = 'said';
     const MOST_SAID = 50;
     const shownHere = () => String(C.memory.get(SAID) || '').split(' ').filter(Boolean);
+    const shownToNobody = new Set();
     async function remind({ event_id: id, starts_at: begins, says, once }) {
         const there = () => Boolean(window.Live && window.Live.there());
         if (document.visibilityState !== 'visible' || (!there() && window.Push && window.Push.on())) return;
@@ -558,14 +561,17 @@
         const { generation } = C;
         sitDown();
         if (!shownHere().includes(once)) {
+            if (!there() && shownToNobody.has(once)) return;
             const has = C.sheets && C.sheets.get(id);
             const sheet = has ? has.sheet : await C.desk.readOne(id).catch(() => null);
             if (generation !== C.generation) return;
             const title = sheet && sheet.words && sheet.words.title;
             offer(title ? `${title}, ${says}` : `You have an event ${says}`, 'info', 'Open',
                 () => openEvent(id, begins));
-            C.memory.set(SAID, [...shownHere().slice(1 - MOST_SAID), once].join(' '));
             if (window.Live) window.Live.chime();
+            if (!there()) { shownToNobody.add(once); return; }
+            C.memory.set(SAID, [...shownHere().slice(1 - MOST_SAID), once].join(' '));
+            shownToNobody.clear();
         }
         if (there()) api('POST', `/calendar/events/${id}/reminded`, { starts_at: begins }).catch(() => {});
     }

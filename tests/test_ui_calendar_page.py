@@ -912,9 +912,10 @@ def test_only_the_last_reminders_that_were_shown_are_remembered_and_nothing_of_t
 
 
 def test_a_page_nobody_is_at_shows_it_and_leaves_the_devices_to_be_told(people):  # noqa: F811
-    """Where this browser is one of them it shows nothing: the person hears it from the notice, and once. Whoever comes
-    back to the page is taken to have seen it. Mutations: the page answers though nobody is at it, or shows what this
-    browser's own notice says: each caught."""
+    """Where this browser is one of them it shows nothing: the person hears it from the notice, and once. With nobody
+    there it comes up once and not each minute, and whoever is back is shown it again: only then does the server hear
+    that it was. Mutations: the page answers though nobody is at it, shows what this browser's own notice says, takes
+    what an empty desk was shown as seen, or shows it there each minute: each caught."""
     id_ = people.save("ada", people.new("ada", "bob"))
     page = Page(people, "bob")
     people.page.evaluate("() => { window.idle = true; window.Push = { on: () => true }; }")
@@ -922,13 +923,33 @@ def test_a_page_nobody_is_at_shows_it_and_leaves_the_devices_to_be_told(people):
     assert _it_said(page, id_) == []
     expect(people.page.locator(".toast")).to_have_count(0)
     people.page.evaluate("() => { window.Push = { on: () => false }; }")
+    corner = people.page.locator(".toast-message")
+    for says in ("in 10 minutes", "in 9 minutes"):
+        _reminds(page, id_, says=says)
+        _corner(page, "Lunch, in 10 minutes")
+        assert _it_said(page, id_) == []
+    assert people.page.evaluate("() => window.chimes") == 1
+    people.page.evaluate("() => { window.idle = false; }")
+    for says in ("in 8 minutes", "in 7 minutes"):
+        _reminds(page, id_, says=says)
+        expect(corner).to_have_text(["Lunch, in 10 minutes", "Lunch, in 8 minutes"])
+        assert len(_it_said(page, id_)) == 1
+    assert people.page.evaluate("() => window.chimes") == 2
+
+
+def test_what_an_empty_desk_was_shown_is_not_remembered_as_seen(people):  # noqa: F811
+    """Not by a page that is loaded anew either. Mutation: it is kept in the browser: caught."""
+    id_ = people.save("ada", people.new("ada", "bob"))
+    page = Page(people, "bob")
+    people.page.evaluate("() => { window.idle = true; }")
     _reminds(page, id_)
     _corner(page, "Lunch, in 10 minutes")
-    assert _it_said(page, id_) == []
+    people.page.evaluate("() => { Calendar.reset(); document.querySelector('.toast').remove(); }")
+    page = Page(people, "bob")
     people.page.evaluate("() => { window.idle = false; }")
-    _reminds(page, id_)
+    _reminds(page, id_, says="in 9 minutes")
+    _corner(page, "Lunch, in 9 minutes")
     assert len(_it_said(page, id_)) == 1
-    expect(people.page.locator(".toast")).to_have_count(1)
 
 
 def test_a_line_in_the_bell_opens_its_event_where_that_is(people):  # noqa: F811
