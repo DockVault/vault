@@ -2703,7 +2703,11 @@
         moved_out: 'It took place within the case\'s dates, and was moved. What it says now is outside the case, so it is not shown.',
         outside: 'It took place outside the case\'s dates, so what it says is not shown.',
         cannot_open: 'What it says could not be opened. Shown is what the vault itself knows: when it is, and who is in it.',
+        cannot_read: 'What it says could not be read: it is not in the form that this vault writes. Shown is what the vault itself knows: when it is, and who is in it.',
     };
+    const NOTE_NO_WORDS = { people_only: 'only its people can read this', cannot_read: 'could not be read' };
+    const noteText = (n, e) => (n.why ? (NOTE_NO_WORDS[n.why] || 'could not be opened') + (n.why === 'cannot_read' ? ' (note ' + n.id + ')' : '')
+        : [n.text, n.proposes && 'suggests ' + timeText(n.proposes, e.all_day)].filter(Boolean).join(' · '));
 
     // An answer to the whole event, or to one of its times: "yes", "no for 3 May 2027, 09:00 to 10:00".
     function answersText(answers, e) {
@@ -2753,6 +2757,7 @@
         head.appendChild(el('strong', null, e.title || (e.why === 'people_only' ? 'An event that only its people can read'
             : e.why === 'moved_out' ? 'An event that was moved out of the case\'s dates'
             : e.why === 'outside' ? 'An event outside the case\'s dates'
+            : e.why === 'cannot_read' ? 'An event that could not be read'
             : (e.why ? 'An event that could not be opened' : 'No title'))));
         const marks = [];
         if (e.state === 'cancelled') marks.push('cancelled');
@@ -2795,7 +2800,8 @@
         row.appendChild(lines(facts));
         if (e.people_why === 'hidden') row.appendChild(el('p', 'text-tertiary text-sm', 'Who else is invited is shown to the organiser only, and so not here.'));
         if (e.text) row.appendChild(el('div', 'cmp-chat-text', e.text));
-        if (e.why && !outside) row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-why', NO_WORDS[e.why] || NO_WORDS.cannot_open));
+        if (e.why && !outside) row.appendChild(el('p', 'text-secondary text-sm cmp-calendar-why', (NO_WORDS[e.why] || NO_WORDS.cannot_open)
+            + (e.why === 'cannot_read' ? ' Its number: ' + e.id + '.' : '')));
         const own = !!e.organiser && e.organiser.id === p.id;
         // Notes are today's answers: none for an event moved out, nor for one shown as a legal hold kept it (what the
         // hold kept of its notes comes with its earlier versions).
@@ -2853,9 +2859,7 @@
                 }
                 line.appendChild(el('strong', null, n.username || 'a deleted account'));
                 line.appendChild(el('span', 'cmp-chat-text', ' (' + answersText([n], e) + ', ' + gone + '): '
-                    + (n.why ? (n.why === 'people_only' ? 'only its people can read this' : 'could not be opened')
-                        : [n.text, n.proposes && 'suggests ' + timeText(n.proposes, e.all_day)]
-                            .filter(Boolean).join(' · '))));
+                    + noteText(n, e)));
                 return line;
             }));
             if (out.more) {
@@ -2886,8 +2890,7 @@
                 const line = el('div', 'cmp-calendar-note text-sm');
                 line.appendChild(el('strong', null, n.username || 'a deleted account'));
                 line.appendChild(el('span', 'cmp-chat-text', ' (' + answersText([n], e) + '): '
-                    + (n.why ? (n.why === 'people_only' ? 'only its people can read this' : 'could not be opened')
-                        : [n.text, n.proposes && 'suggests ' + timeText(n.proposes, e.all_day)].filter(Boolean).join(' · '))));
+                    + noteText(n, e)));
                 return line;
             }));
             if (out.more) {

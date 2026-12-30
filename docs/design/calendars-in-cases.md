@@ -51,6 +51,8 @@ month at a time. An event is shown as that person sees it, not more:
   such copy: only the organiser and the people invited can read what it says. The auditor sees that it exists, when it
   is, who organised it and who is in it, and that it cannot be opened by administrators. Nobody can be made to open it
   from the vault's side.
+- An event or a note whose text opens and is not one that a page writes stands there as one that "could not be read"
+  (`cannot_read`), by its id, with what the vault itself knows of it. Everything else of the case comes.
 - Where the organiser does not show who is invited, the case does not either, unless the calendar is the organiser's.
 - What was written with an answer is shown to the organiser's calendar for everybody, and to anybody else's for that
   person alone. It is asked for event by event.

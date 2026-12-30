@@ -66,6 +66,7 @@ EARLIER_PAGE = 20
 # Why there are no words of an event or of a note.
 PEOPLE_ONLY = "people_only"             # only its people can open it: the vault has no key
 CANNOT_OPEN = "cannot_open"             # the vault's copy of the key is not there, or does not open it
+CANNOT_READ = "cannot_read"             # it opens, and what is in it is not what any page writes (_legible)
 MOVED = "moved_out"                     # it takes place within the case's dates no more
 OUTSIDE = "outside"                     # its text, once open, says that it takes place outside them
 # Why it is not said who else is in an event.
@@ -496,11 +497,30 @@ def _words(sealed: Sealed, key):
     kind, fields = (cf.EVENT, cf.EVENT_FIELDS) if sealed.kind == cs.EVENT else (cf.NOTE, cf.NOTE_FIELDS)
     for event in sealed.of:
         try:
-            return cf._words(kind, cf._unseal(key, sealed.text, sealed.owner, event, sealed.number), sealed.readers,
-                             fields)
+            words = cf._words(kind, cf._unseal(key, sealed.text, sealed.owner, event, sealed.number), sealed.readers,
+                              fields)
         except (cf.DoesNotFit, cf.ShapeError):
             continue
+        return words if _legible(kind, words) else CANNOT_READ
     return CANNOT_OPEN
+
+
+# The moments a time in a text may name: those there is a date for, with a day to spare; and what such a time is.
+_FIRST, _LAST = 0, cf.seconds(datetime(9999, 12, 30))
+_WHAT = (cal.TAKES_PLACE, cal.LEFT_OUT, cal.ON_ITS_OWN)
+
+
+def _legible(kind: str, words: dict) -> bool:
+    """Whether every word a case shows of a text is of the kind a page writes. One that is not stands there by its id
+    as one that could not be read, and everything else of the case comes."""
+    def moments(value, count: int) -> bool:
+        return (isinstance(value, list) and len(value) == count
+                and all(type(one) is int and _FIRST <= one <= _LAST for one in value) and value[0] <= value[1])
+    if kind == cf.NOTE:
+        return isinstance(words["text"], str) and (words["proposes"] is None or moments(words["proposes"], 2))
+    return (all(isinstance(words[name], str) for name in ("title", "place", "text"))
+            and isinstance(words["times"], list) and bool(words["times"])
+            and all(moments(time, 3) and time[2] in _WHAT for time in words["times"]))
 
 
 # --------------------------------------------------------------------------- a month of one calendar

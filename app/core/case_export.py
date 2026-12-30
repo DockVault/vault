@@ -690,6 +690,10 @@ What it holds
                                      answered; it is not in the .ics. The text stays in the vault while a legal hold
                                      keeps it. "text_sha384" in the .json, the SHA-384 of the text as the vault holds
                                      it, shows whether a text that is handed over later is the one that was there.
+                                     An event or a note that "could not be read" has a text that opens and is not one
+                                     that any page of the vault writes ("cannot_read" in the .json). It stands here by
+                                     its id, with when it is and who is in it, and the digest of its text; it counts in
+                                     "not_opened".
   case.json                          the case: its number, purpose, legal basis, scope, auditor, approver and dates.
   SHA256SUMS                         the SHA-256 of every file above.
 
@@ -1099,7 +1103,8 @@ class ExportStream:
                 put("txt", "\n")
                 calendar.events += 1
                 calendar.moved += event["why"] == calendars_of.MOVED or bool(event.get("moved_since"))
-                calendar.not_opened += event["why"] in (calendars_of.PEOPLE_ONLY, calendars_of.CANNOT_OPEN)
+                calendar.not_opened += event["why"] in (calendars_of.PEOPLE_ONLY, calendars_of.CANNOT_OPEN,
+                                                        calendars_of.CANNOT_READ)
                 calendar.changed += event["changed_since"] is not None
                 calendar.closed += event["closed_since"] is not None
                 calendar.outside_with_earlier += event["why"] == calendars_of.OUTSIDE

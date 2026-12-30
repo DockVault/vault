@@ -28,11 +28,13 @@ INDENT = "    "
 _WHY = {
     access.PEOPLE_ONLY: "exists, cannot be opened by administrators: only the people in it can read what it says",
     access.CANNOT_OPEN: "exists, could not be opened: what it says is not in this export",
+    access.CANNOT_READ: "exists, could not be read: what it says is not in this export",
     access.OUTSIDE: "took place outside the case's dates: what it says is not in this export",
 }
 # The marks that turn the direction of writing: with one, a name or a title can show what stands after it as its own.
 _TURNS = dict.fromkeys([0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)])
-_NOTE_WHY = {access.PEOPLE_ONLY: "cannot be opened by administrators", access.CANNOT_OPEN: "could not be opened"}
+_NOTE_WHY = {access.PEOPLE_ONLY: "cannot be opened by administrators", access.CANNOT_OPEN: "could not be opened",
+             access.CANNOT_READ: "could not be read"}
 
 
 def _plain(text: Optional[str]) -> str:
@@ -235,6 +237,8 @@ def _note_text(note: dict, event: dict) -> str:
         return (f"{INDENT}a note ({_gone(note)}): written to an earlier version that took place outside the case's "
                 "dates, so what it says and who wrote it are not in this export")
     said = _NOTE_WHY[note["why"]] if note["why"] else _indented(note["text"], INDENT * 2)
+    if note["why"] == access.CANNOT_READ:
+        said += f" (note {note['id']})"
     if note["proposes"]:
         said += f"{' ' if said else ''}(suggests {_time(note['proposes'], event['all_day'])})"
     gone = f", {_gone(note)}" if note.get("removed_why") else ""
