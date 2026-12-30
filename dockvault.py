@@ -14134,6 +14134,10 @@ class DockVault:
                 print(pal.paint("\n  (couldn't reach GitHub - enter a tag manually)", "yellow"))
             if interactive:
                 tag = ask("Version tag to switch to (e.g. v0.6.0; blank to cancel)", pal).strip()
+            elif not getattr(args, "dry_run", False):      # which only looks at the list
+                # Nobody can choose here. Said as a failure, or a script takes it for a finished update.
+                self._fail("no version named: with --non-interactive, say which one with --tag (e.g. --tag %s). "
+                           "Nothing changed." % (_lifecycle_ceiling or "v0.6.0"))
         if not tag:
             print(pal.paint("  Cancelled.\n", "yellow"))
             return
@@ -14376,6 +14380,9 @@ class DockVault:
         confirmed = bool(getattr(args, "yes", False)) if args else False
         if interactive:
             confirmed = confirm("Proceed with the version change?", pal, default=False)
+        elif not confirmed:
+            self._fail("not confirmed: with --non-interactive, --yes says that the version change may go ahead. "
+                       "Nothing changed.")
         if not confirmed:
             print(pal.paint("  Cancelled.\n", "yellow"))
             return

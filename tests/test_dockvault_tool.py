@@ -2430,17 +2430,39 @@ def test_logs_without_enable_changes_nothing(tmp_path, monkeypatch):
     assert (tmp_path / ".env").read_text(encoding="utf-8") == before, "logs opt-out must not touch .env"
 
 
-def test_update_cancels_without_a_tag(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tag, yes, said", [
+    (None, True, "no version named: with --non-interactive, say which one with --tag (e.g. --tag v0.8.0)"),
+    ("v0.7.0", False, "not confirmed: with --non-interactive, --yes says that the version change may go ahead")])
+def test_an_update_nobody_can_answer_for_fails_and_says_what_is_missing(tmp_path, monkeypatch, capsys, tag, yes, said):
+    """A script goes by the exit code: "Cancelled." with 0 looked like a finished update."""
+    tool, started = _to_update(tmp_path, monkeypatch, ["v0.7.0", "v0.8.0"])
+    before = (tmp_path / ".env").read_bytes()
+    with pytest.raises(SystemExit) as ended:
+        tool.update(argparse.Namespace(non_interactive=True, tag=tag, source=False, yes=yes))
+    assert ended.value.code == 1 and started == [] and (tmp_path / ".env").read_bytes() == before
+    out = capsys.readouterr().out
+    assert said in out and "Nothing changed." in out and "Cancelled" not in out
+
+
+def test_update_cancels_without_a_tag(tmp_path, monkeypatch, capsys):
+    """Somebody at a terminal who names none has decided against it: no failure."""
+    tool, started = _to_update(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(dv, "ask", lambda *a, **k: "")
+    tool.update(argparse.Namespace(non_interactive=False, tag=None, source=False, yes=False))
+    assert started == [], "update with no tag must not recreate the stack"
+    assert "Cancelled." in capsys.readouterr().out
+
+
+def _to_update(tmp_path, monkeypatch, tags):
     (tmp_path / ".env").write_text("\n".join(dv.build_env_lines(_reusable_env_cfg())) + "\n", encoding="utf-8")
     (tmp_path / "VERSION").write_text("0.6.0\n", encoding="utf-8")
     tool = dv.DockVault(dv.Palette(False), root=str(tmp_path))
     monkeypatch.setattr(dv, "docker_available", lambda *a, **k: (True, ""))
-    monkeypatch.setattr(dv, "fetch_release_tags", lambda *a, **k: [])
+    monkeypatch.setattr(dv, "fetch_release_tags", lambda *a, **k: tags)
     monkeypatch.setattr(tool, "_running_version", lambda *a, **k: ("0.6.0", "the running container"))
     started = []
     monkeypatch.setattr(tool, "_start_secure_stack", lambda: started.append(1) or True)
-    tool.update(argparse.Namespace(non_interactive=True, tag=None, source=False, yes=False))
-    assert started == [], "update with no tag must not recreate the stack"
+    return tool, started
 
 
 def test_update_from_source_checks_out_and_recreates(tmp_path, monkeypatch):
