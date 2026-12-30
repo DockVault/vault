@@ -1,4 +1,4 @@
-FROM python:3.14-alpine3.24@sha256:648478d95d4e8bc6962522ad90027fbef3ffce2cfe17f964138dfab8f2c5b6c7
+FROM python:3.15-alpine3.24@sha256:8dd93c7c85ffa0a934cdbc771f47a0ed90866abb0a0a06ecc3a158764db1d9f1
 
 # Patch base-OS packages against the alpine security repository. The pinned base image is rebuilt
 # less often than the repo publishes fixes, so it can still carry an openssl (libcrypto3/libssl3)
