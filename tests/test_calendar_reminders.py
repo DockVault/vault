@@ -32,6 +32,7 @@ pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[1]
 LATER = pn.later
 AT = NINE[0]
+PERHAPS = "perhaps"
 WHOLE = ((DAY, DAY + timedelta(days=1), 0),)
 
 
@@ -60,7 +61,10 @@ def told(w, monkeypatch):  # noqa: F811
 
     def send(sub, notice, *, ttl, urgency="normal", private_key=None, timeout=8, answer=None):
         w.sent.append((sub.endpoint, json.loads(notice.decode("utf-8")), ttl, urgency))
-        return w.answer.get(sub.endpoint, wp.SENT)
+        got = w.answer.get(sub.endpoint, wp.SENT)
+        if got == PERHAPS:                  # it went out, and no answer came
+            answer["perhaps"] = True
+        return wp.FAILED if got == PERHAPS else got
     w.send = send
 
     def look(now, since=None, held=None):
@@ -824,6 +828,148 @@ def test_a_reminder_waits_while_the_push_service_asked_to_be_left_alone(told):
     told.look(before(8), before(9))
     told.deliver()
     assert len(_to(told, phone)) == 1 and _unsent(told) == []
+
+
+def _minutes(told, *minutes):
+    """A look at each of ``minutes`` before the event, and what is to be sent with it is sent."""
+    for one in minutes:
+        told.look(before(one), before(one + 1))
+        told.deliver()
+
+
+@pytest.mark.parametrize("answer", [wp.FAILED, wp.BUSY])
+def test_a_device_whose_push_service_did_not_take_a_reminder_is_asked_again_and_no_other(told, monkeypatch, answer):
+    """Each minute until it takes it. A page that is opened meanwhile, from the notice that came, hears nothing of it
+    again. Mutations: what was not taken waits no more; a device that has it is asked again; what one device has got
+    goes to the pages again: each caught."""
+    monkeypatch.setattr(pn, "_told_to_wait", lambda *what: None)
+    _bobs(told)
+    first, slow, last = (_phone(told, told.bob) for _ in range(3))
+    told.answer[slow.endpoint] = answer
+    _minutes(told, 10, 9, 8)
+    assert told.frames == [] and len(_unsent(told)) == 1
+    assert [len(_to(told, phone)) for phone in (first, slow, last)] == [1, 3, 1]
+    del told.answer[slow.endpoint]
+    _minutes(told, 7, 6)
+    assert [len(_to(told, phone)) for phone in (first, slow, last)] == [1, 4, 1]
+    assert _bodies(told, slow)[-1] == "You have an event in 7 minutes" and _unsent(told) == []
+
+
+def test_a_reminder_that_went_out_without_an_answer_is_not_sent_twice_but_a_page_may_still_say_it(told):
+    """The device may have it. Mutations: it is asked again; or the person counts as told: both caught."""
+    id_ = _bobs(told)
+    phone = _phone(told, told.bob)
+    told.answer[phone.endpoint] = PERHAPS
+    _minutes(told, 10, 9, 8)
+    assert len(_to(told, phone)) == 1 and [frame["says"] for frame in told.frames] == ["in 8 minutes"]
+    _shown(told, told.bob, id_)
+    _minutes(told, 7)
+    assert told.frames == [] == _unsent(told)
+
+
+def test_a_person_whose_only_device_is_gone_still_hears_it_on_a_page(told):
+    _bobs(told)
+    phone = _phone(told, told.bob)
+    told.answer[phone.endpoint] = wp.GONE
+    _minutes(told, 10)
+    assert _rows(told, "push_subscriptions") == [] and len(_unsent(told)) == 1
+    _minutes(told, 9)
+    assert len(told.frames) == 1 == len(_to(told, phone))
+
+
+@pytest.mark.parametrize("then", ["its device goes", "a page is in front", "they say no"])
+def test_whoever_has_it_on_one_device_waits_for_nothing_where_no_other_is_to_be_asked(told, then):
+    id_ = _bobs(told)
+    first, slow = (_phone(told, told.bob) for _ in range(2))
+    told.answer[slow.endpoint] = wp.FAILED
+    _minutes(told, 10)
+    assert len(_unsent(told)) == 1
+    if then == "its device goes":
+        told.answer[slow.endpoint] = wp.GONE
+    elif then == "they say no":
+        _answer(told, told.bob, id_, 1, "no")
+    told.look(before(9), before(10))
+    if then == "a page is in front":
+        pn.mark_here(told.bob, "a" * 16, True)
+    told.deliver()
+    _minutes(told, 8)
+    assert told.frames == told.jobs == [] and len(_to(told, first)) == 1
+    assert (_unsent(told) == []) is (then != "they say no")     # and that row is not looked at any more
+
+
+def test_a_push_service_that_takes_its_time_to_fail_is_asked_less_and_less_often(told, monkeypatch):
+    """Everybody whose reminders come after it would wait each time. One that says no at once is asked each minute.
+    Mutations: every failure waits, or none does; or the wait of one device holds for another: each caught."""
+    clock, send = [0.0], told.send
+    monkeypatch.setattr(pn, "_monotonic", lambda: clock[0])
+    _bobs(told)
+    quick, slow = (_phone(told, told.bob) for _ in range(2))
+    told.answer.update({quick.endpoint: wp.FAILED, slow.endpoint: wp.FAILED})
+
+    def takes_long(sub, *args, **kwargs):
+        clock[0] += 8 * (sub.endpoint == slow.endpoint)
+        return send(sub, *args, **kwargs)
+    told.send = takes_long
+    asked = []
+    for minutes in range(10, 2, -1):
+        clock[0] = 60.0 * (10 - minutes)
+        _minutes(told, minutes)
+        asked.append([len(_to(told, phone)) for phone in (quick, slow)])
+    assert asked == [[1, 1], [2, 2], [3, 2], [4, 3], [5, 3], [6, 3], [7, 4], [8, 4]]
+
+
+def test_no_device_is_asked_again_once_the_reminder_is_of_no_use(told):
+    _bobs(told)
+    phone = _phone(told, told.bob)
+    told.answer[phone.endpoint] = wp.FAILED
+    _minutes(told, *range(10, -12, -1))
+    assert _bodies(told, phone)[-1] == "You have an event now" and len(_to(told, phone)) == 15
+
+
+@pytest.mark.parametrize("meanwhile", ["a page shows it", "a later look has it"])
+def test_what_is_told_elsewhere_while_others_are_sent_theirs_is_not_sent_too(told, meanwhile):
+    """Mutation: what the plan found unsent is sent whatever became of it since: caught for both."""
+    id_ = _event(told, told.bob)
+    first, second = sorted((told.ada, told.bob), key=str)
+    phones, send = [_phone(told, who) for who in (first, second)], told.send
+
+    def takes_long(sub, *args, **kwargs):
+        if sub.endpoint == phones[0].endpoint and meanwhile == "a page shows it":
+            _shown(told, second, id_)
+        elif sub.endpoint == phones[0].endpoint:
+            told.look(before(9), before(10))
+        return send(sub, *args, **kwargs)
+    told.send = takes_long
+    told.look(before(10))
+    told.deliver()
+    assert [len(_to(told, phone)) for phone in phones] == [1, 0]
+    told.send = send
+    told.deliver()
+    assert [len(_to(told, phone)) for phone in phones] == [1, int(meanwhile == "a later look has it")]
+    assert _unsent(told) == []
+
+
+def test_a_process_that_ends_while_it_sends_leaves_the_others_their_reminders(told):
+    """Person by person: who was told before is told once, and who came after waits as before. Mutation: all are taken
+    before the first is asked: caught."""
+    _event(told, told.bob, told.cyd)
+    phones = {phone.endpoint: phone for phone in (_phone(told, who) for who in (told.ada, told.bob, told.cyd))}
+    send, asked = told.send, []
+
+    def ends(sub, *args, **kwargs):
+        asked.append(sub.endpoint)
+        if len(asked) == 2:
+            raise SystemExit
+        return send(sub, *args, **kwargs)
+    told.send = ends
+    told.look(before(10))
+    (job,) = told.jobs
+    with pytest.raises(SystemExit):
+        told.deliver()
+    assert len(_unsent(told)) == 2
+    told.send = send
+    _minutes(told, 9, 8)
+    assert [len(_to(told, phone)) for phone in phones.values()] == [1, 1, 1] and _unsent(told) == []
 
 
 def test_of_two_wishes_that_wait_the_later_one_goes_out(told):

@@ -380,7 +380,8 @@ def send(sub: Subscription, notice: bytes, *, ttl: int, urgency: str = "normal",
     """Encrypt ``notice`` to ``sub`` and post it, within ``timeout`` seconds in all, the lookups of the service's name
     included. Returns SENT, GONE (404/410: delete the subscription), REFUSED (the endpoint breaks the rule now: delete
     it), BUSY (429: the wait the service asks for, if it says, in ``answer["retry_after"]``) or FAILED (try nothing
-    more now; keep it). Never raises, never logs a key or an address."""
+    more now; keep it; ``answer["perhaps"]`` where the notice went out and only the answer did not come: the device may
+    show it). Never raises, never logs a key or an address."""
     if endpoint_problem(sub.endpoint) is not None:
         return REFUSED
     try:
@@ -423,6 +424,8 @@ def send(sub: Subscription, notice: bytes, *, ttl: int, urgency: str = "normal",
     outcome = box.get("outcome", FAILED)
     if outcome == BUSY and answer is not None:
         answer["retry_after"] = box.get("retry_after")
+    if "outcome" in box and box.get("perhaps") and answer is not None:
+        answer["perhaps"] = True
     return outcome
 
 
@@ -439,9 +442,11 @@ def _post(endpoint: str, request, deadline: float, box: dict) -> str:
     left = deadline - time.monotonic()
     if left <= 0.05:
         return FAILED                   # the lookup took the time: nothing is posted after the deadline
+    opener = _get_opener()
     token = oidc_client._PUBLIC_ONLY.set(_private_addresses_refused())
     try:
-        with _get_opener().open(request, timeout=left) as response:
+        # A little less than the caller waits, which so hears how it ended.
+        with opener.open(request, timeout=left - min(0.25, left / 4)) as response:
             _read_capped(response, deadline)
             status = getattr(response, "status", 200)
     except urllib.error.HTTPError as exc:
@@ -456,6 +461,8 @@ def _post(endpoint: str, request, deadline: float, box: dict) -> str:
         if isinstance(exc, oidc_client._NotPublic) or isinstance(getattr(exc, "reason", None),
                                                                  oidc_client._NotPublic):
             return REFUSED
+        # urllib says URLError until the whole request is sent, and passes on what goes wrong after that as it is.
+        box["perhaps"] = not isinstance(exc, urllib.error.URLError)
         return FAILED
     finally:
         oidc_client._PUBLIC_ONLY.reset(token)

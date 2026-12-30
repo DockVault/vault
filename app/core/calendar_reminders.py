@@ -25,9 +25,11 @@ Where an event gave the server only its months nobody is reminded.
   it was told (unsent). A page in front of the person takes that row away once it has shown the reminder (shown), and
   whoever sends it to their devices does so right before the first of them is asked. While the row is there, each look
   offers the reminder again, to the pages and to the devices, with the words that are right by then and for as long as
-  it is of use: whether a page was closed, no room was found, the process ended, or the person comes only now. A page
-  that has shown it lets it pass (``once``), so two processes, a restart or a slow minute tell nobody twice. Only what
-  is on its way at the very moment a process is killed is lost: it is not sent twice either (docs/resource-budgets.md).
+  it is of use: whether a page was closed, no room was found, the process ended, or the person comes only now. Where a
+  device's push service did not take it the row comes back (put_back), and the next look asks that device alone
+  (push_notices._Reminders). A page that has shown it lets it pass (``once``), so two processes, a restart or a slow
+  minute tell nobody twice. Only what is on its way at the very moment a process is killed is lost: it is not sent
+  twice either (docs/resource-budgets.md).
 - Not late: after a pause what was missed is told while it is of use: at most LATE after its moment, and not later than
   AFTER_BEGIN after the event began. An event made or moved after its moment is not told: those in it learn that it
   was.
@@ -348,6 +350,17 @@ class Claimed(NamedTuple):
     held: List[Due]                  # held back: the person was told of the event less than BETWEEN before
 
 
+def _rows(db, those: Iterable[Tuple[uuid.UUID, str]], at: datetime):
+    """An insert of ``those`` (person, key) into the ledger, as written at ``at``."""
+    from app.core.models import NoticeLedger
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    return insert(NoticeLedger).values([
+        {"id": uuid.uuid4(), "user_id": user_id, "dedup_key": key, "created_at": at} for user_id, key in those])
+
+
 def _claim(db, some: List[Due], first: datetime, now: datetime) -> Claimed:
     """What becomes of ``some``. What has been told is left out before anything is held back, so it holds nothing back
     by itself. Whose moment came by ``first`` is told only if it was held back then. The accounts are held so that one
@@ -374,28 +387,20 @@ def _claim(db, some: List[Due], first: datetime, now: datetime) -> Claimed:
         for key in one.keys:
             told.keys.add((one.user_id, key))
             told.add(one.user_id, key, now)
-    if db.get_bind().dialect.name == "postgresql":
-        from sqlalchemy.dialects.postgresql import insert
-    else:
-        from sqlalchemy.dialects.sqlite import insert
     where = NoticeLedger.user_id, NoticeLedger.dedup_key
     if mine:
         there = _there_still(db, {(one.user_id, one.event_id, cf.seconds(one.starts_at)) for one in mine})
         mine = [one for one in mine if (one.user_id, one.event_id, cf.seconds(one.starts_at)) in there]
 
-    def rows(those):
-        return insert(NoticeLedger).values([
-            {"id": uuid.uuid4(), "user_id": user_id, "dedup_key": key, "created_at": now} for user_id, key in those])
-
     def which(result) -> set:
         return {(cal.as_id(user_id), key) for user_id, key in result}
     if mine:
-        new = which(db.execute(rows((one.user_id, key) for one in mine for key in one.keys).on_conflict_do_nothing(
-            ).returning(*where)))
+        new = which(db.execute(_rows(db, ((one.user_id, key) for one in mine for key in one.keys), now
+                                     ).on_conflict_do_nothing().returning(*where)))
         mine = [one for one in mine if all((one.user_id, key) in new for key in one.keys)]
     if mine:
         # One that waits still, of a wish for another time ahead, is this one from now on.
-        db.execute(rows({one.unsent for one in mine}).on_conflict_do_update(
+        db.execute(_rows(db, {one.unsent for one in mine}, now).on_conflict_do_update(
             index_elements=where, set_={"created_at": now}))
     if again:
         # Only what is there still: whoever shows or sends it meanwhile has taken it away.
@@ -437,6 +442,13 @@ def take(db, about: Iterable[Tuple[str, str, int]], written: datetime) -> bool:
     return bool(about) and _unsent_rows(db, about, written).delete(synchronize_session=False) > 0
 
 
+def put_back(db, about: Iterable[Tuple[str, str, int]], written: datetime) -> None:
+    """``about``, which was taken (take), is still to be told: the look after the one at ``written`` offers it again.
+    What a later look has written down stays as it is. Does not commit."""
+    db.execute(_rows(db, [(uuid.UUID(person), unsent(event, starts)) for person, event, starts in about],
+                     written).on_conflict_do_nothing())
+
+
 def shown(db, user_id, event_id, starts: int) -> None:
     """A page in front of the person has shown them the reminder of that time: it goes nowhere else any more."""
     from app.core.models import NoticeLedger
@@ -445,14 +457,16 @@ def shown(db, user_id, event_id, starts: int) -> None:
     db.commit()
 
 
-def _tell(some: List[Due], now: datetime) -> None:
-    """``some`` are told on their open pages and on their devices. Whatever no page shows and finds no room there stays
+def _tell(some: List[Due], again: List[Due], now: datetime) -> None:
+    """``some`` are told on their open pages and on their devices, and so are ``again``; but what one device has got is
+    no news on a page any more, and goes only to the others. Whatever no page shows and finds no room there stays
     unsent."""
     from app.core import push_notices
     cal.publish({"event_id": str(one.event_id), "starts_at": cf.seconds(one.starts_at), "says": one.says,
-                 "once": one.once, "owner_user_id": str(one.user_id)} for one in some)
+                 "once": one.once, "owner_user_id": str(one.user_id)}
+                for one in some + [one for one in again if not push_notices.has_reminder(one.user_id, one.once)])
     alike: Dict[tuple, List[Due]] = {}
-    for one in some:
+    for one in some + again:
         alike.setdefault((one.says, one.until, one.ahead), []).append(one)
     for (says, until, ahead), ones in alike.items():
         push_notices.after_event_soon(says, until, [(str(one.user_id), str(one.event_id), cf.seconds(one.starts_at))
@@ -486,7 +500,7 @@ def sweep_once(now: Optional[datetime] = None, since: Optional[datetime] = None,
             db.commit()                       # written down before anybody is told
             back += [one.moment for one in later]
             if mine or again:
-                _tell(mine + again, now)
+                _tell(mine, again, now)
                 count += len(mine)
                 # Not between the two above: who is written down is told at once. What waits holds up nothing new: the
                 # pages that have shown it let it pass.

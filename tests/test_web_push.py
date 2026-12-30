@@ -17,7 +17,9 @@ send it.
     public address to the check and a private one to the connection refused at the connection.
 """
 import base64
+import http.client
 import json
+import socket
 import time
 
 import jwt
@@ -336,8 +338,31 @@ def test_a_service_that_does_not_answer_is_given_up_within_the_time(tmp_path, mo
     with push_service(tmp_path, monkeypatch) as service:
         service.slow_seconds = 4
         started = time.monotonic()
-        assert wp.send(_sub(Browser(), "slow/x"), _notice(), ttl=60, timeout=1) == wp.FAILED
+        answer = {}
+        assert wp.send(_sub(Browser(), "slow/x"), _notice(), ttl=60, timeout=2, answer=answer) == wp.FAILED
         assert time.monotonic() - started < 3
+    assert answer == {"perhaps": True}, "it has the notice, and may show it"
+
+
+@pytest.mark.parametrize("how, answer", [("nobody is there", {}), ("nobody answers there", {}),
+                                         ("the line ends once it is sent", {"perhaps": True})])
+def test_a_notice_that_never_went_out_is_told_from_one_whose_answer_did_not_come(tmp_path, monkeypatch, how, answer):
+    """Mutation: whatever goes wrong counts as an answer that did not come: caught for both."""
+    with push_service(tmp_path, monkeypatch):
+        if how == "the line ends once it is sent":
+            monkeypatch.setattr(http.client.HTTPConnection, "getresponse", _raises(ConnectionResetError))
+        else:
+            monkeypatch.setattr(socket.socket, "connect", _raises(
+                ConnectionRefusedError if how == "nobody is there" else TimeoutError))
+        got = {}
+        assert wp.send(_sub(Browser(), "ok/x"), _notice(), ttl=60, answer=got) == wp.FAILED
+    assert got == answer
+
+
+def _raises(error):
+    def work(*_args, **_kwargs):
+        raise error("not today")
+    return work
 
 
 def test_a_name_that_answers_a_private_address_is_refused_before_any_connection(tmp_path, monkeypatch):

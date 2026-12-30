@@ -556,6 +556,26 @@ def test_a_reminder_is_told_by_whoever_has_it_or_by_whoever_takes_it_up(w, monke
             assert sends(db, later) is not shown
 
 
+def test_a_reminder_no_push_service_took_waits_again_and_what_a_later_look_wrote_stays(w, monkeypatch):
+    monkeypatch.setattr(push_settings, "enabled", lambda: True)
+    _long_ago(w, core._create(w, w.ada, w.bob).id)
+    now = core.NINE[0] - timedelta(minutes=10)
+    some = _to_be_told(w, now)
+    about = [(str(one.user_id), str(one.event_id), cf.seconds(one.starts_at)) for one in some]
+    with w.factory() as db:
+        assert _claims(some, now)(db) == {w.ada, w.bob}
+        for minutes in (0, 1):
+            assert rem.take(db, about, now + timedelta(minutes=minutes))
+            for _ in range(2):
+                rem.put_back(db, about, now + timedelta(minutes=minutes))
+            db.commit()
+            later = now + timedelta(minutes=minutes + 1)
+            assert _claims(some, later, again=True)(db) == {w.ada, w.bob}
+            rem.put_back(db, about, now)                    # by whoever had them before
+            db.commit()
+        assert not rem.take(db, about, now)
+
+
 def test_an_account_deleted_while_it_is_told_leaves_the_others_told(w):
     _long_ago(w, core._create(w, w.ada, w.bob).id)
     now = core.NINE[0] - timedelta(minutes=10)
