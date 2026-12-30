@@ -561,8 +561,8 @@ def test_every_image_the_release_workflow_runs_is_named_by_digest():
         "moby/buildkit", "registry", "registry", "tonistiigi/binfmt"]
 
 
-# The committed exception, as the template, the release and the document give it.
-_REVIEWED = ["CVE-2026-157324"]
+# The committed exceptions, as the template, the release and the document give them.
+_REVIEWED = ["CVE-2026-157324", "CVE-2026-120664"]
 
 
 def _bound_to(names, version) -> list:
@@ -598,6 +598,32 @@ _HTTPD_PARAGRAPH = (
     "`busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r35 with `?arch=x86_64` and `?arch=aarch64`, and is "
     "published from 0.42.1. It ends when the image is built with a BusyBox that Alpine has fixed, or when the "
     "vulnerability database no longer names this one.")
+_ADDRESSES = (
+    "CVE-2026-120664 is a flaw in OpenSSL's check of a certificate chain, rated Low by OpenSSL: a certificate "
+    "whose RFC 3779 address extension is invalid and lists one address family many times can make the check "
+    "take up to about a minute. It is reached only by a program whose verify callback accepts the errors "
+    "OpenSSL reports. In this image the system OpenSSL, Alpine's libssl3 and libcrypto3 3.5.10-r0, checks "
+    "certificates for Python's ssl module, for apk and for BusyBox's ssl_client. Python 3.14.11 gives every "
+    "TLS context one callback of its own (_ssl_verify_callback in Modules/_ssl.c), which hands an error back "
+    "as it came, also where verify_mode is CERT_NONE, and has no way to set another; asked in the image built "
+    "for each platform, it does. So the check ends at the invalid extension. The vault runs neither apk nor "
+    "ssl_client, which only BusyBox's wget starts and nothing runs that. The statement is bound to libssl3 and "
+    "libcrypto3 3.5.10-r0 on x86_64 and aarch64 and ends when the image is built with an OpenSSL that has the "
+    "fix (3.5.11, scheduled for 26 January 2027). Verified for source revision __SOURCE_REVISION__.")
+_ADDRESSES_PARAGRAPH = (
+    "The statement for `CVE-2026-120664`, of the same day, is about OpenSSL's check of a certificate chain. A "
+    "certificate whose RFC 3779 address extension is invalid and lists one address family many times can make "
+    "the check take up to about a minute, but only in a program whose verify callback accepts the errors "
+    "OpenSSL reports. OpenSSL rates it Low (its advisory of 22 December 2026) and schedules the fix, 3.5.11, "
+    "for 26 January 2027; the vulnerability database rates it High. In the image, Alpine's `libssl3` and "
+    "`libcrypto3` 3.5.10-r0 check certificates for Python's ssl module, for apk and for BusyBox's "
+    "`ssl_client`. Python 3.14.11 gives every TLS context one callback of its own, which hands an error back "
+    "as it came, also where `verify_mode` is `CERT_NONE`, and it has no way to set another. That was asked of "
+    "the callback itself in the image built for each platform. The vault runs neither apk nor `ssl_client`, "
+    "which only BusyBox's wget starts, and nothing runs that. So the finding is reviewed with the "
+    "`vulnerable_code_not_in_execute_path` justification. The statement binds `libssl3` and `libcrypto3` "
+    "3.5.10-r0 with `?arch=x86_64` and `?arch=aarch64`, and is published from 0.42.1. It ends when the image "
+    "is built with an OpenSSL that has the fix.")
 
 
 def test_scanner_exceptions_are_code_backed_narrow_and_documented():
@@ -608,14 +634,19 @@ def test_scanner_exceptions_are_code_backed_narrow_and_documented():
     vex = json.loads(
         (_ROOT / "security" / "vex.openvex.json").read_text(encoding="utf-8")
     )
-    # One reviewed exception, for the web server BusyBox 1.37.0-r35 is built without. An exception is a deliberate,
-    # reviewed addition: its statement, its entry here and its paragraph in the evidence document, together.
+    # Two reviewed exceptions, for the web server BusyBox 1.37.0-r35 is built without and for a check in OpenSSL
+    # 3.5.10 that goes on only where a program accepts its errors. An exception is a deliberate, reviewed
+    # addition: its statement, its entry here and its paragraph in the evidence document, together.
     # check_vex_sbom.py fails the image scan once the image carries another version than a pin names.
     assert vex["statements"] == [
         {"vulnerability": {"name": "CVE-2026-157324"},
          "products": _bound_to(("busybox", "busybox-binsh", "ssl_client"), "1.37.0-r35"), "status": "not_affected",
          "justification": "vulnerable_code_not_present",
          "impact_statement": _HTTPD, "timestamp": "__GENERATED_AT__"},
+        {"vulnerability": {"name": "CVE-2026-120664"},
+         "products": _bound_to(("libssl3", "libcrypto3"), "3.5.10-r0"), "status": "not_affected",
+         "justification": "vulnerable_code_not_in_execute_path",
+         "impact_statement": _ADDRESSES, "timestamp": "__GENERATED_AT__"},
     ]
     assert [statement["vulnerability"]["name"] for statement in vex["statements"]] == _REVIEWED
     for statement in vex["statements"]:
@@ -628,10 +659,11 @@ def test_scanner_exceptions_are_code_backed_narrow_and_documented():
     assert "fails for every unexcepted vulnerability" in evidence
     assert "It holds no statements now." not in evidence
     flat = " ".join(evidence.split())
-    assert ("It holds one statement now, for BusyBox's finding `CVE-2026-157324` in Alpine's `busybox`, `busybox-binsh` "
-            "and `ssl_client` 1.37.0-r35 (its paragraph is below).") in flat
-    assert "It holds four statements now" not in flat
-    assert _HTTPD_PARAGRAPH in flat
+    assert ("It holds two statements now, for BusyBox's finding `CVE-2026-157324` in Alpine's `busybox`, "
+            "`busybox-binsh` and `ssl_client` 1.37.0-r35 and for OpenSSL's finding `CVE-2026-120664` in Alpine's `libssl3` and "
+            "`libcrypto3` 3.5.10-r0 (their paragraphs are below).") in flat
+    assert "It holds one statement now" not in flat and "It holds four statements now" not in flat
+    assert _HTTPD_PARAGRAPH in flat and _ADDRESSES_PARAGRAPH in flat
     # The record of every statement that was removed, the BusyBox and the Python ones included.
     assert ("the four of December 2026, for BusyBox's findings `CVE-2026-38754`, `CVE-2026-38753`, `CVE-2026-38755` "
             "and `CVE-2026-124747` in Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r32 on arm64, "
@@ -657,7 +689,7 @@ def test_scanner_exceptions_are_code_backed_narrow_and_documented():
     assert "the five findings of OpenSSL's advisories of 17 and 24 November" not in flat
     assert "Nineteen statements were removed" in flat
     assert "`pkg:generic/python@3.14.10` subcomponent" not in flat
-    assert "While the template holds the statement below, a release attaches its VEX." in flat
+    assert "While the template holds the statements below, a release attaches its VEX." in flat
     assert "The four statements of December 2026 are bound to one platform." not in flat
     assert ("The GitHub Release publishes the rendered VEX beside the SBOMs only when the template "
             "holds at least one statement.") in flat
@@ -774,7 +806,7 @@ def test_a_release_publishes_no_vex_without_a_statement(tmp_path):
 
 
 def test_a_release_publishes_the_vex_from_the_committed_template(tmp_path):
-    """The committed template holds a statement, so a release renders its VEX for the published digest and attaches
+    """The committed template holds statements, so a release renders its VEX for the published digest and attaches
     it."""
     output = tmp_path / "dockvault-v0.42.1.openvex.json"
     _RENDERER.render(

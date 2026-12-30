@@ -220,16 +220,18 @@ module absent rather than broken, and every other extension module of the standa
 (but `_tkinter`, which the base ships without the Tk library it needs).
 
 The reviewed OpenVEX template, `security/vex.openvex.json`, holds the findings the maintainers have
-reviewed as not affecting the image, each with its justification. It holds one statement now, for
-BusyBox's finding `CVE-2026-157324` in Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r35 (its
-paragraph is below). Nineteen statements were removed once they were bound to package versions the image
-no longer contained: the four of December 2026, for BusyBox's findings `CVE-2026-38754`, `CVE-2026-38753`,
-`CVE-2026-38755` and `CVE-2026-124747` in Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r32 on arm64, which nothing in
-the image reached (no shell runs on input anyone else supplies, the vault runs no awk and nothing runs wget),
-removed when Alpine built the fixed 1.37.0-r35 for arm64 as well and published only with 0.39.1; one for
-`CVE-2026-119170`, a regression in Python 3.14.10 in how the `hashlib` module enforces the algorithms
-OpenSSL allows in FIPS mode, which could not run in the image (it ships no FIPS provider and nothing
-enables FIPS mode), removed when the base image moved to Python 3.14.11, which fixes it; three findings in
+reviewed as not affecting the image, each with its justification. It holds two statements now, for
+BusyBox's finding `CVE-2026-157324` in Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r35 and
+for OpenSSL's finding `CVE-2026-120664` in Alpine's `libssl3` and `libcrypto3` 3.5.10-r0 (their paragraphs
+are below). Nineteen statements were removed once they were bound to package versions the image no longer
+contained: the four of December 2026, for BusyBox's findings `CVE-2026-38754`, `CVE-2026-38753`,
+`CVE-2026-38755` and `CVE-2026-124747` in Alpine's `busybox`, `busybox-binsh` and `ssl_client` 1.37.0-r32
+on arm64, which nothing in the image reached (no shell runs on input anyone else supplies, the vault runs
+no awk and nothing runs wget), removed when Alpine built the fixed 1.37.0-r35 for arm64 as well and
+published only with 0.39.1; one for `CVE-2026-119170`, a regression in Python 3.14.10 in how the
+`hashlib` module enforces the algorithms OpenSSL allows in FIPS mode, which could not run in the image (it
+ships no FIPS provider and nothing enables FIPS mode), removed when the base image moved to Python 3.14.11,
+which fixes it; three findings in
 Python's standard library, bound to Python 3.14.7, whose release already carries their fixes; one in
 Alpine's `zlib` 1.3.2-r0, which the build's `apk upgrade` replaces with the fixed 1.3.2-r1; the five
 findings of OpenSSL's advisory of 10 November 2026 (`CVE-2026-88822`, `CVE-2026-88823`,
@@ -254,7 +256,7 @@ one statement. OpenVEX requires a document to hold at least one, so a release wi
 exception has no VEX to publish: the renderer writes no file and the release attaches none, and the
 release is refused before it is created if any file it does list is missing. The scans still apply
 the document they render for the image they scan; with no statement it suppresses nothing, and it is
-never published. While the template holds the statement below, a release attaches its VEX.
+never published. While the template holds the statements below, a release attaches its VEX.
 
 Each statement names the exact package versions it was reviewed for, so an image that has moved on
 (a newer base image, or a newer Alpine package from the build's `apk upgrade`) is no longer covered
@@ -288,6 +290,20 @@ the `vulnerable_code_not_present` justification. The statement binds `busybox`, 
 `ssl_client` 1.37.0-r35 with `?arch=x86_64` and `?arch=aarch64`, and is published from 0.42.1. It ends when
 the image is built with a BusyBox that Alpine has fixed, or when the vulnerability database no longer names
 this one.
+
+The statement for `CVE-2026-120664`, of the same day, is about OpenSSL's check of a certificate chain. A
+certificate whose RFC 3779 address extension is invalid and lists one address family many times can make
+the check take up to about a minute, but only in a program whose verify callback accepts the errors OpenSSL
+reports. OpenSSL rates it Low (its advisory of 22 December 2026) and schedules the fix, 3.5.11, for 26
+January 2027; the vulnerability database rates it High. In the image, Alpine's `libssl3` and `libcrypto3`
+3.5.10-r0 check certificates for Python's ssl module, for apk and for BusyBox's `ssl_client`. Python 3.14.11
+gives every TLS context one callback of its own, which hands an error back as it came, also where
+`verify_mode` is `CERT_NONE`, and it has no way to set another. That was asked of the callback itself in the
+image built for each platform. The vault runs neither apk nor `ssl_client`, which only BusyBox's wget
+starts, and nothing runs that. So the finding is reviewed with the `vulnerable_code_not_in_execute_path`
+justification. The statement binds `libssl3` and `libcrypto3` 3.5.10-r0 with `?arch=x86_64` and
+`?arch=aarch64`, and is published from 0.42.1. It ends when the image is built with an OpenSSL that has the
+fix.
 
 ### Base-package patching: a deliberate reproducibility exception
 

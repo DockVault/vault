@@ -209,29 +209,39 @@ def test_the_command_refuses_an_sbom_it_cannot_read(tmp_path, capsys, sbom_text)
     assert capsys.readouterr().out.startswith("::error::")
 
 
-def _busybox_image(arch: str, release: str) -> dict:
-    return _spdx(*(f"pkg:apk/alpine/{name}@1.37.0-{release}?arch={arch}&distro=alpine-3.24.4"
-                   for name in ("busybox", "busybox-binsh", "ssl_client", "zlib")))
+_REVIEWED = {"CVE-2026-157324": (("busybox", "busybox-binsh", "ssl_client"), "1.37.0-r35"),
+             "CVE-2026-120664": (("libssl3", "libcrypto3"), "3.5.10-r0")}
+
+
+def _image(arch: str, busybox: str = "1.37.0-r35", openssl: str = "3.5.10-r0") -> dict:
+    packages = {**dict.fromkeys(("busybox", "busybox-binsh", "ssl_client"), busybox),
+                **dict.fromkeys(("libssl3", "libcrypto3"), openssl), "zlib": "1.3.2-r1"}
+    return _spdx(*(f"pkg:apk/alpine/{name}@{version}?arch={arch}&distro=alpine-3.24.4"
+                   for name, version in packages.items()))
 
 
 def test_the_committed_template_pins_the_packages_it_was_reviewed_for(tmp_path, capsys):
-    """The committed template's statement is bound to BusyBox 1.37.0-r35 (busybox, busybox-binsh and ssl_client) on both
-    platforms: the check passes for either image, each against its own three, and fails once an image has moved on, so
-    the statement is looked at again instead of being carried forward."""
+    """The committed template's statements are bound to BusyBox 1.37.0-r35 (busybox, busybox-binsh and ssl_client) and
+    to OpenSSL 3.5.10-r0 (libssl3 and libcrypto3) on both platforms: the check passes for either image, each against
+    its own five, and fails for the statement whose package has moved on, so it is looked at again instead of being
+    carried forward."""
     committed = json.loads(_TEMPLATE.read_text(encoding="utf-8"))
-    pins = [(finding, pin) for finding, pin, _ in _CHECK.vex_pins(committed)]
-    assert pins == [("CVE-2026-157324", f"pkg:apk/alpine/{name}@1.37.0-r35?arch={arch}")
-                    for arch in ("x86_64", "aarch64") for name in ("busybox", "busybox-binsh", "ssl_client")]
+    assert [(finding, pin) for finding, pin, _ in _CHECK.vex_pins(committed)] == [
+        (finding, f"pkg:apk/alpine/{name}@{version}?arch={arch}") for finding, (names, version) in _REVIEWED.items()
+        for arch in ("x86_64", "aarch64") for name in names]
     sbom = tmp_path / "sbom.json"
     for arch in ("aarch64", "x86_64"):
-        sbom.write_text(json.dumps(_busybox_image(arch, "r35")), encoding="utf-8")
+        sbom.write_text(json.dumps(_image(arch)), encoding="utf-8")
         assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 0
         out = capsys.readouterr().out
-        assert out.count("is for another architecture's image; not checked against this one") == 3
-        assert "every package version the VEX names for this image is in it (3 checked)" in out
-        sbom.write_text(json.dumps(_busybox_image(arch, "r36")), encoding="utf-8")
-        assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 1
-        assert "CVE-2026-157324" in capsys.readouterr().out
+        assert out.count("is for another architecture's image; not checked against this one") == 5
+        assert "every package version the VEX names for this image is in it (5 checked)" in out
+        for moved, stale, kept in (({"busybox": "1.37.0-r36"}, "CVE-2026-157324", "CVE-2026-120664"),
+                                   ({"openssl": "3.5.11-r0"}, "CVE-2026-120664", "CVE-2026-157324")):
+            sbom.write_text(json.dumps(_image(arch, **moved)), encoding="utf-8")
+            assert _CHECK.main(["--vex", str(_TEMPLATE), "--sbom", str(sbom)]) == 1
+            refused = [line for line in capsys.readouterr().out.splitlines() if line.startswith("::error")]
+            assert refused and all(stale in line and kept not in line for line in refused), refused
 
 
 def test_the_image_scan_checks_the_vex_against_the_image_before_scanning():
