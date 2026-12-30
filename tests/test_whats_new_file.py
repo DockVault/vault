@@ -64,10 +64,26 @@ def test_the_running_line_is_told_of():
 
 @pytest.mark.parametrize("entry", TOLD, ids=lambda e: e["version"])
 def test_a_version_has_its_name_its_highlights_and_the_date_of_the_matrix(entry):
-    assert set(entry) <= {"version", "name", "date", "highlights"}
-    assert 3 <= len(entry["name"]) <= 34, "the name stands on one line beside its number on a phone"
+    assert set(entry) <= {"version", "name", "name_says", "plain_name", "date", "highlights"}
+    for name in ("name", *(["plain_name"] if "plain_name" in entry else [])):
+        assert 3 <= len(entry[name]) <= 34, "the name stands on one line beside its number on a phone"
     assert 1 <= len(entry["highlights"]) <= 14
     assert date_problem(entry["version"], entry.get("date"), MATRIX, RUNNING) is None
+
+
+# What a name may speak of that is not there for everybody, and the feature it is then.
+SPOKEN_OF = {"calendar": "calendar", "notes": "notes-encryption", "chats": "chats", "rooms": "rooms", "calls": "calls"}
+
+
+@pytest.mark.parametrize("entry", TOLD, ids=lambda e: e["version"])
+def test_a_name_names_no_feature_to_somebody_who_does_not_have_it(entry):
+    """``name_says``: the highlights the name speaks of. The page takes ``plain_name`` where one is not shown."""
+    needs = {h["id"]: h.get("needs", []) for h in entry["highlights"]}
+    says = entry.get("name_says", [])
+    assert ("plain_name" in entry) == bool(says) and set(says) <= set(needs)
+    spoken = {SPOKEN_OF[word] for word in re.findall(r"[a-z]+", entry["name"].lower()) if word in SPOKEN_OF}
+    assert spoken == {feature for one in says for feature in needs[one]}
+    assert not set(re.findall(r"[a-z]+", entry.get("plain_name", "").lower())) & set(SPOKEN_OF)
 
 
 def test_a_date_that_is_not_known_yet_is_left_out_and_written_with_the_release():
@@ -131,7 +147,8 @@ def test_a_highlight_is_short_plain_and_whole(version, h):
 
 
 def test_the_words_are_text_and_plain():
-    for _version, h in [*HIGHLIGHTS, *[("", {"title": e["name"], "text": "", "short": ""}) for e in TOLD]]:
+    names = [name for e in TOLD for name in (e["name"], e.get("plain_name", ""))]
+    for _version, h in [*HIGHLIGHTS, *[("", {"title": name, "text": "", "short": ""}) for name in names]]:
         words = " ".join((h["title"], h["text"], h["short"]))
         assert not re.search(r"[<>&{}\u2013\u2014]|--", words), words
         assert not re.search(r"\b(endpoint|API|backend|cutting-edge|seamless|powerful)\b", words,

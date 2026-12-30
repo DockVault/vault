@@ -143,13 +143,19 @@
         try { versions = await texts; } catch (e) { texts = null; throw e; }
         return versions.filter((v) => VERSION.test(v.version) && Array.isArray(mine.items[v.version]))
             .map((v) => ({
-                version: v.version, name: v.name, date: v.date,
+                version: v.version, name: nameFor(v, mine.items[v.version]), date: v.date,
                 fresh: mine.new.includes(v.version),
                 highlights: v.highlights.filter((h) => mine.items[v.version].includes(h.id))
                     .map((h) => Object.assign({ off: mine.off.includes(h.id) }, h)),
             }))
             .filter((v) => v.highlights.length)
             .sort((a, b) => later(b.version, a.version));
+    }
+
+    // A name speaks of some highlights (``name_says``). Somebody who is not shown one of them reads ``plain_name``: on
+    // a vault for personal workspaces nobody is told of rooms and calls, which are not there.
+    function nameFor(version, items) {
+        return (version.name_says || []).every((id) => items.includes(id)) ? version.name : version.plain_name;
     }
 
     function later(a, b) {

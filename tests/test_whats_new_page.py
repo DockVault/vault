@@ -351,6 +351,22 @@ out({ first, second, page: page.textContent, dots: first.dots.length });
         assert word not in got["page"], word
 
 
+@pytest.mark.parametrize("items, off, name", [
+    (["e", "f"], [], "Rooms and calls"), (["f"], [], "Other ways"), (["e", "f"], ["e"], "Rooms and calls"),
+], ids=["both shown", "one is not there", "one is off, told to an administrator"])
+def test_a_name_that_speaks_of_something_this_person_is_not_shown_gives_way_to_the_plain_one(items, off, name):
+    """In the window's line of the version, and on its card on the page."""
+    got = _node("""
+Object.assign(FILE.versions[1], { name: 'Rooms and calls', name_says: ['e', 'f'], plain_name: 'Other ways' });
+W.take(block({ items: { '2.0.0': ['a'], '1.9.0': %s }, off: %s }));
+await W.open();
+const [line] = shown().others;
+await W.openPage();
+out({ line, page: page.querySelectorAll('.wn-version-name').map((n) => n.textContent) });
+""" % (json.dumps(items), json.dumps(off)))
+    assert got["line"].startswith(f"1.9.0{name}21 December") and got["page"] == ["The second", name]
+
+
 def test_seen_is_kept_once_and_not_when_it_was_seen_before():
     got = _node("""
 W.take(block());

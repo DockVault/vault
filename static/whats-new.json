@@ -4,6 +4,8 @@
     {
       "version": "0.43.0",
       "name": "A calendar and notes of your own",
+      "name_says": ["calendar", "own-notes"],
+      "plain_name": "What changed for you",
       "highlights": [
         {
           "id": "calendar",
@@ -85,6 +87,8 @@
     {
       "version": "0.42.1",
       "name": "Calls, files and fewer questions",
+      "name_says": ["calls-encrypted"],
+      "plain_name": "Files and fewer questions",
       "date": "2026-12-30",
       "highlights": [
         {
@@ -272,6 +276,8 @@
     {
       "version": "0.40.0",
       "name": "Chats, rooms and calls",
+      "name_says": ["chats", "rooms", "calls"],
+      "plain_name": "Ways to reach each other",
       "date": "2026-12-21",
       "highlights": [
         {
