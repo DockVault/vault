@@ -1283,12 +1283,16 @@ more, and one that starts waits 65 seconds before its first look, so that the pa
 
 A reminder is lost where
 
-- a web server is killed after it put the mark aside and before the push service answered. Sending first and putting the
-  mark aside afterwards would tell people twice after that;
+- a web server is killed after it put the mark aside and before the push service answered: this concerns those whose
+  device is being asked at that moment. Sending first and putting the mark aside afterwards would tell people twice
+  after that. A server that is stopped in order brings the mark back, and only that one device is not asked again;
 - a device's push service did not take the notice, and the database cannot be reached for the next quarter of a minute:
   the mark then stays aside. It is tried four times to bring it back;
-- the person's only device is at a push service that took more than a second to fail several times. It is asked less and
-  less often then, every 10 minutes in the end, and the event may have begun before the next time;
+- the push service did not take it for the person's only device at any look of all that time, or asked the vault to wait
+  longer for that device (429) than there was time. Every look asks each device once;
+- the person's only device had no turn in all that time, because very many devices at the same push service did not
+  answer, for the first time, in those same minutes. People at other push services do not wait for them, and a device
+  that did not answer before comes after everybody else's;
 - no web server ran at the moment it was due, nor in the hour after it, or the event began more than five minutes
   before the next look;
 - in all that time no page was in front of the person, and none of their devices gets notices or could be reached;
@@ -1305,6 +1309,7 @@ A device says a reminder twice only where
 
 - the cache was emptied between two tries, as the cache keeps which devices have got it;
 - the vault did not hear from a page on that device, at two looks, that it had shown it;
+- another device of the person has still to get it: a page they come to on this one is offered it as well;
 - somebody comes to a page on that device in the very seconds in which the reminder goes out: the page shows it, and the
   notice is on its way already.
 

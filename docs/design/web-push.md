@@ -115,10 +115,10 @@ incoming call's notice and the answer or decline that replaces it (200 jobs; one
 calls and group calls' notices (200; a group's fan-out can be long), one for messages (1000). The route returns at once.
 An incoming call's notice never waits behind a fan-out, a call's notice never waits behind a message's, and a full lane
 drops its own new job only, so a burst of messages never costs a call's notice (a notice is a hint: the page shows
-everything when opened). Reminders of events have a fourth lane of the same kind (200 jobs, two threads), because at
-nine o'clock there are many at once, and what people are told of an event otherwise has a fifth (200, two), so that
-neither takes room from the other. A reminder that finds no room is not lost: it stays written down as still to be
-told, and the next look, a minute later, offers it again (below). A job reads, in one short database session:
+everything when opened). Reminders of events have a fourth lane (200 jobs, four threads), because at nine o'clock there
+are many at once, and what people are told of an event otherwise has a fifth (200, two), so that neither takes room
+from the other. A reminder that finds no room is not lost: it stays written down as still to be told, and the next look,
+a minute later, offers it again (below). A job reads, in one short database session:
 the conversation, the recipients (the people the event's live frames go to, minus the actor, minus those who muted the
 conversation for a message), the devices of each (account active, `kept_until` not passed, session not revoked or ended
 by a sign-out nobody asked for; for a room that asks for a second factor, only devices whose sign-in had one, as the
@@ -145,20 +145,41 @@ Where that word is missing at two looks, the devices are held back no longer: th
 nobody at it shows the reminder once and says nothing of it, or shows nothing where its browser gets the notice itself.
 Once somebody is back it shows it, and says so then.
 
-The notices go out for one person after the other. Right before the first device of a person is asked, the reminder is
-put out of the looks' sight and counts as told. Where a push service then answers 429 or an error of its own, or cannot
-be reached, it comes back in sight, unless a page has said meanwhile that it showed it. The next look asks that device
-alone: the cache keeps for two hours which devices have got which reminder (`push:soon:` in docs/data-inventory.md).
-Where the notice went out and only the answer did not come, the device may have it: it is not asked again, but a page
-may still show the reminder.
+The notices go out device by device, and like any long fan-out they read their devices again on the way (above), and
+with them who is still to be told. Right before a device is asked, the reminder is put out of the looks' sight and
+counts as told. Where its push service then answers 429 or an error of its own, or cannot be reached, or where another
+device of the person has still to be asked, it comes back in sight, unless a page has said meanwhile that it showed it.
+The next look asks only the devices that have not got it: the cache keeps for two hours which have got which reminder
+(`push:soon:` in docs/data-inventory.md). Where the notice went out and only the answer did not come, the device may
+have it: it is not asked again, but a page may still show the reminder.
 
-A push service that takes longer than a second to fail would hold up everybody whose reminders come after. So, for
-reminders alone, the device it was asked for is asked again after 30 seconds, and then after a wait that doubles up to
-10 minutes. The service itself is left alone for 30 seconds, which is until the next look, once it failed like that for
-the devices of three people within a minute and took no notice in between. People are counted and not devices, and one
-notice taken ends the wait and the count, so that a service that works is not left alone because of one person's devices
-that do not. The service's wait does not grow: once it is back, the devices it was not asked for meanwhile are told at
-the next look or two, and the few it was asked for when their own wait is over.
+Whose turn it is: a push service that cannot be reached, and a device it does not answer for, hold a thread for as long
+as a send may take (8 seconds), while many people wait. So this lane is no plain queue. Whenever one of its four threads
+is free, it is chosen anew whom it asks next (`push_notices._Lines`):
+
+- Each push service (its host) has a line of its own. Next is the one with the fewest requests on their way, and of two
+  that are alike the one that did not fail lately. So one that is away holds up nobody at another.
+- In a line those come first whose device took the last notice or was never asked, in an order that is mixed anew at
+  each look; then those whose device did not take the last reminder, the longest ago first. Nobody is passed over for
+  what somebody else's device did, and no push service is left alone because some devices there do not work. A device
+  that does not work is asked again at each look, after the others. Any notice it takes, that of a message or of a call
+  too, ends that at once.
+- Of one person's devices one is asked at a time.
+- Whoever has had no turn by the next look is offered the reminder anew by that one, in the words that are right by
+  then, and comes before those who had theirs. The log says how many there were and how many devices did not take
+  theirs, and names nobody.
+
+One push service may have several requests on their way while no other waits. One at a time would not do for a service
+that delivers but answers too late: each person there costs it the whole 8 seconds, and the last of many would hear only
+after the event had begun.
+
+All of this is for reminders alone. A message or a call goes to a device that did not take a reminder as to any other,
+and by lanes of their own. The other way round, a push service that limits three devices within a minute (429) is left
+alone for every other notice, but reminders wait only for the device it said so of.
+
+When the server stops, nobody gets a turn any more, and what is on its way has a few seconds to end. Whoever waits is
+told after the start. A device that is still being asked by then may have the notice and is not asked again; the
+person's other devices and their pages are.
 
 When a reminder is lost all the same is in docs/resource-budgets.md, "Reminders of events".
 
