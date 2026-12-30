@@ -847,10 +847,9 @@ def sealed_notes(db, person: uuid.UUID, events: List[uuid.UUID], *, after=None,
     to anybody else in them their own. Which event a note is with: the first it may be ``of``. When an event that
     administrators could open becomes one for its people only, the vault gives up its copies of the keys to the notes
     written until then: one that a legal hold kept opens them, as it does once the note is gone."""
-    from sqlalchemy import exists, or_
-    from app.core.models import CalendarAnswer as A, CalendarEvent as E, ItemKeyCopy as C
-    copy = exists().where(C.kind == cs.ANSWER, C.item_id == A.id, C.number == A.number, C.holder == readers.SERVER)
-    query = db.query(A, E.series_id, copy).join(E, E.id == A.event_id).filter(
+    from sqlalchemy import or_
+    from app.core.models import CalendarAnswer as A, CalendarEvent as E
+    query = db.query(A, E.series_id, readers.has_a_copy(cs.ANSWER, A.id, A.number)).join(E, E.id == A.event_id).filter(
         A.event_id.in_(events), A.sealed_note.isnot(None), or_(E.organiser_id == person, A.user_id == person),
         *([A.id > after] if after is not None else [])).order_by(A.id)
     return [({"id": str(a.id), "person": str(a.user_id), "answer": a.answer, "time": cf.seconds(a.time_at)},

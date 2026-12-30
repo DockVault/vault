@@ -199,6 +199,14 @@ def _copies(db, kind: str, item_id):
     return db.query(ItemKeyCopy).filter(ItemKeyCopy.kind == _known(kind), ItemKeyCopy.item_id == item_id)
 
 
+def has_a_copy(kind: str, item_id, number):
+    """A condition of a query: the vault has a copy of the key to the item of ``kind`` whose id and number the columns
+    ``item_id`` and ``number`` name."""
+    from sqlalchemy import exists
+    from app.core.models import ItemKeyCopy as C
+    return exists().where(C.kind == _known(kind), C.item_id == item_id, C.number == number, C.holder == SERVER)
+
+
 def settle(db, item: Item, readers: str, key: Optional[bytes], *, opens: Callable[[bytes, bytes], None], by) -> None:
     """After ``item``'s new text was written, in the same transaction (the caller commits): the copies that opened its
     earlier texts are deleted, and with ``server`` the copy of ``key`` for this one is kept.
