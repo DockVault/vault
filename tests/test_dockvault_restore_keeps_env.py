@@ -969,10 +969,10 @@ def test_an_older_release_in_the_restored_env_is_told_of(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("image, built, told", [
-    (dv.GHCR_IMAGE + ":v0.40", None, True), (dv.GHCR_IMAGE + ":latest", "0.42.0", True),
+    (dv.GHCR_IMAGE + ":v0.40", None, True), (dv.GHCR_IMAGE + ":latest", "0.42.1", True),
     (dv.release_image_ref("0.40.0") + "@sha256:" + "a" * 64, None, True), (dv.LOCAL_IMAGE, "0.41.0", True),
-    (dv.LOCAL_IMAGE, None, True), (dv.LOCAL_IMAGE, "0.42.0", False), ("registry.example/vault:7", None, True),
-    (dv.release_image_ref("0.42.0"), None, False),
+    (dv.LOCAL_IMAGE, None, True), (dv.LOCAL_IMAGE, "0.42.1", False), ("registry.example/vault:7", None, True),
+    (dv.release_image_ref("0.42.1"), None, False),
 ], ids=["two numbers", "latest", "a digest", "an older folder", "no VERSION", "this folder", "another registry",
         "the release"])
 def test_an_image_whose_release_cannot_be_told_is_warned_of_with_an_if(tmp_path, monkeypatch, capsys, image, built, told):
@@ -983,7 +983,7 @@ def test_an_image_whose_release_cannot_be_told_is_warned_of_with_an_if(tmp_path,
     (tmp_path / ".env").write_bytes(ours + b"KEEP_NO_ADDRESSES=true\n")
     _restore(_tool(tmp_path, monkeypatch, []), _bundle(tmp_path, ours))
     said = _said(capsys)
-    assert ("starts the image %s, whose release this tool cannot tell. If this image is older than 0.42.0" % image
+    assert ("starts the image %s, whose release this tool cannot tell. If this image is older than 0.42.1" % image
             in said) is told
     assert ("writes addresses down" in said) is told
 

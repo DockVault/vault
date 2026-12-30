@@ -203,7 +203,7 @@ def test_status_prints_its_sign_in_lines_through_the_same_method(monkeypatch, tm
     assert seen == [{"ALLOWED_HOSTS": "vault.example.com"}]
 
 
-FILES_LOCKED = "SETTINGS_LOCKED_KEYS in .env locks a setting 0.42.0 adds (the group zero_knowledge_files)"
+FILES_LOCKED = "SETTINGS_LOCKED_KEYS in .env locks a setting 0.42.1 adds (the group zero_knowledge_files)"
 
 
 @pytest.mark.parametrize("env, said", [
@@ -211,10 +211,10 @@ FILES_LOCKED = "SETTINGS_LOCKED_KEYS in .env locks a setting 0.42.0 adds (the gr
     ({"SETTINGS_LOCKED_KEYS": "zero_knowledge_files_may_leave"}, True), ({"SETTINGS_LOCKED_KEYS": "people"}, False),
     ({}, False), ({"SETTINGS_LOCKED_KEYS": "*", "ZERO_KNOWLEDGE_FILES_MAY_LEAVE": "false"}, False),
 ])
-def test_an_upgrade_onto_0_42_0_says_who_can_refuse_files_leaving_where_that_is_locked(env, said):
+def test_an_upgrade_onto_0_42_1_says_who_can_refuse_files_leaving_where_that_is_locked(env, said):
     """Mutations: the note left out; given to a vault whose .env says already; given at every upgrade: caught."""
-    assert any(FILES_LOCKED in note for note in dv.env_upgrade_notes(env, "0.41.0", "v0.42.0")) is said
-    assert not any(FILES_LOCKED in note for note in dv.env_upgrade_notes(env, "0.42.0", "v0.43.0"))
+    assert any(FILES_LOCKED in note for note in dv.env_upgrade_notes(env, "0.41.0", "v0.42.1")) is said
+    assert not any(FILES_LOCKED in note for note in dv.env_upgrade_notes(env, "0.42.1", "v0.43.0"))
 
 
 PHOTOS_LOCKED = "SETTINGS_LOCKED_KEYS in .env locks the profile photos 0.41.0 adds"

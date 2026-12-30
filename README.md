@@ -1155,9 +1155,9 @@ it never replaces a published image with a local build. The `build:` path stays 
 files, so you can always build your own (modified) image, which the AGPL license requires you be
 able to do.
 
-### Upgrading to 0.42.0
+### Upgrading to 0.42.1
 
-- **Move the checkout first:** `git fetch --tags && git checkout v0.42.0`, then `python dockvault.py update`.
+- **Move the checkout first:** `git fetch --tags && git checkout v0.42.1`, then `python dockvault.py update`.
 - **If you changed a limit in a shipped compose file, write it into `.env` before that:** `VAULT_MEMORY=512m` for the
   memory, `VAULT_CPUS=1.0` for the processor cores. Then take your change out of the file. Containers no longer swap, so
   a compose file of your own that raises only `mem_limit` stops the vault from starting. The update looks for one before
@@ -1168,7 +1168,7 @@ able to do.
 - **Reload open pages once after the update** before you call somebody.
 
 The names for that list, and how to go back, are under "Before you upgrade" and "Going back" in the
-[release notes](docs/release-notes/0.42.0.md).
+[release notes](docs/release-notes/0.42.1.md).
 
 ### Upgrading to 0.41.0
 
@@ -1267,7 +1267,7 @@ whether it is reversible, whether it requires a backup, and any conditions worth
 starting. A condition may carry a query that finds whether it applies to a deployment, and may say
 that while the query finds rows, going back across that step is not possible until the state is
 undone with the newer version (`blocks_rollback`). A release cannot be cut without an entry, so the
-description is not something a release might forget to write. From 0.42.0 on, each release's entry also
+description is not something a release might forget to write. From 0.42.1 on, each release's entry also
 says the least memory its container needs to sign people in, without and with SFTP in the same container
 (`least_memory_mib`).
 
@@ -1574,10 +1574,11 @@ when they have one.
   address) take one touch in place of the password where a passkey signs them in alone. Administrators, people who hold
   the auditor right, and people whose password alone does not sign them in (an authenticator app, a passkey asked for
   after it) get no offer: they add a passkey under **Your account**, with their code. Every passkey of an administrator
-  or an auditor is asked for. A new vault makes the offer; a vault updated from a release before 0.42.0 does so once an
+  or an auditor is asked for. A new vault makes the offer; a vault updated from a release before 0.42.1 does so once an
   administrator turns on **Offer passkeys**.
-- **Going back below 0.42.0.** An older release asks for every passkey after the password, also for one from the offer.
-  Whoever does not have it at hand cannot sign in there with the password.
+- **Going back below 0.42.0 (tagged, not published; 0.42.1 is the same release).** An older release asks for every
+  passkey after the password, also for one from the offer. Whoever does not have it at hand cannot sign in there with
+  the password.
   - Before you go back, have people remove such passkeys under **Your account**.
     `python dockvault.py cases --action downgrade-blockers --target X.Y.Z` says how many people have one, and so does
     the update back.
@@ -1609,7 +1610,7 @@ when they have one.
   sign-in for a scope they do not know. The provider fills an empty field and renews its own value at each sign-in. It
   never changes what a person or an administrator wrote or removed. A phone number is only shown, never used to sign
   in, to recover an account or to send anything.
-- **Signing in automatically** (from 0.42.0, off). With **Sign people in automatically when they open the vault**, on
+- **Signing in automatically** (from 0.42.1, off). With **Sign people in automatically when they open the vault**, on
   the provider's **Sessions** page, a browser whose last sign-in came through this provider asks it without a press
   when the vault is opened again, and the person is in if they are still signed in there. The provider shows nothing:
   where it would have to ask something, or does not know the person any more, the ordinary sign-in page appears. How

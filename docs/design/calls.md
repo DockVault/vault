@@ -1,7 +1,7 @@
 # Calls
 
 Status: new in 0.40.0. Calls between two people are experimental and group calls are a preview; both are off until an
-administrator turns them on. Since 0.42.0 every call is encrypted from browser to browser, also through a media server
+administrator turns them on. Since 0.42.1 every call is encrypted from browser to browser, also through a media server
 (sections 5b to 5f), and there is no other kind. This document says how calls work, and gives each decision with its
 reason.
 
@@ -599,7 +599,7 @@ holds no secret. What the page of a call between two does is section 5c, that of
 a group call through a media server section 5f.
 
 **One version for a call.** A page says which version of the encryption it speaks when it starts, answers or joins
-(`media` `{"v": 1}`), and the call keeps it. A page that says none is from before 0.42.0: it is refused in words that
+(`media` `{"v": 1}`), and the call keeps it. A page that says none is from before 0.42.1: it is refused in words that
 say what to do, "This page is from before the update. Reload it, then call." (`call_keys.REQUIRED`). A call that began
 before the update has no version. It goes on until its people hang up, and nobody new comes into it: a page that wants
 to is told that everyone has to leave and start it again.

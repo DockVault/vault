@@ -8,7 +8,7 @@ project — and of everyone who self-hosts it — seriously.
 | Release line | Supported |
 |---|---|
 | 0.42.x, the latest line | Yes |
-| 0.41.x | No. Ended on 2026-12-30, when 0.42.0 shipped. |
+| 0.41.x | No. Ended on 2026-12-30, when 0.42.1 shipped. |
 | 0.40.x | No. Ended on 2026-12-28, when 0.41.0 shipped. |
 | 0.39.x | No. Ended on 2026-12-21, when 0.40.0 shipped. |
 | 0.38.x | No. Ended on 2026-12-18, when 0.39.1 shipped. |
@@ -31,7 +31,7 @@ them should move to the latest line now; `dockvault.py update` plans the route, 
 runs through 0.35.2, 0.36.1, 0.37.0, 0.38.2, 0.39.1, 0.40.0 and 0.41.0. 0.36.x ended on 2026-12-07, the day 0.37.0 shipped,
 0.37.x on 2026-12-13, the day 0.38.1 shipped, 0.38.x on 2026-12-18, the day 0.39.1 shipped,
 0.39.x on 2026-12-21, the day 0.40.0 shipped, 0.40.x on 2026-12-28, the day 0.41.0 shipped, and
-0.41.x on 2026-12-30, the day 0.42.0 shipped.
+0.41.x on 2026-12-30, the day 0.42.1 shipped.
 0.32.x and earlier receive no more security fixes and are end-of-life: from a 0.35.0 checkout,
 `dockvault.py update` no longer moves to them; an install on one upgrades to a supported release.
 
@@ -70,13 +70,13 @@ an administrator is created or promoted, and when the mail settings or a single 
 changed. The account's user is told whenever somebody else changes their sign-in details, a changed address
 at the old address too, and of every new password. Require a second factor of every administrator.
 
-From 0.42.0, nobody who could lately have signed in as another administrator is a second person to them.
+From 0.42.1, nobody who could lately have signed in as another administrator is a second person to them.
 An administrator whose sign-in details someone else changed cannot approve anything until 14 days after
 that, and after they chose a password of their own. And who made such a change in the 14 days before that
 person asked for something, made their account or made them an administrator in that time, or set the
 password they used then, cannot approve what they asked for; nor can anybody who could have signed in as
 one of those, also when the account in between has been deleted since. (What was done before the update to
-0.42.0 is counted only as long as that account is there.)
+0.42.1 is counted only as long as that account is there.)
 
 None of it keeps an administrator whose password is their own from a step that only stops or keeps
 something: turning a colleague's request down, narrowing a case or closing one without a hold, saying
@@ -263,7 +263,7 @@ something selects it), and `reserved` holds a name that no code reads or writes.
 
 Both key exchanges are at the ML-KEM-768 level.
 
-- **Calls.** From 0.42.0 the browsers in a call encrypt its sound, its pictures and a shared screen themselves, frame
+- **Calls.** From 0.42.1 the browsers in a call encrypt its sound, its pictures and a shared screen themselves, frame
   by frame, with AES-256-GCM. The secrets for it are sealed to keys that combine ML-KEM-1024 with P-384, made for that
   one call and dropped when it ends (`dv-call-half-mlkem1024-p384-v1` (`preferred`)). Whoever records a call and wants
   to open it later has to break both. Below that lies the browsers' own encryption of the connection (WebRTC,
@@ -375,7 +375,7 @@ writing it can be rolled back to one that reads it. The private-key envelope bel
 
 ## Calls: who can see what
 
-From 0.42.0 every call is encrypted from browser to browser, a group call through a media server too. There is no call
+From 0.42.1 every call is encrypted from browser to browser, a group call through a media server too. There is no call
 without it: a browser that cannot do it, or a page that lost the part that does it, makes no call and says why. The
 design is in [docs/design/calls.md](../docs/design/calls.md).
 

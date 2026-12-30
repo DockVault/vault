@@ -444,7 +444,7 @@ older release also keeps (`vault_member_keys` and the vault's member rows). A `k
 only to its recipient, and only while that recipient is a member by those records. Every path that
 switches a person's key rows off (a removal, a rotation that removes them, the deactivation of their
 account) deletes their version-3 rows of that vault in the same transaction, and switches their row of
-`vault_member_index_keys` off (built in 0.42.0: `app/services/name_index_keys.py`). The grace of
+`vault_member_index_keys` off (built in 0.42.1: `app/services/name_index_keys.py`). The grace of
 `ZK_ORPHAN_GRACE_SECONDS`, counted from `created_at`, applies only to the sweep of orphan rows, such as
 those an older image leaves (section 13).
 
@@ -1682,7 +1682,7 @@ envelopes; the request header keeps both from it (10.2), and a person with a cli
 the envelope without the header in the last 30 days, signed out since or not, is not moved; they see which client, its
 last fetch and the date the wait ends (`docs/design/vault-private-key-envelope-v2.md`, section 14).
 
-The writer of version-3 wraps (`WRAP_V3_WRITER` in `app/core/crypto_policy.py`) stays off in 0.41.0 and 0.42.0, and is
+The writer of version-3 wraps (`WRAP_V3_WRITER` in `app/core/crypto_policy.py`) stays off in 0.41.0 and 0.42.1, and is
 not turned on before six things are built: (1) the "verified" account statement, and with it a person's kept rows
 going once they have opened their row to their new key (3.3); (2) a loss read under the locks of a giving up that
 costs less than the whole one, which takes about two of the five seconds a giving up of 2,000 vaults of 50 epochs

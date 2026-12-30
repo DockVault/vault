@@ -762,7 +762,7 @@ RECORDING_PRESET_HELP = (
 RECORDING_LOCK_GROUP = "audit_levels"
 # KEEP_NO_ADDRESSES (see .env.example), as setup explains it before it asks.
 KEEP_NO_ADDRESSES = "KEEP_NO_ADDRESSES"
-NO_ADDRESSES_SINCE = "0.42.0"
+NO_ADDRESSES_SINCE = "0.42.1"
 KEEP_NO_ADDRESSES_HELP = (
     "This vault can write down no address anyone connected from: not in its records, sessions, logs, notices or",
     "emails. Limits on wrong passwords go on, under a random code whose key is only in memory and new every day.",
@@ -5870,7 +5870,7 @@ def parse_downgrade_blockers(answer):
 
 def going_back_hints(answer):
     """The sentences beside the blockers of the same answer: what the older version does otherwise, for people to know.
-    None of them stops anything. Releases before 0.42.0 give none."""
+    None of them stops anything. Releases before 0.42.1 give none."""
     hints = answer.get("hints") if isinstance(answer, dict) else None
     return [h for h in hints if isinstance(h, str) and h] if isinstance(hints, list) else []
 
@@ -6313,7 +6313,7 @@ def env_upgrade_notes(env, current, target):
         leave = (env.get("ZERO_KNOWLEDGE_FILES_MAY_LEAVE") or "").strip()
         if locked & {"*", "zero_knowledge_files", "zero_knowledge_files_may_leave"} and not leave:
             notes.append(
-                "SETTINGS_LOCKED_KEYS in .env locks a setting 0.42.0 adds (the group zero_knowledge_files): people can "
+                "SETTINGS_LOCKED_KEYS in .env locks a setting 0.42.1 adds (the group zero_knowledge_files): people can "
                 "copy and move files out of their zero-knowledge vaults into ordinary ones, where administrators can "
                 "open them, after a warning, and no administrator can turn that off while it is locked. To refuse it, "
                 "set ZERO_KNOWLEDGE_FILES_MAY_LEAVE=false in .env before you update.")

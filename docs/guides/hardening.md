@@ -354,7 +354,7 @@ factor there, and a role's passkey requirement is not asked for. First disable t
 and have each account whose second factor is a passkey or a provider's add an authenticator app. Each of the
 release's upgrade conditions gives a query that finds them.
 
-**Going back below 0.42.0** makes every passkey a second factor again: an account that took the offer after a sign-in
+**Going back below 0.42.1** makes every passkey a second factor again: an account that took the offer after a sign-in
 is asked for its passkey after the password, and whoever does not have it at hand cannot sign in there with the
 password. `python dockvault.py cases --action downgrade-blockers --target X.Y.Z` says how many people that is.
 
@@ -362,7 +362,7 @@ password. `python dockvault.py cases --action downgrade-blockers --target X.Y.Z`
   still signs them in on the device that holds the passkey, and they remove it there. No administrator is needed for
   either.
 - Whoever has lost that device needs an administrator to reset their second factor. They must then set up an
-  authenticator app at their next sign-in, and their passkeys are gone for good, also after an update back to 0.42.0.
+  authenticator app at their next sign-in, and their passkeys are gone for good, also after an update back to 0.42.1.
 - Where people with a second factor have to use a temporary credential over SFTP, the older release refuses their
   password there.
 - If an administrator removed the passkey somebody was asked for, and one from the offer stayed, the older release
@@ -624,7 +624,7 @@ for an address can still find the events that hold it, until it is taken out. Th
 **Turning it off** is allowed. Addresses are kept from then on as the other settings say, and none comes back. The
 activity log holds a row for each change.
 
-No release before 0.42.0 starts while the setting is on, because it would write addresses down again: turn it off and
+No release before 0.42.1 starts while the setting is on, because it would write addresses down again: turn it off and
 start the vault once before you go back. And once addresses were taken out of the activity log of a vault that kept
 them before, no such release starts at all, since it could not verify the log any more: only a backup made before the
 setting was turned on goes back. `python dockvault.py update` says so and refuses.
