@@ -41,9 +41,10 @@ ai.set_state(st)
 PREAMBLE = PREAMBLE_WITHOUT_KEPT_TABLES + r'''
 with SessionLocal() as _kept:
     if _kept.execute(text("SELECT to_regclass('held_files')")).scalar() is None:
-        from app.core import kept_chats, kept_tables
+        from app.core import kept_calendar, kept_chats, kept_tables
         kept_tables.install(_kept)
         kept_chats.install(_kept)
+        kept_calendar.install(_kept)
         _kept.commit()
 '''
 
