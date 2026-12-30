@@ -19,7 +19,9 @@
   * what waits for somebody is found in their own events, by the times of each from a month ago on;
   * two processes look for reminders at once: each person is told once; an account deleted meanwhile is left out, and
     the others with it are told; and a look reads the times of its moment through their index, not every event;
-  * one process sends a reminder while another takes it up as left behind: one of the two sends it;
+  * one process sends a reminder while another takes it up as left behind: one of the two sends it; and where both take
+    it up, one does;
+  * a page says that it showed a reminder while it is written down that no device took it: it is not offered again;
   * a past event whose time to be kept is over goes, with the server's copy of its key, and its id is written down;
   * the server's copies of keys go with an event, and with a note, that the database itself deletes with an account.
 
@@ -525,6 +527,18 @@ def test_two_processes_tell_each_person_once(w):
     assert _second_waits_for_first(w, _claims(some, now), _claims(some[::-1], now)) == ({w.ada, w.bob}, set())
 
 
+def test_two_processes_that_take_up_what_waits_offer_it_once(w, monkeypatch):
+    """Both have read that it waits. Mutation: what the other has taken up some seconds ago is taken up too: caught."""
+    monkeypatch.setattr(push_settings, "enabled", lambda: True)
+    _long_ago(w, core._create(w, w.ada, w.bob).id)
+    now = core.NINE[0] - timedelta(minutes=10)
+    some = _to_be_told(w, now)
+    with w.factory() as db:
+        assert _claims(some, now)(db) == {w.ada, w.bob}
+    one, other = (_claims(some, now + timedelta(minutes=1, seconds=s), again=True) for s in (0, 5))
+    assert _second_waits_for_first(w, one, other) == ({w.ada, w.bob}, set())
+
+
 @pytest.mark.parametrize("shown", [True, False], ids=["a page shows it", "a device is told"])
 @pytest.mark.parametrize("first", [True, False], ids=["first", "second"])
 def test_a_reminder_is_told_by_whoever_has_it_or_by_whoever_takes_it_up(w, monkeypatch, first, shown):
@@ -576,20 +590,6 @@ def test_a_reminder_no_push_service_took_waits_again_and_what_a_later_look_wrote
         assert not rem.take(db, about, now)
 
 
-def test_an_account_deleted_while_it_is_told_leaves_the_others_told(w):
-    _long_ago(w, core._create(w, w.ada, w.bob).id)
-    now = core.NINE[0] - timedelta(minutes=10)
-    some = _to_be_told(w, now)
-    assert _second_waits_for_first(w, _account_goes(w, w.bob), _claims(some, now)) == ("gone", {w.ada})
-    assert w.count("SELECT count(*) FROM notice_ledger WHERE user_id = :u", u=w.bob) == 0
-
-
-def _copies(c, id_, table, n, **other):
-    """``n`` more rows like those of the event ``id_`` in ``table``, with ``other`` columns of their own."""
-    names = c.execute(text("SELECT column_name FROM information_schema.columns WHERE table_name = :t"),
-                      {"t": table}).scalars().all()
-    its = "id" if "id" in names else "event_id"
-    c.execute(text(f"INSERT INTO {table} ({', '.join(names)}) SELECT "
 @pytest.mark.parametrize("first", [True, False], ids=["the page", "the devices"])
 def test_what_a_page_showed_while_no_device_took_it_is_not_offered_again(w, monkeypatch, first):
     """Whichever of the two is first. Mutation: what no device took is written anew: caught."""
@@ -614,6 +614,20 @@ def test_what_a_page_showed_while_no_device_took_it_is_not_offered_again(w, monk
         assert _claims(some, now + timedelta(minutes=1), again=True)(db) == {w.ada}
 
 
+def test_an_account_deleted_while_it_is_told_leaves_the_others_told(w):
+    _long_ago(w, core._create(w, w.ada, w.bob).id)
+    now = core.NINE[0] - timedelta(minutes=10)
+    some = _to_be_told(w, now)
+    assert _second_waits_for_first(w, _account_goes(w, w.bob), _claims(some, now)) == ("gone", {w.ada})
+    assert w.count("SELECT count(*) FROM notice_ledger WHERE user_id = :u", u=w.bob) == 0
+
+
+def _copies(c, id_, table, n, **other):
+    """``n`` more rows like those of the event ``id_`` in ``table``, with ``other`` columns of their own."""
+    names = c.execute(text("SELECT column_name FROM information_schema.columns WHERE table_name = :t"),
+                      {"t": table}).scalars().all()
+    its = "id" if "id" in names else "event_id"
+    c.execute(text(f"INSERT INTO {table} ({', '.join(names)}) SELECT "
                    + ", ".join(other.get(name, f"t.{name}") for name in names)
                    + f" FROM {table} t, generate_series(1, {n}) n WHERE t.{its} = :e"), {"e": id_})
 

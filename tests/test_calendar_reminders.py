@@ -1237,6 +1237,21 @@ def test_many_are_read_in_handfuls_with_a_pause_between_and_each_is_told_once(to
         _event(told, told.bob, told.cyd)
     assert len(told.look(before(10))) == told.count == 9
     assert [len(job.about) for job in told.jobs] == [2, 2, 2, 2, 1] and told.pauses == [rem.SPREAD] * 4
+    # What waits is offered again without a pause: it would hold up what is due by then.
+    told.look(before(9), before(10))
+    assert len(told.frames) == 9 and len(told.pauses) == 4
+
+
+def test_a_second_process_that_looks_some_seconds_later_takes_up_nothing(told):
+    """The first is at it. Found, it would be read again with all of the hour before, and offered twice in a minute.
+    Mutations: what waits is found, or taken up, right after it was written down: each caught."""
+    _event(told, told.bob)
+    told.look(before(10))
+    with told.factory() as db:
+        some = [one for part in rem.due(db, before(11), before(10)) for one in part]
+        looks = [(rem._waiting(db, before(10, seconds)), rem._claim(db, some, before(11), before(10, seconds)).again)
+                 for seconds in (0, 1, 29, 31)]
+    assert [(len(found), len(again)) for found, again in looks] == [(0, 0), (0, 0), (0, 0), (2, 2)]
 
 
 def test_what_is_due_is_read_once_and_whoever_says_no_meanwhile_is_not_told(told, monkeypatch):
