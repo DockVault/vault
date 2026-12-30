@@ -74,6 +74,22 @@ OFF_WITHIN = 60
 # pass, or two when the first came too early for the heartbeat, with a margin.
 SWEPT_WITHIN = 300 + 60
 STALE_AND_SWEPT_WITHIN = 120 + 300 + 60
+# The administration's process switches its run's accounts off right after the commit that closed the run's record, each
+# in a transaction of its own (app/core/run_admins.py switch_off_left): a moment later, not at the close itself.
+SWITCHED_OFF_WITHIN = 10
+
+# Waits, in the database, until a run's record is closed, and says what stood at that moment: the record and how many
+# sessions of the administration were not ended. One statement reads both, so both are of the same moment.
+_AT_THE_CLOSE = """DO $$ DECLARE seen text; ends timestamptz := clock_timestamp() + interval '%d seconds'; BEGIN
+  WHILE clock_timestamp() < ends LOOP
+    SELECT json_build_object('record', value::json, 'sessions', (SELECT count(*) FROM active_sessions
+                                                                 WHERE surface = 'admin' AND NOT revoked))
+      INTO seen FROM system_settings
+      WHERE key = 'admin_surface_run' AND value::jsonb ->> 'closed_at' IS NOT NULL;
+    IF seen IS NOT NULL THEN RAISE NOTICE 'closed: %%', seen; RETURN; END IF;
+    PERFORM pg_sleep(0.001);
+  END LOOP;
+END $$"""
 
 
 def _candidate_image():
@@ -396,6 +412,24 @@ class Stack:
         """The latest run's record (system_settings admin_surface_run), or None."""
         value = self.psql("SELECT value FROM system_settings WHERE key = 'admin_surface_run'")
         return json.loads(value) if value else None
+
+    def at_the_close(self, timeout):
+        """What stood at the moment the open run's record was closed: {"record": ..., "sessions": how many}."""
+        out = run(["docker", "exec", self.db, "psql", "-U", "sftp_user", "-d", "sftp_db", "-c",
+                   _AT_THE_CLOSE % timeout], timeout=timeout + 60)
+        assert out.returncode == 0, f"psql failed: {out.stderr[:300]}"
+        said = [line.partition("closed: ")[2] for line in out.stderr.splitlines() if "closed: " in line]
+        assert said, f"the record was not closed within {timeout}s:\n{self.logs()[-3000:]}"
+        return json.loads(said[0])
+
+    def sign_in_as_it_was(self, username):
+        """A session of ``username`` at the administration, as a sign-in there leaves it in the database."""
+        self.psql("INSERT INTO active_sessions (id, session_token, user_id, ip_address, started_at, last_activity, "
+                  "expires_at, is_active, revoked, channel, surface) SELECT gen_random_uuid(), "
+                  "'stands-' || gen_random_uuid(), id, '192.0.2.7', now() AT TIME ZONE 'utc', "
+                  "now() AT TIME ZONE 'utc', now() AT TIME ZONE 'utc' + interval '1 hour', true, false, 'web', 'admin' "
+                  f"FROM users WHERE username = '{username}'")
+        return int(self.psql("SELECT count(*) FROM active_sessions WHERE surface = 'admin' AND NOT revoked"))
 
     def rows(self, action):
         """Activity's rows of ``action``, oldest first: [{"ip": ..., "details": ...}]."""
@@ -785,18 +819,20 @@ def _removed(stack, name):
 
 @pytest.mark.timeout(900, method="signal", func_only=True)
 def test_the_account_is_gone_after_the_timer(off):
-    """The run's time runs out: its process switches the account off as it closes, and the session cleanup's sweeper
-    deletes it within its next pass, with its row."""
+    """The run's time runs out: no session of the administration is left at the moment its record is closed, its process
+    then switches the account off, and the session cleanup's sweeper deletes it within its next pass, with its row."""
     stack = off
     stack.start(minutes=3)      # an account is made only while two minutes or more are left
     name, run_id = _make_account(stack)
     assert _account(stack, name) == {"active": True, "run": run_id, "role": "ADMIN"}
-    stack.wait_off(timeout=180 + OFF_WITHIN)
-    record = stack.until("the record was not closed", lambda: (lambda r: r if r and r["closed_at"] else None)(
-        stack.record()), timeout=OFF_WITHIN)
-    assert record["run"] == run_id and record["reason"] == "time_up", record
-    # Switched off by the administration's own process as it closed (or deleted already, when a pass came first).
-    assert _account(stack, name) in (None, {"active": False, "run": run_id, "role": "ADMIN"})
+    assert stack.sign_in_as_it_was(name) == 1
+    closed = stack.at_the_close(timeout=180 + OFF_WITHIN)
+    assert closed["record"]["run"] == run_id and closed["record"]["reason"] == "time_up", closed
+    assert closed["sessions"] == 0, closed                      # ended in the same transaction
+    stack.wait_off()
+    # Switched off by the administration's own process after that commit (or deleted already, when a pass came first).
+    stack.until("the account was still active", timeout=SWITCHED_OFF_WITHIN, read=lambda: _account(stack, name) in (
+        None, {"active": False, "run": run_id, "role": "ADMIN"}))
     stack.until("the account was still there", lambda: _account(stack, name) is None, timeout=SWEPT_WITHIN)
     assert _removed(stack, name) == [{"run_id": run_id, "target_username": name, "outcome": "deleted",
                                       "reason": "time_up", "accounts_changed": 0, "administration_changed": 0}]
