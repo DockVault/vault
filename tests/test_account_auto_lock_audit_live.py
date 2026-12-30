@@ -203,5 +203,11 @@ def test_failures_sent_in_parallel_each_count(admin, temp_user):
     here = host_address(admin, name)
     rows = lock_rows(uid)
     assert rows[here][0] == reached, (statuses, rows)
-    assert rows["*"][0] == reached, (statuses, rows)
+    # The account-wide count loses a failure every 24 hours / its limit: every few seconds where the limit is high. It
+    # says how many it lost by the moment it counts from, which began with the address's and which only a loss moves.
+    lost = float(psql("SELECT extract(epoch FROM account.window_start - address.window_start) "
+                      "FROM sign_in_lockouts account JOIN sign_in_lockouts address USING (user_id) "
+                      f"WHERE user_id='{uid}' AND account.source='*' AND address.source='{here}'"))
+    lost = round(lost * login_limits()[1] / (24 * 3600))
+    assert rows["*"][0] + lost == reached, (statuses, rows, lost)
     assert int(psql(f"SELECT failed_login_attempts FROM users WHERE id='{uid}'")) == reached
